@@ -55,10 +55,9 @@ page links them rather than repeating them:
   `FormatPolicy` (`exclude_libraries` or `only_libraries`) turns the package off. No
   environment variable does.
 - **Isolation.** Under `KNOWN_CRASHES` (the default) and `NONE` the kernels run in the
-  caller's process. Under `NATIVE_DECODERS` the decoding kernels (LZX, LZW, LZO1X,
-  ARM64, RISC-V) run in the decoder child. BCJ2, LZFSE and LZVN decode as their twins
-  there, and CRC-16, CRC-32C and ZipCrypto stay in the caller's process under every
-  setting (§2.4).
+  caller's process. Under `NATIVE_DECODERS` every decoding kernel but BCJ2's runs in the
+  decoder child. BCJ2 decodes as its twin there, and CRC-16, CRC-32C and ZipCrypto stay
+  in the caller's process under every setting (§2.4).
 - **A Rust panic is `CorruptionError`.** The panic is its cause, and the kernel object
   that panicked refuses every later call (§2.3). A Snappy block is the exception: Python
   decodes it again (§2.8).
@@ -81,7 +80,8 @@ What a program that calls `archivey_speedups` itself may rely on, as archivey do
 archivey promises with and without the package is DR-5
 ([`design-rules.md`](../design-rules.md#dr-5-same-input-same-outcome)). The tests are
 `packages/archivey-speedups/tests/`: `test_api.py` for the API, `test_parity.py` against
-the Python twins.
+the Python twins. The rules come from the change's own spec
+(`openspec/changes/archive/2026-12-26-rust-codecs-package/specs/speedups-package/spec.md`).
 
 | Guarantee | Why |
 | --- | --- |
@@ -92,8 +92,11 @@ the Python twins.
 | A function that decodes one block takes `out_size=`, and `decompress` raises when the block gives another size. Where a container records only the most a block may hold, it takes `max_size=` instead | A crafted block cannot make the caller hold more than it asked for |
 | Memory is bounded by an argument, by the input's length or by the format's own window, never by a size that only the data declares | The same |
 | Errors are `CorruptDataError`, `TruncatedDataError` and `UnsupportedDataError`, all a `CodecError` and a `ValueError`. After a decode error, an LZW, LZX or BCJ2 decoder raises it again on every later decoding call | A caller can catch one class, and cannot go on from a broken state |
-| `getstate()` and `from_state()` save and restore the LZW, LZX, BCJ2, filter and ZipCrypto objects. Fed again from `total_in`, the new object gives the bytes that follow `total_out`. A state from another kernel or revision, or a damaged one, is refused. BCJ2 has no `copy()`, and takes its four streams again | It is what a seek point inside a compressed stream needs. Two copies of a BCJ2 decoder would share their input streams |
-| `KERNELS` gives each kernel a revision, raised by every change in its output, its errors or its saved state. Changed arguments or error classes get a new key, and no key is removed before 1.0 | archivey and the package are upgraded apart, and each has to know what the other does (§2.5) |
+| An integer outside its parameter's range raises `ValueError`, with one message on every platform. LZX's `window_bits` raises `CorruptDataError` instead | Python's own conversion error has a message that differs by platform. A window size comes from the archive, so a wrong one is damage |
+| Every buffer type is accepted. One that is not `bytes` is copied first, so a `bytearray` that another thread changes during the call is read as it was at one moment. Changing any other shared buffer (`mmap`, `array`) during a call is for the caller to prevent | Decoding goes on without the GIL. Only `bytearray` has a lock that the copy can hold, as with the standard library |
+| An object is for one thread at a time. A call made while another call on the same object runs raises `RuntimeError`, and the running call is not affected | The state stays whole, and the mistake is seen at once |
+| `getstate()` and `from_state()` save and restore the LZW, LZX, BCJ2, filter and ZipCrypto objects. Fed again from `total_in`, the new object gives the bytes that follow `total_out`. A state from another kernel or revision, or a damaged one, is refused, and an LZW, LZX or BCJ2 decoder that holds a decode error has none to give (`ValueError`). BCJ2 has no `copy()`, and takes its four streams again | It is what a seek point inside a compressed stream needs. Two copies of a BCJ2 decoder would share their input streams |
+| `KERNELS` gives each kernel a revision, raised by every change in its output, its errors or its saved state. Changed arguments or error classes get a new key, and before 1.0 no key is removed and no revision goes down | archivey and the package are upgraded apart, and each has to know what the other does (§2.5) |
 | The version is in `Cargo.toml` alone, and a `speedups-vX.Y.Z` tag that does not match it stops the release. Every wheel passes the package's tests on its own platform before the upload | A wheel cannot be replaced once it is on PyPI |
 
 ## 1. Shape
@@ -225,8 +228,6 @@ panic in the child comes back as `ChildPanic`, which `is_panic` counts as a pani
 - **BCJ2 decodes as its twin.** The child protocol carries one input stream, and BCJ2
   reads four. Until the protocol carries four, the switch gives the twin under
   `isolated`.
-- **LZFSE and LZVN decode as their twins.** The child cannot run them yet, so under
-  `isolated` their switches give the twins.
 - **CRC-16, CRC-32C and ZipCrypto stay in the caller's process** under every setting, as
   checksums and AES decryption do. They take no part in decoding a compressed stream.
 - **LZO takes a child for each block.** LZO1X is a one-shot call, so each SquashFS or
@@ -340,7 +341,7 @@ with the twin directly, messages included.
 | Symptom | Where it lives |
 | --- | --- |
 | `CorruptionError` whose cause is a `PanicException`. | **archivey.** A missed check in a kernel. The object refuses every later call. Fix it in Rust, and add the input to the parity tests. |
-| Under `NATIVE_DECODERS`, a 7z with BCJ2, or a DMG with LZFSE, decodes no faster with the package. | **archivey.** BCJ2, LZFSE and LZVN decode as their twins there (§2.4). |
+| Under `NATIVE_DECODERS`, a 7z with BCJ2 decodes no faster with the package. | **archivey.** BCJ2 decodes as its twin there (§2.4). |
 
 ## 5. Decisions
 
@@ -367,9 +368,6 @@ with the twin directly, messages included.
 
 - **BCJ2 in the decoder child.** It needs the child protocol to carry four input
   streams. Until then, `NATIVE_DECODERS` gets the Python speed for BCJ2.
-- **LZFSE and LZVN in the decoder child.** They are one-shot calls like LZO1X, so the
-  child can carry them; it does not yet. Until then, `NATIVE_DECODERS` gets the Python
-  speed for them.
 
 ## 7. Verify
 

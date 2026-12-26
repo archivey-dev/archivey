@@ -124,9 +124,9 @@ class ProcessIsolation(Enum):
     A decoder in a child process whose process crashes raises
     :class:`~archivey.CorruptionError`; one killed from outside raises
     :class:`~archivey.exceptions.ResourceUnavailableError` (SIGKILL, most often the
-    out-of-memory killer) or :class:`~archivey.exceptions.ReadError`. Checksums and AES
-    decryption always run in the caller's process, and no setting bounds how long a
-    decoder takes.
+    out-of-memory killer) or :class:`~archivey.exceptions.ReadError`. Checksums, and AES
+    and ZipCrypto decryption, always run in the caller's process, and no setting bounds
+    how long a decoder takes.
     """
 
     KNOWN_CRASHES = "known_crashes"
@@ -151,8 +151,7 @@ class ProcessIsolation(Enum):
     inflate64, pyppmd, libbzip3, rapidgzip, compress-utils and archivey-speedups,
     including the trial decodes format detection runs. What archivey decodes in Python
     stays in the caller's process: LZO and Snappy without a package for them, and 7z's
-    BCJ2 and Apple's LZFSE and LZVN, where archivey-speedups is not used under this
-    setting.
+    BCJ2, for which archivey-speedups is not used under this setting.
 
     Each open decoder has a process of its own, and processes are reused for later
     decoders. Measured on one Linux machine

@@ -70,5 +70,5 @@ no denser than it found it**, and preferably thinner where tests already exist.
 - Pair workflow: [`../pair-workflow.md`](../pair-workflow.md)  
 - Adoption crib (historical):
   [`2026-09-pair-workflow-adoption.md`](../history/2026-09-pair-workflow-adoption.md)  
-- Spec density (schema): [`../../openspec/schemas/library/README.md`](../../openspec/schemas/library/README.md)  
+- Spec density (schema): the `library` schema's README, removed on 2026-12-26  
 - CONTRIBUTING §Working with the specs

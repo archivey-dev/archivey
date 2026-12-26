@@ -56,11 +56,8 @@ Archive a completed change in the experimental workflow.
 4. **Check that the rules are on their pages**
 
    Read the proposal's Rules That Change. Each rule must be on its handbook page or in
-   the user docs, with a test. For a change with delta specs (`schema: library`), do the
-   same for every requirement in `artifactPaths.specs.existingOutputPaths`: there are no
-   spec files, so the deltas are never applied. If a rule
-   is missing, name it and stop: writing it is part of finishing the change
-   (`CONTRIBUTING.md` §"Archiving an OpenSpec change").
+   the user docs, with a test. If a rule is missing, name it and stop: writing it is
+   part of finishing the change (`CONTRIBUTING.md` §"Archiving an OpenSpec change").
 
 5. **Perform the archive**
 

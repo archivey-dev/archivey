@@ -55,8 +55,7 @@ Implement tasks from an OpenSpec change.
 4. **Read context files**
 
    Read every file path listed under `contextFiles` from the apply instructions output.
-   The files depend on the schema being used: `plan` has a proposal, a design and tasks,
-   and `library` has delta specs too.
+   The `plan` schema has a proposal, a design and tasks.
 
 5. **Show current progress**
 

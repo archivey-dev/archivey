@@ -34,12 +34,12 @@
   in-process under every setting, next to checksums and AES)
 - [x] 2.6 `dev-docs/library-analysis.md`: the per-codec choice and the new LZO order;
   the dependency-audit guard that checks extras against `src/` imports (`tests/test_extras_imported.py`)
-- [x] 2.7 Kernels in the decoder child under `NATIVE_DECODERS`: one-input kernels
+- [~] 2.7 Kernels in the decoder child under `NATIVE_DECODERS`: one-input kernels
   through the existing protocol, BCJ2 with four inputs; panic in the child -> caller's
   `CorruptionError`; no child can start -> the Python twin in-process; tests for each
   scenario row
   **Done** for every kernel but BCJ2, which still decodes with its Python twin there
-  (`internal/kernels/child.py`), as LZFSE and LZVN do. Their part changes only the speed
+  (`internal/kernels/child.py`). That part changes only the speed
   of a setting that is not the default, so it is tracked for later
 - [x] 2.8 One kernel API (D4a): a Python twin per kernel with the package's API, one
   switch per kernel in `internal/kernels`, call sites that never name the package, and
@@ -53,7 +53,7 @@
   **Done:** the parity job, and on the same pull requests archivey's tests of the code
   that uses the kernels. The full suite runs with the
   kernels on since `[recommended]` brings the package, which CI installs
-- [x] 3.3 clippy, fmt, cargo-deny; atheris targets on the kernels in the nightly fuzz
+- [~] 3.3 clippy, fmt, cargo-deny; atheris targets on the kernels in the nightly fuzz
   job
   **Done:** clippy, fmt and `cargo test`. cargo-deny and targets that
   call the kernels directly are tracked for later

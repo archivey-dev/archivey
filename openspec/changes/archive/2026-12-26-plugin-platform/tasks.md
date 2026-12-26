@@ -336,7 +336,7 @@
   installed, 19 ms of it the search, once in a process. First RPM: 100 ms, and 178 ms in
   the crowded one, where the check that no other distribution has the package's name
   reads every file list)
-- [x] 3.9c The CI rule of R18: which jobs a core change and a package change run,
+- [~] 3.9c The CI rule of R18: which jobs a core change and a package change run,
   with the edges read from the manifests' `speedups` lists and each package's test
   dependency group; a package's tests run with core, the package and that group
   only; skipped jobs report success; the nightly and pre-release full matrix
@@ -351,7 +351,7 @@
   lands: an installed package's probe runs by default, a plugin is trusted code like
   any dependency, the pure-Python claim covers archivey's own packages, and
   `FormatPolicy.COMMON` is the setting for files you did not make
-- [x] 3.10 A session that did not work on the migration writes the guide's indexed
+- [~] 3.10 A session that did not work on the migration writes the guide's indexed
   example from the guide alone; its unchanged wheel is tried against the next minor.
   Written 12-22: the plugin works, and the guide's gaps it found are filled. The same
   wheel against the next minor needs that minor, so it is tracked for 0.8
@@ -361,15 +361,15 @@
 
 ## 4. Services, pulled by the reader that needs them
 
-- [x] 4.1 Codec entries: names, method namespaces with vacant and occupied slots, the
+- [~] 4.1 Codec entries: names, method namespaces with vacant and occupied slots, the
   stream facet. *Done:* `[[codec]]` and `[[method]]` in the manifest, and the place core
   keeps for a codec that leaves it (`CodecEntry.package`). *Dropped until somebody needs it, and
   additive then:* an outside package binding a vacant method number of ZIP or 7z
-- [x] 4.2 Eligibility before priority: a second implementation runs only when the
+- [~] 4.2 Eligibility before priority: a second implementation runs only when the
   name's owner lists it or the caller selects it; the provider that ran is in
   `BackendUse`. *Dropped until somebody needs it, and additive then:* nothing adds a
   second implementation, and a manifest that claims a taken codec is refused
-- [x] 4.3 Tests: a vacant slot with and without its provider; an unrelated
+- [~] 4.3 Tests: a vacant slot with and without its provider; an unrelated
   distribution claiming a higher priority for a stock method; a test wheel that
   the name's owner lists, and its fallback; an allow-list keeps its decoder set
   (what 4.1 and 4.2 built is tested; the rest was dropped with them)
@@ -416,7 +416,7 @@
     (maintainer ruling, 2026-12-23), from a list a test holds, with a test that runs the
     oldest 0.7 package against the newest archivey 0.7
     (`scripts/ci/check_format_packages.py`, from the second 0.7 release on)
-- [x] 5.1b (Not built here: for 0.8, and tracked there.) Public names for the salvage search, for where an archive
+- [ ] 5.1b (Not built here: for 0.8, and tracked there.) Public names for the salvage search, for where an archive
   behind a stub starts in the file (LHA's, ARJ's and CAB's messages name file offsets),
   for whether a byte after it is the program's (CAB), for a taken range whose bytes the
   reader also follows (`internal.watched_take`, makeself's digests), for a codec to say
@@ -475,7 +475,7 @@
 
 ## 6. Afterwards
 
-- [x] 6.1 Remove the aliases one release later (not built here: for 0.8, and tracked
+- [ ] 6.1 Remove the aliases one release later (not built here: for 0.8, and tracked
   there)
 - [x] 6.2 Rewrite `docs/adding-a-format.md` against the settled contract
 - [x] 6.3 `openspec validate --strict plugin-platform`

@@ -86,7 +86,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       # Stdlib-only script, so no uv sync — the runner's python3 is enough.
-      - name: Assert no spec prose refers to "this change"
+      - name: Assert the spec files stay gone
         run: python3 scripts/checks/check_openspec_self_reference.py
 
   # AGENTS.md: no internal-tracker URL in the repository. Here rather than in ci.yml,
