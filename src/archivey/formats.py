@@ -117,7 +117,6 @@ from archivey.internal.pe_resources import ProgramResources
 from archivey.internal.plugin_errors import codec_plugin_error
 from archivey.internal.reader_state import closed_reader_error
 from archivey.internal.resource_usage import ResourceUsageRecorder
-from archivey.internal.salvage import WalkSalvage
 from archivey.internal.streams.blocks import BlockStream
 from archivey.internal.streams.streamtools import ensure_bufferedio
 from archivey.internal.timestamps import dos_to_datetime, unix_to_datetime
@@ -159,6 +158,7 @@ __all__ = [
     "ForwardStream",
     "FrameCheck",
     "Hasher",
+    "HeaderSearch",
     "IndexedFormatHandler",
     "IndexedReader",
     "Magic",
@@ -177,12 +177,14 @@ __all__ = [
     "ReaderContext",
     "ReaderSource",
     "RestartableDecompressor",
+    "SalvageWalk",
     "SequentialFormatHandler",
     "SequentialReader",
     "SpanningCheck",
     "StoredMetadata",
     "StreamChecksumError",
     "TimeField",
+    "WatchedTake",
     "block_stream",
     "buffered_stream",
     "collision_key",
@@ -604,13 +606,12 @@ class ReaderSource:
     open at the same time do not move each other.
     """
 
-    # Where this source's byte 0 sits in the file: nonzero only for a built-in format
-    # read behind a self-extracting stub, whose reader sees the archive alone. Errors
-    # name file offsets (``sfx.file_offset``), so they point where a hex editor shows
-    # the bytes. Set by archivey only; a plugin's source always starts the file.
+    # Where this source's byte 0 sits in the file: nonzero for a format read behind a
+    # self-extracting stub, whose reader sees the archive alone (:meth:`file_offset`).
+    # Set by archivey only.
     _origin: int = 0
-    # The resources of the program at the file's start, for the reader of a built-in
-    # format stored in one (``sfx.data_after_program``). Set by archivey only.
+    # The resources of the program at the file's start, for the reader of a format
+    # stored in one (:meth:`first_nonzero`). Set by archivey only.
     _program: ProgramResources | None = None
     # Tells archivey that ``[start, end)`` of this source is read next, so a remote
     # source fetches the span in one request (``ArchiveSource.will_read``). Set by
@@ -716,8 +717,22 @@ class ReaderSource:
                 part.close()
             raise
 
+    def file_offset(self, offset: int) -> int:
+        """``offset`` in this source as an offset in the file, for an error message.
+
+        They differ when the archive sits behind a self-extracting stub: the reader
+        then sees the archive alone, and a person reads the file from its first byte.
+        A message that names a place in the file names this one, as archivey's own
+        messages do. Every other offset the reader gives or takes stays the source's.
+        """
+        return self._origin + offset
+
     def first_nonzero(
-        self, start: int, length: int = DEFAULT_TRAILING_SCAN
+        self,
+        start: int,
+        length: int = DEFAULT_TRAILING_SCAN,
+        *,
+        archive_end: int | None = None,
     ) -> int | None:
         """The position in the source of the first non-zero byte at or after
         ``start``, or ``None`` when every byte up to ``length`` bytes past ``start``,
@@ -730,12 +745,28 @@ class ReaderSource:
         archivey's own readers report them, with an
         :class:`~archivey.diagnostics.ArchiveEofContext` whose ``expected_marker`` is
         ``"zeros_to_eof"``. The scan reads in bounded chunks.
+
+        ``archive_end`` is where the archive ends, for a format that a Windows
+        self-extractor holds as one of its resources (CAB): more of the program then
+        follows the archive, and its bytes are not trailing data. With it, a byte that
+        belongs to the program is passed over. It changes nothing for an archive that
+        is not inside such a program.
         """
         from archivey.internal.trailing_scan import first_nonzero_offset
 
         with self.view(start) as view:
             found = first_nonzero_offset(view, limit=length)
-        return None if found is None else start + found
+        if found is None:
+            return None
+        found += start
+        if archive_end is not None and self._program is not None:
+            after = self._program.data_after(
+                self._origin + archive_end, self._origin + found, in_section=True
+            )
+            found = None if after is None else after - self._origin
+            if found is not None and found >= start + length:
+                return None
+        return found
 
     @property
     def max_read_hints(self) -> int:
@@ -983,11 +1014,31 @@ class ForwardStream:
         seek(offset)
         self._offset = offset
 
-    def _take_watched(
-        self, n: int, update: Callable[[bytes], object], *, unread: int
-    ) -> tuple[BinaryIO, Callable[[], None]] | None:
-        """:func:`archivey.internal.watched_take.take_watched`, which says what it
-        does."""
+    def take_watched(
+        self, n: int, update: Callable[[bytes], object], *, unread: int = 0
+    ) -> WatchedTake | None:
+        """:meth:`take`, for a reader that also needs the bytes itself, to check a
+        digest over an inner archive as stored (makeself): ``update`` is called with
+        them, each once and in order, as they are read.
+
+        Wrapping what :meth:`take` returns would give the reader the bytes too, but
+        :meth:`ReaderContext.open_nested` would then read the wrapper forward only.
+        Through this, the inner archive keeps the random access it has over a
+        :meth:`take`. Hand it :attr:`WatchedTake.stream`, and call
+        :meth:`WatchedTake.finish` once the inner archive is read.
+
+        ``unread`` steps back over that many bytes first, ones the walk read while it
+        looked for the end of a header.
+
+        ``None``, with the stream left where it was, when the bytes cannot be read
+        twice (a pipe, a streaming open, decoded bytes) or the archive ends inside
+        them: use :meth:`take` then, with a wrapper that follows the bytes.
+        """
+        if n < 0 or unread < 0:
+            raise ValueError(
+                "ForwardStream.take_watched() takes sizes of 0 or more, got "
+                f"{n} and unread={unread}"
+            )
         self._check_not_handed_off()
         # Before the offset is read: the last take()'s bytes are behind it only now.
         self._end_take()
@@ -1025,7 +1076,7 @@ class ForwardStream:
                     f"inside the {n} bytes at offset {start}"
                 )
 
-        return data, finish
+        return WatchedTake(data, finish)
 
     def _skip_later(self, n: int) -> None:
         """Count ``n`` bytes as skipped, and skip them only before the next read,
@@ -1053,13 +1104,32 @@ class ForwardStream:
             )
 
 
-# One read of ``_take_watched``'s ``finish``.
+# One read of ``WatchedTake.finish``.
 _WATCH_READ = 256 * 1024
+
+
+class WatchedTake:
+    """What :meth:`ForwardStream.take_watched` returns. archivey makes it."""
+
+    __slots__ = ("_finish", "stream")
+
+    stream: BinaryIO
+    """The bytes, to hand :meth:`ReaderContext.open_nested`."""
+
+    def __init__(self, stream: BinaryIO, finish: Callable[[], None]) -> None:
+        self.stream = stream
+        self._finish = finish
+
+    def finish(self) -> None:
+        """Give ``update`` the bytes it has not had: those nothing read, and those read
+        out of order. Call it once the inner archive is read, before the walk reads on.
+        ``TruncatedError`` when the archive ends inside them."""
+        self._finish()
 
 
 class _TakeWatch:
     """Gives ``update`` every byte of a taken range once, in order, as reads reach
-    it (``ForwardStream._take_watched``). ``seen`` is the offset it is up to. A read
+    it (``ForwardStream.take_watched``). ``seen`` is the offset it is up to. A read
     past it leaves a gap, which waits for a later read or for ``finish``."""
 
     __slots__ = ("_update", "seen")
@@ -1087,7 +1157,7 @@ class _TakenBytes(io.BufferedIOBase):
         self.end = forward.offset + n
         # Set once the walk moved past these bytes: a read then is a plugin bug.
         self.ended = False
-        # What follows the reads of these bytes (``ForwardStream._take_watched``).
+        # What follows the reads of these bytes (``ForwardStream.take_watched``).
         self.watch: _TakeWatch | None = None
 
     @override
@@ -1171,7 +1241,7 @@ class _TakenView(io.BufferedIOBase):
         self, view: BinaryIO, end: int, size: int, watch: _TakeWatch | None = None
     ) -> None:
         self._view = view
-        # What follows the reads (``ForwardStream._take_watched``), told each one's
+        # What follows the reads (``ForwardStream.take_watched``), told each one's
         # offset in the walk's stream.
         self._watch = watch
         self.end = end
@@ -1380,10 +1450,9 @@ class ReaderContext:
     # ``None``. Internal, set by the adapter.
     _listing_draw: Callable[[int], None] | None = None
     # ``_salvage(stream)`` gives the salvage search of the layer ``stream`` reads
-    # (``internal.salvage.WalkSalvage``), or ``None`` when the reader does not
-    # salvage or reads that layer forward only. Internal, set by the adapter; not
-    # for plugins.
-    _salvage: Callable[[ForwardStream], WalkSalvage | None] | None = None
+    # (:meth:`salvage`), or ``None`` when the reader does not salvage or reads that
+    # layer forward only. Internal, set by the adapter.
+    _salvage: Callable[[ForwardStream], SalvageWalk | None] | None = None
     # What :meth:`read_tail` calls. Internal, set by the adapter of a sequential reader.
     _read_tail: Callable[[int], bytes | None] | None = None
     # What :meth:`charge_retained_metadata` calls. Internal, set by the adapter.
@@ -1426,6 +1495,9 @@ class ReaderContext:
         # Decodes stored paths that are not UTF-8. A built-in reader that decodes its
         # names itself (ISO) uses it directly.
         self._names = NameFallback(encoding)
+        # Stands for this reader where a decoder child is kept for its next block
+        # (:meth:`inflate`). A bare object: an idle child holds on to it.
+        self._inflate_key = object()
         self._charge_key_derivation = charge_key_derivation
         # The open reader's resource-usage recorder, for a built-in reader that checks
         # a declared allocation itself (``check_decoder_memory``), or that calls a
@@ -2328,6 +2400,61 @@ class ReaderContext:
             )
         return decode(data, method, max_size, one_stream)
 
+    @_while_open
+    def inflate(
+        self,
+        data: bytes,
+        max_size: int,
+        *,
+        wbits: int = 15,
+        dictionary: bytes | None = None,
+    ) -> tuple[bytes, bool]:
+        """The first ``max_size`` bytes that ``data`` inflates to, and whether the
+        deflate stream ended there. Bytes after its end are ignored.
+
+        For a small deflate block a reader decodes itself: a compressed header or table,
+        or a block that continues the one before it (CAB's MSZIP), which
+        :meth:`decompress_block` cannot decode. Call this rather than ``zlib``: under
+        ``ProcessIsolation.NATIVE_DECODERS`` the caller is promised that no native
+        decoder reads archive data in its own process, and zlib is one.
+
+        ``wbits`` is as for ``zlib.decompressobj``: 15 for a zlib stream, -15 for raw
+        deflate. ``dictionary`` is the output the block may refer back to, its last
+        32 KiB at most.
+
+        ``CorruptionError`` on damaged data. The result is held in memory, so
+        ``max_size`` is the caller's to bound; it counts against no limit until the
+        bytes are returned to a caller or given to :meth:`charge_listing_decoded`.
+        """
+        if type(max_size) is not int or max_size < 1:
+            raise PluginError(
+                f"inflate() takes a max_size of 1 or more, not {max_size!r}"
+            )
+        from archivey.internal.block_inflate import inflate_block
+
+        return inflate_block(
+            self._config.process_isolation,
+            data,
+            max_size,
+            wbits=wbits,
+            dictionary=dictionary,
+            stream=self._inflate_key,
+        )
+
+    @_while_open
+    def salvage(self, stream: ForwardStream) -> SalvageWalk | None:
+        """The search past damage in what ``stream`` reads, for a walk that can go on
+        after it, or ``None``.
+
+        Call it from :meth:`SequentialReader.walk`, once for each stream the walk reads,
+        before its first header. ``None`` means to read as if there were no such search:
+        the caller did not set ``ArchiveyConfig.salvage``, the handler does not say
+        :attr:`SequentialFormatHandler.supports_salvage`, or ``stream`` reads forward
+        only.
+        """
+        search = self._salvage
+        return search(stream) if search is not None else None
+
 
 class FormatReader(ABC):
     """One open archive. Subclass :class:`IndexedReader` or :class:`SequentialReader`,
@@ -2600,6 +2727,11 @@ class SequentialFormatHandler(FormatHandler):
         raises from the first step of :meth:`SequentialReader.walk`, which archivey
         takes when it opens the archive."""
 
+    supports_salvage: ClassVar[bool] = False
+    """Whether the reader's walk goes on past damage when the caller sets
+    ``ArchiveyConfig.salvage`` (:meth:`ReaderContext.salvage`). When ``False``, an open
+    with that setting reads as without it and reports ``SALVAGE_UNAVAILABLE``."""
+
 
 def register_format(
     handler: type[IndexedFormatHandler | SequentialFormatHandler],
@@ -2810,6 +2942,122 @@ class RestartableDecompressor(Decompressor, Protocol):
         such blocks at once, and a block reported while 64 are held is not kept on
         that pass. A block whose ``output_offset`` is past the output its stream ends
         with raises ``PluginError`` when the stream ends."""
+        ...
+
+
+@dataclass(frozen=True)
+class HeaderSearch:
+    """How :meth:`SalvageWalk.search` recognises a header of the format."""
+
+    find_header: Callable[[bytes, int, int], int | None]
+    """``find_header(window, start, stop)`` returns the index in ``window`` of the first
+    header at or after ``start`` and before ``stop`` that passes the format's own
+    checks, or ``None``. The headers it may return start at ``start``, ``start + step``,
+    ``start + 2 * step`` and so on; another index raises ``PluginError``. It looks at
+    the bytes it is given and nothing else. ``window`` holds ``max_header_size - 1``
+    bytes after ``stop`` where the archive has them, so a header that does not fit in it
+    is cut
+    off and does not pass."""
+
+    step: int
+    """The distance between the places a header can start: 4 for a CPIO archive, 2 for
+    ar, 1 when it can start anywhere."""
+
+    max_header_size: int
+    """The most bytes :attr:`find_header` looks at from a header's start; at least
+    :attr:`step`."""
+
+    unaligned: HeaderSearch | None = None
+    """With a :attr:`step` above 1, the same search at every byte. archivey uses it after
+    damage in a compressed archive, where the lost bytes have no known size, so the
+    next header can start anywhere. ``None``: such data is searched at the step."""
+
+    next_header: Callable[[bytes], int | None] | None = None
+    """Given a header the search accepts, how far after its start the next one starts, or
+    ``None`` when its sizes do not say. Two headers in a row confirm where archivey may
+    start decoding again after damage in a compressed archive."""
+
+    def __post_init__(self) -> None:
+        if not 1 <= self.step <= self.max_header_size:
+            raise PluginError(
+                f"HeaderSearch needs 1 <= step <= max_header_size, got step={self.step} "
+                f"and max_header_size={self.max_header_size}"
+            )
+
+
+class SalvageWalk(Protocol):
+    """The search past damage in the data one :class:`ForwardStream` reads, as
+    :meth:`ReaderContext.salvage` gives it. archivey makes it.
+
+    A walk that meets a ``CorruptionError`` keeps the first one, searches for the next
+    header from where the damaged one started, lists what it finds, and in the end
+    raises the error it kept. Every member listed after the damage goes through
+    :meth:`found` first. An error for which :func:`~archivey.formats.is_callback_error`
+    is true is not damage: raise it unchanged.
+
+    archivey keeps the limits of ``SalvageLimits`` and reports what the search skipped.
+    Offsets are those of the stream (:attr:`ForwardStream.offset`).
+    """
+
+    @property
+    def lost_start(self) -> bool:
+        """Whether the format came from ``format=`` or the file's name, not from its
+        first bytes. A walk that finds no magic at offset 0 then searches from there,
+        rather than refusing the file."""
+        ...
+
+    def search(self, search: HeaderSearch, *, start: int, base: int = 0) -> int | None:
+        """The offset of the next header at or after ``start``, or ``None`` when there is
+        none or the caller's limit stopped the search. The stream does not move:
+        :meth:`seek` to the header.
+
+        Headers are looked for at ``base``, ``base + search.step`` and so on: ``base``
+        is 0, or the offset of a header known to be right (:meth:`alignment_of`). When
+        the walk cannot use the header found, it searches again from the same offset,
+        which is not found twice. After a header that nothing confirms, it searches from
+        the
+        header's offset plus 1."""
+        ...
+
+    def seek(self, offset: int) -> None:
+        """Move the stream to ``offset``, back or forward."""
+        ...
+
+    def read_at(self, offset: int, n: int) -> bytes:
+        """Up to ``n`` bytes from ``offset``, without moving the stream: to see whether
+        the header after a member's data confirms the member. Empty past the end, and
+        where damage or a limit stops the decoding."""
+        ...
+
+    def holds(self, end: int) -> bool:
+        """Whether the data reaches ``end``. A header found after damage whose member would
+        end later is not listed: reading it would end the pass."""
+        ...
+
+    def alignment_of(self, offset: int) -> int | None:
+        """The ``base`` for later searches, from a header at ``offset`` that the walk
+        trusts. ``None`` when the bytes lost before it have no known size: keep the
+        ``base`` there was."""
+        ...
+
+    def found(
+        self,
+        member: ArchiveMember,
+        *,
+        offset: int,
+        confirmed: bool,
+        unchecked: tuple[str, ...] = ("position",),
+        searched: bool = True,
+        held: bool = False,
+    ) -> None:
+        """Report ``member`` as ``MEMBER_FOUND_BY_SCAN``, just before the walk yields it.
+
+        ``offset`` is its header's. ``confirmed`` says that something after its data
+        agrees with its size, such as another header; the walk goes on inside the
+        data of a member that is not confirmed. ``unchecked`` names what nothing
+        checked, as ``SalvageScanContext.unchecked`` lists it. ``searched`` is ``False``
+        for a member the walk reached by going on from one that a search found.
+        ``held`` is for a member read before the damage and kept back until now."""
         ...
 
 
@@ -3275,6 +3523,14 @@ class CodecHandler(ABC):
     :attr:`requires` does. A :attr:`native` object built with
     ``call.native(optional=True)`` gets those it may use. Do not list a module of
     :attr:`requires` here."""
+
+    checks_before_output: ClassVar[bool] = False
+    """Whether every byte the decompressor returns has already passed a checksum: it
+    decodes a block, checks it, and only then returns its bytes (bzip3). A member whose
+    bytes all come from such blocks is verified even when the stream is damaged
+    elsewhere, and a salvage search trusts the offsets of the bytes before the damage.
+    :attr:`checks_content`, which has to be ``True`` too, promises less: that the check
+    comes before the end."""
 
     holds_back_errors: ClassVar[bool] = False
     """Whether the decompressor, on bad data, first returns every good byte before

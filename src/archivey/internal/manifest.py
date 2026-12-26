@@ -48,7 +48,7 @@ from archivey.types import (
     StreamFormat,
 )
 
-API_VERSION = (1, 0)
+API_VERSION = (1, 1)
 """The plugin interface this archivey offers, as ``(major, minor)``. It has numbers of
 its own: within a major it only grows, and a minor counts what was added. A manifest's
 ``api = "1.2"`` runs on major 1 from minor 2."""
@@ -329,6 +329,8 @@ def _format(
         raise fields.error(
             "non_seekable_reason", "is for a format that is not sequential"
         )
+    if entry.salvage and not sequential:
+        raise fields.error("salvage", "is for a sequential format")
     return entry
 
 

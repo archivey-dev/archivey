@@ -52,8 +52,8 @@
   `seek_index` for its header walk, its decoder from `call.native()`
   (`bz3.backends:BZ3Decompressor`, `native_isolation = "known_crashes"`, the binding's
   `ValueError` as `NativeError`), its memory check on `CodecCall.check_decoder_memory`;
-  it still sets the decoder's `checks_output`, which no public name documents yet
-  (5.1b). `CodecHandler.speedups` and `CodecCall.native(optional=True)` are public (davi
+  it still sets the decoder's `checks_output`, which no public name documented until
+  5.1b. `CodecHandler.speedups` and `CodecCall.native(optional=True)` are public (davi
   12-14): `None` when no speed-up module can run, else the object built with
   `libraries=`; a missing one is listed in `faster_with`; core's table entries keep
   their own `missing_speedups` reports. Snappy is done: `SnappyHandler` with three
@@ -409,14 +409,17 @@
     (maintainer ruling, 2026-12-23), from a list a test holds, with a test that runs the
     oldest 0.7 package against the newest archivey 0.7
     (`scripts/ci/check_format_packages.py`, from the second 0.7 release on)
-- [ ] 5.1b For 0.8, not 0.7: public names for the salvage search, for where an archive
+- [x] 5.1b For 0.8, not 0.7: public names for the salvage search, for where an archive
   behind a stub starts in the file (LHA's, ARJ's and CAB's messages name file offsets),
   for whether a byte after it is the program's (CAB), for a taken range whose bytes the
   reader also follows (`internal.watched_take`, makeself's digests), for a codec to say
   that damage in it shifts the bytes after (`salvage_segments._INEXACT_COUNTS`), and for
   a decoder to say it checks every byte it returns (bzip3's `checks_output`, which core
   reads by `getattr`), then archivey's own packages use public names only, and the list
-  of 5.1 goes (maintainer ruling, 2026-12-23)
+  of 5.1 goes (maintainer ruling, 2026-12-23). They are `ReaderContext.salvage` with
+  `HeaderSearch` and `SalvageWalk`, `ReaderContext.inflate`, `ReaderSource.file_offset`,
+  `first_nonzero(archive_end=)`, `ForwardStream.take_watched` and
+  `CodecHandler.checks_before_output`, in plugin API 1.1
 - [x] 5.1a With cpio: the two files of 1.7b on a core-only install, a full install and
   with the provider barred: detected the same in all three, read with the package and
   refused with the hint without it (`tests/test_hint_checks.py`). The package names no

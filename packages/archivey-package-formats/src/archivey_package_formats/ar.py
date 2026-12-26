@@ -29,9 +29,7 @@ Symbol tables are the linker's index, not files: the walk skips them, and the ar
 info says one was there. A *thin* archive (``!<thin>\\n``) stores only the names of
 files kept outside it and is refused.
 
-The reader is written against ``archivey.formats`` and archivey's public names, apart
-from the salvage search's (``archivey.internal.salvage``), which has no public name yet
-(``tests/test_plugin_modules_use_public_api.py`` lists what it may use). With
+The reader is written against ``archivey.formats`` and archivey's public names alone. With
 ``ArchiveyConfig(salvage=...)`` the walk searches past damage for the next header
 (``_search``). Handbook page:
 ``dev-docs/formats/ar.md``.
@@ -51,14 +49,16 @@ from archivey.exceptions import (
 )
 from archivey.formats import (
     ForwardStream,
+    HeaderSearch,
     Magic,
     MemberSpan,
     ReaderArchiveInfo,
     ReaderContext,
+    SalvageWalk,
     SequentialFormatHandler,
     SequentialReader,
+    is_callback_error,
 )
-from archivey.internal.salvage import HeaderSearch, WalkSalvage, walk_salvage
 from archivey.terminal import quoted
 from archivey.types import (
     ArchiveInfoExtra,
@@ -189,7 +189,7 @@ AR_HEADER_SEARCH = _search_at(2)
 _SEARCH_ANY_BYTE = _search_at(1)
 
 
-def ar_confirmed(salvage: WalkSalvage, after: int) -> bool:
+def ar_confirmed(salvage: SalvageWalk, after: int) -> bool:
     """Whether the header at ``after``, past a member's padded data, passes the
     search's check, or the archive ends there. A probe the decoding limits refuse
     reads as nothing, and the layer does not hold the bytes before ``after`` then
@@ -226,7 +226,7 @@ class ArReader(SequentialReader):
         # damage the walk met, where the next search starts, and the origin of the
         # candidate positions: 0, the first header found after a lost start, or
         # ``None`` while a lost start's search runs at every byte.
-        salvage = walk_salvage(self._context, stream)
+        salvage = self._context.salvage(stream)
         damage: CorruptionError | None = None
         search_from: int | None = None
         base: int | None = 0
@@ -235,7 +235,7 @@ class ArReader(SequentialReader):
         except CorruptionError as err:
             # Codec damage that ends the first stream segment before the magic: the
             # walk searches the later segments, at no assumed alignment.
-            if salvage is None or not salvage.ends_segment(err):
+            if salvage is None or is_callback_error(err):
                 raise
             damage = err
             search_from = 0
@@ -270,7 +270,7 @@ class ArReader(SequentialReader):
                 hit = self._search(salvage, stream, search_from, base, names)
                 search_from = None
                 if hit is None:
-                    raise salvage.ending(damage)
+                    raise damage
                 offset, entry = hit
                 # In the decoded stream's offsets: a segment's own offsets count from
                 # its first byte. A header in a segment of unknown decoded start
@@ -284,16 +284,14 @@ class ArReader(SequentialReader):
                     # Codec damage that ends a stream segment raises here.
                     raw = stream.read(HEADER_SIZE)
                 except CorruptionError as err:
-                    if salvage is None or not salvage.ends_segment(err):
+                    if salvage is None or is_callback_error(err):
                         raise
                     damage = damage or err
                     search_from = offset
                     continue
                 if not raw:
-                    if salvage is not None:
-                        if damage is not None:
-                            raise salvage.ending(damage)
-                        salvage.state.finish()
+                    if damage is not None:
+                        raise damage
                     return
                 try:
                     entry = self._entry(
@@ -304,7 +302,7 @@ class ArReader(SequentialReader):
                         salvage=salvage if damage is not None else None,
                     )
                 except CorruptionError as err:
-                    if salvage is None or not salvage.is_damage(err):
+                    if salvage is None or is_callback_error(err):
                         raise
                     # Damage: the walk searches on from the damaged header, and the
                     # pass ends in this error.
@@ -317,7 +315,7 @@ class ArReader(SequentialReader):
                     # reading it would end the pass in TruncatedError. The search
                     # goes on past this header.
                     assert salvage is not None
-                    search_from = salvage.after(offset)
+                    search_from = offset + 1
                     continue
             confirmed = True
             if damage is not None:
@@ -331,7 +329,7 @@ class ArReader(SequentialReader):
                 if not confirmed:
                     # The search goes on inside its data, past this header, which it
                     # must not find again.
-                    search_from = salvage.after(offset)
+                    search_from = offset + 1
                     base = base_before
             if confirmed:
                 # The one place a header's effects on the rest of the walk are
@@ -366,7 +364,7 @@ class ArReader(SequentialReader):
                 except CorruptionError as err:
                     # Codec damage in a compressed layer, at the pad: the walk
                     # searches on from the header it expected after the pad.
-                    if salvage is None or not salvage.ends_segment(err):
+                    if salvage is None or is_callback_error(err):
                         raise
                     damage = damage or err
                     search_from = pad_at + (entry.size & 1)
@@ -384,14 +382,14 @@ class ArReader(SequentialReader):
         offset: int,
         names: bytes | None,
         *,
-        salvage: WalkSalvage | None,
+        salvage: SalvageWalk | None,
     ) -> _Entry | None:
         """What the header ``raw`` at ``offset`` holds, the stream moved past what
         the walk reads of it: a member's data is left for archivey. It changes no
         state of the reader: the walk does, from what it returns (``_settle``).
 
         ``salvage`` is given past damage in salvage mode. The header is then
-        ``None`` when its data runs past the layer's end (``WalkSalvage.holds``),
+        ``None`` when its data runs past the layer's end (``SalvageWalk.holds``),
         checked before anything past the header is read, charged or kept, and also
         when it is a long-name or symbol table that the header after it does not
         confirm. And it keeps a GNU ``/123`` name whose table is not there, and takes
@@ -487,7 +485,7 @@ class ArReader(SequentialReader):
 
     def _search(
         self,
-        salvage: WalkSalvage,
+        salvage: SalvageWalk,
         stream: ForwardStream,
         start: int,
         base: int | None,
@@ -498,22 +496,21 @@ class ArReader(SequentialReader):
         past what the walk reads of it. ``None`` when none is found."""
         search = _SEARCH_ANY_BYTE if base is None else AR_HEADER_SEARCH
         while True:
-            result = salvage.search(search, start=start, base=base or 0)
-            if result.found is None:
+            at = salvage.search(search, start=start, base=base or 0)
+            if at is None:
                 return None
-            at = result.found
             salvage.seek(at)
             try:
                 entry = self._entry(
                     stream, stream.read(HEADER_SIZE), at, names, salvage=salvage
                 )
             except CorruptionError as exc:
-                if not salvage.is_damage(exc):
+                if is_callback_error(exc):
                     raise
-                start = salvage.rejected(at)
+                start = at
                 continue
             if entry is None:
-                start = salvage.rejected(at)
+                start = at
                 continue
             return at, entry
 
@@ -584,6 +581,7 @@ class ArHandler(SequentialFormatHandler):
     # A thin archive is claimed too, so that opening one says why it cannot be read.
     magic = (Magic(0, MAGIC), Magic(0, THIN_MAGIC))
     uses_encoding = True
+    supports_salvage = True
 
     @override
     def open_sequential(self, context: ReaderContext) -> ArReader:

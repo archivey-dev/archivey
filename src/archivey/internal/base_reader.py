@@ -746,8 +746,9 @@ def open_at_script_payload(
         left -= len(chunk)
 
 
-RefinementCheck: TypeAlias = Callable[[Callable[[int], bytes], str | None], bool]
-"""``check(peek, name)`` of :attr:`ReadBackend.MAGIC_REFINEMENTS`."""
+RefinementCheck: TypeAlias = Callable[..., bool]
+"""``check(peek, name, inflate=...)`` of :attr:`ReadBackend.MAGIC_REFINEMENTS`:
+``inflate`` decodes a deflate block where the caller's ``process_isolation`` says."""
 
 
 class ReadBackend(ABC):

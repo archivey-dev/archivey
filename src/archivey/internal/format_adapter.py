@@ -115,7 +115,6 @@ from archivey.internal.config import (
 )
 from archivey.internal.dataclass_copy import copy_with
 from archivey.internal.detection import INNER_CONTAINER_PROBE_BYTES
-from archivey.internal.detection_workspace import RefinementPeek, peek_isolation
 from archivey.internal.diagnostics_collector import DiagnosticCollector
 from archivey.internal.discovery import PluginRefusedError
 from archivey.internal.format_args import (
@@ -148,6 +147,7 @@ from archivey.internal.salvage import (
     SalvageState,
     WalkSalvage,
     emit_salvage_unavailable,
+    noting_search_limit,
     requesting_salvage,
 )
 from archivey.internal.salvage_segments import SalvageSegments, counts_exactly
@@ -2499,11 +2499,13 @@ class _Walk:
     data again (``_DataWalk``) is another, with views of its own. Each keeps the
     winners of the password requests it resolved (``winners``)."""
 
-    __slots__ = ("layer", "views", "winners")
+    __slots__ = ("layer", "salvages", "views", "winners")
 
     def __init__(self) -> None:
         self.layer: _Layer | None = None
         self.views: list[BinaryIO] = []
+        # The salvage search of each layer (``ReaderContext.salvage``).
+        self.salvages: list[WalkSalvage] = []
         # The password that won each request this walk resolved, by request key:
         # the walk's data so far was unlocked with these.
         self.winners: dict[tuple[object, ...], SavedWinner] = {}
@@ -3197,9 +3199,33 @@ class SequentialReaderAdapter(_PluginAdapter):
             try:
                 # It may also yield NeedsPassword requests, which every step takes
                 # through ``_walk_next`` and resolves before a span is seen.
-                return self._plugin_iter(self._sequential.walk(forward), "walk")
+                steps = self._plugin_iter(self._sequential.walk(forward), "walk")
+                return (
+                    self._ending_salvage(walk, steps)
+                    if self._salvage_mode.enabled
+                    else steps
+                )
             finally:
                 self._walk_step = None
+
+    def _ending_salvage(self, walk: _Walk, steps: Iterator[Any]) -> Iterator[Any]:
+        """``steps``, a walk's, with its salvage records finished where it ends: after
+        its last member, or in the damage error it raises, which then says whether
+        ``SalvageLimits.max_search_bytes`` stopped a search."""
+        try:
+            yield from steps
+        except CorruptionError as error:
+            if from_source_callback(error) or not walk.salvages:
+                raise
+            states = [salvage.state for salvage in walk.salvages]
+            for state in states:
+                state.finish()
+            stopped = next((state for state in states if state.limit_reached), None)
+            if stopped is None:
+                raise
+            raise noting_search_limit(stopped, error) from error.__cause__
+        for salvage in walk.salvages:
+            salvage.state.finish()
 
     def _random_access_layer(
         self,
@@ -3229,9 +3255,11 @@ class SequentialReaderAdapter(_PluginAdapter):
             walk, _Layer(view, shared, drawn=compressed), seekable=not compressed
         )
         if self._salvage_mode.enabled:
-            self._walk_salvages[layer.forward] = self._layer_salvage(
+            salvage = self._layer_salvage(
                 walk, layer, shared, stream_format, layer_name
             )
+            self._walk_salvages[layer.forward] = salvage
+            walk.salvages.append(salvage)
         return layer
 
     def _skip_data(self, forward: ForwardStream, n: int) -> None:
@@ -3797,7 +3825,7 @@ class SequentialReaderAdapter(_PluginAdapter):
         """Keep ``member``'s data range, so its segment's block checks can raise it.
 
         The walk lists a segment's files in data order, and a later segment's after
-        an earlier one's (a retry from a segment's first byte, ``WalkSalvage.rejected``,
+        an earlier one's (a retry from a segment's first byte, ``WalkSalvage._rejected``,
         comes before any file of that segment is listed), so each range goes at the
         end, as the TAR reader's do.
         """
@@ -5148,6 +5176,7 @@ def _unsaid(entry: HandlerEntry, said: HandlerEntry) -> list[str]:
                 entry.supports_password,
             ),
             ("uses_encoding", "encoding", said.uses_encoding, entry.uses_encoding),
+            ("supports_salvage", "salvage", said.salvage, entry.salvage),
             ("requires", "requires", said.requires, entry.requires),
             ("install_hint", "install_hint", said.install_hint, entry.install_hint),
             (
@@ -5201,13 +5230,6 @@ def register_found(
                 f"{who}: its signature 0x{data.hex()} at offset {offset} is "
                 f"{owner.display_name}'s"
             )
-    if entry.salvage:
-        # After the checks of its name and signatures, which no change to this key
-        # would pass. The search has no public name yet, so the claim would be false.
-        raise ArchiveyUsageError(
-            f"{who}: 'salvage' is for archivey's own packages, since the search it "
-            f"promises is not public"
-        )
     left_out: dict[str, ArchiveFormat] = {}
     for ext in entry.extensions:
         # ``.zoo``, or a pair made from it (``.zoo.gz``).
@@ -5335,6 +5357,20 @@ def _spelled(entry: HandlerEntry) -> tuple[ArchiveFormat, ...]:
     """What a plugin's format is called by: itself, and its compressed pairs."""
     pairs = compressed_formats(entry.format) if entry.sequential else ()
     return (entry.format, *pairs)
+
+
+def takes_keyword(function: Callable[..., object], name: str) -> bool:
+    """Whether ``function`` names a parameter ``name`` that can be passed by keyword,
+    which is how a plugin's function opts into an argument it need not take."""
+    try:
+        signature = inspect.signature(function)
+    except (TypeError, ValueError):
+        return False
+    parameter = signature.parameters.get(name)
+    return parameter is not None and parameter.kind in (
+        inspect.Parameter.KEYWORD_ONLY,
+        inspect.Parameter.POSITIONAL_OR_KEYWORD,
+    )
 
 
 def check_requires(name: str, requires: object) -> None:
@@ -5532,19 +5568,31 @@ def _refinement_check(
     kept for a package (``HandlerEntry.refines``)."""
     if not path:
         return None
-    check = _lazy(path, load)
+    loaded: list[Callable[..., object]] = []
+
+    def check(
+        peek: Callable[[int], bytes], name: str | None, *, inflate: Callable[..., Any]
+    ) -> bool:
+        """The check, imported at its first call, given ``inflate`` if it takes it."""
+        if not loaded:
+            loaded.append(cast("Callable[..., object]", load(path)))
+        if takes_keyword(loaded[0], "inflate"):
+            return bool(loaded[0](peek, name, inflate=inflate))
+        return bool(loaded[0](peek, name))
+
     if provider in (None, CORE_PROVIDER):
         return check
 
-    def quiet(peek: Callable[[int], bytes], name: str | None) -> bool:
+    def quiet(
+        peek: Callable[[int], bytes], name: str | None, *, inflate: Callable[..., Any]
+    ) -> bool:
         """An installed package's: one that fails says no, and the file stays the wider
         format, which the same package reads. What the source raises in ``peek`` is no
         failure of the check: it ends the detection. So an ``OSError`` that arrives here
         is the check's own (a data file its package lacks)."""
         with source_errors_out():
-            guarded = RefinementPeek(source_read(peek), peek_isolation(peek))
             try:
-                return bool(check(guarded, name))
+                return check(source_read(peek), name, inflate=inflate)
             except MemoryError:
                 raise
             except ResourceUnavailableError as exc:
@@ -5571,6 +5619,7 @@ def entry_of(handler: type[FormatHandler]) -> HandlerEntry:
         magic=tuple((m.offset, m.data) for m in handler.magic),
         probe=handler.probe,
         supports_password=bool(handler.supports_password),
+        salvage=sequential and bool(cast(Any, handler).supports_salvage),
         requires=tuple(handler.requires),
         install_hint=handler.install_hint,
         sequential=sequential,

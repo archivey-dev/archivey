@@ -38,9 +38,11 @@ from archivey import (
 )
 from archivey.cli import version_report
 from archivey.cli.main import main
+from archivey.config import SalvageLimits
 from archivey.core import list_known_formats, list_supported_formats
 from archivey.detection_cost import BALANCED_BUDGET
 from archivey.formats import (
+    API_VERSION,
     IndexedFormatHandler,
     Magic,
     ProviderInfo,
@@ -362,7 +364,6 @@ def _zoo_with(old: str, new: str) -> dict[str, str]:
         ('"zoo"', '"tar.gz"', "already names"),
         ('"5a4f4f500001"', '"504b0304"', "ZIP's"),
         ('"5a4f4f500001"', '"1f8b"', "GZ's"),
-        ('"zoo"', '"zoo"\nsalvage = true', "archivey's own packages"),
     ],
 )
 def test_what_a_plugin_cannot_have_refuses_the_format(
@@ -554,7 +555,7 @@ def test_an_incompatible_package_is_named_with_both_versions(site: Path) -> None
     _load()
     assert _provider().status is ProviderStatus.INCOMPATIBLE
     error = _refused_by_name()
-    for part in ("archivey-zoo 1.2", "7.2", "1.0"):
+    for part in ("archivey-zoo 1.2", "7.2", ".".join(map(str, API_VERSION))):
         assert part in str(error)
     # A policy may name the format, as one written where the package works does.
     config = _config(exclude={ZOO.container})
@@ -1008,6 +1009,48 @@ def test_the_guide_s_one_pass_reader_works_as_written() -> None:
         check_sample(FormatSample(data, "toys", content))
 
 
+SALVAGING = """
+from archivey import ArchiveFormat, ArchiveMember, MemberType
+from archivey.formats import MemberSpan, SequentialFormatHandler, SequentialReader
+
+
+class ZooReader(SequentialReader):
+    def __init__(self, context):
+        self._context = context
+
+    def walk(self, stream):
+        found = self._context.salvage(stream) is not None
+        stream.skip(6)
+        yield MemberSpan(ArchiveMember(type=MemberType.FILE, name=f"search={found}"), 5)
+
+
+class ZooHandler(SequentialFormatHandler):
+    format = ArchiveFormat("zoo")
+    supports_salvage = True
+
+    def open_sequential(self, context):
+        return ZooReader(context)
+"""
+
+
+@pytest.mark.parametrize("said", [True, False])
+def test_a_package_s_reader_salvages_where_its_manifest_says_so(
+    site: Path, said: bool
+) -> None:
+    manifest = ZOO_MANIFEST.replace("1.0", "1.1") + "sequential = true\n"
+    manifest += "salvage = true\n" if said else ""
+    files = zoo_package(manifest, {"zoo_plugin/reader.py": SALVAGING})
+    install(site, "archivey-zoo", files, points=POINT)
+    _load()
+    config = ArchiveyConfig(salvage=SalvageLimits())
+    if not said:
+        with pytest.raises(PackageNotInstalledError, match="salvage in the manifest"):
+            open_archive(io.BytesIO(DATA), config=config)
+        return
+    with open_archive(io.BytesIO(DATA), config=config) as archive:
+        assert archive.read("search=True") == b"hello"
+
+
 ZPKG = ArchiveFormat("zpkg")
 ZPKG_TABLE = """
 [[format]]
@@ -1056,6 +1099,27 @@ def test_a_refinement_that_needs_a_library_that_is_off_does_not_run(
     assert "zoo_plugin.check" not in sys.modules
     assert detect_format(io.BytesIO(ZPKG_DATA)).format == ZPKG
     assert "zoo_library" in sys.modules
+
+
+def test_a_refinement_that_names_inflate_is_given_it(site: Path) -> None:
+    """In a compressed file too. A check with two parameters is called with two."""
+    check = """
+def is_zpkg(peek, name, *, inflate):
+    try:
+        return inflate(peek(100)[6:], 4) == (b"ZPKG", False)
+    except CorruptionError:
+        return False
+"""
+    manifest = ZOO_MANIFEST + "sequential = true\n" + ZPKG_TABLE + "sequential = true\n"
+    module = "from archivey import CorruptionError\n" + check
+    files = zoo_package(manifest, {"zoo_plugin/check.py": module})
+    install(site, "archivey-zoo", files, points=POINT)
+    _load()
+    data = ZOO_MAGIC + zlib.compress(b"ZPKGhello")
+    assert detect_format(io.BytesIO(data)).format == ZPKG
+    assert detect_format(io.BytesIO(DATA)).format == ZOO
+    found = detect_format(io.BytesIO(gzip.compress(data)))
+    assert found.format == ArchiveFormat("zpkg", "gz")
 
 
 def test_a_refinement_is_asked_inside_a_compression_stream(site: Path) -> None:

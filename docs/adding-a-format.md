@@ -400,6 +400,15 @@ when it decodes a block; when the archive names one method for all its data (a
 SquashFS superblock's compressor), call `context.check_compression_allowed(method)` at
 open, so that the archive is refused when it opens.
 
+**A deflate block it does not take.** `context.inflate(data, max_size)` decodes a zlib
+stream, or raw deflate with `wbits=-15`, and returns `(output, ended)`: at most `max_size`
+bytes, and whether the stream ended there. Use it when bytes follow the stream, when you
+want only its start, or when each block refers back to the last one's output, which you
+pass as `dictionary` (CAB's MSZIP). Call it rather than `zlib` yourself: with
+`ProcessIsolation.NATIVE_DECODERS` the caller is promised that no native decoder, zlib
+included, reads archive data in their own process. It checks no limit, so bound
+`max_size` yourself.
+
 **Your own decoder.** For a method archivey does not decode, wrap the view in your
 library's decoder, or one of your own. archivey holds what the stream returns to
 `DecoderLimits.max_ratio`, as for any member, so your decoder needs no ratio check. Give the
@@ -561,24 +570,27 @@ class ToysReader(SequentialReader):
         self._context = context
 
     def walk(self, stream: ForwardStream) -> Iterator[MemberSpan]:
-        while True:
-            at = stream.offset
-            magic, code, name_len, length, crc = stream.read_struct(HEADER)
-            if magic != b"TS":
-                raise CorruptionError(f"no header at offset {at}")
-            if code == b"E":  # the end-of-archive header
-                return
-            kind = {b"F": MemberType.FILE, b"L": MemberType.SYMLINK}.get(code)
-            if kind is None:
-                raise CorruptionError(f"unknown member type {code!r} at offset {at}")
-            raw = stream.read_exact(name_len)
-            name, name_encoding = self._context.decode_name_and_encoding(raw)
-            member = ArchiveMember(
-                type=kind, name=name, raw_name=raw, name_encoding=name_encoding
-            )
-            digest = MemberDigest("crc32", crc.to_bytes(4, "big"))
-            yield MemberSpan(member, length, (digest,))
-            stream.skip(-length % 4)  # padding to four bytes
+        while (span := self._read_header(stream)) is not None:
+            yield span
+            stream.skip(-span.data_length % 4)  # padding to four bytes
+
+    def _read_header(self, stream: ForwardStream) -> MemberSpan | None:
+        at = stream.offset
+        magic, code, name_len, length, crc = stream.read_struct(HEADER)
+        if magic != b"TS":
+            raise CorruptionError(f"no header at offset {at}")
+        if code == b"E":  # the end-of-archive header
+            return None
+        kind = {b"F": MemberType.FILE, b"L": MemberType.SYMLINK}.get(code)
+        if kind is None:
+            raise CorruptionError(f"unknown member type {code!r} at offset {at}")
+        raw = stream.read_exact(name_len)
+        name, name_encoding = self._context.decode_name_and_encoding(raw)
+        member = ArchiveMember(
+            type=kind, name=name, raw_name=raw, name_encoding=name_encoding
+        )
+        digest = MemberDigest("crc32", crc.to_bytes(4, "big"))
+        return MemberSpan(member, length, (digest,))
 ```
 
 `ForwardStream` reads forward only. `read(n)` returns fewer bytes only at the end of the
@@ -631,6 +643,94 @@ the listing at open, calls `context.read_tail(n)`. It gives the last `n` bytes w
 moving the walk, or `None` where they cannot be reached cheaply: a pipe, a stream of
 unknown size, a stream whose seeks decode (a compressed member of another archive), or
 an archive inside a compression stream. So your reader must also work without them.
+
+### Going on past damage
+
+A caller who sets `ArchiveyConfig(salvage=SalvageLimits())` asks for the members after the
+damage too. A walk that can find its next header again offers that. Set
+`supports_salvage = True` on the handler (`salvage = true` in a package's manifest), and
+ask for the search with `context.salvage(stream)`. It is `None` when the caller did not
+ask, or when the walk reads an archive inside another one that can only be read once:
+then the walk raises on damage as before. Here is the reader above with the search:
+
+```python
+from archivey.formats import HeaderSearch, is_callback_error
+
+
+def find_header(window: bytes, start: int, stop: int) -> int | None:
+    at = window.find(b"TS", start, stop + 1)
+    while at >= 0:
+        if len(window) - at >= HEADER.size and window[at + 2 : at + 3] in (b"F", b"L", b"E"):
+            return at
+        at = window.find(b"TS", at + 1, stop + 1)
+    return None
+
+
+SEARCH = HeaderSearch(find_header, step=1, max_header_size=HEADER.size)
+
+
+class SalvagingToysReader(ToysReader):
+    def walk(self, stream: ForwardStream) -> Iterator[MemberSpan]:
+        salvage = self._context.salvage(stream)
+        damage: CorruptionError | None = None  # the first error, raised at the end
+        search_from: int | None = None
+        while True:
+            searched = search_from is not None
+            if search_from is not None:
+                found = salvage.search(SEARCH, start=search_from)
+                if found is None:
+                    raise damage
+                salvage.seek(found)
+                search_from = None
+            at = stream.offset
+            try:
+                span = self._read_header(stream)
+            except CorruptionError as error:
+                if salvage is None or is_callback_error(error):
+                    raise
+                damage, search_from = damage or error, at
+                continue
+            if span is None:  # the end-of-archive header
+                break
+            padding = -span.data_length % 4
+            if damage is not None:
+                end = stream.offset + span.data_length
+                if not salvage.holds(end):  # its data runs past the end
+                    search_from = at + 1
+                    continue
+                following = salvage.read_at(end + padding, HEADER.size)
+                confirmed = find_header(following, 0, 1) == 0
+                salvage.found(
+                    span.member, offset=at, confirmed=confirmed, searched=searched
+                )
+                if not confirmed:  # its sizes may be wrong: search inside its data
+                    search_from = at + 1
+            yield span
+            if search_from is None:
+                stream.skip(padding)
+        if damage is not None:
+            raise damage
+```
+
+- **Add, never change.** The members before the damage come first and are the same with
+  and without salvage, and the walk still ends in the first error. archivey keeps the
+  members it yielded, as it does for any walk that raises.
+- **`search()`** takes a `HeaderSearch`. Its `find_header(window, start, stop)` works on the
+  bytes it gets and nothing else. The stricter it is, the fewer false members the caller
+  sees. When headers sit on a boundary, give it as `step` (512 for a TAR, 4 for some CPIO
+  archives), with the same search at every byte as `unaligned`. After damage in a
+  compressed archive the lost bytes may have no known size, and archivey then searches at
+  every byte.
+- **Confirm what you find.** A header can pass by chance, inside the data of another
+  member. `salvage.read_at()` looks at what follows the member without moving the stream, and
+  `found(confirmed=...)` tells the caller whether it agreed. Call `found()` for every
+  member after the damage, just before you yield it.
+- **What archivey does.** It keeps the caller's `SalvageLimits`, reports the bytes a
+  search skipped (`ARCHIVE_REGION_SKIPPED`) and each member found (`MEMBER_FOUND_BY_SCAN`),
+  and reports `SALVAGE_UNAVAILABLE` for a format that does not support salvage. In a
+  compressed archive it finds where decoding can start again.
+- **A lost start.** `salvage.lost_start` is true when `format=` or the file's name chose
+  the format, not its first bytes. A walk that finds no magic then searches from 0.
 
 ### Inside a compression stream
 
@@ -757,6 +857,11 @@ def walk(self, stream: ForwardStream) -> Iterator[MemberSpan]:
   and yields the returned span. Its data is served from the bytes read, which count
   once toward `max_decoded_bytes`, not twice. Charge them with `charge_metadata`
   first.
+- **A digest over the inner archive as stored.** Wrapping the take to hash its bytes makes
+  it a stream archivey reads forward only. `stream.take_watched(size, digest.update)` gives
+  you the bytes and leaves the take as it is: hand `.stream` to `open_nested()`, and call
+  `.finish()` once the inner archive is read, which passes on the bytes nothing read. It
+  returns `None` when the source is read once: take the bytes and wrap them then.
 - **Cost.** Inner members are decoded data, so the rules of the next section hold: a
   pass reads them once, and `open()` of one afterwards walks the archive again to it.
   When `data` is what `stream.take()` returned and the source can seek, that walk is
@@ -1031,6 +1136,11 @@ Define it on the handler to cover `open()` too, where there is no reader yet. Th
 plugin's `translate_exception()` is also asked about anything the reader's returns
 `None` for, so a translation that needs nothing from the open archive is written once,
 on the plugin.
+
+A message that names a place in the file should say `source.file_offset(pos)` rather than `pos`.
+The two differ for an archive behind the program of a self-extracting file: the `ReaderSource`
+starts at the archive, and the person reading the message sees the whole file. archivey finds such
+archives only for the formats of its own packages today, so for yours they are equal.
 
 When a plugin breaks the interface itself, archivey raises
 `archivey.exceptions.PluginError`: a walk that yields something else than a
@@ -1590,7 +1700,9 @@ the data follows the rules of archivey's own codecs:
 `eof` must become true only once the decoder has returned all its output: while a
 `max_length` holds output back, it stays false, as in the standard library's
 decoders. A decoder that checks every byte against a checksum the format requires sets
-`checks_content`, which a stream's verification level reads. A format whose check is
+`checks_content`, which a stream's verification level reads. One that also checks each
+block before it returns any of it sets `checks_before_output` too: what it returned before some
+later damage is then verified too. A format whose check is
 optional per frame, as LZ4's content checksum is, sets `frame_check` instead: a
 `FrameCheck(head, judge)`, where `judge` gets each frame's first `head` bytes and answers
 `True` (the frame carries a check its decoder verifies), `False` (it carries none) or
@@ -2024,6 +2136,12 @@ encoding = true
 for the same major version and a minor version no higher than its own. A change that breaks plugins
 raises the major version, so a package that works keeps working until then.
 
+Ask for the lowest version that has what you use. `"1.0"` is archivey 0.7.0. `"1.1"` is
+archivey 0.8.0, and is for a package that uses one of these: `salvage`, a `refines` check's
+`inflate`, `ReaderContext.salvage()` and `inflate()`, `ReaderSource.file_offset()`,
+`first_nonzero(archive_end=)`, `ForwardStream.take_watched()`, or
+`CodecHandler.checks_before_output`.
+
 The other keys of a format are optional:
 
 | Key | Type | The handler's attribute |
@@ -2038,7 +2156,7 @@ The other keys of a format are optional:
 | `install_hint` | string | `install_hint` |
 | `non_seekable_reason` | string | `non_seekable_reason` |
 | `refines` | list of `{ format, check }` | No attribute |
-| `salvage` | boolean | No attribute. For archivey's own packages only: the reader searches past damage |
+| `salvage` | boolean | `supports_salvage`. For a `sequential` format only |
 
 `refines` is for a narrower format, whose files another format of your package would also match: a
 `.zoopkg` that is a `.zoo` archive with a certain first member. `format` names the wider one, which
@@ -2046,8 +2164,9 @@ has to come before it in the same manifest, and `check` is the path of a functio
 `(peek, name) -> bool`. `peek(end)` returns the first `end` bytes of the file, or fewer if it is
 short or can't seek, and `name` is the file's name or `None`. If both formats are `sequential`,
 the check also runs inside a compressed file (`.zoo.gz`), where `peek` returns at most the first 512
-decompressed bytes. It runs every time the wider format's
-signature matches, so keep what it reads small.
+decompressed bytes. A check that has to decode deflate data takes a third, keyword-only parameter
+named `inflate`, which works as `ReaderContext.inflate()` does. It runs every time the wider
+format's signature matches, so keep what it reads small.
 
 archivey goes by the manifest. The handler needs only `format`, and may leave the attributes in the
 table above at their defaults. If it does set one, the manifest has to say it too: archivey refuses

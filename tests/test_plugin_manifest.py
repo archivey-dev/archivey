@@ -82,6 +82,7 @@ def test_only_the_name_and_the_handler_are_required() -> None:
         ('probe = "os:system"', "probe"),
         ('probe = "archivey_zoo2.probe:x"', "probe"),
         ('sequential = true\nnon_seekable_reason = "x"', "non_seekable_reason"),
+        ("salvage = true", "salvage"),
         ('refines = "xar"', "refines"),
         ('refines = [{ format = "zoo" }]', "refines"),
         ('refines = [{ format = "x", check = "os:system" }]', "refines"),

@@ -110,8 +110,8 @@ names the library.
 A format may refine only an earlier one of the same manifest (`refines`). A check that
 raises counts as "no", with a warning in the log, and the file stays the wider format.
 `salvage`, which says that the reader searches past damage, is accepted only for a
-format of the hint table: the search has no public names, so another package cannot do
-it, and its format is refused.
+format read in one pass: the search is a call on that reader's context
+(`ReaderContext.salvage`), and an indexed reader has none.
 
 The manifest may say more than the handler and never less. A handler with an attribute
 that its manifest leaves out is refused at the open, because the policy was applied to

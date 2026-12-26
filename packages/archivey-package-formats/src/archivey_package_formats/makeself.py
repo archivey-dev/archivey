@@ -68,7 +68,6 @@ from archivey.formats import (
     SequentialReader,
     SpanningCheck,
 )
-from archivey.internal.watched_take import take_watched
 from archivey.types import (
     ArchiveFormat,
     ArchiveInfoExtra,
@@ -288,18 +287,17 @@ class MakeselfReader(SequentialReader):
                 # On a seekable source the TAR reader reads the file's own bytes,
                 # with random access, so a member opened out of order is reached
                 # through the compression's restart points (``open_nested``).
-                watched = take_watched(
-                    stream, size, digests.update, unread=len(pending.data)
+                watched = stream.take_watched(
+                    size, digests.update, unread=len(pending.data)
                 )
                 if watched is not None:
                     pending.data = b""
-                    taken, finish = watched
-                    for span in self._context.open_nested(taken, inner):
+                    for span in self._context.open_nested(watched.stream, inner):
                         if check is not None:
                             check.cover(span.member)
                         yield span
                     if check is not None:
-                        finish()
+                        watched.finish()
                         self._conclude(check, header, index, digests)
                     continue
             payload = _Payload(pending, stream, size, digests.hashers, index)

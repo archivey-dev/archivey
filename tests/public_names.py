@@ -35,48 +35,13 @@ def _imported_names(path: Path) -> Iterator[tuple[str, str]]:
             yield from ((node.module, alias.name) for alias in node.names)
 
 
-# What archivey's own packages import that is not public, by module file. For 0.7 alone:
-# in 0.8 these get public names, and this goes (plugin-platform task 5.1b; maintainer
-# ruling, 2026-12-23). Within 0.7, a package installed beside a later archivey needs
-# these names to stay as they are; ``scripts/ci/check_format_packages.py`` tries the
-# oldest one.
-_SALVAGE = "archivey.internal.salvage"
-_WALK = ((_SALVAGE, "WalkSalvage"), (_SALVAGE, "walk_salvage"))
-_WORKSPACE = "archivey.internal.detection_workspace"
-_INFLATE = "archivey.internal.block_inflate"
-OUR_PACKAGES_USE = {
-    # A deflate block they decode themselves, where ``process_isolation`` says.
-    "pkg.py": (
-        (_INFLATE, "inflate_block"),
-        (_WORKSPACE, "peek_isolation"),
-    ),
-    "xar.py": ((_INFLATE, "inflate_block"),),
-    "ar.py": ((_SALVAGE, "HeaderSearch"), *_WALK),
-    "cpio.py": ((_SALVAGE, "HeaderSearch"), *_WALK),
-    "deb.py": _WALK,
-    # Its digests over a payload's stored bytes, which the TAR reader reads.
-    "makeself.py": (("archivey.internal.watched_take", "take_watched"),),
-    # A message's offset in the file, for a reader that got the archive alone, and
-    # whether a byte after a cabinet is the program's.
-    "cab.py": (
-        (_INFLATE, "inflate_block"),
-        ("archivey.internal.sfx", "data_after_program"),
-        ("archivey.internal.sfx", "file_offset"),
-    ),
-    "lha.py": (("archivey.internal.sfx", "file_offset"),),
-    "arj.py": (("archivey.internal.sfx", "file_offset"),),
-}
-
-
 def assert_only_public_archivey(
-    module_file: str | None, *, siblings: Iterable[str] = (), in_core: bool = True
+    module_file: str | None, *, siblings: Iterable[str] = ()
 ) -> None:
     """Every archivey name the module imports is public, or comes from one of
     ``siblings``, the modules that leave core in the same package. Core registers the
     module's handler from its table (``internal/format_table.py``), and the module
-    carries its own ``override`` shim, as a format from outside would. A module of a
-    separate package (``in_core`` false) gets the exceptions :data:`OUR_PACKAGES_USE`
-    lists for it, and no other."""
+    carries its own ``override`` shim, as a format from outside would."""
     assert module_file is not None
     public = _public_all()
     allowed = frozenset(siblings)
@@ -85,10 +50,6 @@ def assert_only_public_archivey(
             continue
         if f"{module}.{name}" in allowed:
             # ``from archivey.internal.backends import apfs``: a sibling module.
-            continue
-        if not in_core and (module, name) in OUR_PACKAGES_USE.get(
-            Path(module_file).name, ()
-        ):
             continue
         assert module in public, module
         assert name in public[module], (module, name)

@@ -16,7 +16,6 @@ import pytest
 from archivey import open_archive
 from archivey.exceptions import PluginError
 from archivey.formats import ForwardStream, MemberSpan
-from archivey.internal.watched_take import take_watched
 from tests.nested_samples import FILES, jump_reads, shuffled
 from tests.test_format_api_nested import (
     BoxesHandler,
@@ -167,9 +166,9 @@ def test_a_watched_take_shows_each_byte_once_and_in_order() -> None:
         start = header - unread
         size = rng.randrange(0, len(data) - start)
         seen: list[bytes] = []
-        watched = take_watched(forward, size, seen.append, unread=unread)
+        watched = forward.take_watched(size, seen.append, unread=unread)
         assert watched is not None
-        taken, finish = watched
+        taken = watched.stream
         view = _view_of_taken(taken) if rng.random() < 0.7 else taken
         for _ in range(rng.randrange(6)):
             if view is not taken and rng.random() < 0.5:
@@ -177,14 +176,14 @@ def test_a_watched_take_shows_each_byte_once_and_in_order() -> None:
             view.read(rng.randrange(size + 1))
         if view is not taken:
             view.close()
-        finish()
+        watched.finish()
         assert b"".join(seen) == data[start : start + size]
         assert forward.read(5) == data[start + size : start + size + 5]
 
 
 def test_a_watched_take_needs_bytes_it_can_read_again() -> None:
     forward = _forward(b"x" * 100)
-    assert take_watched(forward, 101, lambda _: None) is None
+    assert forward.take_watched(101, lambda _: None) is None
     assert forward.offset == 0
     pipe = ForwardStream(io.BytesIO(b"x" * 100).read, lambda offset, n: None)
-    assert take_watched(pipe, 10, lambda _: None) is None
+    assert pipe.take_watched(10, lambda _: None) is None
