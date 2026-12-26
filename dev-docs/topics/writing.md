@@ -79,9 +79,10 @@ never sought.
 - Times are written as the DOS time, the Extended Timestamp, and an NTFS field for a
   fraction of a second, for another time than `modified`, or for a year past 2038. The
   reader takes the Extended Timestamp first, so archivey itself lists whole seconds.
-- A `modified` without a zone that the DOS time holds in full stays there alone, so that
-  a ZIP converted to a ZIP keeps it as it is. Any other time without a zone is stored as
-  this machine's local time. A time before 1601 fits nowhere and is reported.
+- A `modified` without a zone that the DOS time holds in full stays there alone when the
+  member has no other time, so that a ZIP converted to a ZIP keeps it as it is. Any
+  other time without a zone is stored as this machine's local time. A time before 1601
+  fits nowhere and is reported.
 - Owner ids need 32 bits. Larger ones are left out and reported, since readers drop
   them.
 - Two losses are not reported: the owner's names when the numbers are stored, and
