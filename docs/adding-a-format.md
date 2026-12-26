@@ -712,8 +712,8 @@ def walk(self, stream: ForwardStream) -> Iterator[MemberSpan]:
   and leaves the stream open.
   A span with a `data_length` is not such a call: after a take you read yourself,
   yield one only once the taken bytes were read or skipped, or the read raises
-  `PluginError`. After a take you handed to `context.open_nested`, the span's data
-  starts at the take's end.
+  `PluginError`. After a take you handed to `context.open_nested` or
+  `context.decompress`, the span's data starts at the take's end.
 - **`context.open_nested(data, format)`** reads `data` with archivey's reader for
   `format` (`ArchiveFormat.TAR_XZ`, say), in one forward pass, and yields one
   `MemberSpan` per inner member, its decoded data in `MemberSpan.data`. A format that

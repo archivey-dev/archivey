@@ -83,6 +83,28 @@ def test_xz_stream_padding_between_streams() -> None:
         assert stream.read() == part1 + part2
 
 
+@pytest.mark.parametrize("file_index", [False, True], ids=["walk", "index"])
+def test_xz_seek_resumes_at_an_empty_stream_after_stream_padding(
+    file_index: bool,
+) -> None:
+    """An empty stream gives no block to resume at, so its restart point stands at the
+    end of the stream before it, ahead of the Stream Padding. A decode that resumes
+    there starts after a stream: the padding is valid, as ``xz -t`` says."""
+    rng = random.Random(7)
+    first, last = rng.randbytes(200_000), rng.randbytes(100_000)
+    data = (
+        lzma.compress(first, format=lzma.FORMAT_XZ)
+        + bytes(4)
+        + lzma.compress(b"", format=lzma.FORMAT_XZ)
+        + bytes(4)
+        + lzma.compress(last, format=lzma.FORMAT_XZ)
+    )
+    with XzDecompressorStream(io.BytesIO(data), file_index=file_index) as stream:
+        assert stream.read(250_000) == (first + last)[:250_000]
+        stream.seek(210_000)
+        assert stream.read() == (first + last)[210_000:]
+
+
 @pytest.mark.parametrize("zeros", [4, 8, 4096])
 @pytest.mark.parametrize("how", ["read", "seek_end", "seek", "archive", "salvage"])
 def test_xz_refuses_stream_padding_before_the_first_stream(

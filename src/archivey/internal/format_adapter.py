@@ -326,9 +326,10 @@ class _PluginAdapter(BaseArchiveReader):
         self._nested_iterators: weakref.WeakSet[Iterator[MemberSpan]] = (
             weakref.WeakSet()
         )
-        # The ``take()`` streams an inner reader was given as they are (a pipe, where
-        # no view of the bytes can be had): the plugin cannot end one of these itself
-        # (``_take_span_checked``).
+        # The ``take()`` streams that archivey reads for the plugin: one an inner
+        # reader was given as it is (a pipe, where no view of the bytes can be had),
+        # and one given to ``ReaderContext.decompress``, whose decoder reads it. The
+        # plugin cannot end one of these itself (``_take_span_checked``).
         self._takes_given_inward: weakref.WeakSet[_TakenBytes] = weakref.WeakSet()
         # An indexed reader's inner archives (``_RECORDS_NESTS``): the members the
         # listing took from one, by member id, with the inner archive and the
@@ -683,6 +684,10 @@ class _PluginAdapter(BaseArchiveReader):
         ``one_stream`` keeps the member decoder config's ``refuse_input_after_end``
         for a stream format too, and bzip2 and LZMA Alone end at their first stream.
         ``block`` is :meth:`_decompress_block`'s: ``LZ4`` is then one raw block."""
+        if isinstance(data, _TakenBytes):
+            # The decoder reads the take from here on, and how far is not the
+            # plugin's to say (``_take_span_checked``).
+            self._takes_given_inward.add(data)
         # Full-count here, where a plugin's stream enters the codec layer: STORED hands
         # it straight through, and no codec below would refuse an over-read for it.
         data = _full_count(data)
@@ -3838,11 +3843,12 @@ class SequentialReaderAdapter(_PluginAdapter):
         taken = layer.forward._taken
         if data is None and length and taken is not None:
             if isinstance(taken, _TakenView) or taken in self._takes_given_inward:
-                # An inner reader was handed these bytes (``open_nested``), and the
-                # plugin has no call left that ends the take: a view refuses its
-                # reads, and the inner reader may have stopped short of the end (a
-                # tar's end padding). The walk stands at the take's end, as
-                # ``take()`` promises.
+                # An inner reader (``open_nested``) or a decoder (``decompress``)
+                # was handed these bytes, and the plugin has no call left that ends
+                # the take: a view refuses its reads, and the inner reader or the
+                # decoder may have stopped short of the end (a tar's end padding,
+                # bytes after the inner archive's end). The walk stands at the
+                # take's end, as ``take()`` promises.
                 layer.forward._end_take()
             elif taken.end > layer.forward.offset:
                 # The stored bytes would start inside the taken range, and the read of

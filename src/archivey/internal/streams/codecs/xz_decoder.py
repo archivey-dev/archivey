@@ -2654,6 +2654,10 @@ class XzDecoder(BaseDecoder):
             engine = _XzState(
                 limits,
                 on_check,
+                # A point with no state past offset 0 is the end of the stream before
+                # it (``_progressive_stream_points``), ahead of any Stream Padding:
+                # the position decides, since this engine has decoded no stream.
+                after_stream=point.compressed_offset > 0,
                 start_offset=origin + point.compressed_offset,
                 natives=natives,
                 walk_blocks=walk_blocks,
