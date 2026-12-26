@@ -129,21 +129,25 @@ class DecodeAhead:
     one that was started, only the unit being read is decoded until units are read to
     their end again: the window then doubles with each, so a pass that reads few members
     wastes little work.
+
+    ``units`` can give ``None``: no more units until the pass has moved on, and then it
+    is asked again.
     """
 
     def __init__(
         self,
-        units: Iterable[AheadUnit],
+        units: Iterable[AheadUnit | None],
         threads: int,
         max_bytes: int = MAX_AHEAD_BYTES,
     ) -> None:
-        self._units: Iterator[AheadUnit] = iter(units)
+        self._units: Iterator[AheadUnit | None] = iter(units)
         self._threads = threads
         self._max_bytes = max_bytes
         # Its lock covers every change to the window, which the workers walk.
         self._ready = threading.Condition()
         self._window: deque[_Active] = deque()
         self._full_window = self._size = threads + 1
+        self._leaving = 0  # Workers in a step of a unit that was dropped.
         self._held = 0  # Decoded bytes held, and the steps under way.
         self._closed = False
         self._broken = False  # A worker died, of a bug or of no memory.
@@ -172,6 +176,15 @@ class DecodeAhead:
                 if not any(self._hungry(active) for active in self._window):
                     self._ready.wait()
 
+    def drain(self) -> None:
+        """Drop every unit, and return once no decoder of one is left. That waits for
+        the step each worker is in, at most."""
+        while self._window:
+            self._pass_first()
+        with self._ready:
+            while self._leaving and not self._broken and not self._closed:
+                self._ready.wait()
+
     def close(self) -> None:
         """Stop the threads, without waiting: each ends after its current step, which
         touches no file."""
@@ -188,23 +201,26 @@ class DecodeAhead:
     def _reach(self, key: object) -> _Active:
         window = self._window
         while window and window[0].unit.key != key:
-            with self._ready:
-                passed = window.popleft()
-                finished = (passed.done and not passed.out) or (
-                    passed.read and not passed.unit.read_whole
-                )
-                self._drop(passed)
-            self._release(passed)
-            if finished:
-                self._size = min(self._full_window, self._size * 2)
-            else:
-                self._size = 1
+            self._pass_first()
         if window:
             return window[0]
         for unit in self._units:
+            if unit is None:
+                break
             if unit.key == key:
                 return self._activate(unit)
         raise AheadFailed
+
+    def _pass_first(self) -> None:
+        """The pass is done with the first unit of the window, read or not."""
+        with self._ready:
+            passed = self._window.popleft()
+            finished = (passed.done and not passed.out) or (
+                passed.read and not passed.unit.read_whole
+            )
+            self._drop(passed)
+        self._release(passed)
+        self._size = min(self._full_window, self._size * 2) if finished else 1
 
     def _activate(self, unit: AheadUnit) -> _Active:
         active = _Active(unit, left=unit.packed_size)
@@ -287,6 +303,8 @@ class DecodeAhead:
 
     def _drop(self, active: _Active) -> None:
         active.dropped = True
+        active.decompressor = None  # A worker in a step of it has it still.
+        self._leaving += active.busy
         self._held -= active.out_held
         active.out_held = 0
         active.out.clear()
@@ -304,7 +322,7 @@ class DecodeAhead:
         """The first unit in pass order that can take a step now."""
         # One decoder for each thread, and one for the unit being read if they are all
         # started: it cannot wait for the others, which may wait for it.
-        started = sum(
+        started = self._leaving + sum(
             active.busy or active.decompressor is not None for active in self._window
         )
         for index, active in enumerate(self._window):
@@ -362,9 +380,12 @@ class DecodeAhead:
             except Exception:  # noqa: BLE001 - raised by the decode without threads
                 failed = True
             with ready:
-                active.decompressor = decompressor
                 self._held -= _STEP
-                if not active.dropped:
+                if active.dropped:
+                    decompressor = None
+                    self._leaving -= 1
+                else:
+                    active.decompressor = decompressor
                     self._account(active, out, failed)
                 active.busy = False
                 ready.notify_all()

@@ -98,6 +98,7 @@ from archivey.internal.backends.sevenzip.pipeline import (
     decode_encoded_header,
     encoded_header_needs_password,
     folder_aes_tail,
+    folder_decoder_memory,
     is_plain_lzma2,
     open_folder_pipeline,
     plain_lzma2_filters,
@@ -1151,11 +1152,18 @@ class _FoldersAhead:
     """The folders of one pass, decoded ahead of it on threads."""
 
     def __init__(
-        self, reader: SevenZipReader, threads: int, copies: FileCopyPass
+        self,
+        reader: SevenZipReader,
+        threads: int,
+        room: int | None,
+        copies: FileCopyPass,
     ) -> None:
         self._reader = reader
         self._copies = copies
         self._threads = threads
+        # The decoder memory left beside the units' decoders; ``None`` for no limit.
+        self._room = room
+        self._entered = -1  # The folder the pass is in.
         self._segments: dict[int, list[AheadUnit] | None] = {}
         self._ahead = DecodeAhead(self._units(), threads)
 
@@ -1164,15 +1172,37 @@ class _FoldersAhead:
             self._segments[index] = self._reader._ahead_segments(index, self._threads)
         return self._segments[index]
 
-    def _units(self) -> Iterator[AheadUnit]:
+    def _decodes_alone(self, index: int) -> bool:
+        """Whether the folder is decoded without threads, by decoders that do not fit
+        in ``max_decoder_memory`` beside the units'."""
+        if self._room is None or self._folder(index) is not None:
+            return False
+        try:
+            memory = folder_decoder_memory(self._reader._archive.folders[index])
+        except ArchiveyError:  # The folder's own open raises it.
+            memory = None
+        return memory is None or memory > self._room
+
+    def enter(self, index: int) -> None:
+        """The pass is about to open the folder's decoders."""
+        self._entered = index
+        if self._decodes_alone(index):
+            self._ahead.drain()
+
+    def _units(self) -> Iterator[AheadUnit | None]:
         ends = self._wanted_ends()
         for index in range(len(self._reader._archive.folders)):
-            # A pass reads folders in order, so the units of one before it are gone.
-            if ends is None:
-                yield from self._folder(index) or ()
+            left = None if ends is None else ends.get(index, 0)
+            if left is not None and left <= 0:
                 continue
-            left = ends.get(index, 0)
-            if left <= 0:
+            if self._decodes_alone(index):
+                # Nothing after it is decoded before the pass is past it.
+                while self._entered <= index:
+                    yield None
+                continue
+            # A pass reads folders in order, so the units of one before it are gone.
+            if left is None:
+                yield from self._folder(index) or ()
                 continue
             for unit in self._folder(index) or ():
                 yield unit if left >= unit.size else replace(unit, read_whole=False)
@@ -2156,16 +2186,22 @@ class SevenZipReader(BaseArchiveReader):
         threads = self._decode_ahead_threads()
         if not threads:
             return None
-        found = False
+        largest: int | None = None
         for folder in self._archive.folders:
-            if _ahead_dictionary(folder) is None:
+            dictionary = _ahead_dictionary(folder)
+            if dictionary is None:
                 continue
             allowed = self._ahead_threads_allowed(folder)
             # One thread gains nothing: this folder is decoded without them.
             if allowed is None or allowed >= 2:
-                found = True
+                largest = max(largest or 0, dictionary)
                 threads = threads if allowed is None else min(threads, allowed)
-        return _FoldersAhead(self, threads, copies) if found else None
+        if largest is None:
+            return None
+        cap = self._config.decoder_limits.max_decoder_memory
+        # The threads' decoders, and the one of a folder that the pass left part-way.
+        room = None if cap is None else cap - (threads + 1) * largest
+        return _FoldersAhead(self, threads, room, copies)
 
     def _ahead_threads_allowed(self, folder: SevenZipFolder) -> int | None:
         """The most threads whose decoders of ``folder`` stay within
@@ -2686,6 +2722,8 @@ class SevenZipReader(BaseArchiveReader):
         """
         self._close_kept_folder()
         folder = self._archive.folders[folder_index]
+        if ahead is not None:
+            ahead.enter(folder_index)  # First, since trying a password decodes too.
         password = self._password_for_folder(folder_index, member)
         stream = open_folder_pipeline(
             self._folder_pack_views(folder_index),

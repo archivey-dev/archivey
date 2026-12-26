@@ -9,13 +9,16 @@ import io
 import itertools
 import lzma
 import random
+import sys
 import threading
 import time
 import zipfile
 import zlib
 from collections import deque
 from collections.abc import Callable, Iterable, Iterator
+from dataclasses import replace
 from pathlib import Path
+from types import SimpleNamespace
 from typing import BinaryIO
 
 import pytest
@@ -24,9 +27,10 @@ from archivey import ArchiveMember, ArchiveyConfig, open_archive
 from archivey.config import AcceleratorMode, DecoderLimits, ProcessIsolation
 from archivey.exceptions import ArchiveyError, ArchiveyUsageError
 from archivey.internal import base_reader
+from archivey.internal.backends.sevenzip import reader as sevenzip_reader
 from archivey.internal.backends.zip import reader as zip_reader
 from archivey.internal.streams import decode_ahead
-from archivey.internal.streams.codecs import rapidgzip_select
+from archivey.internal.streams.codecs import lzma2_restarts, rapidgzip_select
 from archivey.internal.streams.decode_ahead import (
     AheadFailed,
     AheadStream,
@@ -105,6 +109,13 @@ def ahead_reads(monkeypatch: pytest.MonkeyPatch) -> list[object]:
 
     monkeypatch.setattr(DecodeAhead, "read", spy)
     return keys
+
+
+def _wait_until(true: Callable[[], bool]) -> None:
+    deadline = time.monotonic() + 10
+    while not true():
+        assert time.monotonic() < deadline
+        time.sleep(0.001)
 
 
 def _threads() -> list[threading.Thread]:
@@ -413,6 +424,190 @@ def test_the_memory_limit_lowers_the_thread_count(
     assert {n: d for n, d, _ in _pass(_folders_7z(), config)} == _FILES
     assert ahead_reads
     assert thread_counts == [threads]
+
+
+class _Decoders:
+    """The dictionaries of the decoders that the threads have alive."""
+
+    def __init__(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        self.alive: dict[int, int] = {}
+        self.made = 0
+        lock = threading.Lock()
+        outer = self
+
+        class Counted:
+            def __init__(self, format: int, filters: list[dict]) -> None:
+                self._inner = lzma.LZMADecompressor(format, filters=filters)
+                with lock:
+                    outer.made += 1
+                    self._key = outer.made
+                    outer.alive[self._key] = filters[0]["dict_size"]
+
+            def __del__(self) -> None:
+                outer.alive.pop(self._key, None)
+
+            def __getattr__(self, name: str) -> object:
+                return getattr(self._inner, name)
+
+            def decompress(self, data: bytes, max_length: int) -> bytes:
+                time.sleep(0.0005)  # So that steps overlap what the pass does.
+                return self._inner.decompress(data, max_length)
+
+        names = {**vars(lzma), "LZMADecompressor": Counted}
+        monkeypatch.setattr(sevenzip_reader, "lzma", SimpleNamespace(**names))
+
+    def total(self) -> int:
+        return sum(list(self.alive.values()))
+
+
+@pytest.mark.skipif(
+    not getattr(sys, "_is_gil_enabled", lambda: True)(),
+    reason="without the GIL an object can go some time after its last use",
+)
+@pytest.mark.parametrize("seed", range(16))
+def test_dictionaries_of_different_folders_stay_within_the_limit_together(
+    monkeypatch: pytest.MonkeyPatch, seed: int
+) -> None:
+    decoders = _Decoders(monkeypatch)
+    monkeypatch.setattr(sevenzip_reader, "MIN_UNIT_SIZE", 100_000)
+    monkeypatch.setattr(lzma2_restarts, "MIN_RESTART_DISTANCE", 1)
+    monkeypatch.setattr(decode_ahead, "_FEED", 20_000)
+    monkeypatch.setattr(decode_ahead, "_FEED_AHEAD", 40_000)
+    monkeypatch.setattr(decode_ahead, "_STEP", 50_000)
+    rng = random.Random(seed)
+    cap = 32 * _MIB
+    # Large blocks between large dictionaries, and some too small for the threads.
+    sizes = [rng.choice([50_000, 900_000]) for _ in range(6)]
+    dict_sizes = [rng.choice([1, 5, 6, 7, 20, 24]) * _MIB for _ in sizes]
+    files = {f"m{i}": _content(f"m{i}", size) for i, size in enumerate(sizes)}
+    data = write_7z(files, block_size=150_000, dict_sizes=dict_sizes)
+    config = ArchiveyConfig(
+        decode_threads=rng.choice([2, 4, 8]),
+        decoder_limits=DecoderLimits(max_decoder_memory=cap),
+    )
+    wanted = [name for name in files if rng.random() < 0.8] if seed % 2 else None
+    most = 0
+    with (
+        open_archive(io.BytesIO(data), config=config) as reader,
+        reader.stream_members(wanted) as members,
+    ):
+        for member, stream in members:
+            assert stream is not None
+            index = int(member.name[1:])
+            stop = rng.choice([0, 60_000, None, None])
+            got = b""
+            while stop is None or len(got) < stop:
+                chunk = stream.read(30_000)
+                # With the folder's own decoder, which is open beside the threads'.
+                most = max(most, decoders.total() + dict_sizes[index])
+                if not chunk:
+                    break
+                got += chunk
+            assert files[member.name].startswith(got)
+            assert stop is not None or got == files[member.name]
+    assert most <= cap
+
+
+@pytest.mark.skipif(
+    not getattr(sys, "_is_gil_enabled", lambda: True)(),
+    reason="without the GIL an object can go some time after its last use",
+)
+@pytest.mark.parametrize("ahead_is", ["before", "after"])
+def test_a_large_dictionary_is_not_held_beside_the_threads_decoders(
+    monkeypatch: pytest.MonkeyPatch, ahead_is: str
+) -> None:
+    # The folder decoded without threads comes after one that the pass leaves part-way,
+    # or before one that the threads could start on.
+    decoders = _Decoders(monkeypatch)
+    monkeypatch.setattr(sevenzip_reader, "MIN_UNIT_SIZE", 100_000)
+    monkeypatch.setattr(lzma2_restarts, "MIN_RESTART_DISTANCE", 1)
+    # Units get part of their input, so that their decoders wait between two steps.
+    monkeypatch.setattr(decode_ahead, "_FEED", 20_000)
+    monkeypatch.setattr(decode_ahead, "_FEED_AHEAD", 40_000)
+    ahead, small, alone = (
+        _content(str(size), size) for size in (900_000, 100_000, 899_999)
+    )
+    if ahead_is == "before":
+        files, dict_sizes = {"ahead": ahead, "alone": alone}, [6, 16]
+    else:
+        files = {"small": small, "alone": alone, "ahead": ahead}
+        dict_sizes = [1, 16, 6]
+    data = write_7z(
+        files, block_size=100_000, dict_sizes=[size * _MIB for size in dict_sizes]
+    )
+    config = ArchiveyConfig(
+        decode_threads=4, decoder_limits=DecoderLimits(max_decoder_memory=32 * _MIB)
+    )
+    with (
+        open_archive(io.BytesIO(data), config=config) as reader,
+        reader.stream_members() as members,
+    ):
+        for member, stream in members:
+            assert stream is not None
+            if member.name == "ahead" and ahead_is == "before":
+                # Each read gives the units ahead a little input.
+                while decoders.total() <= 16 * _MIB:
+                    assert stream.read(1000)
+            elif member.name == "alone":
+                got = stream.read(10)
+                for _ in range(20):
+                    assert decoders.total() + 16 * _MIB <= 32 * _MIB
+                    time.sleep(0.005)
+                assert got + stream.read() == alone
+            else:
+                assert stream.read() == files[member.name]
+
+
+def test_a_step_of_a_skipped_unit_counts_as_a_decoder() -> None:
+    lock = threading.Lock()
+    inside = 0
+    go = threading.Event()
+
+    class Slow(InflateAhead):
+        def decompress(self, data: bytes, max_length: int = -1) -> bytes:
+            nonlocal inside
+            with lock:
+                inside += 1
+            go.wait(10)
+            return super().decompress(data, max_length)
+
+    data = _content("x", 50_000)
+    units = [replace(_unit(i, data), new_decompressor=Slow) for i in range(20)]
+    ahead = DecodeAhead(units, 3)
+    with contextlib.closing(ahead):
+        head = ahead._reach(0)
+        ahead._open_more()
+        ahead._feed()
+        _wait_until(lambda: inside == 3)
+        assert head.busy
+        # Units 0 to 2 are each in a step when the pass skips to unit 4.
+        ahead._reach(4)
+        assert ahead._leaving == 3
+        ahead._size = 4
+        ahead._open_more()
+        ahead._feed()
+        with ahead._ready:
+            # The read's own unit may start, and no other.
+            step = ahead._next_step()
+            assert step is ahead._window[0]
+            step.busy = True
+            assert ahead._next_step() is None
+            step.busy = False
+        go.set()
+        assert _drain(ahead, 4) == data
+        _wait_until(lambda: ahead._leaving == 0)
+
+
+def test_a_large_folder_between_two_does_not_stop_the_threads_for_good(
+    monkeypatch: pytest.MonkeyPatch, ahead_reads: list[object]
+) -> None:
+    files = {f"m{i}": _content(f"m{i}", 2 * _MIB) for i in range(3)}
+    data = write_7z(files, dict_sizes=[_MIB, 16 * _MIB, _MIB])
+    config = ArchiveyConfig(
+        decode_threads=2, decoder_limits=DecoderLimits(max_decoder_memory=17 * _MIB)
+    )
+    assert {n: d for n, d, _ in _pass(data, config)} == files
+    assert _first_keys(ahead_reads) == {0, 2}
 
 
 @pytest.mark.parametrize("cpus", [1, 2, 5])

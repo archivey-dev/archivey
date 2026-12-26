@@ -21,16 +21,18 @@ Each numbered rule is a promise.
    `decode_threads`. How many bytes a read returns before it meets damage can differ, by
    less than one decoder call's output.
 2. The source, `on_source_read`, `on_diagnostic`, the password provider and
-   `on_progress` run on the thread that reads the pass, never on a worker.
+   `on_progress` run on the thread that reads the pass, never on a worker. The source is
+   read ahead, so `on_source_read` can fire for a later member's bytes.
 3. At most 128 MiB of decoded data is held, plus one step (1 MiB) for each thread and
    two for the part being read. Each part in the window, one more than the threads, also
    holds up to about 2 MiB of packed data. The 128 MiB are a constant and not a limit in
    the config: they set how far an opt-in pass runs ahead, no archive can raise them,
    and none is refused for them.
 4. The LZMA dictionaries of all decoders of a pass, taken as one size each, stay within
-   `max_decoder_memory` together. A pass uses fewer threads if the largest dictionary
-   needs it. A 7z folder that two threads would take past the limit is decoded without
-   them, and does not lower the count for the others.
+   `max_decoder_memory` together, with what the decoders of a folder read without
+   threads declare. A pass uses fewer threads if the largest dictionary needs it. A 7z
+   folder that two threads would take past the limit is decoded without them, and does
+   not lower the count for the others.
 5. Closing a pass or the reader never waits for a worker. A worker ends after its
    current step, which touches no file.
 6. `open()` and `read()` start no thread.
@@ -74,6 +76,14 @@ first step (`BaseArchiveReader._ask_ahead`), as `extract_all()` already does wit
 without threads when the reader has a listing. In a streaming reader the members are not
 final yet, so the predicate is asked as each one comes, and nothing is known up front.
 
+**Decoder memory.** The thread count leaves room for one dictionary, the largest of the
+folders the threads take, for each thread, for the part being read and for the ordinary
+decoder. A folder decoded without threads can declare more than that last share. Then no
+part after it starts before the pass is past it, and the parts before it are dropped,
+and the steps under way awaited, before its decoder opens (`_FoldersAhead.enter`). A
+zstd window is not in the folder's properties, so such a folder always counts as too
+large. A worker still in a step of a part that was dropped counts as a decoder.
+
 **Skipped members.** A pass cannot know which members its caller will skip in the loop.
 When a unit in the window is skipped, only the current one is decoded until one is read
 to its end. The window then doubles with each.
@@ -92,7 +102,7 @@ either: the bytes read so far are the ratio guard's denominator there. Not under
 | 1, when a worker dies | `test_a_worker_that_dies_makes_the_pass_go_serial`, `test_the_window_changes_only_under_the_lock` |
 | 2 | `test_the_source_is_read_on_the_callers_thread` |
 | 3 | `test_decoded_bytes_held_stay_within_the_limit` |
-| 4 | `test_dictionaries_past_the_memory_limit_together_use_no_threads`, `test_the_memory_limit_lowers_the_thread_count` |
+| 4 | `test_dictionaries_past_the_memory_limit_together_use_no_threads`, `test_the_memory_limit_lowers_the_thread_count`, `test_dictionaries_of_different_folders_stay_within_the_limit_together`, `test_a_large_dictionary_is_not_held_beside_the_threads_decoders`, `test_a_step_of_a_skipped_unit_counts_as_a_decoder` |
 | 5 | `test_leaving_a_pass_early_stops_the_threads` |
 | 7 | `test_a_function_selector_is_asked_once_for_each_member_in_order` |
 | 8 | `test_auto_is_one_thread_for_each_cpu` |
