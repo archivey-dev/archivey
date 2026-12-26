@@ -274,7 +274,10 @@ numbered rule is a promise.
 2. The first path of a hard-linked file in listing order is the `FILE` with the data
    (or, by rule 1, the symlink or special file that the linked inode is), and each
    later one a `HARDLINK` to it. A hard link to a folder raises
-   `UnsupportedFeatureError` when it is read.
+   `UnsupportedFeatureError` when it is read. The data of link number N is the file
+   named exactly `iNode<N>` (plain decimal) in the private folder, the name the Mac
+   looks up: a file there with another spelling of the number (`iNode17 `, `iNode017`)
+   is no link's data.
 3. A `/` in a stored name lists as `:`. The Unicode form of a name is kept as stored.
 4. The folders that hold hard-link data (`\0\0\0\0HFS+ Private Data` and
    `.HFS+ Private Directory Data\r`) and the journal files are not listed.

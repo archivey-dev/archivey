@@ -1059,6 +1059,45 @@ def test_a_directory_hard_link_lists_and_its_read_is_refused() -> None:
             reader.read("a")
 
 
+@pytest.mark.parametrize(
+    "spelling",
+    ["{} ", "{}\n", "+{}", "0{}", "{}_0"],
+    ids=["space-after", "line-end-after", "sign", "leading-zero", "underscore"],
+)
+def test_a_hard_link_reads_only_the_inode_file_named_for_it(spelling: str) -> None:
+    """The Mac builds the name ``iNode<N>`` and looks that exact name up, so a file of
+    the private folder with another spelling of the number is no link's data."""
+
+    def add_decoy(records: list[d.CatalogRecord]) -> None:
+        names = [r.name.decode("utf-16-be") for r in records]
+        inode = next(r for r, n in zip(records, names) if n.startswith("iNode"))
+        other = next(r for r, n in zip(records, names) if n == "other.txt")
+        number = inode.name.decode("utf-16-be")[5:]
+        if spelling == "{}_0":
+            # int() would read 1_0 as 10: the decoy must not become that inode.
+            number = number[:1] + "_" + number[1:] if len(number) > 1 else number + "_"
+            name = "iNode" + number
+        else:
+            name = "iNode" + spelling.format(number)
+        records.append(
+            d.CatalogRecord(
+                inode.parent, name.encode("utf-16-be"), bytearray(other.body)
+            )
+        )
+
+    nodes = [
+        d.Node("first.txt", data=b"ORIGINAL"),
+        d.Node("second.txt", kind="hardlink", target="first.txt"),
+        d.Node("other.txt", data=b"DECOY!!!"),
+    ]
+    image = d.dmg_of(nodes, hfs_options={"patch_catalog": add_decoy})
+    with _open(image) as reader:
+        members = {m.name: m for m in reader.members()}
+        assert sorted(members) == ["first.txt", "other.txt", "second.txt"]
+        assert reader.read(members["first.txt"]) == b"ORIGINAL"
+        assert reader.read(members["second.txt"]) == b"ORIGINAL"
+
+
 def test_a_hard_link_without_its_inode_raises_on_read() -> None:
     def other_link(body: bytearray) -> None:
         struct.pack_into(">I", body, 44, 9999)
