@@ -11,6 +11,7 @@
 //! first, so no other thread can change the bytes a kernel is reading. The BCJ2
 //! decoder holds the GIL: it reads its input streams by calling their `read()`.
 
+mod crc32c_cpu;
 pub mod kernels;
 
 use std::borrow::Cow;
@@ -359,12 +360,15 @@ fn crc32c_py(
     };
     let data = input(data)?;
     let slice: &[u8] = &data;
-    // Snappy's chunks are at most 64 KiB, about 30 microseconds each: too short for a
-    // release of the GIL to pay.
+    let crc = |data: &[u8], crc: u32| {
+        crc32c_cpu::crc32c(data, crc).unwrap_or_else(|| crc32c::crc32c(data, crc))
+    };
+    // Snappy's chunks are at most 64 KiB, at most about 30 microseconds each: too short
+    // for a release of the GIL to pay.
     if slice.len() > GIL_RELEASE_BYTES {
-        Ok(py.detach(|| crc32c::crc32c(slice, value)))
+        Ok(py.detach(|| crc(slice, value)))
     } else {
-        Ok(crc32c::crc32c(slice, value))
+        Ok(crc(slice, value))
     }
 }
 

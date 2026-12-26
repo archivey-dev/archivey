@@ -23,7 +23,7 @@ RPM's does ([RPM](rpm.md) says what archivey itself keeps).
 | Self-extracting | A cabinet inside a program, or behind other leading bytes, is found in the first 2 MiB ([§2.1](#a-cabinet-inside-a-program)) |
 | Volumes | A set split over several cabinets reads as one archive, from any one path of it or from a list ([Set rules](#set-rules)) |
 | Refuses | Quantum folders and unknown methods when a member is read; a pipe, with `StreamNotSeekableError` |
-| Contract | [Guarantees](#guarantees) below, with the tests in §8. No OpenSpec spec |
+| Contract | [Guarantees](#guarantees) below, with the tests in §8 |
 
 Not here, though a reader might look for it: the header reserve area (where Authenticode
 signatures of signed cabinets are placed from) is read only to find where a signature
@@ -452,7 +452,7 @@ CAB's own:
   the check every format runs: accepted, since that code carries the earlier member's id
   and a caller who already raises on it keeps working.
   `MEMBER_NAME_DUPLICATE_UNEXPECTED` is not CAB's own: XAR reports it too. Rejected:
-  dropping the generic report for CAB (its spec says every format reports it), and
+  dropping the generic report for CAB (every format reports it), and
   putting `MEMBER_NAME_DUPLICATE` itself in `STRICT` (that refuses appended tarballs).
   Until 2026-12-23 the names were compared after normalization, since no writer was
   known to repeat one. Microsoft's Visual C++ 2010 installer does: it lists

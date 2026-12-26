@@ -58,10 +58,11 @@ without error. Any 13-byte prefix that passes the header gate and is followed by
 therefore accepted. An ID3v2.3 tag that begins with padding is such a prefix. So is the
 OLE magic followed by zeros (`0xD0` is legal properties: lc=1, lp=3, pb=4).
 
-The `format-detection` spec keeps the Alone probe at PROBABLE because it "measured **0
-false positives in 20 000 random blobs**", and says that the probe's real-world residual
-was 13-byte files only. Random blobs never contain zero runs, and real files often do.
-That measurement does not cover this class.
+The `format-detection` spec of that time (now [`detection.md`](../topics/detection.md))
+kept the Alone probe at PROBABLE because it "measured **0 false positives in 20 000
+random blobs**", and said that the probe's real-world residual was 13-byte files only.
+Random blobs never contain zero runs, and real files often do. That measurement does not
+cover this class.
 
 Checked on the original files: 32 of the 55 are MP3s with an ID3 tag followed by zeros,
 the shape of the reproducer. The others also start with a zero run. Four are true

@@ -85,27 +85,25 @@ to be malicious. It doesn't count on them to handle every input: when one fails,
 - **Reading a member has no byte cap.** `read()` returns the whole decompressed member as bytes in
   memory. A stream from `open()` decodes only as much as you ask for, so `stream.read(n)` holds
   about `n` bytes however large the member is, but a `stream.read()` with no size returns the rest
-  of the member. `DecoderLimits` is the main limit that applies to a read. It caps the decoder's own
-  memory, so the data you read takes additional memory on top. The byte and entry caps in
-  `ExtractionLimits` cover only what `extract_all` writes to disk, but `decoder_limits.max_ratio` holds
-  every read too: a member that decodes to more than 800 times its compressed size raises
-  `ResourceLimitError` from the read that crosses the limit, and so do the reads of one reader
-  together past 800 times the archive's size. When archivey doesn't know the archive's size (a
-  pipe, or a seekable stream that doesn't report one), that second check divides by the bytes
-  read from it so far. A `read()` stops there rather than first holding the
-  whole member in memory. A container inside a compression stream (a `.tar.gz`, a format handler's
+  of the member. When the archive records a member's size in `member.size`, archivey never decodes
+  more than that, and a member holding more raises `CorruptionError`.
+
+  The byte and entry caps in `ExtractionLimits` cover only what `extract_all` writes to disk. A read
+  is held by `DecoderLimits`, which caps the decoder's own memory, so the data you read takes
+  additional memory on top. `decoder_limits.max_ratio` holds every read too: a member that decodes
+  to more than 800 times its compressed size raises `ResourceLimitError` from the read that crosses
+  the limit, and so do the reads of one reader together past 800 times the archive's size. When
+  archivey doesn't know the archive's size (a pipe, or a seekable stream that doesn't report one),
+  that second check divides by the bytes read from it so far. A `read()` stops there rather than
+  first holding the whole member in memory.
+
+  A container inside a compression stream (a `.tar.gz`, a format handler's
   `.cpio.xz`) is held to it whenever it's decoded, listing included, since listing one decodes all
   of it. So is what a format handler's walk decodes by itself: a compressed payload it opens
-  part-way through the archive, and a member's decoded data. When `unrar` reads a member of a RAR
-  archive, archivey copies that member's packed bytes to a temporary file, or for a solid archive
-  its solid stream up to that member, once per stream; a pass copies members in batches, or whole
-  solid streams a few at a time, or the whole archive when that would be one run, a member has an
-  unknown compression version, a volume is missing, or a RAR 1.5-4 member passes 4 GiB. A RAR
-  archive opened from a file object rather than a path is copied whole for `unar`.
-  `spool_limits.max_bytes` caps those copies, along with the few other
-  temporary files archivey makes for RAR archives, listed in the table below. When the archive
-  records a member's size in `member.size`, archivey never decodes more than that, and a member
-  holding more raises `CorruptionError`.
+  part-way through the archive, and a member's decoded data.
+
+  Reading a RAR member through `unrar` or `unar` can also copy packed bytes to a temporary file.
+  `spool_limits.max_bytes` caps those copies ([Hardening](#hardening) says what is copied when).
 - **A self-extracting archive's program is not checked.** A self-extracting archive, such as a 7z
   or RAR `.exe` or a makeself `.run` installer, is a program with an archive inside. Archivey reads
   the archive and never runs the program, so it lists what the archive holds, not what running the
@@ -230,7 +228,7 @@ costs only the member being read:
   rapidgzip gives way to the standard library's decoder with one warning; a `.bz3` file raises
   `ResourceUnavailableError` too.
 - **`ProcessIsolation.NATIVE_DECODERS`** also isolates zlib, bz2, lzma, zstd, lz4, brotli,
-  inflate64 (Deflate64), compress-utils (LZO and Snappy), and Snappy's cramjam, google-crc32c and
+  inflate64 (Deflate64), compress-utils (LZO and Snappy), and Snappy's google-crc32c and
   crc32c, detection's trial decodes included. Without these packages, archivey decodes LZO and
   Snappy in Python, in your process. Reads take longer. Measured on one Linux machine, a single
   stream took about 1.05 to 1.5 times as long for bzip2, 1.1 to 1.6 times for xz, 1.4 to 2 times
@@ -425,8 +423,8 @@ For files you didn't make, `ArchiveyConfig(formats=FormatPolicy.COMMON)` opens o
 people send today (ZIP, TAR, RAR, 7z, and gzip, bzip2, xz and zstd) and refuses ZIP members in the
 methods only PKZIP 1.x and earlier wrote, so the readers and pure-Python decoders for everything
 else never run on them ([Configuration](opening.md#configuration)). It narrows which code runs,
-not how long it runs: a 7z member's BCJ2 filter and ZipCrypto still decode in Python, so a time
-bound still needs a worker you can stop.
+not how long it runs: without archivey-speedups, a 7z member's BCJ2 filter and
+ZipCrypto still decode in Python. With or without it, a time bound needs a worker you can stop.
 
 `ArchiveyConfig.UNTRUSTED` starts from that policy and adds the rest of the settings for
 uploads: `DiagnosticPolicy.STRICT`, every native decoder in a child process, lower listing,

@@ -18,7 +18,7 @@ Registers keep the status — this page states the behaviour and links the row.
 | Core dependencies | None to list an unencrypted archive. Compressed member data needs RARLAB `unrar` or `rar` **6.0 or later** on `PATH` (§1), or, by default, `unar` 1.10+ when no RARLAB binary is found (§3). Stored encrypted members need `cryptography` instead |
 | Optional | `[recommended]` (`cryptography`): header decryption, RAR3/RAR4 and RAR5 alike. BLAKE2sp needs nothing — stdlib `hashlib` |
 | Refuses | Non-seekable sources without RARLAB `unrar` 7.00 or later, and a volume set from one (§2.6) · a non-RARLAB `unrar`/`rar` (no fallback to `7z` / `bsdtar` / `unrar-free`; `unar` when no RARLAB binary is found, unless `RarOptions(decompressor="unrar")`) · with `unar`: encrypted RAR 2.x-4.x data and, in a solid archive, compressed members after it in the same solid stream, a non-ASCII password, a header-encrypted RAR5 volume set, RAR5 solid members after an empty entry, RAR 1.5 compression, a prefixed multi-volume set · a RARLAB binary older than 6.0, or one whose banner version cannot be parsed · a later volume opened without its first · a member that can only be read in place in the original archive (a RAR4 member past 4 GiB, a solid chain with unreachable data) when its name is not plain enough to select it alone (§2.3); a large member on a path source whose name is not plain is copied instead, and refused (`ResourceLimitError`) only when that copy is over `SpoolLimits.max_bytes` · a member whose dictionary, as the chosen program allocates it, is over `DecoderLimits.max_decoder_memory` (`ResourceLimitError`, §7) · writing |
-| Contract | [Guarantees](#guarantees) below. RAR has no OpenSpec spec of its own |
+| Contract | [Guarantees](#guarantees) below |
 
 **Two things a reader might expect and will not find.** Nothing amortizes repeated
 random reads of a solid archive: there is no `unrar x` anywhere in `src/`, so every
@@ -1089,7 +1089,8 @@ unencrypted walk already allows.
 
 These rules are part of the guarantee about names: each numbered rule is a promise. How
 `fallback_encoding="auto"` guesses is in [`member-model.md`](../topics/member-model.md)
-§2, and how extraction writes a lone surrogate is in `safe-extraction`.
+§2, and how extraction writes a lone surrogate is in
+[`extraction.md`](../topics/extraction.md) §2.
 
 1. A RAR5 name is UTF-8. Bytes that are not stay as lone surrogates (`surrogateescape`),
    in a link's target too. Two names that differ only in such bytes stay two members.
@@ -1201,7 +1202,7 @@ between to blame or to defer to.
 | `uid` / `gid` / `uname` / `gname` | Owner record from `rar -ow`. RAR5: the file header's owner record (`0x06`): each field its flags announce. RAR 7.00 on Linux stores the names when the system resolves them and the numeric ids otherwise, never both. Names decode as UTF-8 with other bytes kept as lone surrogates. A record too short for what its flags announce is dropped with `MEMBER_HEADER_RECORD_SKIPPED`, like the other optional records. RAR 1.5-4 keeps the owner in a `UOW` service header right after the file (after a split member's last part, in the last volume): its data, between the name and any salt, is the user name and the group name, each ended by a NUL or the data's end, as `unrar`'s `ExtractUnixOwner30` reads it. Data with no NUL gives no owner, as `unrar` applies none, and is reported once as `MEMBER_HEADER_RECORD_SKIPPED` on the file it follows unless another `UOW` header after it names an owner, like the RAR5 record too short for its flags. A `UOW` header with no file before it is ignored without a report: there is no member to own it, and `unrar` applies it to nothing. RAR 6.23 writes names only, and no `UOW` header when there are none | No owner record, or the flag for that field is clear; `uid` / `gid` always on RAR 1.5-4 |
 | `create_system` | RAR3 `host_os` 0–5 → FAT / OS2 / Win32 / Unix / Mac / BeOS. RAR5 stores only Windows or Unix and the parser maps those to Win32 / Unix | Never — unknown `host_os` is `CreateSystem.UNKNOWN`. Whether the creation slot is a birth time is decided from `host_os` directly, not from this field |
 | `type` | Directory flag; RAR5 `file_redir` gives `HARDLINK` for hard links, `FILE` for a file copy (`rar -oi`, "file reference"; below), `SYMLINK` for Unix/Windows symlinks and junctions (a Windows one also sets `extra["is_reparse_point"]`, and a junction `extra["is_junction"]`). A redirect of a type outside 0 to 5 (no RAR version writes one) is `OTHER` with no `size` or `link_target`, and `MEMBER_TYPE_UNKNOWN`: `unrar` 7.00 lists it as a file (as a directory under the directory flag), warns "Unknown extra field", creates nothing and emits nothing for it in `unrar p`, so `is_payload_file()` leaves it out of the solid demux (counting it shifted the pipe and the next member read short; `redirect_unknown_solid__.rar`; the directory case measured on a copy with the flag set). Type 0 is `unrar`'s `FSREDIR_NONE`: the parser drops such a record, and `unrar` lists and extracts the member as a plain file. A directory flag over a non-zero unpacked size (`rar` never writes one; unrar's `ReadHeader50` accepts it and its `extract.cpp` directory branch returns before the data) stays a directory and emits `MEMBER_DATA_IGNORED` (also for an unpacked size of 0 over a non-empty packed body, which `open()` then refuses as having no data). `open()` slices stored, unencrypted directory data itself; compressed or encrypted directory data raises `UnsupportedFeatureError` before any spawn, since `unrar p` emits nothing for a directory. `stream_members()` yields a stream for the same directories that opens the same way on its first read; in a solid pass it is served outside the `unrar p` pipe and takes no offset there. A Unix-host FIFO, device or socket mode makes `OTHER` only when the unpacked size is 0; with data it is a `FILE` with `MEMBER_SPECIAL_FILE_HAS_DATA` (`unrar` extracts the bytes as a regular file), DR-25. Both carry `extra["special_file_type"]`. `rar` skips such files when archiving, so only a rewritten header produces either | — |
-| `link_target` | RAR5: the redirect's target string, at list time; on a file copy, the source's stored path. A Windows symlink or junction (redirect types 2 and 3) holds a Windows path, so it goes through the normalizer ZIP and 7z reparse buffers use (`windows_reparse.normalize_windows_link_target`): `\` becomes `/`, as `unrar`'s `DosSlashToUnix` does, and a leading `\??\` or RAR 5.1's `/??/` is dropped (`\??\C:\Windows` lists as `C:/Windows`, `\??\UNC\srv\share` as `//srv/share`, `..\up\x` as `../up/x`; a volume's `\??\Volume{guid}\` keeps the prefix, as `//?/Volume{guid}/`). Extraction refuses a drive or UNC target on every OS (`safe-extraction`); `unrar` on Linux refuses the prefixed ones and `../up/x` and creates `C:/abs/y` as a relative link, measured on 7.00. A hard link (type 4) names a member, so its `\` becomes `/` as in a member name (`_rar5_redirect_target`), and archivey then normalizes it as a name at registration: it equals the `name` of the member it links to (maintainer ruling 2026-11-11). A Unix symlink (type 1) and a file copy keep the stored string. RAR4: the member's **data**, read directly when it is stored and unencrypted | An encrypted or compressed RAR4 target with no direct bytes — left unset; listing still succeeds |
+| `link_target` | RAR5: the redirect's target string, at list time; on a file copy, the source's stored path. A Windows symlink or junction (redirect types 2 and 3) holds a Windows path, so it goes through the normalizer ZIP and 7z reparse buffers use (`windows_reparse.normalize_windows_link_target`): `\` becomes `/`, as `unrar`'s `DosSlashToUnix` does, and a leading `\??\` or RAR 5.1's `/??/` is dropped (`\??\C:\Windows` lists as `C:/Windows`, `\??\UNC\srv\share` as `//srv/share`, `..\up\x` as `../up/x`; a volume's `\??\Volume{guid}\` keeps the prefix, as `//?/Volume{guid}/`). Extraction refuses a drive or UNC target on every OS ([`extraction.md`](../topics/extraction.md)); `unrar` on Linux refuses the prefixed ones and `../up/x` and creates `C:/abs/y` as a relative link, measured on 7.00. A hard link (type 4) names a member, so its `\` becomes `/` as in a member name (`_rar5_redirect_target`), and archivey then normalizes it as a name at registration: it equals the `name` of the member it links to (maintainer ruling 2026-11-11). A Unix symlink (type 1) and a file copy keep the stored string. RAR4: the member's **data**, read directly when it is stored and unencrypted | An encrypted or compressed RAR4 target with no direct bytes — left unset; listing still succeeds |
 | `compression` | Method id → `CompressionMethod`. Stored members report `STORED`; M1–M5 report `CompressionAlgorithm.RAR` with `level` 1–5 (method byte − 0x30). A method byte outside M0–M5 stays `UNKNOWN` with `level` omitted. Unpack version is `extra["rar.extract_version"]`, not `level` | — |
 | `hashes` | `crc32` and/or `blake2sp` as bytes | A RAR5 **redirect** (see below), an encrypted member whose digests are tweaked, or one whose encryption record is damaged (the flag that says so is lost) |
 | `is_encrypted` | Per-member encryption flag | — |
@@ -1228,8 +1229,9 @@ promise.
    path that climbs out of the root with `..` names no source.
 2. A copy with no source lists. Reading it raises `LinkTargetNotFoundError`.
 3. Extraction writes the copy under its own name from its source's bytes, also when the
-   source itself was refused. A hard link is not written then (`safe-extraction`). Under
-   `on_problem="stop"` the refusal of the source ends the run before the copy.
+   source itself was refused. A hard link is not written then ([Hard
+   links](../topics/extraction.md#4-hard-links)). Under `on_problem="stop"` the refusal
+   of the source ends the run before the copy.
 4. From a pipe a copy lists, and reading it raises `UnsupportedFeatureError`: its source
    has gone by.
 5. A pass over a solid archive does not decode a source again for its copies. It keeps
@@ -1680,7 +1682,7 @@ RARLAB program is found; `7z` and `unrar-free` never are (§3, threat-model C1).
 
 Path traversal, symlink escape, name collisions, cross-platform name safety and the
 byte/ratio/member caps are the shared extraction spine —
-[`safe-extraction`](../../openspec/specs/safe-extraction/spec.md) and
+[`extraction.md`](../topics/extraction.md) and
 [`threat-model.md`](../threat-model.md). A blocked member does not end the run.
 
 Three things are RAR's own. File-version history rows are skipped by default and recorded
@@ -2535,7 +2537,7 @@ need `-qo+` or live AUTO; the gap and what would close it are in
   `archivey-dev` `rar-native-metadata-reader` exploration; the RAR3 SHA-1 string-to-key and
   Unicode filename decompression are adapted from `rarfile` 4.3 under the ISC licence
 - Specs and pages: [`access-modes.md`](../topics/access-modes.md) ·
-  [`safe-extraction`](../../openspec/specs/safe-extraction/spec.md) ·
+  [`extraction.md`](../topics/extraction.md) ·
   [`packaging.md`](../topics/packaging.md)
 - Code: `internal/backends/rar/parser.py` (picks the walk, volumes) · `rar/rar3.py` and
   `rar/rar5.py` (the two header walks) · `rar/headers.py` (what both walks share) ·

@@ -24,7 +24,7 @@ ended. Registers keep the status — this page states the behaviour and links th
 | Access cost | `DIRECT` — every file is one extent (or one run of extents) at an absolute sector |
 | Stream capability | `SEEKABLE` |
 | Dependencies | None beside archivey: the package reads every tree |
-| Contract | [Guarantees](#guarantees) below. ISO has no OpenSpec spec of its own |
+| Contract | [Guarantees](#guarantees) below |
 | Refuses | Non-seekable sources (`StreamNotSeekableError`) · raw CD sector images (`.bin`) other than Mode 1 / Mode 2 Form 1, by name, before the tree is parsed (the two data layouts are read through `cd_sectors.cooked_source`) · damaged directory records and descriptors (`CorruptionError`, §4) · a multi-extent file, or a UDF file, whose extents overlap each other (`CorruptionError`) · a UDF tree in a sparable or virtual partition, when the image has no ISO 9660 tree to list instead (`UnsupportedFeatureError`) · reading a zisofs2 member · reading a file stored interleaved, in units with gaps between them (`UnsupportedFeatureError`, §2.3) · writing |
 | Accepts and ignores | `password=` (`PASSWORD_ARGUMENT_UNUSED`) |
 | `fallback_encoding` | Applied to a Rock Ridge or plain name, or a Rock Ridge link target, whose bytes are not valid UTF-8; without it, such a Rock Ridge name takes its Joliet name when the two line up (§2.2) |
@@ -730,7 +730,7 @@ only: the lock serialises parallel reads of one image.
 
 Nothing here is ISO-specific. Path safety, link handling, collisions and limits are the
 shared extraction machinery
-([`safe-extraction`](../../openspec/specs/safe-extraction/spec.md)). Three ISO facts reach
+([`extraction.md`](../topics/extraction.md)). Three ISO facts reach
 it through member fields rather than code: `OTHER` members (device nodes, FIFOs, sockets)
 are skipped; superseded plain-ISO versions are not current and are not written; and
 records that share an extent are written once each, as separate files.

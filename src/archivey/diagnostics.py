@@ -1172,9 +1172,8 @@ class EncryptedVerificationContext(_JsonSafeContext):
     survives seeks, so for a ZIP member it means only that a failed seek left the
     position unknown). No password or key material is ever carried.
 
-    The code answers a question a member stream cannot answer for itself yet. Retire it
-    when member streams report their verification state (``dev-docs/IDEAS.md``,
-    "Verification state as data").
+    ``member.verified`` answers the same question for a caller who asks. The code is for
+    one who does not.
     """
 
     kind: Literal["encrypted_verification"] = "encrypted_verification"
@@ -1981,8 +1980,7 @@ The ``raise_on`` set of ``DiagnosticPolicy.STRICT``. Twenty-six codes are delibe
 - ``ENCRYPTED_MEMBER_UNVERIFIED`` — fires only when the caller abandons a member stream
   before EOF (extraction reads every member to EOF and never fires it). In ``STRICT`` it
   would turn a peek at a ZipCrypto or RAR3/4 encrypted member into
-  ``DiagnosticRaisedError``. Revisit when member streams report their verification
-  state (``dev-docs/IDEAS.md``, "Verification state as data") and retire this code.
+  ``DiagnosticRaisedError``.
 - ``PROBE_FORMAT_UNCONFIRMED`` — a probe-only identification is an advisory about
   what the file *is* (its bytes passed that format's content check), not a finding
   about the archive's own bytes, and it only accompanies a read that already failed

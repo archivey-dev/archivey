@@ -145,7 +145,7 @@ method archivey.ArchiveStream.verify(self, *, password_only: bool = False) -> Ve
 method archivey.ArchiveStream.writable(self) -> bool
 method archivey.ArchiveStream.write(self, b: object, /) -> int
 class archivey.ArchiveyConfig()
-init archivey.ArchiveyConfig(use_rapidgzip: AcceleratorMode | AcceleratorModeStr = AcceleratorMode.AUTO, process_isolation: ProcessIsolation | ProcessIsolationStr = ProcessIsolation.KNOWN_CRASHES, read_link_targets: bool = True, extraction_limits: ExtractionLimits = ExtractionLimits(...), listing_limits: ListingLimits = ListingLimits(...), decoder_limits: DecoderLimits = DecoderLimits(...), spool_limits: SpoolLimits = SpoolLimits(...), detection_budget: DetectionBudget | DetectionBudgetPreset | DetectionBudgetPresetStr = DetectionBudget(...), always_probe_content: bool = False, discover_volumes: bool = True, diagnostic_policy: DiagnosticPolicy = <factory>, max_retained_diagnostic_references: int = 256, formats: FormatPolicy = <factory>, max_read_through: int = 1048576, recover_partial_data: PartialDataRecovery | PartialDataRecoveryStr = PartialDataRecovery.BEFORE_DAMAGE, salvage: SalvageLimits | None = None, format_options: Sequence[object] = (), fallback_encoding: str | None = None) -> None
+init archivey.ArchiveyConfig(*, use_rapidgzip: AcceleratorMode | AcceleratorModeStr = AcceleratorMode.AUTO, process_isolation: ProcessIsolation | ProcessIsolationStr = ProcessIsolation.KNOWN_CRASHES, read_link_targets: bool = True, extraction_limits: ExtractionLimits = ExtractionLimits(...), listing_limits: ListingLimits = ListingLimits(...), decoder_limits: DecoderLimits = DecoderLimits(...), spool_limits: SpoolLimits = SpoolLimits(...), detection_budget: DetectionBudget | DetectionBudgetPreset | DetectionBudgetPresetStr = DetectionBudget(...), always_probe_content: bool = False, discover_volumes: bool = True, diagnostic_policy: DiagnosticPolicy = <factory>, max_retained_diagnostic_references: int = 256, formats: FormatPolicy = <factory>, max_read_through: int = 1048576, recover_partial_data: PartialDataRecovery | PartialDataRecoveryStr = PartialDataRecovery.BEFORE_DAMAGE, salvage: SalvageLimits | None = None, format_options: Sequence[object] = (), fallback_encoding: str | None = None) -> None
 field archivey.ArchiveyConfig.always_probe_content: bool = False
 field archivey.ArchiveyConfig.decoder_limits: DecoderLimits = DecoderLimits(...)
 field archivey.ArchiveyConfig.detection_budget: DetectionBudget = DetectionBudget(...)
@@ -546,7 +546,6 @@ value archivey.types.OptionalLibrary.RAPIDGZIP = 'rapidgzip'
 value archivey.types.OptionalLibrary.CRYPTOGRAPHY = 'cryptography'
 value archivey.types.OptionalLibrary.COMPRESS_UTILS = 'compress_utils'
 value archivey.types.OptionalLibrary.BZIP3 = 'bz3'
-value archivey.types.OptionalLibrary.CRAMJAM = 'cramjam'
 value archivey.types.OptionalLibrary.GOOGLE_CRC32C = 'google_crc32c'
 value archivey.types.OptionalLibrary.CRC32C = 'crc32c'
 value archivey.types.OptionalLibrary.ARCHIVEY_SPEEDUPS = 'archivey_speedups'

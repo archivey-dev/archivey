@@ -25,7 +25,7 @@ still recognises an ARJ archive, behind a self-extracting stub too, and refuses 
 | Checksums | A CRC-32 of each basic header and each extended header, checked when it is read; a CRC-32 of each member's data, checked by the read |
 | Volume sets | `.arj`, `.a01` … found beside the path, or given as a list (§2.2) |
 | Refuses | GOST-encrypted members, when read; methods past 4, when read; a pipe, with `StreamNotSeekableError` |
-| Contract | [Guarantees](#guarantees) below, with the tests §8 names. No OpenSpec spec |
+| Contract | [Guarantees](#guarantees) below, with the tests §8 names |
 
 Not here, though a reader might look for it: ARJ's security envelope is not checked,
 only skipped (§2.2); chapter archives (backups that keep several versions of a file) get

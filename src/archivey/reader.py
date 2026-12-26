@@ -880,7 +880,7 @@ class ForwardArchiveReader(ABC):
         limits: ExtractionLimits | None = None,
         dry_run: bool = False,
     ) -> ExtractionReport:
-        """Extract members to ``dest`` (safe-by-default; see ``safe-extraction``).
+        """Extract members to ``dest`` (safe-by-default; see ``docs/extracting.md``).
 
         ``members`` selects which members to extract: any iterable of names or
         ``ArchiveMember``s (read once, so a generator works), a predicate, or ``None``

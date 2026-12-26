@@ -256,18 +256,19 @@ cross-file sweep (#339, #353) — so this one does not need another decision pac
 ### The contract
 
 The handbook's Guarantees, the promises in `docs/` and the tests are the contract: the
-best current description of it, not holy writ. `openspec/specs/` holds only rules that
-have not moved to a page yet.
+best current description of it, not holy writ. There are no spec files
+(`openspec/project.md` §"Where the specs went").
 
 - [ ] When a rule changes, its handbook page, the matching user docs and a test change
   in the **same** PR. Bugfixes, refactors, tests and tooling usually change no rule
-- [ ] No new rule goes into `openspec/specs/`, and a PR that makes a remaining spec line
-  false corrects it
+- [ ] No PR brings `openspec/specs/` back. An `openspec archive` without `--skip-specs`
+  does
 - [ ] A new case under an existing guarantee comes as a test, not a new row or a change
   folder
-- [ ] A PR that retires a spec maps **every** requirement and scenario to a row, a test
-  or a drop with its reason (`dev-docs/formats/README.md` §"Moving spec requirements to
-  a page"). Sample the map against the deleted text
+- [ ] A PR that moves the delta specs of an open change to a page maps **every**
+  requirement and scenario to a row, a test or a drop with its reason
+  (`dev-docs/formats/README.md` §"Moving spec requirements to a page"). Sample the map
+  against the deltas
 - [ ] Each new or changed guarantee cites its basis: a maintainer ruling, an earlier PR,
   a design note, or the rule or DR that implies it. Open the citation: it must
   state this guarantee. A ruling names who decided, when and where (a message, a review
@@ -324,7 +325,7 @@ looking for. Severity: 🔴 blocking / 🟡 important / 🟢 nit.
 ### Safety & hostile input
 
 - [ ] Extract paths: traversal, absolute / UNC, null bytes, symlink and hardlink escape,
-  never write through a symlink (`threat-model`, `safe-extraction`)
+  never write through a symlink (`threat-model`, `dev-docs/topics/extraction.md`)
 - [ ] Bomb and resource limits: output caps, ratios, entry counts, listing limits — and
   reachable from `ArchiveyConfig` (§Coding and contract checks)
 - [ ] Parser bounds: a huge length or count field from a header cannot OOM the process
