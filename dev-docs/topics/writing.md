@@ -21,8 +21,12 @@ Everything else on this page describes how it works today and may change.
 | A member whose data is longer or shorter than its declared size fails, before its last piece is written | A TAR stores the size first, so every later member would be misread |
 | The same calls give the same bytes with the same version of the compression library, to a path or a stream. No time, name or process id of the machine gets in. A member with no `modified=` has no time stored | Reproducible builds compare the bytes |
 | `reproducible=True` also gives every member one time, no owner and plain permissions | The same files on two machines differ in these |
-| Names that the caller gives follow one rule in every format: no absolute name, no `..`, no NUL, and none twice. | An archive nobody can unpack safely should not be made by accident |
-| What the format can't hold is reported with `MEMBER_METADATA_DROPPED` | A caller who needs everything sets the code to raise |
+| Names that the caller gives follow one rule in every format: no absolute name, no `..`, no NUL, and none twice. This holds for a name that a filter of `add_path()` chooses | An archive nobody can unpack safely should not be made by accident |
+| `add_members()` keeps the names of the source, unsafe and repeated ones too. One with a NUL is refused | Converting must not lose or rename files. Readers end a name at its NUL, so that one would come out as another name |
+| What the format can't hold is reported: `MEMBER_METADATA_DROPPED` for a field, `MEMBER_NOT_WRITTEN` for a member | A caller who needs everything sets these codes to raise |
+| `add_members()` is held to `ExtractionLimits`, as `extract_all()` is, copies of hard links included. `add_path()` has no limit | An archive from outside can expand without end; the caller's own files don't |
+| `add_path()` follows no symlink, and refuses a file that was swapped between listing and opening | It opens files the way [the folder reader](../formats/directory.md) does |
+| An archive never contains itself | Packing a folder into a file inside it would not end |
 
 ## 1. How failure is made visible
 
@@ -77,22 +81,47 @@ jump: the BGZF or mgzip size in a gzip header, the xz index, and the seek table 
 Seekable Zstandard format. bzip2 needs nothing, since its blocks are found by their magic.
 See [seeking](seeking.md).
 
-## 5. Decisions
+## 5. Members from disk and from archives
+
+Both `add_path()` and `add_members()` go through `transfer.py` in one forward pass. The
+hard link is the case that needs care, because its data belongs to another name:
+
+| | TAR | ZIP |
+| --- | --- | --- |
+| The first name was written | a hard link | a copy, reported and counted |
+| The first name was left out, source on disk or opened for random access | a file with the data | a file with the data |
+| The first name was left out, source with `streaming=True` | a problem of that member | a problem of that member |
+
+`on_problem="continue"` passes over a member only while none of it is in the output.
+Limits always stop.
+
+- A file that grows while it is read is cut at the size it was listed with, and reported
+  with `MEMBER_SOURCE_GREW`. One that shrinks ends the archive. GNU tar pads that one with
+  zeros, which makes damage look like data.
+- A ZIP read from a pipe is refused as a source. It says only at its end which members are
+  links or folders.
+- An indexed source is listed before the pass, because 7z keeps a link's target in the
+  link's data.
+
+## 6. Decisions
 
 | Decision | Why | Rejected |
 | --- | --- | --- |
 | Experimental, in a module of its own (maintainer, 2026-12-26) | The names can still change once people have used them | Top-level names, which are a promise |
+| Owners are stored by default, and `owners=False` leaves them out (maintainer, 2026-12-26, on the default) | GNU tar, bsdtar and `tarfile` store them, and a backup without them is found out only when it is restored | Leaving them out unless asked |
+| `add_path()` and `add_members()` stop at the first problem | Leaving something out silently is for the caller to choose | Going on, as `tar` does |
 | No `tarfile` or `zipfile` | Neither gives the failure rules above, and `zipfile` seeks back in its output. The tests use both to check ours | Wrapping them |
 | A TAR needs a file's size first; ZIP doesn't | It fails on the first call whatever the data, so it can't surprise anyone later | Holding unknown data in memory or in a temporary file |
 | No password, 7z or plugin writers | Nobody has asked for them yet | |
 
-## 6. Where the tests are
+## 7. Where the tests are
 
 | Tests | What they pin |
 | --- | --- |
 | `tests/test_writing.py` | TAR and `create_stream()`: names, sizes, failure to a path and to a stream for every compression |
 | `tests/test_writing_zip.py` | ZIP: methods, ZIP64, descriptors, times, what is dropped |
 | `tests/test_writing_blocks.py` | `block_size=`: jumps, and other tools reading the output |
+| `tests/test_writing_sources.py` | `add_path()` and `add_members()` |
 
 They read the output back with archivey and with `tarfile`, `zipfile`, GNU tar, `unzip`,
 7-Zip and `bgzip` where these are installed.

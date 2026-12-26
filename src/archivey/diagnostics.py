@@ -326,6 +326,15 @@ class DiagnosticCode(StrEnum):
     policy refuses its name: ``extract_all(dest, policy=policy)`` would not write it
     either. Advisory: the archive is read as before, and the member stays reachable
     through ``fs.reader``."""
+    MEMBER_NOT_WRITTEN = "member_not_written"
+    """An :class:`~archivey.writing.ArchiveWriter` left a member out, because the
+    format being written cannot hold it (a socket, a device in a ZIP) or because it
+    failed before any of it was written and the caller asked to go on
+    (``on_problem="continue"``). ``MemberNotWrittenContext.reason`` says which."""
+    MEMBER_SOURCE_GREW = "member_source_grew"
+    """A file grew while :meth:`~archivey.writing.ArchiveWriter.add_path` read it, as a
+    log does. The archive holds the first ``MemberSourceGrewContext.stored_size`` bytes,
+    the size the file had when it was listed."""
     MEMBER_METADATA_DROPPED = "member_metadata_dropped"
     """An :class:`~archivey.writing.ArchiveWriter` wrote a member's data but could not
     keep part of what describes it. ``MemberMetadataDroppedContext.fields`` names the
@@ -486,7 +495,11 @@ DiagnosticCodeStr = Literal[
     "detection-decoder-limited",
     "member_path_refused",
     "member-path-refused",
+    "member_not_written",
+    "member-not-written",
+    "member_source_grew",
     "member_metadata_dropped",
+    "member-source-grew",
     "member-metadata-dropped",
     "member_found_by_scan",
     "member-found-by-scan",
@@ -1429,9 +1442,36 @@ class PathRefusedContext(_JsonSafeContext):
 
 
 @dataclass(frozen=True)
+class MemberNotWrittenContext(_JsonSafeContext):
+    """Which member a writer left out, and why, in ``reason``.
+
+    ``failed`` is ``True`` when the member could not be read, so that something is
+    missing. It is ``False`` when nothing went wrong: the format has no entry for a
+    socket, and an archive does not hold itself."""
+
+    kind: Literal["member_not_written"] = "member_not_written"
+    archive_name: str | None = None
+    member_name: str = ""
+    reason: str = ""
+    failed: bool = True
+
+
+@dataclass(frozen=True)
+class MemberSourceGrewContext(_JsonSafeContext):
+    """Which file grew while a writer read it, and how many of its bytes, from the
+    start, the archive holds."""
+
+    kind: Literal["member_source_grew"] = "member_source_grew"
+    archive_name: str | None = None
+    member_name: str = ""
+    stored_size: int = 0
+
+
+@dataclass(frozen=True)
 class MemberMetadataDroppedContext(_JsonSafeContext):
     """The :class:`~archivey.ArchiveMember` fields the written format cannot hold, by
-    name, such as ``("windows_attrs",)``."""
+    name, such as ``("windows_attrs",)``. ``"hardlink"`` stands for a hard link that
+    became a full copy."""
 
     kind: Literal["member_metadata_dropped"] = "member_metadata_dropped"
     archive_name: str | None = None
@@ -1764,6 +1804,8 @@ DiagnosticContext = (
     | UnknownMemberTypeContext
     | SourceChangeContext
     | PathRefusedContext
+    | MemberNotWrittenContext
+    | MemberSourceGrewContext
     | MemberMetadataDroppedContext
     | NameDuplicateContext
     | UnexpectedNameDuplicateContext
@@ -1820,6 +1862,8 @@ _CODE_CONTEXT_KINDS: Mapping[DiagnosticCode, str | tuple[str, ...]] = MappingPro
         DiagnosticCode.MEMBER_READERS_DISAGREE: "reader_disagreement",
         DiagnosticCode.SOURCE_CHANGE_UNDETECTABLE: "source_change",
         DiagnosticCode.MEMBER_PATH_REFUSED: "path_refused",
+        DiagnosticCode.MEMBER_NOT_WRITTEN: "member_not_written",
+        DiagnosticCode.MEMBER_SOURCE_GREW: "member_source_grew",
         DiagnosticCode.MEMBER_METADATA_DROPPED: "member_metadata_dropped",
         DiagnosticCode.MEMBER_FOUND_BY_SCAN: "salvage_scan",
         DiagnosticCode.ARCHIVE_REGION_SKIPPED: "region_skipped",
@@ -1868,6 +1912,8 @@ _CODE_GROUPS: Mapping[DiagnosticCode, DiagnosticGroup] = MappingProxyType(
         DiagnosticCode.EXPLICIT_FORMAT_LISTED_EMPTY: DiagnosticGroup.CALLER,
         DiagnosticCode.MEMBER_SELECTOR_UNMATCHED: DiagnosticGroup.CALLER,
         DiagnosticCode.MEMBER_PATH_REFUSED: DiagnosticGroup.CALLER,
+        DiagnosticCode.MEMBER_NOT_WRITTEN: DiagnosticGroup.CALLER,
+        DiagnosticCode.MEMBER_SOURCE_GREW: DiagnosticGroup.CALLER,
         DiagnosticCode.MEMBER_METADATA_DROPPED: DiagnosticGroup.CALLER,
         DiagnosticCode.STREAM_REWIND_REDECOMPRESSES: DiagnosticGroup.CALLER,
         DiagnosticCode.SOLID_OPEN_REDECOMPRESSES: DiagnosticGroup.CALLER,
@@ -1992,9 +2038,11 @@ The ``raise_on`` set of ``DiagnosticPolicy.STRICT``. Twenty-six codes are delibe
   characters is already reported (``MEMBER_NAME_BIDI_CONTROL``), and an absolute name
   is ordinary. ``STRICT`` would refuse a whole archive for one name it can still
   read.
-- ``MEMBER_METADATA_DROPPED`` — reports what a format being written can hold, not the
-  bytes of an archive read. ``DiagnosticPolicy(raise_on=...)`` with it asks for a
-  lossless write.
+- ``MEMBER_NOT_WRITTEN`` and ``MEMBER_METADATA_DROPPED`` — report what a format being
+  written can hold, not the bytes of an archive read. ``DiagnosticPolicy(raise_on=...)``
+  with both asks for a lossless write.
+- ``MEMBER_SOURCE_GREW`` — says that a file on disk changed while it was packed, not
+  that an archive read is damaged.
 - ``MEMBER_NAME_DUPLICATE`` and ``MEMBER_READERS_DISAGREE`` — shapes real archives
   have (``tar -r`` appends, cabal sdists, v7 directories, star and GNU incremental
   headers, a ZIP directory without its ``/``, a file only Joliet lists), which archivey
@@ -2704,6 +2752,8 @@ __all__ = [
     "MemberListReport",
     "MemberMetadataDroppedContext",
     "MemberNameControlsContext",
+    "MemberNotWrittenContext",
+    "MemberSourceGrewContext",
     "MemberTimestampContext",
     "NameDuplicateContext",
     "NameEncodingContext",

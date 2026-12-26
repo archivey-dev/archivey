@@ -156,12 +156,14 @@ class MemberWriter:
         compression: CompressionAlgorithm | None,
         level: object,
         call: str,
+        keep_duplicates: bool = False,
+        size_error: Callable[[str], Exception] = _UsageValueError,
     ) -> None:
         """Write one member. ``size`` is ``None`` when it is not known."""
         with self:
             self.check_open()
             key = member.name.rstrip("/")
-            if key in self._types:
+            if not keep_duplicates and key in self._types:
                 raise _UsageValueError(
                     f"{call} got the name {quoted(member.name)} a second time."
                 )
@@ -185,15 +187,15 @@ class MemberWriter:
             # that cannot be read at all costs only its own member.
             held = next(chunks, b"")
             if size is not None:
-                _check_size(member.name, len(held), size)
+                _check_size(member.name, len(held), size, size_error)
                 if not held and size:
-                    raise _short(member.name, 0, size)
+                    raise _short(member.name, 0, size, size_error)
             dropped = self.backend.dropped(member)
             if dropped:
                 self._report_dropped(member, dropped)
             self._in_member = True
             try:
-                self._write(member, held, chunks, size, compression, level)
+                self._write(member, held, chunks, size, compression, level, size_error)
             except _NothingWritten as exc:
                 self._in_member = False
                 raise exc.error from exc.error.__cause__
@@ -211,6 +213,7 @@ class MemberWriter:
         size: int | None,
         compression: CompressionAlgorithm | None,
         level: object,
+        size_error: Callable[[str], Exception],
     ) -> None:
         try:
             self.backend.begin(member, size, compression=compression, level=level)
@@ -229,11 +232,11 @@ class MemberWriter:
             # Checked before the held piece goes out: a member that gives too much must
             # not be left complete either.
             if size is not None:
-                _check_size(member.name, done + len(chunk), size)
+                _check_size(member.name, done + len(chunk), size, size_error)
             self.backend.data(held)
             held = chunk
         if size is not None and done + len(held) != size:
-            raise _short(member.name, done + len(held), size)
+            raise _short(member.name, done + len(held), size, size_error)
         if held:
             self.backend.data(held)
         self.backend.end()
@@ -294,17 +297,17 @@ def _nul_refusal(member: ArchiveMember) -> str | None:
     return None
 
 
-def _check_size(name: str, got: int, size: int) -> None:
+def _check_size(
+    name: str, got: int, size: int, error: Callable[[str], Exception]
+) -> None:
     if got > size:
-        raise _UsageValueError(
-            f"{quoted(name)} has more than the {size} bytes announced for it."
-        )
+        raise error(f"{quoted(name)} has more than the {size} bytes announced for it.")
 
 
-def _short(name: str, got: int, size: int) -> Exception:
-    return _UsageValueError(
-        f"{quoted(name)} ended after {got} of the {size} bytes announced."
-    )
+def _short(
+    name: str, got: int, size: int, error: Callable[[str], Exception]
+) -> Exception:
+    return error(f"{quoted(name)} ended after {got} of the {size} bytes announced.")
 
 
 def _reproducible(member: ArchiveMember, moment: datetime) -> ArchiveMember:
