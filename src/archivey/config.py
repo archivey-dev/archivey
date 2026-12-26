@@ -151,7 +151,8 @@ class ProcessIsolation(Enum):
     inflate64, pyppmd, libbzip3, rapidgzip, compress-utils and archivey-speedups,
     including the trial decodes format detection runs. archivey's own decoders written
     in Python stay in the caller's process: the ones it uses where archivey-speedups is
-    not installed or not allowed, and always 7z's BCJ2.
+    not installed, too old or turned off, or where no child process can be started, and
+    always 7z's BCJ2.
 
     Each open decoder has a process of its own, and processes are reused for later
     decoders. Measured on one Linux machine

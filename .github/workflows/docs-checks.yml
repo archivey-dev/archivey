@@ -79,6 +79,8 @@ jobs:
 
   # A separate job rather than a second step in `openspec`, so each check keeps meaning
   # exactly what its name says, which matters if branch protection ever requires one.
+  # This one is the exception: it checks that the spec files stay gone, and keeps its old
+  # name because the repository's ruleset requires the check by that name.
   openspec-self-reference:
     name: OpenSpec spec prose
     runs-on: ${{ github.event_name == 'merge_group' && 'ubuntu-26.04' || 'ubuntu-latest' }}
