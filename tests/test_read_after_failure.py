@@ -719,9 +719,9 @@ class _LayerPipe(io.RawIOBase):
         return self._inner.readinto(b)
 
 
-def _layer_zip() -> bytes:
+def _layer_zip(method: int = zipfile.ZIP_STORED) -> bytes:
     out = io.BytesIO()
-    with zipfile.ZipFile(out, "w", zipfile.ZIP_STORED) as archive:
+    with zipfile.ZipFile(out, "w", method) as archive:
         for name, data in _LAYER_MEMBERS.items():
             archive.writestr(name, data)
     return out.getvalue()
@@ -804,6 +804,11 @@ _LAYERS: dict[
         lambda: _member_of_pass(_layer_zip(), pipe=True),
         [lambda s: (s.read(9_000), s.read(20))],
     ),
+    "deflated ZIP on a pipe": (
+        zip_forward_reader,
+        lambda: _member_of_pass(_layer_zip(zipfile.ZIP_DEFLATED), pipe=True),
+        [lambda s: (s.read(9_000), s.read(20)), lambda s: s.read()],
+    ),
     "kept ranges of a compressed TAR": (
         kept_ranges,
         lambda: _member_opened(_layer_tar("w:gz")),
@@ -820,10 +825,19 @@ _LAYERS: dict[
             ),
         ],
     ),
+    "verifier of a deflated member": (
+        verify,
+        lambda: _member_opened(_layer_zip(zipfile.ZIP_DEFLATED)),
+        [lambda s: (s.read(9_000), s.read(20)), lambda s: s.read()],
+    ),
     "verifier seek": (
         verify,
         lambda: _member_opened(_layer_zip()),
-        [_size_then_back],
+        [
+            _size_then_back,
+            lambda s: (s.read(9_000), s.seek(20_000), s.read(20), s.seek(100)),
+            lambda s: s.read(),
+        ],
     ),
 }
 

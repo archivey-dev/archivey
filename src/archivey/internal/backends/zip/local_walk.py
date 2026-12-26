@@ -688,6 +688,14 @@ class MemberData(ReadOnlyIOStream):
         self._walk._member_settled()
         return descriptor
 
+    def stop_walk(self, error: ArchiveyError) -> None:
+        """End the walk at this member, unless its data is settled: the caller gave
+        up finding where the data ends (an interrupt stopped ``settle`` part way), so
+        no next header can be found. The walk's next step raises ``error``."""
+        if not self._settled:
+            self._settled = True
+            self._walk._member_failed(error)
+
     def _finish(
         self, used: int | None, *, crc: int | None, file_size: int | None
     ) -> DataDescriptor | None:

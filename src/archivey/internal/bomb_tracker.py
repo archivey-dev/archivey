@@ -563,7 +563,8 @@ class _RatioCheck:
             self._raise_held()
             if self._unread:
                 return self._read_unread(n)
-            # The bound is at least a step, so a read of at most a step needs no ``_room``.
+            # The bound is at least a step, so a read of at most a step needs no
+            # ``_room``.
             if n is not None and 0 <= n and (n <= _GUARD_STEP or n <= self._room()):
                 data = read_blocking(self._inner, n)
                 if data:  # an empty read past the end reached nothing
@@ -610,8 +611,8 @@ class _RatioCheck:
                     break
                 if left > 0 and len(data) < step:
                     # A full-count decoder's short read is its end; its error, if any,
-                    # comes from the next read, as when the call went to it whole. A read
-                    # to the end goes on to that read.
+                    # comes from the next read, as when the call went to it whole. A
+                    # read to the end goes on to that read.
                     break
                 if left > 0:
                     left -= len(data)
