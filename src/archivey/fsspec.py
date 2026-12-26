@@ -219,6 +219,16 @@ class _Tree:
             if view.type is MemberType.SYMLINK
             else "file"
         )
+        if kind == "link" and view.link_target is None:
+            # Extraction writes nothing for it, claims no name and makes no parent
+            # (``LINK_TARGET_UNAVAILABLE``, or a failure when the target was recorded
+            # and could not be read). An empty target text would resolve to the
+            # link's own directory.
+            return _Refusal(
+                "the archive records no target for it"
+                if view.link_target_unrecorded
+                else "its target could not be read"
+            )
         existing = None if missing else parent.child(last)
         claim: _KeyNode | None = None
         if kind == "dir":
@@ -568,27 +578,28 @@ class ArchiveyFileSystem(AbstractArchiveFileSystem):
     hard link to a refused member, a member whose name collides with one before it (the
     policy's collision key: ``README`` and ``readme`` collide under ``STRICT`` and
     ``STANDARD``), a path under a file, a symlink that loops or leads out through
-    another link, and a symlink whose target is over 4096 bytes, which ``symlink()``
-    refuses on Linux and readers refuse when the target is stored as member data. Each
-    is a ``MEMBER_PATH_REFUSED`` diagnostic on ``fs.reader.diagnostics``. A duplicate
-    name shows its current entry, unless a member between the two copies took the name
-    first (see the earlier copy under "Not modelled" below). A member under one of the
-    archive's own symlinks is left out too, as extraction refuses to write through a
-    symlink it created: ``l/y`` under ``l -> d``. Paths are compared as on a
-    case-sensitive disk; only files and links collide by the policy's key. Not modelled:
-    what a non-empty destination decides (``overwrite=``, existing files), what the
-    destination's file system cannot hold (a reserved name under ``TRUSTED`` on Windows,
-    case folded by the disk, a link Windows keeps because it collapses ``..`` before
-    following links), where a symlink whose target starts at ``/`` leads (the tree has
-    no destination path, so it follows no such link and leaves out a symlink whose
-    target runs through one, even when extraction would follow it back into the
-    destination), a link that a later member makes lead out, the earlier copy of a
-    duplicate name (extraction writes it until the later copy replaces it, and a member
-    between the two copies can meet it on disk; the tree places that member as if the
-    earlier copy were not there, so it can list that member where extraction refuses it,
-    and leave out the later copy), and ``filter=``. A hard link to a symlink is that
-    symlink, with its target read from the hard link's own directory, as extraction (and
-    GNU tar) write it.
+    another link, a symlink with no target (none recorded, as for a directory symlink
+    written by 7-Zip, or one that could not be read), and a symlink whose target is over
+    4096 bytes, which ``symlink()`` refuses on Linux and readers refuse when the target
+    is stored as member data. Each is a ``MEMBER_PATH_REFUSED`` diagnostic on
+    ``fs.reader.diagnostics``. A duplicate name shows its current entry, unless a member
+    between the two copies took the name first (see the earlier copy under "Not
+    modelled" below). A member under one of the archive's own symlinks is left out too,
+    as extraction refuses to write through a symlink it created: ``l/y`` under
+    ``l -> d``. Paths are compared as on a case-sensitive disk; only files and links
+    collide by the policy's key. Not modelled: what a non-empty destination decides
+    (``overwrite=``, existing files), what the destination's file system cannot hold (a
+    reserved name under ``TRUSTED`` on Windows, case folded by the disk, a link Windows
+    keeps because it collapses ``..`` before following links), where a symlink whose
+    target starts at ``/`` leads (the tree has no destination path, so it follows no
+    such link and leaves out a symlink whose target runs through one, even when
+    extraction would follow it back into the destination), a link that a later member
+    makes lead out, the earlier copy of a duplicate name (extraction writes it until the
+    later copy replaces it, and a member between the two copies can meet it on disk; the
+    tree places that member as if the earlier copy were not there, so it can list that
+    member where extraction refuses it, and leave out the later copy), and ``filter=``.
+    A hard link to a symlink is that symlink, with its target read from the hard link's
+    own directory, as extraction (and GNU tar) write it.
 
     A symlink's target text is resolved among the written paths, as the destination
     resolves it once every member is written: the symlink is listed as what it
