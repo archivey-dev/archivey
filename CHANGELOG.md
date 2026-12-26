@@ -128,9 +128,9 @@ These work in 0.7 with a `DeprecationWarning` and go in the next minor release.
   as on PyPy or RISC-V, they still install brotli, and pyppmd except on PyPy. If your
   program imports one of the four, or turns archivey-speedups off, install that package
   yourself. archivey still uses each one it finds. [Install](docs/install.md) has the details.
-- **Breaking:** with archivey-speedups 0.2.0 installed, `exclude_libraries={"pyppmd"}`
-  alone no longer refuses PPMd, nor `{"brotli"}` Brotli, because its Rust decoders read
-  them. List `"archivey_speedups"` too.
+- **Breaking:** with archivey-speedups 0.2.0 or later installed,
+  `exclude_libraries={"pyppmd"}` alone no longer refuses PPMd, nor `{"brotli"}` Brotli,
+  because its Rust decoders read them. List `"archivey_speedups"` too.
 - **Breaking:** archivey no longer reads `.sz` files with `cramjam`, and
   `OptionalLibrary.CRAMJAM` is gone. `archivey-speedups` or `compress-utils` decodes them
   fast; without either, archivey decodes them in Python. A policy that names `cramjam` in
@@ -212,11 +212,12 @@ full table.
 
 - `import archivey` takes about a third less time: each format's reader loads when a call
   first needs it.
-- With archivey-speedups 0.2.0, PPMd, Brotli, Snappy, LHA, ARJ and the old ZIP methods
-  decode in Rust. A 7z of many small PPMd members reads in about half the time, and
+- With archivey-speedups 0.2.0 or later, PPMd, Brotli, Snappy, LHA, ARJ and the old ZIP
+  methods decode in Rust. A 7z of many small PPMd members reads in about half the time, and
   neither pyppmd nor brotli is needed. `archivey[recommended]` now installs it.
-- Snappy files decode more slowly after a new install of `[recommended]`, without
-  compress-utils and google-crc32c, which archivey still uses first when they are there.
+- Snappy text decodes about 20% more slowly after a new install of `[recommended]`,
+  without compress-utils and google-crc32c, which archivey still uses first when they are
+  there.
 - Reading a solid 7z in order with `open()` or `read()` decompresses each block once, not
   once per member.
 - Reading one file far into a large solid 7z starts at the last restart point before it:
