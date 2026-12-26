@@ -131,8 +131,10 @@ _STREAM_SUFFIXES: Final[Mapping[str, StreamFormat]] = {
 def _outer_encoder(
     stream: StreamFormat, level: object, block_size: int | None, call: str
 ) -> Encoder:
+    # Made for block_size= too: it refuses a compression archivey cannot write.
+    whole = stream_encoder(stream, level, call=call)
     if block_size is None:
-        return stream_encoder(stream, level, call=call)
+        return whole
     return block_encoder(
         stream, level, check_block_size(block_size, call=call), call=call
     )
@@ -203,9 +205,9 @@ def create_archive(
     ``level`` is a number the compression method knows, or ``"fast"``, ``"default"`` or
     ``"max"``.
 
-    ``block_size`` compresses a TAR in independent blocks of that many bytes, so that a
-    reader can jump to a member without reading what is before it. See
-    :func:`create_stream`.
+    ``block_size`` compresses a TAR in independent blocks of that many bytes. A reader
+    that has listed the archive can then go to a member without decompressing what is
+    before it. The listing itself still reads everything. See :func:`create_stream`.
 
     ``overwrite`` says what to do when a file is already at the path: raise
     ``FileExistsError``, or ``"replace"`` it once the new archive is complete.
@@ -921,7 +923,9 @@ def create_stream(
     ``block_size`` compresses the data in independent blocks of that many bytes, from
     4096 to 2**30, so that a reader can start in the middle. The file is a little larger
     and any tool still reads it whole. gzip blocks of up to 65280 bytes are BGZF, as
-    ``bgzip`` writes; zstd gets the table of the Seekable Zstandard format.
+    ``bgzip`` writes; larger ones are held in memory until they end. zstd gets the table
+    of the Seekable Zstandard format. bzip2 refuses ``block_size``, because it always
+    compresses in blocks.
 
     Closing the stream finishes the file; ``dest`` itself is left open when it is a
     stream. Leaving the ``with`` block through an exception gives the file up. Wrap the
