@@ -603,7 +603,8 @@ per-system fields and the ARJ-SECURITY envelope.
 
 Zoo archives, from the `zoo` command on Unix, DOS, VMS and the Amiga. The package
 `archivey-legacy-formats` reads them, which `[recommended]` includes and you can install alone. It
-decodes the methods itself, in Python, at about 3 to 9 MB a second. Each member is compressed on its
+decodes the methods itself, in Python, at about 3 to 9 MB a second. LZH members read faster with
+[archivey-speedups](install.md#faster-decoders-archivey-speedups). Each member is compressed on its
 own and read directly.
 
 - **Supported:** stored, LZW and LZH members, long names, directories, comments, time zones and Unix

@@ -14,7 +14,12 @@ from archivey_legacy_formats import ZOO, ZooExtra, ZooOptions
 
 import archivey
 from archivey import ContainerFormat
-from archivey.config import DecoderLimits, ListingLimits
+from archivey.config import (
+    ArchiveyConfig,
+    DecoderLimits,
+    FormatPolicy,
+    ListingLimits,
+)
 from archivey.cost import AccessCost, ListingCost
 from archivey.detection import DetectionConfidence
 from archivey.diagnostics import DiagnosticCode, DiagnosticPolicy
@@ -37,6 +42,7 @@ from archivey.types import (
     CompressionAlgorithm,
     CreateSystem,
     ExtractionStatus,
+    OptionalLibrary,
     Verification,
 )
 from tests.lha_util import crc16
@@ -156,6 +162,16 @@ def test_multiblock_lzw_and_lzh_seeking_and_concurrency() -> None:
             assert s2.read() == expected_lzh[-128:]
 
         assert reader.verify_all().ok
+
+
+def test_the_python_lzh_decoder_reads_the_samples_too() -> None:
+    """With archivey-speedups installed, the other tests run its LZH decoder."""
+    config = ArchiveyConfig(
+        formats=FormatPolicy(exclude_libraries={OptionalLibrary.ARCHIVEY_SPEEDUPS})
+    )
+    with archivey.open_archive(SAMPLES / "multiblock.zoo", config=config) as reader:
+        contents = [reader.read(member) for member in reader.members()]
+    assert contents == list(_expected_multiblock())
 
 
 def test_generations_and_deleted_default_vs_opt_in(tmp_path: Path) -> None:
