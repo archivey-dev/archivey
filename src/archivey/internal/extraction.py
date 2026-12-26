@@ -867,6 +867,12 @@ class _RunState:
     unremoved: dict[str, dict[Path, int]] = field(default_factory=dict)
     # Directories ``_makedirs`` created this run, as parents of what it wrote.
     created_dirs: set[Path] = field(default_factory=set)
+    # Result index -> where its entry physically is, for each result whose ``path`` runs
+    # through a symlink the caller had in the destination (``l/x`` through ``l -> d`` is
+    # ``d/x``). When a member replaces that link, the result is moved to this place when
+    # the pass has ended (``_repath_results_through_replaced_links``).
+    aliased: dict[int, Path] = field(default_factory=dict)
+    replaced_callers_links: list[Path] = field(default_factory=list)
     # The folders among them that counted toward ``max_entries`` as a parent of some
     # member (``_makedirs``) and that no directory member has named since: the one
     # that does is not counted again.
@@ -1443,6 +1449,8 @@ class ExtractionCoordinator:
             # the ones of a completed run do.
             self._apply_directory_metadata()
 
+        if self._state.replaced_callers_links:
+            self._repath_results_through_replaced_links()
         if unmatched_pending is not None:
             unmatched_pending.report_unmatched(
                 reader._diagnostics_collector, reader._archive_name
@@ -2801,6 +2809,8 @@ class ExtractionCoordinator:
             if transformed.type == MemberType.DIRECTORY and result.path is not None:
                 place = self._physical_path(result.path)
                 self._state.written_dir_places[result_index] = place
+                if place is not result.path:
+                    self._state.aliased[result_index] = place
                 self._state.written_dirs.setdefault(os.fspath(place), {})[
                     result_index
                 ] = transformed
@@ -3486,13 +3496,12 @@ class ExtractionCoordinator:
 
         The key is remembered per path, so releasing the claim later finds it even after
         a symlink in ``path`` was replaced and ``path`` resolves somewhere else."""
+        physical = self._physical_path(path)
         self._state.placements.land(
-            path,
-            self._collision_key(path),
-            self._physical_path(path),
-            index,
-            replaced=replaced,
+            path, self._collision_key(path), physical, index, replaced=replaced
         )
+        if physical is not path:
+            self._state.aliased[index] = physical
 
     def _claimed_key(self, path: Path) -> str:
         """The key ``path`` was claimed under, or its current key if it was not."""
@@ -5183,6 +5192,37 @@ class ExtractionCoordinator:
             return
         self._revise_to_overwritten(prior.result_index)
 
+    def _repath_results_through_replaced_links(self) -> None:
+        """Move each result whose ``path`` runs through a symlink of the caller's
+        that a member replaced (``replaced_callers_links``) to where its entry is.
+
+        The link was followed, so ``link/x`` was written into the directory it named,
+        and it is still there. Once the link is replaced, ``link/x`` names nothing, or
+        another member's entry. ``requested_path`` keeps the name the member asked
+        for. Done once, when the pass has ended: until then every record of the run
+        finds the entry by the path its result has. The place is true whether or not
+        the replacement landed."""
+        state = self._state
+        prefixes = tuple(
+            os.fspath(link) + os.sep for link in state.replaced_callers_links
+        )
+        for index, physical in state.aliased.items():
+            result = state.results[index]
+            if (
+                result.path is not None
+                and _wrote_at_path(result)
+                and os.fspath(result.path).startswith(prefixes)
+            ):
+                requested = result.requested_path
+                self._set_result(
+                    index,
+                    copy_with(
+                        result,
+                        path=physical,
+                        requested_path=result.path if requested is None else requested,
+                    ),
+                )
+
     def _revise_removed_directory(self, removed: Path) -> None:
         """Revise the results of the directory members this run wrote at ``removed``,
         which is gone, to OVERWRITTEN."""
@@ -5521,6 +5561,13 @@ class ExtractionCoordinator:
         # over an existing file or symlink.
         if moves_links:
             self._note_link_change(dest_path)
+        if (
+            self._state.aliased
+            and stat.S_ISLNK(existing)
+            and not self._is_run_link_entry(dest_path, st)
+        ):
+            # A symlink of the caller's, which members were written through.
+            self._state.replaced_callers_links.append(dest_path)
         kept = atomic or (swaps and not parked)
         if not kept:
             with self._readonly_cleared(dest_path):
