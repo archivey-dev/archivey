@@ -114,6 +114,8 @@ header notes in jca02266's LHa for UNIX:
   bytes. OS-9's own LHA appends a 22-byte area with its permissions.
 - **Level 1**: level 0, then an OS id and the size of the first extended header. The
   extended headers follow the base header, outside its sum, and count in the stored size.
+  They count in the stored size of a `0x42` record too, as LHa for UNIX reads it
+  (`get_header_level1` takes them off after it has read the records).
 - **Level 2**: a 2-byte size of the whole header, a Unix mtime in place of the DOS time,
   the CRC-16, the OS id and the extended headers, all inside the header. OS-9/68k LHA
   writes two bytes more than its size counts. A writer pads a header whose size has a
