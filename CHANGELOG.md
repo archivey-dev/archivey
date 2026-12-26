@@ -13,6 +13,13 @@ line. How to write the entry: see
 
 ## [Unreleased]
 
+### Performance
+
+- Files of a `.tar.gz` opened out of order after a listing open faster without the
+  `seekable` extra: a file of 256 KiB or less in about 1.5 ms instead of 2.5 to 4.5 ms.
+  archivey now keeps its restart points at the starts of files. They take up to four
+  times the memory, under the same 32 MiB limit per archive.
+
 ## [0.7.0] - 2026-12-26
 
 Most formats beyond the common ones are now read by five separate packages, and any
