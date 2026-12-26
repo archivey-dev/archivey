@@ -1195,11 +1195,19 @@ class _PassData:
         code is; else by the descriptor's CRC, the one the walk found there (a
         STORED member's scan, kept ciphertext) or, after a codec's end, one in the
         kept bytes that states the decoded CRC and size. Otherwise the codec's
-        rejection is the one signal, as for a sized member past the budget."""
+        rejection is the one signal, as for a sized member past the budget.
+
+        A STORED member that the kept bytes hold whole is read to its end, as the
+        sized one is (``_judge_sized``): it has no codec for the budget to judge, and
+        its check is in reach."""
         aes = cast("_ZipLocator", self.member._raw).aes
         crc = 0
         got = 0
-        budget = PASSWORD_CONFIRM_PREFIX_BYTES
+        budget = (
+            len(spool)
+            if whole and self._method() == 0
+            else PASSWORD_CONFIRM_PREFIX_BYTES
+        )
         codec_ended = False
         while got <= budget:
             try:
@@ -1243,8 +1251,8 @@ class _PassData:
             except CorruptionError:
                 return PasswordConfirmVerdict.REJECTED
             return PasswordConfirmVerdict.CONFIRMED
-        if self._ae2() or got < PASSWORD_CONFIRM_MIN_VERIFIED_BYTES:
-            # No CRC, or one over too few bytes to confirm.
+        if self._ae2():
+            # No CRC.
             return PasswordConfirmVerdict.INCONCLUSIVE
         if whole:
             descriptor = self._data.found_descriptor
@@ -1252,7 +1260,12 @@ class _PassData:
                 return PasswordConfirmVerdict.INCONCLUSIVE
             if crc != descriptor.crc:
                 return PasswordConfirmVerdict.REJECTED
+            if got < PASSWORD_CONFIRM_MIN_VERIFIED_BYTES:
+                # A CRC over so few bytes rejects, and cannot confirm.
+                return PasswordConfirmVerdict.INCONCLUSIVE
             return PasswordConfirmVerdict.CONFIRMED
+        if got < PASSWORD_CONFIRM_MIN_VERIFIED_BYTES:
+            return PasswordConfirmVerdict.INCONCLUSIVE
         # A codec ended inside the kept bytes, which run on past the data. A wrong
         # key's garbage that a codec ends early states no descriptor after it.
         found = descriptor_by_crc(
@@ -2584,7 +2597,7 @@ class ZipForwardReader(ZipReader):
                 # compressed size the overlap guard refuses, not skipped. The pass
                 # would have to rebuild the guard's bound (the next local header or
                 # the directory, per member) to tell those apart, so it reports
-                # them: a crafted-only difference (DR-5a), in the spec and zip.md.
+                # them: a crafted-only difference (DR-5a), named in zip.md.
                 self._report_local_method(
                     cast("_ZipLocator", member._raw), member, local_method
                 )

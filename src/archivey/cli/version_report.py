@@ -62,6 +62,7 @@ _PIP_INSTALL = "pip install "
 
 #: The PyPI name of each optional package whose import name differs from it.
 _DISTRIBUTIONS: dict[str, str] = {
+    OptionalLibrary.ARCHIVEY_SPEEDUPS: "archivey-speedups",
     OptionalLibrary.BZIP3: "bzip3",
     OptionalLibrary.COMPRESS_UTILS: "compress-utils",
     OptionalLibrary.GOOGLE_CRC32C: "google-crc32c",

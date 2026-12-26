@@ -21,6 +21,7 @@ import pytest
 
 from archivey import (
     ArchiveFormat,
+    ArchiveReader,
     ArchiveyConfig,
     ContainerFormat,
     DiagnosticPolicy,
@@ -29,12 +30,15 @@ from archivey import (
     open_archive,
 )
 from archivey.config import AcceleratorMode, DecoderLimits, ListingLimits
-from archivey.diagnostics import DiagnosticCode, DigestContext
+from archivey.diagnostics import Diagnostic, DiagnosticCode, DigestContext
 from archivey.exceptions import (
     ArchiveyError,
+    ArchiveyUsageError,
     CorruptionError,
     DiagnosticRaisedError,
     ResourceLimitError,
+    StreamChecksumError,
+    TruncatedError,
     UnsupportedFeatureError,
 )
 from tests import moved_formats
@@ -713,6 +717,19 @@ def _one_member_tar(payload: bytes) -> bytes:
     return tar.getvalue()
 
 
+def _tar_of(files: dict[str, bytes]) -> bytes:
+    """An uncompressed tar of ``files``, with no record padding after the trailer."""
+    tar = io.BytesIO()
+    with tarfile.open(fileobj=tar, mode="w") as t:
+        for name, payload in files.items():
+            info = tarfile.TarInfo(name)
+            info.size = len(payload)
+            t.addfile(info, io.BytesIO(payload))
+    raw = tar.getvalue()
+    used = sum(512 + -(-len(payload) // 512) * 512 for payload in files.values())
+    return raw[: used + 1024]
+
+
 def _stored_codec(codec: str, raw: bytes) -> bytes:
     """``raw`` compressed so that incompressible bytes are stored verbatim, with the
     codec's whole-stream checksum on."""
@@ -788,6 +805,411 @@ def test_compressed_tar_stream_checksum_after_trailer_is_not_dropped(
     else:
         assert _drained(bytes(compressed)) == ["trailing_scan_limit"]
         assert _drained(clean) == ["trailing_scan_limit"]
+
+
+@pytest.mark.parametrize(
+    "codec",
+    [
+        "gz",
+        pytest.param("zst", marks=requires_zstd()),
+        pytest.param("lz4", marks=requires("lz4")),
+    ],
+)
+def test_by_name_access_raises_a_failed_stream_checksum(codec: str) -> None:
+    """tar.md Guarantees: a failed checksum of the compressed stream is never passed
+    over in silence. The listing reads to the end of the stream, so it knows the check
+    failed, and the check covers every member: ``get``, ``open`` and ``read`` by name
+    raise it for a member that was found, as ``members()`` does. The member stays
+    reachable through ``members_report()``, whose ``error`` says the same."""
+    payload = random.Random(1).randbytes(20_000)
+    compressed = bytearray(_stored_codec(codec, _one_member_tar(payload)))
+    at = compressed.find(payload[1000:1100])
+    assert at >= 0, "fixture premise: the member body is stored verbatim"
+    compressed[at + 50] ^= 0x01
+    damaged = payload[:1050] + bytes([payload[1050] ^ 0x01]) + payload[1051:]
+
+    with open_archive(
+        io.BytesIO(bytes(compressed)), format=_CODEC_FORMATS[codec]
+    ) as ar:
+        for call in (ar.get, ar.read, ar.open):
+            with pytest.raises(StreamChecksumError):
+                call("a")
+        report = ar.members_report()
+        assert isinstance(report.error, StreamChecksumError)
+        [member] = report.members
+        # A caller who has seen the report can still take the bytes.
+        assert ar.read(member) == damaged
+
+
+def test_by_name_access_after_other_stream_damage_reports_the_unreached_check() -> None:
+    """tar.md, trailing data rule 5: a listing of a ``.tar.xz`` that ends on damage
+    before the stream's end never reached the stream's check, and a damaged byte can
+    decode to wrong bytes before anything notices. A member found by name still reads,
+    and the first such call reports ``DIGEST_UNVERIFIABLE``, once; ``STRICT`` refuses.
+    No by-name read returns wrong bytes with nothing said."""
+    import lzma
+
+    files = {name: random.Random(i).randbytes(300) for i, name in enumerate("abc")}
+    tar = _tar_of(files)
+    sound = lzma.compress(tar)
+    reported = 0
+    for at in range(24, len(sound) - 32, 8):
+        damaged = bytearray(sound)
+        damaged[at] ^= 0x08
+        seen: list[Diagnostic] = []
+        try:
+            ar = open_archive(
+                io.BytesIO(bytes(damaged)), format="tar.xz", on_diagnostic=seen.append
+            )
+        except CorruptionError:
+            continue
+        with ar:
+            for name, stored in files.items():
+                try:
+                    got = ar.read(name)
+                except (CorruptionError, KeyError):
+                    continue
+                unverified = [
+                    d for d in seen if d.code is DiagnosticCode.DIGEST_UNVERIFIABLE
+                ]
+                assert got == stored or unverified, (at, name)
+                if ar.members_report().error is not None:
+                    assert len(unverified) == 1, (at, name)
+                    context = unverified[0].context
+                    assert isinstance(context, DigestContext)
+                    assert context.reason == "listing_ended_early"
+                    reported += 1
+    assert reported, "fixture premise: some damage ends the listing after a member"
+
+
+def test_by_name_access_after_other_stream_damage_is_refused_under_strict() -> None:
+    import lzma
+
+    files = {name: random.Random(i).randbytes(300) for i, name in enumerate("abc")}
+    tar = _tar_of(files)
+    damaged = bytearray(lzma.compress(tar))
+    # Inside the LZMA data of the last member: the listing ends after "a" and "b".
+    damaged[len(damaged) - 80] ^= 0x08
+    config = ArchiveyConfig(diagnostic_policy=DiagnosticPolicy.STRICT)
+    source = io.BytesIO(bytes(damaged))
+    with open_archive(source, format="tar.xz", config=config) as ar:
+        # Every lookup, not the first only: a refused report is refused again.
+        for call, name in (
+            (ar.read, "a"),
+            (ar.read, "a"),
+            (ar.get, "b"),
+            (ar.open, "a"),
+        ):
+            with pytest.raises(DiagnosticRaisedError):
+                call(name)
+
+
+def test_a_callback_that_closes_the_reader_on_the_report_cancels_the_lookup() -> None:
+    """The report of a by-name lookup runs the caller's callback after the listing's
+    own closed check: a callback that closes the reader there cancels that lookup, as
+    one that closes it during the listing does."""
+    import lzma
+
+    files = {name: random.Random(i).randbytes(300) for i, name in enumerate("abc")}
+    damaged = bytearray(lzma.compress(_tar_of(files)))
+    damaged[len(damaged) - 80] ^= 0x08
+    for call in ("get", "read", "open"):
+        holder: list[ArchiveReader] = []
+
+        def close(diagnostic: Diagnostic, holder: list[ArchiveReader] = holder) -> None:
+            if diagnostic.code is DiagnosticCode.DIGEST_UNVERIFIABLE:
+                holder[0].close()
+
+        ar = open_archive(
+            io.BytesIO(bytes(damaged)), format="tar.xz", on_diagnostic=close
+        )
+        holder.append(ar)
+        with ar, pytest.raises(ArchiveyUsageError):
+            getattr(ar, call)("a")
+
+
+def test_by_name_access_after_other_stream_damage_keeps_a_callbacks_refusal() -> None:
+    """A callback that raises on the report refuses every by-name lookup, with its own
+    exception, and is called once."""
+    import lzma
+
+    files = {name: random.Random(i).randbytes(300) for i, name in enumerate("abc")}
+    damaged = bytearray(lzma.compress(_tar_of(files)))
+    damaged[len(damaged) - 80] ^= 0x08
+    calls = 0
+
+    class Refused(Exception):
+        pass
+
+    def refuse(diagnostic: Diagnostic) -> None:
+        nonlocal calls
+        if diagnostic.code is DiagnosticCode.DIGEST_UNVERIFIABLE:
+            calls += 1
+            raise Refused
+
+    source = io.BytesIO(bytes(damaged))
+    with open_archive(source, format="tar.xz", on_diagnostic=refuse) as ar:
+        for call, name in ((ar.read, "a"), (ar.read, "a"), (ar.get, "b")):
+            with pytest.raises(Refused):
+                call(name)
+    assert calls == 1
+
+
+def _whole_stream(codec: str, raw: bytes) -> bytes:
+    """``raw`` as one whole compressed stream, with the codec's own check."""
+    if codec == "gz":
+        import gzip
+
+        return gzip.compress(raw)
+    if codec == "bz2":
+        import bz2
+
+        return bz2.compress(raw)
+    if codec == "zst":
+        from tests.conftest import zstd_backend
+
+        zstd = zstd_backend()
+        return zstd.compress(raw, options={zstd.CompressionParameter.checksum_flag: 1})
+    import lzma
+
+    return lzma.compress(raw)
+
+
+_WHOLE_STREAM_CODECS = [
+    "gz",
+    "xz",
+    "bz2",
+    pytest.param("zst", marks=requires_zstd()),
+]
+
+
+@pytest.mark.parametrize("codec", _WHOLE_STREAM_CODECS)
+def test_by_name_access_in_a_cut_tar_inside_a_whole_stream_reports_nothing(
+    codec: str,
+) -> None:
+    """The TAR is cut inside its last member and then compressed whole: the listing
+    ends on the TAR's damage at the end of the decoded stream, where the stream's own
+    check ran and passed. So nothing is unverified, and ``STRICT`` returns the bytes."""
+    files = {name: random.Random(i).randbytes(300) for i, name in enumerate("ab")}
+    tar = _tar_of(files)
+    cut = tar[: 512 + 512 + 512 + 100]
+    raw = _whole_stream(codec, cut)
+    seen: list[Diagnostic] = []
+    with open_archive(
+        io.BytesIO(raw), format=f"tar.{codec}", on_diagnostic=seen.append
+    ) as ar:
+        assert ar.read("a") == files["a"]
+        assert isinstance(ar.members_report().error, TruncatedError)
+    assert DiagnosticCode.DIGEST_UNVERIFIABLE not in {d.code for d in seen}
+    strict = ArchiveyConfig(diagnostic_policy=DiagnosticPolicy.STRICT)
+    with open_archive(io.BytesIO(raw), format=f"tar.{codec}", config=strict) as ar:
+        assert ar.read("a") == files["a"]
+        assert ar.get("a").name == "a"
+
+
+@pytest.mark.parametrize("codec", ["gz", "xz"])
+def test_by_name_access_in_a_cut_compressed_stream_reports_the_unreached_check(
+    codec: str,
+) -> None:
+    """The other side: the compressed stream itself is cut, so its check was never
+    reached, and the listing's error is a ``TruncatedError`` here too. The error's
+    type does not tell the two apart; whether the stream reached its end does."""
+    files = {name: random.Random(i).randbytes(200_000) for i, name in enumerate("abc")}
+    raw = _whole_stream(codec, _tar_of(files))[:-50_000]
+    seen: list[Diagnostic] = []
+    with open_archive(
+        io.BytesIO(raw), format=f"tar.{codec}", on_diagnostic=seen.append
+    ) as ar:
+        assert ar.read("a") == files["a"]
+        assert isinstance(ar.members_report().error, TruncatedError)
+    [unverified] = [d for d in seen if d.code is DiagnosticCode.DIGEST_UNVERIFIABLE]
+    assert isinstance(unverified.context, DigestContext)
+    assert unverified.context.reason == "listing_ended_early"
+
+
+@pytest.mark.parametrize("strict", [False, True])
+def test_by_name_access_in_a_cut_stream_walks_a_link_chain_once(
+    strict: bool, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Which unreached streams a name reads through is worked out once for a chain of
+    links, not on every lookup: the cost of many lookups does not grow with the length
+    of the chain times their number. Under ``STRICT`` too, where the refused report is
+    made again on every lookup."""
+    import gzip
+
+    from archivey.internal.base_reader import BaseArchiveReader
+
+    links = 300
+    tar = io.BytesIO()
+    with tarfile.open(fileobj=tar, mode="w") as t:
+        for at in range(links):
+            info = tarfile.TarInfo(f"l{at}")
+            info.type = tarfile.SYMTYPE
+            info.linkname = f"l{at + 1}" if at + 1 < links else "a"
+            t.addfile(info)
+        for i, name in enumerate("abc"):
+            info = tarfile.TarInfo(name)
+            info.size = 200_000
+            t.addfile(info, io.BytesIO(random.Random(i).randbytes(200_000)))
+    raw = gzip.compress(tar.getvalue())[:-50_000]
+    followed = 0
+    find = BaseArchiveReader._find_link_target
+
+    def counting(self, member, **kwargs):  # type: ignore[no-untyped-def]
+        nonlocal followed
+        followed += 1
+        return find(self, member, **kwargs)
+
+    config = (
+        ArchiveyConfig(diagnostic_policy=DiagnosticPolicy.STRICT)
+        if strict
+        else ArchiveyConfig()
+    )
+    seen: list[Diagnostic] = []
+    with open_archive(
+        io.BytesIO(raw), format="tar.gz", config=config, on_diagnostic=seen.append
+    ) as ar:
+        assert isinstance(ar.members_report().error, TruncatedError)
+        monkeypatch.setattr(BaseArchiveReader, "_find_link_target", counting)
+        for _ in range(40):
+            for name in ("l0", "l150", "a"):
+                if strict:
+                    with pytest.raises(DiagnosticRaisedError):
+                        ar.get(name)
+                else:
+                    assert ar.get(name) is not None
+    assert followed <= 2 * links
+    # One report reaches the callback; a refused one is raised again, not sent again.
+    assert [d.code for d in seen].count(DiagnosticCode.DIGEST_UNVERIFIABLE) == 1
+
+
+def test_a_refused_report_walks_a_chain_with_no_end_target_once(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A chain whose last link stores an empty target is kept like any other: a
+    callback that refuses the report has it made again on every lookup, and those
+    lookups do not walk the chain again."""
+    import gzip
+
+    from archivey.internal.base_reader import BaseArchiveReader
+
+    links = 300
+    tar = io.BytesIO()
+    with tarfile.open(fileobj=tar, mode="w") as t:
+        for at in range(links):
+            info = tarfile.TarInfo(f"l{at}")
+            info.type = tarfile.SYMTYPE
+            info.linkname = f"l{at + 1}" if at + 1 < links else ""
+            t.addfile(info)
+        info = tarfile.TarInfo("a")
+        info.size = 600_000
+        t.addfile(info, io.BytesIO(random.Random(0).randbytes(600_000)))
+    raw = gzip.compress(tar.getvalue())[:-50_000]
+    followed = 0
+    find = BaseArchiveReader._find_link_target
+
+    def counting(self, member, **kwargs):  # type: ignore[no-untyped-def]
+        nonlocal followed
+        followed += 1
+        return find(self, member, **kwargs)
+
+    class Refused(Exception):
+        pass
+
+    def refuse(diagnostic: Diagnostic) -> None:
+        if diagnostic.code is DiagnosticCode.DIGEST_UNVERIFIABLE:
+            raise Refused
+
+    with open_archive(io.BytesIO(raw), format="tar.gz", on_diagnostic=refuse) as ar:
+        assert isinstance(ar.members_report().error, TruncatedError)
+        monkeypatch.setattr(BaseArchiveReader, "_find_link_target", counting)
+        for _ in range(40):
+            for name in ("l0", "l150", f"l{links - 1}"):
+                with pytest.raises(Refused):
+                    ar.get(name)
+    assert followed <= 2 * links
+
+
+@requires("archivey_package_formats")
+@pytest.mark.parametrize("codec", ["gz", "xz"])
+def test_by_name_access_in_a_cut_cpio_inside_a_whole_stream_reports_nothing(
+    codec: str,
+) -> None:
+    from tests import cpio_samples
+
+    files = {name: random.Random(i).randbytes(300) for i, name in enumerate("abc")}
+    cpio, _offsets = cpio_samples.cpio("newc", list(files.items()))
+    cut = cpio[: cpio.find(files["c"][:32]) + 100]
+    raw = _whole_stream(codec, cut)
+    seen: list[Diagnostic] = []
+    with open_archive(
+        io.BytesIO(raw), format=f"cpio.{codec}", on_diagnostic=seen.append
+    ) as ar:
+        assert ar.read("a") == files["a"]
+        assert isinstance(ar.members_report().error, CorruptionError)
+    assert DiagnosticCode.DIGEST_UNVERIFIABLE not in {d.code for d in seen}
+    strict = ArchiveyConfig(diagnostic_policy=DiagnosticPolicy.STRICT)
+    with open_archive(io.BytesIO(raw), format=f"cpio.{codec}", config=strict) as ar:
+        assert ar.read("a") == files["a"]
+
+
+@requires("archivey_package_formats")
+def test_by_name_access_after_other_stream_damage_reports_for_a_cpio() -> None:
+    """The report is not TAR's alone: a CPIO inside a compressed stream is a run of
+    that stream's bytes too. No by-name read returns wrong bytes with nothing said."""
+    import lzma
+
+    from tests import cpio_samples
+
+    files = {name: random.Random(i).randbytes(300) for i, name in enumerate("abc")}
+    raw, _offsets = cpio_samples.cpio("newc", list(files.items()))
+    sound = lzma.compress(raw)
+    reported = 0
+    for at in range(24, len(sound) - 32, 8):
+        damaged = bytearray(sound)
+        damaged[at] ^= 0x08
+        seen: list[Diagnostic] = []
+        try:
+            ar = open_archive(
+                io.BytesIO(bytes(damaged)), format="cpio.xz", on_diagnostic=seen.append
+            )
+        except CorruptionError:
+            continue
+        with ar:
+            for name, stored in files.items():
+                try:
+                    got = ar.read(name)
+                except (CorruptionError, KeyError):
+                    continue
+                unverified = [
+                    d for d in seen if d.code is DiagnosticCode.DIGEST_UNVERIFIABLE
+                ]
+                assert got == stored or unverified, (at, name)
+                if ar.members_report().error is not None:
+                    assert len(unverified) == 1, (at, name)
+                    context = unverified[0].context
+                    assert isinstance(context, DigestContext)
+                    assert context.reason == "listing_ended_early"
+                    reported += 1
+    assert reported, "fixture premise: some damage ends the listing after a member"
+
+
+@requires("archivey_package_formats")
+def test_by_name_access_raises_a_failed_stream_checksum_of_a_cpio() -> None:
+    """The rule is the shared reader's, so a compressed archive of another format
+    behaves the same."""
+    import gzip
+
+    from tests import cpio_samples
+
+    payload = random.Random(1).randbytes(20_000)
+    raw, _offsets = cpio_samples.cpio("newc", [("a", payload)])
+    compressed = bytearray(gzip.compress(raw, compresslevel=0))
+    compressed[compressed.find(payload[1000:1100]) + 50] ^= 0x01
+    with open_archive(io.BytesIO(bytes(compressed)), format="cpio.gz") as ar:
+        for call in (ar.get, ar.read, ar.open):
+            with pytest.raises(StreamChecksumError):
+                call("a")
 
 
 @pytest.mark.parametrize("streaming", [False, True])

@@ -22,7 +22,7 @@ RPM's does ([RPM](rpm.md) says what archivey itself keeps).
 | Name encoding | UTF-8 text in the XML, or base64 of raw bytes (`enctype="base64"`), then UTF-8 first, `fallback_encoding`, escaped |
 | Checksums | The TOC's (SHA-1 by default, MD5, SHA-256, SHA-512, or a named algorithm), checked at open; each file's `extracted-checksum` as `member.hashes`, checked by the verifying stream. One whose style is not MD5, SHA-1, SHA-224, SHA-256, SHA-384 or SHA-512, or that names no style, is not a hash: the file reads unchecked and reports `DIGEST_UNVERIFIABLE` (`reason="unknown_algorithm_or_backend"`, the style in `algorithm`) |
 | Refuses | Version other than 1; a DOCTYPE in the TOC; a pipe, with `StreamNotSeekableError` |
-| Contract | [Guarantees](#guarantees) below, with the tests in §8. No OpenSpec spec |
+| Contract | [Guarantees](#guarantees) below, with the tests in §8 |
 
 A macOS installer package or `.xip` is read as the format `"pkg"`, with its payloads
 expanded (§2.2); `format="xar"` keeps the XAR members as they are.
@@ -161,6 +161,13 @@ package:
   Miniconda installers), and bsdtar 3.7 joins the two into `DistributionDistribution`. A second
   name that differs raises `CorruptionError`. `max_members` is checked as each `<file>` opens. The TOC
   digest is then checked over the compressed TOC bytes, as Apple's `xar` computes it.
+- **Numbers.** An offset, length, size, mode, uid or gid is ASCII digits (octal ones for
+  a mode), with any white space around them dropped. Python's `int()` would also read a
+  sign, underscores (`1_0`), a base prefix and the digits of other scripts, where xar's
+  `strtoull` stops at the first such character: one file would then give different bytes
+  in the two tools (DR-6). A data or checksum number that is anything else raises
+  `CorruptionError` at open, and a mode, uid or gid that is anything else is left
+  `None`.
 - **Name codec report.** A base64 name is decoded one component at a time, and
   `raw_name` is the joined path, so `name_encoding` (and `MEMBER_NAME_FALLBACK_ENCODING`)
   is the codec of the deepest component of the member's name that went through the

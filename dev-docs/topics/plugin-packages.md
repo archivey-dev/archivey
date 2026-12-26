@@ -15,7 +15,7 @@ how archivey makes sure that only the package's own code runs. To write a packag
 | Finding packages, listing formats and asking for availability run none of a package's code | Asking what is there must be safe |
 | **A package's code runs only when a call needs it and its `FormatPolicy` allows the package**: the reader when a file of the format is opened, the probe when a file can be recognised by it only. A probe whose format needs a library that the policy turns off does not run either, nor does a codec's probe while such a library is missing | A program that reads hostile files chooses whose code runs |
 | **Only files of the package itself run for it.** When another package, a directory on `sys.path` or an import hook could answer to the same name, the open is refused. For an import hook that is added while the package itself is being imported, the refusal comes after the hook's file ran ([§4](#4-running-only-the-packages-own-files)) | Otherwise a policy that allows one package would allow whatever has its name |
-| A plugin adds and takes nothing over. A format whose name or signature is taken is refused, and an extension that is taken is left out | Installing something must not change how existing files are read |
+| A plugin adds and takes nothing over. A format whose name or signature is taken is refused, and an extension that is taken is left out. An extension with a path separator refuses the format, as it refuses a codec (maintainer ruling 2026-12-26). A signature that ends past the far window (`max_far_bytes` of the three budgets, 32 774) is kept and listed in the provider's `problems`: it matches only under a budget a caller builds with a wider window. Both rules are for declarations that register as new detection rules. A package named in archivey's own tables (`HINTED_FORMATS`, the codec table) takes its extensions and signatures from the table: a declaration the table lacks is listed in `problems` and left out, and the package still loads ([§2](#2-the-hint-table)) | Installing something must not change how existing files are read |
 | A fault in one package changes nothing for the others, and never makes an unrelated call fail | One bad install must not stop a program |
 | `archivey.formats.list_providers()` and `archivey --version -v` list every package found, with what was refused and why | Otherwise "it does not work" has no answer |
 | A format of a package that cannot be used is still known by name, and opening it raises `PackageNotInstalledError` with the reason | "No such format" would send the user the wrong way |
@@ -57,9 +57,11 @@ also inside a compression stream: such a TAR-like format in gzip is never report
 plain `.gz`.
 
 The table may say that a format refines another of the same package, as a macOS `.pkg`
-refines XAR. The check is the package's code. Where it cannot run, a name with the
-narrower format's extension decides, and any other file is the wider format. Both opens
-name the same package.
+refines XAR. The check is the package's code. Where it cannot run, or the policy turns
+off its package or a library the narrower format needs, a name with the narrower
+format's extension decides, and any other file is the wider format. Between two
+sequential formats the check also runs inside a compression stream, on the first 512
+decoded bytes. Both opens name the same package.
 
 A format whose signature is too weak keeps a probe of core's own
 (`internal/hint_checks.py`), today for the header of a binary CPIO. It runs where any

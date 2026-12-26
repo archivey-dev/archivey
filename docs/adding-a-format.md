@@ -3,8 +3,8 @@
 `archivey.formats` is a small set of shared structures for reading a format. A format
 describes itself and hands archivey its members and their bytes, and archivey does the
 heavy lifting: name checks, limits, links, digests, extraction, and decoding the
-compression around or inside the archive. archivey's own ISO 9660, SquashFS, CPIO and ar
-readers are written this way, and TAR is planned on it. The same
+compression around or inside the archive. archivey's own readers for ISO 9660, SquashFS,
+CPIO, CAB, RPM and most of the other formats in its separate packages are written this way. The same
 structures are public, so a program or a separate package (a *plugin*) can add a format
 of its own. A format added this way works with `open_archive`, `detect_format`,
 `format=`, `format_availability`, the format lists, extraction and the `archivey`
@@ -710,6 +710,14 @@ def walk(self, stream: ForwardStream) -> Iterator[MemberSpan]:
   `read()`, `skip()`, `take()` or `decompress()` first skips what the inner reader left
   unread, such as padding after a tar's end. A `read(0)` or `skip(0)` moves nothing
   and leaves the stream open.
+  A span with a `data_length` is not such a call: after a take you read yourself,
+  yield one only once the taken bytes were read or skipped, or the read raises
+  `PluginError`. After a take you handed to `context.open_nested` or
+  `context.decompress`, the span's data starts at the take's end. That holds for the
+  take itself, passed as it is, and only once the call took it. A `decompress` that
+  raised opened no decoder, and a take wrapped in a stream of your own (an
+  `io.BufferedReader`, say) is not recognised: in both cases read the take to its
+  end yourself (`taken.read()`) before you yield the span.
 - **`context.open_nested(data, format)`** reads `data` with archivey's reader for
   `format` (`ArchiveFormat.TAR_XZ`, say), in one forward pass, and yields one
   `MemberSpan` per inner member, its decoded data in `MemberSpan.data`. A format that
@@ -1281,8 +1289,13 @@ archivey recognises a plugin's format by its `magic`, its `extensions`, and an o
   archivey knows only by weaker evidence, such as its extension or an old TAR header without the
   `ustar` mark, so choose a magic that text and other formats do not start with. Because of the
   signatures further in, detection reads about 32 KiB of a file before it decides that the file is
-  in your format, not the 4 KiB a built-in magic near the start needs.
-- An **extension** that a built-in format uses is refused at registration.
+  in your format, not the 4 KiB a built-in magic near the start needs. That is as far as it reads:
+  a magic has to end within the first 32,774 bytes, where an ISO image's ends. One that ends later
+  finds the format only for a caller whose `DetectionBudget` sets a wider `max_far_bytes`, and for
+  a package archivey finds by itself `list_providers()` says so.
+- An **extension** is a dot and at least one more character, such as `.toya`. It may have more
+  dots, as `.toya.old` does, and a space, but no `/` or `\`: registration refuses the format. An
+  extension that a built-in format uses is refused at registration too.
 - A **probe** is a function that takes the first bytes of the source and returns a verdict:
   `DetectionConfidence.REJECTED` when the bytes are not your format, `DetectionConfidence.GUESS`
   when they might be, and `DetectionConfidence.PROBABLE` when they are. A probe that can only tell
@@ -2031,7 +2044,9 @@ The other keys of a format are optional:
 `.zoopkg` that is a `.zoo` archive with a certain first member. `format` names the wider one, which
 has to come before it in the same manifest, and `check` is the path of a function
 `(peek, name) -> bool`. `peek(end)` returns the first `end` bytes of the file, or fewer if it is
-short or can't seek, and `name` is the file's name or `None`. It runs every time the wider format's
+short or can't seek, and `name` is the file's name or `None`. If both formats are `sequential`,
+the check also runs inside a compressed file (`.zoo.gz`), where `peek` returns at most the first 512
+decompressed bytes. It runs every time the wider format's
 signature matches, so keep what it reads small.
 
 archivey goes by the manifest. The handler needs only `format`, and may leave the attributes in the
@@ -2065,7 +2080,9 @@ archives use, such as ZIP's Shrink. archivey refuses it from any other package.
 
 **If your format isn't found,** ask `archivey.formats.list_providers()`, or run
 `archivey --version -v`. Both list the packages found, with what was refused and why: a manifest
-missing from the wheel, a key with the wrong type, a signature another format has. A package that
+missing from the wheel, a key with the wrong type, a signature another format has, an extension with
+a `/` or `\` in it. They also list what the package keeps but can't use, such as a signature that
+ends past the first 32,774 bytes, which is all detection reads for one by default. A package that
 isn't listed at all has no entry point, or isn't installed in this environment.
 
 archivey reads the file when it first needs its list of formats, and runs none of the package's code

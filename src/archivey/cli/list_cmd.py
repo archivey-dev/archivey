@@ -15,6 +15,7 @@ from archivey.cli.format import (
     format_member_details,
     format_member_line,
 )
+from archivey.cli.json_output import member_record, write_json_line
 from archivey.cli.password import resolve_password
 from archivey.cli.progress import make_progress_callback
 from archivey.config import ArchiveyConfig, PasswordInput
@@ -35,9 +36,11 @@ def run_list(
     archive: str,
     patterns: list[str],
     exclude: list[str],
+    exact: bool = False,
     digests: bool,
     long: bool,
     details: bool,
+    json_lines: bool = False,
     verbose: bool,
     password: str | None,
     track_io: bool,
@@ -49,7 +52,7 @@ def run_list(
     out = out if out is not None else sys.stdout
     err = err if err is not None else sys.stderr
     pwd: PasswordInput = resolve_password(password)
-    selection = MemberSelection(patterns, exclude)
+    selection = MemberSelection(patterns, exclude, exact=exact)
     # A status line while the listing reads the file (a .tar.gz is read to its end,
     # a URL request by request), cleared before the first line is printed.
     progress = make_progress_callback(hide_progress=hide_progress, stream=err)
@@ -100,7 +103,9 @@ def run_list(
             ):
                 print(line, file=out)
         for index, member in enumerate(() if long else selected):
-            if details:
+            if json_lines:
+                write_json_line(member_record(member, found=found), out)
+            elif details:
                 if index:
                     print(file=out)
                 for line in format_member_details(member, found=found):

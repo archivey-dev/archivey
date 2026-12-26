@@ -403,11 +403,14 @@ def _pad(n: int, align: int) -> int:
     return -n % align
 
 
+_BASE_DIGITS = {8: re.compile("[0-7]+"), 16: re.compile("[0-9A-Fa-f]+")}
+
+
 def _number(raw: bytes, base: int, what: str, offset: int) -> int:
     try:
         text = raw.decode("ascii")
-        # int() would also take spaces, a sign and underscores.
-        if not text.isalnum():
+        # int() would also take spaces, a sign, underscores and a base prefix (0x, 0o).
+        if not _BASE_DIGITS[base].fullmatch(text):
             raise ValueError(text)
         return int(text, base)
     except ValueError:

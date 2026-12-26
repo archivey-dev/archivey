@@ -89,7 +89,7 @@ from collections.abc import Callable, Sequence
 from pathlib import Path
 from typing import TYPE_CHECKING, BinaryIO, Protocol, cast
 
-from archivey.exceptions import ArchiveyError, ArchiveyUsageError
+from archivey.exceptions import ArchiveyError, ArchiveyUsageError, TruncatedError
 from archivey.internal.arg_checks import raise_if_text_stream
 from archivey.internal.caller_stop import raise_recarried
 from archivey.internal.overrides import override
@@ -99,7 +99,10 @@ from archivey.internal.read_progress import LocalPartsReporter, SourceReadReport
 # detection workspace, ``volumes``), so :func:`seek_is_expensive` can type-test it here
 # without a lazy import.
 from archivey.internal.streams.archive_stream import ArchiveStreamImpl
-from archivey.internal.streams.callers_source import from_source_callback
+from archivey.internal.streams.callers_source import (
+    from_source_callback,
+    mark_source_read,
+)
 from archivey.internal.streams.kept_errors import KeptError
 from archivey.internal.streams.streamtools import (
     DEFAULT_UNKNOWN_LENGTH_READ_STEP,
@@ -116,6 +119,7 @@ from archivey.internal.streams.streamtools import (
 from archivey.internal.streams.streamtools.binaryio import (
     OverReadError,
     ask_resume_offset,
+    ask_seek_is_expensive,
     is_stall_of,
     read_arrived,
     read_blocking,
@@ -129,6 +133,21 @@ if TYPE_CHECKING:
     from archivey.internal.backends.tar.multivolume import StitchedTar
     from archivey.internal.remote import FsspecDecompressed, RangeSource
     from archivey.types import OnSourceRead
+
+
+def raise_if_source_ended_early(exc: BaseException) -> None:
+    """Raise :class:`TruncatedError` from ``exc`` when it is an ``EOFError`` that the
+    caller's source raised; return otherwise.
+
+    A file, pipe or socket ends with ``b""``. The sources that raise ``EOFError``
+    instead are decompressors over data that is cut short (``gzip.GzipFile``,
+    ``bz2.BZ2File``, ``lzma.LZMAFile``), so the archive they hold is cut too. Decided
+    here, where the source is read, so opening, listing and reading a member agree
+    whatever the format. A caller's stop (``from_source_callback``) keeps its type."""
+    if isinstance(exc, EOFError) and not from_source_callback(exc):
+        raise TruncatedError(
+            f"The source ended early: {str(exc) or type(exc).__name__}"
+        ) from exc
 
 
 class JoinedVolumes(Protocol):
@@ -1156,9 +1175,7 @@ class ArchiveSource(ReadOnlyIOStream):
                 return head + rest
             return self._read_source(n)
         except BaseException as exc:
-            self._resync(exc)
-            if isinstance(exc, Exception):
-                raise_recarried(exc)
+            self._raise_failed(exc)
             raise
 
     def _take_replayed(self, n: int) -> bytes:
@@ -1298,6 +1315,29 @@ class ArchiveSource(ReadOnlyIOStream):
                 assert self._replay is not None
                 self._progress.read(self._pos + len(self._replay), n)
 
+    def _raise_failed(self, exc: BaseException) -> None:
+        """Settle the source after a read or seek that raised ``exc``, and raise what it
+        becomes: a caller's stop in a new carrier, an ``EOFError`` as
+        ``TruncatedError``. Returns for anything else, for the caller to re-raise.
+
+        It is marked first (:func:`~.streams.callers_source.from_source_read`), so the
+        error boundaries raise it as itself. That includes what the source raises for a
+        seek to an offset read from the archive, which the readers guard. Two kinds are
+        not marked, because the readers may translate them: an ``ArchiveyError``, which
+        is the verdict of an archivey stream under this one, and
+        ``io.UnsupportedOperation``, which becomes
+        ``StreamNotSeekableError``."""
+        try:
+            raise_if_source_ended_early(exc)
+        except TruncatedError as ended:
+            self._resync(ended)
+            raise
+        self._resync(exc)
+        if isinstance(exc, Exception):
+            raise_recarried(exc)
+            if not isinstance(exc, (ArchiveyError, io.UnsupportedOperation)):
+                mark_source_read(exc)
+
     def _resync(self, exc: BaseException) -> None:
         """After a read that raised ``exc``, have the next read put a seekable source
         back at ``_pos`` first (:meth:`_seek_back`).
@@ -1390,9 +1430,7 @@ class ArchiveSource(ReadOnlyIOStream):
                 with whole[:limit] as view:
                     return self._fill(b, view)
         except BaseException as exc:
-            self._resync(exc)
-            if isinstance(exc, Exception):
-                raise_recarried(exc)
+            self._raise_failed(exc)
             raise
 
     def _fill(self, b: WriteableBuffer, view: memoryview) -> int:
@@ -1473,9 +1511,7 @@ class ArchiveSource(ReadOnlyIOStream):
                     self._peek_met_end = True
             return bytes(replay[start:n])
         except BaseException as exc:
-            self._resync(exc)
-            if isinstance(exc, Exception):
-                raise_recarried(exc)
+            self._raise_failed(exc)
             raise
 
     def read_arrived(self, n: int) -> bytes:
@@ -1508,9 +1544,7 @@ class ArchiveSource(ReadOnlyIOStream):
                 self._progress.read(self._pos, len(data), at_end=not data)
             return data
         except BaseException as exc:
-            self._resync(exc)
-            if isinstance(exc, Exception):
-                raise_recarried(exc)
+            self._raise_failed(exc)
             raise
 
     def arrived_view(self) -> io.RawIOBase:
@@ -1560,9 +1594,7 @@ class ArchiveSource(ReadOnlyIOStream):
                     )
             return bytes(replay[start:n])
         except BaseException as exc:
-            self._resync(exc)
-            if isinstance(exc, Exception):
-                raise_recarried(exc)
+            self._raise_failed(exc)
             raise
 
     def held_rest(self) -> bytes | None:
@@ -1599,9 +1631,7 @@ class ArchiveSource(ReadOnlyIOStream):
             return self._pos
         except BaseException as exc:
             # A seek that raised may have moved the source part of the way.
-            self._resync(exc)
-            if isinstance(exc, Exception):
-                raise_recarried(exc)
+            self._raise_failed(exc)
             raise
 
     @override
@@ -1867,7 +1897,8 @@ def seek_is_expensive(stream: BinaryIO) -> bool:
     own = getattr(stream, "seek_is_expensive", None)
     if isinstance(own, bool):
         return own
-    return isinstance(underlying_stream(stream), _DECODING_STREAMS)
+    under = underlying_stream(stream)
+    return ask_seek_is_expensive(under) or isinstance(under, _DECODING_STREAMS)
 
 
 # How far before a probe's target a resume point may sit and still count as cheap: a

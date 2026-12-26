@@ -345,6 +345,17 @@ def is_toz(prefix):
         detect_format(io.BytesIO(toz(TEXT)), config=barred)
 
 
+def test_a_codec_s_signature_past_the_far_window_is_a_problem(site: Path) -> None:
+    """As a format's: the codec stays, found by its other signature and its extension."""
+    near = '{ offset = 0, hex = "544f5a0001" }'
+    past = '{ offset = 32770, hex = "544f5a0001" }'
+    info = _install(site, _package(MANIFEST.replace(near, f"{near}, {past}")))
+    assert info.status is ProviderStatus.LOADED
+    assert len(info.problems) == 1
+    assert "0x544f5a0001 at offset 32770 ends at byte 32775" in info.problems[0]
+    assert detect_format(io.BytesIO(toz(TEXT))).format == TOZ
+
+
 PROBE = """
 import toz_condition
 from archivey.formats import DetectionConfidence
@@ -804,3 +815,72 @@ def test_a_package_without_the_method_says_so(site: Path) -> None:
         pytest.raises(PackageNotInstalledError, match="has no method 'shrink'"),
     ):
         archive.read("a.txt")
+
+
+def test_the_manifest_s_signature_starts_a_further_stream(site: Path) -> None:
+    """A handler that leaves ``magic`` at its default still has each joined stream read:
+    the signature the manifest gives starts one."""
+    _install(site, _package())
+    joined = toz(b"hello ") + toz(b"world")
+    with open_stream(io.BytesIO(joined)) as stream:
+        assert stream.read() == b"hello world"
+    with open_archive(io.BytesIO(joined)) as archive:
+        (member,) = archive
+        assert archive.read(member) == b"hello world"
+
+
+@pytest.mark.parametrize(
+    ("line", "refused"),
+    [("checks_content = True", True), ("concatenated = False", False)],
+)
+def test_a_further_stream_s_signature_cannot_start_with_a_zero(
+    site: Path, line: str, refused: bool
+) -> None:
+    """The rule ``register_codec`` applies to ``magic`` holds for the manifest's
+    signatures: zeros after a stream are padding, so such a stream would be lost."""
+    manifest = MANIFEST.replace("544f5a0001", "004f5a0001")
+    codec = CODEC.replace("checks_content = True", line)
+    _install(site, _package(manifest, codec=codec))
+    data = b"\0OZ\0\1" + bz2.compress(TEXT)
+    if refused:
+        with pytest.raises(PackageNotInstalledError, match="cannot start with a zero"):
+            open_stream(io.BytesIO(data)).read()
+    else:
+        assert open_stream(io.BytesIO(data)).read() == TEXT
+
+
+def test_the_manifest_s_speedups_reach_the_native_decoder(site: Path) -> None:
+    codec = """
+import bz2
+
+from archivey.formats import CodecHandler
+from archivey.types import StreamFormat
+
+
+class Decoder:
+    def __init__(self, *, libraries):
+        assert libraries == ("toz_fast",)
+        self._decoder = bz2.BZ2Decompressor()
+
+    def decompress(self, data, max_length=-1):
+        return self._decoder.decompress(data, max_length)
+
+    needs_input = property(lambda self: self._decoder.needs_input)
+    eof = property(lambda self: self._decoder.eof)
+    unused_data = property(lambda self: self._decoder.unused_data)
+
+
+class TozHandler(CodecHandler):
+    stream_format = StreamFormat("toz")
+    native = "toz_plugin.codec:Decoder"
+
+    def decompressor(self, call):
+        return call.native(optional=True)
+
+    def translate_exception(self, exc):
+        return None
+"""
+    files = _package(MANIFEST + 'speedups = ["toz_fast"]\n', codec=codec)
+    _install(site, {**files, "toz_fast.py": 'TAG = "fast"\n'})
+    with open_stream(io.BytesIO(bz2.compress(TEXT)), format="toz") as stream:
+        assert stream.read() == TEXT

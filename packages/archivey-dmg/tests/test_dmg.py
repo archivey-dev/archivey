@@ -1059,6 +1059,45 @@ def test_a_directory_hard_link_lists_and_its_read_is_refused() -> None:
             reader.read("a")
 
 
+@pytest.mark.parametrize(
+    "spelling",
+    ["{} ", "{}\n", "+{}", "0{}", "{}_0"],
+    ids=["space-after", "line-end-after", "sign", "leading-zero", "underscore"],
+)
+def test_a_hard_link_reads_only_the_inode_file_named_for_it(spelling: str) -> None:
+    """The Mac builds the name ``iNode<N>`` and looks that exact name up, so a file of
+    the private folder with another spelling of the number is no link's data."""
+
+    def add_decoy(records: list[d.CatalogRecord]) -> None:
+        names = [r.name.decode("utf-16-be") for r in records]
+        inode = next(r for r, n in zip(records, names) if n.startswith("iNode"))
+        other = next(r for r, n in zip(records, names) if n == "other.txt")
+        number = inode.name.decode("utf-16-be")[5:]
+        if spelling == "{}_0":
+            # int() would read 1_0 as 10: the decoy must not become that inode.
+            number = number[:1] + "_" + number[1:] if len(number) > 1 else number + "_"
+            name = "iNode" + number
+        else:
+            name = "iNode" + spelling.format(number)
+        records.append(
+            d.CatalogRecord(
+                inode.parent, name.encode("utf-16-be"), bytearray(other.body)
+            )
+        )
+
+    nodes = [
+        d.Node("first.txt", data=b"ORIGINAL"),
+        d.Node("second.txt", kind="hardlink", target="first.txt"),
+        d.Node("other.txt", data=b"DECOY!!!"),
+    ]
+    image = d.dmg_of(nodes, hfs_options={"patch_catalog": add_decoy})
+    with _open(image) as reader:
+        members = {m.name: m for m in reader.members()}
+        assert sorted(members) == ["first.txt", "other.txt", "second.txt"]
+        assert reader.read(members["first.txt"]) == b"ORIGINAL"
+        assert reader.read(members["second.txt"]) == b"ORIGINAL"
+
+
 def test_a_hard_link_without_its_inode_raises_on_read() -> None:
     def other_link(body: bytearray) -> None:
         struct.pack_into(">I", body, 44, 9999)
@@ -1244,7 +1283,12 @@ def _attribute_extent_records(
                     data = bytes(data)
                 out.append((key, data))
                 body = struct.pack(">II", 0x30, 0) + struct.pack(">II", 1, 1) * 8
-                out += [(key, body)] * count
+                # Each record's key holds the fork blocks before it.
+                blocks = sum(struct.unpack_from(">16I", data, 8 + 16)[1::2])
+                for i in range(count):
+                    more_key = bytearray(key)
+                    struct.pack_into(">I", more_key, 8, blocks + 8 * i)
+                    out.append((bytes(more_key), body))
             records = out
         return real(records, node_size, **kwargs)
 
@@ -1322,6 +1366,45 @@ def test_a_fork_attribute_split_over_an_extent_record_reads(
     )
     with _open(image) as reader:
         assert reader.read("f") == data
+
+
+@pytest.mark.parametrize("start_block", [0, 2], ids=["repeats", "skips"])
+def test_an_attribute_extent_record_that_does_not_continue_the_fork_is_refused(
+    monkeypatch: pytest.MonkeyPatch, start_block: int
+) -> None:
+    """An extent record's key holds the fork blocks before it. One that does not go
+    on where the extents so far end would put other blocks into the value: the
+    attribute is dropped and reported, and the file lists."""
+    real = d._btree
+
+    def btree(records, node_size, **kwargs):
+        if kwargs.get("max_key") != 266:  # not the attributes tree
+            return real(records, node_size, **kwargs)
+        out = []
+        for key, body in records:
+            if struct.unpack_from(">I", body)[0] != 0x20:
+                out.append((key, body))
+                continue
+            start, blocks = struct.unpack_from(">II", body, 8 + 16)
+            assert blocks >= 2
+            head = bytearray(body)
+            struct.pack_into(">II", head, 8 + 16, start, 1)
+            more_key = bytearray(key)
+            struct.pack_into(">I", more_key, 8, start_block)  # 1 would be right
+            more = struct.pack(">IIII", 0x30, 0, start + 1, blocks - 1) + bytes(56)
+            out += [(key, bytes(head)), (bytes(more_key), more)]
+        return real(out, node_size, **kwargs)
+
+    monkeypatch.setattr(d, "_btree", btree)
+    image = d.dmg_of(
+        [d.Node("f", data=b"1", xattrs={"x": b"v" * 6000, "y": b"w"})],
+        hfs_options={"attributes_in_fork": ["x"]},
+    )
+    with _open(image) as reader:
+        member = reader.get("f")
+        assert member.extra["dmg.xattrs"] == {"y": b"w"}
+        assert DiagnosticCode.MEMBER_HEADER_RECORD_SKIPPED in _codes(reader)
+        assert reader.read(member) == b"1"
 
 
 def test_a_long_symlink_target_is_reported() -> None:

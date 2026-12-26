@@ -40,9 +40,10 @@ are under the name of the package, at the end.
   | `archivey-compressors` | LZ4, mozlz4, Brotli, lzop, bzip3, Snappy |
 
   `archivey-compressors` does not install the libraries that decode LZ4, Brotli and bzip3.
-  `archivey[recommended]` brings `lz4` and `brotli`. If you install the package by itself,
-  add the one you need: `pip install archivey-compressors lz4`. bzip3 is not in
-  `[recommended]`: `archivey[bzip3]` installs `archivey-compressors` and `bzip3`.
+  `archivey[recommended]` brings the ones for LZ4 and Brotli. If you install the package by
+  itself, add the one you need: `lz4`, `archivey-speedups` or `brotli` for Brotli, or
+  `bzip3`, as in `pip install archivey-compressors lz4`. bzip3 is not in `[recommended]`:
+  `archivey[bzip3]` installs `archivey-compressors` and `bzip3`.
 - An installed package can add formats and compression methods with no call in your
   program. `archivey --version -v` and `archivey.formats.list_providers()` show what was
   found. `ARCHIVEY_PLUGIN_AUTOLOAD=0` turns this off, and
@@ -81,6 +82,11 @@ are under the name of the package, at the end.
   use `info.provider != "archivey"`.
 - **Breaking:** an `IndexedReader` sets `listing_cost`, a `ListingCost`, in place of
   `member_list_upfront`.
+- **Breaking:** a format whose extension has a `/` or `\` in it is refused, as a codec's
+  already was. More dots, as in `.toya.old`, and spaces stay legal.
+- A package's signature that ends past the first 32,774 bytes, which is all detection
+  reads for one by default, is listed in the `problems` of `list_providers()`. The
+  format stays.
 - **Breaking:** a plugin that breaks the interface while an archive is read raises
   `archivey.exceptions.PluginError`, which names the plugin, and no longer
   `ArchiveyUsageError`, `TypeError` or `ValueError`.
@@ -104,8 +110,9 @@ These work in 0.7 with a `DeprecationWarning` and go in the next minor release.
 
 ### Other breaking changes
 
-- **Breaking:** what 0.6.0 deprecated is gone. With these fields gone, the later arguments
-  of `ArchiveyConfig` move up, so pass them by keyword.
+- **Breaking:** `ArchiveyConfig` takes keyword arguments only: a positional one raises
+  `TypeError`.
+- **Breaking:** what 0.6.0 deprecated is gone:
   - the names that had left the package root; import them from their submodule, such as
     `archivey.config.DecoderLimits`;
   - `extract_all(on_error=, on_blocked=, abort_on=)` with their enums,
@@ -120,9 +127,15 @@ These work in 0.7 with a `DeprecationWarning` and go in the next minor release.
   - `ArchiveyConfig(use_indexed_bzip2=)`: use `use_rapidgzip`;
   - `ArchiveyConfig(on_diagnostic=)`: pass `on_diagnostic=` to the call;
   - the old names of the merged diagnostic codes, and `OptionalLibrary.PYCDLIB`.
-- **Breaking:** with archivey-speedups 0.2.0 installed, `exclude_libraries={"pyppmd"}`
-  alone no longer refuses PPMd, nor `{"brotli"}` Brotli, because its Rust decoders read
-  them. List `"archivey_speedups"` too.
+- **Breaking:** `[recommended]`, `[all]` and `archivey-cli` install archivey-speedups, and
+  `[free-threaded]` does from Python 3.14. It takes the place of pyppmd, brotli,
+  compress-utils and google-crc32c, which they no longer install. Where it has no wheel, such
+  as on PyPy or RISC-V, they still install brotli, and pyppmd except on PyPy. If your
+  program imports one of the four, or turns archivey-speedups off, install that package
+  yourself. archivey still uses each one it finds. [Install](docs/install.md) has the details.
+- **Breaking:** with archivey-speedups 0.2.0 or later installed,
+  `exclude_libraries={"pyppmd"}` alone no longer refuses PPMd, nor `{"brotli"}` Brotli,
+  because its Rust decoders read them. List `"archivey_speedups"` too.
 - **Breaking:** archivey no longer reads `.sz` files with `cramjam`, and
   `OptionalLibrary.CRAMJAM` is gone. `archivey-speedups` or `compress-utils` decodes them
   fast; without either, archivey decodes them in Python. A policy that names `cramjam` in
@@ -142,6 +155,10 @@ These work in 0.7 with a `DeprecationWarning` and go in the next minor release.
   thinned to save memory is `SEEK_TABLE_THINNED`, which `STRICT` accepts.
 - **Breaking:** for type checkers, `extra["zip.compress_type"]` is an `object`; use the
   key's constant for the value's type.
+- **Breaking:** `ExtractionPolicy.STRICT`, the default, refuses a member name with DEL
+  or one of the controls U+0080 to U+009F, as it refuses the controls below U+0020. No
+  listing shows these characters, and some terminals run U+009B as the start of a
+  command. `STANDARD` and `TRUSTED` write such a name as stored.
 
 ### Added
 
@@ -153,6 +170,9 @@ These work in 0.7 with a `DeprecationWarning` and go in the next minor release.
 - Salvage mode reads damaged ZIP files, a 7z whose first bytes are lost, and damaged
   `.bz2`, `.xz`, `.gz`, `.lz`, `.zst` and `.lz4` files made of several parts.
   A ZIP member that an undamaged index leaves out carries `DiagnosticCode.MEMBER_HIDDEN`.
+- `archivey list --json` and `archivey info --json` print JSON for scripts and `jq`: one
+  line per member, or one object about the archive. With `--exact`, `list`, `test`,
+  `extract` and `cat` take a name such as `a[1].txt` as it is, not as a pattern.
 - `ArchiveyConfig(fallback_encoding="auto")` guesses the encoding of old member names
   from the names in the archive. The default is unchanged.
 - `DiagnosticCode.group` says what kind of problem a code reports. Every code in
@@ -204,9 +224,12 @@ full table.
 
 - `import archivey` takes about a third less time: each format's reader loads when a call
   first needs it.
-- With archivey-speedups 0.2.0, PPMd, Brotli, Snappy, LHA, ARJ and the old ZIP methods
-  decode in Rust. A 7z of many small PPMd members reads in about half the time, and
-  neither pyppmd nor brotli is needed. Run `pip install -U archivey-speedups` to get it.
+- With archivey-speedups 0.2.0 or later, PPMd, Brotli, Snappy, LHA, ARJ and the old ZIP
+  methods decode in Rust. A 7z of many small PPMd members reads in about half the time, and
+  neither pyppmd nor brotli is needed. `archivey[recommended]` now installs it.
+- Snappy text decodes about 20% more slowly after a new install of `[recommended]`,
+  without compress-utils and google-crc32c, which archivey still uses first when they are
+  there.
 - Reading a solid 7z in order with `open()` or `read()` decompresses each block once, not
   once per member.
 - Reading one file far into a large solid 7z starts at the last restart point before it:

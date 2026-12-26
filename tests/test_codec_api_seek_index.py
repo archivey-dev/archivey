@@ -154,6 +154,28 @@ def test_a_damaged_index_gives_no_points(
     assert all(call.restart is None for call in _reads())
 
 
+def test_an_error_of_the_source_is_not_a_damaged_index(indexed: None) -> None:
+    """The source raises, once, a type that the handler maps for its own headers."""
+
+    class FailsOnce(io.BytesIO):
+        error: KeyError | None = None
+
+        def read(self, size: int | None = -1, /) -> bytes:
+            error, self.error = self.error, None
+            if error is not None:
+                raise error
+            return super().read(size)
+
+    source = FailsOnce(blk_compress(*_BLOCKS))
+    with open_stream(source, seekable=True) as stream:
+        source.error = error = KeyError("the source")
+        with pytest.raises(KeyError) as info:
+            stream.seek(_OUT[5])
+            stream.read()
+        assert info.value is error
+        assert DiagnosticCode.SEEK_INDEX_DEGRADED not in stream.diagnostics.counts
+
+
 def test_an_unmapped_error_from_the_index_propagates(indexed: None) -> None:
     _IndexedHandler.index = LookupError("a bug in the hook")
     with (

@@ -22,7 +22,7 @@ RPM's does ([RPM](rpm.md) says what archivey itself keeps). It uses one internal
 | Encryption | openssl AES-256-CBC read with `password=` (PBKDF2 since 2.6.0, `EVP_BytesToKey` before; `cryptography`); gpg refused by name |
 | Checksums | The header's CRC (POSIX `cksum`), MD5 and SHA-256 of each payload's stored bytes, all that are stated, as a check over the payload's files |
 | Name encoding | The TAR's: UTF-8 first, then `fallback_encoding`, then escaped |
-| Contract | [Guarantees](#guarantees) below, with the tests §8 names. No OpenSpec spec. The maintainer's rulings behind it are in §6 |
+| Contract | [Guarantees](#guarantees) below, with the tests §8 names. The maintainer's rulings behind it are in §6 |
 
 Not here: the startup script is reported (`makeself.script`), never run; the gpg
 signature (`--sign`) is reported (`makeself.signed`), not checked; the license text and

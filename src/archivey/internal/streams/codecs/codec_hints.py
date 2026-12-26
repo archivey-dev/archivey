@@ -40,9 +40,11 @@ class CodecHint:
     ``missing_speedups`` gives the absent libraries it would decode faster with.
     ``speedup_runs`` says whether archivey-speedups can decode it, for a codec that
     takes that decoder in place of ``requirement``'s library and so needs only one of
-    the two. ``checks_content`` and ``checks_frames`` repeat the handler's
-    ``checks_content`` and ``frame_check`` (set or not), so a listing runs none of its
-    code. ``codec_name`` is the name messages use, when not the codec's own.
+    the two; it imports the package. ``speedup_installed`` says whether the package is
+    there to do so, without importing it, for a listing. ``checks_content`` and
+    ``checks_frames`` repeat the handler's ``checks_content`` and ``frame_check`` (set or
+    not), so a listing runs none of its code. ``codec_name`` is the name messages use,
+    when not the codec's own.
     """
 
     requirement: MissingComponent | None = None
@@ -53,6 +55,7 @@ class CodecHint:
         None
     )
     speedup_runs: Callable[..., bool] | None = None
+    speedup_installed: Callable[[LibrariesOff], bool] | None = None
     checks_content: bool = False
     checks_frames: bool = False
     skippable_frames: bool = False
@@ -80,6 +83,13 @@ def _lz4_block_loads(isolated: bool) -> bool:
 def _lz4_loads(isolated: bool) -> bool:
     # A legacy stream decodes through ``lz4.block``. One package, warned about once.
     return deps.lz4.load() is not None and _lz4_block_loads(isolated)
+
+
+def _brotli_loads(isolated: bool) -> bool:
+    # Under ``isolated`` it may still be missing: an archivey-speedups that is installed
+    # and cannot run makes the codec look available.
+    package = deps.brotli
+    return package.available() if isolated else package.load() is not None
 
 
 def _brotli_kernel_runs(excluded: LibrariesOff, *, isolated: bool) -> bool:
@@ -118,8 +128,11 @@ CODEC_HINTS: Mapping[Codec, CodecHint] = {
             OptionalLibrary.BROTLI, "pip install archivey[recommended]", ("brotli",)
         ),
         present=lambda: deps.brotli.available(),
-        loads=lambda isolated: isolated or deps.brotli.load() is not None,
+        loads=_brotli_loads,
         speedup_runs=_brotli_kernel_runs,
+        speedup_installed=lambda excluded: speedups.speedups_can_decode(
+            "brotli", excluded
+        ),
         install_both="pip install archivey-compressors brotli",
         codec_name="brotli",
     ),

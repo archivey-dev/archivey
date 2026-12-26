@@ -351,6 +351,7 @@ class ExtractionLimits:
     max_entries: int | None = 262_144
     """Most entries one extraction may create: files, directories and links.
 
+    A directory that no member names, created for a member under it, counts too.
     Crossing it stops the whole extraction, even under ``on_problem="continue"``.
 
     It also bounds, separately, how many times one extraction rechecks a symlink
@@ -1077,6 +1078,9 @@ class ArchiveyConfig:
 
     UNTRUSTED: ClassVar[ArchiveyConfig]
 
+    # Every field is keyword-only, so adding or removing one never gives a caller's
+    # positional argument another meaning.
+    _: KW_ONLY
     use_rapidgzip: AcceleratorMode = AcceleratorMode.AUTO
     """Whether to use the ``rapidgzip`` accelerator for gzip, zlib, raw deflate and
     bzip2.
@@ -1302,7 +1306,7 @@ class ArchiveyConfig:
     guessed.
     """
 
-    _on_diagnostic: OnDiagnostic | None = field(default=None, repr=False, kw_only=True)
+    _on_diagnostic: OnDiagnostic | None = field(default=None, repr=False)
     # The callback of the call this config was copied for
     # (``internal.config_copy.config_with_callbacks``). It is a constructor argument so
     # that a ``dataclasses.replace`` copy, a plugin reader's included, keeps it, and by
@@ -1321,6 +1325,7 @@ class ArchiveyConfig:
         # differ in anything but the widened annotations.
         def __init__(
             self,
+            *,
             use_rapidgzip: AcceleratorMode | AcceleratorModeStr = ...,
             process_isolation: ProcessIsolation | ProcessIsolationStr = ...,
             read_link_targets: bool = ...,

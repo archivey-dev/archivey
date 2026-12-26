@@ -18,7 +18,7 @@ Registers keep the status — this page states the behaviour and links the row.
 | Core dependencies | None to list an unencrypted archive. Compressed member data needs RARLAB `unrar` or `rar` **6.0 or later** on `PATH` (§1), or, by default, `unar` 1.10+ when no RARLAB binary is found (§3). Stored encrypted members need `cryptography` instead |
 | Optional | `[recommended]` (`cryptography`): header decryption, RAR3/RAR4 and RAR5 alike. BLAKE2sp needs nothing — stdlib `hashlib` |
 | Refuses | Non-seekable sources without RARLAB `unrar` 7.00 or later, and a volume set from one (§2.6) · a non-RARLAB `unrar`/`rar` (no fallback to `7z` / `bsdtar` / `unrar-free`; `unar` when no RARLAB binary is found, unless `RarOptions(decompressor="unrar")`) · with `unar`: encrypted RAR 2.x-4.x data and, in a solid archive, compressed members after it in the same solid stream, a non-ASCII password, a header-encrypted RAR5 volume set, RAR5 solid members after an empty entry, RAR 1.5 compression, a prefixed multi-volume set · a RARLAB binary older than 6.0, or one whose banner version cannot be parsed · a later volume opened without its first · a member that can only be read in place in the original archive (a RAR4 member past 4 GiB, a solid chain with unreachable data) when its name is not plain enough to select it alone (§2.3); a large member on a path source whose name is not plain is copied instead, and refused (`ResourceLimitError`) only when that copy is over `SpoolLimits.max_bytes` · a member whose dictionary, as the chosen program allocates it, is over `DecoderLimits.max_decoder_memory` (`ResourceLimitError`, §7) · writing |
-| Contract | [Guarantees](#guarantees) below. RAR has no OpenSpec spec of its own |
+| Contract | [Guarantees](#guarantees) below |
 
 **Two things a reader might expect and will not find.** Nothing amortizes repeated
 random reads of a solid archive: there is no `unrar x` anywhere in `src/`, so every
@@ -568,6 +568,19 @@ unknown, so that check uses the whole header, a deliberate approximation: it is 
 except for a header with old comment subblocks (`FILE_COMMENT`), whose CRC stops before
 them. An invalid field under a matching CRC still fails the open.
 
+*A RAR 1.5-4 block the walk does not read* (an old recovery or sub block, a standalone
+old comment, any unknown type) is stepped over by its sizes only after its CRC16 passes
+(rule 1; `_Rar3Walk._check_skipped_block`). The type byte is read from the same
+unchecked bytes, so a FILE header with one damaged bit in it arrives here: until
+2026-12-26 it was stepped over with its data, and the member was lost with no error,
+where `unrar t` exits 3. Its type is not one that rule 3 follows, so the listing ends
+there. The three exceptions are `unrar`'s (`ReadHeader15`): an old AV (0x76) or
+signature (0x79) block is not checked, because old writers left its CRC16 unset; an old
+Unix-owner block (0x77 with sub type `UO_HEAD`, 0x101, from RAR 2.x) is not checked,
+because its CRC16 also covers the owner and group names, which follow the header outside
+its size; and a standalone old comment's CRC16 covers its 13 fixed bytes. A FILE header
+whose type byte turned into 0x76 is therefore still stepped over, as in `unrar`.
+
 *A header size that cannot be one* (RAR 1.5-4: under 7 bytes, or too small for the
 packed size its flags declare; RAR5: a size vint over 3 bytes) is read before the CRC
 that covers it, so it is the same damage: the members before it list, then the
@@ -650,6 +663,11 @@ guarantees about a damaged record: each numbered rule is a promise.
    the checksum that is left before any of them is returned, with no `unrar`. A
    mismatch, or no checksum left, raises `CorruptionError`, and the second names the
    damaged header.
+8. No writer stores two records of one kind. Of two link records the last decides, as
+   in `unrar`, also when it is of type 0 and so makes the member a plain file with
+   data (DR-6). A file version record with the number 0 changes nothing. A second
+   version number is dropped and reported under rule 2: `unrar` writes both into the
+   name (`a.txt;1;2`).
 
 The reasons and the measurements are in §6.
 
@@ -2348,6 +2366,45 @@ settled by reading more code. Distinct from §5, which is behaviour a caller alr
   other members, so there is no concatenation to refuse; the refusal and its config flag
   (deprecated, no effect) went with the name model. An out-of-order solid `open()` still
   decodes the stream ahead of the member, which `AccessCost.SOLID` advertises.
+
+- **A solid pass after a stream that decodes short (2026-12-26).** The solid pass cuts
+  one `unrar p` output by the sizes in the headers. For a damaged solid stream `unrar`
+  can write another length (measured: 22 bytes for two members of 840), and every later
+  member was then read from the wrong place and failed, though `open()` read it and
+  `unrar t` passed it. Once a member placed in the output fails its check, the members
+  left in its stream are still read from the output, where they fail as they would
+  anyway. At the next solid stream the pass leaves that output and starts a new one
+  there, cut from offset 0 by the same rules (agent decision, from the reading-members
+  guarantee "the next block reads"). From then on it reads the streams left as runs of
+  whole solid streams, each run its own output (`_RestOutputs`), so a run that decodes
+  short moves no member of a later run. So each later stream is still decoded once: with
+  four streams of two members and the first two damaged, the pass started 4 `unrar`
+  runs, where one run for each later member took 7. A sound pass pays nothing. **What
+  damage costs stays linear** (`hostile-bytes`: every stream can be made to fail). A run
+  is copied when a member is read from it. The first run after a failure is one stream,
+  and each run read without a failure lets the next hold as many packed bytes as all the
+  runs since that failure together, up to `_pass_run_bytes` (`_rest_run`). A failure
+  therefore makes the pass copy again less than it read soundly since the one before,
+  and all these outputs together copy at most twice the packed bytes of their streams.
+  The streams are listed once, at the first failure, so a move scans no member. A run
+  starts at the stream of the member the pass reads next, found by that member's own
+  archive index: a stream that holds only a member `unrar p` writes nothing for though
+  it has packed data (a redirect of an unknown type, a RAR 1.5-4 symlink) is stepped
+  over: taking the next run in order would cut the member read next from an output that
+  does not hold its stream. Measured on 2,000 one-member streams (489 KiB): every stream
+  damaged copied 473 KiB in 14 s (2,000 `unrar` starts, one for each damaged stream);
+  with one output over all the streams left at each move it copied 477 MiB in 82 s, and
+  1,000 streams took 119 MiB, so that grew with the square. One stream damaged: 14
+  `unrar` starts for the 1,999 sound streams, in 0.3 s. Each new output is a synthetic
+  archive, charged to the spool limit, for a source on disk too. A file copy whose
+  source is read from it is not kept from it, so the copy reads its source by its own
+  run. Not covered: a pass that does not read the damaged member to its end sees no
+  failure, so the members it reads from the next solid stream can still fail from the
+  wrong place (the stream after that one reads). And where a synthetic archive cannot
+  hold the streams left (a member of an unknown compression version, data out of reach,
+  a RAR 1.5-4 member past 4 GiB), the pass stays in the output it has, and the later
+  members fail from it, as they did before. The members salvage found have their own
+  output, which is not moved this way. The pipe reader has its own check (`_LineCheck`).
 
 - **Batches of encrypted members (2026-12-22).** A nonsolid pass reads consecutive
   encrypted members that share a password with one `unrar` run, as it does plaintext

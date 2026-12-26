@@ -26,6 +26,7 @@ from typing import Literal
 import pytest
 
 from archivey import format_availability, open_archive
+from archivey.config import ProcessIsolation
 from archivey.diagnostics import DiagnosticCode
 from archivey.exceptions import (
     ArchiveyError,
@@ -43,6 +44,7 @@ from archivey.internal.config import (
 from archivey.internal.diagnostics_collector import DiagnosticCollector
 from archivey.internal.hashing import crc32_digest
 from archivey.internal.open_names import core_names
+from archivey.internal.registry import get_registry
 from archivey.internal.streams import codecs as codecs_module, crypto
 from archivey.internal.streams.callers_source import mark_callers_source
 from archivey.internal.streams.codecs import (
@@ -62,7 +64,6 @@ from archivey.types import HashAlgorithm, OptionalLibrary, StreamFormat
 from tests import moved_formats
 from tests.conftest import (
     UNUSED_UNDER_PYPY_NAMES,
-    has_package,
     requires,
     requires_binary,
     requires_zstd,
@@ -213,22 +214,46 @@ def test_resolve_backend_without_opening() -> None:
 # --- missing optional backends ---------------------------------------------------------
 
 
-@pytest.mark.skipif(
-    has_package("pyppmd"),
-    reason="pyppmd is installed; the missing-backend path cannot be exercised",
-)
-def test_ppmd_without_pyppmd_raises() -> None:
+def _without(monkeypatch: pytest.MonkeyPatch, *hooks: str) -> None:
+    """Make the package behind each hook of ``deps`` read as not installed."""
+    deps = codecs_module.deps
+    for hook in hooks:
+        absent = deps.LazyOptional(getattr(deps, hook).name, present=False)
+        monkeypatch.setattr(deps, hook, absent)
+
+
+def test_ppmd_without_its_libraries_raises(monkeypatch: pytest.MonkeyPatch) -> None:
+    _without(monkeypatch, "pyppmd", "archivey_speedups")
     with pytest.raises(PackageNotInstalledError, match="pyppmd"):
         open_codec_stream(Codec.PPMD, io.BytesIO(b""))
 
 
-@pytest.mark.skipif(
-    importlib.util.find_spec("brotli") is not None,
-    reason="brotli is installed; the missing-backend path cannot be exercised",
-)
-def test_brotli_without_brotli_raises() -> None:
+def test_brotli_without_its_libraries_raises(monkeypatch: pytest.MonkeyPatch) -> None:
+    get_registry()  # Declares the Brotli package's codec.
+    _without(monkeypatch, "brotli", "archivey_speedups")
     with pytest.raises(PackageNotInstalledError, match="brotli"):
         open_codec_stream(Codec.BROTLI, io.BytesIO(b""))
+
+
+@pytest.mark.parametrize("isolation", list(ProcessIsolation))
+@pytest.mark.parametrize(
+    ("codec", "library"), [(Codec.PPMD, "pyppmd"), (Codec.BROTLI, "brotli")]
+)
+def test_an_archivey_speedups_that_does_not_import_is_no_decoder(
+    codec: Codec,
+    library: str,
+    isolation: ProcessIsolation,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A listing takes the installed package's word for it; an open does not."""
+    from archivey.internal import kernels
+
+    get_registry()  # Declares the Brotli package's codec.
+    _without(monkeypatch, library)
+    monkeypatch.setattr(kernels, "decoding_kernels", lambda *args, **kwargs: None)
+    config = StreamConfig(process_isolation=isolation)
+    with pytest.raises(PackageNotInstalledError, match=library):
+        open_codec_stream(codec, io.BytesIO(b""), config=config)
 
 
 _needs_crypto = pytest.mark.skipif(

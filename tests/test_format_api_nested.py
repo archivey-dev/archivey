@@ -902,6 +902,199 @@ def test_a_zero_byte_read_or_skip_leaves_an_open_take_alone() -> None:
     assert forward.read(1) == b"4"
 
 
+@pytest.mark.parametrize("read_of_take", [0, 3, 10])
+@pytest.mark.parametrize("one_pass", [False, True], ids=["random", "pass"])
+def test_a_span_with_stored_data_inside_an_open_take_is_the_plugins_fault(
+    read_of_take: int, one_pass: bool
+) -> None:
+    """A walk that yields stored bytes while its last ``take()`` still has bytes left
+    has not said where the member's data is. Both ways to read refuse it alike."""
+    magic = b"TAKE\0\1"
+
+    class Reader(SequentialReader):
+        def walk(self, stream: ForwardStream) -> Iterator[MemberSpan]:
+            assert stream.read(len(magic)) == magic
+            taken = stream.take(10)
+            taken.read(read_of_take)
+            for name in "ab":
+                member = ArchiveMember(type=MemberType.FILE, name=name, size=5)
+                yield MemberSpan(member, 5)
+
+    class Handler(SequentialFormatHandler):
+        format = ArchiveFormat("openTake")
+        magic = (Magic(0, b"TAKE\0\1"),)
+
+        def open_sequential(self, context: ReaderContext) -> SequentialReader:
+            return Reader()
+
+    def read() -> list[tuple[str, bytes]]:
+        with open_archive(io.BytesIO(magic + b"0123456789helloWORLD")) as archive:
+            if one_pass:
+                return [(m.name, s.read()) for m, s in archive.stream_members() if s]
+            return [(m.name, archive.read(m)) for m in archive.members()]
+
+    with registration_scope():
+        register_format(Handler)
+        if read_of_take == 10:
+            # The take was read to its end: the walk stands where the data starts.
+            assert read() == [("a", b"hello"), ("b", b"WORLD")]
+        else:
+            with pytest.raises(
+                PluginError,
+                match=r"take\(\) still holds \d+ bytes that the walk has not read",
+            ):
+                read()
+
+
+@pytest.mark.parametrize(
+    ("pipe", "one_pass"),
+    # Random access needs a seekable source, so there is no pipe case of it.
+    [(False, False), (False, True), (True, True)],
+    ids=["random-file", "pass-file", "pass-pipe"],
+)
+def test_a_span_with_stored_data_after_a_nested_take_starts_at_the_takes_end(
+    pipe: bool, one_pass: bool
+) -> None:
+    """A take handed to ``open_nested`` is finished as far as the plugin goes: it has
+    no call left to end it. Stored bytes yielded next start after the taken bytes,
+    whatever the inner reader left unread (a tar's end padding)."""
+    magic = b"NEST\0\1"
+    # Bytes after the tar's end, inside the take, that its reader on a pipe leaves
+    # unread.
+    inner = _tar([("in.txt", b"inner")]) + b"x" * 70_000
+
+    class Reader(SequentialReader):
+        def __init__(self, context: ReaderContext) -> None:
+            self._context = context
+
+        def walk(self, stream: ForwardStream) -> Iterator[MemberSpan]:
+            assert stream.read(len(magic)) == magic
+            taken = stream.take(len(inner))
+            yield from self._context.open_nested(taken, ArchiveFormat.TAR)
+            member = ArchiveMember(type=MemberType.FILE, name="trailer", size=5)
+            yield MemberSpan(member, 5)
+
+    class Handler(SequentialFormatHandler):
+        format = ArchiveFormat("nestedTake")
+        magic = (Magic(0, b"NEST\0\1"),)
+
+        def open_sequential(self, context: ReaderContext) -> SequentialReader:
+            return Reader(context)
+
+    data = magic + inner + b"TRAIL"
+    with registration_scope():
+        register_format(Handler)
+        source = NonSeekableBytesIO(data) if pipe else io.BytesIO(data)
+        with open_archive(source, pipe=pipe) as archive:
+            if one_pass:
+                got = [(m.name, s.read()) for m, s in archive.stream_members() if s]
+            else:
+                got = [
+                    (m.name, archive.read(m)) for m in archive.members() if m.is_file
+                ]
+    assert got == [("in.txt", b"inner"), ("trailer", b"TRAIL")]
+
+
+@pytest.mark.parametrize(
+    ("pipe", "one_pass"),
+    [(False, False), (False, True), (True, True)],
+    ids=["random-file", "pass-file", "pass-pipe"],
+)
+def test_a_span_with_stored_data_after_a_decoded_take_starts_at_the_takes_end(
+    pipe: bool, one_pass: bool
+) -> None:
+    """A take given to ``context.decompress`` is the decoder's to read: the plugin
+    cannot tell how much of it the decoder has used. When an inner reader stops before
+    the decoder reached the end of its input (bytes after an inner tar's end), stored
+    bytes yielded next start after the taken bytes, and the plugin is not blamed for
+    what the file holds."""
+    magic = b"DECT\0\1"
+    # Bytes after the tar's end that do not compress: the inner reader stops before
+    # the decoder has taken them all from the take.
+    packed = lzma.compress(
+        _tar([("in.txt", b"inner")]) + random.Random(3).randbytes(300_000),
+        format=lzma.FORMAT_XZ,
+    )
+
+    class Reader(SequentialReader):
+        def __init__(self, context: ReaderContext) -> None:
+            self._context = context
+
+        def walk(self, stream: ForwardStream) -> Iterator[MemberSpan]:
+            assert stream.read(len(magic)) == magic
+            decoded = self._context.decompress(
+                stream.take(len(packed)), StreamFormat.XZ
+            )
+            yield from self._context.open_nested(decoded, ArchiveFormat.TAR)
+            member = ArchiveMember(type=MemberType.FILE, name="trailer", size=5)
+            yield MemberSpan(member, 5)
+
+    class Handler(SequentialFormatHandler):
+        format = ArchiveFormat("decodedTake")
+        magic = (Magic(0, b"DECT\0\1"),)
+
+        def open_sequential(self, context: ReaderContext) -> SequentialReader:
+            return Reader(context)
+
+    data = magic + packed + b"TRAIL"
+    with registration_scope():
+        register_format(Handler)
+        source = NonSeekableBytesIO(data) if pipe else io.BytesIO(data)
+        with open_archive(source, pipe=pipe) as archive:
+            if one_pass:
+                got = [(m.name, s.read()) for m, s in archive.stream_members() if s]
+            else:
+                got = [
+                    (m.name, archive.read(m)) for m in archive.members() if m.is_file
+                ]
+    assert got == [("in.txt", b"inner"), ("trailer", b"TRAIL")]
+
+
+@pytest.mark.parametrize("pipe", [False, True], ids=["file", "pipe"])
+@pytest.mark.parametrize("call", ["decompress", "open_nested"])
+def test_a_refused_hand_over_leaves_the_take_the_plugins_to_finish(
+    pipe: bool, call: str
+) -> None:
+    """A take that archivey refused to read (``decompress`` or ``open_nested`` raised
+    before anything read it) was not taken over: the walk still stands at its start,
+    so a stored span yielded next is the plugin's bug, not data after the take."""
+    magic = b"REFT\0\1"
+
+    class Reader(SequentialReader):
+        def __init__(self, context: ReaderContext) -> None:
+            self._context = context
+
+        def walk(self, stream: ForwardStream) -> Iterator[MemberSpan]:
+            assert stream.read(len(magic)) == magic
+            taken = stream.take(10)
+            with pytest.raises(UnsupportedFeatureError):
+                if call == "decompress":
+                    self._context.decompress(taken, StreamFormat.GZIP, one_stream=True)
+                else:
+                    list(self._context.open_nested(taken, ArchiveFormat.SEVEN_Z))
+            member = ArchiveMember(type=MemberType.FILE, name="trailer", size=5)
+            yield MemberSpan(member, 5)
+
+    class Handler(SequentialFormatHandler):
+        format = ArchiveFormat("refusedTake")
+        magic = (Magic(0, b"REFT\0\1"),)
+
+        def open_sequential(self, context: ReaderContext) -> SequentialReader:
+            return Reader(context)
+
+    data = magic + b"0123456789" + b"TRAIL"
+    with registration_scope():
+        register_format(Handler)
+        source = NonSeekableBytesIO(data) if pipe else io.BytesIO(data)
+        with (
+            pytest.raises(PluginError, match=r"take\(\) still holds 10 bytes"),
+            open_archive(source, pipe=pipe) as archive,
+        ):
+            for _member, stream in archive.stream_members():
+                if stream is not None:
+                    stream.read()
+
+
 @pytest.mark.parametrize("pipe", [False, True], ids=["file", "pipe"])
 def test_a_damaged_member_of_a_nested_zip_does_not_end_the_pass(
     boxes: None, pipe: bool
