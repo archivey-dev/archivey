@@ -59,6 +59,7 @@ from archivey.cli.format import (
     format_error_detail,
     probe_content_hint,
 )
+from archivey.cli.hash_cmd import ALGORITHMS, run_hash
 from archivey.cli.info_cmd import run_info
 from archivey.cli.list_cmd import run_list
 from archivey.cli.logging_config import cli_logging
@@ -80,6 +81,7 @@ examples:
   archivey x archive.zip -d out '*.py'  extract *.py into out/
   archivey t archive.zip                verify integrity
   archivey cat archive.zip notes.txt    write a member's contents to stdout
+  archivey hash archive.zip             SHA-256 of each file, as sha256sum prints it
   archivey create new.tar.gz docs/      pack a folder
   archivey convert old.7z new.zip       write the same files in another format
 """
@@ -90,6 +92,14 @@ examples:
   archivey cat archive.tar.zst '*.log'  write every top-level .log, in archive order
   archivey cat data.tar.zst --outer     decompress only: write the tar bytes
   curl -s URL | archivey cat - --outer | tar t
+"""
+
+_HASH_EPILOG = """\
+examples:
+  archivey hash a.zip > SUMS            SHA-256 of each file
+  (cd extracted && sha256sum -c ../SUMS)
+  archivey hash a.zip -a sha1           the lines sha1sum prints
+  archivey hash folder/ | sort          a folder, to compare with an archive of it
 """
 
 _EXTRACT_EPILOG = """\
@@ -135,7 +145,7 @@ def _inject_default_list(argv: list[str]) -> list[str]:
             # Everything after ``--`` is a positional, so no verb can follow it: the
             # default verb goes ahead of the separator (``list -- -weird.zip``).
             return argv[:i] + ["list"] + argv[i:]
-        # Bare "-" is the stdin positional (read by cat, reserved for the other
+        # Bare "-" is the stdin positional (read by cat and hash, reserved for the other
         # verbs), not an option.
         if tok.startswith("-") and tok != "-":
             key = tok.split("=", 1)[0]
@@ -155,7 +165,7 @@ def _inject_default_list(argv: list[str]) -> list[str]:
 class _Grammar(NamedTuple):
     """What the default-verb injection and the usage errors read from the parser."""
 
-    # Every verb word: aliases and reserved verbs too.
+    # Every verb word, aliases too.
     verbs: frozenset[str]
     # The main parser's own value-taking options (see ``_inject_default_list``).
     value_options: frozenset[str]
@@ -363,6 +373,15 @@ def _add_filter_args(parser: argparse.ArgumentParser) -> None:
             "wins over include)"
         ),
     )
+    parser.add_argument(
+        "--exact",
+        action="store_true",
+        help=(
+            "take the patterns and --exclude as names: *, ? and [ mean themselves "
+            "(for a script that passes on names from list --json; a folder's name ends "
+            "in / and brings its contents)"
+        ),
+    )
 
 
 class _Common(TypedDict):
@@ -387,20 +406,32 @@ class _Selection(TypedDict):
 
     patterns: list[str]
     exclude: list[str]
+    exact: bool
 
 
 def _selection(args: argparse.Namespace) -> _Selection:
-    return _Selection(patterns=list(args.patterns), exclude=list(args.exclude))
+    return _Selection(
+        patterns=list(args.patterns),
+        exclude=list(args.exclude),
+        exact=bool(args.exact),
+    )
 
 
 # The runners look their run_* up by name when called, so tests can patch it.
 def _run_list(args: argparse.Namespace, common: _Common) -> int:
+    if args.json and args.digests:
+        raise CliError(
+            "--digests adds to the plain listing; --json always has the digests, "
+            "under 'hashes'",
+            code=EXIT_USAGE,
+        )
     return run_list(
         **common,
         **_selection(args),
         digests=bool(args.digests),
         long=bool(args.long),
         details=bool(args.details),
+        json_lines=bool(args.json),
     )
 
 
@@ -426,7 +457,7 @@ def _run_extract(args: argparse.Namespace, common: _Common) -> int:
 
 
 def _run_info(args: argparse.Namespace, common: _Common) -> int:
-    return run_info(**common)
+    return run_info(**common, json_line=bool(args.json))
 
 
 def _run_cat(args: argparse.Namespace, common: _Common) -> int:
@@ -456,8 +487,25 @@ def _run_cat(args: argparse.Namespace, common: _Common) -> int:
     )
 
 
+def _run_hash(args: argparse.Namespace, common: _Common) -> int:
+    out = common["out"]
+    # On a terminal the names are escaped text; a file or a pipe gets exact bytes.
+    buffer = None if out.isatty() else getattr(out, "buffer", None)
+    if buffer is not None:
+        out.flush()  # as in _run_cat
+    return run_hash(
+        **common,
+        **_selection(args),
+        algorithms=args.algorithm or ["sha256"],
+        tag=bool(args.tag),
+        json_lines=bool(args.json),
+        sink=None if buffer is None else cast(BinaryIO, _DeadPipeWriter(buffer)),
+        stdin=getattr(sys.stdin, "buffer", None),
+    )
+
+
 def _output_options(args: argparse.Namespace) -> OutputOptions:
-    if args.salvage and args.verb not in ("convert",):
+    if args.salvage and args.verb != "convert":
         raise CliError("--salvage is for reading an archive", code=EXIT_USAGE)
     return OutputOptions(
         format=args.format,
@@ -503,10 +551,6 @@ def _run_convert(args: argparse.Namespace, common: _Common) -> int:
         config=common["config"],
         err=common["err"],
     )
-
-
-def _refuse_reserved(args: argparse.Namespace, common: _Common) -> NoReturn:
-    raise CliError(args._reserved_message, code=EXIT_USAGE)
 
 
 def _add_verb(
@@ -559,6 +603,11 @@ def _add_list_verb(
         "--details",
         action="store_true",
         help="print every stored field of each member as key: value lines",
+    )
+    layout.add_argument(
+        "--json",
+        action="store_true",
+        help="print one JSON object per member, one per line, for scripts",
     )
 
 
@@ -670,6 +719,11 @@ def _add_info_verb(
         help="format detection + archive identity",
     )
     p_info.add_argument("archive", help="archive path")
+    p_info.add_argument(
+        "--json",
+        action="store_true",
+        help="print one JSON object, for scripts",
+    )
 
 
 def _add_cat_verb(
@@ -696,6 +750,50 @@ def _add_cat_verb(
         ),
     )
     _add_filter_args(p_cat)
+
+
+def _add_hash_verb(
+    sub: argparse._SubParsersAction[_ArchiveyArgumentParser],
+    common_sub: _ArchiveyArgumentParser,
+) -> None:
+    """Define ``hash``."""
+    p_hash = _add_verb(
+        sub,
+        "hash",
+        common_sub=common_sub,
+        run=_run_hash,
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+        epilog=_HASH_EPILOG,
+        help="print a checksum of each file's contents, as sha256sum does",
+    )
+    p_hash.add_argument("archive", help="archive path, or - to read it from stdin")
+    p_hash.add_argument(
+        "-a",
+        "--algorithm",
+        action="append",
+        type=str.lower,
+        choices=list(ALGORITHMS),
+        metavar="NAME",
+        help=(
+            f"{', '.join(ALGORITHMS)} (default: sha256; repeatable, and several "
+            "print --tag lines)"
+        ),
+    )
+    layout = p_hash.add_mutually_exclusive_group()
+    layout.add_argument(
+        "--tag",
+        action="store_true",
+        help="print 'SHA256 (name) = ...' lines, as sha256sum --tag does",
+    )
+    layout.add_argument(
+        "--json",
+        action="store_true",
+        help=(
+            "print one JSON object per file, one per line: that of list --json, with "
+            "the checksums under 'computed' and a damaged file's 'error'"
+        ),
+    )
+    _add_filter_args(p_hash)
 
 
 def _add_output_args(parser: argparse.ArgumentParser) -> None:
@@ -794,23 +892,6 @@ def _add_convert_verb(
     _add_output_args(p_convert)
 
 
-def _add_reserved_verbs(
-    sub: argparse._SubParsersAction[_ArchiveyArgumentParser],
-    common_sub: _ArchiveyArgumentParser,
-) -> None:
-    """Define the verbs reserved for later, which refuse to run (``_refuse_reserved``)."""
-    for name, hint in (("hash", "hash emission is not implemented yet"),):
-        p = _add_verb(
-            sub,
-            name,
-            common_sub=common_sub,
-            run=_refuse_reserved,
-            help=f"reserved ({hint})",
-        )
-        p.add_argument("archive", nargs="?", default=None)
-        p.set_defaults(_reserved_message=hint)
-
-
 def build_parser() -> argparse.ArgumentParser:
     """The ``archivey`` parser: the shared options, then one subparser per verb."""
     # Two parent instances: action objects are shared if the same instance is reused,
@@ -821,8 +902,7 @@ def build_parser() -> argparse.ArgumentParser:
         prog="archivey",
         description=(
             "Inspect, verify, safely extract, create and convert archives. "
-            "Bare invocation defaults to list. "
-            "Forthcoming: hash."
+            "Bare invocation defaults to list."
         ),
         epilog=_TOP_EPILOG,
         formatter_class=argparse.RawDescriptionHelpFormatter,
@@ -847,9 +927,9 @@ def build_parser() -> argparse.ArgumentParser:
     _add_extract_verb(sub, common_sub)
     _add_info_verb(sub, common_sub)
     _add_cat_verb(sub, common_sub)
+    _add_hash_verb(sub, common_sub)
     _add_create_verb(sub, common_sub)
     _add_convert_verb(sub, common_sub)
-    _add_reserved_verbs(sub, common_sub)
 
     return parser
 
@@ -866,8 +946,7 @@ def _dispatch(args: argparse.Namespace, *, out: TextIO, err: TextIO) -> int:
         build_parser().print_help(err)
         return EXIT_USAGE
 
-    # A reserved verb refuses as reserved, before any salvage check.
-    salvage = bool(args.salvage) and run is not _refuse_reserved
+    salvage = bool(args.salvage)
     if salvage:
         refuse_salvage_without_seek(args.archive)
     common = _Common(
@@ -952,10 +1031,6 @@ def _parse_cli_args(
             setattr(args, name, stand_ins[value])
         elif isinstance(value, list):
             setattr(args, name, [stand_ins.get(v, v) for v in value])
-    if hasattr(args, "_reserved_message"):
-        # The verb is refused as not there yet (``_refuse_reserved``), whatever follows
-        # it: "unrecognized arguments" would send the user looking for its syntax.
-        return args
     # A ``--`` left in ``rest`` is the one passed above; tail tokens are positionals.
     rest = [tok for tok in rest if tok != "--"]
     unknown_opts = [

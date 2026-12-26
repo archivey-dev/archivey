@@ -199,15 +199,18 @@ def test_a_source_error_while_looking_for_the_bytes_before_damage() -> None:
     for fail_after in range(20):
         source = FailsAfter(raw)
         with open_archive(source) as reader:
-            assert reader.members_report().error is not None
+            report = reader.members_report()
+            assert report.error is not None
+            # By name the failed checksum raises: the member comes from the report.
+            member = report.members[0]
             source.fail_after = fail_after
             try:
-                reader.read("a")
+                reader.read(member)
             except TransientSourceError:
                 fired += 1
             else:
                 break
-            assert reader.read("a") == content
+            assert reader.read(member) == content
     assert fired
 
 

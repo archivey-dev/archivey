@@ -447,7 +447,7 @@ def test_stdin_token_reserved(capsys: pytest.CaptureFixture[str]) -> None:
         assert "/dev/stdin" in err
 
 
-@pytest.mark.parametrize("verb", ["list", "test", "info", "extract"])
+@pytest.mark.parametrize("verb", ["list", "test", "info", "extract", "hash"])
 def test_empty_archive_argument_is_a_usage_error(
     verb: str,
     tmp_path: Path,
@@ -486,26 +486,6 @@ def test_extract_empty_dest_is_a_usage_error(
     assert main(["x", str(sample_zip), "-d", ""]) == EXIT_USAGE
     assert "--dest" in capsys.readouterr().err
     assert sorted(p.name for p in cwd.iterdir()) == ["precious.txt"]
-
-
-def test_reserved_verbs(sample_zip: Path) -> None:
-    assert main(["hash", str(sample_zip)]) == EXIT_USAGE
-
-
-@pytest.mark.parametrize(
-    ("argv", "message"),
-    [
-        (["hash", "a.zip", "b.zip", "--sha256"], "hash emission is not"),
-        (["hash"], "hash emission is not"),
-    ],
-)
-def test_a_reserved_verb_with_any_arguments_says_it_is_not_there_yet(
-    argv: list[str], message: str, capsys: pytest.CaptureFixture[str]
-) -> None:
-    assert main(argv) == EXIT_USAGE
-    err = capsys.readouterr().err
-    assert message in err
-    assert "unrecognized" not in err
 
 
 def test_top_level_errors_share_one_prefix(
@@ -4727,7 +4707,7 @@ def test_verb_option_hint_names_every_verb_that_takes_it(
     ) in capsys.readouterr().err
     assert main(["--exclude", "p", "a.zip"]) == EXIT_USAGE
     assert (
-        "(--exclude is an option of 'list', 'test', 'extract', 'cat', 'create', "
+        "(--exclude is an option of 'list', 'test', 'extract', 'cat', 'hash', 'create', "
         "'convert'; it goes after one of those verbs)"
     ) in capsys.readouterr().err
 

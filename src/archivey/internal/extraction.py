@@ -484,6 +484,20 @@ class _NameTakenSince(Exception):
     """
 
 
+class _CountingSink:
+    """Where a dry run's copy writes: the bytes go to ``sink`` (nowhere), and
+    ``wrote`` says whether there were any, as the size of the real run's file does."""
+
+    def __init__(self, sink: BinaryIO) -> None:
+        self._sink = sink
+        self.wrote = False
+
+    def write(self, data: bytes) -> int:
+        if data:
+            self.wrote = True
+        return self._sink.write(data)
+
+
 class _PassedData(io.RawIOBase):
     """Stands in for a member's data that a forward pass has already passed: reading
     it raises ``error``. The write runs up to its first read, so the overwrite policy
@@ -828,6 +842,11 @@ class _RunState:
     # resolution can revise the earlier member's result. See _write_member /
     # dev-docs/decisions/0013.
     placements: Placements = field(default_factory=Placements)
+    # Collision key -> the entry that kept a non-directory member out under SKIP or
+    # ERROR (``_note_kept_out``). The member wrote nothing, so it has no claim, and it
+    # still holds its name: a later member with the same key meets that entry, as it
+    # would have met the member's file in a run that wrote it.
+    kept_out: dict[str, Path] = field(default_factory=dict)
     # RENAME: the last ``N`` tried per collision key of the requested name, so the
     # next member colliding on that key resumes after it instead of rescanning from
     # ``(1)``. Cleared whenever a claim is released (a freed name may be the first
@@ -862,6 +881,22 @@ class _RunState:
     unremoved: dict[str, dict[Path, int]] = field(default_factory=dict)
     # Directories ``_makedirs`` created this run, as parents of what it wrote.
     created_dirs: set[Path] = field(default_factory=set)
+    # Result index -> where its entry physically is, for each result whose ``path`` runs
+    # through a symlink the caller had in the destination (``l/x`` through ``l -> d`` is
+    # ``d/x``). When a member replaces that link, the result is moved to this place when
+    # the pass has ended (``_repath_results_through_replaced_links``).
+    aliased: dict[int, Path] = field(default_factory=dict)
+    replaced_callers_links: list[Path] = field(default_factory=list)
+    # The folders among them that counted toward ``max_entries`` as a parent of some
+    # member (``_makedirs``): a directory member that names one is not counted again.
+    # Each is held by where it is (``_physical_path``), so one named through the
+    # caller's link, or made through it, is the same folder. A directory member that
+    # finds something else there drops the record (``_write_directory``).
+    parent_entries: set[Path] = field(default_factory=set)
+    # The collision keys of the names a staging pass found taken under SKIP or ERROR
+    # (``_looks_kept_out``): a later member with one of them is expected to be kept
+    # out too, as placement will keep it (``kept_out``).
+    staged_kept_out: set[str] = field(default_factory=set)
     # Every directory this run wrote or created, by ``_physical_key`` -> where each one
     # physically is (``_physical_path``), so a member that names one under another
     # spelling is not taken for the caller's (``_is_run_directory``).
@@ -1434,6 +1469,8 @@ class ExtractionCoordinator:
             # the ones of a completed run do.
             self._apply_directory_metadata()
 
+        if self._state.replaced_callers_links:
+            self._repath_results_through_replaced_links()
         if unmatched_pending is not None:
             unmatched_pending.report_unmatched(
                 reader._diagnostics_collector, reader._archive_name
@@ -1952,7 +1989,9 @@ class ExtractionCoordinator:
         folder counts only the files it is missing, as one from a file does. Only
         ``max_entries`` waits on the answer, for a file staged and then removed, so the
         name the directory gives may differ: placement decides and counts for good. One
-        of the names the directory can still give it is enough."""
+        of the names the directory can still give it is enough. A name that differs
+        from an earlier such member's only by what the policy folds (case, Unicode
+        form) is expected to be kept out with it."""
         if self._overwrite not in (OverwritePolicy.SKIP, OverwritePolicy.ERROR):
             return False
         for candidate in self._names_it_can_get(original):
@@ -1962,7 +2001,14 @@ class ExtractionCoordinator:
                 )
             except ExtractionError:
                 continue
-            if self._name_is_taken(self._state.dest / named.name):
+            path = self._state.dest / named.name
+            key = self._collision_key(path)
+            if self._name_is_taken(path):
+                self._state.staged_kept_out.add(key)
+                return True
+            if key in self._state.staged_kept_out:
+                # A twin of a member that an entry keeps out (``README`` there, then
+                # ``readme``): placement keeps it out as well (``_note_kept_out``).
                 return True
         return False
 
@@ -2015,19 +2061,23 @@ class ExtractionCoordinator:
         path = state.staging / name
         fd = _open_new_file(path, 0o666)
         self._return_failed_chunks(stream)
+        sink = None if self._dry is None else _CountingSink(self._dry.sink)
         try:
             with os.fdopen(fd, "wb") as dst:
                 self._copy_to_fileobj(
                     stream,
-                    dst if self._dry is None else self._dry.sink,
+                    dst if sink is None else sink,
                     state.tracker,
                     emit_progress=emit_progress,
                 )
         except BaseException as exc:
             keep = False
             if self._keeps_partial(exc):
-                with contextlib.suppress(OSError):
-                    keep = os.stat(long_path(path)).st_size > 0
+                if sink is not None:
+                    keep = sink.wrote
+                else:
+                    with contextlib.suppress(OSError):
+                        keep = os.stat(long_path(path)).st_size > 0
             if not keep:
                 with contextlib.suppress(OSError):
                     os.unlink(long_path(path))
@@ -2792,6 +2842,8 @@ class ExtractionCoordinator:
             if transformed.type == MemberType.DIRECTORY and result.path is not None:
                 place = self._physical_path(result.path)
                 self._state.written_dir_places[result_index] = place
+                if place is not result.path:
+                    self._state.aliased[result_index] = place
                 self._state.written_dirs.setdefault(os.fspath(place), {})[
                     result_index
                 ] = transformed
@@ -2874,7 +2926,25 @@ class ExtractionCoordinator:
         own."""
         existed = self._occupied(dest_path)
         callers = self._is_callers_directory(dest_path)
-        self._check_entry_room()
+        parent_entries = self._state.parent_entries
+        if parent_entries:
+            # By where it is: the caller's link can give one folder two paths, and a
+            # member that replaces that link gives one path two folders.
+            physical = self._physical_path(dest_path)
+            if physical in parent_entries:
+                if _is_real_directory(dest_path):
+                    # The run made this folder for a member under it, and counted it
+                    # then. Every directory member that names it merges into it: an
+                    # appended tar names one folder twice.
+                    self._current.entry_due = False
+                else:
+                    # A member replaced that folder, with a file or a link. One made
+                    # here now is a new entry, and is this member's from here on.
+                    parent_entries.discard(physical)
+        parent = self._parent(dest_path)
+        self._check_entry_room(
+            dest_path, None if _is_real_directory(parent) else parent
+        )
         if not self._make_room_for_parents(
             transformed, dest_path
         ) or not self._prepare_destination(transformed, dest_path):
@@ -2883,7 +2953,7 @@ class ExtractionCoordinator:
             )
         self._count_entry()
         try:
-            self._makedirs(dest_path, transformed)
+            self._makedirs(dest_path, transformed, own=True)
         except FileExistsError as exc:
             # A non-directory took the name after the existence check, as for the
             # other landings (``_taken_after_check``). Only this call: a parent
@@ -2933,9 +3003,9 @@ class ExtractionCoordinator:
         both. The parents are still created when ``_prepare_destination`` removed an
         entry, because the parent can be reached through it (by a caller's link
         ``s -> a/..``)."""
-        self._check_entry_room()
         parent = self._parent(dest_path)
         has_parent = _is_real_directory(parent)
+        self._check_entry_room(dest_path, None if has_parent else parent)
         declined = self._declined(
             original,
             transformed,
@@ -2980,12 +3050,44 @@ class ExtractionCoordinator:
             )
         return None
 
-    def _check_entry_room(self) -> None:
+    def _check_entry_room(self, dest_path: Path, parent: Path | None) -> None:
         """Under REPLACE, refuse the member past ``max_entries`` before it removes what
-        is at its destination. The other policies remove nothing, and may still keep
-        the member out, so for them the limit waits for ``_count_entry``."""
-        if self._current.entry_due and self._overwrite is OverwritePolicy.REPLACE:
-            self._state.tracker.check_entry_room()
+        is at its destination ``dest_path``, or what stands where a folder of its path
+        goes: the member, and the folders that ``parent`` (``None`` when it is known to
+        be a real directory) still needs made. The other policies remove nothing, and
+        may still keep the member out, so for them the limit waits for ``_count_entry``
+        and ``_makedirs``."""
+        if self._overwrite is not OverwritePolicy.REPLACE:
+            return
+        tracker = self._state.tracker
+        due = 1 if self._current.entry_due else 0
+        folders = 0
+        if parent is not None and tracker.counts_entries:
+            folders = self._folders_to_make(dest_path, parent)
+        if due or folders:
+            tracker.check_entry_room(due, folders)
+
+    def _folders_to_make(self, dest_path: Path, path: Path) -> int:
+        """How many folders ``_makedirs(path)`` would count for the member at
+        ``dest_path`` once REPLACE has cleared the way: ``path`` and its ancestors that
+        are not there, and the caller's entry that is no directory where the nearest of
+        them goes (``_make_room_for_parents`` removes it). None under any other entry in
+        the way: nothing can be made there, and the member fails by itself."""
+        dest = self._state.dest
+        folders = 0
+        probe = path
+        while probe != dest:
+            spelled = long_path(probe)
+            if os.path.isdir(spelled):
+                return folders
+            if os.path.lexists(spelled):
+                return folders + 1 if self._callers_parent(dest_path) == probe else 0
+            folders += 1
+            parent = probe.parent
+            if parent == probe:
+                break
+            probe = parent
+        return folders
 
     def _count_entry(self) -> None:
         """Count the member toward ``max_entries``, now that the overwrite policy has
@@ -3017,7 +3119,10 @@ class ExtractionCoordinator:
         is the wider set: RENAME collides and then avoids the destination, so it reports
         a path here while reporting no redirection. A collision event is a claim held by
         this run, outside TRUSTED. A pre-existing on-disk obstacle is not one, and
-        reports ``None``.
+        reports ``None``, with one exception: a member that such an obstacle kept out
+        under SKIP or ERROR holds its name with no claim (``_RunState.kept_out``), and
+        a later member with the same key reports the obstacle. Its holder is the result
+        whose ``requested_path`` is that path.
 
         Directories are structural (parents recur, entries merge) and are never claimed
         in the map, so a directory member landing on a real directory merges into it.
@@ -3076,6 +3181,16 @@ class ExtractionCoordinator:
             and self._policy is not ExtractionPolicy.TRUSTED
         ):
             collided = self._run_directory_at(requested)
+        if prior is None and collided is None and self._state.kept_out:
+            # Only SKIP and ERROR fill it. The member is routed to the entry that kept
+            # the earlier one out, and the policy meets it there. Not under TRUSTED,
+            # whose key is the exact name: the entry is at ``requested`` already.
+            held = self._state.kept_out.get(key)
+            if held is not None and self._policy is not ExtractionPolicy.TRUSTED:
+                if self._occupied(held):
+                    return held, None, held
+                # The entry is gone since (an anti-item, a copy taken back).
+                del self._state.kept_out[key]
         if self._overwrite is OverwritePolicy.RENAME:
             self._current.rename_base = requested
             self._current.rename_name = asked_name
@@ -3227,7 +3342,7 @@ class ExtractionCoordinator:
         blocked = self._callers_parent(path)
         if blocked is None:
             return True
-        return self._prepare_destination(member, blocked)
+        return self._prepare_destination(member, blocked, own=False)
 
     def _blocks_directory(self, path: Path) -> bool:
         """Whether ``path`` holds an entry that a directory member cannot merge into
@@ -3333,11 +3448,11 @@ class ExtractionCoordinator:
         Only a member's own failure, which the run goes on past: damaged data, a check
         that fails at the end of the data, a write error. Never a refusal, a limit
         (a limit refuses the content, it does not find it damaged), a diagnostic that
-        stops the run, the caller's own exception, an interrupt, or a dry run, which
-        writes no bytes."""
+        stops the run, the caller's own exception, or an interrupt. A dry run keeps
+        the file too, empty as all its files are, so its report and its later members
+        meet what the real run's do."""
         return (
             self._on_problem is OnProblem.KEEP_PARTIAL
-            and self._dry is None
             and isinstance(exc, (ArchiveyError, OSError))
             and not isinstance(
                 exc, (FilterRejectionError, ResourceLimitError, DiagnosticRaisedError)
@@ -3462,13 +3577,12 @@ class ExtractionCoordinator:
 
         The key is remembered per path, so releasing the claim later finds it even after
         a symlink in ``path`` was replaced and ``path`` resolves somewhere else."""
+        physical = self._physical_path(path)
         self._state.placements.land(
-            path,
-            self._collision_key(path),
-            self._physical_path(path),
-            index,
-            replaced=replaced,
+            path, self._collision_key(path), physical, index, replaced=replaced
         )
+        if physical is not path:
+            self._state.aliased[index] = physical
 
     def _claimed_key(self, path: Path) -> str:
         """The key ``path`` was claimed under, or its current key if it was not."""
@@ -5159,6 +5273,37 @@ class ExtractionCoordinator:
             return
         self._revise_to_overwritten(prior.result_index)
 
+    def _repath_results_through_replaced_links(self) -> None:
+        """Move each result whose ``path`` no longer leads to its entry, because a
+        member replaced a symlink of the caller's that it ran through
+        (``replaced_callers_links``), to where the entry is.
+
+        The link was followed, so ``link/x`` was written into the directory it named,
+        and it is still there. Once the link is replaced, ``link/x`` names nothing, or
+        another member's entry. ``requested_path`` keeps the name the member asked
+        for. Done once, when the pass has ended: until then every record of the run
+        finds the entry by the path its result has.
+
+        The test is where the path leads now, not how it is spelled: with ``m -> l``
+        and ``l -> d``, replacing ``l`` strands ``m/x``, which does not name ``l``."""
+        state = self._state
+        for index, physical in state.aliased.items():
+            result = state.results[index]
+            if (
+                result.path is not None
+                and _wrote_at_path(result)
+                and self._physical_path(result.path) != physical
+            ):
+                requested = result.requested_path
+                self._set_result(
+                    index,
+                    copy_with(
+                        result,
+                        path=physical,
+                        requested_path=result.path if requested is None else requested,
+                    ),
+                )
+
     def _revise_removed_directory(self, removed: Path) -> None:
         """Revise the results of the directory members this run wrote at ``removed``,
         which is gone, to OVERWRITTEN."""
@@ -5285,9 +5430,18 @@ class ExtractionCoordinator:
             return True
         return os.fspath(dest) in make_dirs(dest)
 
-    def _makedirs(self, path: Path, member: ArchiveMember) -> None:
+    def _makedirs(
+        self, path: Path, member: ArchiveMember, *, own: bool = False
+    ) -> None:
         """``os.makedirs(path, exist_ok=True)`` for ``member``, typed when the archive
         itself is in the way.
+
+        Each folder this creates that is not the member's own entry (``own``: ``path``
+        is a directory member's destination, counted as that member) counts toward
+        ``max_entries`` before any is made: the limit bounds the entries a run
+        creates, and a path can name any number of folders that have no member. A
+        directory member that arrives later for one of them is not counted again
+        (``_RunState.parent_entries``).
 
         A file member ``d`` followed by ``d/f`` (or a directory ``d/y``) cannot both be
         extracted, and the conflict is in the archive, not in the filesystem. So when
@@ -5305,7 +5459,17 @@ class ExtractionCoordinator:
         try:
             # The directories this run creates, nearest the root first: a directory
             # member naming one later is not the caller's (``_is_callers_directory``).
-            made = [Path(component) for component in make_dirs(path)]
+            made = [
+                Path(component)
+                for component in make_dirs(
+                    path,
+                    # What it will make, less the member's own entry: a parent that is
+                    # there already, reached through a link or not, is not in the list.
+                    lambda planned: self._state.tracker.count_folders(
+                        len(planned) - (own and os.fspath(path) in planned)
+                    ),
+                )
+            ]
         except (FileExistsError, NotADirectoryError, FileNotFoundError) as exc:
             # FileNotFoundError too: Windows can report a directory created under a file
             # as a missing path. Nearest the root first, because that component is the
@@ -5322,6 +5486,11 @@ class ExtractionCoordinator:
                     ) from exc
             raise
         self._state.created_dirs.update(made)
+        parents = made[:-1] if own else made
+        if parents:
+            parent_entries = self._state.parent_entries
+            for component in parents:
+                parent_entries.add(self._physical_path(component))
         # Nearest the root first, so each resolution extends its parent's
         # (``_extend_resolved_parent``).
         for component in made:
@@ -5381,6 +5550,7 @@ class ExtractionCoordinator:
         *,
         atomic: bool = False,
         swaps: bool = False,
+        own: bool = True,
     ) -> bool:
         """Apply the OverwritePolicy. Returns True to proceed with creation, False to
         skip (SKIP over an existing entry). Raises ExtractionError under ERROR when the
@@ -5400,7 +5570,10 @@ class ExtractionCoordinator:
         symlink under REPLACE in place as ``atomic`` does, for ``_write_symlink`` to
         check the link and then swap it in (``_swap_link_into_place``). A parked copy
         is removed up front still, as it goes whatever the link does
-        (``_drop_parked_copies``), and RENAME treats the landing as a non-atomic one."""
+        (``_drop_parked_copies``), and RENAME treats the landing as a non-atomic one.
+
+        ``own=False``: ``dest_path`` is a parent of the member's destination, not the
+        destination itself (``_make_room_for_parents``)."""
         try:
             st = os.lstat(long_path(dest_path))
         except (OSError, ValueError):  # the same errors ``os.path.lexists`` absorbs
@@ -5421,8 +5594,12 @@ class ExtractionCoordinator:
             if member.type == MemberType.DIRECTORY and is_directory:
                 return True
             if self._overwrite is OverwritePolicy.ERROR:
+                if own:
+                    self._note_kept_out(member, dest_path)
                 raise self._already_exists(dest_path, member)
             if self._overwrite is OverwritePolicy.SKIP:
+                if own:
+                    self._note_kept_out(member, dest_path)
                 return False
             if self._overwrite is OverwritePolicy.RENAME:
                 # Collision resolution gave this member a free name (a directory
@@ -5471,6 +5648,13 @@ class ExtractionCoordinator:
         # over an existing file or symlink.
         if moves_links:
             self._note_link_change(dest_path)
+        if (
+            self._state.aliased
+            and stat.S_ISLNK(existing)
+            and not self._is_run_link_entry(dest_path, st)
+        ):
+            # A symlink of the caller's, which members were written through.
+            self._state.replaced_callers_links.append(dest_path)
         kept = atomic or (swaps and not parked)
         if not kept:
             with self._readonly_cleared(dest_path):
@@ -5483,6 +5667,18 @@ class ExtractionCoordinator:
             # link's placeholder there stays to be filled, whatever the write does.
             self._current.old_entry = _OldEntry.KEPT
         return True
+
+    def _note_kept_out(self, member: ArchiveMember, dest_path: Path) -> None:
+        """Record that the entry at ``dest_path`` kept ``member`` out under SKIP or
+        ERROR, so the member holds its name without a file (``_RunState.kept_out``).
+
+        A run that wrote the member would have claimed its key, and a later member
+        whose name differs only in case, Unicode form or a trailing dot would have
+        collided with it. A second run into the same folder must not write that member
+        beside the entry instead. Directories are never claimed, so they are not
+        recorded either."""
+        if member.type != MemberType.DIRECTORY:
+            self._state.kept_out.setdefault(self._collision_key(dest_path), dest_path)
 
     def _write_file_atomic(
         self,
@@ -5548,6 +5744,7 @@ class ExtractionCoordinator:
             fd, tmp = self._new_temp_file(self._parent(dest_path))
         if keep_partial:
             self._return_failed_chunks(stream)
+        sink = None if self._dry is None else _CountingSink(self._dry.sink)
         try:
             try:
                 # The buffer size is given so that ``open`` does not ask whether the new
@@ -5559,13 +5756,25 @@ class ExtractionCoordinator:
                     # bytes go nowhere, and the file is left empty.
                     self._copy_to_fileobj(
                         stream,
-                        dst if self._dry is None else self._dry.sink,
+                        dst if sink is None else sink,
                         None if precounted else self._state.tracker,
                         emit_progress=self._current.emit_progress,
                     )
             except (ArchiveyError, OSError) as exc:
                 if keep_partial and self._keeps_partial(exc):
-                    self._land_partial(tmp, dest_path, member, exc)
+                    # A partial file kept at staging held bytes then, and a dry run's
+                    # staged file is empty as all its files are.
+                    self._land_partial(
+                        tmp,
+                        dest_path,
+                        member,
+                        exc,
+                        wrote=(
+                            None
+                            if sink is None
+                            else sink.wrote or isinstance(stream, _PartialThenError)
+                        ),
+                    )
                 raise
             self._apply_metadata(tmp, member)
             return self._swap_into_place(tmp, dest_path, member, fresh=True)
@@ -5595,7 +5804,7 @@ class ExtractionCoordinator:
         bytes and the next read raises, so a member whose only damage is a failed check
         keeps every byte. A stream of no member handle (a staged copy) has no
         verifier to set."""
-        if self._on_problem is not OnProblem.KEEP_PARTIAL or self._dry is not None:
+        if self._on_problem is not OnProblem.KEEP_PARTIAL:
             return
         set_level = getattr(stream, "return_failed_chunks", None)
         if set_level is not None:
@@ -5607,13 +5816,18 @@ class ExtractionCoordinator:
         dest_path: Path,
         member: ArchiveMember,
         exc: ArchiveyError | OSError,
+        *,
+        wrote: bool | None = None,
     ) -> None:
         """Land the partial file ``tmp`` of a copy that failed with ``exc`` on
         ``dest_path`` and raise ``_PartialKept``, for ``_write_file_atomic``. Returns,
         landing nothing, when ``tmp`` is empty or the landing fails: the caller then
-        removes ``tmp`` and raises ``exc``."""
+        removes ``tmp`` and raises ``exc``. ``wrote``: in a dry run, whose files stay
+        empty, whether the copy gave any byte."""
         try:
-            if os.stat(long_path(tmp)).st_size == 0:
+            if wrote is None:
+                wrote = os.stat(long_path(tmp)).st_size > 0
+            if not wrote:
                 return
             landed = self._swap_into_place(tmp, dest_path, member, fresh=True)
         except (ArchiveyError, OSError, _NameTakenSince) as landing_exc:
@@ -5660,7 +5874,7 @@ class ExtractionCoordinator:
     @staticmethod
     def _copy_to_fileobj(
         stream: BinaryIO | None,
-        dst: BinaryIO,
+        dst: BinaryIO | _CountingSink,
         tracker: BombTracker | None,
         emit_progress: Callable[[], None] | None = None,
     ) -> None:

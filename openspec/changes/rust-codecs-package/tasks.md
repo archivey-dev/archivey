@@ -22,11 +22,9 @@
   minimum revisions and DEBUG fallback log
 - [x] 2.2 `OptionalLibrary.ARCHIVEY_SPEEDUPS` passed through the CAB, ZipCrypto, filter,
   LZW and LZO sites (no environment switch)
-- [ ] 2.3 `[speedups]` extra with platform markers, checked with pip and uv on PyPy and
-  armv7l, i686, ppc64le, s390x and 32-bit Windows; `archivey-cli` depends on
-  `archivey[speedups]`; `[free-threaded]` includes the package
-  **Left: all of it.** 0.6.0 to 0.6.2 shipped without the extra; `docs/install.md` tells
-  users to install the package by name
+- [x] 2.3 Platform markers for the package in the extras; `[free-threaded]` includes it.
+  Done in 0.7.0 with 4.2, in `[recommended]` itself and without a `[speedups]` extra
+  (ruling 9a in design.md), so `archivey-cli` gets it through `[recommended]`
 - [x] 2.4 Tests for every row of the accelerator-selection table, including a forced
   kernel panic (a mocked kernel) that reaches the caller as `CorruptionError`
 - [ ] 2.5 `ProcessIsolation` docstrings in `src/archivey/config.py` and
@@ -66,10 +64,8 @@
 ## 4. Docs and follow-ups
 
 - [x] 4.1 Install page section and package README (written by Opus)
-- [ ] 4.2 First release `speedups-v0.1.0`; then `[recommended]` one archivey release
-  later
-  **Done:** 0.1.0, released 2026-12-11 with archivey 0.6.0. **Left:** `[recommended]`,
-  after the extra (2.3)
+- [x] 4.2 First release `speedups-v0.1.0` (2026-12-11, with archivey 0.6.0); then
+  `[recommended]`, in 0.7.0
 - [x] 4.3 LZFSE/LZVN one-shot kernel (D1) once the DMG reader's Python decoder has
   merged, with parity on every DMG fixture and the DMG fuzz corpus; then a codecs
   release (`tests/test_parity.py`; archivey's hook is DMG task H.1)

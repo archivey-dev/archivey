@@ -800,8 +800,9 @@ class FormatAvailability:
 
     faster_with: tuple[MissingComponent, ...] = ()
     """Optional packages that are not installed and would make reading this format
-    faster. Without them archivey reads the same data, more slowly: it decodes LZO and
-    Snappy in Python, and gzip, zlib, DEFLATE and bzip2 without parallel decoding.
+    faster, such as ``archivey-speedups`` or ``rapidgzip``. Without them archivey reads
+    the same data, more slowly: it decodes LZO and Snappy in Python, and gzip, zlib,
+    DEFLATE and bzip2 without parallel decoding.
 
     Never changes ``support``. Empty when the format cannot be read, and when every
     package that would speed it up is installed. A package that ``config.formats``
@@ -2285,6 +2286,7 @@ class ExtractionPolicy(Enum):
     names, Windows reserved names such as ``CON``, names with ``:``, names with
     characters that reorder how they display, and names another OS or reader takes
     differently (a ``\\``, a control character, bytes that are not UTF-8) are refused.
+    The control characters are U+0001 to U+001F and U+007F to U+009F.
     Files keep their permissions
     without the setuid, setgid and sticky bits and without write access for group and
     others, and a file its owner cannot execute is executable by nobody. Directories
@@ -2293,7 +2295,8 @@ class ExtractionPolicy(Enum):
     """For archives you mostly trust, such as your own. As ``STRICT``, but trailing dots
     and spaces are kept (a folder named only dots or spaces, such as ``...``, is still
     refused), a ``\\``, a control character or bytes that are not UTF-8 are written in
-    a portable spelling (``a\\b`` as ``a/b``, ``caf\\xe9`` as ``caf%E9``), an absolute
+    a portable spelling (``a\\b`` as ``a/b``, ``caf\\xe9`` as ``caf%E9``; DEL and the
+    controls U+0080 to U+009F are kept as stored), an absolute
     name is extracted inside the destination (``/etc/x`` as ``etc/x``, as tar and unzip
     do), and permissions are kept as stored
     without the setuid, setgid and sticky bits."""
@@ -2625,6 +2628,12 @@ class ExtractionResult:
     name: an entry already on disk before the run started is not counted, and stays in
     ``requested_path``. The member it collided with is the result whose ``path`` equals
     this, or whose ``requested_path`` does once that result is ``OVERWRITTEN``.
+
+    One case names an entry that was on disk before the run. A member that such an
+    entry kept out under ``SKIP`` or ``ERROR`` still holds its name for the rest of
+    the run, so a later member with the same key (``readme`` after ``README``) is kept
+    out too and records that entry here. The member it collided with is then the
+    result whose ``requested_path`` equals this and whose ``path`` is ``None``.
 
     A directory this run created on disk, from a ``DIRECTORY`` member or as the parent
     of an earlier member, holds its name too: a file landing on it records the

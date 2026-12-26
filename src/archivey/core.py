@@ -34,6 +34,7 @@ archive container.
 
 from __future__ import annotations
 
+import contextlib
 import errno
 import io
 import os
@@ -130,6 +131,7 @@ from archivey.internal.streams.codecs import (
     codec_for_stream_format,
     open_codec_stream,
 )
+from archivey.internal.streams.codecs.base import put_back
 from archivey.internal.streams.streamtools import (
     OneReadEachStream,
     is_stream,
@@ -1765,6 +1767,8 @@ def _open_stream_from_source(
         get_registry().reader_for_format(
             ArchiveFormat(ContainerFormat.RAW_STREAM, stream_format)
         )
+    if get_registry().knows_unusable_name(opened_format.container):
+        get_registry().reader_for_format(opened_format)
     codec = codec_for_stream_format(stream_format)
     # The codec stream is the whole source, so bytes after its end are reported.
     stream_config = replace(
@@ -1794,7 +1798,14 @@ def _open_stream_from_source(
         seekable=seekable and source_is_seekable,
         on_close=codec_input.close,
     )
-    _hold_stream_to_ratio(stream, codec_input, effective_config.decoder_limits)
+    try:
+        _hold_stream_to_ratio(stream, codec_input, effective_config.decoder_limits)
+    except BaseException:
+        # The source can fail its look at the end. The decoder is open already, and the
+        # error's traceback would keep it.
+        with contextlib.suppress(Exception):
+            stream.close()
+        raise
     return stream
 
 
@@ -1854,18 +1865,21 @@ def _hold_stream_to_ratio(
 def _seek_end_length(source: ArchiveSource) -> int | None:
     """The absolute end offset of a source whose seeks are cheap, or ``None`` when it
     refuses the seek. A path is measured on a handle of its own; a stream's position
-    is restored, since the codec may already be reading it."""
-    try:
-        if source.path is not None:
+    is restored, since the codec may already be reading it. A seek back that fails
+    raises: the codec would read on from the end."""
+    if source.path is not None:
+        try:
             with open(source.path, "rb") as f:
                 return f.seek(0, io.SEEK_END)
-        pos = source.tell()
-        try:
-            return source.seek(0, io.SEEK_END)
-        finally:
-            source.seek(pos)
+        except OSError:
+            return None
+    pos = source.tell()
+    try:
+        return source.seek(0, io.SEEK_END)
     except OSError:
         return None
+    finally:
+        put_back(source, pos)
 
 
 def _resolve_stream_format(

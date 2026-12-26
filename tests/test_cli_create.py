@@ -133,11 +133,15 @@ def test_convert(cwd: Path, capsys: pytest.CaptureFixture[str]) -> None:
     with tarfile.open("y.tar.xz") as tar:
         assert tar.getnames() == ["a", "a/README.md", "a/skip.log", "b", "b/README.md"]
     assert main(["convert", "y.tar.xz", "z.zip", "a", "nope"]) == EXIT_OK
-    assert "nope" in capsys.readouterr().err
+    assert "pattern matched no members: 'nope'" in capsys.readouterr().err
     with zipfile.ZipFile("z.zip") as z:
         assert z.namelist() == ["a/", "a/README.md", "a/skip.log"]
     assert main(["convert", "x.zip", "w.zip", "nope"]) == EXIT_FAIL
     assert not Path("w.zip").exists()
+    argv = ["convert", "x.zip", "e.zip", "--exact"]
+    assert main([*argv, "a"]) == EXIT_FAIL
+    assert "'a/' brings its contents" in capsys.readouterr().err
+    assert main([*argv, "a/"]) == EXIT_OK
     assert main(["convert", "x.zip", "w.7z"]) == EXIT_FAIL
     assert "cannot write" in capsys.readouterr().err
 

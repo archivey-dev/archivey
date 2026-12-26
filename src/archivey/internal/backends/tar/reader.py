@@ -63,7 +63,7 @@ import io
 import math
 import re
 import threading
-from collections.abc import Callable, Iterator, Mapping
+from collections.abc import Callable, Iterable, Iterator, Mapping
 from contextlib import AbstractContextManager, nullcontext
 from dataclasses import dataclass, field
 from datetime import datetime
@@ -119,6 +119,7 @@ from archivey.internal.backends.tar.parser import (
     validate_sparse_map,
 )
 from archivey.internal.base_reader import (
+    STREAMS_WITH_CHECKSUM,
     BaseArchiveReader,
     ReadBackend,
     open_at_script_payload,
@@ -220,22 +221,6 @@ _MAX_TRAILING_SCAN = MAX_TRAILING_SCAN
 # (``DecodeRatioGuard.leave_out_padding``), so this bound is also the most output a
 # crafted archive gets past that check.
 _MAX_CHECKSUM_SCAN = 4 * MAX_TRAILING_SCAN
-
-# Stream formats that carry, or can carry, a checksum over the whole decoded stream
-# or its last block, which is checked only when the stream's end is read. For these a
-# trailing scan that stops at ``_MAX_CHECKSUM_SCAN`` leaves that checksum unchecked, and
-# says so.
-_STREAMS_WITH_CHECKSUM = frozenset(
-    (
-        StreamFormat.GZIP,
-        StreamFormat.BZIP2,
-        StreamFormat.XZ,
-        StreamFormat.ZSTD,
-        StreamFormat("lz4"),
-        StreamFormat.LZIP,
-        StreamFormat.ZLIB,
-    )
-)
 
 # The subset whose failed check reads, to archivey, like any other decode failure: the
 # bzip2 block CRC and the xz block check. For these, a tail that fails to decode in the
@@ -2940,7 +2925,7 @@ class TarReader(BaseArchiveReader):
         offset = 0
         limit = (
             _MAX_CHECKSUM_SCAN
-            if self._format.stream in _STREAMS_WITH_CHECKSUM
+            if self._format.stream in STREAMS_WITH_CHECKSUM
             else _MAX_TRAILING_SCAN
         )
         guard = None if self._codec_guard is None else self._codec_guard()
@@ -2992,6 +2977,16 @@ class TarReader(BaseArchiveReader):
                 return
             offset += len(chunk)
 
+    _STREAM_HOLDS = "TAR archive"
+
+    @override
+    def _streams_members_sit_in(
+        self,
+    ) -> Iterable[tuple[StreamFormat, BinaryIO | None]]:
+        if self._format.stream is StreamFormat.UNCOMPRESSED:
+            return ()
+        return ((self._format.stream, self._owned_codec_stream),)
+
     def _emit_stream_checksum_unverified(self, *, reason: str) -> None:
         """Report a compressed stream whose checksum the trailing scan could not check.
 
@@ -3004,7 +2999,7 @@ class TarReader(BaseArchiveReader):
         "if it carries one".
         """
         stream = self._format.stream
-        if stream not in _STREAMS_WITH_CHECKSUM:
+        if stream not in STREAMS_WITH_CHECKSUM:
             return
         if reason == "trailing_scan_limit":
             what = (

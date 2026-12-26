@@ -38,12 +38,12 @@ to be malicious. It doesn't count on them to handle every input: when one fails,
 
     ??? note "Why every PPMd member?"
         pyppmd, the PPMd decoder, had a known issue that could crash it on damaged or crafted data.
-        pyppmd 1.3.2 fixes it, and `archivey[recommended]` requires 1.3.3. Until the fix has been
-        tested against archivey's crash cases, archivey still decodes every PPMd member in a child
-        process, where a crash becomes a `CorruptionError` for that member. Archivey reuses the
-        processes, so each PPMd member costs about 1.4 to 2 ms more than decoding in your process. A
-        solid PPMd folder is decoded as one, so it pays that once, plus about 0.1 to 0.35 ms for
-        each 4 KiB member read from it.
+        pyppmd 1.3.2 fixes it, and `archivey[recommended]` requires 1.3.3 where it installs it.
+        Until the fix has been tested against archivey's crash cases, archivey still decodes every
+        PPMd member in a child process, where a crash becomes a `CorruptionError` for that member.
+        Archivey reuses the processes, so each PPMd member costs about 1.4 to 2 ms more than
+        decoding in your process. A solid PPMd folder is decoded as one, so it pays that once, plus
+        about 0.1 to 0.35 ms for each 4 KiB member read from it.
 
         With [archivey-speedups](install.md#faster-decoders-archivey-speedups) installed, archivey
         decodes PPMd with its own Rust decoder instead, in your process and without that cost. Every
@@ -296,8 +296,9 @@ in the repository measures what each limit costs in time and memory on your mach
 
 - **`extraction_limits.max_extracted_bytes`**, default 2 GiB, caps the bytes one extraction writes.
   It costs disk space, plus 5-10 ms per MiB written, 10-20 s at the default.
-- **`extraction_limits.max_entries`**, default 262,144, caps the members one extraction writes. It
-  costs about 0.6 ms per file written, under 3 minutes at the default.
+- **`extraction_limits.max_entries`**, default 262,144, caps the files, folders and links one
+  extraction creates, the folders it makes for a file's path included. It costs about 0.6 ms per
+  file written, under 3 minutes at the default.
 - **`decoder_limits.max_ratio`**, default 800, caps how much a member, or the whole archive,
   expands. It's checked as data is written or read, and for a member whose size and compressed size
   the archive records, before any of it is written. Outputs under 5 MiB, or 256 MiB for a whole
