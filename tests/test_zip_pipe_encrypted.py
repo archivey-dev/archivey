@@ -706,9 +706,13 @@ def _confirmable() -> list[pytest.ParameterSet]:
             lambda: zc(_PASSWORD, b"a.txt", _TEXT, compression=stored), id="stored"
         ),
         pytest.param(lambda: _bit3_zipcrypto(stored), id="bit3-stored"),
+        # Too short for its CRC-32 to confirm a password; it can still reject one.
+        pytest.param(lambda: _bit3_stored_zipcrypto(b"abc"), id="bit3-stored-3-bytes"),
         pytest.param(
             lambda: zc(_PASSWORD, b"a.txt", _LONG, compression=stored), id="stored-long"
         ),
+        # Past the 64 KiB that judge a codec, and whole within the kept 1 MiB.
+        pytest.param(lambda: _bit3_stored_zipcrypto(_LONG), id="bit3-stored-long"),
         pytest.param(lambda: zc(_PASSWORD, b"a.txt", _LONG), id="deflate-long"),
         pytest.param(lambda: _bit3_zipcrypto(zipfile.ZIP_DEFLATED), id="bit3-deflate"),
         pytest.param(
