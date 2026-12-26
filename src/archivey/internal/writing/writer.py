@@ -157,9 +157,6 @@ class MemberWriter:
 
     # -- members -----------------------------------------------------------------------
 
-    def has(self, name: str) -> bool:
-        return _key(name) in self._types
-
     def add(
         self,
         member: ArchiveMember,

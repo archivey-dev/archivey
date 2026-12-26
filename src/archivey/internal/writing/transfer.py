@@ -109,6 +109,8 @@ class Transfer:
         #: member can take the name, and a link to it would then give that one's data.
         #: Without a final "/", because a folder takes the name of a file too.
         self._holds: dict[str, DataKey] = {}
+        #: Where in the source the last member written under each name was.
+        self._places: dict[str, int] = {}
 
     def can_link(self, key: DataKey) -> bool:
         """Whether a hard link to this data can be one here."""
@@ -125,6 +127,7 @@ class Transfer:
     def put(self, key: DataKey, member: ArchiveMember, data: OpenData | None) -> bool:
         """Write ``member``, whose data in the source is ``key``. ``data`` is ``None``
         when it cannot be read here. Returns whether the filter kept the member."""
+        place = member._member_id or 0  # Before a filter returns a member of its own.
         if self._filter is not None:
             kept = self._filter(member)
             if kept is None:
@@ -140,7 +143,7 @@ class Transfer:
                 self._report_skipped(member, refusal, failed=False)
                 return True
         try:
-            self._put(key, member, data)
+            self._put(key, member, data, place)
         except (DiagnosticRaisedError, ResourceLimitError):
             raise
         except (ArchiveyError, OSError) as exc:
@@ -160,17 +163,21 @@ class Transfer:
             return member.name + "/"
         return member.name
 
-    def _put(self, key: DataKey, member: ArchiveMember, data: OpenData | None) -> None:
+    def _put(
+        self, key: DataKey, member: ArchiveMember, data: OpenData | None, place: int
+    ) -> None:
         backend = self._writer.backend
+        slot = member.name.rstrip("/")
         self._count_entry()
         if member.type is MemberType.HARDLINK:
             name = self._link_name(key)
             if name is not None:
                 self._add(member.replace(link_target=name), iter(()), 0)
                 self._latest[key] = member.name
-                self._holds[member.name.rstrip("/")] = key
+                self._holds[slot] = key
+                self._places[slot] = place
                 return
-            if not member.is_current and self._writer.has(member.name):
+            if self._places.get(slot, 0) > place:
                 # Its copy comes after all other members, so it would take the name
                 # back.
                 self._report_skipped(
@@ -197,7 +204,8 @@ class Transfer:
                     member_name=member.name,
                 )
             self._add(member, iter(()), 0)
-            self._holds.pop(member.name.rstrip("/"), None)
+            self._holds.pop(slot, None)
+            self._places[slot] = place
             return
         if data is None:
             raise UnsupportedFeatureError(
@@ -215,7 +223,8 @@ class Transfer:
         finally:
             pieces.close()
         self._written[key] = self._latest[key] = member.name
-        self._holds[member.name.rstrip("/")] = key
+        self._holds[slot] = key
+        self._places[slot] = place
 
     def _add(
         self, member: ArchiveMember, chunks: Iterator[bytes], size: int | None
