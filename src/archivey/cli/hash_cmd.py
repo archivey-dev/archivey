@@ -86,13 +86,22 @@ def _new_hash(algorithm: str) -> _Hash:
     return hashlib.new(algorithm, usedforsecurity=False)
 
 
+@dataclass(frozen=True)
+class _Failure:
+    """Why a file has no checksums, as text. Rows are kept to the end of the run, and a
+    kept exception would hold the read buffers that its traceback refers to."""
+
+    detail: str
+    record: Mapping[str, object]
+
+
 @dataclass
 class _Row:
-    """One file: its checksums, or the error that reading it raised."""
+    """One file: its checksums, or why reading it failed."""
 
     member: ArchiveMember
     digests: Mapping[str, str] | None = None
-    error: BaseException | None = None
+    failure: _Failure | None = None
 
 
 @dataclass
@@ -111,7 +120,7 @@ class _Printer:
         if self.json_lines:
             record = member_record(row.member, found=self.found)
             record["computed"] = None if row.digests is None else dict(row.digests)
-            record["error"] = None if row.error is None else error_record(row.error)
+            record["error"] = None if row.failure is None else row.failure.record
             write_json_line(record, self.out)
             return
         for algorithm, digest in (row.digests or {}).items():
@@ -236,6 +245,10 @@ def run_hash(
     return EXIT_FAIL if run.failed else EXIT_OK
 
 
+def _failure(exc: BaseException) -> _Failure:
+    return _Failure(format_error_detail(exc), error_record(exc))
+
+
 def _file_id(member: ArchiveMember) -> int:
     """The id of the member whose data ``member`` has: for a hard link, the file at the
     end of its chain, or the last link whose target the archive lacks."""
@@ -303,41 +316,38 @@ class _HashRun:
                     if self.verbose:
                         print(f"skip {escape_member_name(member.name)}", file=self.err)
                 else:
-                    row = self._hash(member, stream)
-                    member_error = row.error
+                    row = _Row(member)
+                    member_error = self._hash(row, stream)
                     self.progress.files_done += 1
-                    if self.on_progress is not None and row.error is None:
+                    if self.on_progress is not None and member_error is None:
                         self.on_progress(self.progress.event(member, member.size or 0))
                     self._add(row)
 
-    def _hash(self, member: ArchiveMember, stream: BinaryIO) -> _Row:
+    def _hash(self, row: _Row, stream: BinaryIO) -> BaseException | None:
         """Read ``stream`` to its end, which also makes the reader check the member's
-        own digest, and return ``member``'s row. A failure is reported here."""
+        own digest, and fill ``row``. A failure is reported here, and returned."""
         hashes = {algorithm: _new_hash(algorithm) for algorithm in self.algorithms}
 
         def update(data: bytes) -> None:
             for each in hashes.values():
                 each.update(data)
 
-        row = _Row(member)
+        self._results[_file_id(row.member)] = row
         try:
-            read_member(stream, member, self.progress, self.on_progress, update)
+            read_member(stream, row.member, self.progress, self.on_progress, update)
         except BrokenPipeError:
             raise
         except fault_types() as exc:
-            self._fail(row, exc)
-        else:
-            row.digests = {name: each.hexdigest() for name, each in hashes.items()}
-        self._results[_file_id(member)] = row
-        return row
+            self._fail(row, _failure(exc))
+            return exc
+        row.digests = {name: each.hexdigest() for name, each in hashes.items()}
+        return None
 
-    def _fail(self, row: _Row, exc: BaseException) -> None:
+    def _fail(self, row: _Row, failure: _Failure) -> None:
         self.failed = True
-        row.error = exc
-        print(
-            f"FAIL {escape_member_name(row.member.name)}: {format_error_detail(exc)}",
-            file=self.err,
-        )
+        row.failure = failure
+        name = escape_member_name(row.member.name)
+        print(f"FAIL {name}: {failure.detail}", file=self.err)
 
     def _add(self, row: _Row) -> None:
         if self.printer is None:
@@ -361,8 +371,8 @@ class _HashRun:
         if result is None:
             return False
         link.digests = result.digests
-        if result.error is not None:
-            self._fail(link, result.error)
+        if result.failure is not None:
+            self._fail(link, result.failure)
         return True
 
     def read_links(self, *, can_reopen: bool) -> None:
@@ -375,9 +385,11 @@ class _HashRun:
             else:
                 self._fail(
                     row,
-                    CliError(
-                        "the file this hard link points to was not read, and it can't "
-                        "be read again from a pipe or standard input"
+                    _failure(
+                        CliError(
+                            "the file this hard link points to was not read, and it "
+                            "can't be read again from a pipe or standard input"
+                        )
                     ),
                 )
 
@@ -389,11 +401,10 @@ class _HashRun:
         except BrokenPipeError:
             raise
         except (ArchiveyUsageError, *fault_types()) as exc:
-            self._fail(row, exc)
+            self._fail(row, _failure(exc))
             self._results[_file_id(row.member)] = row
             return
-        result = self._hash(row.member, stream)
-        row.digests, row.error = result.digests, result.error
+        self._hash(row, stream)
 
     def waiting(self) -> list[_Row]:
         """The rows not printed yet, without those that a later copy replaces."""

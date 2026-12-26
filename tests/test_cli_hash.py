@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import gc
 import hashlib
 import io
 import json
@@ -10,6 +11,7 @@ import shutil
 import subprocess
 import sys
 import tarfile
+import weakref
 import zipfile
 import zlib
 from pathlib import Path
@@ -200,6 +202,27 @@ def test_a_hard_link_has_the_checksum_of_its_file(tmp_path: Path) -> None:
     assert piped.err.startswith(
         "FAIL c: the file this hard link points to was not read"
     )
+
+
+def test_a_failed_file_keeps_no_exception(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The rows are kept to the end, and the traceback of an exception would keep the
+    buffers of the read with them: 200 KB for each damaged file."""
+    raised: list[weakref.ref[CorruptionError]] = []
+
+    def damaged(*args: Any) -> None:
+        gc.collect()
+        # Only the last one can still be in use, by the loop that reported it.
+        assert [ref() for ref in raised[:-1]] == [None] * len(raised[:-1])
+        exc = CorruptionError("damaged data")
+        raised.append(weakref.ref(exc))
+        raise exc
+
+    monkeypatch.setattr("archivey.cli.hash_cmd.read_member", damaged)
+    path = _tar(tmp_path / "t.tar", [(name, b"data") for name in "abcd"])
+    assert _Run(path).code == EXIT_FAIL
+    assert len(raised) == 4
 
 
 @pytest.fixture
