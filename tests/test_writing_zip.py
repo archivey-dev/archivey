@@ -271,7 +271,7 @@ def test_reproducible_does_not_depend_on_the_time_zone(
 
     outputs = set()
     try:
-        for zone in ("UTC", "America/Sao_Paulo", "Asia/Tokyo"):
+        for zone in ("UTC", "<-03>3", "<+09>-9"):
             monkeypatch.setenv("TZ", zone)
             time.tzset()
             outputs.add(_build(fill, reproducible=True))
