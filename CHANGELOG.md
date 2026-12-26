@@ -222,9 +222,10 @@ These work in 0.7 with a `DeprecationWarning` and go in the next minor release.
 ### Fixed
 
 - `read()`, `open()` and `get()` of a file by its name returned wrong bytes with no error
-  from a damaged `.tar.gz`, `.tar.zst` or `.tar.lz4`. They now raise the checksum error,
-  as listing the archive does. When other damage ends the listing after the file, they
-  return its bytes and report `DIGEST_UNVERIFIABLE`.
+  from a damaged compressed archive, such as a `.tar.gz`, `.tar.zst`, `.tar.lz`,
+  `.tar.lz4` or `.cpio.gz`. They now raise the checksum error, as listing the archive
+  does. When other damage ends the listing of a compressed tar, `.tar.xz` and `.tar.bz2`
+  included, a file before the damage still reads, and `DIGEST_UNVERIFIABLE` is reported.
 - After a damaged block in a solid RAR, reading the files in order or extracting them no
   longer fails for the blocks that follow. A damaged header in a RAR 1.5 to 4 archive
   raises `CorruptionError`; its file was left out of the list with no error.
