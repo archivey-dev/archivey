@@ -38,15 +38,15 @@ today OLE compound files), and the error then names that evidence. A non-archive
 also stops the SFX scan.
 
 The steps run strongest-signal-first: near magic → SFX scan → **far magic** → trailer
-magic → a plugin's near magic → self-checking header → content probes → leading-bytes
-scan → extension. ``_detect_format_body`` runs them in that order, and each longer step
-is a helper of its own. A plugin's magic waits for every built-in signature, so registering a
-plugin never changes the answer for a file a built-in format reads. The cost is that a
-plugin format is decided only after the far window (about 32 KiB, which the receipt's
-``far_bytes`` reports) and the trailer are read, where a built-in near magic stops at the
-4 KiB window. The
-signals ahead of the probes are there for the same reason — a probe is the weakest
-evidence archivey has, and one asked to judge arbitrary bytes will sometimes say yes:
+magic → a plugin's near and far magic → self-checking header → content probes →
+leading-bytes scan → extension. ``_detect_format_body`` runs them in that order, and
+each longer step is a helper of its own. A plugin's magic waits for every built-in
+signature, so registering a plugin never changes the answer for a file a built-in format
+reads. The cost is that a plugin format is decided only after the far window (about 32
+KiB, which the receipt's ``far_bytes`` reports) and the trailer are read, where a
+built-in near magic stops at the 4 KiB window. The signals ahead of the probes are there
+for the same reason — a probe is the weakest evidence archivey has, and one asked to
+judge arbitrary bytes will sometimes say yes:
 
 - A **self-extracting** archive has no archive magic at offset 0 at all: a prefix
   (executable stub or ``#!`` launcher) comes first. When the leading bytes look
@@ -190,7 +190,14 @@ from archivey.types import (
 )
 
 if TYPE_CHECKING:
+    from archivey.internal.registry import RefinementCheck
     from archivey.internal.streams.codecs.base import CodecId
+
+    # For a format, the narrower ones that share its magic, each with its check, or
+    # ``None`` where the call may not run it.
+    _Refinements = dict[
+        ArchiveFormat, list[tuple[ArchiveFormat, RefinementCheck | None]]
+    ]
 
 # Decompressed bytes the inner-container probe decodes: enough to see a TAR ``ustar``
 # signature at offset 257 (one 512-byte header block covers it). Registration keeps a
@@ -499,6 +506,46 @@ def _match_extension(
     return None
 
 
+def _allowed_refinements(
+    registry: BackendRegistry,
+    excluded: LibrariesOff,
+    allows: Callable[[ArchiveFormat], bool],
+) -> _Refinements:
+    """The registry's refinements, without the checks this call may not run: one of a
+    provider the policy bars (``allows``), or of a format that needs a library the
+    policy turns off."""
+    return {
+        wider: [
+            (
+                narrower,
+                check
+                if allows(narrower)
+                and not registry.needs_excluded_package(narrower, excluded)
+                else None,
+            )
+            for narrower, check in narrowers
+        ]
+        for wider, narrowers in registry.magic_refinements().items()
+    }
+
+
+def _refined(
+    fmt: ArchiveFormat,
+    refinements: _Refinements,
+    peek: RefinementPeek,
+    *,
+    name: str | None,
+    named: ArchiveFormat | None,
+) -> ArchiveFormat:
+    """``fmt``, whose magic matched, or the first narrower format that claims the bytes.
+    ``name`` is the file's, and ``named`` the format its extension names."""
+    for narrower, check in refinements.get(fmt, ()):
+        # With no code to ask, the name's extension alone decides.
+        if named == narrower if check is None else check(peek, name):
+            return narrower
+    return fmt
+
+
 def _probe_inner_container(
     stream_format: StreamFormat,
     peek_more: CandidateView,
@@ -508,6 +555,7 @@ def _probe_inner_container(
     named: ArchiveFormat | None = None,
     always_probe: bool = False,
     formats: FormatPolicy | None = None,
+    name: str | None = None,
 ) -> ArchiveFormat | None:
     """The container decompressing the source yields, as its uncompressed format, or
     ``None``.
@@ -515,7 +563,9 @@ def _probe_inner_container(
     The codec layer decodes the compressed source and the first 512 decoded bytes are
     matched against the registry's inner-container magic (``ReadBackend.INNER_MAGIC``):
     TAR's ``ustar`` at offset 257 first, then the magic of each registered sequential
-    plugin, which registration keeps within those 512 bytes. A v7 tar has no magic, so
+    plugin, which registration keeps within those 512 bytes. A narrower sequential
+    format that shares the magic (``refines``) is asked next, as for an uncompressed
+    source, and its check sees those 512 bytes only. A v7 tar has no magic, so
     when none matches, a first TAR header that checks itself
     (``ReadBackend.HEADER_CHECKS``) still finds it. A container with no reliable magic
     (binary CPIO) is found by its content probe on those bytes, run only when ``named``,
@@ -611,7 +661,17 @@ def _probe_inner_container(
         # The source failed (or a non-blocking one had nothing ready): "no archive
         # inside" would open an intact ``.tar.gz`` as a bare ``.gz``.
         raise source.source_error
-    found = candidates.match(head, named=named, always_probe=always_probe)
+    found = candidates.match(
+        head,
+        named=named,
+        always_probe=always_probe,
+        name=name,
+        isolation=(
+            workspace.isolation
+            if workspace is not None
+            else ProcessIsolation.KNOWN_CRASHES
+        ),
+    )
     if workspace is not None:
         # Charged whenever this returns: a decode that ran and then failed did the work
         # too. The source error raised above ends the detection, so nothing reads the
@@ -689,8 +749,17 @@ class _InnerCandidates:
     probes: list[tuple[ArchiveFormat, ContentProbe]]
     """Content probes of containers with no reliable magic (binary CPIO)."""
 
+    refinements: _Refinements
+    """The narrower sequential formats that share a magic (``refines``)."""
+
     def match(
-        self, head: bytes, *, named: ArchiveFormat | None, always_probe: bool
+        self,
+        head: bytes,
+        *,
+        named: ArchiveFormat | None,
+        always_probe: bool,
+        name: str | None,
+        isolation: ProcessIsolation,
     ) -> ArchiveFormat | None:
         """The container the decoded ``head`` shows: magic first, then a header that
         checks itself, then a probe. A probe's ``GUESS`` is not enough to switch from
@@ -701,7 +770,11 @@ class _InnerCandidates:
         does, ours or a third party's."""
         for sig in self.magic:
             if head[sig.offset : sig.offset + len(sig.magic)] == sig.magic:
-                return sig.format
+                # The decoded head is all there is, for a refinement's check too.
+                peek = RefinementPeek(lambda end, start=0: head[start:end], isolation)
+                return _refined(
+                    sig.format, self.refinements, peek, name=name, named=named
+                )
         # A first header that checks itself: a v7 tar has no magic.
         for fmt, check in self.header_checks:
             if fmt.container is ContainerFormat.TAR and check(head):
@@ -772,7 +845,13 @@ def _inner_candidates(
         for f, p in kept_probes
         if not registry.needs_excluded_package(f, excluded)
     ]
-    return _InnerCandidates(kept_magic, kept_checks, kept_probes)
+    refinements = {
+        wider: [(f, check) for f, check in narrowers if f in pair_bases]
+        for wider, narrowers in _allowed_refinements(
+            registry, excluded, lambda f: kept(f.container)
+        ).items()
+    }
+    return _InnerCandidates(kept_magic, kept_checks, kept_probes, refinements)
 
 
 def _decode_inner_head(
@@ -1135,6 +1214,7 @@ def _resolve_single_file_or_tar(
     view_arrived: bool = False,
     always_probe: bool = False,
     formats: FormatPolicy | None = None,
+    name: str | None = None,
 ) -> FormatInfo:
     """Upgrade a single-file-compressor match to its container combo when the payload
     is a tarball or a sequential plugin's archive.
@@ -1163,6 +1243,7 @@ def _resolve_single_file_or_tar(
             named=named,
             always_probe=always_probe,
             formats=formats,
+            name=name,
         )
         if fmt.container == ContainerFormat.RAW_STREAM
         and fmt.stream != StreamFormat.UNCOMPRESSED
@@ -2019,12 +2100,15 @@ def _detect_format_body(
         all_near = [
             e for e in magic_entries if e.offset + len(e.magic) <= DETECTION_LIMIT
         ]
-        far = [e for e in magic_entries if e.offset + len(e.magic) > DETECTION_LIMIT]
-        # A plugin's near magic counts only when no built-in signal matched, including
-        # the ones further in (the SFX scan, far magic, trailer magic): it is tried in
-        # its own tier after them (step 4a).
+        all_far = [
+            e for e in magic_entries if e.offset + len(e.magic) > DETECTION_LIMIT
+        ]
+        # A plugin's magic counts only when no built-in signal matched, including the
+        # ones further in (the SFX scan, far magic, trailer magic): it is tried in its
+        # own tier after them (step 4a).
+        far = [e for e in all_far if not _is_plugin_format(e.format)]
         near = [e for e in all_near if not _is_plugin_format(e.format)]
-        plugin_near = [e for e in all_near if _is_plugin_format(e.format)]
+        plugin_magic = [e for e in magic_entries if _is_plugin_format(e.format)]
         data = _read_near_window(workspace, budget, all_near, near, trailers)
 
         detection = _DetectionPass(
@@ -2054,7 +2138,7 @@ def _detect_format_body(
         if magic_fmt is None:
             magic_fmt = _match_magic_behind_prefix(data, registry.magic_prefix_walks())
         if magic_fmt is not None:
-            return _near_magic_hit(detection, magic_fmt)
+            return _magic_hit(detection, magic_fmt)
 
         # 2. Self-extracting archives. A known non-archive signature is not a stub.
         non_archive = _non_archive_signature(data)
@@ -2064,10 +2148,12 @@ def _detect_format_body(
             if info is not None:
                 return info
 
-        # 3. Far magic (ISO's CD001 at offset 32 769).
-        info = _far_magic(detection, far)
-        if info is not None:
-            return info
+        # 3. Far magic (ISO's CD001 at offset 32 769). A cut-short tier is recorded for
+        # the plugins' signatures too.
+        _record_far_limit(detection, all_far)
+        magic_fmt = _far_magic(detection, far)
+        if magic_fmt is not None:
+            return _magic_hit(detection, magic_fmt)
 
         # 4. Trailer magic (UDIF's koly block). After far magic, so an ISO whose
         # CD001 already matched is read as that ISO — an uncompressed UDIF image
@@ -2081,13 +2167,13 @@ def _detect_format_body(
                 _ConflictEvidence.MAGIC,
             )
 
-        # 4a. A plugin's exact magic in the default window, now that no built-in
-        # signature matched (step 1 says why it waits). Before the header checks and
+        # 4a. A plugin's exact magic, near or far, now that no built-in signature
+        # matched (step 1 says why it waits). Before the header checks and
         # the probes, which are weaker evidence than an exact magic. So a plugin format
         # is decided only after the far window (about 32 KiB) and the trailer are read.
-        magic_fmt = _match_magic(data, plugin_near)
+        magic_fmt = _plugin_magic(detection, plugin_magic)
         if magic_fmt is not None:
-            return _near_magic_hit(detection, magic_fmt)
+            return _magic_hit(detection, magic_fmt)
 
         # 5. Self-checking headers (a v7 TAR header, by its checksum; uuencode's
         # ``begin`` line, base64 lines that decode to a known magic).
@@ -2305,8 +2391,8 @@ class _DetectionPass:
         return _attach_receipt(info, self.workspace)
 
 
-def _near_magic_hit(detection: _DetectionPass, magic_fmt: ArchiveFormat) -> FormatInfo:
-    """The answer for an exact magic in the near window (step 1 or 4a)."""
+def _magic_hit(detection: _DetectionPass, magic_fmt: ArchiveFormat) -> FormatInfo:
+    """The answer for an exact magic at its fixed offset (steps 1, 3 and 4a)."""
     workspace = detection.workspace
     trailers = detection.trailers
     # A bzip2 or xz header can be the first block of a UDIF image. The
@@ -2319,24 +2405,26 @@ def _near_magic_hit(detection: _DetectionPass, magic_fmt: ArchiveFormat) -> Form
     # source that can seek, the check may read past the near window, up to the
     # budget's read ceiling. A forward-only source gives it what has arrived: waiting
     # on a pipe could hold detection, and a PKG cannot be opened from one anyway.
-    refinements = detection.registry.magic_refinements().get(magic_fmt, ())
-    if refinements:
+    refinements = _allowed_refinements(
+        detection.registry,
+        workspace.excluded_libraries,
+        detection.formats._allows_provider,
+    )
+    if magic_fmt in refinements:
         peek = RefinementPeek(
             workspace.candidate_view(
                 0, limit=workspace.read_ceiling, arrived=workspace.forward_only
             ),
             workspace.isolation,
         )
-        for refined, check in refinements:
-            if check is None or not detection.formats._allows_provider(refined):
-                # No code to ask, so by the name's extension alone.
-                named = detection.ext_match
-                matches = named is not None and named[0] == refined
-            else:
-                matches = check(peek, detection.name)
-            if matches:
-                magic_fmt = refined
-                break
+        named = detection.ext_match
+        magic_fmt = _refined(
+            magic_fmt,
+            refinements,
+            peek,
+            name=detection.name,
+            named=None if named is None else named[0],
+        )
     # On a forward-only source the inner-container probe reads what has arrived
     # too: a short ``.gz`` on a held-open pipe decodes its first TAR header
     # without waiting for the writer to close the pipe. A random-access
@@ -2352,6 +2440,7 @@ def _near_magic_hit(detection: _DetectionPass, magic_fmt: ArchiveFormat) -> Form
         view_arrived=arrived,
         always_probe=detection.always_probe,
         formats=detection.formats,
+        name=detection.name,
     )
     return detection.conclude(info, _ConflictEvidence.MAGIC)
 
@@ -2429,55 +2518,78 @@ def _script_stream_payload(detection: _DetectionPass, found: FormatInfo) -> Form
         view_arrived=arrived,
         always_probe=detection.always_probe,
         formats=detection.formats,
+        name=detection.name,
     )
     return replace(found, format=resolved.format)
 
 
-def _far_magic(
-    detection: _DetectionPass, far: list[MagicSignature]
-) -> FormatInfo | None:
-    """Step 3: exact magic past the default window, from an extended peek.
-
-    A signature that ends past ``max_far_bytes`` cannot match in the clamped window,
-    so it is dropped and the tier is recorded as cut short, the same rule the near
-    tier follows. A source provably too short to hold the signature loses nothing to
-    the clamp. A zero ``max_far_bytes`` turns the tier off, and it is recorded as not
-    enabled.
-    """
-    workspace = detection.workspace
+def _record_far_limit(detection: _DetectionPass, far: list[MagicSignature]) -> None:
+    """Record the far tier as not enabled (a zero ``max_far_bytes``) or as cut short:
+    a signature that ends past ``max_far_bytes`` cannot match in the clamped window, the
+    same rule the near tier follows. A source provably too short to hold the signature
+    loses nothing to the clamp. The record only: :func:`_far_magic` searches the
+    signatures the window reaches anyway."""
+    if not far:
+        return
     budget = detection.budget
     length = detection.length
-    reachable_far: list[MagicSignature] = []
-    unreachable_far: list[MagicSignature] = []
-    for e in far:
-        fits = e.offset + len(e.magic) <= budget.max_far_bytes
-        (reachable_far if fits else unreachable_far).append(e)
-    if far:
-        # The record only: the signatures the window reaches are searched anyway.
-        _record_tier_limit(
-            workspace,
-            "far_magic",
-            enabled=budget.max_far_bytes > 0,
-            covered=all(
-                length is not None and length < e.offset + len(e.magic)
-                for e in unreachable_far
-            ),
-        )
-    if not reachable_far:
-        return None
-    far_needed = max(e.offset + len(e.magic) for e in reachable_far)
-    if length is not None and length < far_needed:
+    _record_tier_limit(
+        detection.workspace,
+        "far_magic",
+        enabled=budget.max_far_bytes > 0,
+        covered=all(
+            e.offset + len(e.magic) <= budget.max_far_bytes
+            or (length is not None and length < e.offset + len(e.magic))
+            for e in far
+        ),
+    )
+
+
+def _far_magic(
+    detection: _DetectionPass, far: list[MagicSignature]
+) -> ArchiveFormat | None:
+    """Steps 3 and 4a: exact magic past the default window, from an extended peek.
+
+    A signature the budget does not reach is dropped (:func:`_record_far_limit` has
+    recorded it), and so is one the source is provably too short to hold. Each by its
+    own end, so one signature far in does not hide another nearer the start.
+    """
+    workspace = detection.workspace
+    length = detection.length
+    ends = {e.offset + len(e.magic) for e in far}
+    reachable = {
+        end
+        for end in ends
+        if end <= detection.budget.max_far_bytes and (length is None or end <= length)
+    }
+    if not reachable:
         return None  # size-gated: never pay the peek
+    far_needed = max(reachable)
+    reachable_far = [e for e in far if e.offset + len(e.magic) in reachable]
     far_data = workspace.peek_prefix(far_needed)
     # Charge the bytes actually requested even when the window came up short.
     workspace.charge_far(len(far_data))
-    far_fmt = _match_magic(far_data, reachable_far)
-    if far_fmt is None:
-        return None
-    return detection.conclude(
-        FormatInfo(far_fmt, DetectionConfidence.CERTAIN, "magic"),
-        _ConflictEvidence.MAGIC,
-    )
+    return _match_magic(far_data, reachable_far)
+
+
+def _plugin_magic(
+    detection: _DetectionPass, entries: list[MagicSignature]
+) -> ArchiveFormat | None:
+    """Step 4a: the first of the plugins' ``entries`` that matches, in the registry's
+    order (:meth:`BackendRegistry.magic_entries`), whether it ends in the near window or
+    past it. The far window is asked only for the signatures that go ahead of the
+    first near one that matches."""
+    ahead: list[MagicSignature] = []
+    near_fmt = None
+    for entry in entries:
+        if entry.offset + len(entry.magic) > DETECTION_LIMIT:
+            ahead.append(entry)
+            continue
+        near_fmt = _match_magic(detection.data, [entry])
+        if near_fmt is not None:
+            break
+    far_fmt = _far_magic(detection, ahead)
+    return near_fmt if far_fmt is None else far_fmt
 
 
 def _self_checking_header(detection: _DetectionPass) -> FormatInfo | None:
@@ -2518,6 +2630,7 @@ def _self_checking_header(detection: _DetectionPass) -> FormatInfo | None:
                     view_arrived=workspace.forward_only,
                     always_probe=detection.always_probe,
                     formats=detection.formats,
+                    name=detection.name,
                 ),
                 corroborated=True,
             )
@@ -2633,6 +2746,7 @@ def _content_probes(
                 view_arrived=workspace.forward_only,
                 always_probe=detection.always_probe,
                 formats=detection.formats,
+                name=detection.name,
             )
             return detection.conclude(info, _ConflictEvidence.CONTENT_PROBE)
     return None
