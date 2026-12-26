@@ -5152,7 +5152,8 @@ def unreached_signatures(who: str, magic: Iterable[tuple[int, bytes]]) -> list[s
     return [
         f"{who}: its signature 0x{data.hex()} at offset {offset} ends at byte "
         f"{offset + len(data)}, past the {window} bytes detection reads for a "
-        "signature, so it does not find the format"
+        "signature by default, so it finds the format only when the caller's "
+        "detection budget sets a wider max_far_bytes"
         for offset, data in magic
         if offset + len(data) > window
     ]

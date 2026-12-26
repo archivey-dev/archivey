@@ -1110,6 +1110,10 @@ def test_a_signature_that_ends_past_the_far_window_is_a_problem(site: Path) -> N
     problem = info.problems[0]
     assert "0x5a4f4f500001 at offset 32769" in problem
     assert "32775" in problem and "32774" in problem
+    # A caller's budget with a wider window does find it, so the line must not say
+    # never.
+    assert "by default" in problem and "max_far_bytes" in problem
+    assert "does not find" not in problem
     assert detect_format(io.BytesIO(DATA)).format == ZOO
 
 
