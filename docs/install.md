@@ -72,9 +72,9 @@ Brotli, Snappy, LHA and ARJ methods, the old ZIP methods and ADC. If you have it
 `pip install -U archivey-speedups` to get them.
 
 It is a separate package with its own version, not an extra, and has wheels for CPython 3.11 and
-later and for free-threaded 3.14t, on Linux (glibc and musl), macOS and Windows, on x86-64 and
-ARM64. There is no wheel for free-threaded 3.13t, and its source package does not build there:
-archivey runs without it.
+later and for free-threaded 3.14t and 3.15t, on Linux (glibc and musl), macOS and Windows, on
+x86-64 and ARM64. There is no wheel for free-threaded 3.13t, and its source package does not build
+there: archivey runs without it.
 
 ## RAR needs an outside program
 
