@@ -13,6 +13,14 @@ line. How to write the entry: see
 
 ## [Unreleased]
 
+### Added
+
+- `ArchiveyConfig(decode_threads=4)` lets `stream_members()`, `extract_all()` and
+  `verify_all()` decompress ahead on several threads: large deflated ZIP members, and 7z
+  archives compressed with LZMA2, about three times faster on four cores. The order, the
+  bytes and the errors are the same. `decode_threads="auto"` uses one thread for each CPU.
+  Off by default.
+
 ## [0.7.0] - 2026-12-26
 
 Most formats beyond the common ones are now read by five separate packages, and any
