@@ -2,7 +2,7 @@
 
 The vision and the philosophy page are now one page: [Why archivey](docs/philosophy.md),
 also [on the website](https://archivey-dev.github.io/archivey/philosophy/). It says what
-archivey is for, who it is for and what it won't be, and it is the tie-breaker when
+archivey is for, who it is for and what it doesn't do, and it is the tie-breaker when
 trade-offs conflict. Where another document cites "VISION", it means that page.
 
 This file stays because released versions link to it. Some of what it held moved:

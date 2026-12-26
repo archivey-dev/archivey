@@ -105,7 +105,7 @@ made and checked, and what the process does not promise.
 
 - **[CONTRIBUTING.md](https://github.com/archivey-dev/archivey/blob/main/CONTRIBUTING.md)** — coding / testing standards
 - **[Why archivey](https://archivey-dev.github.io/archivey/philosophy/)** — what it is
-  for and what it won't be; the rules behind each format live in the [maintainer
+  for and what it doesn't do; the rules behind each format live in the [maintainer
   handbook](https://github.com/archivey-dev/archivey/blob/main/dev-docs/formats/README.md)
 - **[SECURITY.md](https://github.com/archivey-dev/archivey/blob/main/SECURITY.md)** — private vulnerability reporting
 - **[Issues](https://github.com/archivey-dev/archivey/issues/new/choose)** — bug reports and feature requests, each with its own form
