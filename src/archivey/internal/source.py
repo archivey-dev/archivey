@@ -99,7 +99,10 @@ from archivey.internal.read_progress import LocalPartsReporter, SourceReadReport
 # detection workspace, ``volumes``), so :func:`seek_is_expensive` can type-test it here
 # without a lazy import.
 from archivey.internal.streams.archive_stream import ArchiveStreamImpl
-from archivey.internal.streams.callers_source import from_source_callback
+from archivey.internal.streams.callers_source import (
+    from_source_callback,
+    mark_source_read,
+)
 from archivey.internal.streams.kept_errors import KeptError
 from archivey.internal.streams.streamtools import (
     DEFAULT_UNKNOWN_LENGTH_READ_STEP,
@@ -1324,6 +1327,8 @@ class ArchiveSource(ReadOnlyIOStream):
         self._resync(exc)
         if isinstance(exc, Exception):
             raise_recarried(exc)
+            if not isinstance(exc, (ArchiveyError, io.UnsupportedOperation)):
+                mark_source_read(exc)
 
     def _resync(self, exc: BaseException) -> None:
         """After a read that raised ``exc``, have the next read put a seekable source

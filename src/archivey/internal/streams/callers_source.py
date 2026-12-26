@@ -28,6 +28,26 @@ def mark_callers_source(exc: BaseException) -> None:
     set_mark(exc, _FROM_SOURCE)
 
 
+_FROM_READ = "_archivey_raised_by_a_source_read"
+
+
+def from_source_read(exc: BaseException) -> bool:
+    """Whether a read or seek of the caller's source raised ``exc`` in this process.
+
+    The error boundaries raise such an exception as itself: a ``zlib.error`` from a
+    source that decompresses says nothing about the archive in it. Unlike
+    :func:`from_callers_source`, it does not make a decoder keep the error and raise it
+    again on every later read: a stall passes, and the next read goes on.
+    """
+    return has_mark(exc, _FROM_READ)
+
+
+def mark_source_read(exc: BaseException) -> None:
+    """Mark ``exc`` as raised by a read or seek of the caller's source (see
+    :func:`from_source_read`)."""
+    set_mark(exc, _FROM_READ)
+
+
 _FROM_CALLBACK = "_archivey_raised_by_on_source_read"
 
 
@@ -40,7 +60,7 @@ def from_source_callback(exc: BaseException) -> bool:
     so the codec translators leave it alone. This second mark is for the boundaries
     above them: the public stream's translation, the reader's, detection's probes and
     extraction's per-member handling raise it as itself. An exception the caller's
-    source raised (a closed file) keeps the translation those boundaries give it.
+    source raised has a mark of its own (:func:`from_source_read`).
     """
     return has_mark(exc, _FROM_CALLBACK)
 

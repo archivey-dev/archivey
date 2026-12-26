@@ -24,6 +24,7 @@ import sys
 import tarfile
 import tempfile
 import zipfile
+import zlib
 from collections.abc import Callable, Iterator
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, BinaryIO, cast
@@ -1957,3 +1958,92 @@ def test_an_open_does_not_seek_to_the_end_of_a_decompressing_source(
             assert stream is not None
             stream.read()
     assert source.end_seeks == 0
+
+
+# --- A source that raises something else ------------------------------------------------
+
+
+class _RaisesFrom(io.RawIOBase):
+    """Raises ``error`` for read number ``at`` and every later one."""
+
+    def __init__(self, data: bytes, at: int, error: Exception, pipe: bool) -> None:
+        self._data, self._at, self._error = io.BytesIO(data), at, error
+        self._pipe, self.reads = pipe, 0
+
+    def readable(self) -> bool:
+        return True
+
+    def seekable(self) -> bool:
+        return not self._pipe
+
+    def seek(self, offset: int, whence: int = io.SEEK_SET, /) -> int:
+        if self._pipe:
+            raise io.UnsupportedOperation("seek")
+        return self._data.seek(offset, whence)
+
+    def tell(self) -> int:
+        return self._data.tell()
+
+    def readinto(self, buffer: Any, /) -> int:
+        self.reads += 1
+        if self._at and self.reads >= self._at:
+            raise self._error
+        return self._data.readinto(buffer)
+
+
+def _archive_of_noise(name: str) -> bytes:
+    files = {f"f{i}": random.Random(i).randbytes(150_000) for i in range(4)}
+    if name == "zip":
+        buf = io.BytesIO()
+        with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as archive:
+            for member, data in files.items():
+                archive.writestr(member, data)
+        return buf.getvalue()
+    if name == "gz":
+        return gzip.compress(b"".join(files.values()))
+    buf = io.BytesIO()
+    mode: Any = {"tar": "w", "tar.gz": "w:gz", "tar.bz2": "w:bz2", "tar.xz": "w:xz"}
+    with tarfile.open(fileobj=buf, mode=mode[name]) as tar:
+        for member, data in files.items():
+            info = tarfile.TarInfo(member)
+            info.size = len(data)
+            tar.addfile(info, io.BytesIO(data))
+    return buf.getvalue()
+
+
+def _read_every_member(source: _RaisesFrom, pipe: bool) -> None:
+    with open_archive(cast("BinaryIO", source), pipe=pipe) as reader:
+        for _member, stream in reader.stream_members():
+            while stream is not None and stream.read(8192):
+                pass
+
+
+@pytest.mark.parametrize("pipe", [False, True])
+@pytest.mark.parametrize("name", ["zip", "tar", "tar.gz", "tar.bz2", "tar.xz", "gz"])
+@pytest.mark.parametrize(
+    "error",
+    [
+        RuntimeError("s"),
+        ValueError("s"),
+        OSError("s"),
+        zlib.error("s"),
+        lzma.LZMAError("s"),
+        gzip.BadGzipFile("s"),
+        zipfile.BadZipFile("s"),
+    ],
+    ids=lambda error: type(error).__name__,
+)
+def test_an_error_of_the_callers_source_is_raised_as_itself(
+    error: Exception, name: str, pipe: bool
+) -> None:
+    """Also a type that archivey takes for damage when its own decoder raises it: the
+    archive may be intact (DR-15a)."""
+    data = _archive_of_noise(name)
+    whole = _RaisesFrom(data, 0, error, pipe)
+    _read_every_member(whole, pipe)
+    # The last read or two can come after the archive's own end, where a failure is
+    # no longer the archive's concern.
+    for at in {1, 2, 3, whole.reads // 2, whole.reads - 3}:
+        with pytest.raises(type(error)) as info:
+            _read_every_member(_RaisesFrom(data, at, error, pipe), pipe)
+        assert info.value is error, f"read {at} of {whole.reads}"

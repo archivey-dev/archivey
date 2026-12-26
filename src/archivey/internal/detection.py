@@ -287,7 +287,7 @@ class _BoundedPeekReader(ReadOnlyIOStream):
         self.hit_limit = False
         # The error the source raised for a peek. A decoder may let it out, translate it
         # or drop it; it says nothing of the bytes, so the probe raises it.
-        self.source_error: OSError | TruncatedError | None = None
+        self.source_error: Exception | None = None
 
     @override
     def readable(self) -> bool:
@@ -348,8 +348,11 @@ class _BoundedPeekReader(ReadOnlyIOStream):
     def _peek(self, end: int) -> bytes:
         try:
             return self._peek_more(end, len(self._buf))
-        except (OSError, TruncatedError) as exc:
-            self.source_error = exc
+        except Exception as exc:
+            # Not another of archivey's own errors (a remote file that changed): the
+            # reader meets that one again, and names the archive in it.
+            if isinstance(exc, TruncatedError) or not isinstance(exc, ArchiveyError):
+                self.source_error = exc
             raise
 
 
