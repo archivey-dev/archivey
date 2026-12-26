@@ -3851,8 +3851,8 @@ class SequentialReaderAdapter(_PluginAdapter):
                 raise self._plugin_error(
                     f"{name}.walk() yielded {quoted(member.name)} with data_length "
                     f"{length} while the stream of its last take() still holds {left} "
-                    "bytes that the walk read only part of: read or skip them first, "
-                    "so that the data starts where the walk stands"
+                    "bytes that the walk has not read: read or skip them first, so "
+                    "that the data starts where the walk stands"
                 )
         # A directory's data is its declared size too: it stays a DIRECTORY, a read
         # delivers the bytes and the listing reports them (_report_listed). Decoded

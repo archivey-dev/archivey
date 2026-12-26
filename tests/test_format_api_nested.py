@@ -939,12 +939,19 @@ def test_a_span_with_stored_data_inside_an_open_take_is_the_plugins_fault(
             # The take was read to its end: the walk stands where the data starts.
             assert read() == [("a", b"hello"), ("b", b"WORLD")]
         else:
-            with pytest.raises(PluginError, match=r"take\(\) still holds"):
+            with pytest.raises(
+                PluginError,
+                match=r"take\(\) still holds \d+ bytes that the walk has not read",
+            ):
                 read()
 
 
-@pytest.mark.parametrize("pipe", [False, True], ids=["file", "pipe"])
-@pytest.mark.parametrize("one_pass", [False, True], ids=["random", "pass"])
+@pytest.mark.parametrize(
+    ("pipe", "one_pass"),
+    # Random access needs a seekable source, so there is no pipe case of it.
+    [(False, False), (False, True), (True, True)],
+    ids=["random-file", "pass-file", "pass-pipe"],
+)
 def test_a_span_with_stored_data_after_a_nested_take_starts_at_the_takes_end(
     pipe: bool, one_pass: bool
 ) -> None:
@@ -977,8 +984,6 @@ def test_a_span_with_stored_data_after_a_nested_take_starts_at_the_takes_end(
     data = magic + inner + b"TRAIL"
     with registration_scope():
         register_format(Handler)
-        if pipe and not one_pass:
-            return
         source = NonSeekableBytesIO(data) if pipe else io.BytesIO(data)
         with open_archive(source, pipe=pipe) as archive:
             if one_pass:
