@@ -329,7 +329,9 @@ class DiagnosticCode(StrEnum):
     MEMBER_METADATA_DROPPED = "member_metadata_dropped"
     """An :class:`~archivey.writing.ArchiveWriter` wrote a member's data but could not
     keep part of what describes it. ``MemberMetadataDroppedContext.fields`` names the
-    :class:`~archivey.ArchiveMember` fields the format cannot hold."""
+    :class:`~archivey.ArchiveMember` fields the format cannot hold.
+
+    Experimental, as ``archivey.writing`` is: any release may change or remove it."""
     MEMBER_READERS_DISAGREE = "member_readers_disagree"
     """A member, or a file in another tree of an ISO image, takes a shape that real
     writers produce but readers make different trees of: some TAR header layouts, a
@@ -1431,7 +1433,7 @@ class PathRefusedContext(_JsonSafeContext):
 @dataclass(frozen=True)
 class MemberMetadataDroppedContext(_JsonSafeContext):
     """The :class:`~archivey.ArchiveMember` fields the written format cannot hold, by
-    name, such as ``("windows_attrs",)``."""
+    name, such as ``("windows_attrs",)``. Experimental, as its code is."""
 
     kind: Literal["member_metadata_dropped"] = "member_metadata_dropped"
     archive_name: str | None = None

@@ -15,8 +15,8 @@ def checked_name(name: object, *, is_dir: bool, call: str) -> str:
     """``name`` as it is stored: no ``./`` or doubled slash, and a folder's ends in ``/``.
 
     A name no archive should be given on purpose is refused: one that is empty, holds a
-    NUL, is absolute, or climbs with ``..``. A backslash stays, since it is an ordinary
-    character in a Linux or macOS file name.
+    NUL, is absolute, or climbs with ``..``. Only ``/`` separates. A backslash is stored
+    as it is, since it is an ordinary character in a Linux or macOS file name.
     """
     if not isinstance(name, str):
         raise _UsageTypeError(
