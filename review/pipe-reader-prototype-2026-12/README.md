@@ -77,7 +77,7 @@ the reason to start with two.
 
 **What shipping E would need:** the type in `archivey.reader`, `parent=` accepting it (the
 prototype unwraps it), the same treatment for `on_progress`, the command line moving to
-it, and the docs. `open_archive(pipe=True)` keeps its loop until 0.8.0.
+it, and the docs. `open_archive(pipe=True)` keeps its loop until 0.9.0.
 
 ## Measured
 
