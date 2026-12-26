@@ -1318,14 +1318,17 @@ class ArchiveyConfig:
     every callback still runs on the thread that reads the pass. ``open()`` and
     ``read()`` do not use it.
 
-    It holds up to about 128 MiB of decoded data, and one more decoder for each thread;
-    the threads' LZMA dictionaries together stay within
-    :attr:`DecoderLimits.max_decoder_memory`, with fewer threads if need be. Members
-    left out with ``members=`` are not decoded ahead: a predicate is then asked about
-    every member at the start of ``stream_members()``. A member skipped in the caller's
-    loop may have been decoded already. It is ignored for other data, for archives read
-    from a remote file or from inside another archive, and with
-    ``process_isolation=ProcessIsolation.NATIVE_DECODERS``.
+    It holds up to about 128 MiB of decoded data, and for each thread one more decoder
+    and about 2 MiB of compressed data; the threads' LZMA dictionaries together stay
+    within :attr:`DecoderLimits.max_decoder_memory`, with fewer threads if need be.
+    Members left out with ``members=`` are not decoded ahead: a predicate is then asked
+    about every member at the start of ``stream_members()``. A member skipped in the
+    caller's loop may have been decoded already.
+
+    It is ignored for other data, for a pipe or another source that cannot seek or whose
+    size is unknown, for archives read from a remote file or from inside another
+    archive, with ``process_isolation=ProcessIsolation.NATIVE_DECODERS``, and for a ZIP
+    opened with ``seekable_members=True`` or ``use_rapidgzip=AcceleratorMode.ON``.
     """
 
     _on_diagnostic: OnDiagnostic | None = field(default=None, repr=False)

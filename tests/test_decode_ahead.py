@@ -6,12 +6,14 @@ from __future__ import annotations
 import contextlib
 import functools
 import io
+import itertools
 import lzma
 import random
 import threading
 import time
 import zipfile
 import zlib
+from collections import deque
 from collections.abc import Callable, Iterable, Iterator
 from pathlib import Path
 from typing import BinaryIO
@@ -563,6 +565,70 @@ def test_a_skipped_unit_narrows_the_window_and_reading_widens_it() -> None:
         _drain(ahead, 11)
         start(12)
         assert opened[7:] == [13, 14, 15]
+
+
+class _LockedDeque(deque):
+    """A window that only the holder of ``ahead``'s lock may change."""
+
+    ahead: DecodeAhead
+
+    def append(self, item: object, /) -> None:
+        assert self.ahead._ready._is_owned()  # type: ignore[attr-defined]
+        super().append(item)
+
+    def popleft(self) -> object:
+        assert self.ahead._ready._is_owned()  # type: ignore[attr-defined]
+        return super().popleft()
+
+
+def test_the_window_changes_only_under_the_lock() -> None:
+    # The workers walk it under the lock: a change without it kills one of them.
+    data = _content("x", 50_000)
+    ahead = DecodeAhead([_unit(i, data) for i in range(12)], 3)
+    window = _LockedDeque()
+    window.ahead = ahead
+    ahead._window = window
+    with contextlib.closing(ahead):
+        for key in (0, 1, 2, 5, 6, 9):
+            assert _drain(ahead, key) == data
+
+
+@pytest.mark.parametrize("where", ["_next_step", "_account"])
+@pytest.mark.parametrize("after", [0, 1, 4])
+@pytest.mark.parametrize("threads", [1, 2])
+def test_a_worker_that_dies_makes_the_pass_go_serial(
+    monkeypatch: pytest.MonkeyPatch, where: str, after: int, threads: int
+) -> None:
+    deaths: list[object] = []
+    monkeypatch.setattr(
+        threading, "excepthook", lambda args: deaths.append(args.exc_type)
+    )
+    method = getattr(DecodeAhead, where)
+    calls = itertools.count()
+
+    def dies(self: DecodeAhead, *args: object) -> object:
+        if next(calls) == after:
+            raise RuntimeError("a bug in the worker")
+        return method(self, *args)
+
+    monkeypatch.setattr(DecodeAhead, where, dies)
+    data = _content("x", 5 * _MIB)
+    ahead = DecodeAhead([_unit(i, data) for i in range(3)], threads)
+    got: list[bytes] = []
+
+    def read_all() -> None:
+        for key in range(3):
+            got.append(AheadStream(ahead, [key], io.BytesIO(data)).read())
+
+    # On a thread of its own, so that a read that never ends fails the test.
+    reader = threading.Thread(target=read_all, daemon=True)
+    reader.start()
+    reader.join(30)
+    hung = reader.is_alive()
+    ahead.close()
+    assert not hung
+    assert got == [data] * 3
+    assert deaths == [RuntimeError]
 
 
 def test_a_platform_without_threads_goes_serial(

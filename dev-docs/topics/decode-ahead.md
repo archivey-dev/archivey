@@ -23,7 +23,10 @@ Each numbered rule is a promise.
 2. The source, `on_source_read`, `on_diagnostic`, the password provider and
    `on_progress` run on the thread that reads the pass, never on a worker.
 3. At most 128 MiB of decoded data is held, plus one step (1 MiB) for each thread and
-   two for the part being read.
+   two for the part being read. Each part in the window, one more than the threads, also
+   holds up to about 2 MiB of packed data. The 128 MiB are a constant and not a limit in
+   the config: they set how far an opt-in pass runs ahead, no archive can raise them,
+   and none is refused for them.
 4. The LZMA dictionaries of all decoders of a pass, taken as one size each, stay within
    `max_decoder_memory` together. A pass uses fewer threads if the largest dictionary
    needs it. A 7z folder that two threads would take past the limit is decoded without
@@ -31,8 +34,8 @@ Each numbered rule is a promise.
 5. Closing a pass or the reader never waits for a worker. A worker ends after its
    current step, which touches no file.
 6. `open()` and `read()` start no thread.
-7. A `members=` predicate is asked once for each member, in archive order. It can be
-   asked before the pass reaches the member.
+7. A `members=` predicate is asked at most once for each member, in archive order. It
+   can be asked before the pass reaches the member.
 8. `decode_threads="auto"` is one thread for each CPU the process may run on. A
    container's CPU quota is not seen.
 
@@ -61,7 +64,8 @@ with both sizes, each member goes to the one that suits it.
 it does not, or a read of the source fails, the bytes decoded so far are given and
 `AheadStream` goes on with the ordinary decoder from there. That one was opened with the
 member or folder, so its checks (`max_decoder_memory`, the format policy) ran there too,
-and it raises what it always raised. No error is worded here.
+and it raises what it always raised. No error is worded here. If a worker thread itself
+dies, the others stop and the rest of the pass goes on the same way, without threads.
 
 **Selected members.** `members=` says up front which members a pass yields, so the
 others are not units, and a 7z folder ends at the last one it needs. A collection of
@@ -85,6 +89,7 @@ either: the bytes read so far are the ratio guard's denominator there. Not under
 | Rule | Test |
 | --- | --- |
 | 1 | `test_a_pass_gives_the_same_bytes`, `test_damage_gives_the_same_errors` and `test_a_pass_that_skips_members_gives_the_same_bytes` in `tests/test_decode_ahead.py` |
+| 1, when a worker dies | `test_a_worker_that_dies_makes_the_pass_go_serial`, `test_the_window_changes_only_under_the_lock` |
 | 2 | `test_the_source_is_read_on_the_callers_thread` |
 | 3 | `test_decoded_bytes_held_stay_within_the_limit` |
 | 4 | `test_dictionaries_past_the_memory_limit_together_use_no_threads`, `test_the_memory_limit_lowers_the_thread_count` |

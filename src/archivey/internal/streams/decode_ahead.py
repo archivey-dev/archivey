@@ -30,7 +30,9 @@ from archivey.internal.streams.callers_source import from_source_callback
 from archivey.internal.streams.streamtools.base import ReadOnlyIOStream
 
 # The most decoded bytes held for units the pass has not read. The unit it reads now can
-# go past it by two steps, so a full buffer never stops the pass.
+# go past it by two steps, so a full buffer never stops the pass. Not in the config: it
+# sets how far an opt-in pass runs ahead, and refuses no archive. An archive cannot
+# raise it, and a caller with less memory leaves ``decode_threads`` at 1.
 MAX_AHEAD_BYTES = 128 << 20
 # Units smaller than this gain nothing: the threads then compete for the GIL.
 MIN_UNIT_SIZE = 1 << 20
@@ -138,11 +140,13 @@ class DecodeAhead:
         self._units: Iterator[AheadUnit] = iter(units)
         self._threads = threads
         self._max_bytes = max_bytes
+        # Its lock covers every change to the window, which the workers walk.
         self._ready = threading.Condition()
         self._window: deque[_Active] = deque()
         self._full_window = self._size = threads + 1
         self._held = 0  # Decoded bytes held, and the steps under way.
         self._closed = False
+        self._broken = False  # A worker died, of a bug or of no memory.
         self._started = 0
 
     # The pass's thread ------------------------------------------------------------
@@ -163,7 +167,7 @@ class DecodeAhead:
                     return self._take(head, n)
                 if head.done:
                     return b""
-                if head.failed:
+                if head.failed or self._broken:
                     raise AheadFailed
                 if not any(self._hungry(active) for active in self._window):
                     self._ready.wait()
@@ -177,13 +181,15 @@ class DecodeAhead:
                 self._drop(active)
             self._ready.notify_all()
         while self._window:
-            self._release(self._window.popleft())
+            with self._ready:
+                active = self._window.popleft()
+            self._release(active)
 
     def _reach(self, key: object) -> _Active:
         window = self._window
         while window and window[0].unit.key != key:
-            passed = window.popleft()
             with self._ready:
+                passed = window.popleft()
                 finished = (passed.done and not passed.out) or (
                     passed.read and not passed.unit.read_whole
                 )
@@ -226,7 +232,12 @@ class DecodeAhead:
             self._activate(unit)
 
     def _hungry(self, active: _Active) -> bool:
-        return not active.fed and not active.failed and active.packed_held < _FEED_AHEAD
+        return (
+            not active.fed
+            and not active.failed
+            and not self._broken
+            and active.packed_held < _FEED_AHEAD
+        )
 
     def _feed(self) -> None:
         """Give each unit in the window compressed bytes, the one being read first."""
@@ -312,12 +323,25 @@ class DecodeAhead:
         return None
 
     def _work(self) -> None:
+        try:
+            self._take_steps()
+        except BaseException:
+            # The pass must not wait for this thread: it goes on without any. The unit
+            # it had stays ``busy``, so no other worker goes on past a lost step.
+            with self._ready:
+                self._broken = True
+                self._ready.notify_all()
+            raise
+
+    def _take_steps(self) -> None:
         ready = self._ready
         while True:
             with ready:
-                while (active := None if self._closed else self._next_step()) is None:
-                    if self._closed:
+                while True:
+                    if self._closed or self._broken:
                         return
+                    if (active := self._next_step()) is not None:
+                        break
                     ready.wait()
                 active.busy = True
                 self._held += _STEP
@@ -339,10 +363,10 @@ class DecodeAhead:
                 failed = True
             with ready:
                 active.decompressor = decompressor
-                active.busy = False
                 self._held -= _STEP
                 if not active.dropped:
                     self._account(active, out, failed)
+                active.busy = False
                 ready.notify_all()
             # Not held while this thread waits: a unit's bytes, its decoder's window.
             del active, decompressor, data, out
@@ -350,6 +374,7 @@ class DecodeAhead:
     def _account(self, active: _Active, out: bytes, failed: bool) -> None:
         """Record one step's result."""
         size = active.unit.size
+        done = False
         active.produced += len(out)
         assert active.decompressor is not None or failed
         if active.produced > size:
@@ -357,19 +382,20 @@ class DecodeAhead:
             out = out[: len(out) - (active.produced - size)]
             failed = True
         elif active.decompressor is not None and active.decompressor.eof:
-            active.done = (
+            done = (
                 active.produced == size
                 and active.fed
                 and not active.packed
                 and not active.decompressor.unused_data
             )
-            failed = failed or not active.done
+            failed = failed or not done
         if out:
             active.out.append(out)
             active.out_held += len(out)
             self._held += len(out)
-        active.failed = failed
-        if failed or active.done:
+        # Last, since either ends the reads of the unit: its bytes are all there.
+        active.done, active.failed = done, failed
+        if failed or done:
             active.decompressor = None
 
 
