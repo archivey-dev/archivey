@@ -80,7 +80,7 @@ def reject_stdin_token(archive: str) -> None:
     """
     reject_empty_path(archive, arg="archive")
     if archive == "-":
-        # Grammar-level "not available yet" → usage exit, matching reserved verbs.
+        # Grammar-level "not available yet" → usage exit.
         if sys.platform == "win32":
             hint = "copy the archive to a regular file and pass its path"
         else:
