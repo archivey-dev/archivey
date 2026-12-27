@@ -15,7 +15,7 @@ archivey's, which has no public name yet (`archivey.internal.salvage`).
 | --- | --- |
 | Read | Yes. `archivey_package_formats/ar.py`, an `ArHandler` (`SequentialFormatHandler`) and an `ArReader` (`SequentialReader`), named by the package's `archivey-manifest.toml` |
 | Write | **Not shipped**, for any format ([writing design](../investigations/archive-writing-design.md)) |
-| Source | A file, a stream that can seek, or a pipe (`pipe=True`). Inside any single-file compression stream (`.a.gz`, `.ar.xz`, …), as TAR is |
+| Source | A file, a stream that can seek, or a pipe (`open_pipe()`). Inside any single-file compression stream (`.a.gz`, `.ar.xz`, …), as TAR is |
 | Listing cost | `REQUIRES_SCANNING`, header by header; inside a compression stream, `REQUIRES_DECOMPRESSION`, as a compressed TAR is |
 | Access cost | `DIRECT` from a source that can seek; inside a compression stream, `SOLID`, as a compressed TAR is |
 | Dependencies | archivey |
