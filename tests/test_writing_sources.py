@@ -282,7 +282,12 @@ def test_a_named_file_is_not_replaced_by_its_own_archive(
     with create_archive(notes, overwrite="replace") as archive:
         archive.add_path(notes, filter=lambda member: None)
     assert _read(notes.read_bytes()) == {}
-    # A stream's file is empty before the archive starts, so nothing is left to lose.
+    # The unfinished archive's own file is left out: it is nobody's to lose.
+    with create_archive(notes, overwrite="replace") as archive:
+        (unfinished,) = tmp_path.glob(".notes.zip.*")
+        archive.add_path(unfinished)
+    assert set(_skipped(archive)) == {unfinished.name}
+    # So is a stream's, which is the new archive too.
     with notes.open("wb") as raw, create_archive(raw, "zip") as archive:
         archive.add_path(notes)
     assert set(_skipped(archive)) == {"notes.zip"}
