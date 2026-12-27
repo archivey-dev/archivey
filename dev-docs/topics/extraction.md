@@ -269,9 +269,10 @@ reaches `members_total`. `members_extracted` and `members_blocked` count results
   private folder on the destination's filesystem (`internal/discard.py`). A new
   destination is one rename. An empty one keeps its folder, as it may be a mount point,
   a temporary directory with its own mode, or the current directory, so its entries are
-  renamed in one by one. Each move refuses a name that was taken meanwhile. A filesystem
-  with neither hard links nor a rename that refuses one leaves a moment in which another
-  program's new file, or its new empty folder, can be replaced. An absolute symlink
+  renamed in one by one. Each move refuses a name that was taken meanwhile. Where
+  the filesystem has no rename that refuses a taken name, another program's new empty
+  folder that appears at the moment of the move can be replaced, and so can its new
+  file where the filesystem has no hard links either. An absolute symlink
   target under the destination is refused, as nothing is there when the link is checked.
   So is a relative one that climbs two or more levels above the destination and comes
   back through its parents' names: the staging folder repeats only the destination's own

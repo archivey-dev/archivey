@@ -130,7 +130,8 @@ class Staged:
 
 def _move_to_free_name(source: Path, target: Path) -> None:
     """Rename ``source`` to ``target``, or raise ``FileExistsError`` when ``target`` is
-    taken. After any exception, ``target`` is not this call's.
+    taken. After any exception, ``target`` is not this call's, unless undoing the move
+    failed too.
 
     A directory whose stored mode has no owner write bit gets one for the move, which
     changes its ``..`` entry, and its own mode back afterwards.
