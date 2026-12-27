@@ -196,7 +196,9 @@ def create_archive(
 
     ``dest`` is a path, or a writable binary stream, which is never closed, sought or
     read. ``format`` is taken from the path's ending when left out; a stream needs it.
-    The formats are ZIP, and TAR plain or with gzip, bzip2, xz or zstd compression.
+    The formats are ZIP, and TAR plain or with gzip, bzip2, xz or zstd compression. A
+    compressed TAR with no members looks like any compressed file, so reading it back
+    takes ``open_archive(path, format="tar.gz")``.
 
     ``compression`` is a ZIP's method for members that name none of their own:
     ``"deflate"`` when left out, ``"stored"``, ``"bzip2"``, ``"lzma"`` or ``"zstd"``.
@@ -513,8 +515,9 @@ class ArchiveWriter:
         or more than one time. A file needs ``data``, bytes or a stream, of
         ``member.size`` bytes. The size can be ``None`` for bytes. Nothing else takes
         data. A hard link's ``link_target`` is the name of a file already in the
-        archive. The name follows the rules of :meth:`add_bytes`, and so do
-        ``compression`` and ``level``.
+        archive. The link is that file, so it gets the file's mode, owner and times; one
+        of its own that differs counts as a field that is left out. The name follows the
+        rules of :meth:`add_bytes`, and so do ``compression`` and ``level``.
 
         A member the format has no entry for, such as a socket in a TAR, raises
         :class:`~archivey.UnsupportedFeatureError` and leaves the writer usable. A field
@@ -554,6 +557,12 @@ class ArchiveWriter:
             raise _UsageValueError(
                 f"{call} needs a link_target for the link {quoted(name)}."
             )
+        if member.type is MemberType.HARDLINK:
+            # The name of a member, so it follows the same rules. A symlink's target is
+            # a path of its own.
+            target = checked_name(member.link_target, is_dir=False, call=call)
+            if target != member.link_target:
+                member = member.replace(link_target=target)
         self._add(member, iter(()), 0, compression, level, call)
 
     def add_path(

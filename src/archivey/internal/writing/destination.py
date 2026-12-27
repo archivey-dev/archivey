@@ -183,12 +183,31 @@ class PathDestination(Destination):
             except FileExistsError:
                 raise _exists_error(self._path) from None
             except OSError:  # A file system without hard links.
-                if os.path.lexists(self._path):
-                    raise _exists_error(self._path) from None
+                self._claim_and_move()
             else:
                 os.unlink(self._tmp)
-                return
+            return
         os.rename(self._tmp, self._path)
+
+    def _claim_and_move(self) -> None:
+        """Take the final name with an empty file, then rename onto that file.
+
+        A rename alone replaces whatever has the name, and a look beforehand can't see a
+        file that appears just after it. Creating the name refuses a taken one in one
+        step."""
+        try:
+            fd = os.open(self._path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        except FileExistsError:
+            raise _exists_error(self._path) from None
+        claimed = os.fstat(fd)
+        os.close(fd)
+        try:
+            os.replace(self._tmp, self._path)
+        except BaseException:
+            with contextlib.suppress(OSError):
+                if os.path.samestat(claimed, os.lstat(self._path)):
+                    os.unlink(self._path)
+            raise
 
     @override
     def discard(self) -> None:
