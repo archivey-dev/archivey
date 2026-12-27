@@ -34,7 +34,7 @@ from archivey.exceptions import (
     StreamNotSeekableError,
 )
 from archivey.format_policy import FormatPolicy
-from archivey.internal.backends.zip.reader import ZipReadBackend
+from archivey.internal.backends.zip.backend import ZipReadBackend
 from archivey.types import SourceProgress
 from tests.conftest import requires_for, requires_unrar_cli
 from tests.iso_minimal import minimal_iso

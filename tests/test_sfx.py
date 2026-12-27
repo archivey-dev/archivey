@@ -43,16 +43,16 @@ from archivey.exceptions import (
     TruncatedError,
     UnsupportedFeatureError,
 )
+from archivey.internal.backends.rar.backend import RarReadBackend
 from archivey.internal.backends.rar.detect import validate_rar_main_header
 from archivey.internal.backends.rar.headers import RAR5_ID, RAR_ID
-from archivey.internal.backends.rar.reader import RarReadBackend
+from archivey.internal.backends.sevenzip.backend import SevenZipReadBackend
 from archivey.internal.backends.sevenzip.detect import (
     validate_sevenzip_signature_header,
 )
 from archivey.internal.backends.sevenzip.parser import MAGIC_7Z, find_signature_offset
-from archivey.internal.backends.sevenzip.reader import SevenZipReadBackend
+from archivey.internal.backends.zip.backend import ZipReadBackend
 from archivey.internal.backends.zip.detect import validate_zip_local_header
-from archivey.internal.backends.zip.reader import ZipReadBackend
 from archivey.internal.password import _PasswordCandidates
 
 # Chunk-boundary tests need the real trim size.
@@ -707,7 +707,7 @@ def test_start_offset_is_believed_rather_than_rescanned(tmp_path: Path) -> None:
 
 
 def test_a_format_without_stubs_refuses_a_start_offset(tmp_path: Path) -> None:
-    from archivey.internal.backends.tar.reader import TarReadBackend
+    from archivey.internal.backends.tar.backend import TarReadBackend
     from archivey.internal.source import ArchiveSource
 
     path = tmp_path / "x.tar"
@@ -728,7 +728,7 @@ def test_a_format_without_stubs_refuses_a_start_offset(tmp_path: Path) -> None:
 def test_a_format_without_stubs_refuses_an_end_offset(tmp_path: Path) -> None:
     # Only a signed self-extractor has a payload end, and only RAR, 7z and ZIP are
     # found behind one; an end handed to any other backend is refused, not ignored.
-    from archivey.internal.backends.tar.reader import TarReadBackend
+    from archivey.internal.backends.tar.backend import TarReadBackend
     from archivey.internal.source import ArchiveSource
 
     path = tmp_path / "x.tar"

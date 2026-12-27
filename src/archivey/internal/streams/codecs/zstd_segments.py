@@ -24,7 +24,6 @@ from archivey.internal.overrides import override
 from archivey.internal.streams.codecs.frame_segments import FrameSegments
 from archivey.internal.streams.codecs.segments import (
     CountedReads,
-    ReadAtIO,
     ReadBudgetSpent,
     SegmentCodec,
     Trial,
@@ -42,6 +41,7 @@ from archivey.internal.streams.codecs.zstd_seek_table import (
     FrameBounds,
     read_seek_table,
 )
+from archivey.internal.streams.helper_streams import ReadAtStream
 
 if TYPE_CHECKING:
     from archivey.internal.config import StreamConfig
@@ -215,7 +215,7 @@ def _seek_table(
     or one that does not match the file. Read once per layer and kept in ``memo``."""
     if "seek_table" not in memo:
         size = layer_size(read_at, memo)
-        source = cast(BinaryIO, ReadAtIO(read_at, size))
+        source = cast(BinaryIO, ReadAtStream(read_at, size))
         try:
             frames = read_seek_table(source, size)
         except ArchiveyError:

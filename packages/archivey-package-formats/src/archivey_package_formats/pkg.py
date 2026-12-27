@@ -49,6 +49,7 @@ from archivey.formats import (
     ReaderArchiveInfo,
     ReaderContext,
     ReaderSource,
+    ReadStream,
     collision_key,
     extracted_segments,
 )
@@ -174,12 +175,13 @@ def _key(segments: list[str]) -> list[str]:
     return [collision_key(s, ExtractionPolicy.STANDARD) for s in segments]
 
 
-class _Payload(io.RawIOBase):
+class _Payload(ReadStream):
     """A payload's bytes as the inner reader reads them: first the bytes read to tell
     its format, then the rest. Closing it leaves the payload open, so the reader can
     read what the inner archive left and check the payload's XAR checksum."""
 
     def __init__(self, head: bytes, stream: BinaryIO, digest: Any) -> None:
+        super().__init__()
         self._head = head
         self._stream = stream
         self._digest = digest
@@ -187,21 +189,14 @@ class _Payload(io.RawIOBase):
             digest.update(head)
 
     @override
-    def readable(self) -> bool:
-        return True
-
-    @override
-    def readinto(self, buffer: Any) -> int:
+    def read(self, n: int = -1, /) -> bytes:
         if self._head:
-            n = min(len(buffer), len(self._head))
-            buffer[:n] = self._head[:n]
-            self._head = self._head[n:]
-            return n
-        data = self._stream.read(len(buffer)) or b""
+            data, self._head = self._head[:n], self._head[n:]
+            return data
+        data = self._stream.read(n) or b""
         if self._digest is not None:
             self._digest.update(data)
-        buffer[: len(data)] = data
-        return len(data)
+        return data
 
     def drain(self) -> None:
         """Read what the inner archive left of the payload."""

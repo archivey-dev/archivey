@@ -1,5 +1,5 @@
 """Which installed packages ship archivey plugins, and the code of theirs that runs
-(``openspec/changes/plugin-platform`` design.md §3).
+(``openspec/changes/archive/2026-12-26-plugin-platform`` design.md §3).
 
 :func:`find_plugins` is passive. It lists the ``archivey.plugins`` entry points without
 loading them, and reads each package's ``archivey-manifest.toml`` as a file of the
