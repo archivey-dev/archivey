@@ -334,7 +334,10 @@ class ZipWriteBackend(WriteBackend):
     @override
     def end(self) -> None:
         entry = self._entry
-        self._pack(self._encoder.finish())
+        packed = self._encoder.finish()
+        # Let go before the next member's is made: LZMA's can take 674 MB.
+        self._encoder = StoredEncoder()
+        self._pack(packed)
         if self._held is not None:
             self._local_header(entry.crc, entry.packed, entry.raw)
             self._release()

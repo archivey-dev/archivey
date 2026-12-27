@@ -132,10 +132,8 @@ _STREAM_SUFFIXES: Final[Mapping[str, StreamFormat]] = {
 def _outer_encoder(
     stream: StreamFormat, level: object, block_size: int | None, call: str
 ) -> Encoder:
-    # Made for block_size= too: it refuses a compression archivey cannot write.
-    whole = stream_encoder(stream, level, call=call)
     if block_size is None:
-        return whole
+        return stream_encoder(stream, level, call=call)
     return block_encoder(
         stream, level, check_block_size(block_size, call=call), call=call
     )
