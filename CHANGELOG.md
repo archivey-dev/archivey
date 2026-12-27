@@ -18,14 +18,18 @@ line. How to write the entry: see
 - `ArchiveReader.read(member, max_bytes=...)` raises `ResourceLimitError` for a member
   that holds more, instead of reading it all into memory. It never returns part of a
   member.
-- `archivey.open_pipe(source)` reads an archive from a pipe, a socket or any other
-  source that cannot seek, once and from start to end. It replaces
-  `open_archive(source, pipe=True)` and reads the same way.
 - `ArchiveyConfig(decode_threads=4)` lets `stream_members()`, `extract_all()` and
   `verify_all()` decompress ahead on several threads: large deflated ZIP members, and 7z
   archives compressed with LZMA2, about three times faster on four cores. The order, the
   bytes and the errors are the same. `decode_threads="auto"` uses one thread for each
   CPU. Off by default.
+- `archivey.open_pipe(source)` reads an archive from a pipe, a socket or any other
+  source that cannot seek, once and from start to end. It replaces
+  `open_archive(source, pipe=True)` and reads the same way.
+- New for formats that a package or a program adds: `ReaderContext.inflate()`,
+  `ReaderSource.file_offset()`, `first_nonzero(archive_end=)`,
+  `ForwardStream.take_watched()`, `CodecHandler.checks_before_output`, and an `inflate`
+  argument for a `refines` check. `archivey.formats.API_VERSION` is now `(1, 1)`.
 
 ### Deprecated
 

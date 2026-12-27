@@ -3,7 +3,7 @@
 **Experimental.** Every name in this module is outside the stability policy: any release
 may change or remove it, a patch release included, with no deprecation warning first.
 
-:func:`create_archive` starts a TAR, plain or compressed, and returns an
+:func:`create_archive` starts a ZIP or a TAR, plain or compressed, and returns an
 :class:`ArchiveWriter` to add members to. :func:`create_stream` compresses one stream of
 bytes (gzip, bzip2, xz or zstd).
 
@@ -20,6 +20,7 @@ bytes do depend on the version of the compression library.
 
 from __future__ import annotations
 
+import functools
 import io
 import os
 import warnings
@@ -29,11 +30,16 @@ from os import PathLike
 from types import TracebackType
 from typing import Any, BinaryIO, Final, Literal, Self, TypeVar, cast
 
-from archivey.config import ArchiveyConfig
+from archivey.config import ArchiveyConfig, ExtractionLimits
+from archivey.cost import ListingCost, StreamCapability
 from archivey.diagnostics import (
     DiagnosticCode,
     DiagnosticSummary,
     MemberMetadataDroppedContext,
+    MemberNameUnsafeContext,
+    MemberNotWrittenContext,
+    MemberSourceGrewContext,
+    NameDuplicateContext,
     OnDiagnostic,
 )
 from archivey.exceptions import (
@@ -46,35 +52,55 @@ from archivey.internal.arg_checks import (
     check_bool,
     check_callable,
     check_config,
+    check_extraction_limits,
     check_instance,
     describe_value,
 )
+from archivey.internal.backends.directory_reader import DirectoryReader
+from archivey.internal.base_reader import BaseArchiveReader
 from archivey.internal.diagnostics_collector import DiagnosticCollector, DiagnosticScope
+from archivey.internal.enum_args import coerce_enum
 from archivey.internal.format_args import (
     coerce_archive_format,
     coerce_stream_or_archive_format,
 )
 from archivey.internal.overrides import override
 from archivey.internal.writing.backend import WriteBackend
+from archivey.internal.writing.blocks import block_encoder, check_block_size
 from archivey.internal.writing.destination import (
     coerce_overwrite,
     destination_path,
     open_destination,
 )
+from archivey.internal.writing.disk import (
+    DiskReader,
+    default_name,
+    identity_of,
+    split_path,
+)
 from archivey.internal.writing.encoders import (
     EncodedOutput,
+    Encoder,
+    StoredEncoder,
+    resolve_level,
     stream_encoder,
+    zstd_module,
 )
 from archivey.internal.writing.names import checked_name
 from archivey.internal.writing.tar import TarWriteBackend
+from archivey.internal.writing.transfer import Transfer, check_total, data_key
 from archivey.internal.writing.writer import MemberWriter, bytes_chunks, stream_chunks
+from archivey.internal.writing.zip import METHODS, ZipWriteBackend
+from archivey.reader import ArchiveStream, ForwardArchiveReader, MemberSelector
 from archivey.terminal import quoted
 from archivey.types import (
     ArchiveFormat,
     ArchiveMember,
     CompressionAlgorithm,
     ContainerFormat,
+    MemberFilter,
     MemberType,
+    OnProblem,
     StreamFormat,
 )
 
@@ -93,6 +119,7 @@ _ARCHIVE_SUFFIXES: Final[Mapping[str, ArchiveFormat]] = {
     ".txz": ArchiveFormat.TAR_XZ,
     ".tar.zst": ArchiveFormat.TAR_ZST,
     ".tzst": ArchiveFormat.TAR_ZST,
+    ".zip": ArchiveFormat.ZIP,
 }
 _STREAM_SUFFIXES: Final[Mapping[str, StreamFormat]] = {
     ".gz": StreamFormat.GZIP,
@@ -100,6 +127,16 @@ _STREAM_SUFFIXES: Final[Mapping[str, StreamFormat]] = {
     ".xz": StreamFormat.XZ,
     ".zst": StreamFormat.ZSTD,
 }
+
+
+def _outer_encoder(
+    stream: StreamFormat, level: object, block_size: int | None, call: str
+) -> Encoder:
+    if block_size is None:
+        return stream_encoder(stream, level, call=call)
+    return block_encoder(
+        stream, level, check_block_size(block_size, call=call), call=call
+    )
 
 
 def _ending(fmt: ArchiveFormat) -> str:
@@ -142,6 +179,7 @@ def create_archive(
     *,
     compression: CompressionAlgorithm | str | None = None,
     level: int | Literal["fast", "default", "max"] = "default",
+    block_size: int | None = None,
     overwrite: Literal["error", "replace"] = "error",
     reproducible: bool = False,
     config: ArchiveyConfig | None = None,
@@ -156,15 +194,21 @@ def create_archive(
 
     ``dest`` is a path, or a writable binary stream, which is never closed, sought or
     read. ``format`` is taken from the path's ending when left out; a stream needs it.
-    The formats are TAR plain or with gzip, bzip2, xz or zstd compression. A compressed
-    TAR with no members looks like any compressed file, so reading it back takes
-    ``open_archive(path, format="tar.gz")``.
+    The formats are ZIP, and TAR plain or with gzip, bzip2, xz or zstd compression. A
+    compressed TAR with no members looks like any compressed file, so reading it back
+    takes ``open_archive(path, format="tar.gz")``.
 
-    ``compression`` is for formats where each member has its own. A TAR refuses it,
-    because its format already names the compression of the whole file.
+    ``compression`` is a ZIP's method for members that name none of their own:
+    ``"deflate"`` when left out, ``"stored"``, ``"bzip2"``, ``"lzma"`` or ``"zstd"``.
+    Older tools read only the first two. A TAR refuses it, because its format already
+    names the compression of the whole file.
 
     ``level`` is a number the compression method knows, or ``"fast"``, ``"default"`` or
     ``"max"``.
+
+    ``block_size`` compresses a TAR in independent blocks of that many bytes. A reader
+    that has listed the archive can then go to a member without decompressing what is
+    before it. The listing itself still reads everything. See :func:`create_stream`.
 
     ``overwrite`` says what to do when a file is already at the path: raise
     ``FileExistsError``, or ``"replace"`` it once the new archive is complete.
@@ -198,18 +242,43 @@ def create_archive(
             f"{fmt.display_name} holds one stream and no names. Use create_stream(), or "
             f"a TAR inside it, such as {quoted('tar.' + fmt.file_extension())}."
         )
-    if fmt.container != ContainerFormat.TAR:
+    if fmt.container not in (ContainerFormat.TAR, ContainerFormat.ZIP):
         raise UnsupportedFeatureError(
             f"archivey cannot write {_ending(fmt)} files yet. It can write "
             f"{', '.join(dict.fromkeys(map(_ending, _ARCHIVE_SUFFIXES.values())))}."
         )
-    if compression is not None:
-        raise _tar_compression_error(call)
-    # A plain TAR compresses nothing: any other level is a mistake worth naming.
-    encoder = stream_encoder(fmt.stream, level, call=call)
+    method = CompressionAlgorithm.DEFLATE
+    if fmt.container == ContainerFormat.ZIP:
+        method = _zip_method(compression, call) or method
+        if block_size is not None:
+            raise _UsageValueError(
+                f"{call} takes no block_size= for a ZIP: each member can already be "
+                f"read on its own."
+            )
+        # Fail now on a level or a library that is not there. Making a compressor to
+        # find out would cost LZMA's 674 MB, which PyPy keeps until its next collection.
+        resolve_level(method, level, call=call)
+        if method == CompressionAlgorithm.ZSTD:
+            zstd_module()
+        encoder: Encoder = StoredEncoder()
+    else:
+        if compression is not None:
+            raise _tar_compression_error(call)
+        # A plain TAR compresses nothing: any other level is a mistake worth naming.
+        encoder = _outer_encoder(fmt.stream, level, block_size, call)
     output = EncodedOutput(open_destination(dest, replace=replace, call=call), encoder)
     try:
-        backend = TarWriteBackend(output, naive_as_utc=reproducible)
+        backend: WriteBackend
+        if fmt.container == ContainerFormat.ZIP:
+            backend = ZipWriteBackend(
+                output,
+                method=method,
+                level=level,
+                to_pipe=not output.destination.vanishes,
+                naive_as_utc=reproducible,
+            )
+        else:
+            backend = TarWriteBackend(output, naive_as_utc=reproducible)
         return ArchiveWriter._create(
             fmt, backend, output, config, on_diagnostic, reproducible=reproducible
         )
@@ -268,6 +337,7 @@ class ArchiveWriter:
             output,
             reproducible=reproducible,
             report_dropped=self._report_dropped,
+            report_name=self._report_name,
         )
         return self
 
@@ -278,8 +348,15 @@ class ArchiveWriter:
     @property
     def diagnostics(self) -> DiagnosticSummary:
         """What the archive could not hold: ``MEMBER_METADATA_DROPPED`` for a member
-        that lost part of its description. A :class:`~archivey.DiagnosticPolicy` that
-        raises on it demands an archive that loses nothing."""
+        that lost part of its description, and ``MEMBER_NOT_WRITTEN`` for one that
+        :meth:`add_path` or :meth:`add_members` left out. ``MEMBER_SOURCE_GREW`` is for
+        a file on disk that grew after it was listed. ``MEMBER_NAME_UNSAFE`` and
+        ``MEMBER_NAME_DUPLICATE`` are for names that :meth:`add_members` kept.
+
+        A :class:`~archivey.DiagnosticPolicy` that raises on the first two demands an
+        archive that loses nothing. The raise comes before any of the member is written,
+        so the writer stays usable. ``MEMBER_SOURCE_GREW`` is the exception: it is seen
+        at the end of the file, so raising on it ends the archive."""
         return self._scope.summary()
 
     def _report_dropped(self, member: ArchiveMember, fields: tuple[str, ...]) -> None:
@@ -294,6 +371,36 @@ class ArchiveWriter:
                     archive_name=self._name, member_name=member.name, fields=fields
                 ),
             )
+
+    def _report_name(
+        self, member: ArchiveMember, unsafe: str | None, earlier: MemberType | None
+    ) -> None:
+        with self._collector.inside(self._scope):
+            if unsafe is not None:
+                self._collector.emit(
+                    code=DiagnosticCode.MEMBER_NAME_UNSAFE,
+                    message=(
+                        f"The name {quoted(member.name)} is kept as the source has it, "
+                        f"but {unsafe}"
+                    ),
+                    context=MemberNameUnsafeContext(
+                        archive_name=self._name, member_name=member.name, reason=unsafe
+                    ),
+                )
+            if earlier is not None:
+                self._collector.emit(
+                    code=DiagnosticCode.MEMBER_NAME_DUPLICATE,
+                    message=(
+                        f"The archive holds the name {quoted(member.name)} more than "
+                        f"once"
+                    ),
+                    context=NameDuplicateContext(
+                        archive_name=self._name,
+                        member_name=member.name,
+                        earlier_type=earlier.value,
+                        member_type=member.type.value,
+                    ),
+                )
 
     def add_bytes(
         self,
@@ -311,8 +418,8 @@ class ArchiveWriter:
         and one already in the archive are refused. Without ``modified`` the archive
         stores no time, rather than the current one; a TAR, which can't leave it out,
         says 1970-01-01. ``mode`` holds the permission bits, 0644 when left out.
-        ``compression`` and ``level`` replace the archive's own for this member, which a
-        TAR refuses.
+        ``compression`` and ``level`` replace the archive's own for this member, which
+        only a ZIP can do.
         """
         call = "add_bytes()"
         size, chunks = bytes_chunks(data, call=call)
@@ -331,8 +438,9 @@ class ArchiveWriter:
     ) -> None:
         """Add a file from ``stream``, read to its end and left open.
 
-        A TAR needs ``size``, because it is written before the data. A stream that gives
-        more or fewer bytes fails the archive. The other arguments are as in
+        A TAR needs ``size``, because it is written before the data. So does a ZIP that
+        goes to a stream when the member is stored. A stream that gives more or fewer
+        bytes fails the archive. The other arguments are as in
         :meth:`add_bytes`.
         """
         call = "add_stream()"
@@ -376,14 +484,21 @@ class ArchiveWriter:
         level: int | Literal["fast", "default", "max"] | None,
         call: str,
     ) -> None:
-        if compression is not None or level is not None:
+        method = None
+        if self._writer.backend.member_compression:
+            method = _zip_method(compression, call)
+            if method is not None and level is not None:
+                resolve_level(method, level, call=call)
+        elif compression is not None or level is not None:
             raise _tar_compression_error(call)
         if size is None and not self._writer.backend.unknown_size:
             raise _UsageValueError(
                 f"{call} needs size= for {quoted(member.name)}: a TAR stores the size "
                 f"before the data."
             )
-        self._writer.add(member, chunks, size, compression=None, level=None, call=call)
+        self._writer.add(
+            member, chunks, size, compression=method, level=level, call=call
+        )
 
     def add_member(
         self,
@@ -451,6 +566,282 @@ class ArchiveWriter:
                 member = member.replace(link_target=target)
         self._add(member, iter(()), 0, compression, level, call)
 
+    def add_path(
+        self,
+        path: str | PathLike[str],
+        *,
+        name: str | None = None,
+        filter: MemberFilter | None = None,
+        owners: bool = True,
+        on_problem: Literal["stop", "continue"] = "stop",
+    ) -> None:
+        """Add a file or a folder of this machine, a folder with everything in it.
+
+        ``name`` is its name in the archive: the last part of ``path`` when left out.
+        ``name=""`` puts what a folder holds at the top of the archive. The members of a
+        folder come in a fixed order, sorted by name.
+
+        Symlinks are stored as links, and so is ``path`` itself when it is one and does
+        not end in ``/``. A second name of the same file becomes a hard link in a TAR,
+        and a second copy in a ZIP. The archive being written is left out when it is
+        inside the folder, and so is a socket, a pipe or a device that the format has no
+        entry for; ``diagnostics`` lists both. A ``path`` that is itself the file the
+        archive replaces is refused, because its contents would be lost.
+
+        ``filter`` gets each member, named as in the archive, and returns it, a changed
+        copy, or ``None`` to leave it out. A folder left out is not entered.
+
+        ``owners=False`` stores no user and group. A TAR has them by default, names
+        included, so one you publish shows your login name.
+
+        ``on_problem`` says what a file or folder that cannot be read does. ``"stop"``
+        raises its error. ``"continue"`` leaves it out and reports it in
+        ``diagnostics``. An error once part of a file is written always ends the
+        archive, also when the file got shorter. A file that grows, as a log does, is
+        stored with the size it had when it was listed, and is reported.
+        """
+        call = "add_path()"
+        source = destination_path(path, call=call)
+        if source is None:
+            raise _UsageTypeError(f"{call} takes a path, not a stream.")
+        go_on = _goes_on(on_problem, call)
+        check_bool(owners, call=f"{call} owners=")
+        self._writer.check_open()
+        folder, leaf = split_path(source)
+        reader = DiskReader(folder, self._config, self._collector, owners=owners)
+        try:
+            member = None if leaf is None else reader.single(leaf)
+            root = None
+            if member is None:
+                if leaf is not None:
+                    reader = DiskReader(
+                        source, self._config, self._collector, owners=owners
+                    )
+                root = reader.root_member()
+        except OSError as exc:
+            if not go_on:
+                raise
+            shown = ArchiveMember(type=MemberType.OTHER, name=name or source)
+            self._report_skipped(shown, str(exc))
+            return
+        if name is None:
+            base = default_name(source)
+        elif name == "" and member is None:
+            base = ""
+        else:
+            base = checked_name(name.rstrip("/"), is_dir=False, call=call)
+        if not base and name is None:
+            raise _UsageValueError(f"{call} needs name= for {quoted(source)}.")
+        prefix = f"{base}/" if base else ""
+
+        transfer = self._transfer(call, filter, go_on, names_from_archive=False)
+        with self._collector.inside(self._scope):
+            if member is not None:
+                self._put_file(reader, transfer, member, base, typed=source)
+                return
+            assert root is not None
+            if base:
+                top = transfer.choose(_named(root, prefix))
+                if top is None:
+                    return
+                transfer.put(root, top, None)
+            if go_on:
+                reader.on_unreadable = lambda folder, exc: self._report_skipped(
+                    ArchiveMember(
+                        type=MemberType.DIRECTORY, name=(prefix + folder) or "./"
+                    ),
+                    f"what it holds cannot be read: {exc}",
+                )
+            for member in reader._iter_members():
+                kept = self._put_file(reader, transfer, member, prefix + member.name)
+                if not kept and member.is_dir:
+                    reader.left_out.add(member.name)
+
+    def _put_file(
+        self,
+        reader: DiskReader,
+        transfer: Transfer,
+        member: ArchiveMember,
+        name: str,
+        *,
+        typed: str = "",
+    ) -> bool:
+        """Returns whether the filter kept it. ``typed`` is the path the caller gave for
+        this one file: it is refused when the archive replaces it. The output and what
+        it replaces are left out when a folder holds them."""
+        named = _named(member, name)
+        own = self._is_own_output(reader, member)
+        # Else it is the new archive itself, of which nothing is lost.
+        replaced = (
+            own and identity_of(member) != self._writer.output.destination.identity
+        )
+        if own and not (replaced and typed):
+            self._report_own_output(named)
+            return True
+        kept = transfer.choose(named)
+        if kept is None:
+            return False
+        if replaced:
+            raise _UsageValueError(
+                f"add_path() got {quoted(typed)}, which is the file that the new "
+                f"archive replaces. Its contents would be lost. Leave it out, or write "
+                f"the archive under another name."
+            )
+
+        def grown(size: int) -> None:
+            with self._collector.inside(self._scope):
+                self._collector.emit(
+                    code=DiagnosticCode.MEMBER_SOURCE_GREW,
+                    message=(
+                        f"{quoted(name)} grew after it was listed. Only its first {size} "
+                        f"bytes are in the archive"
+                    ),
+                    context=MemberSourceGrewContext(
+                        archive_name=self._name, member_name=name, stored_size=size
+                    ),
+                )
+
+        transfer.put(member, kept, lambda: reader.data(member, grown))
+        return True
+
+    def add_members(
+        self,
+        reader: ForwardArchiveReader,
+        members: MemberSelector = None,
+        *,
+        filter: MemberFilter | None = None,
+        limits: ExtractionLimits | None = None,
+        on_problem: Literal["stop", "continue"] = "stop",
+    ) -> None:
+        """Add the members of another archive, which converts it.
+
+        For example::
+
+            with (
+                archivey.open_archive("old.7z") as reader,
+                create_archive("new.tar.zst") as archive,
+            ):
+                archive.add_members(reader)
+
+        ``reader`` is any open archive. Its data is read once, in the archive's own
+        order. ``members`` and ``filter`` choose and change members as in
+        :meth:`~archivey.ForwardArchiveReader.extract_all`. Names are kept as the
+        archive has them, unsafe and repeated ones too, and those are reported.
+
+        A hard link becomes a copy in a ZIP. When its data has gone by in the pass, the
+        copy goes at the end, or is a problem on a ``streaming=True`` reader.
+
+        ``limits`` stops an archive that expands to too much, by default at
+        ``ArchiveyConfig.extraction_limits``. ``on_problem`` is as in :meth:`add_path`.
+        What the new format cannot hold is reported in ``diagnostics``.
+        """
+        call = "add_members()"
+        if not isinstance(reader, ForwardArchiveReader):
+            raise _UsageTypeError(
+                f"{call} takes an open archive, but got {describe_value(reader)}."
+            )
+        if limits is not None:
+            check_extraction_limits(limits, call=call)
+        limits = limits or self._config.extraction_limits
+        go_on = _goes_on(on_problem, call)
+        self._writer.check_open()
+        if (
+            reader.format.container == ContainerFormat.ZIP
+            and reader.info.cost.stream_capability is StreamCapability.FORWARD_ONLY
+        ):
+            raise UnsupportedFeatureError(
+                "A ZIP read from a pipe says only at its end which members are links or "
+                "folders, too late to write them. Save it to a file first."
+            )
+        random = None
+        if isinstance(reader, BaseArchiveReader) and not reader._streaming:
+            random = reader
+        if random is not None and (
+            random.info.cost.listing_cost is ListingCost.INDEXED
+        ):
+            # Some formats keep a link's target in its data, which only the full
+            # listing reads. A TAR has it in the pass, and listing it reads it all.
+            listed = random.members()
+            if members is None and filter is None:
+                # Nothing chooses among them, so the total is known before any work.
+                check_total(listed, limits)
+        transfer = self._transfer(
+            call, filter, go_on, names_from_archive=True, limits=limits
+        )
+        late: list[tuple[ArchiveMember, ArchiveMember]] = []
+        with self._collector.inside(self._scope):
+            for member, stream in reader.stream_members(members):
+                if self._is_own_output(reader, member):
+                    self._report_own_output(member)
+                    continue
+                kept = transfer.choose(member)
+                if kept is None:
+                    continue
+                if (
+                    member.type is MemberType.HARDLINK
+                    and random is not None
+                    and not transfer.can_link(data_key(member))
+                ):
+                    late.append((member, kept))
+                    continue
+                data = None
+                if stream is not None:
+                    data = functools.partial(_stream_data, member, stream, call)
+                transfer.put(member, kept, data)
+            for member, kept in late:
+                assert random is not None
+                # Opened by put(), where a link to nothing is this member's problem
+                # alone.
+                transfer.put(
+                    member, kept, functools.partial(_open_data, random, member, call)
+                )
+
+    def _transfer(
+        self,
+        call: str,
+        filter: MemberFilter | None,
+        go_on: bool,
+        *,
+        names_from_archive: bool,
+        limits: ExtractionLimits | None = None,
+    ) -> Transfer:
+        return Transfer(
+            self._writer,
+            call=call,
+            filter=filter,
+            go_on=go_on,
+            names_from_archive=names_from_archive,
+            report_skipped=self._report_skipped,
+            report_dropped=self._report_dropped,
+            limits=limits,
+        )
+
+    def _is_own_output(
+        self, reader: ForwardArchiveReader, member: ArchiveMember
+    ) -> bool:
+        if not isinstance(reader, DirectoryReader):
+            return False
+        path = os.path.join(reader._root, member.name)
+        return self._writer.output.destination.is_own(identity_of(member), path)
+
+    def _report_own_output(self, member: ArchiveMember) -> None:
+        self._report_skipped(member, "it is the archive being written", failed=False)
+
+    def _report_skipped(
+        self, member: ArchiveMember, reason: str, *, failed: bool = True
+    ) -> None:
+        with self._collector.inside(self._scope):
+            self._collector.emit(
+                code=DiagnosticCode.MEMBER_NOT_WRITTEN,
+                message=f"Left out {quoted(member.name)}: {reason}",
+                context=MemberNotWrittenContext(
+                    archive_name=self._name,
+                    member_name=member.name,
+                    reason=reason,
+                    failed=failed,
+                ),
+            )
+
     def close(self) -> None:
         """Finish the archive. The file appears at its path only now.
 
@@ -483,10 +874,75 @@ class ArchiveWriter:
             writer.warn_unclosed(self)
 
 
+def _named(member: ArchiveMember, name: str) -> ArchiveMember:
+    return member.replace(name=name, raw_name=None)
+
+
+class _StreamPieces:
+    """An archive member's data, as :class:`Transfer` takes it."""
+
+    def __init__(self, stream: ArchiveStream, call: str) -> None:
+        self._stream = stream
+        self._call = call
+
+    def __iter__(self) -> Iterator[bytes]:
+        return stream_chunks(self._stream, call=self._call)
+
+    def close(self) -> None:
+        self._stream.close()
+
+
+def _stream_data(
+    member: ArchiveMember, stream: ArchiveStream, call: str
+) -> tuple[int | None, _StreamPieces]:
+    # The stream knows its size when the member is another name for the data.
+    size = member.size if member.size is not None else stream.size
+    return size, _StreamPieces(stream, call)
+
+
+def _open_data(
+    reader: BaseArchiveReader, member: ArchiveMember, call: str
+) -> tuple[int | None, _StreamPieces]:
+    target = member.link_target_member
+    if target is not None and target.type is not MemberType.FILE:
+        # ``open()`` would call this the caller's mistake.
+        raise UnsupportedFeatureError(
+            f"{quoted(member.name)} is a hard link to {quoted(target.name)}, which is "
+            f"not a file",
+            member_name=member.name,
+        )
+    return _stream_data(member, reader.open(member), call)
+
+
+def _goes_on(on_problem: object, call: str) -> bool:
+    choice = coerce_enum(on_problem, OnProblem, call=call, param="on_problem=")
+    if choice not in (OnProblem.STOP, OnProblem.CONTINUE):
+        raise _UsageValueError(
+            f'{call} takes on_problem="stop" or "continue", but got {choice.value!r}.'
+        )
+    return choice is OnProblem.CONTINUE
+
+
 def _tar_compression_error(call: str) -> ArchiveyUsageError:
     return _UsageValueError(
         f"{call} takes no compression of a member's own for a TAR, which is compressed "
         f'as a whole. Choose it with the format, such as format="tar.gz".'
+    )
+
+
+def _zip_method(value: object, call: str) -> CompressionAlgorithm | None:
+    if value is None:
+        return None
+    if not isinstance(value, (str, CompressionAlgorithm)):
+        raise _UsageTypeError(
+            f"{call} takes a compression method, but got {describe_value(value)}."
+        )
+    for method in METHODS:
+        if value == method or value == method.value:
+            return method
+    raise _UsageValueError(
+        f"{call} takes {', '.join(repr(m.value) for m in METHODS)} for compression=, "
+        f"but got {value!r}."
     )
 
 
@@ -540,6 +996,7 @@ def create_stream(
     format: ArchiveFormat | StreamFormat | str | None = None,
     *,
     level: int | Literal["fast", "default", "max"] = "default",
+    block_size: int | None = None,
     overwrite: Literal["error", "replace"] = "error",
 ) -> BinaryIO:
     """Start a compressed file at ``dest`` and return a stream to write the data to.
@@ -551,6 +1008,13 @@ def create_stream(
 
     The formats are gzip, bzip2, xz and zstd. The arguments are those of
     :func:`create_archive`.
+
+    ``block_size`` compresses the data in independent blocks of that many bytes, from
+    4096 to 2**30, so that a reader can start in the middle. The file is a little larger
+    and any tool still reads it whole. gzip blocks of up to 65280 bytes are BGZF, as
+    ``bgzip`` writes; larger ones are held in memory until they end. zstd gets the table
+    of the Seekable Zstandard format. bzip2 refuses ``block_size``, because it always
+    compresses in blocks.
 
     Closing the stream finishes the file; ``dest`` itself is left open when it is a
     stream. Leaving the ``with`` block through an exception gives the file up. Wrap the
@@ -584,7 +1048,7 @@ def create_stream(
         stream = fmt
     if stream == StreamFormat.UNCOMPRESSED:
         raise _UsageValueError(f"{call} needs a compressed format.")
-    encoder = stream_encoder(stream, level, call=call)
+    encoder = _outer_encoder(stream, level, block_size, call)
     output = EncodedOutput(open_destination(dest, replace=replace, call=call), encoder)
     return cast("BinaryIO", _CompressedStream(output))
 
