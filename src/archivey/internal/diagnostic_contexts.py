@@ -17,6 +17,7 @@ from types import MappingProxyType
 from typing import Literal
 
 from archivey.diagnostics import DiagnosticContext
+from archivey.internal.overrides import override
 
 
 @dataclass(frozen=True)
@@ -188,6 +189,12 @@ class FormatConflictContext(DiagnosticContext):
     extension: str | None = None
     extension_format: str = ""
     detected_format: str = ""
+
+    @property
+    @override
+    def archive_name(self) -> str | None:
+        """``source_name``, which keeps its own name in ``to_dict()``."""
+        return self.source_name
 
 
 @dataclass(frozen=True)

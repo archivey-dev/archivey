@@ -8,14 +8,16 @@ import dataclasses
 import importlib.util
 import json
 import pickle
+import tarfile
 import warnings
 from pathlib import Path
 
 import pytest
 
+import archivey
 import archivey.diagnostics
 import archivey.formats
-from archivey.diagnostics import DiagnosticContext
+from archivey.diagnostics import Diagnostic, DiagnosticCode, DiagnosticContext
 from archivey.internal import diagnostic_contexts
 
 _SCRIPT = Path(__file__).parents[1] / "scripts/checks/diagnostic_fields.py"
@@ -37,7 +39,25 @@ def test_every_context_answers_the_shared_fields(cls: type[DiagnosticContext]) -
         assert value in (None, ""), name
         # A context without the field leaves it out of the dict.
         assert (name in context.to_dict()) == (name in own)
+    # Every kind is about an archive, so one that has its name elsewhere has to say so.
+    assert "archive_name" in own or "archive_name" in vars(cls)
     json.dumps(context.to_dict())
+
+
+def test_a_wrong_extension_names_the_archive(tmp_path: Path) -> None:
+    """Its context keeps the path in ``source_name``."""
+    path = tmp_path / "data.zip"
+    with tarfile.open(path, "w") as tar:
+        tar.addfile(tarfile.TarInfo("a"))
+    seen: list[Diagnostic] = []
+    with archivey.open_archive(path, on_diagnostic=seen.append):
+        pass
+    (context,) = [
+        found.context
+        for found in seen
+        if found.code is DiagnosticCode.FORMAT_EXTENSION_CONFLICT
+    ]
+    assert context.archive_name == str(path) == context.to_dict()["source_name"]
 
 
 @pytest.mark.parametrize("cls", _CLASSES, ids=lambda cls: cls.__name__)
