@@ -20,9 +20,9 @@ from archivey.internal.writing.encoders import (
     DeflateEncoder,
     XzEncoder,
     ZstdEncoder,
-    resolve_level,
+    stream_level,
 )
-from archivey.types import CompressionAlgorithm, StreamFormat
+from archivey.types import StreamFormat
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -43,12 +43,17 @@ _MOST: Final = 1 << 30
 
 
 class BlockEncoder:
-    """Ends the inner compressor every ``size`` bytes and starts a new one."""
+    """Ends the inner compressor every ``size`` bytes and starts a new one.
 
-    def __init__(self, make: Callable[[], Encoder], size: int) -> None:
+    ``begin`` is the start of a block, for ``abandon``. Only one compressor exists at a
+    time: xz's highest level takes 674 MB for each."""
+
+    def __init__(self, make: Callable[[], Encoder], size: int, begin: bytes) -> None:
         self._make = make
         self._size = size
-        self._inner = make()
+        self._begin = begin
+        #: ``None`` between two blocks, and for good after a failure.
+        self._inner: Encoder | None = make()
         self._taken = 0
         self._packed = 0
         self._blocks = 0
@@ -56,21 +61,30 @@ class BlockEncoder:
     def compress(self, data: bytes, /) -> bytes:
         out = []
         at = 0
-        while at < len(data):
-            # Ended only when more data comes, so that no empty block ends the file.
-            if self._taken == self._size:
-                out.append(self._end_block())
-                self._inner = self._make()
-            piece = data[at : at + self._size - self._taken]
-            at += len(piece)
-            self._taken += len(piece)
-            packed = self._inner.compress(piece)
-            self._packed += len(packed)
-            out.append(packed)
-        return b"".join(out)
+        try:
+            while at < len(data):
+                # Ended only when more data comes, so that no empty block ends the file.
+                if self._taken == self._size:
+                    out.append(self._end_block())
+                    self._inner = self._make()
+                assert self._inner is not None
+                piece = data[at : at + self._size - self._taken]
+                at += len(piece)
+                self._taken += len(piece)
+                packed = self._inner.compress(piece)
+                self._packed += len(packed)
+                out.append(packed)
+            return b"".join(out)
+        except BaseException:
+            # What ``out`` held is lost, so the compressor's state no longer says what
+            # the output ends with.
+            self._inner = None
+            raise
 
     def _end_block(self) -> bytes:
-        packed = self._inner.finish()
+        inner, self._inner = self._inner, None
+        assert inner is not None
+        packed = inner.finish()
         self._block_done(self._packed + len(packed), self._taken)
         self._blocks += 1
         self._taken = self._packed = 0
@@ -87,15 +101,15 @@ class BlockEncoder:
 
     def abandon(self) -> bytes:
         # Without a begun block at its end, a run of whole ones would read as complete.
-        # The current block always is begun: its encoder writes a header at least.
-        return self._inner.abandon()
+        # A compressor writes the start of its block at least.
+        return self._begin if self._inner is None else self._inner.abandon()
 
 
 class _SeekableZstdEncoder(BlockEncoder):
     """The blocks, then a table of their sizes in a frame that decoders skip."""
 
-    def __init__(self, make: Callable[[], Encoder], size: int) -> None:
-        super().__init__(make, size)
+    def __init__(self, make: Callable[[], Encoder], size: int, begin: bytes) -> None:
+        super().__init__(make, size, begin)
         self._table = bytearray()
 
     @override
@@ -107,6 +121,16 @@ class _SeekableZstdEncoder(BlockEncoder):
         footer = struct.pack("<IBI", self._blocks, 0, 0x8F92EAB1)
         size = len(self._table) + len(footer)
         return struct.pack("<II", 0x184D2A5E, size) + bytes(self._table) + footer
+
+
+def _gzip_head(subfield: bytes) -> bytes:
+    return (
+        struct.pack("<2sBBIBBH", b"\x1f\x8b", 8, 4, 0, 0, 255, len(subfield)) + subfield
+    )
+
+
+def _gzip_begin(*, bgzf: bool) -> bytes:
+    return _gzip_head(b"BC\x02\x00" if bgzf else b"MZ\x04\x00")
 
 
 class _SizedGzipEncoder:
@@ -127,12 +151,6 @@ class _SizedGzipEncoder:
         self._held.append(data if self._bgzf else self._deflate.compress(data))
         return b""
 
-    def _head(self, subfield: bytes) -> bytes:
-        return (
-            struct.pack("<2sBBIBBH", b"\x1f\x8b", 8, 4, 0, 0, 255, len(subfield))
-            + subfield
-        )
-
     def finish(self) -> bytes:
         if self._bgzf:
             raw = b"".join(self._held)
@@ -148,10 +166,10 @@ class _SizedGzipEncoder:
             pieces = [*self._held, self._deflate.finish()]
             subfield = struct.pack("<2sHI", b"MZ", 4, sum(map(len, pieces)))
         trailer = struct.pack("<II", self._crc, self._size)
-        return b"".join([self._head(subfield), *pieces, trailer])
+        return b"".join([_gzip_head(subfield), *pieces, trailer])
 
     def abandon(self) -> bytes:
-        return self._head(b"BC\x02\x00" if self._bgzf else b"MZ\x04\x00")
+        return _gzip_begin(bgzf=self._bgzf)
 
 
 class _BgzfEncoder(BlockEncoder):
@@ -176,20 +194,24 @@ def block_encoder(
     stream: StreamFormat, level: object, block_size: int, *, call: str
 ) -> Encoder:
     """An encoder for ``stream`` in blocks of ``block_size`` bytes of data."""
+    number = stream_level(stream, level, call=call)
     if stream == StreamFormat.GZIP:
-        number = resolve_level(CompressionAlgorithm.DEFLATE, level, call=call)
         bgzf = block_size <= _BGZF_MOST
         kind = _BgzfEncoder if bgzf else BlockEncoder
-        return kind(lambda: _SizedGzipEncoder(number, bgzf=bgzf), block_size)
+        return kind(
+            lambda: _SizedGzipEncoder(number, bgzf=bgzf),
+            block_size,
+            _gzip_begin(bgzf=bgzf),
+        )
     if stream == StreamFormat.BZIP2:
         raise _UsageValueError(
             f"{call} takes no block_size= for bzip2, which always compresses in "
             f"independent blocks, of up to 900 kB each."
         )
     if stream == StreamFormat.XZ:
-        number = resolve_level(CompressionAlgorithm.XZ, level, call=call)
-        return BlockEncoder(lambda: XzEncoder(number), block_size)
+        return BlockEncoder(lambda: XzEncoder(number), block_size, XzEncoder.magic)
     if stream == StreamFormat.ZSTD:
-        number = resolve_level(CompressionAlgorithm.ZSTD, level, call=call)
-        return _SeekableZstdEncoder(lambda: ZstdEncoder(number), block_size)
+        return _SeekableZstdEncoder(
+            lambda: ZstdEncoder(number), block_size, ZstdEncoder.magic
+        )
     raise _UsageValueError(f"{call} takes block_size= only with compression.")
