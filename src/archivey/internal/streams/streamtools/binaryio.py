@@ -109,6 +109,31 @@ def ask_resume_offset(inner: object | None, target: int) -> int | None:
     return _plain_int(ask(target))
 
 
+def hold_output(inner: object, held: bool) -> bool:
+    """Tell ``inner`` that the caller holds back what the reads from here on return
+    (``held``), or that it now hands those bytes out (not ``held``). ``False``: the
+    stream has no use for it (no ``hold_output``). See :func:`read_held_to_end`."""
+    hold = getattr(inner, "hold_output", None)
+    return hold is not None and hold(held)
+
+
+def read_held_to_end(inner: BinaryIO, read_steps: Callable[[], bytes]) -> bytes:
+    """``read_steps()``: a read of ``inner`` to its end that a layer makes in bounded
+    steps and returns whole, once ``hold_output(inner, True)`` has said ``True``.
+
+    An end check may find only at the last step that the data ended earlier (the zlib
+    check over ``rapidgzip``, at a second zlib stream). No step has reached the caller
+    yet, so ``inner`` moves its position back to that end, and the bytes past it are
+    dropped here.
+    """
+    start = inner.tell()
+    try:
+        data = read_steps()
+    finally:
+        hold_output(inner, False)
+    return data[: inner.tell() - start]
+
+
 def ask_seek_is_expensive(inner: object | None) -> bool:
     """Whether ``inner`` says that a seek on it may decode what it skips.
 

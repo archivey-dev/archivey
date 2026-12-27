@@ -37,6 +37,11 @@ line. How to write the entry: see
 
 ### Added
 
+- `archivey extract --json` and `archivey test --json` print an object for each member,
+  with what happened to it and where it was written, and then a summary.
+- Every command that reads an archive takes it from stdin when its name is `-`, not only
+  `cat` and `hash`. A single compressed file from stdin that stores no name is called
+  `data`, where `hash` and `cat` called it `<stdin>.uncompressed`.
 - Archivey writes archives: ZIP, and TAR plain or with gzip, bzip2, xz or zstd. The new
   module `archivey.writing` is experimental, so its names can still change.
   `create_archive()` packs files, folders, bytes and streams, and copies the members of
@@ -78,9 +83,16 @@ line. How to write the entry: see
   members or bytes after the end of the archive. The new `report.damage` lists them. An
   intact TAR from a program that leaves out the end marker fails too: from Python,
   ignore `ARCHIVE_EOF_MARKER_MISSING` in the `DiagnosticPolicy` to accept those.
+- `help(archivey)` starts with the main calls and the mistakes that are easy to make.
+- Printing a report from `extract_all()`, `verify_all()` or `members_report()` gives one
+  line with the counts and the first problem, instead of every field of every member.
 
 ### Performance
 
+- Reading a file line by line (`for line in stream`, `readline()`) no longer reads one
+  byte at a time: a 1 MB text file in a ZIP takes about 0.1 seconds, not several. The
+  lines are read in steps of 8 KiB, so in a file whose checksum fails, the lines of the
+  last step are not returned, as with `read(8192)`.
 - Small files (64 KiB or less) of a ZIP or an uncompressed TAR are read in one step,
   with the same checks as before. So are files of up to 1 MiB of those, of a folder, or
   of a 7z when a program asks for the whole file. In a 7z that holds for a file packed on
@@ -97,6 +109,8 @@ line. How to write the entry: see
   order, no longer decode everything before them each time: 20 files of a 100 MB installer
   in a random order went from 6.9 s to about 1.8 s (base64) and from 3.3 s to 0.7 s
   (encrypted). This needs archivey and `archivey-package-formats` from this release.
+- Opening an archive is faster, which shows with many small ones: about 0.45 ms instead
+  of 0.8 for a ZIP, and 1.3 ms instead of 1.7 for a `.tar.gz`.
 
 ## [0.7.0] - 2026-12-26
 

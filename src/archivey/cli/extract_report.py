@@ -7,7 +7,7 @@ failure (superseded entries only under ``--verbose``), then the summary.
 from __future__ import annotations
 
 from pathlib import Path, PurePath
-from typing import TextIO
+from typing import NamedTuple, TextIO
 
 from archivey import ExtractionReport
 from archivey.cli.format import escape_member_name, escape_path, format_error_detail
@@ -18,6 +18,16 @@ from archivey.types import (
     MemberType,
     NameRewrite,
 )
+
+
+class ExtractCounts(NamedTuple):
+    """The numbers of the summary line."""
+
+    extracted: int
+    renamed: int
+    skipped: int
+    blocked: int
+    failed: int
 
 
 def _summary_dest_label(
@@ -96,7 +106,7 @@ def report_extraction(
     dest_label: str | None = None,
     moves: Moves | None = None,
     dry_run: bool = False,
-) -> tuple[int, int]:
+) -> ExtractCounts:
     """Print rename notices + a closing summary from the library report.
 
     Per-member paths are named relative to ``target``, the directory extracted into.
@@ -114,7 +124,7 @@ def report_extraction(
     extraction decided, and the summary says that nothing was written. Its destination
     is the target as named: the disk cannot say more, because nothing landed there.
 
-    Returns ``(blocked_count, failed_count)`` for exit-code selection.
+    Returns the summary's counts, for the exit code and ``--json``.
     """
     extracted = 0
     renamed = extra_renamed
@@ -225,7 +235,33 @@ def report_extraction(
         f" → {dest_label}",
         file=err,
     )
-    return blocked, failed
+    return ExtractCounts(extracted, renamed, skipped, blocked, failed)
+
+
+def final_paths(
+    result: ExtractionResult, target: Path, moves: Moves | None
+) -> dict[str, Path | None]:
+    """The paths of ``result`` as the hoist left them, for ``--json``.
+
+    ``requested_path`` loses the wrapper the hoist emptied, but keeps the name from
+    before any rename, so it differs from ``path`` exactly when the member was renamed.
+    """
+
+    def moved(path: Path | None) -> Path | None:
+        relative = _in_target(path, target)
+        if relative is None or moves is None:
+            return path
+        return target.parent / moves.place(relative)
+
+    path, requested = moved(result.path), result.requested_path
+    relative = _in_target(requested, target)
+    if relative is not None and moves is not None and moves.left_in is None:
+        requested = target.parent / relative
+    return {
+        "path": path,
+        "requested_path": requested,
+        "collided_with": moved(result.collided_with),
+    }
 
 
 def _report_written(

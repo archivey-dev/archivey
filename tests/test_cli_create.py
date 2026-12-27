@@ -431,3 +431,18 @@ def test_convert_says_what_is_left_on_stdout(cwd: Path) -> None:
     assert done.stdout
     assert b"Throw away what was written" in done.stderr
     assert b"No archive was written" not in done.stderr
+
+
+@pytest.mark.parametrize("piped", [False, True])
+def test_convert_reads_the_archive_from_stdin(cwd: Path, piped: bool) -> None:
+    with tarfile.open("in.tar.gz", "w:gz") as tar:
+        tar.add("a/README.md")
+    argv = ["-m", "archivey", "convert", "-", "out.zip"]
+    with open("in.tar.gz", "rb") as source:
+        stdin: dict[str, Any] = {"input": source.read()} if piped else {"stdin": source}
+        done = subprocess.run(
+            [sys.executable, *argv], **stdin, capture_output=True, check=False
+        )
+    assert done.returncode == EXIT_OK, done.stderr
+    with zipfile.ZipFile("out.zip") as z:
+        assert z.namelist() == ["a/README.md"]
