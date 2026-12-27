@@ -317,7 +317,12 @@ _EXCEPTION_WORDS = {"e", "exc", "err", "error", "cause", "caused", "fault", "exc
 
 # Sites that may still show a caught exception as its repr, keyed by
 # (module, enclosing function, interpolated expression) so a moved line keeps its entry.
-_EXCEPTION_REPR_ALLOWED: set[tuple[str, str, str]] = set()
+_EXCEPTION_REPR_ALLOWED: set[tuple[str, str, str]] = {
+    # The repr of a report, which holds the exception: Python's spelling is right in a
+    # repr, and nothing escapes it again.
+    ("diagnostics.py", "__repr__", "error"),
+    ("diagnostics.py", "__repr__", "self.error"),
+}
 
 
 def _is_exception_named(expr: str) -> bool:
