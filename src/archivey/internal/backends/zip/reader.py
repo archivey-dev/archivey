@@ -178,6 +178,7 @@ from archivey.internal.backends.zip.methods import (
     _ZIP_MASK_USE_DATA_DESCRIPTOR,
     _ZIP_MASK_UTF8,
     _ZIP_METHOD_CODECS,
+    DEFLATE_GROWTH,
     SMALL_MEMBER_MAX,
     inflate_whole,
 )
@@ -5323,11 +5324,8 @@ class ZipReader(BaseArchiveReader):
         loc = member._raw
         if (
             type(loc) is not _ZipLocator
-            or loc.method not in (_METHOD_STORED, _METHOD_DEFLATE)
-            or not 0 <= loc.compressed_size <= SMALL_MEMBER_MAX
-            or not 0 <= loc.file_size <= SMALL_MEMBER_MAX
+            or not _reads_in_one_step(loc)
             or loc.file_size != member.size
-            or loc.size_unknown is not None
             or loc.flags & ~_PLAIN_FLAGS
             or loc.header_offset < 0
             # No CRC-32 to check, which the ordinary open reports.
@@ -5345,6 +5343,10 @@ class ZipReader(BaseArchiveReader):
             fp = self._fp
             if fp is None:
                 return None
+            # The ordinary open reads the data of a member of this size, too
+            # (:meth:`_speculative_small_member`).
+            in_open = loc.file_size <= SMALL_MEMBER_MAX
+            raw = b""
             try:
                 fp.seek(start)
                 fixed = fp.read(LOCAL_HEADER_SIZE)
@@ -5373,11 +5375,12 @@ class ZipReader(BaseArchiveReader):
                     or _UNICODE_PATH_TAG in names[name_len:]
                 ):
                     return None
-                # The ordinary open reads the data of a member of this size, too
-                # (:meth:`_speculative_small_member`).
-                raw = fp.read(loc.compressed_size)
+                if in_open:
+                    raw = fp.read(loc.compressed_size)
             except Exception as exc:
                 raise SmallMemberOpenError(exc) from exc
+            if not in_open:
+                raw = fp.read(loc.compressed_size)
         if len(raw) < loc.compressed_size:
             return None
         data = inflate_whole(raw, method, loc.file_size)
@@ -5406,13 +5409,14 @@ class ZipReader(BaseArchiveReader):
         most ``SMALL_MEMBER_MAX`` bytes.
 
         Called after :meth:`_with_local_method`, so the local header has been read,
-        checked and reported, and ``loc`` carries its data start and method.
+        checked and reported, and ``loc`` carries its data start and method. The quick
+        header check of :meth:`_small_member_data` does not serve here: it leaves a
+        header with ZIP64 sizes or a Unicode path field to the ordinary check, which
+        then reads the header again.
         """
         if (
-            loc.method not in (_METHOD_STORED, _METHOD_DEFLATE)
-            or not 0 <= loc.compressed_size <= SMALL_MEMBER_MAX
-            or not 0 <= loc.file_size <= SMALL_MEMBER_MAX
-            or loc.size_unknown is not None
+            loc.file_size > SMALL_MEMBER_MAX
+            or not _reads_in_one_step(loc)
             or loc.data_start is None
             or self._seek_declared()
             # A caller that asked for rapidgzip by name gets it, or the error that
@@ -5498,6 +5502,18 @@ class ZipReader(BaseArchiveReader):
             fp, self._fp = self._fp, None
         if fp is not None and fp is not self._source:
             fp.close()
+
+
+def _reads_in_one_step(loc: _ZipLocator) -> bool:
+    """Whether the data of ``loc`` can be read and decoded in one step. The caller
+    bounds the size of the file."""
+    return (
+        loc.method in (_METHOD_STORED, _METHOD_DEFLATE)
+        # Data that does not compress grows a little.
+        and 0 <= loc.compressed_size <= loc.file_size + DEFLATE_GROWTH
+        and loc.file_size >= 0
+        and loc.size_unknown is None
+    )
 
 
 def _crc_is_digest(

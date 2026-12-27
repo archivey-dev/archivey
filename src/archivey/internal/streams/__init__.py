@@ -48,8 +48,8 @@ Package map:
 - :mod:`.archive_stream` — ``ArchiveStreamImpl``, the member/codec handle behind the
   public ``ArchiveStream``: exception translate+stamp, lazy open, nested collapse,
   fused digest verify, lease/finalizer.
-- :mod:`.small_member_stream` — ``SmallMemberStream``: a pass's stream for a small
-  member, read and checked in one step, or turned into the ordinary one.
+- :mod:`.small_member_stream` — ``SmallMemberStream``: a pass's stream,
+  which reads a small member in one step or turns into the ordinary one.
 - :mod:`.resume` — re-exports ``ask_resume_offset`` (rewind-cost query; the
   helper lives in ``streamtools.binaryio`` as generic ``getattr`` plumbing,
   named exception in that package's docstring).

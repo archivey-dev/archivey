@@ -42,7 +42,9 @@ from archivey.internal.streams.streamtools import DelegatingStream
 from archivey.internal.streams.streamtools.binaryio import (
     ask_cheap_size,
     decode_to,
+    hold_output,
     read_blocking,
+    read_held_to_end,
     resolve_seek,
     source_byte_size,
 )
@@ -582,8 +584,28 @@ class _RatioCheck:
                 self._pos += len(data)
                 self._check(self._pos)
             return data
+        if n is not None and n >= 0:
+            return self._read_steps(n)
+        if not hold_output(self._inner, True):
+            return self._read_steps(-1)
+        start = self._pos
+        try:
+            data = read_held_to_end(self._inner, lambda: self._read_steps(-1))
+        except BaseException:
+            # A report about the bytes past an earlier end can raise (``STRICT``): the
+            # steps kept for the retry end there too.
+            with suppress(Exception):
+                end = self._inner.tell()
+                if end < self._pos:
+                    self._unread = self._unread[: end - start]
+                    self._pos = end
+            raise
+        self._pos = start + len(data)
+        return data
+
+    def _read_steps(self, left: int) -> bytes:
+        """``read(left)`` (``-1``: to the end) in judged steps."""
         parts: list[bytes] = []
-        left = -1 if n is None or n < 0 else n
         while left != 0:
             step = self._step(left)
             try:

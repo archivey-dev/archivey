@@ -29,6 +29,7 @@ from __future__ import annotations
 
 import dataclasses
 import warnings
+from collections import Counter
 from collections.abc import Callable, Iterable, Iterator, Mapping
 from dataclasses import dataclass, field
 from enum import StrEnum
@@ -1167,6 +1168,15 @@ class DiagnosticSummary:
             (self.total_count, dict(self.counts), self.retained, self.dropped_count),
         )
 
+    @override
+    def __repr__(self) -> str:
+        """The count for each code. ``retained`` has the messages."""
+        codes = ", ".join(
+            str(code) if count == 1 else f"{code} x{count}"
+            for code, count in self.counts.items()
+        )
+        return f"<DiagnosticSummary {codes or 'empty'}>"
+
     @staticmethod
     def empty() -> DiagnosticSummary:
         return DiagnosticSummary(total_count=0, counts={}, retained=(), dropped_count=0)
@@ -1267,6 +1277,25 @@ DiagnosticPolicy.STRICT = DiagnosticPolicy(raise_on=ARCHIVE_INTEGRITY_CODES)
 DiagnosticPolicy.PEDANTIC = DiagnosticPolicy(raise_on=frozenset(DiagnosticCode))
 
 
+_PROBLEM_STATUSES = (ExtractionStatus.BLOCKED, ExtractionStatus.FAILED)
+"""The statuses that make :attr:`ExtractionReport.ok` false."""
+
+
+def _report_repr(
+    name: str, ok: bool, *parts: str, diagnostics: DiagnosticSummary
+) -> str:
+    """The one-line ``repr`` of the report called ``name``: its ``ok``, then ``parts``,
+    without the empty ones, then the diagnostics if there are any."""
+    shown = [f"ok={ok}", *(part for part in parts if part)]
+    if diagnostics.total_count:
+        shown.append(f"diagnostics={diagnostics!r}")
+    return f"<{name} {', '.join(shown)}>"
+
+
+def _counted(count: int, noun: str) -> str:
+    return f"{count} {noun}" if count == 1 else f"{count} {noun}s"
+
+
 @dataclass(frozen=True)
 class ExtractionReport:
     """Immutable extraction outcome: fixed result tuple plus diagnostic summary.
@@ -1322,6 +1351,20 @@ class ExtractionReport:
         default=None, repr=False, compare=False
     )
 
+    @override
+    def __repr__(self) -> str:
+        """The count for each status and the first problem. ``results`` has the rest."""
+        counts = Counter(result.status.value for result in self.results)
+        first = next((r for r in self.results if r.status in _PROBLEM_STATUSES), None)
+        return _report_repr(
+            type(self).__name__,
+            self.ok,
+            _counted(len(self.results), "result"),
+            *(f"{count} {status}" for status, count in counts.items()),
+            "" if first is None else f"first problem: {first!r}",
+            diagnostics=self.diagnostics,
+        )
+
     def __iter__(self) -> Iterator[ExtractionResult]:
         return iter(self.results)
 
@@ -1352,10 +1395,7 @@ class ExtractionReport:
         ``False``. Diagnostics do not count: the :class:`DiagnosticPolicy` decides
         which of them are errors.
         """
-        return not any(
-            r.status in (ExtractionStatus.BLOCKED, ExtractionStatus.FAILED)
-            for r in self.results
-        )
+        return not any(r.status in _PROBLEM_STATUSES for r in self.results)
 
     def raise_for_failure(self) -> None:
         """Raise the error of the first ``BLOCKED`` or ``FAILED`` member, in order.
@@ -1365,10 +1405,7 @@ class ExtractionReport:
         each call adds to its traceback.
         """
         for result in self.results:
-            if (
-                result.status in (ExtractionStatus.BLOCKED, ExtractionStatus.FAILED)
-                and result.error is not None
-            ):
+            if result.status in _PROBLEM_STATUSES and result.error is not None:
                 raise result.error
 
 
@@ -1394,6 +1431,17 @@ class MemberListReport:
 
     diagnostics: DiagnosticSummary
     """The diagnostics emitted while listing."""
+
+    @override
+    def __repr__(self) -> str:
+        """The number of members and the error. ``members`` has the members."""
+        return _report_repr(
+            type(self).__name__,
+            self.ok,
+            _counted(len(self.members), "member"),
+            "" if self.error is None else f"error={self.error!r}",
+            diagnostics=self.diagnostics,
+        )
 
     def __iter__(self) -> Iterator[ArchiveMember]:
         return iter(self.members)
@@ -1486,6 +1534,26 @@ class VerifyReport:
 
     A sign is not proof. Some old or unusual writers leave out the end marker of a TAR,
     and then the whole archive is still there."""
+
+    @override
+    def __repr__(self) -> str:
+        """What was found, with the first failure. The fields have the rest."""
+        failures = ""
+        if self.failures:
+            member, error = self.failures[0]
+            failures = (
+                f"{_counted(len(self.failures), 'failure')}, "
+                f"first failure: {member.name!r}: {error!r}"
+            )
+        stopped = self.structure_error
+        return _report_repr(
+            type(self).__name__,
+            self.ok,
+            failures,
+            "" if stopped is None else f"structure_error={stopped!r}",
+            f"damage={[d.code.value for d in self.damage]}" if self.damage else "",
+            diagnostics=self.diagnostics,
+        )
 
     @property
     def ok(self) -> bool:

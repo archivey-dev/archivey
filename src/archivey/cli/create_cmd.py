@@ -286,6 +286,7 @@ def run_convert(
     password: str | None,
     exact: bool = False,
     max_size: MaxSize | None = None,
+    stdin: BinaryIO | None = None,
     track_io: bool = False,
     hide_progress: bool = False,
     config: ArchiveyConfig | None = None,
@@ -314,6 +315,7 @@ def run_convert(
         err = progress.guard(err)
     with open_for_cli(
         archive,
+        stdin=stdin,
         password=resolve_password(password),
         track_io=track_io,
         config=config,

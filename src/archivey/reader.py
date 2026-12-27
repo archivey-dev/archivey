@@ -381,7 +381,8 @@ class ArchiveStream(ReadOnlyIOStream):
         cannot seek): the inner's ``read_ahead`` gives what the feed that completes
         ``need`` decoded, so the buffer does not wait for bytes nobody asked for yet.
         Errors are those of ``read(need)``. A stream that checks its bytes (a fused
-        verifier) or has a verdict to repeat answers with ``read(n)``.
+        verifier), has a verdict to repeat or holds bytes that ``readline()`` read
+        ahead answers with ``read(n)``.
         """
 
     @abstractmethod

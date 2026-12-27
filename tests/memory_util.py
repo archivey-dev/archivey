@@ -1,6 +1,7 @@
 """Measure what a piece of test code costs, without the garbage collector's share.
 
-Use :func:`collector_paused` around any count of lines or calls, and
+Use :func:`assert_linear` or :func:`assert_costs_at_most` for a test that bounds how
+long something takes, :func:`collector_paused` around any count of lines or calls, and
 :func:`traced_peak` for any ``tracemalloc`` peak a test bounds. Starting and
 stopping ``tracemalloc`` by hand leaves the garbage collector free to run inside the
 window, and on free-threaded CPython 3.13 a collection allocates working memory in
@@ -19,10 +20,19 @@ an automatic collection over the same 300 000 objects added about 110 KB (a bare
 from __future__ import annotations
 
 import gc
+import sys
 import time
 import tracemalloc
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
+from typing import TypeVar
+
+T = TypeVar("T")
+
+# The process's own CPU time, which leaves out the time other processes took. Under a
+# load of three processes per core, a wall-clock ratio of a long run to a short one
+# failed: only the long run was interrupted. On Windows that clock ticks every 16 ms.
+_clock = time.perf_counter if sys.platform == "win32" else time.process_time
 
 
 @contextmanager
@@ -65,6 +75,50 @@ def heap_frozen() -> Iterator[None]:
         yield
     finally:
         gc.unfreeze()
+
+
+def assert_costs_at_most(
+    times: float, action: Callable[[], object], reference: Callable[[], object]
+) -> None:
+    """Assert that ``action`` takes at most ``times`` as long as ``reference``.
+
+    Both run on the same machine at about the same time, so a slow or busy one does not
+    fail the test, as it does a bound in seconds: a loaded macOS runner took 10.3 s for
+    a listing that takes 0.8 s elsewhere. The garbage collector is off meanwhile, since
+    its passes cost more the more objects the whole test process holds. The fastest of
+    up to five runs of each counts, since noise only ever adds time. ``reference``
+    runs once untimed first, since one-time costs in its first run would loosen the
+    bound. Time in a child process is not counted.
+    """
+    fastest = {action: float("inf"), reference: float("inf")}
+    reference()  # imports, the first open of a format, caches: not in a timed run
+    with collector_paused():
+        for _ in range(5):
+            for run in (reference, action):
+                start = _clock()
+                run()
+                fastest[run] = min(fastest[run], _clock() - start)
+            # Under a millisecond, the reference is mostly noise.
+            if fastest[action] <= times * max(fastest[reference], 0.001):
+                return
+    raise AssertionError(
+        f"took {fastest[action]:.4f} s, over {times} times the reference's "
+        f"{fastest[reference]:.4f} s"
+    )
+
+
+def assert_linear(
+    build: Callable[[int], T], run: Callable[[T], object], small: int
+) -> None:
+    """Assert that the time ``run(build(n))`` takes grows with ``n``, not with its
+    square: from ``small`` to eight times that, linear work takes 8 times as long and
+    quadratic work 64 times. The bound is 24. ``build`` is not timed.
+
+    Choose ``small`` so that its run takes a millisecond or more, and so that the work
+    that must stay linear is most of it.
+    """
+    few, many = build(small), build(8 * small)
+    assert_costs_at_most(24, lambda: run(many), lambda: run(few))
 
 
 def wait_for_finalizer(done: Callable[[], bool], timeout: float = 10.0) -> None:
