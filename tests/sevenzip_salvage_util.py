@@ -191,6 +191,7 @@ def write_7z(
     crcs: bool = True,
     stored: Collection[str] = (),
     odd_wiring: bool = False,
+    alone: Collection[str] = (),
 ) -> bytes:
     """A 7z of ``files``, LZMA2, laid out as 7-Zip lays it out. ``empty`` names
     empty files listed after them, and ``mtime`` gives every member that time.
@@ -198,10 +199,16 @@ def write_7z(
     multi-threaded encoder does. Without ``crcs`` no member has a checksum.
     The files in ``stored`` are not compressed; not with ``solid``. ``odd_wiring``
     gives each coder a second input and output, tied to each other, as no program
-    writes; not with ``solid``."""
+    writes; not with ``solid``. With ``solid``, the last files may be ``alone``, each
+    in a folder of its own."""
     empty = empty or []
     names = list(files)
-    groups = [names] if solid else [[name] for name in names]
+    if solid:
+        together = [name for name in names if name not in alone]
+        assert names[: len(together)] == together, "the files alone come last"
+        groups = [together, *([name] for name in names[len(together) :])]
+    else:
+        groups = [[name] for name in names]
     packed: list[bytes] = []
     for group in groups:
         data = b"".join(files[n] for n in group)

@@ -546,6 +546,27 @@ def test_a_7z_folder_of_several_files_is_left_to_the_ordinary_stream(
     assert served == []
 
 
+def test_a_7z_file_alone_ends_the_decode_another_folder_left(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A read of a file in a folder of its own closes the decoder kept for a solid one,
+    however it is read: the next file of the solid folder starts it over, and says so."""
+    files = {name: random.Random(name).randbytes(20_000) for name in ("a1", "a2")}
+    data = write_7z({**files, "y": b"alone"}, solid=True, alone=("y",))
+
+    def outcome() -> tuple[list[bytes], dict[str, int]]:
+        with open_archive(io.BytesIO(data)) as ar:
+            read = [ar.read(name) for name in ("a1", "y", "a2")]
+            return read, {c.value: n for c, n in ar.diagnostics.counts.items()}
+
+    served = _served(monkeypatch)
+    fast = outcome()
+    assert served == ["y"]
+    assert fast[1] == {"solid_open_redecompresses": 1}
+    _without(monkeypatch)
+    assert fast == outcome()
+
+
 @pytest.mark.parametrize("stored", [(), ("a",)], ids=["lzma2", "stored"])
 def test_a_7z_coder_with_two_outputs_is_refused_by_every_read(
     stored: tuple[str, ...], monkeypatch: pytest.MonkeyPatch
@@ -571,6 +592,30 @@ def test_a_7z_dictionary_over_the_limit_is_refused_by_every_read(
     assert b"stored" in fast
     _without(monkeypatch)
     assert fast == _outcome(data, config)
+
+
+def test_a_folder_stream_whose_open_failed_stays_failed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    path = tmp_path / "f.txt"
+
+    def outcome() -> list[object]:
+        path.write_bytes(b"hello world")
+        seen: list[object] = []
+        with open_archive(tmp_path) as ar:
+            ar.members()
+            for _, stream in ar.stream_members():
+                assert stream is not None
+                path.write_bytes(b"longer than it was")
+                seen.append(_attempt(stream.read))
+                path.write_bytes(b"hello world")
+                seen.append(_attempt(stream.read))
+        return seen
+
+    fast = outcome()
+    assert [error[0] for error in fast if isinstance(error, tuple)] == ["OSError"] * 2
+    _without(monkeypatch)
+    assert fast == outcome()
 
 
 @pytest.mark.parametrize(

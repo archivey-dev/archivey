@@ -3380,6 +3380,8 @@ class SevenZipReader(BaseArchiveReader):
         packed_size = self._archive.pack_sizes[pack_index]
         if folder_unpack_size(folder) != size or packed_size > size + LZMA2_GROWTH:
             return None
+        # As every folder decode does first (``_open_folder_stream``).
+        self._close_kept_folder()
         start = self._archive.pack_pos + self._archive.pack_positions[pack_index]
         with self._view(start, packed_size) as view:
             packed = view.read(packed_size)
