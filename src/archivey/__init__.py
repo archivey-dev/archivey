@@ -15,14 +15,15 @@
     # Read every member in one pass: the fast way for .tar.xz, .7z and .rar.
     with archivey.open_archive("backup.tar.gz") as archive:
         for member, stream in archive.stream_members():
-            if stream is not None:                  # None for a link or a directory
+            if stream is not None:                  # None for a member with no data
                 size = len(stream.read())
 
     # Extract safely. The names in the archive cannot write outside "out".
     with archivey.open_archive("download.zip") as archive:
         archive.extract_all("out")
 
-    # Check every member. A damaged archive gives a report, not an exception.
+    # Check every member. The report lists the ones that failed and signs of damage.
+    # Some damage keeps the archive from opening at all: open_archive() raises then.
     with archivey.open_archive("backup.tar.gz") as archive:
         report = archive.verify_all()
         if not report.ok:
@@ -47,8 +48,10 @@
 - ``read()`` loads the whole member into memory. For an archive you do not trust, pass
   ``max_bytes=``: a larger member raises ``ResourceLimitError``.
 - Pass ``password=`` to ``open_archive()`` for an encrypted archive.
-- ``open_pipe(source)`` opens a source that cannot seek, such as a pipe or a socket. The
-  archive can then be read once, from start to end.
+- ``open_pipe(source)`` opens a binary file object that cannot seek, such as a pipe or a
+  socket's ``makefile("rb")``. The archive can then be read once, from start to end.
+- ``verify_all()`` raises ``DiagnosticRaisedError`` for a problem that the config's
+  ``diagnostic_policy`` raises on. By default it raises on none.
 
 The documentation is at https://archivey-dev.github.io/archivey/.
 
