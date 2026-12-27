@@ -289,11 +289,15 @@ def test_metadata() -> None:
 @pytest.mark.parametrize(("attrs", "reported"), [(0x27, False), (0x820, True)])
 def test_windows_attributes(attrs: int, reported: bool) -> None:
     member = ArchiveMember(type=MemberType.FILE, name="a", windows_attrs=attrs)
+    link = member.replace(
+        name="l", type=MemberType.SYMLINK, link_target="a", windows_attrs=0x400
+    )
     out = io.BytesIO()
     with create_archive(out, "zip") as archive:
+        archive.add_member(link)
         archive.add_member(member, b"")
     assert bool(archive.diagnostics.counts) is reported
-    (info,) = zipfile.ZipFile(io.BytesIO(out.getvalue())).infolist()
+    info = zipfile.ZipFile(io.BytesIO(out.getvalue())).getinfo("a")
     assert info.external_attr & 0xFFFF == attrs & 0xFF
 
 

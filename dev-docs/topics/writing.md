@@ -76,12 +76,13 @@ change it between two names.
 
 Windows attributes have no place in a TAR and are reported. Three are left out silently:
 "folder" and "normal", which the entry says anyway, and "archive", which nearly every
-file has.
+file has. So is the reparse point flag of a symlink, since the entry says that it is
+one.
 
 ## 3. ZIP
 
-A ZIP keeps the first eight Windows attributes, the DOS ones. Any other is reported, by
-the rule for a TAR.
+A ZIP keeps the first eight Windows attributes, the DOS ones. Any other is reported,
+with the exceptions a TAR has.
 
 A member of up to 1 MiB is held until its end, so its header has the sizes and the
 checksum. A larger one is streamed, with a data descriptor after it. The output is
