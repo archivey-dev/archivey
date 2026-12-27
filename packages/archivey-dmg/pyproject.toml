@@ -12,7 +12,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "archivey-dmg"
-version = "0.7.0"
+version = "0.7.1.dev0"
 description = "Apple disk images (.dmg) for archivey: HFS+ and APFS volumes, encrypted images too"
 readme = "README.md"
 license = { text = "MIT" }
@@ -35,7 +35,7 @@ classifiers = [
     "Typing :: Typed",
 ]
 dependencies = [
-    "archivey~=0.7.0",
+    "archivey~=0.7.1.dev0",
 ]
 
 [project.urls]
