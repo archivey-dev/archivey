@@ -65,10 +65,7 @@ OLD = {
     "arj": (EXTERNAL / "arj_310" / "method1.arj", 4),
     "zoo": (EXTERNAL / "zoo_210" / "methods.zoo", 5),
 }
-# The formats a package gained after its minor's first release, which ``oldest`` installs,
-# and the first minor in which every release of the package reads them.
-LATER = {"zoo": (0, 8)}
-# The same as OLD, of the disk-image package's. The ISO is written by tests/iso_minimal.py,
+# The same of the disk-image package's. The ISO is written by tests/iso_minimal.py,
 # which needs the standard library only.
 DISKS = {
     "squashfs": (ROOT / "tests" / "fixtures" / "squashfs" / "gzip.sqfs", 12),
@@ -313,16 +310,7 @@ def probe(form: str) -> None:
             read = [reader.read(m) for m in members if m.is_file]
             _expect(b"#!/bin/sh\necho hi\n" in read, f"{payload}: the data")
 
-    minor = tuple(map(int, archivey.__version__.split(".")[:2]))
     for name, (path, count) in {**OTHERS, **OLD, **DISKS, **APPLE, **FILES}.items():
-        if form == "oldest" and minor < LATER.get(name, minor):
-            try:
-                archivey.open_archive(path)
-            except archivey.PackageNotInstalledError as exc:
-                _expect(f"has no format {name!r}" in str(exc), exc)
-            else:
-                raise SystemExit(f"FAILED: an older package opened {path.name}")
-            continue
         with archivey.open_archive(path) as reader:
             members = reader.members()
             _expect(reader.format == archivey.format_availability(name).format, path)
