@@ -21,6 +21,10 @@ header, as ``rpm`` installs it. Members are named as the payload stores them,
 extracts, relative to the directory it is given. They come in the order rpm writes the
 payload (:func:`_write_order`), so a pass reads it forward once.
 
+rpm before 4.12 wrote the payload in an order the header does not tell. Such a package
+is listed as its payload is read instead (:meth:`RpmReader._walk_payload`), with the
+same metadata from the header.
+
 The payload holds one CPIO entry per file that is not a ``%ghost``, mapped to its file
 the way ``rpm`` does (``lib/rpmfi.c``):
 
@@ -54,12 +58,12 @@ page: ``dev-docs/formats/rpm.md`` in the repository.
 from __future__ import annotations
 
 import hashlib
-import io
+import re
 import struct
 import typing
 from collections.abc import Callable, Iterator
-from dataclasses import dataclass, field
-from typing import TYPE_CHECKING, Any
+from dataclasses import dataclass
+from typing import TYPE_CHECKING
 
 from archivey.diagnostics import DiagnosticCode
 from archivey.exceptions import (
@@ -77,6 +81,7 @@ from archivey.formats import (
     MemberSpan,
     ReaderArchiveInfo,
     ReaderContext,
+    ReadStream,
     SequentialFormatHandler,
     SequentialReader,
     UnknownMemberTypeContext,
@@ -132,6 +137,7 @@ TAG_FILEFLAGS = 1037
 TAG_FILEUSERNAME = 1039
 TAG_FILEGROUPNAME = 1040
 TAG_SOURCERPM = 1044
+TAG_RPMVERSION = 1064
 TAG_FILEDEVICES = 1095
 TAG_FILEINODES = 1096
 TAG_DIRINDEXES = 1116
@@ -442,10 +448,14 @@ class _Package:
     users: list[bytes] | None
     groups: list[bytes] | None
     targets: list[bytes] | None
+    # Whether the header stores the inode numbers that tell its hard-link sets.
+    has_inodes: bool
     # The payload offset of the first CPIO entry: CPIO pads to 4 bytes from there.
     base: int = 0
     # The files that are not ghosts, by index, in the order rpm writes their entries.
-    order: list[int] = field(default_factory=list)
+    # None when the header does not tell the order (``_order_is_known``).
+    # A compressor archivey does not read leaves the header's order: no data reads.
+    order: list[int] | None = None
 
 
 class RpmReader(SequentialReader):
@@ -488,11 +498,14 @@ class RpmReader(SequentialReader):
         # does not share with the file's.
         package.base = payload.offset
         cursor = _Payload(self, payload, package)
+        if package.order is None:
+            yield from self._walk_payload(payload, package, cursor)
+            return
         # Every member from the header, before any payload byte is read, in the order
         # rpm writes the payload in, so a pass reads it forward. An earlier link of a
         # hard-link set waits for the set's last file, which carries the data: a link
         # names an earlier member.
-        held: dict[int, list[ArchiveMember]] = {}
+        held: dict[int, list[tuple[_File, ArchiveMember]]] = {}
         files = package.files
         for index in package.order:
             file = files[index]
@@ -502,7 +515,7 @@ class RpmReader(SequentialReader):
                 continue
             if file.links and file.links[-1] != file.index:
                 self._context.hold(member, reason=_HELD)
-                held.setdefault(file.links[-1], []).append(member)
+                held.setdefault(file.links[-1], []).append((file, member))
                 continue
             yield MemberSpan(
                 member,
@@ -510,7 +523,69 @@ class RpmReader(SequentialReader):
                 data=_PayloadData(cursor, file, member),
             )
             for link in held.pop(file.index, []):
-                yield self._link(link, member)
+                yield self._link(package, link, (file, member))
+
+    def _walk_payload(
+        self, payload: ForwardStream, package: _Package, cursor: _Payload
+    ) -> Iterator[MemberSpan]:
+        """The members in the order the payload stores them, each with the data that
+        follows its entry.
+
+        A file of a hard-link set whose entry is empty waits for the one that carries
+        the set's data; in a set of empty files, the first entry is the file. One stored
+        with data of its own is a file of its own. A package with no inode numbers in
+        its header (rpm before 2.4) tells its sets only by those of the CPIO entries.
+        """
+        seen: set[int] = set()
+        # Both by the set: its first file, or the CPIO entries' device and inode.
+        held: dict[int | bytes, list[tuple[_File, ArchiveMember]]] = {}
+        carriers: dict[int | bytes, tuple[_File, ArchiveMember]] = {}
+        while True:
+            file, size, linked = self._next_entry(payload, package)
+            if file is None:
+                break
+            if file.flags & RPMFILE_GHOST or file.index in seen:
+                payload.skip(size)
+                continue
+            seen.add(file.index)
+            member = self._member(package, file)
+            if member.type is not MemberType.FILE:
+                expected = self._expected_size(file)
+                if size != expected:
+                    raise _wrong_size(file, size, expected)
+                if member.type is MemberType.SYMLINK:
+                    cursor.compare_target(file, size)
+                yield MemberSpan(member)
+                continue
+            if package.has_inodes:
+                links = file.links[0] if file.links else None
+            else:
+                links = linked
+            # In a set of empty files, the first entry stands for the data.
+            if links is not None and size == 0 and (file.size or links in carriers):
+                if links in carriers:
+                    yield self._link(package, (file, member), carriers[links])
+                else:
+                    self._context.hold(member, reason=_HELD)
+                    held.setdefault(links, []).append((file, member))
+                continue
+            if size != file.size:
+                raise _wrong_size(file, size, file.size)
+            self._report_unchecked(package, file, member)
+            yield MemberSpan(member, size, digests=self._digests(package, file))
+            if links is not None:
+                carriers.setdefault(links, (file, member))
+                for link in held.pop(links, []):
+                    yield self._link(package, link, (file, member))
+        for file in package.files:
+            if file.index not in seen and not file.flags & RPMFILE_GHOST:
+                raise CorruptionError(
+                    f"RPM payload has no entry for {_shown(file.raw_name)}"
+                )
+        for waiting in held.values():
+            raise CorruptionError(
+                f"RPM payload holds no data for {_shown(waiting[0][0].raw_name)}"
+            )
 
     def _read_package(self, stream: ForwardStream) -> _Package:
         """Read the lead and both headers, leaving the stream at the payload."""
@@ -541,6 +616,9 @@ class RpmReader(SequentialReader):
                 + (" (a delta RPM)" if payload_format == b"drpm" else "")
             )
         compressor_name = header.string(TAG_PAYLOADCOMPRESSOR)
+        if payload_format is None and compressor_name is None:
+            # rpm 3.0.4 and older name neither, and their payloads are gzip.
+            compressor_name = b"gzip"
         compressor = unread = None
         if compressor_name not in (None, b"identity", b"ufdio"):
             compressor = _COMPRESSORS.get(compressor_name)
@@ -562,8 +640,13 @@ class RpmReader(SequentialReader):
             _DIGESTS.get(algorithm),
             digests,
             *columns,
+            has_inodes=TAG_FILEINODES in header and TAG_FILEDEVICES in header,
         )
-        package.order = _write_order(files)
+        if unread is not None or _order_is_known(header):
+            package.order = _write_order(files)
+        else:
+            # The members come from the payload, so listing them decodes it.
+            self.data_on_demand = False
         return package
 
     def _describe(
@@ -766,10 +849,11 @@ class RpmReader(SequentialReader):
 
     def _next_entry(
         self, payload: ForwardStream, package: _Package
-    ) -> tuple[_File | None, int]:
-        """The file the next payload entry stores, and the size its entry gives (the
-        header's for a stripped entry), which the caller checks against the header's;
-        ``(None, 0)`` at the trailer."""
+    ) -> tuple[_File | None, int, bytes | None]:
+        """The file the next payload entry stores, the size its entry gives (the
+        header's for a stripped entry), which the caller checks against the header's,
+        and the device and inode of an entry with more than one link;
+        ``(None, 0, None)`` at the trailer."""
         payload.skip(-(payload.offset - package.base) % 4)
         offset = payload.offset
         magic = payload.read_exact(6)
@@ -781,14 +865,14 @@ class RpmReader(SequentialReader):
             # rpmcpioHeaderRead: an index of -1 is RPMERR_ITER_END). rpm 4.18 and 6.0
             # write the newc trailer after a stripped payload too, and read either.
             if index == 0xFFFFFFFF:
-                return None, 0
+                return None, 0, None
             if index >= len(package.files):
                 raise CorruptionError(
                     f"RPM payload entry at offset {offset} names file {index} of "
                     f"{len(package.files)}"
                 )
             file = package.files[index]
-            return file, self._expected_size(file)
+            return file, self._expected_size(file), None
         if magic not in (_NEWC, _CRC):
             raise CorruptionError(f"No RPM payload entry at offset {offset}")
         raw = payload.read_exact(8 * _NEWC_FIELDS)
@@ -806,7 +890,7 @@ class RpmReader(SequentialReader):
         name = name[:-1]
         payload.skip(-(payload.offset - package.base) % 4)
         if name == TRAILER:
-            return None, 0
+            return None, 0, None
         # rpm writes "./usr/bin/x" for "/usr/bin/x" (or "usr/bin/x" with
         # %_noPayloadPrefix); rpmfilesFindOFN looks the header name up.
         # A source package's names are relative, and stored as they are.
@@ -819,7 +903,9 @@ class RpmReader(SequentialReader):
                 f"RPM payload entry at offset {offset} stores {_shown(name)}, which the "
                 "header does not list"
             )
-        return package.files[index], size
+        # ino, mode, uid, gid, nlink, mtime, filesize, devmajor, devminor, ...
+        linked = _hex(raw[32:40], "nlink", offset) > 1
+        return package.files[index], size, raw[:8] + raw[56:72] if linked else None
 
     @staticmethod
     def _expected_size(file: _File) -> int:
@@ -832,8 +918,25 @@ class RpmReader(SequentialReader):
         return 0
 
     @staticmethod
-    def _link(member: ArchiveMember, data: ArchiveMember) -> MemberSpan:
-        """Turn ``member`` into a hard link to ``data``, the member with the bytes."""
+    def _link(
+        package: _Package,
+        link: tuple[_File, ArchiveMember],
+        carrier: tuple[_File, ArchiveMember],
+    ) -> MemberSpan:
+        """Turn the member of ``link`` into a hard link to that of ``carrier``, which has
+        the bytes. The header must describe one file in both: nothing checks a link's
+        own size and digest when it is read."""
+        file, member = link
+        data_file, data = carrier
+        digests = package.digests
+        if file.size != data_file.size or (
+            digests is not None
+            and digests[file.index].lower() != digests[data_file.index].lower()
+        ):
+            raise CorruptionError(
+                f"RPM hard link {_shown(file.raw_name)} has another size or digest in "
+                f"the header than {_shown(data_file.raw_name)}, which holds its data"
+            )
         member.type = MemberType.HARDLINK
         member.link_target = data.name
         member.size = None
@@ -845,7 +948,8 @@ class RpmReader(SequentialReader):
         """Report a read of a file whose stored digest is of an algorithm archivey
         does not have, so nothing checks its data. At the read, where XAR and Debian
         packages report at the listing: a package can hold thousands of files, and
-        nothing is unchecked until its bytes are read."""
+        nothing is unchecked until its bytes are read. A walk of the payload
+        (:meth:`_walk_payload`) reads them to list, so there it is at the listing."""
         if (
             package.digest_algorithm is not None
             or package.digests is None
@@ -948,7 +1052,7 @@ class _Payload:
             if self._pending is None:
                 if self._ended:
                     raise self._missing(file)
-                found, size = reader._next_entry(payload, self._package)
+                found, size, _ = reader._next_entry(payload, self._package)
                 if found is None:
                     self._ended = True
                     raise self._missing(file)
@@ -970,19 +1074,16 @@ class _Payload:
             if not found.flags & RPMFILE_GHOST and size != expected:
                 # rpm reads the header's size (iterReadArchiveNext), so for rpm every
                 # entry after this one is out of place: the payload is damaged here.
-                raise CorruptionError(
-                    f"RPM payload entry for {_shown(found.raw_name)} gives {size} "
-                    f"bytes; the header gives {expected}"
-                )
+                raise _wrong_size(found, size, expected)
             self._pending = None
             if found is file:
                 return size
             if found.mode & _S_IFMT == _S_IFLNK and not found.flags & RPMFILE_GHOST:
-                self._compare_target(found, size)
+                self.compare_target(found, size)
                 continue
             self._skip(size)
 
-    def _compare_target(self, file: _File, size: int) -> None:
+    def compare_target(self, file: _File, size: int) -> None:
         """Move past a symlink's payload entry, of ``size`` bytes, and report it when
         it stores another target than the header, whose target the member keeps
         (``FILELINKTOS``, as rpm installs it)."""
@@ -1042,33 +1143,33 @@ class _Payload:
         )
 
 
+def _wrong_size(file: _File, size: int, expected: int) -> CorruptionError:
+    return CorruptionError(
+        f"RPM payload entry for {_shown(file.raw_name)} gives {size} bytes; the header "
+        f"gives {expected}"
+    )
+
+
 class _MemberDamage(CorruptionError):
     """Damage that fails one member's read and leaves the payload readable."""
 
 
-class _PayloadData(io.RawIOBase):
+class _PayloadData(ReadStream):
     """A file's data, found in the payload when first read (:class:`_Payload`)."""
 
     def __init__(self, cursor: _Payload, file: _File, member: ArchiveMember) -> None:
+        super().__init__()
         self._cursor = cursor
         self.file = file
         self.member = member
         self._started = False
 
     @override
-    def readable(self) -> bool:
-        return True
-
-    @override
-    def readinto(self, buffer: Any) -> int:
-        if self.closed:
-            raise ValueError("I/O operation on closed file")
+    def read(self, n: int = -1, /) -> bytes:
         if not self._started:
             self._started = True
             self._cursor.find(self)
-        data = self._cursor.read(self, len(buffer))
-        buffer[: len(data)] = data
-        return len(data)
+        return self._cursor.read(self, n)
 
     @override
     def close(self) -> None:
@@ -1079,14 +1180,36 @@ class _PayloadData(io.RawIOBase):
         super().close()
 
 
+def _order_is_known(header: Header) -> bool:
+    """Whether the header tells the order of the payload's entries: whether rpm 4.12 or
+    later built the package.
+
+    An older one put hard links in an order that hangs on more than the header says: a
+    file that had another link when it was packaged goes with the hard links, though
+    the package holds no other (``saveHardLink``, ``lib/fsm.c``). The source packages of
+    rpm 2 follow no order the header has. A package that names no version, or one that
+    is not a version, whatever its type, is another builder's, unless ``PAYLOADFORMAT``,
+    which rpm 3.0.4 and older did not write, is missing too. ``rpm5.org``'s 5.x is a
+    fork of 4.4.
+    """
+    try:
+        text = header.string(TAG_RPMVERSION) or b""
+    except CorruptionError:
+        text = b""  # only the order hangs on it, so it is no reason to refuse
+    version = re.match(rb"(\d{1,4})\.(\d{1,4})", text)
+    if version is None:
+        return TAG_PAYLOADFORMAT in header
+    major, minor = int(version[1]), int(version[2])
+    return major != 5 and (major, minor) >= (4, 12)
+
+
 def _write_order(files: list[_File]) -> list[int]:
     """The files that are not ghosts, by index, in the order rpm writes their payload
     entries, each file's ``rank`` set to its place in it.
 
-    rpm 4.12 and later (``lib/rpmfi.c``, ``iterWriteArchiveNextFile``) and rpm 4.11
-    (``lib/fsm.c``, ``writeLinks``) both write every file that is not in a hard-link
-    set in header order, then each set, ordered by its first file, with its files in
-    header order and the data with the last.
+    rpm 4.12 and later (``lib/rpmfi.c``, ``iterWriteArchiveNextFile``) write every file
+    that is not in a hard-link set in header order, then each set, ordered by its first
+    file, with its files in header order and the data with the last.
     """
     order = [f.index for f in files if not f.links and not f.flags & RPMFILE_GHOST]
     for file in files:

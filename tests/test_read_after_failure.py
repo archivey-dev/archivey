@@ -587,6 +587,30 @@ def _in_its_own_thread(test: Callable[..., None]) -> Callable[..., None]:
     return run
 
 
+_PYPY = sys.implementation.name == "pypy"
+
+
+def _no_interrupt_here(frame: FrameType) -> bool:
+    """Whether a trace function must not raise at this line of ``frame``.
+
+    Under a finalizer (``__del__``, which PyPy runs at any line) a raise never reaches
+    the call under test: the interpreter reports it as unraisable and goes on.
+
+    PyPy 7.3.23 turns an exception that ``__exit__`` raises into ``TypeError: 'bytes'
+    object is not callable`` when the ``with`` block is left by a ``return`` of some
+    shapes (``DecompressorStream._read`` has one). That is the interpreter's fault,
+    with or without a trace function, so no line of an ``__exit__`` is taken there.
+    """
+    if _PYPY and frame.f_code.co_name == "__exit__":
+        return True
+    at: FrameType | None = frame
+    while at is not None:
+        if at.f_code.co_name == "__del__":
+            return True
+        at = at.f_back
+    return False
+
+
 @contextmanager
 def _interrupt_at(line: int) -> Iterator[list[int]]:
     """Raise :class:`_Interrupt` before the ``line``-th line of the decompressor
@@ -597,6 +621,8 @@ def _interrupt_at(line: int) -> Iterator[list[int]]:
         if frame.f_code.co_filename != module:
             return None
         if event == "line":
+            if _no_interrupt_here(frame):
+                return each_line
             ran[0] += 1
             if ran[0] == line:
                 raise _Interrupt
@@ -703,6 +729,8 @@ def _interrupt_in(module: ModuleType, line: int) -> Iterator[list[int]]:
         if event == "line":
             text = linecache.getline(path, frame.f_lineno).strip()
             if text.startswith("with ") or "lock" in text.lower():
+                return each_line
+            if _no_interrupt_here(frame):
                 return each_line
             ran[0] += 1
             if ran[0] == line:
@@ -1295,6 +1323,8 @@ def _interrupt_anywhere(line: int) -> Iterator[tuple[list[int], list[str]]]:
         if event == "line":
             text = linecache.getline(path, frame.f_lineno).strip()
             if text.startswith("with ") or "lock" in text.lower():
+                return each_line
+            if _no_interrupt_here(frame):
                 return each_line
             ran[0] += 1
             if ran[0] == line:

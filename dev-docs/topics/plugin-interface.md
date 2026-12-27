@@ -52,7 +52,9 @@ the name of a constant (`seven_z`).
 adapter knows where each member's data starts. Decoded data (`MemberSpan.data`) does.
 The walk that reached a member is kept idle, and carries on when the next member is
 further on. With `data_on_demand`, the listing comes from a header, a stream that nobody
-read is closed instead of drained, and a second walk repeats none of the reports.
+read is closed instead of drained, and a second walk repeats none of the reports. The
+adapter reads the flag after the walk's first step, so a reader can set it on itself
+once it has read the header, as the RPM reader does for old packages.
 
 ## 2. An archive inside the archive
 

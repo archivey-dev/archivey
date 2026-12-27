@@ -25,10 +25,10 @@ import io
 import typing
 from collections.abc import Callable
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, BinaryIO
+from typing import TYPE_CHECKING, BinaryIO, cast
 
 from archivey.exceptions import CorruptionError, UnsupportedFeatureError
-from archivey.formats import ReaderSource
+from archivey.formats import ReaderSource, read_at_stream
 from archivey_disk_images import ISO
 
 # ``typing.override`` (Python 3.12) where there is one. A format written outside
@@ -37,9 +37,6 @@ if TYPE_CHECKING:
     from typing_extensions import override
 else:
     override = getattr(typing, "override", lambda method: method)
-
-if TYPE_CHECKING:
-    from _typeshed import WriteableBuffer
 
 RAW_SECTOR_SYNC = b"\x00" + b"\xff" * 10 + b"\x00"
 """The 12 bytes that open every sector of a raw dump. A plain ``.iso`` never starts
@@ -228,73 +225,29 @@ class _SectorChecker:
 _Loader = Callable[[int, int], bytes]
 
 
-class _CookedView(io.RawIOBase):
-    """``length`` bytes of user data from cooked offset ``start``, as a stream."""
+class _CookedRuns:
+    """The user data from cooked offset ``start`` up to ``end``, read a run of
+    sectors at a time: :meth:`read_at` is what ``read_at_stream`` reads."""
 
-    def __init__(
-        self, load: _Loader, size: int, start: int, length: int | None
-    ) -> None:
-        super().__init__()
+    def __init__(self, load: _Loader, start: int, end: int) -> None:
         self._load_run = load
-        self._start = min(start, size)
-        end = size if length is None else min(size, self._start + max(0, length))
-        self._length = end - self._start
-        self._pos = 0
+        self._start = start
+        self._end = end
         # The user data of a run of sectors, back to back, from cooked _cache_at.
         self._cache_at = 0
         self._cache = b""
 
-    @override
-    def readable(self) -> bool:
-        return True
-
-    @override
-    def seekable(self) -> bool:
-        return True
-
-    @override
-    def tell(self) -> int:
-        return self._pos
-
-    @override
-    def seek(self, offset: int, whence: int = io.SEEK_SET) -> int:
-        if whence == io.SEEK_SET:
-            pos = offset
-        elif whence == io.SEEK_CUR:
-            pos = self._pos + offset
-        elif whence == io.SEEK_END:
-            pos = self._length + offset
-        else:
-            raise ValueError(f"invalid whence ({whence})")
-        if pos < 0:
-            raise ValueError(f"negative seek position {pos}")
-        self._pos = pos
-        return pos
-
-    def _load(self, sector: int) -> None:
-        last = (self._start + self._length - 1) // USER_DATA_SIZE + 1
-        self._cache = self._load_run(sector, max(sector + 1, last))
-        self._cache_at = sector * USER_DATA_SIZE
-
-    @override
-    def readinto(self, buffer: WriteableBuffer, /) -> int:
-        # Released before the return: the caller may resize ``buffer`` next, which PyPy
-        # refuses while a dropped view waits for a collection.
-        with memoryview(buffer) as outer, outer.cast("B") as target:
-            want = min(len(target), self._length - self._pos)
-            if want <= 0:
-                return 0
-            at = self._start + self._pos
-            if not self._cache_at <= at < self._cache_at + len(self._cache):
-                self._load(at // USER_DATA_SIZE)
-            inner = at - self._cache_at
-            chunk = self._cache[inner : inner + want]
-            if not chunk:
-                return 0
-            n = len(chunk)
-            target[:n] = chunk
-            self._pos += n
-            return n
+    def read_at(self, offset: int, n: int) -> bytes:
+        """Up to ``n`` bytes from ``offset`` past the start: what the run of sectors
+        that holds it has."""
+        at = self._start + offset
+        if not self._cache_at <= at < self._cache_at + len(self._cache):
+            sector = at // USER_DATA_SIZE
+            last = (self._end - 1) // USER_DATA_SIZE + 1
+            self._cache = self._load_run(sector, max(sector + 1, last))
+            self._cache_at = sector * USER_DATA_SIZE
+        inner = at - self._cache_at
+        return self._cache[inner : inner + n]
 
 
 class CookedSource(ReaderSource):
@@ -384,8 +337,12 @@ def cooked_access(
     that ``load`` reads sector by sector."""
 
     def view(start: int, length: int | None) -> BinaryIO:
+        start = min(start, size)
+        end = size if length is None else min(size, start + max(0, length))
+        runs = _CookedRuns(load, start, end)
         return io.BufferedReader(  # type: ignore[return-value]
-            _CookedView(load, size, start, length), buffer_size=USER_DATA_SIZE
+            cast(io.RawIOBase, read_at_stream(runs.read_at, end - start)),
+            buffer_size=USER_DATA_SIZE,
         )
 
     def read_at(offset: int, n: int) -> bytes:

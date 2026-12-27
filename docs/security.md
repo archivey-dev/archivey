@@ -96,8 +96,9 @@ to be malicious. It doesn't count on them to handle every input: when one fails,
   to more than 800 times its compressed size raises `ResourceLimitError` from the read that crosses
   the limit, and so do the reads of one reader together past 800 times the archive's size. When
   archivey doesn't know the archive's size (a pipe, or a seekable stream that doesn't report one),
-  that second check divides by the bytes read from it so far. A `read()` stops there rather than
-  first holding the whole member in memory.
+  that second check divides by the bytes read from it so far. So does the first, for a member of a
+  piped ZIP that records its size after its data, until all of that data has arrived. A `read()`
+  stops there rather than first holding the whole member in memory.
 
   A container inside a compression stream (a `.tar.gz`, a format handler's
   `.cpio.xz`) is held to it whenever it's decoded, listing included, since listing one decodes all
@@ -236,7 +237,11 @@ costs only the member being read:
   and places that can't start processes. A damaged or crafted PPMd member can crash your process
   when pyppmd decodes it, and so can a crafted `.bz3` file; rapidgzip isn't used.
 
-AES decryption and checksums always run in your process. A child that crashes raises
+A [plugin's](adding-a-format.md#a-native-decoder-library) native decoder follows this setting only
+if the plugin tells archivey about it. archivey can't see one that a plugin calls by itself, and
+that one runs in your process.
+
+AES and ZipCrypto decryption and checksums always run in your process. A child that crashes raises
 `CorruptionError`, and one killed from outside raises `ResourceUnavailableError` (SIGKILL, most
 often the out-of-memory killer) or `ReadError`. No setting limits how long a decoder takes; for that, see
 the time-limit recipe [above](#where-the-guarantees-stop).

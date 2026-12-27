@@ -78,7 +78,8 @@ with (
     archive.add_members(reader)
 ```
 
-`add_members` takes any archive archivey can read. It takes `members` and `filter`, which work as in
+`add_members` takes any archive archivey can read, except a ZIP opened with `open_pipe`, unless it
+was opened with `allow_temp_copy=True`. It takes `members` and `filter`, which work as in
 [`extract_all`](extracting.md#extracting-all-or-some-members). Names are kept exactly as they are.
 An unsafe or repeated one is [reported](#what-was-left-out).
 

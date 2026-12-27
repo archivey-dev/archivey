@@ -51,20 +51,20 @@ cases.
 | Guarantee | Why |
 | --- | --- |
 | Binary and source packages with an RPM 3, 4 or 6 header, a newc or stripped CPIO payload, and a gzip, bzip2, xz, LZMA or Zstandard payload compressor, or none, are read. A Zstandard payload needs what a `.zst` file needs (`[recommended]` before Python 3.14) | These are the packages rpm writes and has written (§3, `docs/formats.md`). RPM 6 writes the stripped form for every package, so a reader of newc alone would miss every new package |
-| A package lists one member per file of its main header that is not a `%ghost`, read from the lead and the two headers alone: listing reads no payload byte, and `cost.listing_cost` is `INDEXED` | The header is what `rpm` installs, so the listing is the package as installed. A ghost is never stored (§1). Listing a package costs two headers, however large its payload |
+| A package lists one member per file of its main header that is not a `%ghost`, read from the lead and the two headers alone: listing reads no payload byte, and `cost.listing_cost` is `INDEXED`. A package built by an rpm before 4.12 is the exception: its listing reads the payload, with `REQUIRES_DECOMPRESSION`, or `REQUIRES_SCANNING` when it has no compressor (§2.2, "Older packages") | The header is what `rpm` installs, so the listing is the package as installed. A ghost is never stored (§1). Listing a package costs two headers, however large its payload. The header of an older package does not say in which order its payload stores the files (§1) |
 | A member is named as the payload stores it, relative (`usr/bin/x` for `/usr/bin/x`), and `raw_name` is the header's name. Its type, mode, size, modification time, owner names (`uname`, `gname`; `uid` and `gid` are `None`) and link target come from the header | This is what `rpm2cpio \| cpio -i` extracts, so extraction's default policy does not block every name (§6). The header carries no numeric owners |
-| Members come in the order rpm writes the payload (§1), so `stream_members()` and `extract_all()` decode it once, front to back. `cost.access_cost` is `SOLID` for a compressed payload and `DIRECT` for one with no compressor | A pass over a solid payload must not decode it more than once. The cost receipt tells a caller which access pattern is cheap (DR-10) |
-| In a hard-link set (regular files sharing `FILEDEVICES` and `FILEINODES`), the last file in header order is the `FILE` and the others are `HARDLINK` members to it, listed after it | rpm stores the set's data with its last file (§1), and a hard link points back to a member already listed, as in every format |
+| Members come in the order rpm writes the payload (§1), or in an older package stores it, so `stream_members()` and `extract_all()` decode it once, front to back. `cost.access_cost` is `SOLID` for a compressed payload and `DIRECT` for one with no compressor | A pass over a solid payload must not decode it more than once. The cost receipt tells a caller which access pattern is cheap (DR-10) |
+| In a hard-link set (regular files sharing `FILEDEVICES` and `FILEINODES`), the last file in header order is the `FILE` and the others are `HARDLINK` members to it, listed after it. In a package built by an rpm before 4.12, the `FILE` is the set's first entry with data (its first entry when the files are empty), an entry with data of its own is a `FILE` too, and in a package with no `FILEINODES` the sets come from the CPIO entries' inode numbers (§2.2, "Older packages"). A `HARDLINK` whose size or digest in the header differs from that of the file holding its data raises `CorruptionError` when the listing reaches it | rpm stores the set's data with its last file (§1), but older versions put it elsewhere, and a hard link points back to a member already listed, as in every format. Nothing checks a link's own size and digest at a read, so they must be its target's (DR-1) |
 | A package can be read forward-only: from a file, a seekable stream or a pipe (`open_pipe()`). This promises the capability, not that every operation makes exactly one pass | Packages come from mirrors and build steps as streams. The header lists every file before the payload, so nothing later is needed to list a member |
 | `ArchiveInfo.format_version` is `"6"` when the header stores `RPMFORMAT`, else `"4"` for a header with an immutable region (tag 63), else `"3"` | This is rpm's own rule, so a caller can tell an RPM 6 package, which older tools refuse (§3), without parsing the header |
-| `ArchiveInfo.extra` has `rpm.name`, `rpm.version`, `rpm.release`, `rpm.arch`, `rpm.source` (no `SOURCERPM` tag), `rpm.signed` (the signature header holds a signature, §2.2), `rpm.payload_compressor` (`"none"` when the tag is absent) and `rpm.epoch` when the header sets one, from the open | A caller can name the package and see how it was built without parsing the header. The open reads the header anyway, so the keys cost nothing (DR-15b) |
+| `ArchiveInfo.extra` has `rpm.name`, `rpm.version`, `rpm.release`, `rpm.arch`, `rpm.source` (no `SOURCERPM` tag), `rpm.signed` (the signature header holds a signature, §2.2), `rpm.payload_compressor` (`"none"` when the tag is absent, `"gzip"` when `PAYLOADFORMAT` is absent too) and `rpm.epoch` when the header sets one, from the open | A caller can name the package and see how it was built without parsing the header. The open reads the header anyway, so the keys cost nothing (DR-15b) |
 
 **Checksums**
 
 | Guarantee | Why |
 | --- | --- |
 | Each digest of the main header that the signature header stores, SHA-256 (tag 273) and SHA-1 (tag 269), is checked at the open, before any member is listed, from a file and from a pipe. A mismatch, or a digest that is not hexadecimal, raises `CorruptionError` naming the first that differs, SHA-256 before SHA-1. A package that stores neither is read unchecked | The member list comes from the header, and no member read checks names, modes, owners or link targets. The digests catch damage, not tampering: they are not signed, and signatures are not checked (§6) |
-| A regular file's digest from `FILEDIGESTS`, in the algorithm `FILEDIGESTALGO` names (MD5 when absent), is checked on a full read. A mismatch raises `CorruptionError`; a match sets `verified` to `Verification.CHECKSUM`. The listing gives the digest in `member.hashes`. Archivey reads MD5, SHA-1, SHA-224, SHA-256, SHA-384 and SHA-512; under any other algorithm id the file is unchecked and has no digest in `member.hashes`, and each read of it reports `DIGEST_UNVERIFIABLE` | Bytes that differ from the package's own record must not pass as the file (DR-1). An algorithm that archivey does not have cannot be checked, which is not damage (DR-4), but bytes that reach the caller unchecked are reported, as in XAR and Debian packages, though here at the read rather than at the listing: nothing is unchecked until its bytes are read, and a package can hold thousands of files (DR-1; maintainer, 2026-12-23) |
+| A regular file's digest from `FILEDIGESTS`, in the algorithm `FILEDIGESTALGO` names (MD5 when absent), is checked on a full read. A mismatch raises `CorruptionError`; a match sets `verified` to `Verification.CHECKSUM`. The listing gives the digest in `member.hashes`. Archivey reads MD5, SHA-1, SHA-224, SHA-256, SHA-384 and SHA-512; under any other algorithm id the file is unchecked and has no digest in `member.hashes`, and each read of it reports `DIGEST_UNVERIFIABLE`. In a package built by an rpm before 4.12, the listing reports it for each such file, since it reads their bytes | Bytes that differ from the package's own record must not pass as the file (DR-1). An algorithm that archivey does not have cannot be checked, which is not damage (DR-4), but bytes that reach the caller unchecked are reported, as in XAR and Debian packages, though here at the read rather than at the listing: nothing is unchecked until its bytes are read, and a package can hold thousands of files (DR-1; maintainer, 2026-12-23). An older package's listing reads the bytes, so the report comes there (maintainer, 2026-12-27) |
 
 **Refusals and damage**
 
@@ -73,7 +73,7 @@ cases.
 | A lead version other than 3 or 4 and a payload format other than CPIO (`drpm` is a delta RPM) raise `UnsupportedFeatureError` at the open | Each is something archivey does not read, not damage (DR-4). RPM 6 packages carry lead version 4 |
 | A package whose payload compressor archivey has no codec for opens and lists. Reading a file's data raises `UnsupportedFeatureError` naming the compressor | The header names every file and is not compressed, so the caller sees the whole package and can tell "needs another tool" from damage (DR-2, DR-4; maintainer, 2026-12-23). An unknown method in a ZIP, 7z or ARJ archive does the same |
 | A main or signature header with bad magic, a repeated tag (but see §1, "Signed again"), an entry that starts outside the data store, a per-file array of the wrong length, or more entries or data than rpm's own bounds of 65 535 and 256 MiB raises `CorruptionError` at the open, before any member is listed. So does a tag the reader reads whose value runs past the data store or holds a string with no NUL; a tag it does not read is not checked | rpm refuses these headers too (DR-6). The listing comes from the header, so a value the reader reads must be whole before it is trusted |
-| Damage to the payload is found only when a member's data is read: the listing is unaffected. A file the payload lacks where rpm's order puts it raises `CorruptionError` for that file alone, and the later files read. [Payload rules](#payload-rules) has the exact conditions | Listing never reads the payload (accepted in §6). A missing file says nothing about the files after it, so they stay readable (DR-2) |
+| Damage to the payload is found only when a member's data is read: the listing is unaffected. A file the payload lacks where rpm's order puts it raises `CorruptionError` for that file alone, and the later files read. [Payload rules](#payload-rules) has the exact conditions. In an older package the listing meets the damage, after the members before it | Listing never reads the payload (accepted in §6). A missing file says nothing about the files after it, so they stay readable (DR-2) |
 | A symlink whose payload entry stores another target than `FILELINKTOS` keeps the header's target, and is reported as `MEMBER_HEADER_AMBIGUOUS` (`ambiguity="copies_differ"`, `field="FILELINKTOS"`) once per reader, when a read of a later file passes the entry. `STRICT` raises it in that read | rpm installs the header's target, which the header digests cover; `rpm2cpio \| cpio -i` makes the payload's. No writer makes the two differ, and tools resolve it differently, so the caller is told (§6) |
 
 **Limits**
@@ -110,10 +110,15 @@ cases.
 - **Hard links:** regular, non-ghost files that share `FILEDEVICES` and `FILEINODES`.
   rpm writes their entries together, and only the set's last file in header order
   carries the data.
-- **Entry order.** rpm writes every file that is not in a hard-link set in header order,
-  then each set, ordered by its first file, with its files in header order: rpm 4.12 and
-  later in `lib/rpmfi.c` (`iterWriteArchiveNextFile`), rpm 4.11 in `lib/fsm.c`
-  (`writeLinks`). rpm reads the entries in any order.
+- **Entry order.** rpm 4.12 and later (`iterWriteArchiveNextFile`, `lib/rpmfi.c`) write
+  every file that is not in a hard-link set in header order, then each set, ordered by
+  its first file, with its files in header order. rpm reads the entries in any order.
+- **Entry order before rpm 4.12.** The header does not tell it. rpm 4.0.3 to 4.11
+  (`saveHardLink`, `lib/fsm.c`) put at the end every file that had more than one link
+  when it was packaged, though the package holds no other link of it: in CentOS 7's
+  binutils that is `ld.gold`. Before 4.10 the sets came last one first. rpm 4.0.2 and
+  older wrote a set where its last file came, and source packages of rpm 2 follow no
+  order the header has.
 - **A symlink's target is its entry's data**, and also in `FILELINKTOS`.
 
 ## 2. The pipeline here
@@ -131,14 +136,15 @@ same way, so the check is the same in both.
 
 The walk then hands the rest of the file to `ForwardStream.decompress()` with the codec
 `PAYLOADCOMPRESSOR` names, which decodes nothing yet. With no such tag the payload is
-read uncompressed: rpm's `ufdio` writes none. A compressor archivey has no codec for is
-not decoded either: the walk still yields every member, and each file's read raises
-`UnsupportedFeatureError` before it reads the payload (Refusals and damage). The walk
-then yields every member from the header, in the order rpm writes the entries (§1),
-before any payload byte is read: the reader sets `SequentialReader.data_on_demand`, and
-each `FILE` member's `MemberSpan.data` finds the file's entry in the payload only when
-it is read (§2.3). Listing an RPM is reading its two headers. The member's metadata
-comes from the header, as `rpm` installs it.
+read uncompressed: rpm's `ufdio` writes none. With no `PAYLOADFORMAT` either, the
+package is from rpm 3.0.4 or older, which wrote neither, and the payload is gzip. A
+compressor archivey has no codec for is not decoded either: the walk still yields every
+member, and each file's read raises `UnsupportedFeatureError` before it reads the
+payload (Refusals and damage). The walk then yields every member from the header, in the
+order rpm writes the entries (§1), before any payload byte is read: the reader sets
+`SequentialReader.data_on_demand`, and each `FILE` member's `MemberSpan.data` finds the
+file's entry in the payload only when it is read (§2.3). Listing an RPM is reading its
+two headers. The member's metadata comes from the header, as `rpm` installs it.
 
 Members are named as the payload stores them, `./usr/bin/x`, so `usr/bin/x` once
 normalized: what `rpm2cpio | cpio -i` extracts, relative to the directory given. The
@@ -154,6 +160,16 @@ Hard links: the set's earlier files are held (`ReaderContext.hold()`, counted to
 listing's limits), and the set's last file, which carries the data, is yielded as the
 `FILE` with the held ones as `HARDLINK` members to it after it. A symlink's target is
 the header's (Guarantees, Refusals and damage).
+
+**Older packages.** When `RPMVERSION` is below 4.12, or is 5.x (rpm5.org's), the walk
+lists the members as it reads the payload (`_walk_payload`), each with its entry's data,
+and sets its own `data_on_demand` to false before it yields the first, so the cost
+receipt is right from the open. The metadata still comes from the header. A package that
+names no version, or one that is not a version, is another builder's and lists from the
+header, unless it has no `PAYLOADFORMAT`. A hard link with an empty entry is held until
+the set's data comes; in a set of empty files the first entry is the `FILE`. A package
+with no `FILEINODES` (before rpm 2.4) has its sets told by the inode numbers of the CPIO
+entries. The entries' numbers are not used when the header has its own.
 
 `ArchiveInfo`:
 
@@ -281,7 +297,8 @@ surface is memory a header can ask for:
 | Names are relative (`usr/bin/x`) where `rpm -qpl` prints `/usr/bin/x` | **archivey** | What `rpm2cpio \| cpio -i` extracts; `raw_name` keeps the header's (§2.2, §6) |
 | A hard-linked file lists under its last name | **format** | The data comes with the set's last file (§1, §2.2) |
 | A `%ghost` file is not listed | **format** | It is never stored (§1) |
-| A package whose payload has no compressor tag but is gzip raises `CorruptionError` | **archivey** | §7 |
+| Listing a package of CentOS 7 or older takes as long as decompressing it | **format** | Its header does not tell the payload's order (§1) |
+| A package with neither `PAYLOADFORMAT` nor `PAYLOADCOMPRESSOR` whose payload is not gzip raises `CorruptionError`; rpm reads it | **archivey** | rpm 3.0.4 and older name neither and write gzip (§2.2). No writer of the other kind is known |
 | `rpm.signed` is true for a package whose signature does not verify | **archivey** | Signatures are reported, not checked (§6) |
 
 ## 6. Decisions
@@ -306,7 +323,10 @@ surface is memory a header can ask for:
   rpm installs and what the header digests cover, so listing needs nothing else, and
   `list` costs two headers. What this gives up, accepted by the maintainer: a file the
   payload lacks (rpm's `RPMERR_MISSING_FILE`) or a damaged payload is found only when
-  data is read, and fails that read (§2.3), not the listing.
+  data is read, and fails that read (§2.3), not the listing. Packages from before rpm
+  4.12 are the exception (§2.2; maintainer, 2026-12-27), and list more slowly: from the
+  header alone, files of CentOS 6 and 7's glibc-common and CentOS 7's binutils were
+  taken for missing in an extraction.
 - **A symlink's two targets that differ are reported, not refused** (maintainer,
   2026-11-12). The member keeps `FILELINKTOS`, which rpm installs and the header
   digests cover; `rpm2cpio | cpio -i` makes the payload's. The report is
@@ -329,10 +349,6 @@ surface is memory a header can ask for:
   the compressed and the uncompressed payload as a whole, including bytes no member
   reads. Checking them needs a hook in `archivey.formats` for a check that spans the
   payload; tracked internally.
-- **A payload with no compressor tag that is gzip.** rpm opens such a payload with
-  `gzdio`, which reads plain bytes too; only packages from rpm 3 and older have it. The
-  walk cannot look at the payload's first bytes and then hand them to a codec, so it reads
-  it uncompressed.
 
 ## 8. Verify
 

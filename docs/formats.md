@@ -435,6 +435,8 @@ need `[recommended]`. Where a call takes a format, use `archivey_package_formats
   compression archivey can't decode opens and lists, and reading a file raises it.
 - **Listing** comes from the header alone, so nothing is decompressed until you read a member.
   Members are named as `rpm2cpio | cpio -i` extracts them: `usr/bin/tool` for `/usr/bin/tool`.
+  The exception is a package built before rpm 4.12 (CentOS 7 and older): its header doesn't say
+  how the payload is ordered, so listing it reads the whole payload.
 - **Reading:** one compression stream holds every file. Members are listed in the order the
   payload stores them, so `stream_members()` and `extract_all()` read it once, front to back;
   opening members out of order decodes the files before them again.
@@ -736,8 +738,9 @@ one that can seek included, so the lists below hold for the function, not for th
 Whether a format can be read that way depends on where it keeps what archivey needs.
 
 - **Can be read from a pipe:** TAR and compressed TAR, CPIO, ar, Debian packages, RPM, makeself,
-  and every single-file compressor.
-- **Need a source that can seek:** ZIP, RAR, 7z, ISO 9660, SquashFS, DMG, XAR and macOS installer
+  and every single-file compressor. ZIP too, but in the loop its members have [no type, permissions
+  or comment](reading.md#a-zip-from-a-pipe), and `extract_all` needs a copy.
+- **Need a source that can seek:** RAR, 7z, ISO 9660, SquashFS, DMG, XAR and macOS installer
   packages, CAB, LHA and ARJ. Opening one with `open_pipe` raises `StreamNotSeekableError`, unless
   you pass `allow_temp_copy=True`, which reads it from [a temporary
   copy](reading.md#a-temporary-copy).
@@ -747,6 +750,15 @@ Some formats behave differently from a pipe:
 - **TAR** reads up to 1 MiB past the end of the archive (4 MiB through gzip, bzip2, xz, zstd, LZ4,
   lzip or zlib) to check for trailing data, so the listing ends only when the sender closes the
   pipe.
+- **ZIP** members are complete only after the loop, and links have no `link_target` even then. A
+  name written with backslashes becomes one with `/` at that point too. The index at the end must
+  agree with what was read: one that leaves out, renames or contradicts a member raises
+  `CorruptionError` at the end of the loop, where a file is read by its index. Of several passwords,
+  the first that passes the member's quick check is used. A member whose size comes after its data
+  can't be read when it uses WinZip AES, PPMd, Shrink, Reduce or Implode, or LZMA with no end
+  marker. A compressed member of that kind is decompressed even when you skip it, because only that
+  shows where it really ends. When it's damaged, goes over a limit or uses a method archivey can't
+  read, the loop ends there with that error. `allow_temp_copy=True` has none of these limits.
 - **Compressed files** are decoded from what has arrived. bzip2 and bzip3 decode only whole blocks
   (about 900 kB, and 16 MiB by default), mozlz4 decodes only once the whole file has arrived, and
   `open_pipe` on a file of a few KiB waits for the pipe to close. Close the sending side when
