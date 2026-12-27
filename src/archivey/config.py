@@ -852,6 +852,9 @@ class SpoolLimits:
     from and ``unrar`` needs for an explicit list of volumes it would not find by name,
     are copied there when the system can make neither a symlink nor a hard link.
 
+    ``open_pipe(allow_temp_copy=True)`` copies a whole archive of any format that needs
+    to seek. ``unrar`` and ``unar`` then read a RAR from that copy, as from a path.
+
     Applied from the reader's open :attr:`ArchiveyConfig.spool_limits` for its lifetime.
     ``None`` on a field disables that guard. :attr:`UNLIMITED` disables it.
     """
@@ -1193,7 +1196,9 @@ class ArchiveyConfig:
     member takes another. Counts stay exact past the cap. A random-access member walk
     also keeps, until it ends, a record that a walk started over after a failure
     replays: the codes of the diagnostics emitted for the members it has built, and the
-    full diagnostics only for the member being typed. That record takes no slot.
+    full diagnostics only for the member being typed. That record takes no slot. The
+    first diagnostic of each ``DAMAGE`` code that the policy does not ignore takes none
+    either: it is kept whatever the cap, zero included, for ``VerifyReport.damage``.
     """
 
     formats: FormatPolicy = field(default_factory=FormatPolicy)

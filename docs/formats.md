@@ -763,8 +763,9 @@ Whether a format can be read that way depends on where it keeps what archivey ne
 - **Can be read from a pipe:** TAR and compressed TAR, CPIO, ar, Debian packages, RPM, makeself,
   and every single-file compressor.
 - **Need a source that can seek:** ZIP, RAR, 7z, ISO 9660, SquashFS, DMG, XAR and macOS installer
-  packages, CAB, LHA, ARJ and Zoo. Opening one with `open_pipe` raises `StreamNotSeekableError`.
-  Copy it to a file or an `io.BytesIO` first, and open that with `open_archive`.
+  packages, CAB, LHA, ARJ and Zoo. Opening one with `open_pipe` raises `StreamNotSeekableError`,
+  unless you pass `allow_temp_copy=True`, which reads it from [a temporary
+  copy](reading.md#a-temporary-copy).
 
 Some formats behave differently from a pipe:
 
@@ -776,8 +777,9 @@ Some formats behave differently from a pipe:
   `open_pipe` on a file of a few KiB waits for the pipe to close. Close the sending side when
   the file is done.
 - **Detection** sees only the start of a pipe. A `.dmg` isn't recognised, because its marker is at
-  the end. LZMA Alone, zlib and Brotli have no name to go by, so they need `format=`. An archive
-  behind other bytes is found only within the bytes that have arrived when detection runs.
+  the end, unless `allow_temp_copy=True` lets archivey look at a copy. LZMA Alone, zlib and Brotli
+  have no name to go by, so they need `format=`. An archive behind other bytes is found only within
+  the bytes that have arrived when detection runs.
 
 ## Self-extracting archives
 

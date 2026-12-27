@@ -20,7 +20,7 @@ from pathlib import Path
 import pytest
 
 import archivey
-from archivey import ExtractionPolicy, open_archive
+from archivey import DiagnosticCode, ExtractionPolicy, open_archive
 from archivey.cli.exit_codes import EXIT_OK
 from archivey.cli.main import main
 from archivey.exceptions import LinkTargetNotFoundError, LinkTargetNotFoundReason
@@ -437,6 +437,9 @@ def test_cli_extract_and_test_treat_a_targetless_link_as_before(
 ) -> None:
     archive = _zip_symlinks(tmp_path / "a.zip", {"empty": b"", "inside": b"f.txt"})
     assert main(["test", str(archive)]) == EXIT_OK
+    with archivey.open_archive(archive) as reader:
+        assert reader.verify_all().ok
+        assert reader.diagnostics.counts[DiagnosticCode.SYMLINK_TARGET_UNAVAILABLE]
     capsys.readouterr()
     assert main(["x", str(archive), "-d", str(tmp_path / "out")]) == EXIT_OK
     err = capsys.readouterr().err
