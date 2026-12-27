@@ -47,8 +47,9 @@ line. How to write the entry: see
 
 ### Performance
 
-- Opening an archive is faster, which shows with many small ones: about 0.45 ms instead
-  of 0.8 for a ZIP, and 1.3 ms instead of 1.7 for a `.tar.gz`.
+- Small files (64 KiB or less) of a ZIP or an uncompressed TAR are read in one step,
+  with the same checks as before. Reading 25,000 files of under 1 KB one by one takes
+  about a quarter of the time for a ZIP and half for a TAR.
 - Files of a `.tar.gz` opened out of order after a listing open faster without the
   `seekable` extra: a file of 256 KiB or less in about 1.5 ms instead of 2.5 to 4.5 ms.
   archivey now keeps its restart points at the starts of files. They take up to four
@@ -57,6 +58,8 @@ line. How to write the entry: see
   order, no longer decode everything before them each time: 20 files of a 100 MB installer
   in a random order went from 6.9 s to about 1.8 s (base64) and from 3.3 s to 0.7 s
   (encrypted). This needs archivey and `archivey-package-formats` from this release.
+- Opening an archive is faster, which shows with many small ones: about 0.45 ms instead
+  of 0.8 for a ZIP, and 1.3 ms instead of 1.7 for a `.tar.gz`.
 
 ## [0.7.0] - 2026-12-26
 
