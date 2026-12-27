@@ -15,13 +15,15 @@ from archivey.diagnostics import (
     DiagnosticCode,
     DiagnosticPolicy,
     DiagnosticSummary,
+    _validate_code_context,
+)
+from archivey.exceptions import ArchiveyUsageError
+from archivey.internal.diagnostic_contexts import (
     DirectoryDataContext,
     LinkDataContext,
     LocalHeaderContext,
     ScanRaceContext,
-    validate_code_context,
 )
-from archivey.exceptions import ArchiveyUsageError
 
 _MERGED = {
     "SCAN_DIRECTORY_VANISHED": "SCAN_ENTRY_VANISHED",
@@ -75,17 +77,17 @@ def test_the_merged_codes_keep_their_integrity_side() -> None:
     ids=lambda value: getattr(value, "name", getattr(value, "kind", "")),
 )
 def test_a_merged_code_takes_each_context_it_replaced(code, context) -> None:
-    validate_code_context(code, context)
+    _validate_code_context(code, context)
 
 
 def test_the_local_crc_code_stays_apart() -> None:
     with pytest.raises(ValueError, match="MEMBER_LOCAL_HEADER_DIFFERS requires field"):
-        validate_code_context(
+        _validate_code_context(
             DiagnosticCode.MEMBER_LOCAL_HEADER_DIFFERS,
             LocalHeaderContext(field="crc32"),
         )
     with pytest.raises(ValueError, match="MEMBER_LOCAL_CRC_USED requires field"):
-        validate_code_context(
+        _validate_code_context(
             DiagnosticCode.MEMBER_LOCAL_CRC_USED, LocalHeaderContext(field="name")
         )
 
@@ -119,7 +121,7 @@ def test_an_old_spelling_is_gone(old: str) -> None:
 
 def test_the_scan_race_code_checks_its_entry_kind() -> None:
     with pytest.raises(ValueError, match="SCAN_ENTRY_VANISHED requires entry_kind"):
-        validate_code_context(
+        _validate_code_context(
             DiagnosticCode.SCAN_ENTRY_VANISHED,
             ScanRaceContext(entry_kind="unknown"),  # type: ignore[arg-type]
         )
@@ -133,11 +135,11 @@ def test_a_summary_whose_counts_miss_its_total_is_refused() -> None:
 def test_a_replayed_emit_keeps_a_shared_key_for_each_case() -> None:
     # A listing's replay log keeps one key per emit until its walk ends, so equal
     # cases share one object rather than allocating one each.
-    from archivey.diagnostics import (
+    from archivey.diagnostics import _diagnostic_case
+    from archivey.internal.diagnostic_contexts import (
         DirectoryDataContext,
         LocalHeaderContext,
         NameNormalizationContext,
-        _diagnostic_case,
     )
 
     one = NameNormalizationContext(presented_name="a", normalized_name="b")

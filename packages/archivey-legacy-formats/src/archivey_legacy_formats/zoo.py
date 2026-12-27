@@ -34,11 +34,7 @@ from datetime import timedelta, timezone
 from typing import TYPE_CHECKING, NamedTuple
 
 from archivey.cost import ListingCost
-from archivey.diagnostics import (
-    ArchiveEofContext,
-    DiagnosticCode,
-    MemberTimestampContext,
-)
+from archivey.diagnostics import DiagnosticCode
 from archivey.exceptions import (
     CorruptionError,
     ResourceLimitError,
@@ -46,12 +42,14 @@ from archivey.exceptions import (
     UnsupportedFeatureError,
 )
 from archivey.formats import (
+    ArchiveEofContext,
     IndexedFormatHandler,
     IndexedReader,
     Magic,
     MemberData,
     MemberDigest,
     MemberRecord,
+    MemberTimestampContext,
     ReaderArchiveInfo,
     ReaderContext,
     ReaderSource,

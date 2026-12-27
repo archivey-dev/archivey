@@ -23,7 +23,6 @@ from archivey import (
     open_archive,
 )
 from archivey.config import PasswordRequest
-from archivey.diagnostics import SymlinkTargetContext
 from archivey.exceptions import (
     ArchiveyError,
     ArchiveyUsageError,
@@ -40,6 +39,7 @@ from archivey.internal.backends.zip import (
     reader as zip_reader,
     zipcrypto,
 )
+from archivey.internal.diagnostic_contexts import SymlinkTargetContext
 from archivey.internal.password import is_wrong_password
 from archivey.internal.password_confirm import PASSWORD_CONFIRM_PREFIX_BYTES
 from archivey.types import HashAlgorithm

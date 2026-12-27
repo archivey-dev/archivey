@@ -31,7 +31,7 @@ from archivey import (
 )
 from archivey.config import ArchiveyConfig, ListingLimits
 from archivey.cost import AccessCost, ListingCost, StreamCapability
-from archivey.diagnostics import ArchiveEofContext, DiagnosticPolicy
+from archivey.diagnostics import DiagnosticPolicy
 from archivey.exceptions import (
     CorruptionError,
     DiagnosticRaisedError,
@@ -40,6 +40,7 @@ from archivey.exceptions import (
     TruncatedError,
     UnsupportedFeatureError,
 )
+from archivey.formats import ArchiveEofContext
 from archivey.internal.format_adapter import IndexedReaderAdapter
 from archivey.internal.source import ArchiveSource
 from archivey.internal.streams.streamtools import (

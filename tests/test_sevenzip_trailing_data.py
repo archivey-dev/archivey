@@ -16,7 +16,7 @@ import pytest
 
 from archivey import open_archive
 from archivey.config import ArchiveyConfig
-from archivey.diagnostics import ArchiveEofContext, DiagnosticCode, DiagnosticPolicy
+from archivey.diagnostics import DiagnosticCode, DiagnosticPolicy
 from archivey.exceptions import DiagnosticRaisedError
 from archivey.internal.backends.sevenzip.parser import (
     PlainHeader,
@@ -24,6 +24,7 @@ from archivey.internal.backends.sevenzip.parser import (
     parse_header_block,
     read_signature_and_next_header,
 )
+from archivey.internal.diagnostic_contexts import ArchiveEofContext
 from archivey.internal.trailing_scan import MAX_TRAILING_SCAN
 
 _PAYLOAD = b"hello, trailing data\n"

@@ -20,10 +20,10 @@ from archivey import (
     open_archive,
 )
 from archivey.config import DecoderLimits, ListingLimits
-from archivey.diagnostics import SolidReopenContext
 from archivey.exceptions import CorruptionError, DiagnosticRaisedError
 from archivey.internal.backends.sevenzip.reader import SevenZipReader
 from archivey.internal.base_reader import SolidRun, _SolidDecoded
+from archivey.internal.diagnostic_contexts import SolidReopenContext
 from tests.conftest import requires
 
 pytestmark = requires("py7zr")

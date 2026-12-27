@@ -102,12 +102,7 @@ from archivey.config import (
 )
 from archivey.detection import DetectedBy, DetectionConfidence, FormatInfo
 from archivey.detection_cost import DetectionBudget, TierSkipReason
-from archivey.diagnostics import (
-    DetectionDecoderLimitContext,
-    DiagnosticCode,
-    FormatConflictContext,
-    OnDiagnostic,
-)
+from archivey.diagnostics import DiagnosticCode, OnDiagnostic
 from archivey.exceptions import (
     ArchiveyError,
     CorruptionError,
@@ -133,6 +128,10 @@ from archivey.internal.detection_workspace import (
     PROBE_READ_AT_MAX_OFFSET_NONSEEKABLE,
     CandidateView,
     PrefixWorkspace,
+)
+from archivey.internal.diagnostic_contexts import (
+    DetectionDecoderLimitContext,
+    FormatConflictContext,
 )
 from archivey.internal.diagnostics_collector import (
     DiagnosticCollector,
