@@ -216,6 +216,34 @@ def test_a_compressor_that_fails_leaves_output_that_is_refused(
         read.read()
 
 
+@pytest.mark.parametrize("fmt", [*FORMATS, "gz-large"])
+def test_a_last_block_that_fails_leaves_output_that_is_refused(
+    fmt: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The whole blocks before it would read as a complete file."""
+    block_size = 100_000 if fmt == "gz-large" else 50_000
+    fmt = fmt.removesuffix("-large")
+    out = io.BytesIO()
+    stream = create_stream(out, fmt, block_size=block_size)
+    stream.write(DATA[: 4 * block_size + 10])
+
+    def fail() -> bytes:
+        raise MemoryError("stop")
+
+    encoder: Any = stream._output._encoder  # ty: ignore[unresolved-attribute]
+    monkeypatch.setattr(encoder._inner, "finish", fail)
+    with pytest.raises(MemoryError, match="stop"):
+        stream.close()
+    assert out.getvalue()
+    with pytest.raises(Exception):  # noqa: B017 - each library has its own
+        _whole(out.getvalue(), fmt)
+    with (
+        pytest.raises(ArchiveyError),
+        archivey.open_stream(io.BytesIO(out.getvalue()), format=fmt) as read,
+    ):
+        read.read()
+
+
 @pytest.mark.skipif(
     not sys.platform.startswith("linux"), reason="RLIMIT_AS is enforced on Linux"
 )
