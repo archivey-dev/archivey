@@ -50,6 +50,7 @@
 - Pass ``password=`` to ``open_archive()`` for an encrypted archive.
 - ``open_pipe(source)`` opens a binary file object that cannot seek, such as a pipe or a
   socket's ``makefile("rb")``. The archive can then be read once, from start to end.
+  A format that has to seek, such as 7z, also needs ``allow_temp_copy=True``.
 - ``verify_all()`` raises ``DiagnosticRaisedError`` for a problem that the config's
   ``diagnostic_policy`` raises on. By default it raises on none.
 
