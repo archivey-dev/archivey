@@ -115,7 +115,8 @@ def test_the_warning_names_the_new_place_of_a_plugin_name() -> None:
 
 def test_our_packages_ask_for_the_interface_that_has_the_context_classes() -> None:
     """``archivey.formats`` has them from interface 1.1, so a package that imports one
-    and asks for 1.0 would be accepted by archivey 0.7 and fail to load."""
+    and asks for 1.0 would be accepted by archivey 0.7 and fail to load. A package
+    that also uses a later name asks for a later interface."""
     moved = {
         name
         for name, instead in archivey.diagnostics._LEFT_IN_0_8.items()
@@ -134,7 +135,9 @@ def test_our_packages_ask_for_the_interface_that_has_the_context_classes() -> No
             document = tomllib.loads(manifest.read_text(encoding="utf-8"))
             asked[manifest.parent.name] = document["api"]
     assert len(asked) == 4
-    assert set(asked.values()) == {"1.1"}
+    assert all(tuple(map(int, api.split("."))) >= (1, 1) for api in asked.values()), (
+        asked
+    )
 
 
 def test_an_unknown_name_is_an_attribute_error() -> None:
