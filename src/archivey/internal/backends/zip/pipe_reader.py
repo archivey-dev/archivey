@@ -703,6 +703,8 @@ class ZipPipeReader(ZipReader):
 
     @override
     def _open_member(self, member: ArchiveMember) -> MemberStreamParts:
+        if self._current is not None and self._current.entry.damaged_signature:
+            raise CorruptionError("Bad magic number for file header")
         parts = super()._open_member(member)
         if self._current is not None:
             self._current.settle_start()

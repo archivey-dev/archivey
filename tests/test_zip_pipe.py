@@ -459,6 +459,35 @@ def test_an_index_that_does_not_fit_the_members_fails_the_pass(
         verified.raise_for_failure()
 
 
+@pytest.mark.parametrize("name", ["b", "empty"])
+def test_a_damaged_local_signature_fails_that_member_only(name: str) -> None:
+    out = io.BytesIO()
+    with zipfile.ZipFile(out, "w") as archive:
+        for member in ("a", "b", "empty", "c"):
+            archive.writestr(member, b"" if member == "empty" else member * 100)
+        offset = archive.getinfo(name).header_offset
+    data = bytearray(out.getvalue())
+    data[offset + 1] ^= 1
+
+    def errors(reader: archivey.ArchiveReader) -> dict[str, str | None]:
+        found: dict[str, str | None] = {}
+        with reader:
+            for member, stream in reader.stream_members():
+                assert stream is not None
+                try:
+                    stream.read()
+                except CorruptionError as exc:
+                    found[member.name] = exc.message
+                else:
+                    found[member.name] = None
+        return found
+
+    from_pipe = errors(_open_pipe(bytes(data)))
+    assert [member for member, error in from_pipe.items() if error] == [name]
+    assert "Bad magic number" in str(from_pipe[name])
+    assert from_pipe == errors(archivey.open_archive(io.BytesIO(data), streaming=True))
+
+
 def test_a_repeated_name_is_reported_and_its_last_copy_is_current() -> None:
     out = io.BytesIO()
     with zipfile.ZipFile(out, "w") as archive:
