@@ -127,6 +127,8 @@ _FILE_TYPES = frozenset({0, _TYPE_TEXT})
 _METHOD_STORED = 0
 _METHODS_LZH = frozenset({1, 2, 3})
 _METHOD_FAST = 4
+# The methods archivey decodes: the listing and the read both ask this set.
+_METHODS_READ = frozenset({_METHOD_STORED, *_METHODS_LZH, _METHOD_FAST})
 
 _OS_UNIX = 2
 _OS_NEXT = 8
@@ -621,12 +623,7 @@ class ArjReader(_Headers, IndexedReader[_Location]):
         """Whether a read of a member in ``parts`` can reach its checks: every part in
         a method archivey decodes, and no GOST cipher (:meth:`open_member` refuses the
         others)."""
-        return all(
-            part.method == _METHOD_STORED
-            or part.method in _METHODS_LZH
-            or part.method == _METHOD_FAST
-            for part in parts
-        ) and not (
+        return all(part.method in _METHODS_READ for part in parts) and not (
             parts[0].flags & _FLAG_GARBLED and self._main.modifier >= _ENCRYPTION_GOST
         )
 
@@ -778,9 +775,7 @@ class ArjReader(_Headers, IndexedReader[_Location]):
                 break
         for part in parts:
             method = part.method
-            if method != _METHOD_STORED and (
-                method not in _METHODS_LZH and method != _METHOD_FAST
-            ):
+            if method not in _METHODS_READ:
                 raise UnsupportedFeatureError(
                     f"{quoted(member.name)} uses ARJ method {method}, which archivey "
                     "does not read"

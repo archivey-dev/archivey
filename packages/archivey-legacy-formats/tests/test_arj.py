@@ -589,7 +589,7 @@ def test_a_split_member_no_read_decodes_does_not_list_a_checksum(
     ) as reader:
         member = reader.get("cut")
         assert member.size == 7
-        assert member.verifiable is not Verification.CHECKSUM
+        assert member.verifiable is Verification.LENGTH
         with pytest.raises(UnsupportedFeatureError):
             reader.read(member)
 
