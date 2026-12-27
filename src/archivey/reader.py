@@ -681,10 +681,11 @@ class ForwardArchiveReader(ABC):
         a member whose name a later member reuses is yielded with ``is_current`` set to
         ``True``, and gets ``False`` when the pass reaches the archive's end. So act on
         ``is_current`` after the pass, not inside it, when you cannot take the action
-        back (an upload, a database row, an event sent on). A pass left early, or one
+        back (an upload, a database row, an event sent on). ``link_target_member`` of a
+        link is set at the end too. A pass left early, or one
         that fails, does not update it. ``extract_all`` already waits. A ``size`` or
         ``link_target`` of ``None`` means that archivey does not know it, and a later
-        read can still fill it in.
+        read can still fill it in, unless ``link_target_unrecorded`` is true.
 
         ``members`` is an optional selector: a predicate, any iterable of names or
         members (read once, so a generator works), or ``None`` for all. The yielded

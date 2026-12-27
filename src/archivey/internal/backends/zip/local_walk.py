@@ -135,13 +135,14 @@ _DESCRIPTOR_LOOKAHEAD = 4 + 4 + 8 + 8 + 4
 # Each descriptor shape's length (signature or none, 4- or 8-byte sizes), longest
 # first: a scan that knows where one ends tries them from the earliest start. The
 # order is policy: when two shapes fit, the member ends earlier, as a planted prefix
-# descriptor ends it (see ``_CodecData._find_descriptor``), and the directory check
-# at the end of the pass catches that.
+# descriptor ends it. Nothing checks that against a directory: the walk then reads on
+# from inside the member's data. A ZIP with an end record that can be used is listed
+# from its directory, so only the listing of one without shows it.
 _DESCRIPTOR_LENGTHS = (24, 20, 16, 12)
 _DESCRIPTOR_LONGEST = _DESCRIPTOR_LENGTHS[0]
 _U32_MAX = (1 << 32) - 1
 _U64_MAX = (1 << 64) - 1
-# ``_ScannedData._size_fits``'s probes, as (offset from the shape's start, width):
+# ``_DescriptorScan._size_fits``'s probes, as (offset from the shape's start, width):
 # the compressed size without a signature, then with one (or a damaged one), each
 # 4 then 8 bytes wide; then for STORED data the uncompressed size without a
 # signature, and with one when one is there.
@@ -152,7 +153,7 @@ _STORED_PROBES_SIGNED = (*_STORED_PROBES, (12, 4), (16, 8))
 # Forward reads are made in pieces of this size.
 _READ_CHUNK = 1 << 16
 # The first read ahead into a bit-3 member's data, whose end the walk does not know
-# yet (``MemberData._read_ahead``). Small, since what a member reads past its end is
+# yet (``_DescriptorScan._pull``). Small, since what a member reads past its end is
 # read again for the next header, so a tiny member costs about its own bytes; large
 # enough that the descriptor scan, which holds back ``_DESCRIPTOR_LOOKAHEAD`` bytes,
 # hands most of a first step out. Each step that comes back full doubles the next, up
@@ -230,7 +231,7 @@ class ForwardSource:
 
 @dataclass(frozen=True, slots=True)
 class LocalEntry:
-    """One local header met by the forward walk."""
+    """One local header met by the walk over the local headers."""
 
     #: Position in file order, from 0.
     index: int
@@ -355,9 +356,8 @@ def match_damaged_descriptor(
     with its signature is taken when its compressed size agrees, or two of the
     fields do; and with its signature damaged, when all three do. So one damaged
     byte, in the data or in the descriptor, still ends the member where it ends.
-    Damage in the data or in a descriptor field fails that member alone: the caller
-    checks the CRC and size it read against the descriptor's, and the directory
-    checks the descriptor at the end of the pass. A damaged signature whose three
+    Damage in the data or in a descriptor field is left to the read of that member,
+    which checks its CRC and size. A damaged signature whose three
     fields all agree fails nothing, as the file read, which does not read the
     descriptor, reads the member cleanly too (DR-5).
 

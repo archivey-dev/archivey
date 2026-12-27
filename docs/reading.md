@@ -87,13 +87,14 @@ finds the archive held, archivey runs a garbage collection and tries once more b
 
 ### Members that change later
 
-Archivey updates the members it gave you when it learns more. Three fields can change after you
+Archivey updates the members it gave you when it learns more. These fields can change after you
 get a member:
 
 - `is_current` becomes `False` on an old copy of a name when the loop reaches the end.
+- `link_target_member` is set on a link when the loop reaches the end.
 - `link_target` is `None` for a symlink whose target nothing has read yet, as with
   `ArchiveyConfig(read_link_targets=False)`. `archive.open(member)` reads it. An entry marked as a
-  Windows link whose data turns out not to be one becomes a `FILE` then.
+  Windows link whose data turns out not to be one gets the `type` `FILE` then.
 - `size` is `None` for a member whose size the archive doesn't record, such as a `.bz2` file's. A
   read from the start to the end fills it in.
 
