@@ -165,14 +165,19 @@ check over it) loses nothing, and the next read goes on. The same holds for the 
 check over a member whose stream cannot say where it stands (a member of a pass over a
 pipe), when the interrupt landed on a line of the check itself. An interrupt raised
 inside that member stream's own read gave the check no bytes, so the stream below
-answers for it. The member's verifier follows the stream below by asking where it
+answers for it. What the member's verifier does next depends on what it owes. With
+nothing owed and no verdict given yet, it follows the stream below by asking where it
 stands; over one that cannot say, an interrupt during a read makes every later read
-raise `ArchiveyUsageError` until a seek places the stream. A whole `read()` that takes
-the data in steps does not need to ask: it keeps every piece the stream below gave, also
-the one in flight when the interrupt landed, and the next read returns them first. An
-interrupt that lands while a later step asks the stream below for its piece is the
-exception: that stream may have moved without the piece arriving. The verifier then asks
-where it stands, and refuses as above if it moved or cannot say.
+raise `ArchiveyUsageError` until a seek places the stream. With bytes held for a retry,
+a verdict kept for the next read, or the member's end already concluded, it does not
+follow: its own count is the position. A whole `read()` that takes the data in steps
+keeps every piece the stream below gave, also the one in flight when the interrupt
+landed, and the next read returns them first. In those states an interrupt that lands
+while any read asks the stream below for bytes, or after the bytes arrived and before
+they were counted or handed back, is the exception: that stream may stand past the
+count. The verifier then asks where it stands, and refuses as above if it moved or
+cannot say. While a seek's read-through or a conclusion's restore is owed, the stream
+below is known to be elsewhere and the retry seeks it first, so nothing is asked.
 
 One window is left open. An interrupt that lands while the verifier hashes a piece, or
 while it gives its verdict at the end of a member, can leave the digest and the over-run

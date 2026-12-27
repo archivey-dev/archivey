@@ -329,6 +329,8 @@ class MemberVerifier:
     # An interrupt stopped a read over an inner that cannot say where it stands
     # (``_follow_after_interrupt``): every read raises until a seek places the inner.
     _position_lost = False
+    # A read of the inner was asked for and its bytes are not counted yet (``read``).
+    _asking = False
 
     @property
     def deferred(self) -> Exception | None:
@@ -956,17 +958,32 @@ class MemberVerifier:
         if 0 < n <= len(held):
             self._leave(self._owing()._replace(held=held[n:]))
             return held[:n]
+        before = self._pos
+        rest = b""
         try:
             # The plain path, not ``read``: the held bytes stay owed until it returns,
             # and bytes it holds on a failure go after them, in order.
             rest = self._read_plain(inner, -1 if n < 0 else n - len(held))
+            self._leave(self._owing()._replace(held=b""))
         except BaseException as exc:
+            now = self._owing().held
             if raised_from_corruption(exc):
                 # A verdict withholds the held bytes for good.
                 self._leave(self._owing()._replace(held=b""))
-            del held  # withheld: the raise's traceback must not pin it
+            elif rest and now is held:
+                # An interrupt (Ctrl-C) after the plain read returned: its bytes are
+                # counted, so they are held after the others.
+                self._leave(self._owing()._replace(held=held + rest))
+            elif (
+                not rest
+                and self._pos - before > len(now) - len(held)
+                and lost_bytes_on_interrupt(exc)
+            ):
+                # An interrupt after the plain read counted bytes and before it
+                # returned them: they are in neither the hold nor a result.
+                self._position_lost = True
+            del held, now, rest  # withheld: the raise's traceback must not pin them
             raise
-        self._leave(self._owing()._replace(held=b""))
         return held + rest
 
     def _read_sized_all(self, inner: BinaryIO) -> bytes:
@@ -1028,9 +1045,11 @@ class MemberVerifier:
             raise
 
     def _refuse_if_read_ran_on(self, inner: BinaryIO, interrupt: BaseException) -> None:
-        """After an interrupt (Ctrl-C) stopped a loop of reads while it asked the
-        inner for a piece and before it had one: refuse every later read unless the
-        inner still stands where the bytes taken so far end.
+        """After an interrupt (Ctrl-C) stopped a read while it asked the inner for
+        bytes and before it had counted them: refuse every later read unless the
+        inner still stands where the bytes taken so far end. The two loops of a
+        whole read call it for the step they were in; every other read of the inner
+        on the read path marks its window (``_asking``), and ``read`` calls it.
 
         The interrupt can land inside the inner's read after its source moved, or
         as the read returns, before the piece is stored. Those bytes are in neither
@@ -1046,6 +1065,14 @@ class MemberVerifier:
             interrupt
         ):
             return
+        owed = self._owed
+        if owed is not None and (
+            owed.read_through is not None or owed.resume is not None
+        ):
+            # The inner is knowingly somewhere else, and the retry seeks it first
+            # (``_settle_read_through``, ``_read_gap``).
+            return
+        del owed  # the record may hold bytes: not bound while the raise propagates
         try:
             moved = inner.tell() > self._pos
         except Exception:  # noqa: BLE001 - the interrupt propagates
@@ -1146,8 +1173,13 @@ class MemberVerifier:
             return self._read_plain(inner, n)
         except BaseException as exc:
             self._inner_needs_seek = True
+            asking, self._asking = self._asking, False
             if is_interrupt(exc):
                 self._follow_after_interrupt(inner, exc)
+                if asking:
+                    # With something owed or after the conclusion, the follow above
+                    # does not look at the inner.
+                    self._refuse_if_read_ran_on(inner, exc)
             raise
 
     def _follow_after_interrupt(
@@ -1275,15 +1307,20 @@ class MemberVerifier:
                 return self._read_sized_all(inner)
             if self._concluded and self._expected_size is not None:
                 return self._read_capped_all(inner)
+            self._asking = True
             data = inner.read(-1)
             if self._concluded and self._frontier_pending:
                 try:
-                    return self._after_conclusion(data, at_eof=True)
+                    data = self._after_conclusion(data, at_eof=True)
+                    self._asking = False
+                    return data
                 except BaseException:
                     del data  # withheld: the raise's traceback must not pin it
                     raise
             before = self._pos
             try:
+                # The handler below counts the bytes when an interrupt stops this.
+                self._asking = False
                 if data:
                     self._record_read(data)
                 if not self._concluded:
@@ -1312,15 +1349,19 @@ class MemberVerifier:
             if self._expected_size is not None:
                 # Capped, as above: no byte past the declared size.
                 want = min(n, self._expected_size - self._pos)
+            self._asking = True
             data = inner.read(want)
             if self._frontier_pending:
                 try:
-                    return self._after_conclusion(data, at_eof=not data)
+                    data = self._after_conclusion(data, at_eof=not data)
+                    self._asking = False
+                    return data
                 except BaseException:
                     del data  # withheld: the raise's traceback must not pin it
                     raise
             # Keep the position, so the cap and the end hold on the next read.
             self._pos += len(data)
+            self._asking = False
             return data
 
         want = n
@@ -1336,10 +1377,14 @@ class MemberVerifier:
             want = min(n, remaining)
             reaches_declared = want == remaining
 
+        # Marked until the bytes are counted: an interrupt in between, with
+        # something owed, is answered in ``read`` (``_refuse_if_read_ran_on``).
+        self._asking = True
         data = inner.read(want)
 
         if data:
             self._record_read(data)
+            self._asking = False
             if (
                 reaches_declared
                 and self._expected_size is not None
@@ -1356,6 +1401,7 @@ class MemberVerifier:
                     raise
             return data
 
+        self._asking = False
         # Empty: size-unknown digest / truncation-shaped terminal read.
         if not self._concluded:
             self._conclude(inner)
