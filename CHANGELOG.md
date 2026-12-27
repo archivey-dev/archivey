@@ -37,7 +37,8 @@ line. How to write the entry: see
   archives compressed with LZMA2, about three times faster on four cores. The order, the
   bytes and the errors are the same. `decode_threads="auto"` uses one thread for each
   CPU. Off by default.
-- The `archivey` command decompresses large ZIP members and 7z archives on all CPU cores.
+- The `archivey` command decompresses large ZIP members and 7z archives on all CPU
+  cores.
 - `archivey.open_pipe(source)` reads an archive from a pipe, a socket or any other
   source that cannot seek, once and from start to end. It replaces
   `open_archive(source, pipe=True)` and reads the same way.
