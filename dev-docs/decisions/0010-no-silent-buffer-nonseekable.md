@@ -34,4 +34,5 @@ whether archivey should copy a pipe to disk so that 7z, ISO and the other format
 need to seek could be read from one. An option for that copy may be added to
 `open_pipe()` if callers need it; it is less important than the move, and until then
 archivey does not copy a whole pipe to make it seekable. (A RAR's data does pass through
-temporary volumes for `unrar`, one on disk at a time, within `SpoolLimits`.) `open_archive(pipe=)` is deprecated in 0.8.0 and goes in 0.9.0.
+temporary volumes for `unrar`, one on disk at a time, within `SpoolLimits`.)
+`open_archive(pipe=)` is deprecated in 0.8.0 and goes in 0.9.0.
