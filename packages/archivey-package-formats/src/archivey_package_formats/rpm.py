@@ -118,6 +118,7 @@ _STRING, _BIN, _STRING_ARRAY, _I18NSTRING = 6, 7, 8, 9
 _INT_SIZES = {_CHAR: 1, _INT8: 1, _INT16: 2, _INT32: 4, _INT64: 8, _BIN: 1}
 
 # Tags (rpm.org "RPM Tags").
+TAG_HEADERSIGNATURES = 62
 TAG_HEADERIMMUTABLE = 63
 TAG_NAME = 1000
 TAG_VERSION = 1001
@@ -323,6 +324,28 @@ def _payload_name(context: ReaderContext, raw: bytes) -> tuple[str, str | None]:
     return context.decode_name_and_encoding(b"." + raw if raw.startswith(b"/") else raw)
 
 
+def _signature_region(index: bytes, data: bytes) -> int:
+    """How many entries, from the first, are a signature header's region; 0 for a
+    header with none, and for the main header, whose region holds all of its entries.
+
+    A package signed again can keep its first signatures as the region and hold the new
+    ones after them under the same tags, as Red Hat Linux 7.3's do. rpm takes the later
+    ones (``headerLoad``: "Dribble entries replace duplicate region entries"). The
+    region's own entry is the first, and its data is a copy of it whose offset is the
+    region's length in the index, negated.
+    """
+    mark = (TAG_HEADERSIGNATURES, _BIN, 16)
+    if len(index) < 16:
+        return 0
+    tag, kind, at, count = struct.unpack_from(">IIiI", index)
+    if (tag, kind, count) != mark or not 0 <= at <= len(data) - 16:
+        return 0
+    tag, kind, length, count = struct.unpack_from(">IIiI", data, at)
+    if (tag, kind, count) != mark or length % 16 or not 0 < -length <= len(index):
+        return 0
+    return -length // 16
+
+
 def _read_header(
     stream: ForwardStream,
     what: str,
@@ -350,8 +373,15 @@ def _read_header(
         for part in (intro, index, data):
             hasher.update(part)
     entries: dict[int, _Entry] = {}
-    for tag, kind, at, n in struct.iter_unpack(">IIiI", index):
-        if tag in entries:
+    # The tags of the region's entries, which one after the region may replace.
+    region = _signature_region(index, data)
+    replaceable: set[int] = set()
+    for place, (tag, kind, at, n) in enumerate(struct.iter_unpack(">IIiI", index)):
+        if place == region:
+            replaceable.update(entries)
+        if tag in replaceable:
+            replaceable.remove(tag)
+        elif tag in entries:
             raise CorruptionError(f"RPM {what}: tag {tag} appears twice")
         if at < 0 or at > size or n == 0:
             raise CorruptionError(

@@ -72,7 +72,7 @@ cases.
 | --- | --- |
 | A lead version other than 3 or 4 and a payload format other than CPIO (`drpm` is a delta RPM) raise `UnsupportedFeatureError` at the open | Each is something archivey does not read, not damage (DR-4). RPM 6 packages carry lead version 4 |
 | A package whose payload compressor archivey has no codec for opens and lists. Reading a file's data raises `UnsupportedFeatureError` naming the compressor | The header names every file and is not compressed, so the caller sees the whole package and can tell "needs another tool" from damage (DR-2, DR-4; maintainer, 2026-12-23). An unknown method in a ZIP, 7z or ARJ archive does the same |
-| A main or signature header with bad magic, a repeated tag, an entry that starts outside the data store, a per-file array of the wrong length, or more entries or data than rpm's own bounds of 65 535 and 256 MiB raises `CorruptionError` at the open, before any member is listed. So does a tag the reader reads whose value runs past the data store or holds a string with no NUL; a tag it does not read is not checked | rpm refuses these headers too (DR-6). The listing comes from the header, so a value the reader reads must be whole before it is trusted |
+| A main or signature header with bad magic, a repeated tag (but see §1, "Signed again"), an entry that starts outside the data store, a per-file array of the wrong length, or more entries or data than rpm's own bounds of 65 535 and 256 MiB raises `CorruptionError` at the open, before any member is listed. So does a tag the reader reads whose value runs past the data store or holds a string with no NUL; a tag it does not read is not checked | rpm refuses these headers too (DR-6). The listing comes from the header, so a value the reader reads must be whole before it is trusted |
 | Damage to the payload is found only when a member's data is read: the listing is unaffected. A file the payload lacks where rpm's order puts it raises `CorruptionError` for that file alone, and the later files read. [Payload rules](#payload-rules) has the exact conditions | Listing never reads the payload (accepted in §6). A missing file says nothing about the files after it, so they stay readable (DR-2) |
 | A symlink whose payload entry stores another target than `FILELINKTOS` keeps the header's target, and is reported as `MEMBER_HEADER_AMBIGUOUS` (`ambiguity="copies_differ"`, `field="FILELINKTOS"`) once per reader, when a read of a later file passes the entry. `STRICT` raises it in that read | rpm installs the header's target, which the header digests cover; `rpm2cpio \| cpio -i` makes the payload's. No writer makes the two differ, and tools resolve it differently, so the caller is told (§6) |
 
@@ -90,6 +90,12 @@ cases.
   bytes, the entry count and the data size, then 16-byte entries (tag, type, offset,
   count) and the data store. The signature header is padded to 8 bytes; the main header
   is not. The payload runs to the end of the file.
+- **Signed again.** A signature header can hold a region: its first entry, tag 62, says
+  how many entries it covers. A package signed a second time can keep its first
+  signatures there and hold the new ones after them, under the same tags; half of Red
+  Hat Linux 7.3's packages do. rpm takes the later one (`headerLoad`, `lib/header.c`),
+  and so does the reader, once per tag. A tag repeated inside the region, after it, or
+  in the main header is still refused.
 - **The header is the file list.** Names (`DIRNAMES` + `BASENAMES` + `DIRINDEXES`, or
   `OLDFILENAMES` in old packages), modes, sizes (`FILESIZES`, or `LONGFILESIZES` when a
   file is 4 GiB or more), times, owner names, link targets, flags and digests, one array
