@@ -63,8 +63,8 @@ once, inside the open. After a failed open it detects again for what it can stil
 but not on a pipe, where a second open could wait forever.
 
 `-` is stdin for every command. A redirect from a file can seek and opens as the file it
-is. `extract` calls the new folder `stdin`, and a single compressed file that stores no name
-`data`, since those names can come from nowhere else.
+is. `extract` calls the new folder `stdin`, and a single compressed file that stores no
+name `data`, since those names can come from nowhere else.
 
 ## 2. Where `extract` puts the files
 

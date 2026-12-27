@@ -456,8 +456,8 @@ def _stdin_to_extract(stdin: BinaryIO | None) -> BinaryIO | None:
     """``stdin`` without its name, or itself when it has no descriptor.
 
     A single compressed file that stores no name is extracted under its archive's, and
-    ``<stdin>``, the name of ``sys.stdin.buffer``, would be written as ``%3Cstdin%3E``. A
-    file opened on a descriptor has the number as its name, which the library takes as
+    ``<stdin>``, the name of ``sys.stdin.buffer``, would be written as ``%3Cstdin%3E``.
+    A file opened on a descriptor has the number as its name, which the library takes as
     none, so the file is called ``data``."""
     if stdin is None:
         return None
