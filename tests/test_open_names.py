@@ -1,6 +1,6 @@
 """``ContainerFormat``, ``StreamFormat``, ``OptionalLibrary`` and
 ``CompressionAlgorithm``: constants for archivey's own names, open to any other
-(``openspec/changes/plugin-platform`` design.md §2)."""
+(``openspec/changes/archive/2026-12-26-plugin-platform`` design.md §2)."""
 
 from __future__ import annotations
 

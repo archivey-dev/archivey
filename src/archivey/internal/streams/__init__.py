@@ -74,6 +74,8 @@ Package map:
   independent parts of a pass's next members (``ArchiveyConfig.decode_threads``).
 - :mod:`.blocks` — ``BlockStream``: a file stored as fixed-size blocks that each
   decode on their own, for ``archivey.formats.block_stream``.
+- :mod:`.helper_streams` — the streams behind ``archivey.formats.decoder_stream``,
+  ``read_at_stream`` and ``prefixed_stream``; core uses the last two as well.
 - :mod:`.read_hints` — the span of the archive a plugin's view (or a decoder over
   one) reads, carried on the stream for the range hint archivey gives.
 - :mod:`.crypto` — AES decrypt stages (``[recommended]``). Key derivation stays with

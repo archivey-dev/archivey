@@ -423,6 +423,7 @@ def test_readonly_stream_resume_offset_inventory() -> None:
     import archivey.internal.source as source_mod
     import archivey.internal.streams.codecs.bcj2_filter as bcj2
     import archivey.internal.streams.streamtools.slice as slice_mod
+    from archivey import formats
     from archivey.internal import (
         bomb_tracker,
         detection,
@@ -457,6 +458,7 @@ def test_readonly_stream_resume_offset_inventory() -> None:
         crypto,
         decode_ahead,
         decompressor_stream,
+        helper_streams,
         kept_ranges,
         readahead,
         respawn,
@@ -588,6 +590,14 @@ def test_readonly_stream_resume_offset_inventory() -> None:
         sevenzip_reader._ReadAheadStream,
         # A pass's data decoded on other threads, forward-only.
         decode_ahead.AheadStream,
+        # The plugin API's streams: the bases a plugin's own stream is made from,
+        # and the helpers' streams, over the plugin's data. A plugin decodes there,
+        # so no archivey codec below them keeps a table.
+        formats.ReadStream,
+        formats.WrapperStream,
+        helper_streams.DecoderStream,
+        helper_streams.PrefixedStream,
+        helper_streams.ReadAtStream,
         # A pass's stream for a small member: forward-only, and once it needs a
         # decoder it holds the ordinary stream's state.
         small_member_stream.SmallMemberStream,

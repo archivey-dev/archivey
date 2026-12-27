@@ -92,6 +92,7 @@ from archivey.formats import (
     ReaderArchiveInfo,
     ReaderContext,
     ReaderSource,
+    ReadStream,
     SequentialFormatHandler,
     SequentialReader,
     _TakenBytes,
@@ -175,6 +176,7 @@ from archivey.internal.streams.codecs import (
 )
 from archivey.internal.streams.codecs.registry import save_codec_state
 from archivey.internal.streams.decompressor_stream import StreamChecksumError
+from archivey.internal.streams.helper_streams import PrefixedStream
 from archivey.internal.streams.kept_errors import KeptError
 from archivey.internal.streams.read_hints import mark_read_span, read_span_hint
 from archivey.internal.streams.readahead import ReadAheadStream
@@ -248,6 +250,11 @@ def _type_reads_full(cls: type) -> bool:
     # A buffered stream from the ``io`` module itself only: a plugin's own
     # ``BufferedIOBase`` subclass inherits no promise about the ``read`` it wrote.
     module = cls.__module__
+    # Two of archivey's own do not read full: a ``ReadStream`` is a base for a plugin's
+    # raw stream (a ``WrapperStream`` used as it is reads what its inner one does), and
+    # a ``prefixed_stream()`` hands on one read of its source at a time.
+    if issubclass(cls, (ReadStream, PrefixedStream)):
+        return False
     return module.startswith("archivey.") or (
         module in _STDLIB_IO_MODULES and issubclass(cls, io.BufferedIOBase)
     )
@@ -1415,7 +1422,7 @@ class _PluginAdapter(BaseArchiveReader):
         ):
             reader = backend_cls().open_read(
                 ArchiveSource.for_stream(
-                    cast(BinaryIO, _Primed(head, data))
+                    cast(BinaryIO, PrefixedStream(head, data))
                     if head and not seekable
                     else data,
                     # The view's length is a fact: the outer source holds its bytes.
@@ -2158,41 +2165,6 @@ def _outer_copy(member: ArchiveMember) -> ArchiveMember:
     copy._name_fallback_reported = member._name_fallback_reported
     copy._superseded_by_name = member._superseded_by_name
     return copy
-
-
-class _Primed(io.RawIOBase):
-    """``data`` with ``head``, its first bytes, read already, in front of it.
-
-    Closing it leaves ``data`` open, as ``ArchiveSource.for_stream`` leaves a stream
-    it did not open."""
-
-    def __init__(self, head: bytes, data: BinaryIO) -> None:
-        super().__init__()
-        self._head = head
-        self._data = data
-
-    @override
-    def readable(self) -> bool:
-        return True
-
-    @override
-    def readinto(self, buffer: Any) -> int:
-        # Both views are released before the return: ``RawIOBase.read`` resizes
-        # ``buffer`` next, which PyPy refuses while a dropped view waits for a collection.
-        with memoryview(buffer) as outer, outer.cast("B") as view:
-            head = self._head
-            if head:
-                n = min(len(view), len(head))
-                view[:n] = head[:n]
-                self._head = head[n:]
-                return n
-            # One read of the source's own, as a raw stream does it: a buffered
-            # ``read(n)`` loops until ``n`` bytes or the end, and so reaches a cut
-            # payload's missing end before the bytes ahead of it have been handed on.
-            read = getattr(self._data, "read1", self._data.read)
-            got = read(len(view)) or b""
-            view[: len(got)] = got
-            return len(got)
 
 
 class SpanningCheck:
