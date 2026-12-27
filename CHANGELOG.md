@@ -27,6 +27,10 @@ line. How to write the entry: see
 
 - `DiagnosticContext` is a class now, no longer a union of the 40. A type checker sees
   only the fields that every context has.
+- `archivey.formats.FormatReader` is gone (experimental interface, so with no warning
+  first). Plugins subclass `IndexedReader` or `SequentialReader`, as before. The [plugin
+  guide](https://archivey-dev.github.io/archivey/adding-a-format/#the-names-you-need-and-the-rest)
+  now lists the ten names a first format needs apart from the others.
 
 ### Performance
 

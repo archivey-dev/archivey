@@ -20,10 +20,11 @@ from archivey import (
     CorruptionError,
     MemberType,
     ResourceLimitError,
+    formats,
     open_archive,
 )
 from archivey.config import DecoderLimits
-from archivey.diagnostics import DiagnosticCode
+from archivey.diagnostics import DiagnosticCode, DiagnosticContext
 from archivey.formats import (
     IndexedFormatHandler,
     IndexedReader,
@@ -336,3 +337,25 @@ def test_a_seekable_plugin_stream_seeks_only_when_the_caller_asks(
         else:
             with pytest.raises(io.UnsupportedOperation):
                 stream.seek(2)
+
+
+def test_the_guide_lists_every_name_once() -> None:
+    """The two tables under "The names you need, and the rest" cover the module: a new
+    name in ``archivey.formats`` gets a place in one of them."""
+    section = _GUIDE.split("### The names you need, and the rest", 1)[1]
+    tables = section.split("The other names on this page come from", 1)[0]
+    basic, rest = tables.split("The other names are for one kind of format", 1)
+    listed = re.findall(r"`(\w+)`", "\n".join(re.findall(r"(?m)^\|.*\|$", rest)))
+    # The last row names the diagnostic classes by how they end.
+    listed = [name for name in listed if name not in ("Context", "ReaderContext")]
+    listed.remove("ProbeContext")
+    listed += re.findall(r"(?m)^\| `(\w+)` \|", basic)
+    details = {
+        name
+        for name in formats.__all__
+        if name.endswith("Context") and name not in ("ReaderContext", "ProbeContext")
+    }
+    assert sorted(listed) == sorted(set(formats.__all__) - details)
+    assert all(
+        issubclass(getattr(formats, name), DiagnosticContext) for name in details
+    )

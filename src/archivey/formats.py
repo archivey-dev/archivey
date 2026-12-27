@@ -171,7 +171,6 @@ __all__ = [
     "Decompressor",
     "DigestContext",
     "FormatHandler",
-    "FormatReader",
     "ForwardStream",
     "FrameCheck",
     "Hasher",
@@ -502,7 +501,7 @@ class MemberSpan(NamedTuple):
 
     A member read out of order, or again, walks the archive again from the start to
     it, reading the members before it, as a solid archive does. Declare
-    ``ReaderArchiveInfo(is_solid=True)`` from :meth:`FormatReader.archive_info` so the
+    ``ReaderArchiveInfo(is_solid=True)`` from :meth:`IndexedReader.archive_info` so the
     cost receipt says so."""
 
     checked: bool = False
@@ -971,10 +970,11 @@ class ForwardStream:
         ``ARCHIVE_TRAILING_DATA``, as after the end of a ``.gz`` file, not refused.
 
         archivey cannot know the archive is solid before the walk gets here, so a
-        format that decompresses part-way says so from :meth:`FormatReader.archive_info`
-        with ``ReaderArchiveInfo(is_solid=True)``, and the cost receipt (solid access,
-        listing that needs decompression, or an indexed listing for a reader with
-        :attr:`SequentialReader.data_on_demand`) is right from the open.
+        format that decompresses part-way says so from
+        :meth:`IndexedReader.archive_info` with ``ReaderArchiveInfo(is_solid=True)``,
+        and the cost receipt (solid access, listing that needs decompression, or an
+        indexed listing for a reader with :attr:`SequentialReader.data_on_demand`) is
+        right from the open.
 
         The caller's ``FormatPolicy`` holds here as for a member: under
         ``providers={"archivey"}`` a plugin's stream raises ``UnsupportedFeatureError``,
@@ -2413,27 +2413,9 @@ class ReaderContext:
         return decode(data, method, max_size, one_stream)
 
 
-class FormatReader(ABC):
-    """One open archive. Subclass :class:`IndexedReader` or :class:`SequentialReader`,
-    not this class.
-
-    Threads, in three rules:
-
-    1. archivey calls the methods of one reader from one thread at a time.
-    2. A pass has the reader to itself from its start to its last cleanup step:
-       nothing else reads the archive while it runs. Outside a pass, each open member
-       stream that reads its data through a walk has a walk of its own, so ``walk()``
-       may run again while an earlier walk is open; keep a walk's state in the
-       generator.
-    3. A stream that ``open_member`` returned may be read while other streams of the
-       same reader are open, each by one thread at a time.
-
-    archivey serializes your reader's methods and the reads of the streams it returns
-    with one lock per reader; you need no lock of your own. In both modes archivey
-    never calls a stream's ``close()`` while one of its reads runs, and never tears
-    your reader down while one of its methods runs. :meth:`translate_exception` is the
-    one method called without that lock: map the exception you are given, and read no
-    state of the reader or its library there."""
+class _FormatReader(ABC):
+    """One open archive: what :class:`IndexedReader` and :class:`SequentialReader`
+    share."""
 
     def archive_info(self) -> ReaderArchiveInfo:
         """Archive-level details. The default says nothing beyond the defaults."""
@@ -2453,16 +2435,30 @@ class FormatReader(ABC):
         """Release what ``open()`` acquired. archivey closes the source itself."""
 
 
-class IndexedReader(FormatReader, Generic[LocatorT]):
+class IndexedReader(_FormatReader, Generic[LocatorT]):
     """A format with an index: list the members, then open any one of them.
 
     Parametrize it with the locator type, ``IndexedReader[tuple[int, int]]``, so a
     type checker matches what :meth:`iter_members` yields with what
     :meth:`open_member` receives. archivey never looks inside a locator.
 
-    archivey calls the methods of one reader from one thread at a time (see
-    :class:`FormatReader` for the thread rules).
-    """
+    Threads, in three rules:
+
+    1. archivey calls the methods of one reader from one thread at a time.
+    2. A pass has the reader to itself from its start to its last cleanup step:
+       nothing else reads the archive while it runs. Outside a pass, each open member
+       stream that reads its data through a walk has a walk of its own, so ``walk()``
+       may run again while an earlier walk is open; keep a walk's state in the
+       generator.
+    3. A stream that ``open_member`` returned may be read while other streams of the
+       same reader are open, each by one thread at a time.
+
+    archivey serializes your reader's methods and the reads of the streams it returns
+    with one lock per reader; you need no lock of your own. In both modes archivey
+    never calls a stream's ``close()`` while one of its reads runs, and never tears
+    your reader down while one of its methods runs. :meth:`translate_exception` is the
+    one method called without that lock: map the exception you are given, and read no
+    state of the reader or its library there."""
 
     listing_cost: ClassVar[ListingCost] = ListingCost.INDEXED
     """What :meth:`iter_members` does to find the members, for the cost receipt:
@@ -2496,7 +2492,7 @@ class IndexedReader(FormatReader, Generic[LocatorT]):
         :class:`NeedsPassword` whose ``then`` returns the :class:`MemberData`."""
 
 
-class SequentialReader(FormatReader):
+class SequentialReader(_FormatReader):
     """A format of header, data, header, data: read in one forward pass, so from a
     pipe as well as a file.
 
@@ -2508,8 +2504,8 @@ class SequentialReader(FormatReader):
     seekable source archivey records where each member's data starts, so
     ``open_archive(path).open(name)`` reads it directly, with no walk.
 
-    archivey calls the methods of one reader from one thread at a time (see
-    :class:`FormatReader` for the thread rules).
+    archivey calls the methods of one reader from one thread at a time.
+    :class:`IndexedReader` has the thread rules, which are the same here.
     """
 
     link_target_in_data: ClassVar[bool] = False
