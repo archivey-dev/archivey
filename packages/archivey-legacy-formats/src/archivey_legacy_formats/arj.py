@@ -613,6 +613,9 @@ class ArjReader(_Headers, IndexedReader[_Location]):
             member.size = None if missing else split.size
             member.compressed_size = None if missing else split.stored
             member.hashes = {}
+            if not missing:
+                # The stream checks every part's CRC-32 itself.
+                self._context.mark_checked(member)
         first, *more = split.parts
         return MemberRecord(member, first._replace(more=tuple(more), missing=missing))
 

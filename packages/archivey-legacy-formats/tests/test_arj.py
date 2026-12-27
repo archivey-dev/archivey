@@ -541,6 +541,8 @@ def test_a_split_member_lists_the_sizes_of_all_its_parts() -> None:
         assert member.compressed_size is not None and member.compressed_size >= 12_000
         # Each part has a CRC-32 of its own, and none covers the member.
         assert member.hashes == {}
+        # A read checks each part's, so the listing says CHECKSUM before any read.
+        assert member.verifiable is Verification.CHECKSUM
         data = reader.read(member)
         with reader.open(member) as stream:
             assert stream.read(11_000) == data[:11_000]
