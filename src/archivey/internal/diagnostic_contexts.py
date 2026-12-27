@@ -956,6 +956,17 @@ class PathRefusedContext(DiagnosticContext):
 
 
 @dataclass(frozen=True)
+class MemberMetadataDroppedContext(DiagnosticContext):
+    """The :class:`~archivey.ArchiveMember` fields the written format cannot hold, by
+    name, such as ``("windows_attrs",)``. Experimental, as its code is."""
+
+    kind: Literal["member_metadata_dropped"] = "member_metadata_dropped"
+    archive_name: str | None = None
+    member_name: str = ""
+    fields: tuple[str, ...] = ()
+
+
+@dataclass(frozen=True)
 class UnknownMemberTypeContext(DiagnosticContext):
     """A member header has a type archivey does not know: a TAR typeflag, a RAR5
     redirect type, or the file-type bits of another format's mode, from a format plugin.

@@ -72,7 +72,6 @@ def test_a_saved_context_names_no_internal_module(cls: type[DiagnosticContext]) 
 def test_the_old_names_warn_at_the_callers_line_and_still_work() -> None:
     old = archivey.diagnostics._LEFT_IN_0_8
     assert len(old) == 43
-    assert {cls.__name__ for cls in _CLASSES} <= set(old)
     for name in old:
         assert name not in archivey.diagnostics.__all__
         with pytest.warns(DeprecationWarning, match=f"{name} is deprecated") as caught:

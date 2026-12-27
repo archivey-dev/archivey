@@ -141,6 +141,9 @@ POSIX_MAGIC = b"ustar\x00"
 # with atime and ctime after them.
 _STAR_MARK = b"tar\x00"
 _STAR_PREFIX_LENGTH = 131
+# Those two times, each eleven octal digits and a blank or a NUL, or left out. npm's own
+# tar library (node-tar, ``lib/header.js``) stores them there too, without star's mark.
+_STAR_TIMES = re.compile(rb"(?:[0-7]{11}[ \x00]|\x00{12}){2}")
 GNU_MAGIC = b"ustar  \x00"
 # The version bytes after POSIX_MAGIC that writers use: "00", and NULs, which some Java
 # archivers write. Any other is MAGIC_VERSION.
@@ -1264,6 +1267,8 @@ def _field_tails(block: bytes, entry: TarEntry) -> list[tuple[Ambiguity, bytes]]
     A name field (``name``, ``linkname``, and ``prefix`` under the ustar magic, which
     is the only one that joins it) has a tail when it still holds a NUL once its
     trailing NULs go: a blank is a byte of a name, so a blank after the NUL counts.
+    The access and change times star and npm store at the end of ``prefix`` are not a
+    tail (:func:`_prefix_has_tail`).
     """
     found = []
     if _size_has_tail(block) and b"size" not in entry.pax:
@@ -1271,13 +1276,26 @@ def _field_tails(block: bytes, entry: TarEntry) -> list[tuple[Ambiguity, bytes]]
     if entry.name_source is NameSource.HEADER:
         if b"\x00" in block[0:100].rstrip(b"\x00"):
             found.append((Ambiguity.FIELD_TAIL, b"name"))
-        if block[257:263] == POSIX_MAGIC and b"\x00" in block[345:500].rstrip(b"\x00"):
+        if block[257:263] == POSIX_MAGIC and _prefix_has_tail(block):
             found.append((Ambiguity.FIELD_TAIL, b"prefix"))
     if entry.linkname_source is NameSource.HEADER and b"\x00" in block[157:257].rstrip(
         b"\x00"
     ):
         found.append((Ambiguity.FIELD_TAIL, b"linkname"))
     return found
+
+
+def _prefix_has_tail(block: bytes) -> bool:
+    """Whether a ustar header's prefix field has bytes after the NUL that ends it.
+
+    Two times in the field's last 24 bytes, past a prefix that ended before them, are
+    star's layout and no tail: every reader ends the prefix at its NUL.
+    """
+    prefix = block[345:500]
+    kept = prefix[:_STAR_PREFIX_LENGTH]
+    if kept.endswith(b"\x00") and _STAR_TIMES.fullmatch(prefix, _STAR_PREFIX_LENGTH):
+        prefix = kept
+    return b"\x00" in prefix.rstrip(b"\x00")
 
 
 def _size_has_tail(block: bytes) -> bool:

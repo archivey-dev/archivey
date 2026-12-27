@@ -248,6 +248,7 @@ value archivey.DiagnosticCode.MEMBER_NAME_DUPLICATE = 'member_name_duplicate'
 value archivey.DiagnosticCode.MEMBER_NAME_DUPLICATE_UNEXPECTED = 'member_name_duplicate_unexpected'
 value archivey.DiagnosticCode.SOURCE_CHANGE_UNDETECTABLE = 'source_change_undetectable'
 value archivey.DiagnosticCode.MEMBER_PATH_REFUSED = 'member_path_refused'
+value archivey.DiagnosticCode.MEMBER_METADATA_DROPPED = 'member_metadata_dropped'
 value archivey.DiagnosticCode.MEMBER_READERS_DISAGREE = 'member_readers_disagree'
 value archivey.DiagnosticCode.MEMBER_FOUND_BY_SCAN = 'member_found_by_scan'
 value archivey.DiagnosticCode.ARCHIVE_REGION_SKIPPED = 'archive_region_skipped'
@@ -903,6 +904,8 @@ code-literal archivey.diagnostics.DiagnosticCodeStr 'detection_decoder_limited'
 code-literal archivey.diagnostics.DiagnosticCodeStr 'detection-decoder-limited'
 code-literal archivey.diagnostics.DiagnosticCodeStr 'member_path_refused'
 code-literal archivey.diagnostics.DiagnosticCodeStr 'member-path-refused'
+code-literal archivey.diagnostics.DiagnosticCodeStr 'member_metadata_dropped'
+code-literal archivey.diagnostics.DiagnosticCodeStr 'member-metadata-dropped'
 code-literal archivey.diagnostics.DiagnosticCodeStr 'member_found_by_scan'
 code-literal archivey.diagnostics.DiagnosticCodeStr 'member-found-by-scan'
 code-literal archivey.diagnostics.DiagnosticCodeStr 'archive_region_skipped'
@@ -1362,6 +1365,17 @@ function archivey.formats.register_codec(handler: type[CodecHandler], *, provide
 function archivey.formats.register_format(handler: type[IndexedFormatHandler | SequentialFormatHandler], *, provider: str | None = None) -> None
 function archivey.formats.str_retained_bytes(value: str) -> int
 function archivey.formats.unix_member_type(mode: int, *, has_data: bool) -> tuple[MemberType, SpecialFileType | None]
+module archivey.writing
+class archivey.writing.ArchiveWriter()
+init archivey.writing.ArchiveWriter() -> None
+method archivey.writing.ArchiveWriter.abort(self) -> None
+method archivey.writing.ArchiveWriter.add_bytes(self, name: str, data: bytes | bytearray | memoryview, *, modified: datetime | None = None, mode: int | None = None, compression: CompressionAlgorithm | str | None = None, level: int | Literal['fast', 'default', 'max'] | None = None) -> None
+method archivey.writing.ArchiveWriter.add_member(self, member: ArchiveMember, data: bytes | bytearray | memoryview | BinaryIO | None = None, *, compression: CompressionAlgorithm | str | None = None, level: int | Literal['fast', 'default', 'max'] | None = None) -> None
+method archivey.writing.ArchiveWriter.add_stream(self, name: str, stream: BinaryIO, *, size: int | None = None, modified: datetime | None = None, mode: int | None = None, compression: CompressionAlgorithm | str | None = None, level: int | Literal['fast', 'default', 'max'] | None = None) -> None
+method archivey.writing.ArchiveWriter.close(self) -> None
+property archivey.writing.ArchiveWriter.diagnostics: DiagnosticSummary
+function archivey.writing.create_archive(dest: str | PathLike[str] | BinaryIO, format: ArchiveFormat | str | None = None, *, compression: CompressionAlgorithm | str | None = None, level: int | Literal['fast', 'default', 'max'] = 'default', overwrite: Literal['error', 'replace'] = 'error', reproducible: bool = False, config: ArchiveyConfig | None = None, on_diagnostic: OnDiagnostic | None = None) -> ArchiveWriter
+function archivey.writing.create_stream(dest: str | PathLike[str] | BinaryIO, format: ArchiveFormat | StreamFormat | str | None = None, *, level: int | Literal['fast', 'default', 'max'] = 'default', overwrite: Literal['error', 'replace'] = 'error') -> BinaryIO
 module archivey.speedups
 class archivey.speedups.BlockDecompress(Protocol)
 init archivey.speedups.BlockDecompress(*args, **kwargs)
