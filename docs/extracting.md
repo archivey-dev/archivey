@@ -123,9 +123,25 @@ that leads out of the destination:
 | `"finish"` (default) | Every member is tried. If one failed or was refused, the call then raises the first one's error, with the full report as its `report` attribute |
 | `"continue"` | Every member is tried, and the call returns the report |
 | `"keep_partial"` | As `"continue"`, and a file whose data fails partway keeps the bytes written before the failure |
+| `"discard"` | The first failed or refused member raises at once, and everything the call wrote is removed |
 
 A refused member is never written, whatever `on_problem` says. After `"stop"` there's no report,
 and the files already written stay on disk.
+
+`"discard"` is for when half an archive is worse than none:
+
+```python
+with archivey.open_archive("release.zip") as archive:
+    archive.extract_all("release/", on_problem="discard")
+# Here release/ holds the whole archive. After an error it isn't there at all.
+```
+
+It also removes everything when a limit stops the extraction, when the list of members is damaged,
+and when your own callback raises. The destination must be missing or an empty folder. If it holds
+anything, the call raises `ExtractionError` before it writes, so your own files are never at risk.
+Archivey writes to a temporary folder first and moves the result into place at the end, so a new
+destination appears in one step, complete. A symlink that names its target by the full path of the
+destination is refused, unless `policy="trusted"`.
 
 ??? note "Why does the default finish before it raises?"
     Refusing a member is the protection doing its job, and the rest of the archive is still safe

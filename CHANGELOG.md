@@ -13,6 +13,12 @@ line. How to write the entry: see
 
 ## [Unreleased]
 
+### Added
+
+- `extract_all(dest, on_problem="discard")` extracts the whole archive or nothing: when
+  a member fails or is refused, or anything else ends the call with an error, everything
+  it wrote is removed. `dest` must be missing or an empty folder.
+
 ## [0.7.0] - 2026-12-26
 
 Most formats beyond the common ones are now read by five separate packages, and any

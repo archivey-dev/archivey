@@ -100,21 +100,13 @@ two members can have the same name. `extract_all` keeps every file inside the de
 handles these cases. Code that writes files itself has to check the names itself. [What each
 policy does with unusual members](extracting.md#what-each-policy-does-with-unusual-members)
 
-**Catch errors around `extract_all`, and decide what to do with what's already written.** When
-the extraction gets a folder of its own, removing that folder on an error removes only what it
-wrote:
+**Decide what should happen to the files already written when `extract_all` raises.** They stay
+on disk by default. To get the whole archive or nothing, pass `on_problem="discard"` and a
+destination that is new or empty:
 
 ```python
-import os
-import shutil
-
-os.mkdir("out")  # raises if "out" exists, so the folder holds only this extraction
-try:
-    with archivey.open_archive("download.zip") as archive:
-        archive.extract_all("out/")
-except archivey.ArchiveyError:
-    shutil.rmtree("out")
-    raise
+with archivey.open_archive("download.zip") as archive:
+    archive.extract_all("out/", on_problem="discard")
 ```
 
 A damaged member raises `CorruptionError`. By default the extraction writes the other members

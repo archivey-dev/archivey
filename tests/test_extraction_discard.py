@@ -1,0 +1,319 @@
+"""``on_problem="discard"``: the whole archive, or nothing."""
+
+from __future__ import annotations
+
+import io
+import os
+import stat
+import tarfile
+import zipfile
+from collections.abc import Callable
+from pathlib import Path
+
+import pytest
+
+import archivey
+from archivey import ArchiveyUsageError, CorruptionError, ResourceLimitError
+from archivey.config import ExtractionLimits
+from archivey.exceptions import ExtractionError, FilterRejectionError
+from archivey.internal import discard
+from archivey.types import ExtractionProgress, ExtractionStatus, OnProblem
+
+FILES = {"a.txt": b"first", "d/b.txt": b"second", "d/e/c.txt": b"third"}
+
+
+@pytest.fixture
+def good(tmp_path: Path) -> Path:
+    path = tmp_path / "good.zip"
+    with zipfile.ZipFile(path, "w") as zf:
+        for name, data in FILES.items():
+            zf.writestr(name, data)
+    return path
+
+
+@pytest.fixture
+def damaged(good: Path) -> Path:
+    path = good.with_name("damaged.zip")
+    path.write_bytes(good.read_bytes().replace(b"third", b"thirD"))
+    return path
+
+
+@pytest.fixture(params=["missing", "empty", "missing parents"])
+def dest(request: pytest.FixtureRequest, tmp_path: Path) -> Path:
+    if request.param == "missing parents":
+        return tmp_path / "work" / "x" / "y" / "out"
+    (tmp_path / "work").mkdir()
+    path = tmp_path / "work" / "out"
+    if request.param == "empty":
+        path.mkdir()
+    return path
+
+
+def _tree(root: Path) -> dict[str, bytes | None]:
+    return {
+        path.relative_to(root).as_posix(): path.read_bytes() if path.is_file() else None
+        for path in root.rglob("*")
+    }
+
+
+@pytest.fixture
+def unchanged(tmp_path: Path, dest: Path) -> Callable[[], None]:
+    """Checks that a failed call left the work folder as it was, or never made it."""
+    work = tmp_path / "work"
+    before = _tree(work) if work.exists() else None
+
+    def check() -> None:
+        assert (_tree(work) if work.exists() else None) == before
+
+    return check
+
+
+def test_a_good_archive_lands_whole(good: Path, dest: Path) -> None:
+    with archivey.open_archive(good) as reader:
+        report = reader.extract_all(dest, on_problem="discard")
+    assert report.ok
+    assert _tree(dest) == {**FILES, "d": None, "d/e": None}
+    assert [r.path for r in report] == [dest / name for name in FILES]
+    assert [r.requested_path for r in report] == [dest / name for name in FILES]
+    assert [p.name for p in dest.parent.iterdir()] == ["out"]
+
+
+@pytest.mark.parametrize("streaming", [False, True])
+def test_a_damaged_member_leaves_nothing(
+    damaged: Path, dest: Path, unchanged: Callable[[], None], streaming: bool
+) -> None:
+    with (
+        archivey.open_archive(damaged, streaming=streaming) as reader,
+        pytest.raises(CorruptionError) as caught,
+    ):
+        reader.extract_all(dest, on_problem=OnProblem.DISCARD)
+    assert caught.value.member_name == "d/e/c.txt"
+    unchanged()
+
+
+def test_a_refused_member_leaves_nothing(
+    tmp_path: Path, dest: Path, unchanged: Callable[[], None]
+) -> None:
+    path = tmp_path / "evil.zip"
+    with zipfile.ZipFile(path, "w") as zf:
+        zf.writestr("a.txt", b"x")
+        zf.writestr("../evil.txt", b"x")
+    with archivey.open_archive(path) as reader, pytest.raises(FilterRejectionError):
+        reader.extract_all(dest, on_problem="discard")
+    unchanged()
+
+
+def test_a_limit_leaves_nothing(
+    good: Path, dest: Path, unchanged: Callable[[], None]
+) -> None:
+    limits = ExtractionLimits(max_extracted_bytes=12)
+    with archivey.open_archive(good) as reader, pytest.raises(ResourceLimitError):
+        reader.extract_all(dest, on_problem="discard", limits=limits)
+    unchanged()
+
+
+def test_a_cut_member_list_leaves_nothing(
+    tmp_path: Path, dest: Path, unchanged: Callable[[], None]
+) -> None:
+    out = io.BytesIO()
+    with tarfile.open(fileobj=out, mode="w") as tf:
+        for name in ("a", "b"):
+            info = tarfile.TarInfo(name)
+            info.size = 2000
+            tf.addfile(info, io.BytesIO(b"x" * 2000))
+    path = tmp_path / "cut.tar"
+    path.write_bytes(out.getvalue()[:3500])
+    with archivey.open_archive(path) as reader, pytest.raises(CorruptionError):
+        reader.extract_all(dest, on_problem="discard")
+    unchanged()
+
+
+@pytest.mark.parametrize("exception", [RuntimeError, KeyboardInterrupt])
+def test_an_exception_from_a_callback_leaves_nothing(
+    good: Path,
+    dest: Path,
+    unchanged: Callable[[], None],
+    exception: type[BaseException],
+) -> None:
+    def on_progress(progress: ExtractionProgress) -> None:
+        if progress.members_done == 2:
+            raise exception("stop")
+
+    with archivey.open_archive(good) as reader, pytest.raises(exception):
+        reader.extract_all(dest, on_problem="discard", on_progress=on_progress)
+    unchanged()
+
+
+def test_closing_the_reader_on_the_last_member_leaves_nothing(
+    good: Path, dest: Path, unchanged: Callable[[], None]
+) -> None:
+    with archivey.open_archive(good) as reader:
+
+        def on_progress(progress: ExtractionProgress) -> None:
+            if progress.members_done == len(FILES):
+                reader.close()
+
+        with pytest.raises(ArchiveyUsageError):
+            reader.extract_all(dest, on_problem="discard", on_progress=on_progress)
+    unchanged()
+
+
+def test_nothing_is_at_its_final_path_until_the_end(good: Path, tmp_path: Path) -> None:
+    dest = tmp_path / "out"
+    seen: list[bool] = []
+    with archivey.open_archive(good) as reader:
+        reader.extract_all(
+            dest, on_problem="discard", on_progress=lambda _: seen.append(dest.exists())
+        )
+    assert seen
+    assert not any(seen)
+    assert dest.exists()
+
+
+@pytest.mark.parametrize("overwrite", ["error", "skip", "replace", "rename"])
+@pytest.mark.parametrize("dry_run", [False, True])
+def test_a_destination_with_anything_in_it_is_refused(
+    good: Path, tmp_path: Path, overwrite: str, dry_run: bool
+) -> None:
+    dest = tmp_path / "out"
+    dest.mkdir()
+    (dest / "mine.txt").write_bytes(b"mine")
+    with (
+        archivey.open_archive(good) as reader,
+        pytest.raises(ExtractionError, match="not empty"),
+    ):
+        reader.extract_all(
+            dest,
+            on_problem="discard",
+            overwrite=overwrite,  # type: ignore[arg-type]
+            dry_run=dry_run,
+        )
+    assert _tree(dest) == {"mine.txt": b"mine"}
+
+
+def test_a_file_as_the_destination_is_refused(good: Path, tmp_path: Path) -> None:
+    dest = tmp_path / "out"
+    dest.write_bytes(b"mine")
+    with (
+        archivey.open_archive(good) as reader,
+        pytest.raises(ExtractionError, match="not a directory"),
+    ):
+        reader.extract_all(dest, on_problem="discard")
+    assert dest.read_bytes() == b"mine"
+    assert not list(tmp_path.glob(".archivey-tmp-*"))
+
+
+def test_a_dry_run_writes_nothing_and_raises_the_problem(
+    good: Path, damaged: Path, dest: Path, unchanged: Callable[[], None]
+) -> None:
+    with archivey.open_archive(good) as reader:
+        report = reader.extract_all(dest, on_problem="discard", dry_run=True)
+        assert [r.path for r in report] == [dest / name for name in FILES]
+    unchanged()
+    with archivey.open_archive(damaged) as reader, pytest.raises(CorruptionError):
+        reader.extract_all(dest, on_problem="discard", dry_run=True)
+    unchanged()
+
+
+def test_an_existing_folder_is_kept_and_not_replaced(
+    good: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    dest = tmp_path / "out"
+    dest.mkdir(mode=0o700)
+    before = dest.stat()
+    monkeypatch.chdir(dest)
+    with archivey.open_archive(good) as reader:
+        report = reader.extract_all(".", on_problem="discard")
+    after = dest.stat()
+    assert (after.st_ino, after.st_mode) == (before.st_ino, before.st_mode)
+    assert report[0].path == Path("a.txt")
+    assert Path("a.txt").read_bytes() == b"first"
+
+
+def test_the_copies_of_a_repeated_name_are_settled_as_usual(tmp_path: Path) -> None:
+    path = tmp_path / "a.tar"
+    with tarfile.open(path, "w") as tf:
+        for data in (b"old", b"new"):
+            info = tarfile.TarInfo("README" if data == b"old" else "readme")
+            info.size = 3
+            tf.addfile(info, io.BytesIO(data))
+    dest = tmp_path / "out"
+    with archivey.open_archive(path) as reader:
+        report = reader.extract_all(dest, on_problem="discard", overwrite="replace")
+    assert [r.status for r in report] == [
+        ExtractionStatus.OVERWRITTEN,
+        ExtractionStatus.EXTRACTED,
+    ]
+    assert report[1].collided_with == dest / "README"
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX modes and symlinks")
+@pytest.mark.parametrize("existing", [False, True])
+def test_links_and_locked_folders_move_with_the_rest(
+    tmp_path: Path, existing: bool
+) -> None:
+    path = tmp_path / "a.tar"
+    with tarfile.open(path, "w") as tf:
+        folder = tarfile.TarInfo("locked")
+        folder.type = tarfile.DIRTYPE
+        folder.mode = 0o555
+        folder.mtime = 1_000_000_000
+        tf.addfile(folder)
+        info = tarfile.TarInfo("locked/f")
+        info.size = 1
+        tf.addfile(info, io.BytesIO(b"x"))
+        for name, target in (("near", "locked/f"), ("round", "../out/locked/f")):
+            link = tarfile.TarInfo(name)
+            link.type = tarfile.SYMTYPE
+            link.linkname = target
+            tf.addfile(link)
+    dest = tmp_path / "out"
+    if existing:
+        dest.mkdir()
+    with archivey.open_archive(path) as reader:
+        reader.extract_all(dest, on_problem="discard", policy="standard")
+    assert (dest / "near").read_bytes() == b"x"
+    assert (dest / "round").read_bytes() == b"x"
+    locked = (dest / "locked").stat()
+    assert stat.S_IMODE(locked.st_mode) == 0o555
+    assert locked.st_mtime == 1_000_000_000
+
+
+def test_a_failed_move_takes_back_what_was_moved(
+    good: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    dest = tmp_path / "out"
+    dest.mkdir()
+    real = discard._rename
+
+    def rename(source: Path, target: Path) -> None:
+        if target == dest / "d":
+            raise PermissionError(13, "Permission denied", str(source))
+        real(source, target)
+
+    monkeypatch.setattr(discard, "_rename", rename)
+    with archivey.open_archive(good) as reader, pytest.raises(PermissionError) as e:
+        reader.extract_all(dest, on_problem="discard")
+    assert e.value.filename == str(dest / "d")
+    assert _tree(dest) == {}
+
+
+@pytest.mark.parametrize("existing", [False, True])
+def test_a_file_that_appears_meanwhile_is_kept(
+    good: Path, tmp_path: Path, existing: bool
+) -> None:
+    dest = tmp_path / "out"
+    if existing:
+        dest.mkdir()
+
+    def on_progress(progress: ExtractionProgress) -> None:
+        dest.mkdir(exist_ok=True)
+        (dest / "a.txt").write_bytes(b"theirs")
+
+    with (
+        archivey.open_archive(good) as reader,
+        pytest.raises(ExtractionError, match="Something else was written"),
+    ):
+        reader.extract_all(dest, on_problem="discard", on_progress=on_progress)
+    assert _tree(dest) == {"a.txt": b"theirs"}
+    assert not list(tmp_path.glob(".archivey-tmp-*"))

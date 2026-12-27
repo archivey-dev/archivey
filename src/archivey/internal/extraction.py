@@ -89,6 +89,7 @@ from archivey.internal.bomb_tracker import (
 from archivey.internal.callback_scope import user_callback
 from archivey.internal.caller_stop import CallerStop, as_raised_to_caller
 from archivey.internal.dataclass_copy import copy_with
+from archivey.internal.discard import Staged, check_empty, staged_for
 from archivey.internal.dry_run import DryRun, scratch_for
 from archivey.internal.file_copy_pass import FileCopyPass
 from archivey.internal.filters import (
@@ -206,6 +207,12 @@ def _at_link_limit(exc: OSError) -> bool:
     """
     return exc.errno == errno.EMLINK or (
         getattr(exc, "winerror", None) == ERROR_TOO_MANY_LINKS
+    )
+
+
+def _not_a_directory(dest: Path) -> ExtractionError:
+    return ExtractionError(
+        f"Destination exists and is not a directory: {display_path(dest)}"
     )
 
 
@@ -1160,8 +1167,13 @@ class ExtractionCoordinator:
                 | OnProblem.KEEP_PARTIAL
             ):
                 self._on_problem = on_problem
+            case OnProblem.DISCARD:
+                # Nothing is kept once a member has a problem, so the first one ends
+                # the run, and ``run`` removes what it wrote.
+                self._on_problem = OnProblem.STOP
             case _:
                 assert_never(on_problem)
+        self._discard = on_problem is OnProblem.DISCARD
         self._on_progress = on_progress
         # What ``on_progress`` last raised: the run stops on it (``_handling``).
         self._progress_error: BaseException | None = None
@@ -1180,6 +1192,8 @@ class ExtractionCoordinator:
         self._current = _MemberState()
         # Set for the length of a dry run; ``None`` on a real run.
         self._dry: DryRun | None = None
+        # Set while an ``OnProblem.DISCARD`` run extracts into its staging folder.
+        self._staged: Staged | None = None
         # The reader's extract_all() pass, set by the reader before run(): this run's
         # own passes are filed under it by name, so a callback of the run (a filter,
         # on_progress, a password provider) is refused as re-entry if it calls the
@@ -1245,8 +1259,12 @@ class ExtractionCoordinator:
         refused in only one of the two runs (``_is_run_symlink`` asks the disk).
         """
         dest = Path(dest)
+        if self._discard:
+            check_empty(dest)
         if not self._dry_run:
             try:
+                if self._discard:
+                    return self._run_or_discard(reader, dest)
                 return self._run(reader, dest)
             except OSError as exc:
                 plain_os_error(exc)
@@ -1282,6 +1300,34 @@ class ExtractionCoordinator:
             self.dry_run_links = record.links
             return [dry.rebase_result(result) for result in results]
 
+    def _run_or_discard(
+        self, reader: BaseArchiveReader, dest: Path
+    ) -> list[ExtractionResult]:
+        """``_run`` for ``OnProblem.DISCARD``: into a staging folder, and into ``dest``
+        only when it ends without an exception (``discard.Staged``).
+
+        The run stops at its first problem, so no result is ``BLOCKED`` or ``FAILED``
+        once it returns."""
+        # Refused before the staging folder is made; it creates nothing here, as the
+        # run creates the folder it extracts into.
+        if os.path.lexists(long_path(dest)) and not os.path.isdir(long_path(dest)):
+            raise _not_a_directory(dest)
+        with contextlib.suppress(OSError):  # a loop: refused below
+            dest = _fixed_dest(dest)
+        with staged_for(dest) as staged:
+            self._staged = staged
+            try:
+                results = self._run(reader, staged.root)
+                # The last look at ``close()``: past it, the output lands.
+                self._checkpoint()
+                staged.move_into_place()
+            except OSError as exc:
+                staged.rebase_os_error(exc)
+                raise
+            finally:
+                self._staged = None
+            return [staged.rebase_result(result) for result in results]
+
     @property
     def _on_disk(self) -> Callable[[str], str] | None:
         """``check_universal``'s ``link_target_on_disk``: set on a dry run only."""
@@ -1309,13 +1355,17 @@ class ExtractionCoordinator:
         return target if self._dry is None else self._dry.target_on_disk(target)
 
     def _shown(self, path: Path) -> Path:
-        """``path`` as the caller sees it (see ``DryRun.shown``)."""
+        """``path`` as the caller sees it (see ``DryRun.shown``, ``Staged.shown``)."""
+        if self._staged is not None:
+            return self._staged.shown(path)
         return path if self._dry is None else self._dry.shown(path)
 
     def _rebase_os_error(self, exc: OSError) -> None:
         """Point a filesystem error at the paths the caller sees, in place: without the
-        long-path prefix, and under a dry run at the caller's dest."""
+        long-path prefix, and under a dry run or in staging at the caller's dest."""
         plain_os_error(exc)
+        if self._staged is not None:
+            self._staged.rebase_os_error(exc)
         if self._dry is not None:
             self._dry.rebase_os_error(exc)
 
@@ -1324,6 +1374,8 @@ class ExtractionCoordinator:
         ``dest_root``, the resolved dest: a real run names it so, and a dry run shows
         it under the resolved dest too."""
         plain_os_error(exc)
+        if self._staged is not None:
+            self._staged.rebase_os_error(exc)
         if self._dry is not None:
             self._dry.rebase_os_error(exc, resolved=True)
 
@@ -5423,9 +5475,7 @@ class ExtractionCoordinator:
         if os.path.lexists(long_path(named)):
             if os.path.isdir(long_path(named)):
                 return False
-            raise ExtractionError(
-                f"Destination exists and is not a directory: {display_path(named)}"
-            )
+            raise _not_a_directory(named)
         if self._dry is not None:
             self._dry.check_creatable()
             return True

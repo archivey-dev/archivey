@@ -61,12 +61,13 @@ this page describes how it works today and may change.
 
 | Guarantee | Why |
 | --- | --- |
-| Each member that was tried has one result, in order, and its `status` says what became of it: on disk, left out by a rule the caller chose, refused, or failed with its error. An `OSError` from the filesystem while a member is written is that member's failure too, under every `on_problem` but `"stop"`, which raises it. A member that `members=` or the filter left out has none | It is the only record of what is on disk. Nothing about a member's outcome is only in the diagnostics |
+| Each member that was tried has one result, in order, and its `status` says what became of it: on disk, left out by a rule the caller chose, refused, or failed with its error. An `OSError` from the filesystem while a member is written is that member's failure too, under every `on_problem` but `"stop"` and `"discard"`, which raise it. A member that `members=` or the filter left out has none | It is the only record of what is on disk. Nothing about a member's outcome is only in the diagnostics |
 | A result does not say `EXTRACTED` for content that a later member removed. It becomes `OVERWRITTEN` | The list has to match the disk when the call ends |
 | `path` is where the member is, `None` when nothing was written, and `requested_path` is where its name would have put it. When both are set, they differ only when `RENAME` moved it, or a folder it is in, or when its path went through a symlink that the caller had in the destination and a later member replaced that link: the entry is still in the folder the link named, and `path` says so | A caller that renames can still join each file to its member |
-| **By default every member is tried and the call then raises the first problem**, with the whole report as `error.report`. `"stop"` raises at once, `"continue"` and `"keep_partial"` return the report | One bad name should not cost the rest, and a caller who looks at nothing must still hear of it |
+| **By default every member is tried and the call then raises the first problem**, with the whole report as `error.report`. `"stop"` and `"discard"` raise at once, `"continue"` and `"keep_partial"` return the report | One bad name should not cost the rest, and a caller who looks at nothing must still hear of it |
 | No part of a member that failed is left on disk, except under `"keep_partial"`, where the result has the path and the error | A short file looks like a good one. Somebody who saves what they can wants it |
-| A limit, a diagnostic that the policy raises on, damage that ends the member list, and an exception from the caller's own `on_progress` or `on_source_read` end the run under every value. What was written stays. A ZIP from a pipe that stops before its index was read leaves nothing ([below](#7-a-zip-from-a-pipe)) | None of these is about one member |
+| A limit, a diagnostic that the policy raises on, damage that ends the member list, and an exception from the caller's own `on_progress` or `on_source_read` end the run under every value. What was written stays, except under `"discard"`. A ZIP from a pipe that stops before its index was read leaves nothing ([below](#7-a-zip-from-a-pipe)) | None of these is about one member |
+| **Under `"discard"`, an exception leaves the destination as it was before the call**: missing, or an empty folder. A destination that holds anything is refused before the first write, whatever `overwrite` says | Undoing a run in a folder with other files would mean telling the two apart, and putting replaced files back. A process that is killed can leave the staging folder, never half the output in place |
 | When the member list is damaged and the archive could be opened, the members before the damage are extracted, and then the damage is raised | As `stream_members()`, `unrar` and 7-Zip do |
 | `report.ok` and `report.raise_for_failure()` say whether anything was refused or failed. Testing the report for truth raises `TypeError` | An empty archive's clean report would be false, and a failed one true |
 
@@ -297,7 +298,13 @@ the final numbers.
 - **A symlink is never replaced by a copy of its target**, as `tarfile` does where links
   are not supported. It fails, and says so.
 - **Old revisions cannot be extracted.** `open()` reads them.
-- **No switch to undo a run that stopped.** Extract into a new folder and move it.
+- **`"discard"` works only on a missing or empty folder** (maintainer, 2026-12-27; it
+  replaces "extract into a new folder and move it" as advice). It stages the run in a
+  private folder on the destination's filesystem (`internal/discard.py`). A new
+  destination is one rename. An empty one keeps its folder, as it may be a mount point,
+  a temporary directory with its own mode, or the current directory, so its entries are
+  renamed in one by one. An absolute symlink target under the destination is refused, as
+  nothing is there when the link is checked.
 
 ## 11. Verify
 
@@ -305,7 +312,8 @@ the final numbers.
 ./scripts/test.sh tests/test_extraction.py tests/test_cross_os_extraction.py \
     tests/test_symlink_recheck.py tests/test_rooted_symlinks.py \
     tests/test_hardlink_target_rule.py tests/test_extraction_damaged_listing.py \
-    tests/test_extraction_keep_partial.py tests/test_extraction_dry_run.py \
+    tests/test_extraction_keep_partial.py tests/test_extraction_discard.py \
+    tests/test_extraction_dry_run.py \
     tests/test_extract_on_blocked.py tests/test_zip_pipe_extract.py \
     tests/test_member_read_ratio.py tests/test_cve_regressions.py
 ```
