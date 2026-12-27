@@ -1353,7 +1353,8 @@ field archivey.diagnostics.UnusedArgumentContext.kind: Literal['unused_argument'
 field archivey.diagnostics.UnusedArgumentContext.reason: str = ''
 method archivey.diagnostics.UnusedArgumentContext.to_dict(self) -> dict[str, object]
 class archivey.diagnostics.VerifyReport()
-init archivey.diagnostics.VerifyReport(failures: tuple[tuple[ArchiveMember, ArchiveyError], ...], structure_error: ArchiveyError | None, diagnostics: DiagnosticSummary) -> None
+init archivey.diagnostics.VerifyReport(failures: tuple[tuple[ArchiveMember, ArchiveyError], ...], structure_error: ArchiveyError | None, diagnostics: DiagnosticSummary, damage: tuple[Diagnostic, ...] = ()) -> None
+field archivey.diagnostics.VerifyReport.damage: tuple[Diagnostic, ...] = ()
 field archivey.diagnostics.VerifyReport.diagnostics: DiagnosticSummary
 field archivey.diagnostics.VerifyReport.failures: tuple[tuple[ArchiveMember, ArchiveyError], ...]
 field archivey.diagnostics.VerifyReport.structure_error: ArchiveyError | None
