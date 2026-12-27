@@ -1997,7 +1997,7 @@ def test_a_scratch_left_behind_is_logged_without_the_extended_prefix(
         dry_run_module.remove_scratch(root)
     monkeypatch.undo()
     messages = [r.getMessage() for r in caplog.records]
-    assert any("Could not remove dry-run scratch directory" in m for m in messages)
+    assert any("Could not remove temporary directory" in m for m in messages)
     assert not any("\\\\?\\" in m for m in messages), messages
 
 
