@@ -14,6 +14,7 @@ import random
 import struct
 import zipfile
 from collections.abc import Callable
+from typing import Any
 
 import pytest
 
@@ -27,6 +28,7 @@ from archivey import (
 from archivey.config import ListingLimits
 from archivey.internal.backends.zip import reader as zip_reader
 from archivey.internal.base_reader import BaseArchiveReader
+from archivey.internal.nesting import NestDraws
 
 
 def _without(m: pytest.MonkeyPatch) -> None:
@@ -55,8 +57,10 @@ def _outcome(data: bytes, config: ArchiveyConfig | None = None) -> list[object]:
                 io.BytesIO(data), streaming=streaming, config=config
             ) as ar:
                 if streaming:
-                    members = [member for member, _ in ar.stream_members()]
-                    error = None
+                    # Seen as they come: an error keeps the members before it.
+                    members, error = [], None
+                    for member, _ in ar.stream_members():
+                        seen.append(_fields(member))
                 else:
                     report = ar.members_report()
                     members, error = list(report.members), report.error
@@ -258,16 +262,34 @@ def test_a_listing_limit_stops_at_the_same_member(
     if cap == "metadata":
         limits = ListingLimits(max_metadata_bytes=limit * 8)
     else:
-        limits = ListingLimits(max_members=limit)
+        limits = ListingLimits(max_members=limit if cap == "members" else 1000)
     config = ArchiveyConfig(listing_limits=limits)
+    refused: list[int] = []
     if cap == "nest":
-        # The reader's own count passes; the pool its nest shares refuses.
-        monkeypatch.setattr(
-            "archivey.internal.listing_limits.ListingLimitTracker._check_members",
-            lambda self, count: None,
-        )
+        # The reader's own limit passes; the pool its nest shares refuses.
+        real_init, real_draw = NestDraws.__init__, NestDraws._draw_members
+
+        def tight(self: NestDraws, *args: Any, **kwargs: Any) -> None:
+            real_init(self, *args, **kwargs)
+            self._max_members = limit
+
+        def draw(self: NestDraws, n: int) -> None:
+            try:
+                real_draw(self, n)
+            except ResourceLimitError:
+                refused.append(n)
+                raise
+
+        monkeypatch.setattr(NestDraws, "__init__", tight)
+        monkeypatch.setattr(NestDraws, "_draw_members", draw)
     fast = _outcome(data, config)
     assert (ResourceLimitError.__name__ in str(fast)) == (limit < 300)
+    if cap == "nest" and limit < 300:
+        # A run that does not fit, then the member that does not.
+        assert max(refused) > 1
+        assert 1 in refused
+        names = [m["name"] for m in fast if isinstance(m, dict)]
+        assert names[-limit:] == [f"f{i:03}" for i in range(limit)]
     with monkeypatch.context() as m:
         _without(m)
         assert fast == _outcome(data, config)
