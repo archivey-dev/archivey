@@ -472,7 +472,7 @@ class SingleFileReader(BaseArchiveReader):
         codec = self._stream_codec
         member._listing_checksum = codec.checks_content or codec.checks_frames
         # A size the format does not record comes from the first clean full read
-        # (``_open_codec_parts``); ``member_state_final`` waits for it.
+        # (``_open_codec_parts``).
         member._size_unread = member.size is None
         return member
 

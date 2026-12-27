@@ -60,15 +60,10 @@ def _needed_size(call: CodecCall, name: str) -> int:
 
 class ShrinkHandler(_LegacyHandler):
     """Shrink. ``call.size`` is where the data ends; without it the data ends with the
-    input, which a source that runs on past it (``call.input_runs_on``) cannot give."""
+    input."""
 
     @override
     def decompressor(self, call: CodecCall) -> Decompressor:
-        if call.size is None and call.input_runs_on:
-            raise UnsupportedFeatureError(
-                "Shrink data has no end marker: it cannot be read without its size "
-                "from a source that goes on after it"
-            )
         return _decompressor(call, 1, call.size)
 
 
