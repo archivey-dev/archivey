@@ -13,9 +13,6 @@ walk: the reader calls these before the member has its id.
 
 from __future__ import annotations
 
-import logging
-from dataclasses import replace
-
 from archivey.diagnostics import DiagnosticCode
 from archivey.internal.diagnostic_contexts import (
     DirectoryDataContext,
@@ -31,35 +28,6 @@ from archivey.terminal import quoted
 from archivey.types import EXTRA_SPECIAL_FILE_TYPE, ArchiveMember
 
 
-def _special_file_has_data_report(
-    member: ArchiveMember,
-) -> tuple[DiagnosticCode, str, SpecialFileDataContext]:
-    """The ``MEMBER_SPECIAL_FILE_HAS_DATA`` report for a ``FILE`` whose stored type is
-    a device, FIFO or socket (``extra["special_file_type"]`` is set): its code, message
-    and context, without the archive name or member id."""
-    special = member.extra.get(EXTRA_SPECIAL_FILE_TYPE)
-    assert isinstance(special, str)
-    size = member.size
-    stored = "data" if size is None else f"{size} bytes"
-    # "unknown" stands for file-type bits no Unix type uses; the four named
-    # kinds read as nouns.
-    kind = (
-        "an unrecognized file type"
-        if special == "unknown"
-        else f"a {special.replace('_', ' ')}"
-    )
-    return (
-        DiagnosticCode.MEMBER_SPECIAL_FILE_HAS_DATA,
-        (
-            f"Member {quoted(member.name)} is listed as a file: the archive marks it "
-            f"as {kind} and stores {stored} for it."
-        ),
-        SpecialFileDataContext(
-            member_name=member.name, special_file_type=special, size=size
-        ),
-    )
-
-
 class MemberReports:
     """Reports about a member, for the reader that owns ``collector``."""
 
@@ -72,14 +40,12 @@ class MemberReports:
         member: ArchiveMember,
         member_id: int,
         issue: TimestampIssue,
-        *,
-        log: logging.Logger | None = logger,
     ) -> None:
         """Report one ``MEMBER_TIMESTAMP_INVALID`` finding, attached to ``member``.
 
         ``member_id`` is the walk position, as for
         ``BaseArchiveReader._emit_link_target_unavailable``: backends call this while
-        typing the member. ``log=None`` uses the collector's own logger.
+        typing the member.
         """
         self._collector.emit(
             code=DiagnosticCode.MEMBER_TIMESTAMP_INVALID,
@@ -94,7 +60,7 @@ class MemberReports:
             ),
             member=member,
             attach_to_member=True,
-            logger=log,
+            logger=logger,
         )
 
     def directory_data_ignored(self, member: ArchiveMember, member_id: int) -> None:
@@ -145,12 +111,29 @@ class MemberReports:
         ``member``. ``member_id`` is the walk position, as for
         :meth:`timestamp_invalid`, or ``None`` when neither the caller nor the
         member has one (a re-type in ``BaseArchiveReader._apply_reparse_data``)."""
-        code, message, context = _special_file_has_data_report(member)
+        special = member.extra.get(EXTRA_SPECIAL_FILE_TYPE)
+        assert isinstance(special, str)
+        size = member.size
+        stored = "data" if size is None else f"{size} bytes"
+        # "unknown" stands for file-type bits no Unix type uses; the four named
+        # kinds read as nouns.
+        kind = (
+            "an unrecognized file type"
+            if special == "unknown"
+            else f"a {special.replace('_', ' ')}"
+        )
         self._collector.emit(
-            code=code,
-            message=message,
-            context=replace(
-                context, archive_name=self._archive_name, member_id=member_id
+            code=DiagnosticCode.MEMBER_SPECIAL_FILE_HAS_DATA,
+            message=(
+                f"Member {quoted(member.name)} is listed as a file: the archive marks "
+                f"it as {kind} and stores {stored} for it."
+            ),
+            context=SpecialFileDataContext(
+                archive_name=self._archive_name,
+                member_name=member.name,
+                member_id=member_id,
+                special_file_type=special,
+                size=size,
             ),
             member=member,
             attach_to_member=True,
