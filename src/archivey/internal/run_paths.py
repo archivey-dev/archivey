@@ -152,9 +152,10 @@ class RunPaths:
         directory = parent
         while (rel := resolved_parents.get(directory)) is None:
             if directory == top:
-                # The walk up ends at the destination at the latest. ``_fixed_dest``
-                # keeps a member from moving it; it is still resolved here, once per
-                # link change, so that no answer in the cache is an assumption.
+                # The walk up ends at the destination at the latest.
+                # ``ExtractionCoordinator._fixed_dest`` keeps a member from moving it;
+                # it is still resolved here, once per link change, so that no answer in
+                # the cache is an assumption.
                 rel = self._resolve_parent(top)
                 if rel is None:
                     return None
@@ -201,17 +202,18 @@ class RunPaths:
         return self.dest / rel
 
     def physical_key(self, path: Path) -> str:
-        """The key of the directory at ``path`` in ``run_dirs`` and ``pending_dirs``:
-        where it physically is, with case and Unicode normalization folded and a
-        trailing dot or space trimmed under every policy.
+        """The key of the directory at ``path`` in the coordinator's ``run_dirs`` and
+        ``pending_dirs`` (fields of ``_RunState``): where it physically is, with case
+        and Unicode normalization folded and a trailing dot or space trimmed under every
+        policy.
 
-        ``_collision_key`` folds only under ``STRICT`` and ``STANDARD``, because it
-        decides which member's result a name reaches. These two maps ask whether a
-        directory is one this run made, which does not depend on how the archive spelled
-        it: on a case-insensitive filesystem ``D/`` and ``d/`` are one directory under
-        ``TRUSTED`` too, as ``d.`` and ``d`` are on Windows. Where the folded key covers
-        two directories (``X/`` beside ``x/`` on a case-sensitive filesystem), the
-        readers tell them apart on disk.
+        ``ExtractionCoordinator._collision_key`` folds only under ``STRICT`` and
+        ``STANDARD``, because it decides which member's result a name reaches. These
+        two maps ask whether a directory is one this run made, which does not depend on
+        how the archive spelled it: on a case-insensitive filesystem ``D/`` and ``d/``
+        are one directory under ``TRUSTED`` too, as ``d.`` and ``d`` are on Windows.
+        Where the folded key covers two directories (``X/`` beside ``x/`` on a
+        case-sensitive filesystem), the readers tell them apart on disk.
         """
         rel = self.physical_rel(path)
         if rel is None:

@@ -92,7 +92,21 @@ def test_a_callers_symlink_is_not_the_runs(tmp_path: Path) -> None:
     assert not paths.goes_through_run_link(os.fspath(tmp_path / "callers"))
 
 
-def test_a_run_symlink_replaced_by_another_entry_no_longer_counts(
+def test_a_run_symlink_moved_away_no_longer_counts(tmp_path: Path) -> None:
+    """The link keeps its inode at the new name, but is no longer where the run made
+    it, so a path through the new name is not through the run's link."""
+    paths = _paths(tmp_path)
+    (tmp_path / "e").mkdir()
+    os.symlink("e", tmp_path / "s")
+    paths.record_run_symlink(tmp_path / "s")
+    assert paths.goes_through_run_link(os.fspath(tmp_path / "s"))
+    os.rename(tmp_path / "s", tmp_path / "t")
+    paths.resolutions_changed()
+    assert not paths.goes_through_run_link(os.fspath(tmp_path / "t"))
+    assert not paths.goes_through_run_link(os.fspath(tmp_path / "t" / "deeper"))
+
+
+def test_a_directory_at_the_run_symlinks_name_is_not_a_run_link(
     tmp_path: Path,
 ) -> None:
     paths = _paths(tmp_path)
