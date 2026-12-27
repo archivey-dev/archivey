@@ -501,8 +501,8 @@ class MemberSpan(NamedTuple):
 
     A member read out of order, or again, walks the archive again from the start to
     it, reading the members before it, as a solid archive does. Declare
-    ``ReaderArchiveInfo(is_solid=True)`` from :meth:`IndexedReader.archive_info` so the
-    cost receipt says so."""
+    ``ReaderArchiveInfo(is_solid=True)`` from :meth:`SequentialReader.archive_info` so
+    the cost receipt says so."""
 
     checked: bool = False
     """As :attr:`MemberData.checked`: ``data`` checks its bytes itself and raises when
@@ -971,7 +971,7 @@ class ForwardStream:
 
         archivey cannot know the archive is solid before the walk gets here, so a
         format that decompresses part-way says so from
-        :meth:`IndexedReader.archive_info` with ``ReaderArchiveInfo(is_solid=True)``,
+        :meth:`SequentialReader.archive_info` with ``ReaderArchiveInfo(is_solid=True)``,
         and the cost receipt (solid access, listing that needs decompression, or an
         indexed listing for a reader with :attr:`SequentialReader.data_on_demand`) is
         right from the open.
@@ -2442,21 +2442,14 @@ class IndexedReader(_FormatReader, Generic[LocatorT]):
     type checker matches what :meth:`iter_members` yields with what
     :meth:`open_member` receives. archivey never looks inside a locator.
 
-    Threads, in three rules:
-
-    1. archivey calls the methods of one reader from one thread at a time.
-    2. A pass has the reader to itself from its start to its last cleanup step:
-       nothing else reads the archive while it runs. Outside a pass, each open member
-       stream that reads its data through a walk has a walk of its own, so ``walk()``
-       may run again while an earlier walk is open; keep a walk's state in the
-       generator.
-    3. A stream that ``open_member`` returned may be read while other streams of the
-       same reader are open, each by one thread at a time.
+    Threads: archivey calls the methods of one reader from one thread at a time. A
+    stream that :meth:`open_member` returned may be read while other streams of the same
+    reader are open, each by one thread at a time.
 
     archivey serializes your reader's methods and the reads of the streams it returns
-    with one lock per reader; you need no lock of your own. In both modes archivey
-    never calls a stream's ``close()`` while one of its reads runs, and never tears
-    your reader down while one of its methods runs. :meth:`translate_exception` is the
+    with one lock per reader; you need no lock of your own. archivey never
+    calls a stream's ``close()`` while one of its reads runs, and never tears your
+    reader down while one of its methods runs. :meth:`translate_exception` is the
     one method called without that lock: map the exception you are given, and read no
     state of the reader or its library there."""
 
@@ -2504,9 +2497,23 @@ class SequentialReader(_FormatReader):
     seekable source archivey records where each member's data starts, so
     ``open_archive(path).open(name)`` reads it directly, with no walk.
 
-    archivey calls the methods of one reader from one thread at a time.
-    :class:`IndexedReader` has the thread rules, which are the same here.
-    """
+    Threads, in three rules:
+
+    1. archivey calls the methods of one reader from one thread at a time.
+    2. A pass has the reader to itself from its start to its last cleanup step:
+       nothing else reads the archive while it runs. Outside a pass, each open member
+       stream that reads its data through a walk has a walk of its own, so ``walk()``
+       may run again while an earlier walk is open; keep a walk's state in the
+       generator.
+    3. A member's stream may be read while other streams of the same reader are
+       open, each by one thread at a time.
+
+    archivey serializes your reader's methods and the reads of the streams it returns
+    with one lock per reader; you need no lock of your own. In both modes archivey
+    never calls a stream's ``close()`` while one of its reads runs, and never tears
+    your reader down while one of its methods runs. :meth:`translate_exception` is the
+    one method called without that lock: map the exception you are given, and read no
+    state of the reader or its library there."""
 
     link_target_in_data: ClassVar[bool] = False
     """``True`` when a symlink's target is its data (CPIO). archivey reads it while
