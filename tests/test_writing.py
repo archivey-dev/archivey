@@ -15,6 +15,7 @@ import lzma
 import os
 import shutil
 import subprocess
+import sys
 import tarfile
 import threading
 import time
@@ -38,7 +39,7 @@ from archivey import (
 from archivey.diagnostics import DiagnosticCode, DiagnosticPolicy
 from archivey.exceptions import DiagnosticRaisedError
 from archivey.internal.streams.codecs import deps
-from archivey.internal.writing import tar
+from archivey.internal.writing import destination, exclusive_rename, tar
 from archivey.types import EXTRA_SPECIAL_FILE_TYPE, OverwritePolicy, TarExtra
 from archivey.writing import ArchiveWriter, create_archive, create_stream
 from tests.conftest import run_7z
@@ -773,6 +774,32 @@ def test_a_hard_link_that_loses_nothing_is_not_reported(reproducible: bool) -> N
     assert {info.mode for info in _stdlib(out.getvalue()).values()} == {0o755}
 
 
+def test_a_hard_link_can_give_what_its_file_got_by_default() -> None:
+    policy = DiagnosticPolicy(raise_on={DiagnosticCode.MEMBER_METADATA_DROPPED})
+    link = ArchiveMember(
+        type=MemberType.HARDLINK,
+        name="h",
+        link_target="f",
+        mode=0o644,
+        uid=0,
+        gid=0,
+        uname="",
+        gname="",
+    )
+    config = ArchiveyConfig(diagnostic_policy=policy)
+    with create_archive(io.BytesIO(), "tar", config=config) as archive:
+        archive.add_bytes("f", b"x")
+        archive.add_member(link)
+        for changed in (
+            {"mode": 0o600},
+            {"uid": 1},
+            {"gname": "g"},
+            {"modified": WHEN},
+        ):
+            with pytest.raises(DiagnosticRaisedError, match=next(iter(changed))):
+                archive.add_member(link.replace(name="i", **changed))
+
+
 def test_a_hard_link_target_follows_the_rules_of_a_name() -> None:
     def link(target: str, name: str = "h") -> ArchiveMember:
         return ArchiveMember(type=MemberType.HARDLINK, name=name, link_target=target)
@@ -835,14 +862,55 @@ def test_a_file_that_appears_meanwhile_survives(tmp_path: Path) -> None:
     assert path.read_bytes() == b"theirs"
 
 
-@pytest.mark.skipif(os.name == "nt", reason="a rename refuses a taken name there")
-def test_a_file_system_without_hard_links(
+def _no_such_call(src: object, dst: object) -> None:
+    raise OSError(errno.EOPNOTSUPP, "not here")
+
+
+@pytest.mark.skipif(
+    sys.platform not in ("linux", "darwin"), reason="no such call elsewhere"
+)
+def test_without_hard_links_a_replacing_program_keeps_its_file(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    def no_link(src: object, dst: object) -> None:
-        raise OSError(errno.EOPNOTSUPP, "no hard links")
+    source, path = tmp_path / "source", tmp_path / "out.tar"
+    source.write_bytes(b"ours")
+    try:
+        exclusive_rename.rename_exclusive(str(source), str(path))
+    except FileExistsError:
+        raise
+    except OSError as error:
+        pytest.skip(f"no exclusive rename here: {error}")
+    assert path.read_bytes() == b"ours"
+    path.unlink()
+    monkeypatch.setattr(os, "link", _no_such_call)
+    create_archive(path).close()
+    assert os.listdir(tmp_path) == ["out.tar"]
+    path.unlink()
 
-    monkeypatch.setattr(os, "link", no_link)
+    # The other program publishes with a rename at the last moment, and the final name
+    # never shows anything unfinished before that.
+    archive = create_archive(path)
+    real_rename = destination.rename_exclusive
+
+    def rename_late(src: str, dst: str) -> None:
+        assert not path.exists()
+        source.write_bytes(b"theirs")
+        os.replace(source, path)
+        real_rename(src, dst)
+
+    monkeypatch.setattr(destination, "rename_exclusive", rename_late)
+    with pytest.raises(FileExistsError, match="overwrite="):
+        archive.close()
+    assert os.listdir(tmp_path) == ["out.tar"]
+    assert path.read_bytes() == b"theirs"
+
+
+@pytest.mark.skipif(os.name == "nt", reason="a rename refuses a taken name there")
+def test_a_file_system_without_hard_links_or_exclusive_rename(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(os, "link", _no_such_call)
+    monkeypatch.setattr(destination, "rename_exclusive", _no_such_call)
     path = tmp_path / "out.tar"
     create_archive(path).close()
     assert os.listdir(tmp_path) == ["out.tar"]
@@ -860,6 +928,24 @@ def test_a_file_system_without_hard_links(
 
     with monkeypatch.context() as patch:
         patch.setattr(os, "open", open_late)
+        with pytest.raises(FileExistsError, match="overwrite="):
+            archive.close()
+    assert os.listdir(tmp_path) == ["out.tar"]
+    assert path.read_bytes() == b"theirs"
+    path.unlink()
+
+    # A program that replaces the empty file before it is checked.
+    archive = create_archive(path)
+
+    def replaced_after(name: Any, flags: int, *args: Any) -> int:
+        fd = real_open(name, flags, *args)
+        if name == os.path.realpath(path):
+            (tmp_path / "theirs").write_bytes(b"theirs")
+            os.replace(tmp_path / "theirs", path)
+        return fd
+
+    with monkeypatch.context() as patch:
+        patch.setattr(os, "open", replaced_after)
         with pytest.raises(FileExistsError, match="overwrite="):
             archive.close()
     assert os.listdir(tmp_path) == ["out.tar"]
