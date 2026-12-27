@@ -37,6 +37,11 @@ _CONTENTS = {
 }
 
 
+def _verify(stream: io.IOBase) -> object:
+    """``verify()``, which a plain file does not have."""
+    return getattr(stream, "verify", bool)()
+
+
 def _archive(kind: str, data: bytes) -> io.BytesIO:
     buf = io.BytesIO()
     if kind == "tar":
@@ -97,12 +102,12 @@ def test_any_mix_of_calls_reads_as_a_file_does(kind: str, seekable: bool) -> Non
                             lambda s, to=to: s.seek(to),
                             lambda s, by=by: s.seek(by, io.SEEK_CUR),
                             lambda s, n=n: s.seek(-min(n, 9), io.SEEK_END),
-                            lambda s: getattr(s, "verify", bool)(),
+                            _verify,
                         ]
-                    which = draw.randrange(len(calls))
-                    got = calls[which](stream)
-                    if which != 8:
-                        assert got == calls[which](plain)
+                    call = draw.choice(calls)
+                    got = call(stream)
+                    if call is not _verify:
+                        assert got == call(plain)
                     assert stream.tell() == plain.tell()
                 assert stream.read() == plain.read()
 
@@ -174,6 +179,63 @@ def test_all_the_lines_of_a_damaged_file_come_before_the_error() -> None:
                 assert len(b"".join(got)) == len(data)
                 assert b"".join(got)[:-10] == data[:-10]
                 assert stream.tell() == len(data)
+
+
+def test_the_position_counts_a_last_line_returned_before_the_error() -> None:
+    """The last step takes the unfinished line before it meets the failed checksum."""
+    config = ArchiveyConfig(recover_partial_data=PartialDataRecovery.ALL)
+    data = (b"y" * 99 + b"\n") * 200 + b"no newline here" * 40
+    with (
+        open_archive(_damaged(data), config=config) as ar,
+        ar.open("a.txt") as stream,
+    ):
+        got = b""
+        with pytest.raises(CorruptionError):
+            while True:
+                got += stream.readline()
+        assert len(got) == len(data)
+        assert stream.tell() == len(data)
+
+
+def test_read_ahead_gives_the_bytes_readline_read_ahead_first() -> None:
+    lines = b"".join(b"line %d\n" % i for i in range(5000))
+    with open_stream(io.BytesIO(gzip.compress(lines))) as stream:
+        assert stream.readline() == b"line 0\n"
+        out = stream.read_ahead(1, 20)
+        assert out and lines[7:].startswith(out)
+        assert stream.read() == lines[7 + len(out) :]
+
+
+def test_a_seek_in_place_after_an_error_reaches_the_decoder() -> None:
+    """A decoder that an error left spent starts again on a seek, so bytes kept from
+    before the error must not answer the seek alone."""
+
+    class Inner(io.BytesIO):
+        spent = False
+
+        def read(self, size: int | None = -1, /) -> bytes:
+            if self.tell() >= 2 * _STEP and not seeks:
+                self.spent = True
+            if self.spent:
+                raise OSError("spent")
+            return super().read(size)
+
+        def seek(self, offset: int, whence: int = 0, /) -> int:
+            seeks.append(offset)
+            self.spent = False
+            return super().seek(offset, whence)
+
+    seeks: list[int] = []
+    data = b"first\n" + b"z" * (4 * _STEP)
+    stream = archive_stream.ArchiveStreamImpl(
+        lambda: Inner(data), translate=lambda _: None, seekable=True
+    )
+    assert stream.readline() == b"first\n"
+    with pytest.raises(OSError, match="spent"):
+        stream.readline()
+    assert stream.seek(0, io.SEEK_CUR) == 6
+    assert seeks
+    assert stream.read() == data[6:]
 
 
 def test_a_source_error_loses_no_line_already_read() -> None:

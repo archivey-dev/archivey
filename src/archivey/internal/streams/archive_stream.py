@@ -423,7 +423,9 @@ class ArchiveStreamImpl(ArchiveStream):
     # the bytes ``read`` / ``read_ahead`` returned since. Like
     # ``StreamLevel.uninterrupted``, it assumes the inner starts at 0.
     _delivered: int = 0
-    # Bytes ``readline`` read from the inner past the line it returned: the caller gets
+    # Bytes read from the inner that the caller has not received: what a step of
+    # ``readline`` brought past its line, or what a ``readline`` or ``read`` had taken
+    # when the source failed under it (``_return_before_failure``). The caller gets
     # those from ``_ahead_at`` on first, so the inner stands that much past the caller.
     _ahead: bytes = b""
     _ahead_at: int = 0
@@ -1013,6 +1015,7 @@ class ArchiveStreamImpl(ArchiveStream):
         # is backend-internal and never registered, so there is nothing to drop.
         assert nested._on_close is None, "collapse would discard a nested lease hook"
         assert nested._ratio is None, "collapse would discard a nested ratio check"
+        assert not nested._ahead, "collapse would discard bytes readline read ahead"
         nested._on_close = None  # keeps the clear under ``python -O``
         # Mark closed without touching stolen opener/inner.
         super(ArchiveStreamImpl, nested).close()
@@ -1397,7 +1400,8 @@ class ArchiveStreamImpl(ArchiveStream):
         # A verdict raises again as ``read`` raises it. A verifier sees each byte in
         # ``read``, and bytes that skipped it would go out unchecked. No codec stream
         # under a reader's buffer has one, so this costs nothing; ``read(n)`` is still
-        # right, it only waits for the whole ``n``.
+        # right, it only waits for the whole ``n``. It also gives the bytes ``readline``
+        # read ahead (``_ahead``), which come first.
         if (
             self._verifier is not None
             or self._verdict is not None
@@ -1507,7 +1511,8 @@ class ArchiveStreamImpl(ArchiveStream):
             offset, whence = max(after_verdict + offset, 0), io.SEEK_SET
         if self._ahead:
             # The same for the bytes ``readline`` read ahead. A seek to one of them,
-            # or back into the step they came in, needs no decoding.
+            # or back into the step they came in, needs no decoding. Not after a call
+            # raised: that seek must reach the inner, as below.
             here = self._tell()
             if whence == io.SEEK_CUR:
                 offset, whence = max(here + offset, 0), io.SEEK_SET
