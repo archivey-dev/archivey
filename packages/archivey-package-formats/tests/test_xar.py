@@ -26,12 +26,12 @@ from archivey import (
     open_archive,
 )
 from archivey.config import AcceleratorMode
-from archivey.diagnostics import (
+from archivey.exceptions import DiagnosticRaisedError
+from archivey.formats import (
     ArchiveEofContext,
     MemberTimestampContext,
     UnknownMemberTypeContext,
 )
-from archivey.exceptions import DiagnosticRaisedError
 from archivey.types import CompressionAlgorithm, HashAlgorithm, Verification
 from tests.conftest import requires
 from tests.isolation_util import ISOLATED, refuse_decoders_in_this_process

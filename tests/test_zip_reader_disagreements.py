@@ -14,14 +14,13 @@ from dataclasses import dataclass
 import pytest
 
 from archivey import ArchiveyConfig, DiagnosticPolicy, open_archive
-from archivey.diagnostics import (
+from archivey.diagnostics import Diagnostic, DiagnosticCode
+from archivey.exceptions import CorruptionError, DiagnosticRaisedError
+from archivey.internal.diagnostic_contexts import (
     ArchiveStructureContext,
-    Diagnostic,
-    DiagnosticCode,
     HeaderAmbiguityContext,
     LocalHeaderContext,
 )
-from archivey.exceptions import CorruptionError, DiagnosticRaisedError
 from tests.streams_util import NonSeekableBytesIO
 
 _BIT3, _UTF8 = 0x8, 0x800

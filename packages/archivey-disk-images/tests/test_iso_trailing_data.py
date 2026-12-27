@@ -20,8 +20,9 @@ import pytest
 
 from archivey import open_archive
 from archivey.config import ArchiveyConfig
-from archivey.diagnostics import ArchiveEofContext, DiagnosticCode, DiagnosticPolicy
+from archivey.diagnostics import DiagnosticCode, DiagnosticPolicy
 from archivey.exceptions import DiagnosticRaisedError
+from archivey.formats import ArchiveEofContext
 from archivey.internal.trailing_scan import MAX_TRAILING_SCAN
 from tests.conftest import requires, requires_binary
 

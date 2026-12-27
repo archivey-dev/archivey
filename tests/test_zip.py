@@ -35,7 +35,6 @@ from archivey import (
 )
 from archivey.config import AcceleratorMode
 from archivey.cost import AccessCost, ListingCost, StreamCapability
-from archivey.diagnostics import NameEncodingContext, raw_name_to_base64
 from archivey.exceptions import (
     ArchiveyUsageError,
     CorruptionError,
@@ -43,6 +42,10 @@ from archivey.exceptions import (
     StreamNotSeekableError,
     TruncatedError,
     UnsupportedFeatureError,
+)
+from archivey.internal.diagnostic_contexts import (
+    NameEncodingContext,
+    raw_name_to_base64,
 )
 from archivey.internal.hashing import crc32_digest
 from archivey.internal.reader_state import LifecycleState

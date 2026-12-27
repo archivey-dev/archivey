@@ -33,7 +33,6 @@ from archivey import (
     MemberType,
 )
 from archivey.detection import DetectionConfidence
-from archivey.diagnostics import LocalHeaderContext, raw_name_to_base64
 from archivey.exceptions import (
     CorruptionError,
     DiagnosticRaisedError,
@@ -41,6 +40,7 @@ from archivey.exceptions import (
     UnsupportedFeatureError,
 )
 from archivey.internal import detection
+from archivey.internal.diagnostic_contexts import LocalHeaderContext, raw_name_to_base64
 from archivey.internal.hashing import crc32_digest
 from archivey.internal.streams import codecs as codecs_module
 from archivey.types import CompressionAlgorithm, HashAlgorithm

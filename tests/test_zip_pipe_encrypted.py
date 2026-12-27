@@ -23,7 +23,7 @@ from typing import BinaryIO
 import pytest
 
 import archivey
-from archivey.diagnostics import DiagnosticCode, EncryptedVerificationContext
+from archivey.diagnostics import DiagnosticCode
 from archivey.exceptions import (
     ArchiveyError,
     CorruptionError,
@@ -33,6 +33,7 @@ from archivey.exceptions import (
     raw_message_of,
 )
 from archivey.internal.base_reader import MAX_LINK_TARGET_BYTES
+from archivey.internal.diagnostic_contexts import EncryptedVerificationContext
 from archivey.types import Verification
 from tests.conftest import importorskip, requires
 from tests.streams_util import NonSeekableBytesIO, open_mode

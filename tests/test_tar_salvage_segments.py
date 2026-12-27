@@ -37,7 +37,7 @@ from archivey import (
     open_archive,
 )
 from archivey.config import AcceleratorMode, ListingLimits, SalvageLimits
-from archivey.diagnostics import Diagnostic, RegionSkippedContext, SalvageScanContext
+from archivey.diagnostics import Diagnostic
 from archivey.exceptions import (
     ArchiveyError,
     CorruptionError,
@@ -46,6 +46,10 @@ from archivey.exceptions import (
 )
 from archivey.internal.backends.tar import parser as tar_parser
 from archivey.internal.backends.tar.parser import BLOCKSIZE
+from archivey.internal.diagnostic_contexts import (
+    RegionSkippedContext,
+    SalvageScanContext,
+)
 from archivey.internal.streams.codecs.bzip2_blocks import BLOCK_MAGIC, find_markers
 from archivey.types import ContainerFormat
 from tests.conftest import requires

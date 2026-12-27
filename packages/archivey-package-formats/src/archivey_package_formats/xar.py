@@ -38,14 +38,7 @@ from datetime import UTC, datetime
 from typing import TYPE_CHECKING, NamedTuple
 from xml.parsers import expat
 
-from archivey.diagnostics import (
-    ArchiveEofContext,
-    DiagnosticCode,
-    DigestContext,
-    MemberTimestampContext,
-    UnexpectedNameDuplicateContext,
-    UnknownMemberTypeContext,
-)
+from archivey.diagnostics import DiagnosticCode
 from archivey.exceptions import (
     CorruptionError,
     ResourceLimitError,
@@ -53,14 +46,19 @@ from archivey.exceptions import (
     UnsupportedFeatureError,
 )
 from archivey.formats import (
+    ArchiveEofContext,
+    DigestContext,
     IndexedFormatHandler,
     IndexedReader,
     Magic,
     MemberData,
     MemberRecord,
+    MemberTimestampContext,
     ReaderArchiveInfo,
     ReaderContext,
     ReaderSource,
+    UnexpectedNameDuplicateContext,
+    UnknownMemberTypeContext,
     str_retained_bytes,
 )
 from archivey.internal.block_inflate import inflate_block

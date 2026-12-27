@@ -24,9 +24,12 @@ from archivey import (
     open_archive,
 )
 from archivey.config import ListingLimits, SalvageLimits
-from archivey.diagnostics import RegionSkippedContext, SalvageScanContext
 from archivey.exceptions import CorruptionError, TruncatedError
 from archivey.internal.base_reader import BaseArchiveReader
+from archivey.internal.diagnostic_contexts import (
+    RegionSkippedContext,
+    SalvageScanContext,
+)
 from archivey.internal.salvage import requesting_salvage
 from tests.ar_samples import AR_FILES, LONG, gnu_ar as _gnu_ar, header as _ar_header
 from tests.conftest import requires
@@ -889,7 +892,7 @@ def test_a_cpio_inside_another_archive_names_the_forward_only_reader() -> None:
     ``SALVAGE_UNAVAILABLE`` with the reason that says so."""
     import io
 
-    from archivey.diagnostics import SalvageUnavailableContext
+    from archivey.internal.diagnostic_contexts import SalvageUnavailableContext
     from tests.pkg_samples import PRODUCT as _PRODUCT
 
     with open_archive(io.BytesIO(_PRODUCT), config=SALVAGE) as reader:

@@ -43,13 +43,14 @@ import typing
 from collections.abc import Generator, Iterator
 from typing import TYPE_CHECKING, BinaryIO
 
-from archivey.diagnostics import DiagnosticCode, DigestContext
+from archivey.diagnostics import DiagnosticCode
 from archivey.exceptions import (
     CorruptionError,
     TruncatedError,
     UnsupportedFeatureError,
 )
 from archivey.formats import (
+    DigestContext,
     ForwardStream,
     Magic,
     MemberSpan,

@@ -4493,11 +4493,8 @@ def test_log_records_escape_diagnostic_messages() -> None:
     ``%r``, so the diagnostic escapes its own message for the same reason an exception
     does.
     """
-    from archivey.diagnostics import (
-        Diagnostic,
-        DiagnosticCode,
-        MemberNameControlsContext,
-    )
+    from archivey.diagnostics import Diagnostic, DiagnosticCode
+    from archivey.internal.diagnostic_contexts import MemberNameControlsContext
 
     diagnostic = Diagnostic(
         occurrence_id="1",

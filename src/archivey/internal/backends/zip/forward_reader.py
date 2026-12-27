@@ -31,7 +31,7 @@ from typing import BinaryIO, Literal, NamedTuple, cast
 
 from archivey.config import AcceleratorMode, ListingLimits
 from archivey.cost import AccessCost, CostReceipt, ListingCost, StreamCapability
-from archivey.diagnostics import DiagnosticCode, UnlistedDataContext
+from archivey.diagnostics import DiagnosticCode
 from archivey.exceptions import (
     ArchiveyError,
     CorruptionError,
@@ -119,6 +119,7 @@ from archivey.internal.base_reader import (
     _apply_last_entry_wins_is_current,
 )
 from archivey.internal.bomb_tracker import AlwaysStopResourceLimitError
+from archivey.internal.diagnostic_contexts import UnlistedDataContext
 from archivey.internal.listing_limits import member_metadata_bytes
 from archivey.internal.logs import backends as logger
 from archivey.internal.overrides import override

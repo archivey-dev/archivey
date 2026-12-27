@@ -20,8 +20,8 @@ from archivey import (
     DiagnosticPolicy,
     open_archive,
 )
-from archivey.diagnostics import HeaderAmbiguityContext
 from archivey.exceptions import DiagnosticRaisedError
+from archivey.internal.diagnostic_contexts import HeaderAmbiguityContext
 from tests.streams_util import NonSeekableBytesIO
 
 PAYLOAD = b"hello"

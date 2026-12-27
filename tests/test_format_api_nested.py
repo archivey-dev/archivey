@@ -40,7 +40,7 @@ from archivey import (
     open_archive,
 )
 from archivey.config import DecoderLimits, ListingLimits
-from archivey.diagnostics import DiagnosticCode, NameDuplicateContext
+from archivey.diagnostics import DiagnosticCode
 from archivey.exceptions import DiagnosticRaisedError, PluginError
 from archivey.formats import (
     ForwardStream,
@@ -57,6 +57,7 @@ from archivey.formats import (
     register_format,
 )
 from archivey.internal import base_reader, format_adapter
+from archivey.internal.diagnostic_contexts import NameDuplicateContext
 from archivey.internal.diagnostics_collector import DiagnosticCollector
 from archivey.internal.format_adapter import (
     MAX_NESTED_DEPTH,

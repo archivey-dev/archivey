@@ -60,12 +60,7 @@ from dataclasses import dataclass, field, replace
 from enum import Enum
 from typing import TYPE_CHECKING, Any, BinaryIO, cast
 
-from archivey.diagnostics import (
-    ArchiveEofContext,
-    DiagnosticCode,
-    SpecialFileDataContext,
-    UnknownMemberTypeContext,
-)
+from archivey.diagnostics import DiagnosticCode
 from archivey.exceptions import (
     ArchiveyError,
     CorruptionError,
@@ -74,6 +69,7 @@ from archivey.exceptions import (
 )
 from archivey.formats import (
     DEFAULT_TRAILING_SCAN,
+    ArchiveEofContext,
     ForwardStream,
     Magic,
     MemberDigest,
@@ -82,6 +78,8 @@ from archivey.formats import (
     ReaderContext,
     SequentialFormatHandler,
     SequentialReader,
+    SpecialFileDataContext,
+    UnknownMemberTypeContext,
     unix_member_type,
 )
 from archivey.internal.salvage import HeaderSearch, WalkSalvage, walk_salvage

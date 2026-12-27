@@ -32,14 +32,14 @@ from contextlib import contextmanager
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Literal, Protocol
 
-from archivey.diagnostics import (
-    DiagnosticCode,
+from archivey.diagnostics import DiagnosticCode
+from archivey.exceptions import ArchiveyError, CorruptionError, _set_message
+from archivey.internal.bomb_tracker import AlwaysStopResourceLimitError
+from archivey.internal.diagnostic_contexts import (
     RegionSkippedContext,
     SalvageScanContext,
     SalvageUnavailableContext,
 )
-from archivey.exceptions import ArchiveyError, CorruptionError, _set_message
-from archivey.internal.bomb_tracker import AlwaysStopResourceLimitError
 from archivey.internal.logs import backends as logger
 from archivey.internal.overrides import override
 from archivey.internal.streams.callers_source import from_source_callback

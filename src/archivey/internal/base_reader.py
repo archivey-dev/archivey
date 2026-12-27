@@ -130,22 +130,9 @@ from archivey.detection import FormatInfo
 from archivey.diagnostics import (
     DiagnosticCode,
     DiagnosticSummary,
-    DigestContext,
-    DirectoryDataContext,
-    EmptyArchiveContext,
-    EncryptedVerificationContext,
     ExtractionReport,
     MemberListReport,
-    MemberTimestampContext,
-    NameDuplicateContext,
-    NameEncodingContext,
-    ReaderDisagreementContext,
-    SolidReopenContext,
-    SpecialFileDataContext,
-    SymlinkTargetContext,
-    UnconfirmedFormatContext,
     VerifyReport,
-    raw_name_to_base64,
 )
 from archivey.exceptions import (
     ArchiveyError,
@@ -174,6 +161,21 @@ from archivey.internal.arg_checks import (
     check_extraction_limits,
     check_path_not_empty,
     describe_value,
+)
+from archivey.internal.diagnostic_contexts import (
+    DigestContext,
+    DirectoryDataContext,
+    EmptyArchiveContext,
+    EncryptedVerificationContext,
+    MemberTimestampContext,
+    NameDuplicateContext,
+    NameEncodingContext,
+    ReaderDisagreementContext,
+    SolidReopenContext,
+    SpecialFileDataContext,
+    SymlinkTargetContext,
+    UnconfirmedFormatContext,
+    raw_name_to_base64,
 )
 from archivey.internal.diagnostics_collector import (
     DiagnosticCollector,

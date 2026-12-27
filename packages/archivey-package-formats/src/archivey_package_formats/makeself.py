@@ -51,7 +51,7 @@ from dataclasses import dataclass, field
 from operator import itemgetter
 from typing import TYPE_CHECKING, Any, BinaryIO, NamedTuple, Protocol, cast
 
-from archivey.diagnostics import ArchiveEofContext, DiagnosticCode
+from archivey.diagnostics import DiagnosticCode
 from archivey.exceptions import (
     ArchiveyUsageError,
     CorruptionError,
@@ -61,6 +61,7 @@ from archivey.exceptions import (
 )
 from archivey.formats import (
     DEFAULT_TRAILING_SCAN,
+    ArchiveEofContext,
     ForwardStream,
     Magic,
     MemberSpan,

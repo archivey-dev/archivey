@@ -20,10 +20,11 @@ from __future__ import annotations
 from collections.abc import Callable, Iterable, Iterator
 from typing import TYPE_CHECKING, TypeVar
 
-from archivey.diagnostics import DiagnosticCode, SelectorUnmatchedContext
+from archivey.diagnostics import DiagnosticCode
 from archivey.exceptions import _UsageTypeError
 from archivey.internal.arg_checks import describe_value
 from archivey.internal.callback_scope import caller_code
+from archivey.internal.diagnostic_contexts import SelectorUnmatchedContext
 from archivey.terminal import quoted
 from archivey.types import ArchiveMember
 

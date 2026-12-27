@@ -13,6 +13,21 @@ line. How to write the entry: see
 
 ## [Unreleased]
 
+### Deprecated
+
+- `archivey.diagnostics` keeps 12 names. The 40 context classes, such as
+  `ScanRaceContext`, still work there with a warning, and go in 0.9.0. The fields of
+  `diagnostic.context` are the same: read them without the class, from the new
+  [table of fields](https://archivey-dev.github.io/archivey/api/#fields-of-each-code). A
+  format plugin imports the 14 classes it may create, and `raw_name_to_base64`, from
+  `archivey.formats`. `format_path_name` and `validate_code_context` go too, with no
+  replacement.
+
+### Changed
+
+- `DiagnosticContext` is a class now, no longer a union of the 40. A type checker sees
+  only the fields that every context has.
+
 ### Performance
 
 - Files of a makeself installer written with `--base64` or `--ssl-encrypt`, opened out of

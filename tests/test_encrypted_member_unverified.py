@@ -16,11 +16,7 @@ import pytest
 
 from archivey import ArchiveyConfig, DiagnosticPolicy, open_archive
 from archivey.config import DecoderLimits, PasswordRequest
-from archivey.diagnostics import (
-    ARCHIVE_INTEGRITY_CODES,
-    DiagnosticCode,
-    EncryptedVerificationContext,
-)
+from archivey.diagnostics import ARCHIVE_INTEGRITY_CODES, DiagnosticCode
 from archivey.exceptions import (
     CorruptionError,
     DiagnosticRaisedError,
@@ -29,6 +25,7 @@ from archivey.exceptions import (
     TruncatedError,
     UnsupportedFeatureError,
 )
+from archivey.internal.diagnostic_contexts import EncryptedVerificationContext
 from archivey.types import ArchiveMember
 from tests.conftest import requires, requires_binary, requires_unrar_cli
 from tests.streams_util import NonSeekableBytesIO

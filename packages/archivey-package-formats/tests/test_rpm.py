@@ -30,14 +30,14 @@ from archivey import (
 )
 from archivey.config import ListingLimits
 from archivey.cost import AccessCost, ListingCost
-from archivey.diagnostics import (
-    DiagnosticCode,
+from archivey.diagnostics import DiagnosticCode
+from archivey.exceptions import DiagnosticRaisedError
+from archivey.formats import (
     DigestContext,
     HeaderAmbiguityContext,
+    SequentialReader,
     UnknownMemberTypeContext,
 )
-from archivey.exceptions import DiagnosticRaisedError
-from archivey.formats import SequentialReader
 from archivey.testing import (
     SAMPLE_CHECKS,
     FormatSample,

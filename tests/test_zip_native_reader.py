@@ -32,12 +32,7 @@ import pytest
 from archivey import ArchiveReader, open_archive
 from archivey.config import ArchiveyConfig, ListingLimits
 from archivey.cost import ListingCost
-from archivey.diagnostics import (
-    ArchiveEofContext,
-    DiagnosticCode,
-    DiagnosticPolicy,
-    LocalHeaderContext,
-)
+from archivey.diagnostics import DiagnosticCode, DiagnosticPolicy
 from archivey.exceptions import (
     CorruptionError,
     DiagnosticRaisedError,
@@ -47,6 +42,7 @@ from archivey.exceptions import (
 )
 from archivey.internal.backends.zip import parser as zip_parser
 from archivey.internal.backends.zip.reader import ZipReader
+from archivey.internal.diagnostic_contexts import ArchiveEofContext, LocalHeaderContext
 from archivey.types import ArchiveFormat, HashAlgorithm
 from tests.corruption_util import raises_corruption_not_truncation
 from tests.pe_build import pe_file

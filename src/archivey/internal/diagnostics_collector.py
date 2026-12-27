@@ -43,7 +43,7 @@ from archivey.diagnostics import (
     OnDiagnostic,
     _diagnostic_case,
     _DiagnosticCase,
-    validate_code_context,
+    _validate_code_context,
 )
 from archivey.exceptions import ArchiveyUsageError, DiagnosticRaisedError
 from archivey.internal import logs
@@ -766,7 +766,7 @@ class DiagnosticCollector:
         """The first step of every emit path: check ``context`` fits ``code``, and
         shift its member ids by this thread's :meth:`member_ids_from` offset, so each
         names the member the caller sees. Returns this thread's state too."""
-        validate_code_context(code, context)
+        _validate_code_context(code, context)
         state = self._local
         return state, state.shifted(context)
 

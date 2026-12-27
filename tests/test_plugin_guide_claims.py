@@ -23,7 +23,7 @@ from archivey import (
     open_archive,
 )
 from archivey.config import DecoderLimits
-from archivey.diagnostics import ArchiveEofContext, DiagnosticCode
+from archivey.diagnostics import DiagnosticCode
 from archivey.formats import (
     IndexedFormatHandler,
     IndexedReader,
@@ -36,6 +36,7 @@ from archivey.formats import (
     block_stream,
     register_format,
 )
+from archivey.internal.diagnostic_contexts import ArchiveEofContext
 from archivey.internal.format_adapter import registration_scope
 from archivey.speedups import SpeedupName
 from archivey.types import Verification

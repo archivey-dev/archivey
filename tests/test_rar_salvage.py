@@ -40,13 +40,7 @@ from archivey.config import (
     SalvageLimits,
     SpoolLimits,
 )
-from archivey.diagnostics import (
-    Diagnostic,
-    MemberHeaderDamageContext,
-    RegionSkippedContext,
-    SalvageScanContext,
-    SalvageUnavailableContext,
-)
+from archivey.diagnostics import Diagnostic
 from archivey.exceptions import (
     ArchiveyError,
     CorruptionError,
@@ -63,6 +57,12 @@ from archivey.internal.backends.rar.search import (
     _WindowCrc,
     crc32_from_prefixes,
     is_rar5_qo_copy,
+)
+from archivey.internal.diagnostic_contexts import (
+    MemberHeaderDamageContext,
+    RegionSkippedContext,
+    SalvageScanContext,
+    SalvageUnavailableContext,
 )
 from archivey.types import ContainerFormat
 from tests.conftest import (

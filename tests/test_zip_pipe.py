@@ -25,13 +25,7 @@ import pytest
 import archivey
 from archivey.config import ListingLimits
 from archivey.cost import AccessCost, ListingCost, StreamCapability
-from archivey.diagnostics import (
-    DiagnosticCode,
-    DiagnosticPolicy,
-    NameDuplicateContext,
-    SymlinkTargetContext,
-    UnlistedDataContext,
-)
+from archivey.diagnostics import DiagnosticCode, DiagnosticPolicy
 from archivey.exceptions import (
     CorruptionError,
     DiagnosticRaisedError,
@@ -50,6 +44,11 @@ from archivey.internal.backends.zip.forward_reader import (
     ZipForwardReader,
 )
 from archivey.internal.base_reader import MAX_LINK_TARGET_BYTES
+from archivey.internal.diagnostic_contexts import (
+    NameDuplicateContext,
+    SymlinkTargetContext,
+    UnlistedDataContext,
+)
 from archivey.types import ArchiveMember, ExtractionStatus, MemberType, Verification
 from tests.conftest import importorskip
 from tests.memory_util import traced_peak

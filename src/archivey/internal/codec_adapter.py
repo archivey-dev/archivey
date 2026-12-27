@@ -18,7 +18,7 @@ from typing import TYPE_CHECKING, Any, BinaryIO, ClassVar, cast, overload
 
 from archivey.config import ArchiveyConfig, DecoderLimits, ProcessIsolation
 from archivey.detection import DetectionConfidence
-from archivey.diagnostics import DiagnosticCode, SeekIndexContext
+from archivey.diagnostics import DiagnosticCode
 from archivey.exceptions import (
     ArchiveyError,
     ArchiveyUsageError,
@@ -32,6 +32,7 @@ from archivey.internal.detection_workspace import (
     DETECTION_LIMIT,
     PROBE_READ_AT_MAX_OFFSET_NONSEEKABLE,
 )
+from archivey.internal.diagnostic_contexts import SeekIndexContext
 from archivey.internal.diagnostics_collector import resolve_collector
 from archivey.internal.discovery import PluginRefusedError
 from archivey.internal.excluded_libraries import (
