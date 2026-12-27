@@ -29,14 +29,12 @@ from archivey.internal.bomb_tracker import BombTracker
 from archivey.internal.long_paths import long_path
 from archivey.types import ArchiveMember
 
-# What ``paths_of`` answers for a source with no path. Never written.
-_NO_PATHS: dict[Path, str] = {}
-
 
 @dataclass
 class HeldLink:
     """A selected hardlink the first pass made as a placeholder: an empty file at its
-    place in archive order, which the second pass fills (``_fill_held_sources``).
+    place in archive order, which the second pass fills
+    (``ExtractionCoordinator._fill_held_sources``).
 
     ``transformed`` is the policy/filter-transformed copy from the first pass: it
     supplies the on-disk identity (mode, timestamps) when the source's content lands at
@@ -51,7 +49,7 @@ class HeldLink:
     leaves the map of placeholders (``HardlinkSources.forget_stale``): from then on the
     identity-and-empty check alone guards its fill. ``spelled_from`` is ``transformed``
     before its disk spelling, when that differs, so an error names it as the first pass
-    would (``_MemberState.spelled_from``).
+    would (``extraction._MemberState.spelled_from``).
     """
 
     result_index: int
@@ -98,7 +96,7 @@ class HardlinkSources:
         # first. A dict used as an ordered set: a hardlink checks and drops a path in
         # constant time, so an archive of many links to one file stays linear. Each
         # value is the key's spelling: a Windows path compares case-insensitively, so
-        # the key found can be a case variant.
+        # the key found can be a case variant (``extraction._recorded_as_spelled``).
         self._paths: dict[int, dict[Path, str]] = {}
         # The reverse of ``_paths``: path -> the one source whose content it holds,
         # so forgetting a path is one lookup however many sources the run has.
@@ -129,9 +127,9 @@ class HardlinkSources:
 
     def paths_of(self, source_id: int) -> dict[Path, str]:
         """The paths holding ``source_id``'s content, oldest first, each with its
-        spelling. The record's own dict, to read before the next change and never
-        to write."""
-        return self._paths.get(source_id, _NO_PATHS)
+        spelling. The record's own dict when the source has a path, to read before
+        the next change and never to write."""
+        return self._paths.get(source_id, {})
 
     def all_paths(self) -> Iterator[Path]:
         """Every recorded path, of every source."""
