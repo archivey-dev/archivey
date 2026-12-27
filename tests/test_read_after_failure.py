@@ -1500,7 +1500,8 @@ def test_an_interrupt_in_the_end_check_of_a_whole_read_does_not_lose_the_verdict
         monkeypatch.setattr(verify, "_SIZED_DRAIN_CHUNK", _WHOLE_READ_STEP)
     data = _WHOLE_READ_DATA
     wrong: list[str] = []
-    judged = refused = 0
+    judged = refused = cleared = 0
+    seeks = False
     for line in range(1, 100_000):
         with _DAMAGED_WHOLE_READS[kind]() as stream:
             interrupted = False
@@ -1519,6 +1520,19 @@ def test_an_interrupt_in_the_end_check_of_a_whole_read_does_not_lose_the_verdict
                 rest = stream.read()
             except ArchiveyUsageError:
                 refused += 1
+                seeks = stream.seekable()
+                if seeks:
+                    # The way out of a refusal: a seek to the start, and the read
+                    # from there gives the verdict.
+                    stream.seek(0)
+                    try:
+                        stream.read()
+                    except CorruptionError:
+                        cleared += 1
+                    except ArchiveyUsageError as e:
+                        wrong.append(f"line {line}: still refused after seek(0): {e}")
+                    else:
+                        wrong.append(f"line {line}: no verdict after seek(0)")
                 continue
             except CorruptionError:
                 judged += 1
@@ -1527,6 +1541,177 @@ def test_an_interrupt_in_the_end_check_of_a_whole_read_does_not_lose_the_verdict
                 wrong.append(f"line {line}: {len(rest)} bytes and no error")
     assert not wrong, wrong
     assert judged > 20, (judged, refused)
+    assert cleared == refused or not seeks, (cleared, refused)
+    if "over a file" in kind:
+        assert cleared > 0, (cleared, refused)
+
+
+class _FailsOncePastTheEnd(io.BytesIO):
+    """A source whose first read at ``fail_at`` raises ``OSError``."""
+
+    fail_at = -1
+
+    def read(self, n: int | None = -1, /) -> bytes:
+        if self.tell() == self.fail_at:
+            self.fail_at = -1
+            raise OSError("the source failed once")
+        return super().read(n)
+
+
+@_in_its_own_thread
+def test_a_probe_that_failed_with_an_error_does_not_make_an_interrupt_refuse(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The probe past the declared size can fail with an error of the source's own.
+    That probe took nothing, so an interrupt in the retry's end check, before it
+    probes again, must not be answered with a refusal: the read after it returns the
+    data or gives the verdict."""
+    data = _WHOLE_READ_DATA
+    digest = hashlib.sha256(data).digest()
+    refused: list[str] = []
+    interrupts = 0
+    probes: list[int] = []
+    probe = verify._probe_past_declared
+
+    def counted(inner: BinaryIO) -> bytes | None:
+        probes.append(1)
+        return probe(inner)
+
+    monkeypatch.setattr(verify, "_probe_past_declared", counted)
+    for line in range(1, 100_000):
+        source = _FailsOncePastTheEnd(data)
+        source.fail_at = len(data)
+        stream = verify.VerifyingStream(
+            cast("BinaryIO", source), {"sha256": digest}, expected_size=len(data)
+        )
+        with pytest.raises(OSError, match="failed once"):
+            stream.read()
+        del probes[:]
+        interrupted = False
+        with _interrupt_in(verify, line) as ran:
+            try:
+                stream.read()
+            except _Interrupt:
+                interrupted = True
+        if ran[0] < line:
+            break
+        if not interrupted or probes:
+            # Not interrupted, or inside the retry's own probe or after it.
+            continue
+        interrupts += 1
+        try:
+            stream.read()
+        except ArchiveyUsageError as e:
+            if "declared size" in str(e):
+                refused.append(f"line {line}: {e}")
+    assert interrupts > 5, interrupts
+    assert len(refused) <= 2, refused
+
+
+@_in_its_own_thread
+def test_an_interrupt_inside_the_probe_past_the_size_names_the_probe() -> None:
+    """An interrupt inside the one read that probes past the declared size leaves
+    that check's answer unknown. The refusal says so, and does not blame the stream
+    below, which may well say where it stands. Any seek is the way out."""
+    data = _WHOLE_READ_DATA
+
+    class _InterruptsThePastRead(io.BytesIO):
+        armed = True
+
+        def read(self, n: int | None = -1, /) -> bytes:
+            if self.armed and self.tell() == len(data):
+                self.armed = False
+                super().read(n)
+                raise _Interrupt
+            return super().read(n)
+
+    stream = verify.VerifyingStream(
+        cast("BinaryIO", _InterruptsThePastRead(data + b"x")),
+        {"sha256": hashlib.sha256(data).digest()},
+        expected_size=len(data),
+    )
+    with pytest.raises(_Interrupt):
+        stream.read()
+    with pytest.raises(ArchiveyUsageError, match="check past its declared size"):
+        stream.read()
+    stream.seek(10)
+    with pytest.raises(CorruptionError):
+        stream.read()
+
+
+@_in_its_own_thread
+def test_a_seek_after_an_interrupted_end_check_lets_the_verifier_follow_again() -> None:
+    """An end check that an interrupt stopped keeps its probe's answer for the retry,
+    and the verifier does not follow the stream below while it holds one. A seek
+    places the stream below and drops that answer: an interrupt in a later read is
+    followed again, so the position does not fall behind."""
+    data = _WHOLE_READ_DATA
+    digest = hashlib.sha256(data).digest()
+    wrong: list[str] = []
+    interrupts = 0
+    for first in range(1, 100_000):
+        stream = verify.VerifyingStream(
+            io.BytesIO(data), {"sha256": digest}, expected_size=len(data)
+        )
+        interrupted = False
+        with _interrupt_in(verify, first) as ran:
+            try:
+                stream.read()
+            except _Interrupt:
+                interrupted = True
+        if ran[0] < first:
+            break
+        if not interrupted:
+            continue
+        for second in range(1, 100_000):
+            # The same state again for each line of the second read.
+            again = verify.VerifyingStream(
+                io.BytesIO(data), {"sha256": digest}, expected_size=len(data)
+            )
+            with _interrupt_in(verify, first), contextlib.suppress(_Interrupt):
+                again.read()
+            try:
+                again.seek(10)
+            except ArchiveyUsageError:
+                break
+            hit = False
+            with _interrupt_in(verify, second) as ran2:
+                try:
+                    again.read(100)
+                except _Interrupt:
+                    hit = True
+                except (ArchiveyError, ArchiveyUsageError):
+                    break
+            if ran2[0] < second:
+                break
+            if not hit:
+                continue
+            interrupts += 1
+            # The drift returns no wrong bytes (``tell`` asks the stream below), so
+            # the verifier's own count is read: the cap of a whole read and the end
+            # test work from it.
+            checker = again._verifier
+            assert checker is not None
+            if (
+                checker._owed is None
+                and not checker._concluded
+                and checker._pos != again._inner.tell()
+            ):
+                wrong.append(
+                    f"lines {first}, {second}: counts {checker._pos}, "
+                    f"stream below at {again._inner.tell()}"
+                )
+            try:
+                at = again.tell()
+                rest = again.read()
+            except (ArchiveyError, ArchiveyUsageError):
+                continue
+            if rest != data[at:]:
+                wrong.append(f"lines {first}, {second}: wrong bytes from {at}")
+        if interrupts > 3_000:
+            break
+    assert interrupts > 100, interrupts
+    assert not wrong, wrong[:5]
 
 
 @_in_its_own_thread

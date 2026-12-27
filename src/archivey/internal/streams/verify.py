@@ -349,6 +349,9 @@ class MemberVerifier:
     # set while the probe's read is out and its answer is not stored yet.
     _probed: bytes | None | _NotProbed = _NOT_PROBED
     _probing = False
+    # An interrupt stopped the probe's own read (``_unconclude``): whether it took its
+    # byte is not known. Every read raises until a seek places the inner.
+    _probe_lost = False
 
     @property
     def deferred(self) -> Exception | None:
@@ -490,6 +493,7 @@ class MemberVerifier:
         self._hashers_lost = False
         self._probed = _NOT_PROBED
         self._probing = False
+        self._probe_lost = False
         self._end_seen = None
         self._probe_found_end = False
         self._leave(_NOTHING_OWED)
@@ -825,7 +829,7 @@ class MemberVerifier:
 
         An interrupt that landed while the probe's read was out leaves its answer
         unknown, and a second probe would read the byte after it. Every later read
-        then raises until a seek places the inner (``_position_lost``), and the read
+        then raises until a seek places the inner (``_probe_lost``), and the read
         that next reaches the end probes from there. Not for a stop of the caller's
         own (``lost_bytes_on_interrupt``), which the layer it passed through raises
         again.
@@ -835,7 +839,7 @@ class MemberVerifier:
         if self._probing:
             self._probing = False
             if self._probed is _NOT_PROBED and lost_bytes_on_interrupt(interrupt):
-                self._position_lost = True
+                self._probe_lost = True
 
     def _conclude_now(self, inner: BinaryIO) -> None:
         """Run end-of-stream checks once (read path only — never called from close).
@@ -957,7 +961,13 @@ class MemberVerifier:
         if not isinstance(probed, _NotProbed):
             return probed
         self._probing = True
-        past = _probe_past_declared(inner)
+        try:
+            past = _probe_past_declared(inner)
+        except Exception:
+            # An error, not an interrupt: the probe gave no answer to keep, and the
+            # retry probes again.
+            self._probing = False
+            raise
         self._probed = past
         self._probing = False
         return past
@@ -1242,6 +1252,12 @@ class MemberVerifier:
                 "and the stream below cannot say how many bytes that read took. Seek, "
                 "or open the stream again."
             )
+        if self._probe_lost:
+            raise ArchiveyUsageError(
+                "Cannot read on in this stream: an interrupt stopped the check past "
+                "its declared size, so the answer of that check is not known. Seek, or "
+                "open the stream again."
+            )
         if self._hashers_lost:
             raise ArchiveyUsageError(
                 "Cannot read on in this stream: an interrupt stopped the checksum of "
@@ -1283,8 +1299,10 @@ class MemberVerifier:
             self._owed is not None
             or self._concluded
             # A conclusion put back as owed: its probe moved the inner past the end.
+            # A seek since then placed the inner and dropped the answer (``note_seek``).
             or self._probed is not _NOT_PROBED
             or self._position_lost
+            or self._probe_lost
         ):
             return
         try:
@@ -1684,6 +1702,11 @@ class MemberVerifier:
         if result == 0:
             self._rearm()
             return
+        # The inner is placed, so a probe's kept answer no longer says where it
+        # stands: the read that next reaches the declared size probes again.
+        self._probed = _NOT_PROBED
+        self._probing = False
+        self._probe_lost = False
         owed = self._owed
         if owed is not None:
             # The caller's new position replaces a deferred seek, a failed
