@@ -2222,7 +2222,7 @@ class OnProblem(StrEnum):
     limit on the whole run (:class:`~archivey.ResourceLimitError` for the total size
     or entry count in ``limits``, or the whole archive expanding too much) and damage
     that ends the archive's list of members (a cut TAR) stop the call at once, and
-    output already written stays on disk: no value rolls a run back. A single member
+    output already written stays on disk, except under ``DISCARD``. A single member
     that expands too much fails like any other member.
     """
 
@@ -2264,6 +2264,26 @@ class OnProblem(StrEnum):
     metadata: its modification time is when it was written, and its mode is the one
     archivey creates files with (``0o600``, or ``0o666`` less the umask for a member
     with no stored mode under ``TRUSTED``)."""
+    DISCARD = "discard"
+    """All or nothing. The first problem raises its error at once, as under ``STOP``,
+    and everything the call wrote is removed. So does anything else that ends the call
+    with an exception: a limit, damage that ends the list of members, an exception from
+    a callback, or closing the reader.
+
+    The destination must be missing or an empty folder. One that holds anything raises
+    :class:`~archivey.exceptions.ExtractionError` before anything is written, so this
+    value never touches files that were there, whatever ``overwrite`` says.
+
+    The files are written to a temporary folder next to the destination, or inside it
+    when it exists, and moved into place at the end. A new destination appears in one
+    step, with everything in it. If the process is killed, the temporary folder, named
+    ``.archivey-tmp-`` and random characters, can stay behind.
+
+    A symlink to an absolute path under the destination is refused as one that leads
+    out, because the files are not there yet when it is checked; under
+    ``ExtractionPolicy.TRUSTED`` it is written as stored. A relative one that climbs
+    two or more folders above the destination and comes back down by their names, such
+    as ``../../home/out/x``, is refused under every policy."""
 
 
 # The string spellings of ``OnProblem``, so a type checker flags a bad one at the
@@ -2271,7 +2291,9 @@ class OnProblem(StrEnum):
 # ``internal.enum_args`` accepts (it also takes the member *name* and ignores case),
 # plus the dash form of the underscored value, which is what the CLI advertises.
 # Keep it beside the enum — ``tests/test_enum_arguments.py`` fails if the two drift.
-OnProblemStr = Literal["stop", "finish", "continue", "keep_partial", "keep-partial"]
+OnProblemStr = Literal[
+    "stop", "finish", "continue", "keep_partial", "keep-partial", "discard"
+]
 
 
 class ExtractionStatus(StrEnum):

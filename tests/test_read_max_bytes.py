@@ -19,10 +19,12 @@ from archivey import (
     ArchiveyConfig,
     ArchiveyUsageError,
     CorruptionError,
+    EncryptionError,
     ResourceLimitError,
 )
 from archivey.config import PartialDataRecovery
 from archivey.internal.streams.archive_stream import ArchiveStreamImpl
+from tests.zipcrypto import build_zipcrypto_zip
 
 DATA = bytes(range(256)) * 40
 
@@ -80,6 +82,50 @@ def test_a_recorded_size_over_the_cap_reads_nothing(
         pytest.raises(ResourceLimitError, match=f"{len(DATA)} bytes"),
     ):
         reader.read("data.bin", max_bytes=100)
+
+
+@pytest.mark.parametrize("size", [300, 65_536, 70_000])
+@pytest.mark.parametrize("by_link", [False, True])
+def test_a_recorded_size_over_the_cap_is_refused_before_the_source_is_read(
+    size: int, by_link: bool
+) -> None:
+    """The open of a small ZIP file reads all its data."""
+    reads: list[int | None] = []
+
+    class Source(io.BytesIO):
+        def read(self, size: int | None = -1, /) -> bytes:
+            reads.append(size)
+            return super().read(size)
+
+    source = Source()
+    with zipfile.ZipFile(source, "w", zipfile.ZIP_DEFLATED) as zf:
+        zf.writestr("data.bin", os.urandom(size))
+        link = zipfile.ZipInfo("link")
+        link.create_system = 3
+        link.external_attr = 0o120777 << 16
+        zf.writestr(link, "data.bin")
+    source.seek(0)
+    name = "link" if by_link else "data.bin"
+    with archivey.open_archive(source) as reader:
+        reader.members()
+        reads.clear()
+        with pytest.raises(ResourceLimitError, match=f"{size} bytes") as raised:
+            reader.read(name, max_bytes=1)
+        assert raised.value.member_name == name
+        assert reads == []
+        assert len(reader.read(name)) == size
+
+
+@pytest.mark.parametrize("password", [None, b"wrong"])
+def test_a_recorded_size_over_the_cap_is_refused_before_the_password_is_tried(
+    password: bytes | None,
+) -> None:
+    data = build_zipcrypto_zip(b"pw", b"a.bin", b"x" * 5000)
+    with archivey.open_archive(io.BytesIO(data), password=password) as reader:
+        with pytest.raises(ResourceLimitError, match="5000 bytes"):
+            reader.read("a.bin", max_bytes=10)
+        with pytest.raises(EncryptionError):
+            reader.read("a.bin", max_bytes=5000)
 
 
 def test_a_cap_of_zero_reads_an_empty_member(tmp_path: Path) -> None:

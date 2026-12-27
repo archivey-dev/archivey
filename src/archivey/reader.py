@@ -381,7 +381,8 @@ class ArchiveStream(ReadOnlyIOStream):
         cannot seek): the inner's ``read_ahead`` gives what the feed that completes
         ``need`` decoded, so the buffer does not wait for bytes nobody asked for yet.
         Errors are those of ``read(need)``. A stream that checks its bytes (a fused
-        verifier) or has a verdict to repeat answers with ``read(n)``.
+        verifier), has a verdict to repeat or holds bytes that ``readline()`` read
+        ahead answers with ``read(n)``.
         """
 
     @abstractmethod
@@ -880,7 +881,9 @@ class ForwardArchiveReader(ABC):
         does to the call: ``"stop"`` raises at the first one, ``"finish"`` (the
         default) tries every member and then raises the first problem's error with the
         report as its ``report`` attribute, ``"continue"`` returns the report, and
-        ``"keep_partial"`` returns it and keeps what a damaged file held. See
+        ``"keep_partial"`` returns it and keeps what a damaged file held.
+        ``"discard"`` raises at the first problem and removes everything the call
+        wrote; it needs a ``dest`` that is missing or empty. See
         :class:`~archivey.OnProblem`. A refused member is never written.
 
         ``dry_run=True`` runs the same extraction into a private scratch directory and

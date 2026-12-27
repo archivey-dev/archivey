@@ -16,7 +16,6 @@ import random
 import re
 import struct
 import sys
-import time
 import tracemalloc
 import zlib
 from collections.abc import Callable
@@ -80,6 +79,7 @@ from archivey.internal.diagnostic_contexts import (
 )
 from archivey.types import CompressionAlgorithm, Verification
 from tests.conftest import requires, run_7z
+from tests.memory_util import assert_linear
 from tests.salvage_util import SALVAGE, salvage_kwargs, with_salvage
 from tests.sevenzip_salvage_util import (
     PASSWORD,
@@ -1157,13 +1157,12 @@ def _search_bait(body: bytes) -> bytes:
 def test_a_run_of_01_bytes_is_searched_in_linear_time() -> None:
     """Each ``01`` is a candidate whose uncompressed chunks run to the window's end.
     Each run is walked once, not once per candidate (review C1: 80 000 bytes took
-    4 s, so these would take 16 s). A linear search takes about 0.2 s, and the bound
-    leaves room for a slow CI machine."""
-    data = _search_bait(b"\x01" * 160_000)
-    started = time.perf_counter()
-    listing = _salvage(data)
-    assert time.perf_counter() - started < 5
-    assert listing.names == []
+    4 s)."""
+
+    def searched(data: bytes) -> None:
+        assert _salvage(data).names == []
+
+    assert_linear(lambda n: _search_bait(b"\x01" * n), searched, small=10_000)
 
 
 def test_the_checks_of_a_window_decode_a_bounded_amount(

@@ -13,7 +13,7 @@ import random
 import shutil
 import struct
 import subprocess
-import time
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
@@ -40,7 +40,7 @@ from archivey.formats import CodecCall
 from archivey.internal.streams.codecs.framed_decoder import FramedDecoder
 from archivey.types import CompressionAlgorithm
 from tests.conftest import run_7z
-from tests.memory_util import traced_peak
+from tests.memory_util import assert_costs_at_most, traced_peak
 from tests.zip_legacy_build import (
     BitWriter,
     LegacyEntry,
@@ -656,20 +656,24 @@ def test_a_huge_declared_size_allocates_nothing(
 def test_a_run_of_partial_clears_costs_little() -> None:
     """A clear makes no output, so neither the ratio guard nor a read budget sees it.
     Each costs the slots it frees, not a walk over the 8k-slot table: 60,000 clears
-    (135 KB) took about 28 s with the walk."""
-    out = BitWriter()
-    out.write(ord("A"), 9)
-    for _ in range(60_000):
-        out.write(256, 9)
-        out.write(2, 9)
-    data = out.getvalue()
-    decoder = _shrink_decoder(10**9)
-    start = time.perf_counter()
-    assert decoder.feed(data).data == b"A"
-    elapsed = time.perf_counter() - start
-    assert elapsed < 5, (
-        f"60,000 partial clears took {elapsed:.1f}s: a clear is walking the table again"
-    )
+    (135 KB) took about 28 s with the walk, and as many literals take 0.02 s."""
+
+    def decode(codes: tuple[int, int], output: bytes) -> Callable[[], None]:
+        out = BitWriter()
+        out.write(ord("A"), 9)
+        for _ in range(3_500):  # one feed returns up to 7936 bytes
+            for code in codes:
+                out.write(code, 9)
+        data = out.getvalue()
+
+        def run() -> None:
+            assert _shrink_decoder(10**9).feed(data).data == b"A" + output
+
+        return run
+
+    clears = decode((256, 2), b"")
+    literals = decode((ord("B"), ord("C")), b"BC" * 3_500)
+    assert_costs_at_most(50, clears, literals)
 
 
 def test_long_shrink_entries_are_stored_not_walked(
