@@ -3907,7 +3907,9 @@ def decoder_stream(
     that ``data`` ended, and read until ``eof``. ``data`` that ends before ``eof``
     raises ``TruncatedError``; what the decompressor raises passes through, for your
     ``translate_exception``, and every later read raises it again: the bytes it was
-    given are gone, so decoding on would skip them. Bytes of ``data`` after the
+    given are gone, so decoding on would skip them. After an interrupt
+    (``KeyboardInterrupt``) or a ``MemoryError`` anywhere in a read, every later
+    read raises ``ArchiveyUsageError`` instead. Bytes of ``data`` after the
     stream's end are not read back out of the decompressor.
 
     A read decodes no more output than it returns, so a probe that reads a header's

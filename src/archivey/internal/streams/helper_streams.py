@@ -165,8 +165,9 @@ class DecoderStream(ReadOnlyIOStream):
 
     A read of ``data`` that raises an ordinary error took nothing from the decoder,
     so the next read goes on, and returns first what the failed one had decoded. Once
-    the decompressor raises, or an interrupt lands in a read of ``data``, the bytes
-    it was fed cannot be fed again: every later read raises (:meth:`_fail`).
+    the decompressor raises, or an interrupt or a ``MemoryError`` lands anywhere in a
+    read, the bytes it was fed cannot be fed again: every later read raises
+    (:meth:`_fail`).
     """
 
     # close() reads these, even after a failed __init__.
@@ -201,9 +202,16 @@ class DecoderStream(ReadOnlyIOStream):
                     break
                 parts.append(data)
                 got += len(data)
-        except BaseException:
+        except BaseException as exc:
+            # Every way out of a failed read passes here.
             if self._spent is None:
-                self._kept = b"".join(parts)
+                if is_interrupt(exc) or isinstance(exc, MemoryError):
+                    # It can land between a decoder call and the line that takes
+                    # its output, or in a read of ``data`` after it gave its bytes.
+                    self._fail(exc)
+                else:
+                    # An ordinary error from the read of ``data``.
+                    self._kept = b"".join(parts)
             raise
         out = parts[0] if len(parts) == 1 else b"".join(parts)
         if 0 <= n < len(out):
@@ -230,13 +238,7 @@ class DecoderStream(ReadOnlyIOStream):
                 raise TruncatedError(_ENDS_INSIDE)
             else:
                 assert self._data is not None
-                try:
-                    chunk = read_blocking(self._data, _INPUT_CHUNK)
-                except BaseException as exc:
-                    if is_interrupt(exc):
-                        # Nothing tells whether ``data`` had given its bytes.
-                        self._fail(exc)
-                    raise
+                chunk = read_blocking(self._data, _INPUT_CHUNK)
                 if chunk:
                     out = self._decompress(chunk, want)
                 else:
@@ -253,20 +255,23 @@ class DecoderStream(ReadOnlyIOStream):
             raise
 
     def _fail(self, exc: BaseException) -> None:
-        """Keep what every later read raises, after ``exc`` from the decompressor or
-        an interrupt in a read of ``data``.
+        """Keep what every later read raises, after ``exc`` from the decompressor, or
+        an interrupt or a ``MemoryError`` anywhere in a read.
 
         The chunk the decompressor was given has left ``data``, and nothing tells how
-        much of it the decompressor used, so decoding on would return output from
-        after a gap. Its own error is raised again. After an interrupt, which says
-        nothing about the data, later reads raise :class:`ArchiveyUsageError`, as an
-        interrupted ``DecompressorStream`` over a source that cannot seek does.
+        much of it the decompressor used or whether its output was taken, so decoding
+        on would return output from after a gap. The decompressor's own error is
+        raised again. An interrupt or a ``MemoryError`` says nothing about the data,
+        so later reads raise :class:`ArchiveyUsageError`, as a ``DecompressorStream``
+        over a source that cannot seek does (``_after_failure``).
         """
         self._kept = b""
-        if is_interrupt(exc):
+        interrupted = is_interrupt(exc)
+        if interrupted or isinstance(exc, MemoryError):
+            what = "was interrupted" if interrupted else "failed part-way"
             refusal = ArchiveyUsageError(
-                "this stream cannot continue: a read of it was interrupted, and what "
-                "its decoder had taken cannot be decoded again"
+                f"this stream cannot continue: a read of it {what}, and what its "
+                "decoder had taken cannot be decoded again"
             )
             refusal.__cause__ = exc
             exc = refusal

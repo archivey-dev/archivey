@@ -23,6 +23,7 @@ from archivey.formats import (
     resolve_seek,
 )
 from archivey.internal import format_adapter
+from archivey.internal.streams import helper_streams
 from archivey.internal.streams.streamtools import binaryio
 from tests.streams_util import hold_views
 
@@ -505,6 +506,30 @@ def test_a_decoder_stream_whose_decompressor_raised_returns_nothing_after_the_ga
     for _ in range(2):
         with pytest.raises(later):
             stream.read(4)
+
+
+@pytest.mark.parametrize("lost", [KeyboardInterrupt(), MemoryError()], ids=repr)
+def test_a_decoder_stream_refuses_after_decoded_output_was_lost_on_the_way(
+    lost: BaseException, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An interrupt between the decoder's call and the line that takes its output."""
+    stream = decoder_stream(_FourAtATime(b"aaaabbbbcccc"), _NoEndMark())
+    assert stream.read(8) == b"aaaaaaaa"  # it writes each byte twice
+    decompress = helper_streams.DecoderStream._decompress
+    fails: list[BaseException] = [lost]
+
+    def after(self: Any, chunk: bytes, want: int) -> bytes:
+        out = decompress(self, chunk, want)
+        if out and fails:
+            raise fails.pop()
+        return out
+
+    monkeypatch.setattr(helper_streams.DecoderStream, "_decompress", after)
+    with pytest.raises(type(lost)):
+        stream.read(8)
+    for _ in range(2):
+        with pytest.raises(ArchiveyUsageError, match="cannot continue"):
+            stream.read(8)
 
 
 def test_a_decoder_stream_goes_on_after_its_data_raised_an_error() -> None:
