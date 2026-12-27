@@ -1032,6 +1032,8 @@ def test_a_worker_that_dies_makes_the_pass_go_serial(
     ahead.close()
     assert not hung
     assert got == [data] * 3
+    # The read and the close wait for no worker, so its hook may still have to run.
+    _wait_until(lambda: not _threads())
     assert deaths == [RuntimeError]
 
 
