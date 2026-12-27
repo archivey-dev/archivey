@@ -78,7 +78,6 @@ from archivey.exceptions import (
 )
 from archivey.formats import (
     FormatHandler,
-    FormatReader,
     ForwardStream,
     Hasher,
     IndexedFormatHandler,
@@ -95,6 +94,7 @@ from archivey.formats import (
     ReadStream,
     SequentialFormatHandler,
     SequentialReader,
+    _FormatReader,
     _TakenBytes,
     _TakenLayer,
     _TakenView,
@@ -288,7 +288,7 @@ class _PluginAdapter(BaseArchiveReader):
     """What the adapters of both reader shapes share: the context, errors, digests,
     archive info and close."""
 
-    _reader: FormatReader
+    _reader: _FormatReader
 
     @override
     def _note_reader_backend(self, format: ArchiveFormat) -> None:
@@ -458,7 +458,7 @@ class _PluginAdapter(BaseArchiveReader):
         # (``_validate_at_open``), if anything.
         self._info_open_error: KeptError | None = None
 
-    def _open_reader(self, context: ReaderContext) -> FormatReader:
+    def _open_reader(self, context: ReaderContext) -> _FormatReader:
         """Call the plugin's ``open``, and check what it returned."""
         raise NotImplementedError
 
