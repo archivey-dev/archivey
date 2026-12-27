@@ -107,6 +107,7 @@ from archivey.internal.format_table import (
 )
 from archivey.internal.nesting import joining
 from archivey.internal.open_site import OpenSite, capture_open_site
+from archivey.internal.overrides import override
 from archivey.internal.password import _PasswordCandidates
 from archivey.internal.pe_resources import ProgramResources
 from archivey.internal.read_progress import LOCAL_REPORT_STEP
@@ -454,9 +455,16 @@ def open_archive(
 ) -> ForwardArchiveReader: ...
 
 
-# What the deprecated ``pipe=`` holds when the caller left it out, so that ``None`` is
-# refused as the wrong type it is.
-_LEFT_OUT: Any = object()
+class _LeftOut:
+    """What the deprecated ``pipe=`` holds when the caller left it out, so that ``None``
+    is refused as the wrong type it is. ``help(open_archive)`` shows its repr."""
+
+    @override
+    def __repr__(self) -> str:
+        return "<left out>"
+
+
+_LEFT_OUT: Any = _LeftOut()
 
 
 @public_boundary
@@ -497,7 +505,7 @@ def open_archive(
     that can seek, and give the same members, metadata and errors. A source that cannot
     seek (a pipe, a socket, an HTTP response) raises ``StreamNotSeekableError``: open it
     with :func:`~archivey.open_pipe`. ``pipe=True`` does what ``open_pipe()`` does. It
-    is deprecated since 0.7.0, warns, and goes in 0.8.0.
+    is deprecated since 0.8.0, warns, and goes in 0.9.0.
 
     **Opt-ins.** By default a member stream is forward-only, one may be open at a time,
     and reader calls do not overlap.

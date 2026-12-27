@@ -8,6 +8,7 @@ what ``open_pipe()`` does.
 
 from __future__ import annotations
 
+import inspect
 import io
 import os
 import random
@@ -291,6 +292,11 @@ def test_the_deprecated_flag_on_a_directory_says_to_leave_it_out(
 
 
 # --- the deprecated open_archive(pipe=) ----------------------------------------------
+
+
+def test_help_shows_a_readable_default_for_the_deprecated_flag() -> None:
+    default = inspect.signature(archivey.open_archive).parameters["pipe"].default
+    assert repr(default) == "<left out>"
 
 
 @pytest.mark.parametrize("streaming", [False, True])
