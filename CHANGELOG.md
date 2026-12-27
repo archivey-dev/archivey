@@ -20,6 +20,14 @@ line. How to write the entry: see
 - Every command reads the archive from stdin when its name is `-`, not only `cat` and
   `hash`. A single compressed file from stdin that stores no name is called `data`,
   where `hash` and `cat` called it `<stdin>.uncompressed`.
+- `archivey.open_pipe(source)` reads an archive from a pipe, a socket or any other
+  source that cannot seek, once and from start to end. It replaces
+  `open_archive(source, pipe=True)` and reads the same way.
+
+### Deprecated
+
+- `open_archive(pipe=)` still works, with a `DeprecationWarning`, and 0.9.0 removes it.
+  Use `open_pipe()` in place of `pipe=True`, and leave `pipe=False` out.
 
 ### Changed
 
@@ -31,6 +39,10 @@ line. How to write the entry: see
 
 ### Performance
 
+- Files of a `.tar.gz` opened out of order after a listing open faster without the
+  `seekable` extra: a file of 256 KiB or less in about 1.5 ms instead of 2.5 to 4.5 ms.
+  archivey now keeps its restart points at the starts of files. They take up to four
+  times the memory, under the same 32 MiB limit per archive.
 - Files of a makeself installer written with `--base64` or `--ssl-encrypt`, opened out of
   order, no longer decode everything before them each time: 20 files of a 100 MB installer
   in a random order went from 6.9 s to about 1.8 s (base64) and from 3.3 s to 0.7 s

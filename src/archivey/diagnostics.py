@@ -2636,7 +2636,8 @@ class VerifyReport:
 
     A link that the archive records no target for
     (``ArchiveMember.link_target_unrecorded``) is not here either: some writers store
-    Windows links that way.
+    Windows links that way. Nor is a file that is flagged as a Windows link but holds
+    ordinary data, and is listed as a file.
 
     A sign is not proof. Some old or unusual writers leave out the end marker of a TAR,
     and then the whole archive is still there."""

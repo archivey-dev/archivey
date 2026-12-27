@@ -35,6 +35,7 @@ __all__ = [
     "hold_for_planned_seek",
     "planning_seek",
     "restarts_follow_decoding",
+    "tell_expected_seek",
 ]
 
 # Inside ``ask_seek_resume_offset``: the reports held for the planning caller.
@@ -64,6 +65,22 @@ def restarts_follow_decoding(stream: object | None) -> bool:
         else:
             stream = getattr(stream, "_inner", None)
     return False
+
+
+def tell_expected_seek(inner: object | None, offset: int) -> None:
+    """Tell ``inner`` that its reader will seek to ``offset``, so that it can make the
+    restart there cheap (``expect_seek_to``).
+
+    It is a hint about cost, never about content: a stream may ignore it, and the
+    bytes a later seek returns are the same either way. ``DecompressorStream`` acts on
+    it, for a decoder that can save its state anywhere (zlib). The wrappers that keep
+    its offsets (``ArchiveStreamImpl``, the counting and ratio streams) pass it on. A
+    stream without the method ends it there: a layer that moves offsets must not
+    pass on an offset it has not translated.
+    """
+    expect = getattr(inner, "expect_seek_to", None)
+    if expect is not None:
+        expect(offset)
 
 
 def ask_seek_resume_offset(
