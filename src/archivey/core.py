@@ -656,8 +656,8 @@ def open_pipe(
 
     One mistake raises nothing: code that uses only a member's name and data gets a
     symlink as a small file that holds the link's target. When the loop ends, the
-    members it gave are filled in, and ``member.is_link`` says which those were.
-    And a member is confirmed only when the loop ends without an error: the content of an
+    members it gave are filled in, and ``member.is_link`` says which those were. And a
+    member is confirmed only when the loop ends without an error: the content of an
     uncompressed member can be made to look like a further member, which the ZIP's index
     then contradicts. ``allow_temp_copy=True`` avoids all of this: a ZIP is then copied,
     and its members are complete in the loop.

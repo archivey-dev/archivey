@@ -1054,6 +1054,15 @@ def test_a_toc_stream_cut_after_its_data_is_refused() -> None:
         _open(header + stored, format=XAR)
 
 
+@pytest.mark.parametrize("size", [2**63, 2**64 - 1])
+def test_a_toc_size_past_any_memory_is_refused(size: int) -> None:
+    stored = zlib.compress(b"<xar><toc></toc></xar>")
+    header = HEADER.pack(b"xar!", HEADER.size, 1, len(stored), size, 0)
+    config = ArchiveyConfig(listing_limits=archivey.config.ListingLimits.UNLIMITED)
+    with pytest.raises(CorruptionError, match=f"not the {size}"):
+        _open(header + stored, format=XAR, config=config)
+
+
 def test_compressed_members_seek() -> None:
     with (
         _open(write_xar(TREE), seekable_members=True) as reader,

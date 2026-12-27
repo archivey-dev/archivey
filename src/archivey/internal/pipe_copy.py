@@ -56,8 +56,8 @@ def copy_to_temporary_file(
 
     Raises ``ResourceLimitError``, with nothing left on disk, when the archive is larger
     than ``limits.max_bytes``. An error of the source's own is raised as it is.
-    ``streams_if_named`` says that ``format`` needs no copy when the caller names it, and
-    the refusal then says so.
+    ``streams_if_named`` says that ``format`` needs no copy when the caller names it,
+    and the refusal then says so.
     """
     remedy = (
         "Raise the limit (None removes it), or save the archive to a file and "

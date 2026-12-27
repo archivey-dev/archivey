@@ -10,6 +10,7 @@ archive holds a ``Distribution`` and one folder per component package.
 from __future__ import annotations
 
 import base64
+import functools
 import gzip
 import io
 import logging
@@ -29,6 +30,7 @@ from archivey import (
     detect_format,
     open_archive,
 )
+from archivey.config import ProcessIsolation
 from archivey.diagnostics import DiagnosticCode
 from archivey.exceptions import (
     CorruptionError,
@@ -36,6 +38,7 @@ from archivey.exceptions import (
     UnsupportedFeatureError,
 )
 from archivey.internal import format_adapter
+from archivey.internal.block_inflate import inflate_block
 from archivey.types import CompressionAlgorithm, Verification
 from tests import xar_util
 from tests.isolation_util import ISOLATED, refuse_decoders_in_this_process
@@ -248,7 +251,9 @@ def test_a_package_extension_alone_makes_a_package(tmp_path: Path, name: str) ->
 def test_a_plain_xar_is_not_a_package() -> None:
     blob = write_xar([XarFile("a.txt", b"a"), XarFile("Payload", b"not a cpio")])
     assert detect_format(io.BytesIO(blob)).format == XAR
-    assert not is_package(lambda end: blob[:end], None)
+    # What archivey gives the check.
+    inflate = functools.partial(inflate_block, ProcessIsolation.NONE)
+    assert not is_package(lambda end: blob[:end], None, inflate=inflate)
 
 
 def test_a_payload_that_holds_no_cpio_is_listed_as_it_is() -> None:

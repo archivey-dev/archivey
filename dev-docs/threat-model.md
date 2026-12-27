@@ -1658,9 +1658,12 @@ the nest ratio: their bytes are in the outer reader's number. Code:
 
 ### Reads have no output bound
 
-`read()` and `open()` have no byte cap: `max_extracted_bytes` and `max_entries` apply to
-`extract` only, and a `read()` of an honest 1 GiB member holds 1 GiB. `max_ratio` does
-hold reads: each member stream is held to the per-member and archive-wide ratios
+`max_extracted_bytes` and `max_entries` apply to `extract` only, so by default a
+`read()` of an honest 1 GiB member holds 1 GiB. A caller caps one call with
+`read(member, max_bytes=)`, which raises `ResourceLimitError` for a larger member:
+before decoding when the size is recorded, and at the first byte past the cap otherwise.
+A stream from `open()` has no cap, as its caller chooses how much to read. `max_ratio`
+does hold reads: each member stream is held to the per-member and archive-wide ratios
 (`bomb_tracker.MemberRatioCheck`, one `ReadRatioTally` per reader), so a scan or hash of a
 bzip2 or xz bomb stops within a step past 5 MiB. A member whose data is the archive
 stream's own bytes (every TAR member but a sparse one) gets no guard: it cannot pass 1:1
@@ -1734,10 +1737,10 @@ returned before the raise. It is never a silent success, and it carries
 A ZIP written to a pipe can record a member's size after its data (bit 3). `open_pipe()`
 finds that end by looking for the record. The content of a STORED member can hold a
 false record with a whole member after it, CRC-32 included, and nothing before the
-directory tells the two apart. So the loop hands out the planted member, and the pass then
-ends with `CorruptionError`. Python's `zipfile` writes such members to a pipe by default,
-so they are read and not refused. A compressed member has a decoder, which must end where
-the record was found before the pass goes on. Public: [A ZIP from a
+directory tells the two apart. So the loop hands out the planted member, and the pass
+then ends with `CorruptionError`. Python's `zipfile` writes such members to a pipe by
+default, so they are read and not refused. A compressed member has a decoder, which must
+end where the record was found before the pass goes on. Public: [A ZIP from a
 pipe](../docs/reading.md#a-zip-from-a-pipe). `allow_temp_copy=True` reads by the
 directory. Tests:
 `tests/test_zip_pipe.py::test_a_member_planted_in_anothers_content_is_not_handed_out`,

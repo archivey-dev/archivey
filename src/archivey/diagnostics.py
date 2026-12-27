@@ -297,7 +297,8 @@ class DiagnosticCode(StrEnum):
     directory itself. The later member supersedes the earlier one, as ``tar -x`` and
     unzip write them, but another reader may keep the first, write through an earlier
     symlink, or refuse the archive. Real archives have it (``tar -r`` appends, cabal
-    sdists), so it is advisory."""
+    sdists), so it is advisory. :meth:`~archivey.writing.ArchiveWriter.add_members`
+    reports it too, without member ids, for a name it kept twice."""
     MEMBER_NAME_DUPLICATE_UNEXPECTED = "member_name_duplicate_unexpected"
     """A member has the name of an earlier one in a format that has no way to repeat
     a name: no append, no update, no file versions. A writer never produces it, so
@@ -325,6 +326,33 @@ class DiagnosticCode(StrEnum):
     policy refuses its name: ``extract_all(dest, policy=policy)`` would not write it
     either. Advisory: the archive is read as before, and the member stays reachable
     through ``fs.reader``."""
+    MEMBER_NOT_WRITTEN = "member_not_written"
+    """An :class:`~archivey.writing.ArchiveWriter` left a member out, because the
+    format being written cannot hold it (a socket, a device in a ZIP) or because it
+    failed before any of it was written and the caller asked to go on
+    (``on_problem="continue"``). ``MemberNotWrittenContext.reason`` says which.
+
+    Experimental, as ``archivey.writing`` is: any release may change or remove it."""
+    MEMBER_SOURCE_GREW = "member_source_grew"
+    """A file grew after :meth:`~archivey.writing.ArchiveWriter.add_path` listed it, as a
+    log does. The archive holds the first ``MemberSourceGrewContext.stored_size`` bytes,
+    the size the file had then. A policy that raises on this code ends the archive,
+    because the growth is seen when the file is already written.
+
+    Experimental, as ``archivey.writing`` is: any release may change or remove it."""
+    MEMBER_NAME_UNSAFE = "member_name_unsafe"
+    """:meth:`~archivey.writing.ArchiveWriter.add_members` kept a name of the source that
+    leads out of the folder an archive is unpacked in: it is absolute or has a ``..``
+    part. ``MemberNameUnsafeContext.reason`` says which. Reading such an archive reports
+    nothing, because extraction refuses the member.
+
+    Experimental, as ``archivey.writing`` is: any release may change or remove it."""
+    MEMBER_METADATA_DROPPED = "member_metadata_dropped"
+    """An :class:`~archivey.writing.ArchiveWriter` wrote a member's data but could not
+    keep part of what describes it. ``MemberMetadataDroppedContext.fields`` names the
+    :class:`~archivey.ArchiveMember` fields the format cannot hold.
+
+    Experimental, as ``archivey.writing`` is: any release may change or remove it."""
     MEMBER_READERS_DISAGREE = "member_readers_disagree"
     """A member, or a file in another tree of an ISO image, takes a shape that real
     writers produce but readers make different trees of: some TAR header layouts, a
@@ -481,6 +509,14 @@ DiagnosticCodeStr = Literal[
     "detection-decoder-limited",
     "member_path_refused",
     "member-path-refused",
+    "member_not_written",
+    "member-not-written",
+    "member_source_grew",
+    "member-source-grew",
+    "member_name_unsafe",
+    "member-name-unsafe",
+    "member_metadata_dropped",
+    "member-metadata-dropped",
     "member_found_by_scan",
     "member-found-by-scan",
     "archive_region_skipped",
@@ -1068,8 +1104,9 @@ class HeaderAmbiguityContext(_JsonSafeContext):
     - ``"magic_version"``: the POSIX magic with a version other than ``00`` or NULs;
       a reader that takes the header as v7 drops its name prefix.
     - ``"newline_in_value"``: a PAX value, other than an extended attribute's or an
-      ACL's, or a PAX keyword holds a newline; a reader that splits records on lines
-      reads another record.
+      ACL's, holds a newline and then text that looks like a record (``12 size=512``),
+      or a PAX keyword holds a newline; a reader that splits records on lines reads
+      another record. A newline alone, as in a file name, is not reported.
     - ``"copies_differ"`` (RPM): a symlink's payload entry stores another target than
       the header's ``FILELINKTOS``. The member keeps the header's, which ``rpm``
       installs and the header digests cover; ``rpm2cpio | cpio`` makes the payload's.
@@ -1410,6 +1447,55 @@ class PathRefusedContext(_JsonSafeContext):
 
 
 @dataclass(frozen=True)
+class MemberNotWrittenContext(_JsonSafeContext):
+    """Which member a writer left out, and why, in ``reason``.
+
+    ``failed`` is ``True`` when the member could not be read, so that something is
+    missing. It is ``False`` when nothing went wrong: the format has no entry for a
+    socket, and an archive does not hold itself. Experimental, as its code is."""
+
+    kind: Literal["member_not_written"] = "member_not_written"
+    archive_name: str | None = None
+    member_name: str = ""
+    reason: str = ""
+    failed: bool = True
+
+
+@dataclass(frozen=True)
+class MemberSourceGrewContext(_JsonSafeContext):
+    """Which file grew after a writer listed it, and how many of its bytes, from the
+    start, the archive holds. Experimental, as its code is."""
+
+    kind: Literal["member_source_grew"] = "member_source_grew"
+    archive_name: str | None = None
+    member_name: str = ""
+    stored_size: int = 0
+
+
+@dataclass(frozen=True)
+class MemberNameUnsafeContext(_JsonSafeContext):
+    """Which member has a name that leads out of the folder an archive is unpacked in,
+    and why, in ``reason``. Experimental, as its code is."""
+
+    kind: Literal["member_name_unsafe"] = "member_name_unsafe"
+    archive_name: str | None = None
+    member_name: str = ""
+    reason: str = ""
+
+
+@dataclass(frozen=True)
+class MemberMetadataDroppedContext(_JsonSafeContext):
+    """The :class:`~archivey.ArchiveMember` fields the written format cannot hold, by
+    name, such as ``("windows_attrs",)``. ``"hardlink"`` stands for a hard link that
+    became a full copy. Experimental, as its code is."""
+
+    kind: Literal["member_metadata_dropped"] = "member_metadata_dropped"
+    archive_name: str | None = None
+    member_name: str = ""
+    fields: tuple[str, ...] = ()
+
+
+@dataclass(frozen=True)
 class UnknownMemberTypeContext(_JsonSafeContext):
     """A member header has a type archivey does not know: a TAR typeflag, a RAR5
     redirect type, or the file-type bits of another format's mode, from a format plugin.
@@ -1734,6 +1820,10 @@ DiagnosticContext = (
     | UnknownMemberTypeContext
     | SourceChangeContext
     | PathRefusedContext
+    | MemberNotWrittenContext
+    | MemberSourceGrewContext
+    | MemberNameUnsafeContext
+    | MemberMetadataDroppedContext
     | NameDuplicateContext
     | UnexpectedNameDuplicateContext
     | ReaderDisagreementContext
@@ -1789,6 +1879,10 @@ _CODE_CONTEXT_KINDS: Mapping[DiagnosticCode, str | tuple[str, ...]] = MappingPro
         DiagnosticCode.MEMBER_READERS_DISAGREE: "reader_disagreement",
         DiagnosticCode.SOURCE_CHANGE_UNDETECTABLE: "source_change",
         DiagnosticCode.MEMBER_PATH_REFUSED: "path_refused",
+        DiagnosticCode.MEMBER_NOT_WRITTEN: "member_not_written",
+        DiagnosticCode.MEMBER_SOURCE_GREW: "member_source_grew",
+        DiagnosticCode.MEMBER_NAME_UNSAFE: "member_name_unsafe",
+        DiagnosticCode.MEMBER_METADATA_DROPPED: "member_metadata_dropped",
         DiagnosticCode.MEMBER_FOUND_BY_SCAN: "salvage_scan",
         DiagnosticCode.ARCHIVE_REGION_SKIPPED: "region_skipped",
         DiagnosticCode.SALVAGE_UNAVAILABLE: "salvage_unavailable",
@@ -1836,6 +1930,10 @@ _CODE_GROUPS: Mapping[DiagnosticCode, DiagnosticGroup] = MappingProxyType(
         DiagnosticCode.EXPLICIT_FORMAT_LISTED_EMPTY: DiagnosticGroup.CALLER,
         DiagnosticCode.MEMBER_SELECTOR_UNMATCHED: DiagnosticGroup.CALLER,
         DiagnosticCode.MEMBER_PATH_REFUSED: DiagnosticGroup.CALLER,
+        DiagnosticCode.MEMBER_NOT_WRITTEN: DiagnosticGroup.CALLER,
+        DiagnosticCode.MEMBER_SOURCE_GREW: DiagnosticGroup.CALLER,
+        DiagnosticCode.MEMBER_NAME_UNSAFE: DiagnosticGroup.CALLER,
+        DiagnosticCode.MEMBER_METADATA_DROPPED: DiagnosticGroup.CALLER,
         DiagnosticCode.STREAM_REWIND_REDECOMPRESSES: DiagnosticGroup.CALLER,
         DiagnosticCode.SOLID_OPEN_REDECOMPRESSES: DiagnosticGroup.CALLER,
         DiagnosticCode.SEEK_TABLE_THINNED: DiagnosticGroup.CALLER,
@@ -1959,6 +2057,13 @@ The ``raise_on`` set of ``DiagnosticPolicy.STRICT``. Twenty-six codes are delibe
   characters is already reported (``MEMBER_NAME_BIDI_CONTROL``), and an absolute name
   is ordinary. ``STRICT`` would refuse a whole archive for one name it can still
   read.
+- ``MEMBER_NOT_WRITTEN`` and ``MEMBER_METADATA_DROPPED`` — report what a format being
+  written can hold, not the bytes of an archive read. ``DiagnosticPolicy(raise_on=...)``
+  with both asks for a lossless write.
+- ``MEMBER_NAME_UNSAFE`` — reported only by a writer that copies an archive with its
+  names. A reader reports no such name, so ``STRICT`` has nothing to refuse there.
+- ``MEMBER_SOURCE_GREW`` — says that a file on disk changed while it was packed, not
+  that an archive read is damaged.
 - ``MEMBER_NAME_DUPLICATE`` and ``MEMBER_READERS_DISAGREE`` — shapes real archives
   have (``tar -r`` appends, cabal sdists, v7 directories, star and GNU incremental
   headers, a ZIP directory without its ``/``, a file only Joliet lists), which archivey
@@ -1990,6 +2095,7 @@ _INFO_LOG_CODES: frozenset[DiagnosticCode] = frozenset(
         DiagnosticCode.MEMBER_READERS_DISAGREE,
         DiagnosticCode.SOURCE_CHANGE_UNDETECTABLE,
         DiagnosticCode.SALVAGE_UNAVAILABLE,
+        DiagnosticCode.MEMBER_METADATA_DROPPED,
     }
 )
 """Codes whose log record is INFO rather than WARNING (``dev-docs/topics/logging.md``).
@@ -2665,7 +2771,11 @@ __all__ = [
     "MemberHeaderDamageContext",
     "MemberHeaderRecordContext",
     "MemberListReport",
+    "MemberMetadataDroppedContext",
     "MemberNameControlsContext",
+    "MemberNameUnsafeContext",
+    "MemberNotWrittenContext",
+    "MemberSourceGrewContext",
     "MemberTimestampContext",
     "NameDuplicateContext",
     "NameEncodingContext",
