@@ -20,7 +20,6 @@ import shutil
 import struct
 import subprocess
 import threading
-import time
 import zipapp
 import zipfile
 import zlib
@@ -1800,8 +1799,10 @@ def test_the_last_step_scan_does_not_wait_on_a_held_open_pipe() -> None:
     r_fd, w_fd = os.pipe()
     data = b"hello, this is not an archive\n" * 2500  # more than the pipe buffer
     done = threading.Event()
+    waited_out = False
 
     def write() -> None:
+        nonlocal waited_out
         # The scan may stop reading before the writer is done: it fails once it has
         # what it needs, and the test then closes the read end. A write after that
         # gets EPIPE. Raw writes, so the error lands here and not in a buffered
@@ -1815,17 +1816,18 @@ def test_the_last_step_scan_does_not_wait_on_a_held_open_pipe() -> None:
         except OSError:
             pass
         finally:
-            done.wait(30)  # hold the pipe open until the test is over
+            # Hold the pipe open until the test is over. A scan that waits for more data
+            # gets its end only when this gives up.
+            waited_out = not done.wait(30)
             os.close(w_fd)
 
     writer = threading.Thread(target=write, daemon=True)
     writer.start()
     try:
         with os.fdopen(r_fd, "rb") as r:
-            started = time.monotonic()
             with pytest.raises(FormatDetectionError):
                 detect_format(r)
-            assert time.monotonic() - started < 10
+            assert not waited_out
     finally:
         done.set()
         writer.join()

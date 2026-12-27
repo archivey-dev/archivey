@@ -12,7 +12,7 @@ from __future__ import annotations
 
 import io
 import struct
-import time
+from collections.abc import Callable
 
 import pytest
 
@@ -22,6 +22,7 @@ from archivey.diagnostics import DiagnosticCode, DiagnosticPolicy
 from archivey.exceptions import DiagnosticRaisedError
 from archivey.internal.pe_resources import ProgramResources
 from archivey.types import ArchiveFormat
+from tests.memory_util import assert_costs_at_most
 from tests.pe_build import pe_file, pe_with_resource_tables, pe_with_resources
 from tests.test_signed_sfx import _payload
 
@@ -211,14 +212,18 @@ _SUBDIR = 0x80000000
 
 def test_a_carpet_of_self_pointing_entries_is_cut_by_the_entry_bound() -> None:
     """A root of many entries that all point back at the root would visit n + n**2 +
-    n**3 entries before the depth bound stops it (27 million for 300). The entry
-    bound stops it after a few thousand."""
-    rsrc = _table([_SUBDIR] * 300)
-    data = pe_with_resource_tables(rsrc)
-    resources = ProgramResources(io.BytesIO(data), len(data))
-    started = time.perf_counter()
-    assert resources.extents() == ()
-    assert time.perf_counter() - started < 1.0
+    n**3 entries before the depth bound stops it (27 million for 300, 8000 for 20). The
+    entry bound stops it after a few thousand."""
+
+    def extents(entries: int) -> Callable[[], None]:
+        data = pe_with_resource_tables(_table([_SUBDIR] * entries))
+
+        def run() -> None:
+            assert ProgramResources(io.BytesIO(data), len(data)).extents() == ()
+
+        return run
+
+    assert_costs_at_most(20, extents(300), extents(20))
 
 
 @pytest.mark.parametrize("hops", [2, 3], ids=["depth-2-found", "depth-3-ignored"])
