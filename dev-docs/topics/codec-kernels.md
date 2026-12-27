@@ -87,7 +87,7 @@ the Python twins. The rules come from the change's own spec
 | --- | --- |
 | The package has no dependency and does not import archivey. It holds decoders, filters and checksums that archivey calls, and no archive parser, file access or policy | It can be used, and reviewed, alone |
 | A checksum is a function like `zlib.crc32`: `name(data, value)`, which goes on from an earlier value | A caller already knows how to use it |
-| A stream decoder is shaped like `lzma.LZMADecompressor`: `decompress(data, max_length)`, `eof`, `needs_input`, `unused_data`. It never returns more than `max_length` bytes | The same, and a caller can bound what one call returns |
+| A stream decoder is shaped like `lzma.LZMADecompressor`: `decompress(data, max_length)`, `eof`, `needs_input`, `unused_data` (LZH has no `unused_data`). BCJ2 is the exception: it reads its four streams itself, so it has `read(max_length)` and `eof` instead. None returns more than `max_length` bytes in one call | The same, and a caller can bound what one call returns |
 | Where the format has no end marker (LZW, LZX), input that stops early only means that more is needed, until `flush()`. LZW's `flush()` reports a cut it can only suspect in `truncation`, and does not raise | The bytes before a cut are kept, and a cut the data cannot prove is not called damage |
 | A function that decodes one block takes `out_size=`, and `decompress` raises when the block gives another size. Where a container records only the most a block may hold, it takes `max_size=` instead | A crafted block cannot make the caller hold more than it asked for |
 | Memory is bounded by an argument, by the input's length or by the format's own window, never by a size that only the data declares | The same |
@@ -114,8 +114,10 @@ the Python twins. The rules come from the change's own spec
   package exists. The parity tests and the kernel benchmark use the same property from
   the other side: one driver runs over a `PYTHON` namespace and the `RUST` module.
 - **The decoders have the standard library's shapes.** A stream decoder is shaped like
-  `lzma.LZMADecompressor` (`decompress(data, max_length)`, `eof`, `needs_input`,
-  `unused_data`), plus `flush()` where the format has no end marker (LZW, LZX). The
+  `lzma.LZMADecompressor` (`decompress(data, max_length)`, `eof`, `needs_input`, and
+  `unused_data` in all but LZH), plus a call that says the input ended where the data
+  does not: `flush()` (LZW, LZX, LZH) or `end_input()` (PPMd, the old ZIP methods).
+  BCJ2 reads its four input streams itself, so it has `read(max_length)`. The
   CRC is shaped like a `hashlib`/`zlib.crc32` function. A call site that already drives
   a standard-library decoder drives these the same way, and the decoder child can carry
   them with the protocol it has.
