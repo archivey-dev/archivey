@@ -64,6 +64,7 @@ from __future__ import annotations
 
 import io
 import lzma
+import re
 import stat
 import struct
 import threading
@@ -72,6 +73,7 @@ import zlib
 from array import array
 from collections.abc import Callable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, replace
+from datetime import UTC, datetime
 from functools import lru_cache, partial
 from itertools import pairwise
 from typing import (
@@ -147,6 +149,7 @@ from archivey.internal.backends.zip.extras import (
     _ZIP_EXTRA_UNICODE_PATH,
     _ZIP_EXTRA_ZIP64,
     ExtraField,
+    _dos_modified,
     _local_field_renames,
     _rival_unicode_path,
     _unicode_comment_text,
@@ -950,8 +953,123 @@ def _member_typing(
     )
 
 
-#: The flag bits a member read in one step may set: the deflate level (bits 1 and 2),
-#: a data descriptor and a UTF-8 name. None changes how its bytes are decoded.
+#: A name that ``normalize_member_name`` may change, or that holds a NUL.
+_UNCLEAN_NAME = re.compile(rb"^/|//|^\./|/\./|/\.$|^\.$|\\|\0").search
+
+
+def _is_zip_command_extra(extra: bytes) -> bool:
+    """Whether ``extra`` is just what Info-ZIP ``zip`` writes for every entry on Unix:
+    an Extended Timestamp with the modification time, and the owner's ids in four bytes
+    each. A time with its top bit set is left out: which one it is depends on the DOS
+    date (``_zip_timestamps``)."""
+    return (
+        len(extra) == 24
+        and extra.startswith(b"UT\x05\0")
+        # The modification time is there, and no bit but the three times'.
+        and extra[4] & 0xF9 == 1
+        and extra[8] < 0x80
+        and extra[9:15] == b"ux\x0b\0\x01\x04"
+        and extra[19] == 4
+    )
+
+
+def _plain_member(entry: CentralEntry, index: int) -> ArchiveMember | None:
+    """The member ``ZipReader._to_member`` builds from ``entry``, built directly when the
+    entry is plain; ``None`` for ``_to_member`` to build it.
+
+    Plain is what nearly every entry of a ZIP is: a file or a directory with a clean
+    ASCII name, stored or deflated, with no comment, no encryption, a valid DOS time,
+    and no extra field but ``zip``'s own. ``_to_member`` would report nothing about it
+    and looks at a dozen features it does not have, which takes about twice the time.
+    ``test_zip_plain_entries.py`` compares the two over every field.
+    """
+    name = entry.name
+    extra = entry.extra
+    method = entry.method
+    if (
+        not name.isascii()
+        or not name
+        or (method != _METHOD_DEFLATE and method != _METHOD_STORED)
+        or entry.flags & ~_PLAIN_FLAGS
+        or entry.comment
+        or (extra and not _is_zip_command_extra(extra))
+        or entry.offset_correction
+        or entry.undeferred_offset >= 0
+        or _UNCLEAN_NAME(name)
+    ):
+        return None
+    text = name.decode("ascii")
+    size = entry.file_size
+    crc = entry.crc
+    ends_in_slash = text[-1] == "/"
+    create_system, mode, member_type, reparse_fallback, special, by_attribute = (
+        _member_typing(
+            entry.version_made_by >> 8, entry.external_attr, ends_in_slash, size == 0
+        )
+    )
+    hashes: Mapping[HashAlgorithm, bytes]
+    if member_type is MemberType.FILE and not ends_in_slash and (crc or not size):
+        hashes = _ZipHashes(crc)
+    elif (
+        member_type is MemberType.DIRECTORY
+        and ends_in_slash
+        and not size
+        and not entry.compressed_size
+    ):
+        hashes = {}
+    else:
+        return None
+    if reparse_fallback is not None or special is not None or by_attribute:
+        return None
+    try:
+        modified = _dos_modified(entry.dos_date, entry.dos_time)
+    except ValueError:
+        return None
+    uid = gid = None
+    if extra:
+        modified = datetime.fromtimestamp(int.from_bytes(extra[5:9], "little"), UTC)
+        uid = int.from_bytes(extra[15:19], "little")
+        gid = int.from_bytes(extra[20:24], "little")
+    # Positional up to ``gid``, in field order: test_hot_path_constructors pins it.
+    return ArchiveMember(
+        member_type,  # type
+        text,  # name
+        name,  # raw_name
+        size,  # size
+        entry.compressed_size,  # compressed_size
+        modified,  # modified
+        None,  # accessed
+        None,  # created
+        None,  # ctime
+        mode,  # mode
+        uid,  # uid
+        gid,  # gid
+        compression=_ZIP_COMPRESSION_TUPLES[method],
+        hashes=hashes,
+        extra=MemberExtra({ZipExtra.COMPRESS_TYPE: method}),
+        create_system=create_system,
+        # Positional too, as in ``_to_member``.
+        _raw=_ZipLocator(
+            index,  # index
+            entry.header_offset,  # header_offset
+            entry.compressed_size,  # compressed_size
+            size,  # file_size
+            crc,  # crc
+            entry.flags,  # flags
+            method,  # method
+            entry.dos_time,  # dos_time
+            name,  # name
+            None,  # aes
+            False,  # strong_encryption
+            None,  # reparse_fallback
+            None,  # size_unknown
+        ),
+    )
+
+
+#: The flag bits a plain entry may set (``_plain_member``, and a member read in one
+#: step): the deflate level (bits 1 and 2), a data descriptor and a UTF-8 name. None
+#: changes how its bytes are decoded.
 _PLAIN_FLAGS = 0x6 | _ZIP_MASK_USE_DATA_DESCRIPTOR | _ZIP_MASK_UTF8
 
 
@@ -1644,7 +1762,7 @@ class ZipReader(BaseArchiveReader):
         return None
 
     @override
-    def _iter_members(self) -> Iterator[ArchiveMember]:
+    def _iter_members(self) -> Iterator[ArchiveMember | list[ArchiveMember]]:
         """The members, in the order their local headers are in the file (data order).
 
         The whole directory is walked first, then a member is built from each entry
@@ -1733,7 +1851,17 @@ class ZipReader(BaseArchiveReader):
             assert past is not None
             return self._member_past_damage(past, slot, listed[slot])
 
-        yield from self._in_data_order(listed, build, found)
+        def plain(slot: int) -> ArchiveMember | None:
+            if slot >= directory_entries:
+                return None
+            entry = entries[slot]
+            assert entry is not None
+            member = _plain_member(entry, slot)
+            if member is not None:
+                entries[slot] = None
+            return member
+
+        yield from self._in_data_order(listed, build, found, plain)
         self._raise_salvage_stop(found)
         if failure is not None:
             raise noting_search_limit(self._salvage_mode, failure)
@@ -1748,10 +1876,13 @@ class ZipReader(BaseArchiveReader):
         listed: array[int],
         build: Callable[..., ArchiveMember],
         found: _FoundMembers | None,
-    ) -> Iterator[ArchiveMember]:
+        plain: Callable[[int], ArchiveMember | None] | None = None,
+    ) -> Iterator[ArchiveMember | list[ArchiveMember]]:
         """The members at the offsets ``listed``, each built by ``build(member_id,
         slot)`` from its position in ``listed``, in data order, with the members
-        salvage ``found`` among them."""
+        salvage ``found`` among them. ``plain(slot)`` builds a plain one, or returns
+        ``None``; when nothing moves, plain ones come in runs
+        (``BaseArchiveReader._iter_members``)."""
         if found is not None and found.headers:
             offsets = array("q", listed)
             offsets.extend(header.offset for header in found.headers)
@@ -1771,8 +1902,22 @@ class ZipReader(BaseArchiveReader):
         # Most directories are in data order. Keep that order implicit: a
         # permutation would hold another Python integer per entry across yields.
         elif all(a <= b for a, b in pairwise(listed)):
+            run: list[ArchiveMember] = []
             for slot in range(len(listed)):
+                member = plain(slot) if plain is not None else None
+                if member is not None:
+                    run.append(member)
+                    if len(run) >= self._walk_run_length:
+                        yield run
+                        run = []
+                    continue
+                # Built once the run before it is out: what it reports comes after them.
+                if run:
+                    yield run
+                    run = []
                 yield build(slot, slot)
+            if run:
+                yield run
         else:
             # Stable: entries over one offset keep the directory's order.
             order = sorted(range(len(listed)), key=listed.__getitem__)
@@ -2380,7 +2525,9 @@ class ZipReader(BaseArchiveReader):
             return self._walked_error(past.walked, None)
         return damage
 
-    def _iter_walked(self, walked: _WalkedMembers) -> Iterator[ArchiveMember]:
+    def _iter_walked(
+        self, walked: _WalkedMembers
+    ) -> Iterator[ArchiveMember | list[ArchiveMember]]:
         """The members of a ZIP with no end record, from the local headers the walk at
         open found, then the error that ended the walk (``_list_walked_members``).
 

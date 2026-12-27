@@ -11,7 +11,7 @@ listed. Parsers that keep metadata before members exist (7z, RAR, ISO) weigh it 
 from __future__ import annotations
 
 import threading
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from typing import TYPE_CHECKING
 
 from archivey.config import ListingLimits
@@ -328,6 +328,28 @@ class ListingLimitTracker:
         # Raises before storing, so a refused member changes neither total.
         self.metadata_bytes = next_bytes
         self.member_count = next_count
+
+    def account_run(self, members: Sequence[ArchiveMember]) -> bool:
+        """:meth:`account_member` for all of ``members``, or ``False``, with none
+        counted, when one of them may be past a cap: count them one by one then."""
+        next_count = self.member_count + len(members)
+        next_bytes = self.metadata_bytes + sum(map(member_metadata_bytes, members))
+        limits = self._limits
+        if limits.max_members is not None and next_count > limits.max_members:
+            return False
+        if (
+            limits.max_metadata_bytes is not None
+            and next_bytes + self._nested_bytes > limits.max_metadata_bytes
+        ):
+            return False
+        if self._budget is not None:
+            try:
+                self._draw_budget_members(next_count)
+            except ResourceLimitError:
+                return False
+        self.metadata_bytes = next_bytes
+        self.member_count = next_count
+        return True
 
     def _draw_budget_members(self, next_count: int) -> None:
         """Draw the shared budget up to ``next_count`` members, past what this reader
