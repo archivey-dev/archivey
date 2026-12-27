@@ -324,7 +324,7 @@ def _payload_name(context: ReaderContext, raw: bytes) -> tuple[str, str | None]:
 
 def _signature_region(index: bytes, data: bytes) -> int:
     """How many entries, from the first, are a signature header's region; 0 for a
-    header with none, and for the main header, whose region holds all of its entries.
+    header with none.
 
     A package signed again can keep its first signatures as the region and hold the new
     ones after them under the same tags, as Red Hat Linux 7.3's do. rpm takes the later
@@ -349,10 +349,13 @@ def _read_header(
     what: str,
     context: ReaderContext,
     hashers: tuple[Hasher, ...] = (),
+    *,
+    signature: bool = False,
 ) -> tuple[Header, int]:
     """A header at the stream's position, and how many bytes it took. The walk keeps
     it, so its index and data store are charged to ``max_metadata_bytes`` before
-    they are read. Each of ``hashers`` is fed every byte of the header."""
+    they are read. Each of ``hashers`` is fed every byte of the header. Only in the
+    ``signature`` header may a tag repeat (:func:`_signature_region`)."""
     offset = stream.offset
     intro = stream.read_exact(16)
     if intro[:4] != HEADER_MAGIC:
@@ -372,7 +375,7 @@ def _read_header(
             hasher.update(part)
     entries: dict[int, _Entry] = {}
     # The tags of the region's entries, which one after the region may replace.
-    region = _signature_region(index, data)
+    region = _signature_region(index, data) if signature else 0
     replaceable: set[int] = set()
     for place, (tag, kind, at, n) in enumerate(struct.iter_unpack(">IIiI", index)):
         if place == region:
@@ -519,7 +522,9 @@ class RpmReader(SequentialReader):
         major = lead[4]
         if major not in (3, 4):
             raise UnsupportedFeatureError(f"RPM lead version {major}")
-        signature, used = _read_header(stream, "signature header", self._context)
+        signature, used = _read_header(
+            stream, "signature header", self._context, signature=True
+        )
         stream.skip(-used % 8)
         checks = _header_digests(signature)
         header, _ = _read_header(

@@ -772,6 +772,18 @@ def test_any_other_repeated_signature_tag_is_refused(data: bytes) -> None:
         r.members()
 
 
+def test_a_main_header_has_no_region_that_lets_a_tag_repeat() -> None:
+    """The same bytes as a signature header's region are refused in the main one."""
+    signed = _signed_again([(269, b"")])
+    signature = signed[96 : signed.index(b"\x8e\xad\xe8\x01", 97)]
+    empty = b"\x8e\xad\xe8\x01" + bytes(4) + struct.pack(">II", 0, 0)
+    with (
+        pytest.raises(CorruptionError, match="RPM header: tag 269 appears twice"),
+        _open(signed[:96] + empty + signature) as reader,
+    ):
+        reader.members()
+
+
 def test_a_header_digest_that_is_not_hexadecimal() -> None:
     data = _build(_Package(_tree(), signature={273: (_STRING, b"zz")}))
     with pytest.raises(CorruptionError, match="not hexadecimal"), _open(data) as r:
