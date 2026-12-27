@@ -166,7 +166,11 @@ class SmallMemberStream(ArchiveStreamImpl):
     def _fail_as_ordinary(self, error: Exception, *, in_open: bool) -> NoReturn:
         """Raise ``error``, which a read of the source raised, as the ordinary stream
         does in its open (``in_open``) or in a read. It keeps what that one keeps, so a
-        later read raises again or goes on as that one's does."""
+        later read raises again or goes on as that one's does.
+
+        An interrupt does not come here: it leaves the stream as it was, and a later
+        read starts again. The ordinary ZIP stream refuses that read, because its open
+        was cut short; here nothing is left open."""
         SmallMemberStream._become_ordinary(self)
         if in_open:
             self._open_fn = None
