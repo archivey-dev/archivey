@@ -2430,13 +2430,15 @@ _PROBLEM_STATUSES = (ExtractionStatus.BLOCKED, ExtractionStatus.FAILED)
 """The statuses that make :attr:`ExtractionReport.ok` false."""
 
 
-def _report_repr(report: object, *parts: str, diagnostics: DiagnosticSummary) -> str:
-    """The one-line ``repr`` of a report: its ``ok``, then ``parts``, without the empty
-    ones, then the diagnostics if there are any."""
-    shown = [f"ok={getattr(report, 'ok', None)}", *(part for part in parts if part)]
+def _report_repr(
+    name: str, ok: bool, *parts: str, diagnostics: DiagnosticSummary
+) -> str:
+    """The one-line ``repr`` of the report called ``name``: its ``ok``, then ``parts``,
+    without the empty ones, then the diagnostics if there are any."""
+    shown = [f"ok={ok}", *(part for part in parts if part)]
     if diagnostics.total_count:
         shown.append(f"diagnostics={diagnostics!r}")
-    return f"<{type(report).__name__} {', '.join(shown)}>"
+    return f"<{name} {', '.join(shown)}>"
 
 
 def _counted(count: int, noun: str) -> str:
@@ -2504,7 +2506,8 @@ class ExtractionReport:
         counts = Counter(result.status.value for result in self.results)
         first = next((r for r in self.results if r.status in _PROBLEM_STATUSES), None)
         return _report_repr(
-            self,
+            type(self).__name__,
+            self.ok,
             _counted(len(self.results), "result"),
             *(f"{count} {status}" for status, count in counts.items()),
             "" if first is None else f"first problem: {first!r}",
@@ -2582,7 +2585,8 @@ class MemberListReport:
     def __repr__(self) -> str:
         """The number of members and the error. ``members`` has the members."""
         return _report_repr(
-            self,
+            type(self).__name__,
+            self.ok,
             _counted(len(self.members), "member"),
             "" if self.error is None else f"error={self.error!r}",
             diagnostics=self.diagnostics,
@@ -2691,7 +2695,8 @@ class VerifyReport:
             )
         stopped = self.structure_error
         return _report_repr(
-            self,
+            type(self).__name__,
+            self.ok,
             failures,
             "" if stopped is None else f"structure_error={stopped!r}",
             f"damage={[d.code.value for d in self.damage]}" if self.damage else "",

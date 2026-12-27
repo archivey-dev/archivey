@@ -13,6 +13,7 @@ import pytest
 
 import archivey
 from archivey import ArchiveyUsageError
+from archivey.types import ExtractionResult, ExtractionStatus
 
 
 def _tar(files: list[tuple[str, bytes]]) -> bytes:
@@ -93,6 +94,16 @@ def test_an_extraction_result_prints_only_what_it_says(tmp_path: Path) -> None:
     )
     assert repr(third) == (
         f"<ExtractionResult 'a.txt': not_overwritten, requested_path={target!r}>"
+    )
+
+
+def test_a_kept_mode_prints_in_octal() -> None:
+    member = archivey.ArchiveMember(type=archivey.MemberType.DIRECTORY, name="d/")
+    result = ExtractionResult(
+        member, Path("d"), ExtractionStatus.EXTRACTED, kept_mode=0o755
+    )
+    assert (
+        repr(result) == "<ExtractionResult 'd/': extracted, path='d', kept_mode=0o755>"
     )
 
 

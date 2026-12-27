@@ -2663,6 +2663,9 @@ class ExtractionResult:
                 continue
             if f.name == "requested_path" and value == self.path:
                 continue
+            if f.name == "kept_mode":
+                shown.append(f"kept_mode={value:#o}")
+                continue
             if isinstance(value, Path):
                 value = str(value)
             elif isinstance(value, frozenset):
