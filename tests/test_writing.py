@@ -759,6 +759,20 @@ def test_a_hard_link_has_its_files_metadata(tmp_path: Path) -> None:
         assert st.st_mode & 0o777 == 0o755
 
 
+@pytest.mark.parametrize("reproducible", [False, True])
+def test_a_hard_link_that_loses_nothing_is_not_reported(reproducible: bool) -> None:
+    file = ArchiveMember(type=MemberType.FILE, name="f", mode=0o755, modified=WHEN)
+    link = ArchiveMember(type=MemberType.HARDLINK, name="h", link_target="f")
+    local = WHEN.astimezone().replace(tzinfo=None)  # The same moment.
+    out = io.BytesIO()
+    with create_archive(out, "tar", reproducible=reproducible) as archive:
+        archive.add_member(file, b"x")
+        archive.add_member(link)
+        archive.add_member(link.replace(name="i", mode=0o755, modified=local))
+    assert archive.diagnostics.counts == {}
+    assert {info.mode for info in _stdlib(out.getvalue()).values()} == {0o755}
+
+
 def test_a_hard_link_target_follows_the_rules_of_a_name() -> None:
     def link(target: str, name: str = "h") -> ArchiveMember:
         return ArchiveMember(type=MemberType.HARDLINK, name=name, link_target=target)
@@ -766,7 +780,7 @@ def test_a_hard_link_target_follows_the_rules_of_a_name() -> None:
     def fill(archive: ArchiveWriter) -> None:
         archive.add_bytes("d/a", b"1")
         for target in ("d/a/", "/d/a", "d/../d/a"):
-            with pytest.raises(ArchiveyUsageError, match="refuses the name"):
+            with pytest.raises(ArchiveyUsageError, match="refuses the link target"):
                 archive.add_member(link(target))
         archive.add_member(link("./d//a"))
 

@@ -8,6 +8,7 @@ ordinary member is an ordinary ustar header that any tool reads.
 
 from __future__ import annotations
 
+from datetime import datetime
 from typing import TYPE_CHECKING, Any, Final
 
 from archivey.internal.overrides import override
@@ -155,7 +156,9 @@ class TarWriteBackend(WriteBackend):
             fields = [
                 field
                 for field, kept in zip(_FILE_FIELDS, self._file_of(member), strict=True)
-                if field != "accessed" and getattr(member, field) not in (None, kept)
+                if field != "accessed"
+                and self._stored(getattr(member, field))
+                not in (None, self._stored(kept))
             ]
         quiet = _QUIET_ATTRIBUTES
         if member.type is MemberType.SYMLINK:
@@ -163,6 +166,10 @@ class TarWriteBackend(WriteBackend):
         if (member.windows_attrs or 0) & ~quiet:
             fields.append("windows_attrs")
         return tuple(fields)
+
+    def _stored(self, value: object) -> object:
+        """``value`` for comparing: one moment can be given with a zone or without."""
+        return self.microseconds(value) if isinstance(value, datetime) else value
 
     def _file_of(self, link: ArchiveMember) -> tuple[Any, ...]:
         """The ``_FILE_FIELDS`` of the file that the hard link ``link`` names."""
