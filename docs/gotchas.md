@@ -77,8 +77,8 @@ works on any file. You get one pass, through `stream_members()`, `for member in 
 once](reading.md#reading-once)
 
 **Use `open_pipe` for a pipe, a socket or an HTTP response.** `open_archive` raises
-`StreamNotSeekableError` for a source that can't seek. `open_pipe` can't read every format: a ZIP or
-a RAR, for example, has to be saved to a file first.
+`StreamNotSeekableError` for a source that can't seek. A ZIP or a RAR, for
+example, can't be read as it arrives: pass `allow_temp_copy=True` to read it from a temporary copy.
 [Reading from a pipe](formats.md#reading-from-a-pipe)
 
 **Pass an `ArchiveMember` to pick one copy of a repeated name.** An archive can hold several
