@@ -58,7 +58,7 @@ class StoredEncoder:
 
 
 class DeflateEncoder:
-    """Raw deflate, with no header or checksum."""
+    """Raw deflate, as a ZIP member holds it."""
 
     def __init__(self, level: int) -> None:
         self._z = zlib.compressobj(level, zlib.DEFLATED, -zlib.MAX_WBITS)
@@ -153,6 +153,28 @@ class XzEncoder(_MagicOnAbandon):
         return self._lzma.flush()
 
 
+class ZipLzmaEncoder:
+    """LZMA as ZIP method 14 holds it: a version, the size of the properties and the
+    properties, then a raw LZMA1 stream with an end marker."""
+
+    def __init__(self, level: int) -> None:
+        filters = [{"id": lzma.FILTER_LZMA1, "preset": level}]
+        # Private, and what ``zipfile`` itself uses for this header.
+        props = getattr(lzma, "_encode_filter_properties")(filters[0])  # noqa: B009
+        self._head = struct.pack("<BBH", 9, 4, len(props)) + props
+        self._lzma = lzma.LZMACompressor(lzma.FORMAT_RAW, filters=filters)
+
+    def compress(self, data: bytes, /) -> bytes:
+        head, self._head = self._head, b""
+        return head + self._lzma.compress(data)
+
+    def finish(self) -> bytes:
+        return self.compress(b"") + self._lzma.flush()
+
+    def abandon(self) -> bytes:
+        return b""
+
+
 class ZstdEncoder(_MagicOnAbandon):
     """One zstd frame with a checksum, which the module leaves out by default and the
     ``zstd`` tool writes."""
@@ -161,7 +183,7 @@ class ZstdEncoder(_MagicOnAbandon):
 
     def __init__(self, level: int) -> None:
         super().__init__()
-        zstd = _zstd_module()
+        zstd = zstd_module()
         self._zstd = zstd.ZstdCompressor(
             options={
                 zstd.CompressionParameter.compression_level: level,
@@ -182,7 +204,7 @@ class ZstdEncoder(_MagicOnAbandon):
         )
 
 
-def _zstd_module() -> ModuleType:
+def zstd_module() -> ModuleType:
     zstd = deps.zstd.load()
     if zstd is None:
         from archivey.exceptions import PackageNotInstalledError

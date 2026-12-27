@@ -11,7 +11,12 @@ from __future__ import annotations
 from typing import TYPE_CHECKING, Any, Final
 
 from archivey.internal.overrides import override
-from archivey.internal.writing.backend import WriteBackend
+from archivey.internal.writing.backend import (
+    INCOMPLETE_NAME,
+    WriteBackend,
+    loses_attributes,
+    member_comment,
+)
 from archivey.internal.writing.names import encode_name
 from archivey.types import EXTRA_SPECIAL_FILE_TYPE, MemberType, TarExtra
 
@@ -43,14 +48,6 @@ _FILE_FIELDS = (
     *("mode", "uid", "gid", "uname", "gname"),
     *("modified", "accessed", "ctime", "created"),
 )
-#: Windows attributes whose loss is not reported. "Folder" and "normal" say nothing that
-#: the entry doesn't. "Archive" means that no backup tool has seen the file yet: nearly
-#: every file has it, so reporting it would hide the rest.
-_QUIET_ATTRIBUTES = 0x10 | 0x80 | 0x20
-_REPARSE_POINT = 0x400
-
-#: The member ``poison`` announces and never delivers.
-INCOMPLETE_NAME = "archivey-incomplete-archive"
 
 
 def _name_key(name: str) -> bytes:
@@ -160,10 +157,7 @@ class TarWriteBackend(WriteBackend):
                 and (own := getattr(member, field)) is not None
                 and self._stored(field, own) != self._stored(field, kept)
             ]
-        quiet = _QUIET_ATTRIBUTES
-        if member.type is MemberType.SYMLINK:
-            quiet |= _REPARSE_POINT  # That is how Windows marks a symlink.
-        if (member.windows_attrs or 0) & ~quiet:
+        if loses_attributes(member, kept=0):
             fields.append("windows_attrs")
         return tuple(fields)
 
@@ -290,12 +284,9 @@ class TarWriteBackend(WriteBackend):
             fields[offset, 32] = value
 
         self._times(member, records, fields)
-        source = member.extra.get(TarExtra.PAX_HEADERS, {})
-        # The TAR reader leaves a comment in the source's records alone.
-        comment = source.get("comment") if member.comment is None else member.comment
-        if comment:
+        if comment := member_comment(member):
             records["comment"] = encode_name(comment, what="comment")
-        for key, text in source.items():
+        for key, text in member.extra.get(TarExtra.PAX_HEADERS, {}).items():
             if key.startswith(_COPIED_RECORDS):
                 records[key] = encode_name(text, what=key)
         return self._extended(name, records) + _block(fields)
