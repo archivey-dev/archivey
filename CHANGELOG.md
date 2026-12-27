@@ -101,6 +101,8 @@ line. How to write the entry: see
   order, no longer decode everything before them each time: 20 files of a 100 MB installer
   in a random order went from 6.9 s to about 1.8 s (base64) and from 3.3 s to 0.7 s
   (encrypted). This needs archivey and `archivey-package-formats` from this release.
+- Opening an archive is faster, which shows with many small ones: about 0.45 ms instead
+  of 0.8 for a ZIP, and 1.3 ms instead of 1.7 for a `.tar.gz`.
 
 ## [0.7.0] - 2026-12-26
 
