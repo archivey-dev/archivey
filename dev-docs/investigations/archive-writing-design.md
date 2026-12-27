@@ -1,7 +1,8 @@
 # Archive writing: the deferred design
 
-**Status: not current truth.** Nothing here is implemented. There is no
-`archivey.create`, no `ArchiveWriter`, and no writer module in `src/`.
+**Status: not current truth.** Writing exists now, with another design: see
+[`topics/writing.md`](../topics/writing.md). This page is kept for its history. The rest
+of it was written before that, and says so.
 
 This is the `archive-writing` capability spec as it stood before
 `2026-09-02-retire-archive-writing-specs` removed it, plus the two per-format write

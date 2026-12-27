@@ -326,6 +326,12 @@ class DiagnosticCode(StrEnum):
     policy refuses its name: ``extract_all(dest, policy=policy)`` would not write it
     either. Advisory: the archive is read as before, and the member stays reachable
     through ``fs.reader``."""
+    MEMBER_METADATA_DROPPED = "member_metadata_dropped"
+    """An :class:`~archivey.writing.ArchiveWriter` wrote a member's data but could not
+    keep part of what describes it. ``MemberMetadataDroppedContext.fields`` names the
+    :class:`~archivey.ArchiveMember` fields the format cannot hold.
+
+    Experimental, as ``archivey.writing`` is: any release may change or remove it."""
     MEMBER_READERS_DISAGREE = "member_readers_disagree"
     """A member, or a file in another tree of an ISO image, takes a shape that real
     writers produce but readers make different trees of: some TAR header layouts, a
@@ -482,6 +488,8 @@ DiagnosticCodeStr = Literal[
     "detection-decoder-limited",
     "member_path_refused",
     "member-path-refused",
+    "member_metadata_dropped",
+    "member-metadata-dropped",
     "member_found_by_scan",
     "member-found-by-scan",
     "archive_region_skipped",
@@ -1079,8 +1087,9 @@ class HeaderAmbiguityContext(_JsonSafeContext):
     - ``"magic_version"``: the POSIX magic with a version other than ``00`` or NULs;
       a reader that takes the header as v7 drops its name prefix.
     - ``"newline_in_value"``: a PAX value, other than an extended attribute's or an
-      ACL's, or a PAX keyword holds a newline; a reader that splits records on lines
-      reads another record.
+      ACL's, holds a newline and then text that looks like a record (``12 size=512``),
+      or a PAX keyword holds a newline; a reader that splits records on lines reads
+      another record. A newline alone, as in a file name, is not reported.
     - ``"copies_differ"`` (RPM): a symlink's payload entry stores another target than
       the header's ``FILELINKTOS``. The member keeps the header's, which ``rpm``
       installs and the header digests cover; ``rpm2cpio | cpio`` makes the payload's.
@@ -1423,6 +1432,17 @@ class PathRefusedContext(_JsonSafeContext):
 
 
 @dataclass(frozen=True)
+class MemberMetadataDroppedContext(_JsonSafeContext):
+    """The :class:`~archivey.ArchiveMember` fields the written format cannot hold, by
+    name, such as ``("windows_attrs",)``. Experimental, as its code is."""
+
+    kind: Literal["member_metadata_dropped"] = "member_metadata_dropped"
+    archive_name: str | None = None
+    member_name: str = ""
+    fields: tuple[str, ...] = ()
+
+
+@dataclass(frozen=True)
 class UnknownMemberTypeContext(_JsonSafeContext):
     """A member header has a type archivey does not know: a TAR typeflag, a RAR5
     redirect type, or the file-type bits of another format's mode, from a format plugin.
@@ -1747,6 +1767,7 @@ DiagnosticContext = (
     | UnknownMemberTypeContext
     | SourceChangeContext
     | PathRefusedContext
+    | MemberMetadataDroppedContext
     | NameDuplicateContext
     | UnexpectedNameDuplicateContext
     | ReaderDisagreementContext
@@ -1802,6 +1823,7 @@ _CODE_CONTEXT_KINDS: Mapping[DiagnosticCode, str | tuple[str, ...]] = MappingPro
         DiagnosticCode.MEMBER_READERS_DISAGREE: "reader_disagreement",
         DiagnosticCode.SOURCE_CHANGE_UNDETECTABLE: "source_change",
         DiagnosticCode.MEMBER_PATH_REFUSED: "path_refused",
+        DiagnosticCode.MEMBER_METADATA_DROPPED: "member_metadata_dropped",
         DiagnosticCode.MEMBER_FOUND_BY_SCAN: "salvage_scan",
         DiagnosticCode.ARCHIVE_REGION_SKIPPED: "region_skipped",
         DiagnosticCode.SALVAGE_UNAVAILABLE: "salvage_unavailable",
@@ -1849,6 +1871,7 @@ _CODE_GROUPS: Mapping[DiagnosticCode, DiagnosticGroup] = MappingProxyType(
         DiagnosticCode.EXPLICIT_FORMAT_LISTED_EMPTY: DiagnosticGroup.CALLER,
         DiagnosticCode.MEMBER_SELECTOR_UNMATCHED: DiagnosticGroup.CALLER,
         DiagnosticCode.MEMBER_PATH_REFUSED: DiagnosticGroup.CALLER,
+        DiagnosticCode.MEMBER_METADATA_DROPPED: DiagnosticGroup.CALLER,
         DiagnosticCode.STREAM_REWIND_REDECOMPRESSES: DiagnosticGroup.CALLER,
         DiagnosticCode.SOLID_OPEN_REDECOMPRESSES: DiagnosticGroup.CALLER,
         DiagnosticCode.SEEK_TABLE_THINNED: DiagnosticGroup.CALLER,
@@ -1972,6 +1995,9 @@ The ``raise_on`` set of ``DiagnosticPolicy.STRICT``. Twenty-six codes are delibe
   characters is already reported (``MEMBER_NAME_BIDI_CONTROL``), and an absolute name
   is ordinary. ``STRICT`` would refuse a whole archive for one name it can still
   read.
+- ``MEMBER_METADATA_DROPPED`` — reports what a format being written can hold, not the
+  bytes of an archive read. ``DiagnosticPolicy(raise_on=...)`` with it asks for a
+  lossless write.
 - ``MEMBER_NAME_DUPLICATE`` and ``MEMBER_READERS_DISAGREE`` — shapes real archives
   have (``tar -r`` appends, cabal sdists, v7 directories, star and GNU incremental
   headers, a ZIP directory without its ``/``, a file only Joliet lists), which archivey
@@ -2003,6 +2029,7 @@ _INFO_LOG_CODES: frozenset[DiagnosticCode] = frozenset(
         DiagnosticCode.MEMBER_READERS_DISAGREE,
         DiagnosticCode.SOURCE_CHANGE_UNDETECTABLE,
         DiagnosticCode.SALVAGE_UNAVAILABLE,
+        DiagnosticCode.MEMBER_METADATA_DROPPED,
     }
 )
 """Codes whose log record is INFO rather than WARNING (``dev-docs/topics/logging.md``).
@@ -2678,6 +2705,7 @@ __all__ = [
     "MemberHeaderDamageContext",
     "MemberHeaderRecordContext",
     "MemberListReport",
+    "MemberMetadataDroppedContext",
     "MemberNameControlsContext",
     "MemberTimestampContext",
     "NameDuplicateContext",
