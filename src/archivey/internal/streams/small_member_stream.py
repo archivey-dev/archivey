@@ -15,7 +15,7 @@ import io
 import sys
 import threading
 from collections.abc import Callable
-from typing import TYPE_CHECKING, Any, cast
+from typing import TYPE_CHECKING, Any, NoReturn, cast
 
 from archivey.internal.overrides import override
 from archivey.internal.reader_state import LifecycleState, ReaderState
@@ -45,6 +45,15 @@ class _OrdinaryState:
             return self
         stream._become_ordinary()
         return getattr(stream, self._name)
+
+
+class SmallMemberOpenError(Exception):
+    """Carries ``error``, raised by a read of the source that the ordinary stream makes
+    in its open, to ``BaseArchiveReader._whole_small_member``."""
+
+    def __init__(self, error: Exception) -> None:
+        super().__init__(error)
+        self.error = error
 
 
 class SmallMemberStream(ArchiveStreamImpl):
@@ -144,7 +153,7 @@ class SmallMemberStream(ArchiveStreamImpl):
         if self._served:
             return b""
         data = self._reader._whole_small_member(
-            self._small_member, hold_to_ratio=self._hold_to_ratio
+            self._small_member, hold_to_ratio=self._hold_to_ratio, stream=self
         )
         if data is not None:
             with _BECOMING:
@@ -153,6 +162,16 @@ class SmallMemberStream(ArchiveStreamImpl):
                 if type(self) is not SmallMemberStream:
                     _stand_at_end(self, self._reader, self._small_member)
         return data
+
+    def _fail_as_ordinary(self, error: Exception, *, in_open: bool) -> NoReturn:
+        """Raise ``error``, which a read of the source raised, as the ordinary stream
+        does in its open (``in_open``) or in a read. It keeps what that one keeps, so a
+        later read raises again or goes on as that one's does."""
+        SmallMemberStream._become_ordinary(self)
+        if in_open:
+            self._open_fn = None
+            ArchiveStreamImpl._fail_open(self, error)
+        ArchiveStreamImpl._fail_unless_closed(self, error)
 
     @override
     def _close_scoped(self) -> None:
@@ -200,4 +219,4 @@ for _name in _ORDINARY_STATE:
     setattr(SmallMemberStream, _name, _OrdinaryState(_name))
 del _name
 
-__all__ = ["SmallMemberStream"]
+__all__ = ["SmallMemberOpenError", "SmallMemberStream"]
