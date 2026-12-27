@@ -116,6 +116,8 @@ _METHOD_DEFLATE = 8
 # open member stream holds, and what a member that falls back reads twice (from a
 # file) or holds while the codec layer replays it (from a pipe).
 SMALL_MEMBER_MAX = 64 * 1024
+#: How much longer than its content the DEFLATE data of a member read whole may be.
+DEFLATE_GROWTH = 1024
 
 
 def inflate_whole(raw: bytes, method: int, file_size: int) -> bytes | None:

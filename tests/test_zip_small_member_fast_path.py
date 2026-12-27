@@ -1,12 +1,11 @@
 """A small ZIP member read whole at open gives what the codec layer gives.
 
-``ZipReader._small_member_data`` (a read of the whole member of a file),
-``ZipReader._speculative_small_member`` (every other open of one) and the pipe reader's
-``_decode`` (a source that cannot seek, deflate members) read and check a small member
-in one go, through ``methods.inflate_whole``, and hand every doubt to the general path.
-These tests hold the outcome to the general path's: the same bytes, the same error type
-and message, the same verification level and the same diagnostics, on intact archives
-and on damaged copies of them.
+``ZipReader._unverified_small_member`` (a read or an open of a member of a file) and the
+pipe reader's ``_decode`` (a source that cannot seek, deflate members) read and check a
+small member in one go, through ``methods.inflate_whole``, and hand every doubt to the
+general path. These tests hold the outcome to the general path's: the same bytes, the
+same error type and message, the same verification level and the same diagnostics, on
+intact archives and on damaged copies of them.
 """
 
 from __future__ import annotations
@@ -21,13 +20,14 @@ from collections.abc import Callable
 
 import pytest
 
-from archivey import ArchiveyConfig, open_archive
+from archivey import ArchiveMember, ArchiveyConfig, open_archive
 from archivey.config import AcceleratorMode
 from archivey.exceptions import PackageNotInstalledError, SourceChangedError
 from archivey.internal.backends.zip import (
     forward_reader as zip_forward_reader,
     reader as zip_reader,
 )
+from archivey.internal.base_reader import BaseArchiveReader
 from archivey.internal.streams.codecs import deflate_family_codec
 
 
@@ -145,6 +145,7 @@ def _pipe_outcome(data: bytes) -> list[object]:
 
 
 def _general_path(m: pytest.MonkeyPatch) -> None:
+    m.setattr(BaseArchiveReader, "_SMALL_MEMBER_SIZE", -1)
     m.setattr(zip_reader, "SMALL_MEMBER_MAX", -1)
     m.setattr(zip_forward_reader, "SMALL_MEMBER_MAX", -1)
 
@@ -163,17 +164,21 @@ def _pipe_general(monkeypatch: pytest.MonkeyPatch, data: bytes) -> list[object]:
 
 def test_the_fast_path_runs_on_small_members(monkeypatch: pytest.MonkeyPatch) -> None:
     taken: list[bool] = []
-    real = zip_reader.ZipReader._speculative_small_member
+    real = zip_reader.ZipReader._unverified_small_member
 
-    def spy(self: zip_reader.ZipReader, loc: object, member: object) -> object:
-        parts = real(self, loc, member)  # type: ignore[arg-type]
-        taken.append(parts is not None)
-        return parts
+    def spy(self: zip_reader.ZipReader, member: ArchiveMember) -> bytes | None:
+        data = real(self, member)
+        taken.append(data is not None)
+        return data
 
-    monkeypatch.setattr(zip_reader.ZipReader, "_speculative_small_member", spy)
-    _outcome(_zip_bytes())
-    assert any(taken)
-    assert not all(taken)  # the 70 KiB member takes the general path
+    monkeypatch.setattr(zip_reader.ZipReader, "_unverified_small_member", spy)
+    with open_archive(io.BytesIO(_zip_bytes())) as ar:
+        for member in ar.members():
+            taken.clear()
+            if member.is_file:
+                with ar.open(member) as stream:
+                    stream.read()
+                assert taken == ([True] if (member.size or 0) <= 65536 else [])
 
 
 def test_an_intact_archive_reads_the_same(monkeypatch: pytest.MonkeyPatch) -> None:

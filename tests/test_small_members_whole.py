@@ -17,6 +17,7 @@ import threading
 import zipfile
 from collections.abc import Callable
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -31,6 +32,8 @@ from archivey import (
 )
 from archivey.config import AcceleratorMode, DecoderLimits, PartialDataRecovery
 from archivey.exceptions import SourceChangedError
+from archivey.internal.backends.zip import reader as zip_reader
+from archivey.internal.backends.zip.reader import ZipReader
 from archivey.internal.base_reader import BaseArchiveReader
 from archivey.internal.streams.archive_stream import ArchiveStreamImpl
 from archivey.internal.streams.small_member_stream import (
@@ -44,7 +47,7 @@ _FILES = {
     "empty": b"",
     "d/one": b"x",
     "d/b.bin": random.Random(7).randbytes(700),
-    "large": random.Random(8).randbytes(70_000),
+    "large": random.Random(8).randbytes(1_050_000),
     "last": b"the last file",
 }
 _KINDS = ["zip", "tar"]
@@ -68,6 +71,7 @@ def _archive(kind: str, files: dict[str, bytes] = _FILES) -> bytes:
 def _without(m: pytest.MonkeyPatch) -> None:
     """Leave every member to the ordinary open."""
     m.setattr(BaseArchiveReader, "_SMALL_MEMBER_SIZE", -1)
+    m.setattr(zip_reader, "SMALL_MEMBER_MAX", -1)
 
 
 def _served(m: pytest.MonkeyPatch) -> list[str]:
@@ -150,6 +154,54 @@ def test_the_step_reads_small_files_only(
         ar.members()
         assert {name: ar.read(name) for name in _FILES} == _FILES
         assert served == small
+
+
+@pytest.mark.parametrize("content", ["random", "text"])
+@pytest.mark.parametrize("kind", _KINDS)
+def test_files_of_the_limit_itself_are_read_in_one_step(
+    kind: str, content: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A size that is a power of two is a common one. Random data does not compress, so
+    its DEFLATE stream is a little longer than the file."""
+    limit = BaseArchiveReader._SMALL_MEMBER_SIZE
+    draw = random.Random(9)
+    files = {
+        f"{size}": draw.randbytes(size)
+        if content == "random"
+        else (b"some text, " * (size // 11 + 1))[:size]
+        for size in (65_536, limit - 1, limit, limit + 1)
+    }
+    served = _served(monkeypatch)
+    with open_archive(io.BytesIO(_archive(kind, files))) as ar:
+        for member in ar.members():
+            assert ar.read(member) == files[member.name]
+        assert served == list(files)[:-1]
+        served.clear()
+        for member, stream in ar.stream_members():
+            assert stream is not None
+            assert stream.read() == files[member.name]
+        assert served == list(files)[:-1]
+
+
+def test_open_reads_a_zip_file_of_its_limit_at_once(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    draw = random.Random(9)
+    files = {f"{size}": draw.randbytes(size) for size in (65_535, 65_536, 65_537)}
+    opened: list[str] = []
+    real = ZipReader._open_codec_member
+
+    def spy(self: ZipReader, loc: Any, member: ArchiveMember) -> Any:
+        opened.append(member.name)
+        return real(self, loc, member)
+
+    monkeypatch.setattr(ZipReader, "_open_codec_member", spy)
+    with open_archive(io.BytesIO(_archive("zip", files))) as ar:
+        for member in ar.members():
+            with ar.open(member) as stream:
+                assert stream.read(10) == files[member.name][:10]
+                assert stream.read() == files[member.name][10:]
+    assert opened == ["65537"]
 
 
 @pytest.mark.parametrize("kind", _KINDS)

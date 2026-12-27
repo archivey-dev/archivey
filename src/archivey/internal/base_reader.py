@@ -1956,7 +1956,7 @@ class BaseArchiveReader(ArchiveReader):
         The yielded stream is only valid until the iterator advances (see the
         ``stream_members`` rows in ``dev-docs/topics/reading-members.md``); it is
         ``None`` for every member :func:`pass_has_data` rejects. A member with data gets
-        :meth:`_pass_member_stream`'s stream, except in a pass through the walk.
+        :meth:`_pass_member_stream`'s stream.
 
         A backend whose members share one decoder or process across the pass (7z's
         folders, RAR's ``unrar`` pipe) overrides this: its pass owns that decoder,
@@ -2001,12 +2001,7 @@ class BaseArchiveReader(ArchiveReader):
                 self._read_pass_link_target(member)
             if not pass_has_data(member):
                 return None
-            if in_walk is not None:
-                small = self._small_member_stream(member, in_walk)
-                if small is not None:
-                    return small
-                return self._lazy_member_stream(member, in_walk, register=False)
-            return self._pass_member_stream(member)
+            return self._pass_member_stream(member, in_walk)
 
         def _raise_report_error() -> None:
             if report is not None and report.error is not None:
@@ -2018,13 +2013,22 @@ class BaseArchiveReader(ArchiveReader):
             after_members=_raise_report_error,
         )
 
-    def _pass_member_stream(self, member: ArchiveMember) -> ArchiveStreamImpl:
-        """The stream a data pass yields for ``member``, which has data. Lazy by
-        default (see :meth:`_iter_with_data`)."""
-        small = self._small_member_stream(member)
-        if small is not None:
-            return small
-        return self._lazy_member_stream(member, register=False)
+    def _pass_member_stream(
+        self,
+        member: ArchiveMember,
+        open_member: Callable[[ArchiveMember], MemberStreamParts] | None = None,
+    ) -> ArchiveStreamImpl:
+        """The stream a data pass yields for ``member``, which has data. By default it
+        reads a small member in one step when it can, and otherwise becomes the
+        member's lazy stream (see :meth:`_iter_with_data`). ``open_member`` as for
+        :meth:`_lazy_member_stream`."""
+        return SmallMemberStream(
+            self,
+            member,
+            functools.partial(
+                self._lazy_member_stream, member, open_member, register=False
+            ),
+        )
 
     def _read_pass_link_target(self, member: ArchiveMember) -> None:
         """A data pass has reached ``member``: read its link target before yielding it.
@@ -6437,8 +6441,10 @@ class BaseArchiveReader(ArchiveReader):
 
     # --- Small members, read in one step ----------------------------------------------
 
-    #: The largest member read whole in one step. A backend may take fewer.
-    _SMALL_MEMBER_SIZE: ClassVar[int] = 64 * 1024
+    #: The largest member read whole in one step, for a read that asks for all of it and
+    #: so holds it in memory anyway. The step is faster at any size; what it gains gets
+    #: small next to the decode, and a member in doubt is read twice.
+    _SMALL_MEMBER_SIZE: ClassVar[int] = 1024 * 1024
     #: What a backend's checks in :meth:`_small_member_data` prove of a member.
     _SMALL_MEMBER_LEVEL: ClassVar[Verification] = Verification.CHECKSUM
 
@@ -6486,36 +6492,19 @@ class BaseArchiveReader(ArchiveReader):
             and self._small_members_supported()
         )
 
-    def _small_member_stream(
-        self,
-        member: ArchiveMember,
-        open_member: Callable[[ArchiveMember], MemberStreamParts] | None = None,
-    ) -> SmallMemberStream | None:
-        """A pass's stream for ``member`` that reads it in one step when it can, or
-        ``None`` when ``member`` is not a small file of a reader that does."""
-        if (
-            member.type is not MemberType.FILE
-            or member.size is None
-            or member.size > self._SMALL_MEMBER_SIZE
-            or not self._reads_small_members_whole
-            or self._reports_member_read(member)
-        ):
-            return None
-        return SmallMemberStream(
-            self,
-            member,
-            functools.partial(
-                self._lazy_member_stream, member, open_member, register=False
-            ),
-        )
-
     def _whole_small_member(
         self, member: ArchiveMember, *, hold_to_ratio: bool
     ) -> bytes | None:
         """:meth:`_small_member_data`, counted toward the decode ratio and with the
         member's level raised; ``None`` also when a limit needs the ordinary path."""
+        if (
+            member.type is not MemberType.FILE
+            or member.size is None
+            or member.size > self._SMALL_MEMBER_SIZE
+            or not self._reads_small_members_whole
+        ):
+            return None
         if hold_to_ratio:
-            assert member.size is not None
             one, _ = self._small_member_ratio_cap
             if member.size > one or member._member_id == self._size_unvouched:
                 return None
@@ -6594,10 +6583,7 @@ class BaseArchiveReader(ArchiveReader):
             return None
         index = member._member_id
         if (
-            member.type is not MemberType.FILE
-            or member.size is None
-            or member.size > self._SMALL_MEMBER_SIZE
-            or (max_bytes is not None and member.size > max_bytes)
+            (max_bytes is not None and (member.size or 0) > max_bytes)
             # Only the listed object itself, not a copy or another reader's member.
             or member._archive_id != self._archive_id
             or index is None
@@ -7291,7 +7277,7 @@ class BaseArchiveReader(ArchiveReader):
                         stream._checkpoint = checkpoint
                         stream._hold_to_ratio = hold_to_ratio
                         if hold_to_ratio:
-                            self._hold_to_ratio(None, m, counted_as=m)
+                            self._hold_to_ratio(None, _data_owner(m), counted_as=m)
                     elif stream is not None:
                         # One rule for every backend, here rather than in each
                         # _iter_with_data: a pass handle never seeks. A seek would

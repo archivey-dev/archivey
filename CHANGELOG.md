@@ -29,10 +29,11 @@ line. How to write the entry: see
 
 ### Performance
 
-- Small files (64 KiB or less) of a ZIP or an uncompressed TAR are read in one step,
-  with the same checks as before. Reading 25,000 files of under 1 KB one by one takes
-  about a quarter of the time for a ZIP and half for a TAR. Listing a ZIP takes a third
-  less time, and half for one that the `zip` command wrote.
+- Files of up to 1 MiB of a ZIP or an uncompressed TAR are read in one step when a
+  program asks for the whole file, with the same checks as before. Reading 25,000 files
+  of under 1 KB one by one takes about a quarter of the time for a ZIP and half for a
+  TAR. Listing a ZIP takes a third less time, and half for one that the `zip` command
+  wrote.
 - Files of a `.tar.gz` opened out of order after a listing open faster without the
   `seekable` extra: a file of 256 KiB or less in about 1.5 ms instead of 2.5 to 4.5 ms.
   archivey now keeps its restart points at the starts of files. They take up to four

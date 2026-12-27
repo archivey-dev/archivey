@@ -62,6 +62,7 @@ Multi-volume sets:
 
 from __future__ import annotations
 
+import functools
 import io
 import lzma
 import re
@@ -191,6 +192,7 @@ from archivey.internal.backends.zip.methods import (
     _ZIP_MASK_USE_DATA_DESCRIPTOR,
     _ZIP_MASK_UTF8,
     _ZIP_METHOD_CODECS,
+    DEFLATE_GROWTH,
     SMALL_MEMBER_MAX,
     inflate_whole,
 )
@@ -5225,6 +5227,22 @@ class ZipReader(BaseArchiveReader):
         # map, and a duplicate member name can't resolve to the wrong entry.
         loc = member._raw
         assert isinstance(loc, _ZipLocator), "ZIP member is missing its locator"
+        if (
+            loc.file_size <= SMALL_MEMBER_MAX
+            and self._opens_small_members_whole
+            and not self._seek_declared()
+        ):
+            # Opening a member through the codec layer costs about a hundred
+            # microseconds. The stream serves the bytes through the same verifier (which
+            # checks the CRC-32) and ratio guard as any member's.
+            try:
+                data = self._unverified_small_member(member)
+            except _LOCAL_HEADER_ERRORS as exc:
+                self._reraise_member_error(exc, member.name)
+            if data is not None:
+                return self._verified_member_parts(
+                    io.BytesIO(data), member, seekable=False
+                )
         past = self._past_damage_found
         if past is not None and loc.index == past.cut:
             # The walk past a damaged directory could not get past this member's
@@ -5268,16 +5286,14 @@ class ZipReader(BaseArchiveReader):
             )
         loc = self._with_local_method(loc, member)
         # Every member reads as raw payload -> decrypt stage (if encrypted) -> codec
-        # layer -> fused CRC/size verify; a small unencrypted stored or deflated member
-        # is read whole and its size and stream end checked first
-        # (``_speculative_small_member``; its CRC is checked as it is read), with the
-        # codec layer as its fallback and the only path under ``use_rapidgzip=ON``.
+        # layer -> fused CRC/size verify.
         if _is_encrypted_entry(loc.flags, loc.method):
             return self._open_encrypted_member(loc, member)
-        fast = self._speculative_small_member(loc, member)
-        if fast is not None:
-            return fast
         return self._open_codec_member(loc, member)
+
+    @functools.cached_property
+    def _opens_small_members_whole(self) -> bool:
+        return self._small_members_supported()
 
     @override
     def _small_members_supported(self) -> bool:
@@ -5291,16 +5307,22 @@ class ZipReader(BaseArchiveReader):
             and self._member_decoder_config.use_rapidgzip is not AcceleratorMode.ON
             and not self._member_decoder_config.natives.isolated
             and source is not None
-            and source.size is not None
-            and not source.seek_is_expensive
         )
 
     @override
     def _small_member_data(self, member: ArchiveMember) -> bytes | None:
-        """The local header and the data in one read, or in two when the header has an
-        extra field, whose length only the header gives. No byte past the data is read:
-        the source may fail there, which is no matter of this member's. With the checks
-        of :meth:`_checked_local_header`, :meth:`_with_local_method` and the verifier.
+        loc = member._raw
+        data = self._unverified_small_member(member)
+        if data is None or zlib.crc32(data) != cast("_ZipLocator", loc).crc:
+            return None
+        return data
+
+    def _unverified_small_member(self, member: ArchiveMember) -> bytes | None:
+        """The local header and the data in one read. In two when the header has an extra
+        field, whose length only the header gives, and in pieces from a remote source.
+        No byte past the data is read: the source may fail there, which is no matter of
+        this member's. With the checks of :meth:`_checked_local_header` and
+        :meth:`_with_local_method`; the CRC-32 is left to the caller.
 
         ``None`` whenever one of those would refuse the member or report on it: the
         two headers differ in anything but the times, the CRC-32 and the versions
@@ -5309,8 +5331,9 @@ class ZipReader(BaseArchiveReader):
         if (
             type(loc) is not _ZipLocator
             or loc.method not in (_METHOD_STORED, _METHOD_DEFLATE)
-            or not 0 <= loc.compressed_size <= SMALL_MEMBER_MAX
-            or not 0 <= loc.file_size <= SMALL_MEMBER_MAX
+            # The caller bounds the size. Data that does not compress grows a little.
+            or not 0 <= loc.compressed_size <= loc.file_size + DEFLATE_GROWTH
+            or loc.file_size < 0
             or loc.file_size != member.size
             or loc.size_unknown is not None
             or loc.flags & ~_PLAIN_FLAGS
@@ -5322,16 +5345,25 @@ class ZipReader(BaseArchiveReader):
         start = loc.header_offset
         room = self._data_bounds().end_for(loc) - start
         name_end = LOCAL_HEADER_SIZE + len(loc.name)
-        assert self._source is not None and self._source.size is not None
-        if room < name_end or start >= self._source.size:
-            # An offset past the end may be past what a seek takes, too.
+        source = self._source
+        assert source is not None
+        if room < name_end:
             return None
+        remote = source.remote_sources
+        if remote:
+            # As :meth:`_listed_local_header` announces it: one request.
+            self._hint(start, start + room)
         with self._lock:
             fp = self._fp
             if fp is None:
                 return None
             fp.seek(start)
-            raw = fp.read(min(room, name_end + loc.compressed_size))
+            if remote:
+                # In the pieces ``read_local_header`` reads it in: the fetch planner
+                # drops a window after a number of reads that did not use it.
+                raw = fp.read(LOCAL_HEADER_SIZE) + fp.read(len(loc.name))
+            else:
+                raw = fp.read(min(room, name_end + loc.compressed_size))
             if len(raw) < name_end:
                 return None
             flags, method, stored_sizes, name_len, extra_len = local_header_fields(raw)
@@ -5355,86 +5387,7 @@ class ZipReader(BaseArchiveReader):
             )
         ):
             return None
-        data = inflate_whole(raw[data_start:data_end], method, loc.file_size)
-        if data is None or zlib.crc32(data) != loc.crc:
-            return None
-        return data
-
-    def _speculative_small_member(
-        self, loc: _ZipLocator, member: ArchiveMember
-    ) -> MemberStreamParts | None:
-        """A small stored or deflated member, read and checked whole; ``None`` when the
-        general path (:meth:`_open_codec_member`) must open it.
-
-        Opening a member through the codec layer costs about a hundred microseconds,
-        against about two for the checks themselves. A member of at most
-        ``SMALL_MEMBER_MAX`` bytes, read under no seek demand, is read in one call and
-        decoded with the general path's checks: the whole payload in the file, a
-        deflate stream that ends exactly at the payload's end and the declared size. The
-        member stream then serves the bytes, through the same verifier (which checks the
-        CRC) and ratio guard as any member. A DEFLATE member under ``use_rapidgzip=ON``
-        always takes the general path, where the codec layer uses rapidgzip or raises
-        ``PackageNotInstalledError``. On any doubt this returns
-        ``None`` and the general path opens the member from scratch, with its own
-        result, error and diagnostics: nothing has reached the caller yet, so the
-        outcome is the general path's in every case. A doubt costs one more read of at
-        most ``SMALL_MEMBER_MAX`` bytes.
-
-        Called after :meth:`_with_local_method`, so the local header has been read,
-        checked and reported, and ``loc`` carries its data start and method.
-        """
-        if (
-            loc.method not in (_METHOD_STORED, _METHOD_DEFLATE)
-            or not 0 <= loc.compressed_size <= SMALL_MEMBER_MAX
-            or not 0 <= loc.file_size <= SMALL_MEMBER_MAX
-            or loc.size_unknown is not None
-            or loc.data_start is None
-            or self._seek_declared()
-            # A caller that asked for rapidgzip by name gets it, or the error that
-            # says it is missing (DR-11): only the codec layer selects it.
-            or (
-                loc.method == _METHOD_DEFLATE
-                and (
-                    self._member_decoder_config.use_rapidgzip is AcceleratorMode.ON
-                    # The codec layer decodes in a child process.
-                    or self._member_decoder_config.natives.isolated
-                )
-            )
-        ):
-            return None
-        with self._lock:
-            fp = self._fp
-            if fp is None:
-                return None
-            failed: Exception | None = None
-            raw = b""
-            # The local header check usually leaves the handle at the data's start:
-            # a seek there would cost a request on a remote source for nothing.
-            try:
-                if fp.tell() != loc.data_start:
-                    fp.seek(loc.data_start)
-                raw = read_exact(fp, loc.compressed_size)
-            except _LOCAL_HEADER_ERRORS as exc:
-                failed = exc
-        if failed is not None:
-            # An error from the source is no doubt about the data. Reading again could
-            # hide it. ``OSError`` propagates by itself.
-            self._reraise_member_error(failed, member.name)
-        if len(raw) != loc.compressed_size:
-            return None
-        # The CRC is left to the member's verifier, which checks it as the caller's
-        # reads reach the end, as on the general path: a mismatch fails there with
-        # the same error, so it is no doubt to hand over.
-        data = inflate_whole(raw, loc.method, loc.file_size)
-        if data is None:
-            return None
-        return self._verified_member_parts(
-            io.BytesIO(data),
-            member,
-            translate=None,
-            rewind_warning=None,
-            seekable=False,
-        )
+        return inflate_whole(raw[data_start:data_end], method, loc.file_size)
 
     @override
     def _archive_comment(self) -> str | None:

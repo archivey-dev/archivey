@@ -4249,14 +4249,18 @@ class RarReader(BaseArchiveReader):
             end_run()
 
     @override
-    def _pass_member_stream(self, member: ArchiveMember) -> ArchiveStreamImpl:
+    def _pass_member_stream(
+        self,
+        member: ArchiveMember,
+        open_member: Callable[[ArchiveMember], MemberStreamParts] | None = None,
+    ) -> ArchiveStreamImpl:
         """A member in a batch of the nonsolid pass (:meth:`_iter_nonsolid_with_batches`)
         is served from its batch's run, opened on the first read; any other as the base
         pass serves it."""
         batched = self._pass_batched
         if batched is not None and id(member) in batched[0]:
             return self._lazy_member_stream(member, batched[1], register=False)
-        return super()._pass_member_stream(member)
+        return super()._pass_member_stream(member, open_member)
 
     def _whole_copy_fits(self) -> bool:
         """Whether the copy of the whole stream source for ``unrar`` fits the spool

@@ -91,7 +91,7 @@ describes how it is done today and may change.
 ### Small files in one step
 
 These layers cost several times the decode of a file of a few hundred bytes. So a
-random-access ZIP or a plain TAR reads a file of up to 64 KiB in one step when the
+random-access ZIP or a plain TAR reads a file of up to 1 MiB in one step when the
 caller asks for all of it: by `read()` on the reader, or by a first `read()` of the
 whole file on a pass's stream (`SmallMemberStream`). The backend's `_small_member_data`
 reads the bytes and makes every check that the layers would make. It returns `None` on
@@ -105,9 +105,13 @@ class included. Readers whose streams carry more than those checks do not use th
 decoded bytes, `recover_partial_data=ALL` and excluded packages or methods. A file near
 a decode limit does not use it either.
 
-ZIP has a second, older shortcut for small files inside the ordinary open
-(`_speculative_small_member`). It serves the reads that do not take this one, such as
-`open()`. Both decode through `inflate_whole`.
+Every stream of the default pass starts as a `SmallMemberStream`, whatever the format
+and the size. For a file the step cannot read, it becomes the ordinary stream on the
+first read.
+
+ZIP's `open()` uses the same read for a file of up to 64 KiB. There the bytes go into an
+ordinary stream, whose verifier checks the CRC-32. The limit is lower because a caller
+of `open()` may read only a part.
 
 One internal stream opts out of repeating its verdict: the codec stream under a
 random-access compressed TAR (`repeat_verdict=False`). No caller reads it. The reader's

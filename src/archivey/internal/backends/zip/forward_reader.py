@@ -76,6 +76,7 @@ from archivey.internal.backends.zip.methods import (
     _ZIP_MASK_COMPRESSED_PATCHED_DATA,
     _ZIP_MASK_LZMA_EOS_MARKER,
     _ZIP_MASK_USE_DATA_DESCRIPTOR,
+    DEFLATE_GROWTH,
     SMALL_MEMBER_MAX,
     inflate_whole,
 )
@@ -775,7 +776,7 @@ class _PassData:
         if method == 0:
             return source
         # A small member skips the codec layer, as the file reader's
-        # ``_speculative_small_member`` does. Not for a bit-3 member: its data has no
+        # ``_small_member_data`` does. Not for a bit-3 member: its data has no
         # stated end to read whole. Not for an encrypted one (ZipCrypto or AES). Not
         # under rapidgzip ``ON``: a caller who names it gets it, or the error that says
         # it is missing (DR-11), and only the codec layer makes that choice. Not under
@@ -786,7 +787,7 @@ class _PassData:
             method == _METHOD_DEFLATE
             and not deferred
             and not _is_encrypted_entry(header.flags, header.method)
-            and 0 <= header.compressed_size <= SMALL_MEMBER_MAX
+            and 0 <= header.compressed_size <= header.file_size + DEFLATE_GROWTH
             and 0 <= header.file_size <= SMALL_MEMBER_MAX
             and reader._member_decoder_config.use_rapidgzip is not AcceleratorMode.ON
             and not reader._member_decoder_config.natives.isolated
