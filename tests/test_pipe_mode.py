@@ -13,6 +13,7 @@ import io
 import os
 import random
 import tarfile
+import threading
 import warnings
 import zipfile
 from collections.abc import Callable
@@ -605,13 +606,22 @@ def test_cli_opens_seekable_stdin_in_streaming_mode_and_a_pipe_in_pipe_mode(
     ):
         list(reader.stream_members())
     read_fd, write_fd = os.pipe()
-    with os.fdopen(write_fd, "wb") as w:
-        w.write(path.read_bytes())
-    with (
-        os.fdopen(read_fd, "rb") as pipe,
-        common.open_for_cli("-", stdin=pipe) as reader,
-    ):
-        list(reader.stream_members())
+
+    def feed() -> None:
+        with os.fdopen(write_fd, "wb") as w:
+            w.write(path.read_bytes())
+
+    # From a thread: the TAR is larger than what a pipe holds on Windows.
+    writer = threading.Thread(target=feed)
+    writer.start()
+    try:
+        with (
+            os.fdopen(read_fd, "rb") as pipe,
+            common.open_for_cli("-", stdin=pipe) as reader,
+        ):
+            list(reader.stream_members())
+    finally:
+        writer.join()
     with common.open_for_cli(path) as reader:
         list(reader.stream_members())
     assert calls == [
