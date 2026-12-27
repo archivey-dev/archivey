@@ -34,9 +34,11 @@ contract. Everything else on this page describes how it works today and may chan
 the file it replaces, and renames it at the end. When it replaces a file, the data is
 forced to the disk first, so that a power cut leaves the old file or the new one.
 Without `overwrite="replace"` the rename is a hard link, which refuses a name that was
-taken meanwhile. On a file system without hard links, the name is first taken by
-creating an empty file, which refuses a taken name too, and the archive is renamed onto
-that.
+taken meanwhile. A file system without hard links, such as FAT, gets the system's own
+rename that refuses a taken name (`exclusive_rename.py`, Linux and macOS). Where that is
+missing too, the name is first taken by creating an empty file, and the archive is
+renamed onto that. Only then can the final name show an empty file for a moment, and a
+program that replaces that file in the same moment loses its own.
 
 For anything else (a caller's stream, a named pipe, `/dev/stdout`) nothing can be taken
 back:
