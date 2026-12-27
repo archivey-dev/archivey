@@ -852,6 +852,9 @@ class SpoolLimits:
     from and ``unrar`` needs for an explicit list of volumes it would not find by name,
     are copied there when the system can make neither a symlink nor a hard link.
 
+    ``open_pipe(allow_temp_copy=True)`` copies a whole archive of any format that needs
+    to seek. ``unrar`` and ``unar`` then read a RAR from that copy, as from a path.
+
     Applied from the reader's open :attr:`ArchiveyConfig.spool_limits` for its lifetime.
     ``None`` on a field disables that guard. :attr:`UNLIMITED` disables it.
     """

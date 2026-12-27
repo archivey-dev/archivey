@@ -382,7 +382,7 @@ def test_a_format_that_needs_seek_is_refused_under_pipe(make) -> None:
     assert "Open it again with open_archive(), without pipe=" in str(info.value)
     assert "where the stream was when this call began" in str(info.value)
     # The same bytes from a source that cannot seek: one message for every mode, and
-    # it proposes only a seekable copy. Only whether detection read from the source
+    # it proposes only a copy. Only whether detection read from the source
     # (format= skips it) changes the advice.
     for fmt in (None, archivey.detect_format(io.BytesIO(data)).format):
         messages = set()
@@ -392,7 +392,9 @@ def test_a_format_that_needs_seek_is_refused_under_pipe(make) -> None:
             messages.add(str(info.value))
         assert len(messages) == 1
         (message,) = messages
-        assert "open_pipe" not in message
+        # Plain open_pipe() would refuse it again, so only the copying form is named.
+        assert message.count("open_pipe(") == 1
+        assert "open_pipe(allow_temp_copy=True)" in message
         assert "a file or a BytesIO" in message
         assert ("Detection has already read" in message) is (fmt is None)
     # Without the flag, the seekable source reads as usual.

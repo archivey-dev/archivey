@@ -141,7 +141,8 @@ after that point are missing.
 What a pipe gives isn't always what a file gives, and that is why archivey doesn't switch to it on
 its own. TAR, cpio, ar, deb, RPM and makeself archives and single compressed files can come from a
 pipe. ZIP, RAR, 7z, ISO, SquashFS, DMG, CAB, XAR, LHA and ARJ archives and macOS installer packages
-need a file or another source that can seek. So does a set of volumes, such as a TAR split into
+need a file or another source that can seek. [A temporary copy](#a-temporary-copy) lets `open_pipe`
+read those too. A set of volumes needs a file as well, such as a TAR split into
 several parts, because a pipe carries one stream: open the set with `open_archive`.
 `archivey.format_availability(format).required_source` says which a format needs. [Reading from a
 pipe](formats.md#reading-from-a-pipe) lists what changes for each format.
@@ -168,8 +169,28 @@ members before the damage first.
     and never says whether the member is a symlink or what its permissions are. RAR has a full
     header before each member. Archivey reads them all first, and then goes back for the data.
 
-If you have one of those archives in a pipe, copying it to a file or to an `io.BytesIO` first lets
-archivey read it.
+#### A temporary copy
+
+With `allow_temp_copy=True`, `open_pipe` reads every format archivey can open, those from plugins
+included:
+
+```python
+import sys
+
+import archivey
+
+with archivey.open_pipe(sys.stdin.buffer, allow_temp_copy=True) as archive:
+    archive.extract_all("out")
+```
+
+A TAR is still read as it arrives. An archive whose format needs to seek is copied to a temporary
+file first, so you get the first member only after the whole archive has arrived. The copy goes to
+the system's temporary directory, which can be in memory on some systems, and is removed when you
+close the reader. An archive that archivey doesn't recognise from its start is copied as well,
+because a DMG, for example, has its marker at the end.
+
+An archive over 1 GiB raises `ResourceLimitError` and leaves no copy behind. To change the limit,
+pass `config=ArchiveyConfig(spool_limits=SpoolLimits(max_bytes=...))`.
 
 ## Seeking inside a member
 
@@ -345,7 +366,7 @@ format, and the mistake shows up during development.
 |---|---|---|
 | Read a few members by name, or list and then read | nothing | Out-of-order reads can be slow on [solid archives](#solid-archives) |
 | Read everything once | `streaming=True` | [One pass only](#reading-once); no reads by name |
-| Read from a pipe | `open_pipe(source)` instead of `open_archive` | [TAR, cpio, ar, deb, RPM, makeself and single compressed files](#reading-from-a-pipe); [some results differ from a file](formats.md#reading-from-a-pipe) |
+| Read from a pipe | `open_pipe(source)` instead of `open_archive` | [TAR, cpio, ar, deb, RPM, makeself and single compressed files](#reading-from-a-pipe), and the rest with [a temporary copy](#a-temporary-copy); [some results differ from a file](formats.md#reading-from-a-pipe) |
 | Seek inside a member | `seekable_members=True` | [A backward seek may decompress again](#seeking-inside-a-member), and a seek that [jumps over data](errors-and-diagnostics.md#checks-after-a-seek) stops the checksum check |
 | Read members from several threads | `concurrent_operations=True` | [Slow on sources where each jump is costly](#several-members-at-once) |
 | Get the same result as other tools, on every machine | `use_rapidgzip` set to `OFF` in `ArchiveyConfig` | [Large gzip and bzip2 reads are slower](#the-same-result-everywhere) |

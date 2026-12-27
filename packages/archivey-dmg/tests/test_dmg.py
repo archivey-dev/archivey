@@ -40,6 +40,7 @@ from archivey import (
     UnsupportedFeatureError,
     detect_format,
     open_archive,
+    open_pipe,
 )
 from archivey.config import DecoderLimits, ListingLimits
 from archivey.exceptions import StreamNotSeekableError
@@ -47,7 +48,7 @@ from archivey.internal.listing_limits import ListingDecodeCount
 from archivey.types import Verification
 from tests import apfs_build as a, dmg_build as d
 from tests.conftest import requires
-from tests.streams_util import ShortReadBytesIO
+from tests.streams_util import NonSeekableBytesIO, ShortReadBytesIO
 
 _FIXTURES = (
     Path(__file__).parents[3] / "tests" / "fixtures" / "external" / "dmg_hdiutil"
@@ -681,6 +682,17 @@ def test_a_pipe_is_refused_with_the_reason() -> None:
 
     with pytest.raises(StreamNotSeekableError, match="run tables are at the end"):
         open_archive(Pipe(d.sample_image([d.Node("a", data=b"a")])), format=DMG)
+
+
+def test_a_pipe_with_an_image_reads_from_a_temporary_copy() -> None:
+    # The start of an image names no format: its marker is in the last 512 bytes.
+    path = _FIXTURES / "hfs-UDCO.dmg"
+    with open_archive(path) as reader:
+        names = [member.name for member in reader.members()]
+    source = NonSeekableBytesIO(path.read_bytes())
+    with open_pipe(source, allow_temp_copy=True) as reader:
+        assert reader.format == DMG
+        assert [member.name for member in reader] == names
 
 
 # Detection finds a DMG by its last 512 bytes. A seekable stream archivey does not

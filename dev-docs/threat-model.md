@@ -884,7 +884,9 @@ memory, and is an [open gap](#7z-password-confirmation-on-a-late-crc).
 
 **Mechanism.** RAR member data goes through a program that reads only files, so a RAR
 opened from a stream is spooled (`internal/spool.py`), capped by `SpoolLimits.max_bytes`
-(1 GiB) and checked before anything is written. A copy `unrar` 7.00 or later is fed as
+(1 GiB) and checked before anything is written. `open_pipe(allow_temp_copy=True)` spools
+a whole archive that needs to seek (`internal/pipe_copy.py`) under the same cap, checked
+as it is written, because a pipe has no size. A copy `unrar` 7.00 or later is fed as
 rolling volumes (`rar/rolling.py`) charges one volume (16 MiB, or half the cap) before
 the first write and keeps one volume file on disk. A path source is read in place,
 except the prefixed and unlinkable cases the `SpoolLimits` docstring lists, which are

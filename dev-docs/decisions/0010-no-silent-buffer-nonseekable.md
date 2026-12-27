@@ -46,3 +46,9 @@ provisional, so it keeps the plain `stream_members()` loop. A separate pipe read
 provisional members was prototyped and not adopted. TAR, compressed TAR, CPIO, ar, deb,
 RPM, makeself and single compressed files are still read from a pipe. The decision above
 still holds: nothing copies a pipe to make a format work.
+
+The same day the maintainer approved the option foreseen on 2026-12-22, so that one call
+can read an archive of any format: `open_pipe(allow_temp_copy=True)` copies an archive
+whose format needs to seek to a temporary file, within `SpoolLimits.max_bytes`, and
+reads that. It is off by default, so the decision still holds: archivey makes no copy
+that the caller did not allow.
