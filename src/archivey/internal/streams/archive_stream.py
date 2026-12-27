@@ -31,17 +31,17 @@ from functools import partial
 from typing import TYPE_CHECKING, Any, BinaryIO, NoReturn, TypeVar, cast
 
 from archivey.config import REWIND_REDECODE_WARN_BYTES
-from archivey.diagnostics import (
-    DiagnosticCode,
-    DiagnosticSummary,
-    StreamRewindContext,
-)
+from archivey.diagnostics import DiagnosticCode, DiagnosticSummary
 from archivey.exceptions import (
     ArchiveyError,
     ArchiveyUsageError,
     CorruptionError,
 )
-from archivey.internal.caller_stop import CallerStop, lost_bytes_on_interrupt
+from archivey.internal.caller_stop import (
+    CallerStop,
+    lost_bytes_on_interrupt,
+)
+from archivey.internal.diagnostic_contexts import StreamRewindContext
 from archivey.internal.diagnostics_collector import leave_scope, resolve_collector
 from archivey.internal.logs import streams as logger
 from archivey.internal.overrides import override

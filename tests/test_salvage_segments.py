@@ -18,13 +18,13 @@ import pytest
 
 from archivey import DiagnosticCode
 from archivey.config import ProcessIsolation, SalvageLimits
-from archivey.diagnostics import (
-    RegionSkippedContext,
-    SalvageScanContext,
-    validate_code_context,
-)
+from archivey.diagnostics import _validate_code_context
 from archivey.exceptions import CorruptionError, ResourceLimitError
 from archivey.internal.config import AcceleratorMode, StreamConfig
+from archivey.internal.diagnostic_contexts import (
+    RegionSkippedContext,
+    SalvageScanContext,
+)
 from archivey.internal.diagnostics_collector import DiagnosticCollector
 from archivey.internal.salvage import SalvageState
 from archivey.internal.streams.codecs import (
@@ -552,18 +552,18 @@ def test_the_contexts_take_the_segment_fields() -> None:
         decoded_offset_known=False,
         unchecked=("position",),
     )
-    validate_code_context(DiagnosticCode.MEMBER_FOUND_BY_SCAN, found)
+    _validate_code_context(DiagnosticCode.MEMBER_FOUND_BY_SCAN, found)
     content = SalvageScanContext(
         member_name="data.segment-0002",
         method="content",
         segment=2,
         unchecked=("name",),
     )
-    validate_code_context(DiagnosticCode.MEMBER_NAME_UNKNOWN, content)
+    _validate_code_context(DiagnosticCode.MEMBER_NAME_UNKNOWN, content)
     with pytest.raises(ValueError, match="method"):
-        validate_code_context(DiagnosticCode.MEMBER_NAME_UNKNOWN, found)
+        _validate_code_context(DiagnosticCode.MEMBER_NAME_UNKNOWN, found)
     region = RegionSkippedContext(reason="undecodable", segment=None)
-    validate_code_context(DiagnosticCode.ARCHIVE_REGION_SKIPPED, region)
+    _validate_code_context(DiagnosticCode.ARCHIVE_REGION_SKIPPED, region)
     assert SalvageScanContext().segment is None
     assert SalvageScanContext().decoded_offset_known
     assert RegionSkippedContext().segment is None

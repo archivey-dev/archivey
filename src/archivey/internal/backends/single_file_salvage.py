@@ -34,13 +34,14 @@ from collections.abc import Iterator
 from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING, BinaryIO
 
-from archivey.diagnostics import DiagnosticCode, SalvageScanContext
+from archivey.diagnostics import DiagnosticCode
 from archivey.exceptions import (
     ArchiveyError,
     CorruptionError,
     UnsupportedFeatureError,
 )
 from archivey.internal.config import without_accelerators
+from archivey.internal.diagnostic_contexts import SalvageScanContext
 from archivey.internal.logs import backends as logger
 from archivey.internal.salvage import noting_search_limit
 from archivey.internal.salvage_segments import SegmentSearch, read_view_at

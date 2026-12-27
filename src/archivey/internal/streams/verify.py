@@ -61,9 +61,10 @@ from collections.abc import Callable, Mapping
 from contextlib import suppress
 from typing import TYPE_CHECKING, BinaryIO, NamedTuple, NoReturn, Protocol
 
-from archivey.diagnostics import DiagnosticCode, DigestContext
+from archivey.diagnostics import DiagnosticCode
 from archivey.exceptions import ArchiveyError, CorruptionError, TruncatedError
 from archivey.internal.caller_stop import is_interrupt
+from archivey.internal.diagnostic_contexts import DigestContext
 from archivey.internal.diagnostics_collector import (
     DiagnosticCollector,
     resolve_collector,
