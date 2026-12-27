@@ -1332,7 +1332,8 @@ class ExtractionCoordinator:
     def _on_disk(self) -> Callable[[str], str] | None:
         """``check_universal``'s ``link_target_on_disk``: set on a dry run only, and not
         under ``OnProblem.DISCARD``, whose real run resolves an absolute target under
-        dest while dest is still empty, and so refuses it."""
+        dest while dest is still empty, and so refuses it unless the policy is
+        ``TRUSTED``, which keeps it as stored."""
         if self._dry is None or self._discard:
             return None
         return self._dry.target_on_disk

@@ -151,7 +151,14 @@ def _move_to_free_name(source: Path, target: Path) -> None:
                     errno.EEXIST, os.strerror(errno.EEXIST), str(target)
                 ) from None
         else:
-            os.unlink(source)
+            try:
+                os.unlink(source)
+            except BaseException:
+                # The caller knows only of moves that finished, so this one is undone
+                # here.
+                with contextlib.suppress(OSError):
+                    os.unlink(target)
+                raise
             return
     _rename(source, target)
 

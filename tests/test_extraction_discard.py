@@ -369,6 +369,34 @@ def test_a_failed_move_takes_back_what_was_moved(
     assert _tree(dest) == {}
 
 
+@pytest.mark.skipif(os.name == "nt", reason="a file is moved by one rename there")
+@pytest.mark.parametrize("error", [PermissionError, KeyboardInterrupt])
+def test_a_file_that_keeps_its_old_name_is_taken_back(
+    good: Path,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    error: type[BaseException],
+) -> None:
+    """A file moves in two steps, a new hard link and the loss of the old name. The
+    second one failing leaves nothing in the destination."""
+    dest = tmp_path / "out"
+    dest.mkdir()
+    real = os.unlink
+    failed: list[object] = []
+
+    def unlink(path: Path, *, dir_fd: int | None = None) -> None:
+        if not failed and Path(path).name == "a.txt" and Path(path).parent != dest:
+            failed.append(path)
+            raise error("no")
+        real(path, dir_fd=dir_fd)
+
+    monkeypatch.setattr(os, "unlink", unlink)
+    with archivey.open_archive(good) as reader, pytest.raises(error):
+        reader.extract_all(dest, on_problem="discard")
+    assert failed
+    assert _tree(dest) == {}
+
+
 @pytest.mark.parametrize("existing", [False, True])
 def test_a_file_that_appears_meanwhile_is_kept(
     good: Path, tmp_path: Path, existing: bool
