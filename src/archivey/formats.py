@@ -1144,11 +1144,14 @@ class WatchedTake:
         a member's data is then raised as that one, and your walk raises it itself.
 
         ``PluginError`` when ``data`` cannot seek."""
+        under = self.stream
+        if not isinstance(under, _TakenView):
+            raise PluginError(
+                "over() is for a WatchedTake that ForwardStream.take_watched() returned"
+            )
         if not data.seekable():
             raise PluginError("WatchedTake.over() takes a stream that can seek")
-        return cast(
-            BinaryIO, _TakenLayer(cast("_TakenView", self.stream), data, damage)
-        )
+        return cast(BinaryIO, _TakenLayer(under, data, damage))
 
 
 class _TakeWatch:
@@ -1344,8 +1347,7 @@ class _TakenLayer(_TakenView):
 
     Its length is not known, and finding its end may decode all of it. It closes neither
     stream: the reader that built the layer reads it to its end after the inner reader
-    is
-    done."""
+    is done."""
 
     # Asked by ``archivey.internal.source.seek_is_expensive``.
     seek_is_expensive = True

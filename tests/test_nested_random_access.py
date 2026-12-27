@@ -15,7 +15,7 @@ import pytest
 
 from archivey import open_archive
 from archivey.exceptions import PluginError
-from archivey.formats import ForwardStream, MemberSpan
+from archivey.formats import ForwardStream, MemberSpan, WatchedTake
 from tests.nested_samples import FILES, jump_reads, shuffled
 from tests.streams_util import NonSeekableBytesIO
 from tests.test_format_api_nested import (
@@ -211,3 +211,9 @@ def test_a_stream_over_a_watched_take_has_to_seek() -> None:
     assert watched is not None
     with pytest.raises(PluginError, match="can seek"):
         watched.over(NonSeekableBytesIO(b"x" * 10), lambda: None)
+
+
+def test_only_a_watched_take_archivey_made_has_a_stream_over_it() -> None:
+    made = WatchedTake(io.BytesIO(b"abc"), lambda: None)
+    with pytest.raises(PluginError, match="take_watched"):
+        made.over(io.BytesIO(b"abc"), lambda: None)
