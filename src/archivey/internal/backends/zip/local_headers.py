@@ -8,11 +8,10 @@
 - Salvage: the members a walk over the local headers found (:class:`_WalkedMembers`),
   past a damaged directory (:class:`_PastDamage`) or with no end record at all.
 - A directory-entry view of a local header (:func:`_central_from_local`), for a member
-  listed before or without its directory entry: every member of a read from a pipe, a
-  member past a damaged directory, a ZIP with no end record.
+  listed without its directory entry: a member past a damaged directory, or of a ZIP
+  with no end record.
 
-``ZipReader`` (``zip.reader``) owns the reads and the reports; the pipe reader
-(``zip.forward_reader``) shares the checks.
+``ZipReader`` (``zip.reader``) owns the reads and the reports.
 """
 
 from __future__ import annotations
@@ -65,9 +64,7 @@ def _local_header_confirms(
 ) -> bool:
     """Whether the local ``header`` holds ``loc``'s name, method, CRC-32 and sizes, as
     stored: a header with bit 3 on either side may store zeros for the last three, and a
-    ZIP64 one ``0xFFFFFFFF`` for a size (:meth:`ZipReader._shifted_local_header`; a
-    read from a pipe checks the local header it walked against the directory entry the
-    same way)."""
+    ZIP64 one ``0xFFFFFFFF`` for a size (:meth:`ZipReader._shifted_local_header`)."""
     if header.name != loc.name or header.method != loc.method:
         return False
     deferred = bool((header.flags | loc.flags) & _ZIP_MASK_USE_DATA_DESCRIPTOR)
@@ -247,9 +244,8 @@ class _WalkedMembers:
     """What the walk over the local headers found (``ZipReader._walk_past_members``).
 
     For a ZIP with no end record, the members it found are listed from their local
-    headers and then ``error`` is raised, as a read from a pipe lists and raises
-    (``ZipReader._iter_walked``). Kept in arrays, a few bytes a member, since the
-    walk may meet up to ``max_members`` of them.
+    headers and then ``error`` is raised (``ZipReader._iter_walked``). Kept in arrays, a
+    few bytes a member, since the walk may meet up to ``max_members`` of them.
     """
 
     __slots__ = (

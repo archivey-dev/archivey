@@ -24,7 +24,6 @@ from tests.arj_util import archive as _arj
 from tests.conftest import requires
 from tests.lha_util import Member, archive
 from tests.pe_build import FILE_ALIGNMENT, pe_file, pe_headers
-from tests.streams_util import NonSeekableBytesIO
 from tests.test_sevenzip_trailing_data import _stored_7z
 
 _RAR = (
@@ -51,13 +50,9 @@ def _with_image(
     return data[:FILE_ALIGNMENT] + image + data[_OVERLAY:]
 
 
-def _names(
-    data: bytes, fmt: ArchiveFormat | None = None, *, pipe: bool = False
-) -> list[str]:
-    source = NonSeekableBytesIO(data) if pipe else io.BytesIO(data)
-    with open_archive(source, format=fmt, pipe=pipe) as reader:
-        if pipe:
-            return [member.name for member, _ in reader.stream_members()]
+def _names(data: bytes, fmt: ArchiveFormat | None = None) -> list[str]:
+    source = io.BytesIO(data)
+    with open_archive(source, format=fmt) as reader:
         return [member.name for member in reader.members()]
 
 
@@ -72,34 +67,19 @@ def test_rar_at_the_overlay_start_beats_an_earlier_zip_in_a_section() -> None:
     assert _names(data, ArchiveFormat.RAR) == expected
 
 
-def test_forward_zip_walk_takes_the_zip_at_the_overlay_start() -> None:
-    data = _with_image(b"\0" * 512 + _zip("decoy.txt"), _zip("real.txt"))
-    info = detect_format(io.BytesIO(data))
-    assert info.format is ArchiveFormat.ZIP
-    assert info.payload_offset == _OVERLAY
-    assert _names(data, ArchiveFormat.ZIP, pipe=True) == ["real.txt"]
-    assert _names(data, pipe=True) == ["real.txt"]
-
-
-@pytest.mark.parametrize("pipe", [False, True], ids=["seekable", "pipe"])
-def test_a_short_prefix_budget_still_judges_the_overlay_start_first(
-    pipe: bool,
-) -> None:
+def test_a_short_prefix_budget_still_judges_the_overlay_start_first() -> None:
     # A ``max_prefix_bytes`` below the PE headers' span: detection reads the headers
     # anyway, so it takes the archive the forced walk takes, not the decoy before it.
     data = _with_image(b"\0" * 512 + _zip("decoy.txt"), _zip("real.txt"))
     config = ArchiveyConfig(
         detection_budget=replace(BALANCED_BUDGET, max_prefix_bytes=64)
     )
-    source = NonSeekableBytesIO(data) if pipe else io.BytesIO(data)
+    source = io.BytesIO(data)
     assert detect_format(source, config=config).payload_offset == _OVERLAY
-    source = NonSeekableBytesIO(data) if pipe else io.BytesIO(data)
-    with open_archive(source, config=config, pipe=pipe) as reader:
-        if pipe:
-            names = [member.name for member, _ in reader.stream_members()]
-        else:
-            names = [member.name for member in reader.members()]
-    assert names == ["real.txt"] == _names(data, ArchiveFormat.ZIP, pipe=pipe)
+    source = io.BytesIO(data)
+    with open_archive(source, config=config) as reader:
+        names = [member.name for member in reader.members()]
+    assert names == ["real.txt"] == _names(data, ArchiveFormat.ZIP)
 
 
 def test_short_7z_at_the_overlay_start_is_accepted_at_once() -> None:

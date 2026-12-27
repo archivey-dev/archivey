@@ -575,9 +575,7 @@ _CRYPTO_ENTRIES = {
             "open_aes_decrypt_stream",
             "AesDecryptStream",
             "open_winzip_aes_member",
-            "open_winzip_aes_forward",
             "WinZipAesDecryptStream",
-            "WinZipAesForwardStream",
             "_HeaderDecryptStream",
             # RAR header decryption reaches the cipher through the parser.
             "parse_rar_archive",

@@ -50,19 +50,6 @@ WHEN = datetime(2024, 5, 6, 7, 8, 9, tzinfo=UTC)
 BIG = bytes(range(256)) * 12_000
 
 
-class _Pipe(io.RawIOBase):
-    """A stream that can only be read forward."""
-
-    def __init__(self, data: bytes) -> None:
-        self._data = io.BytesIO(data)
-
-    def readable(self) -> bool:
-        return True
-
-    def readinto(self, buffer: Any) -> int:
-        return self._data.readinto(buffer)
-
-
 def _build(fill: Callable[[ArchiveWriter], object], **kwargs: Any) -> bytes:
     out = io.BytesIO()
     with create_archive(out, "zip", **kwargs) as archive:
@@ -99,7 +86,6 @@ def test_round_trip(method: str, known: bool, tmp_path: Path) -> None:
         archive.add_member(
             ArchiveMember(type=MemberType.SYMLINK, name="caf\u00e9", link_target="big")
         )
-    data = path.read_bytes()
 
     with archivey.open_archive(path) as reader:
         members = {m.name: m for m in reader.members()}
@@ -111,17 +97,6 @@ def test_round_trip(method: str, known: bool, tmp_path: Path) -> None:
         assert members["d/a.txt"].mode == 0o600
         assert members["d/a.txt"].modified == WHEN
         assert members["d/a.txt"].compression[0].algo.value == method
-    # A pipe too, unless a stored member of unknown size left no end to find.
-    if known or method != "stored":
-        pipe: Any = io.BufferedReader(_Pipe(data))
-        read = {}
-        with archivey.open_pipe(pipe) as reader:
-            for member, stream in reader.stream_members():
-                if stream is not None:
-                    read[member.name] = stream.read()
-        assert read["big"] == BIG
-        assert read["d/a.txt"] == b"hello" * 50
-
     if method != "zstd":
         with zipfile.ZipFile(path) as oracle:
             assert oracle.testzip() is None
@@ -411,15 +386,7 @@ def test_failed_output_is_refused(extra: bytes, tmp_path: Path) -> None:
         archivey.open_archive(io.BytesIO(data)) as reader,
     ):
         reader.members()
-    # A reader that walks the members meets one whose data is missing.
     assert data.endswith(b"archivey-incomplete-archive")
-    pipe: Any = io.BufferedReader(_Pipe(data))
-    with (
-        pytest.raises(ArchiveyError),
-        archivey.open_pipe(pipe) as reader,
-    ):
-        for _, stream in reader.stream_members():
-            assert stream is None or stream.read() is not None
     path.write_bytes(data)
     if shutil.which("unzip"):
         run = subprocess.run(["unzip", "-t", path], check=False, capture_output=True)

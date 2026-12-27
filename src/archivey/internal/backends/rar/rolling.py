@@ -98,7 +98,6 @@ from archivey.internal.backends.rar.unrar import (
 )
 from archivey.internal.caller_stop import CallerStop
 from archivey.internal.external.cli import terminate_process
-from archivey.internal.logs import backends as logger
 from archivey.internal.read_progress import mark_archivey_thread
 from archivey.internal.resource_usage import ResourceUsageRecorder
 
@@ -323,10 +322,7 @@ class RollingVolumes:
     split either. A member that does not fit an empty volume that way raises
     ``ResourceLimitError``.
 
-    Not splitting what fits keeps every header that follows a member (a RAR 1.5-4
-    ``UOW`` owner or ``CMT`` comment) in the walk before the member's data ends a
-    volume, which a reader of a non-seekable source relies on
-    (``rar.forward_reader``). The part rule is what ``unrar`` needs:
+    The part rule is what ``unrar`` needs:
 
     - One read of its decoder takes bytes from one part only (``UnpRead``: it asks
       for the next volume only when a read finds the part empty). A decoder that
@@ -381,13 +377,6 @@ class RollingVolumes:
         if self._next is None:
             self._next = next(self._members, None)
         return self._next
-
-    @property
-    def splitting(self) -> bool:
-        """Whether the volume last written ends inside a member, whose data goes
-        on in the next one."""
-        pending = self._pending
-        return pending is not None and pending.written > 0
 
     def _empty_room(self, index: int) -> int:
         """The bytes volume ``index`` (from 0) holds for member headers and data."""
@@ -512,11 +501,6 @@ class VolumeFeeder:
         self.error: ArchiveyError | OSError | CallerStop | None = None
         #: The last bytes ``unrar`` wrote on stderr, for a diagnosis.
         self.stderr_tail = b""
-        # ``_exited`` and ``_on_exit`` under ``_lock``: the cleanup a caller left for
-        # the thread when it stopped waiting for it (``close_after``).
-        self._lock = threading.Lock()
-        self._exited = False
-        self._on_exit: Callable[[], None] | None = None
         self._thread = threading.Thread(
             target=self._run, name="archivey-unrar-volumes", daemon=True
         )
@@ -527,11 +511,6 @@ class VolumeFeeder:
                 "The system could not start a thread to give unrar the volumes of "
                 f"this archive ({exc})"
             ) from exc
-
-    @property
-    def running(self) -> bool:
-        """Whether the thread is still answering prompts or writing a volume."""
-        return self._thread.is_alive()
 
     def _expected(self) -> bytes:
         return volume_name(self._volumes.count + 1).encode("ascii")
@@ -599,11 +578,6 @@ class VolumeFeeder:
                             stdin.close()
                     except (BrokenPipeError, OSError):
                         return  # unrar exited; its status says why
-                    except ValueError:
-                        # The reader closed unrar's input while this volume was
-                        # written (``_ForwardUnrarStream.close``): unrar ends at the
-                        # end of its input and needs no answer.
-                        return
                 elif _QUESTION.search(seen):
                     self._stop(
                         ReadError(
@@ -626,14 +600,6 @@ class VolumeFeeder:
                 stderr.close()
             except OSError:
                 pass
-            with self._lock:
-                self._exited = True
-                cleanup, self._on_exit = self._on_exit, None
-            if cleanup is not None:
-                try:
-                    cleanup()
-                except Exception:  # noqa: BLE001 - no caller is left to raise to
-                    logger.debug("rolling volume cleanup failed", exc_info=True)
 
     def _stop(self, error: ArchiveyError | OSError | CallerStop) -> None:
         self.error = error
@@ -644,23 +610,6 @@ class VolumeFeeder:
 
     def join(self, timeout: float | None = None) -> None:
         self._thread.join(timeout)
-
-    def close_after(
-        self, cleanup: Callable[[], None], *, timeout: float | None = None
-    ) -> None:
-        """Run ``cleanup`` once the thread has returned.
-
-        Waits up to ``timeout`` seconds (forever with ``None``). When the thread is
-        still writing a volume then, as it is while a read of a source that has
-        stopped sending blocks, the thread runs ``cleanup`` itself as it returns, and
-        this returns at once.
-        """
-        self._thread.join(timeout)
-        with self._lock:
-            if not self._exited:
-                self._on_exit = cleanup
-                return
-        cleanup()
 
 
 def start_rolling_unrar(
@@ -674,24 +623,19 @@ def start_rolling_unrar(
     usage: ResourceUsageRecorder | None = None,
     opener: Callable[..., tuple[subprocess.Popen[bytes], BinaryIO]] = open_unrar_p,
 ) -> tuple[subprocess.Popen[bytes], BinaryIO, VolumeFeeder]:
-    """Write the first volume of ``volumes``, unless the caller has written it, and
-    start ``unrar p -vp`` on it, with a :class:`VolumeFeeder` that writes the rest. The
-    other arguments are :func:`~archivey.internal.backends.rar.unrar.open_unrar_p`'s;
-    ``opener`` is that function, or the caller's name for it.
+    """Write the first volume of ``volumes`` and start ``unrar p -vp`` on it, with a
+    :class:`VolumeFeeder` that writes the rest. The other arguments are
+    :func:`~archivey.internal.backends.rar.unrar.open_unrar_p`'s; ``opener`` is that
+    function, or the caller's name for it.
 
     The caller owns the process (stop it, then :meth:`VolumeFeeder.join`) and closes
     ``volumes`` after it. A failed read of the source while volume 1 is written
     raises the source's ``OSError`` as it is.
     """
-    if volumes.count > 1:
-        raise ValueError("unrar starts on the first volume, which has been removed")
-    if volumes.count:
-        first = volumes.path(1)
-    else:
-        try:
-            first = volumes.write_next()
-        except SourceReadError as exc:
-            raise exc.cause from None
+    try:
+        first = volumes.write_next()
+    except SourceReadError as exc:
+        raise exc.cause from None
     proc, stdout = opener(
         first,
         password=password,
