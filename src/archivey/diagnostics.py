@@ -88,8 +88,9 @@ class DiagnosticContext:
 
     @property
     def member_name(self) -> str | None:
-        """The name of the member concerned, unescaped. ``None`` when the event is about
-        the whole archive."""
+        """The name of the member concerned, unescaped. ``None`` or an empty string,
+        depending on ``kind``, when the event is about no one member, so test it with
+        ``if context.member_name:``."""
         return None
 
     @property
@@ -113,7 +114,10 @@ class DiagnosticContext:
 
 
 def _restore_context(kind: str, fields: dict[str, object]) -> DiagnosticContext:
-    """Rebuild a pickled or copied context: the class of ``kind`` with ``fields``."""
+    """Rebuild a pickled or copied context: the class of ``kind`` with ``fields``.
+
+    Every pickle holds this function's module, name and arguments, so they never change,
+    not when 0.9.0 drops the old names either."""
     from archivey.internal.diagnostic_contexts import CLASS_OF_KIND
 
     return CLASS_OF_KIND[kind](**fields)
