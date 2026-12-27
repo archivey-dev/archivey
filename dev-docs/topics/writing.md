@@ -76,8 +76,8 @@ one.
 
 ## 3. ZIP
 
-A ZIP keeps the first eight Windows attributes, the DOS ones. Any other is reported, by
-the rule for a TAR.
+A ZIP keeps the first eight Windows attributes, the DOS ones. Any other is reported,
+with the exceptions a TAR has.
 
 A member of up to 1 MiB is held until its end, so its header has the sizes and the
 checksum. A larger one is streamed, with a data descriptor after it. The output is
