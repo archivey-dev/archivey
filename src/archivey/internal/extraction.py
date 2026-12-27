@@ -60,7 +60,7 @@ import posixpath
 import re
 import stat
 import uuid
-from collections.abc import Callable, Generator, Iterator
+from collections.abc import Callable, Generator, Iterator, Mapping
 from dataclasses import dataclass, field
 from enum import Enum
 from pathlib import Path
@@ -468,7 +468,7 @@ def _open_new_file(path: Path, mode: int) -> int:
     return os.open(os.fspath(long_path(path)), _NEW_FILE_FLAGS, mode)
 
 
-def _recorded_as_spelled(path: Path, recorded: dict[Path, str]) -> bool:
+def _recorded_as_spelled(path: Path, recorded: Mapping[Path, str]) -> bool:
     """Whether ``recorded`` holds ``path`` under the same spelling.
 
     A Windows path compares and hashes case-insensitively, so ``A`` is found where

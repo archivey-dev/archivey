@@ -6,6 +6,8 @@ from __future__ import annotations
 
 from pathlib import Path
 
+import pytest
+
 from archivey.internal.bomb_tracker import BombTracker
 from archivey.internal.hardlink_sources import HardlinkSources, HeldLink
 from archivey.types import ArchiveMember, MemberType
@@ -141,3 +143,24 @@ def test_a_filled_file_is_not_a_placeholder(tmp_path: Path) -> None:
     link = _held_link(place)
     place.write_bytes(b"filled")
     assert not link.is_placeholder_file()
+
+
+def test_the_paths_of_a_source_are_a_live_view_that_cannot_be_written(
+    tmp_path: Path,
+) -> None:
+    sources, _ = _sources()
+    a, b = _file(tmp_path / "a"), _file(tmp_path / "b")
+    sources.record(1, a)
+    view = sources.paths_of(1)
+    sources.record(1, b)
+    assert list(view) == [a, b]
+    assert list(reversed(view)) == [b, a]
+    for write in (lambda: view.clear(), lambda: view.pop(a)):  # type: ignore[attr-defined]
+        with pytest.raises(AttributeError):
+            write()
+    with pytest.raises(TypeError):
+        view[a] = "x"  # type: ignore[index]
+    # The record is whole: the path is still found, and can be forgotten.
+    assert sources.source_at(a) == 1
+    sources.forget(a)
+    assert list(sources.paths_of(1)) == [b]

@@ -24,6 +24,7 @@ import stat
 from collections.abc import Iterator
 from dataclasses import dataclass
 from pathlib import Path
+from types import MappingProxyType
 
 from archivey.internal.bomb_tracker import BombTracker
 from archivey.internal.long_paths import long_path
@@ -125,11 +126,12 @@ class HardlinkSources:
         """Whether any recorded path holds ``source_id``'s content."""
         return source_id in self._paths
 
-    def paths_of(self, source_id: int) -> dict[Path, str]:
+    def paths_of(self, source_id: int) -> MappingProxyType[Path, str]:
         """The paths holding ``source_id``'s content, oldest first, each with its
-        spelling. The record's own dict when the source has a path, to read before
-        the next change and never to write."""
-        return self._paths.get(source_id, {})
+        spelling. A read-only view of the record, not a copy: it follows the next
+        change, and a fan-out of many links to one file stays linear."""
+        paths = self._paths.get(source_id)
+        return MappingProxyType(paths if paths is not None else {})
 
     def all_paths(self) -> Iterator[Path]:
         """Every recorded path, of every source."""
