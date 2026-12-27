@@ -2079,8 +2079,15 @@ def _read_every_member(source: _RaisesFrom, pipe: bool) -> None:
                 pass
 
 
-@pytest.mark.parametrize("pipe", [False, True])
-@pytest.mark.parametrize("name", ["zip", "tar", "tar.gz", "tar.bz2", "tar.xz", "gz"])
+@pytest.mark.parametrize(
+    ("name", "pipe"),
+    [("zip", False)]  # a ZIP cannot be read from a pipe
+    + [
+        (name, pipe)
+        for name in ("tar", "tar.gz", "tar.bz2", "tar.xz", "gz")
+        for pipe in (False, True)
+    ],
+)
 @pytest.mark.parametrize(
     "error",
     [

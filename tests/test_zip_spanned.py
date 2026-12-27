@@ -22,7 +22,6 @@ from archivey import ArchiveyConfig, Diagnostic, DiagnosticCode, open_archive
 from archivey.exceptions import CorruptionError, OpenError, TruncatedError
 from archivey.internal.backends.zip import parser as zip_parser
 from tests.conftest import requires_binary, run_7z
-from tests.streams_util import NonSeekableBytesIO
 
 _FIXTURE = Path(__file__).parent / "fixtures" / "external" / "zip_spanned_infozip"
 _FIXTURE_BIG_SHA256 = "87dd44c4dcb2a45096ea7bb2dd6fa5a0846418cf572e860a1d4c7f66f6dd5360"
@@ -219,18 +218,6 @@ def _refused_with_format_confirmed(
 def test_infozip_last_part_alone_says_the_others_are_missing(tmp_path: Path) -> None:
     shutil.copy(_FIXTURE / "set.zip", tmp_path)
     _refused_with_format_confirmed(tmp_path / "set.zip", "spanned ZIP set of 3 parts")
-
-
-def test_infozip_last_part_from_a_pipe_says_the_others_are_missing() -> None:
-    data = (_FIXTURE / "set.zip").read_bytes()
-    stream = NonSeekableBytesIO(data)
-    with (
-        pytest.raises(TruncatedError, match="spanned ZIP set of 3 parts") as excinfo,
-        open_archive(stream, pipe=True) as archive,
-    ):
-        for _member, _stream in archive.stream_members():
-            pass
-    assert type(excinfo.value) is TruncatedError
 
 
 def test_infozip_set_out_of_order_says_so() -> None:

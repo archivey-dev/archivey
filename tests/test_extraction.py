@@ -2456,38 +2456,6 @@ def test_a_folder_at_the_path_of_a_replaced_parent_is_counted_again(
         assert (dest / "sub").read_bytes() == b"a file"
 
 
-@pytest.mark.parametrize("pipe", [False, True], ids=["file", "pipe"])
-@pytest.mark.parametrize("overwrite", ["skip", "error"])
-def test_a_rerun_from_a_pipe_counts_a_case_twin_as_a_file_does(
-    tmp_path: Path, pipe: bool, overwrite: str
-) -> None:
-    """``README`` is there from an earlier run, so it and its case twin are kept out
-    and only the two other files are entries: the staging pass over a pipe must not
-    charge the twin before placement keeps it out. It leaves at most ``max_entries``
-    staged members uncounted, which the two here stay within."""
-    from tests.streams_util import NonSeekableBytesIO
-
-    buffer = io.BytesIO()
-    with zipfile.ZipFile(buffer, "w") as zf:
-        for name in ("README", "readme", "more", "tail"):
-            zf.writestr(name, name.encode())
-    raw = buffer.getvalue()
-    dest = tmp_path / "out"
-    dest.mkdir()
-    (dest / "README").write_bytes(b"old")
-    report = open_and_extract(
-        NonSeekableBytesIO(raw) if pipe else io.BytesIO(raw),
-        dest,
-        overwrite=overwrite,
-        on_problem="continue",
-        limits=ExtractionLimits(max_entries=2),
-    )
-    assert (dest / "README").read_bytes() == b"old"
-    assert (dest / "tail").read_bytes() == b"tail"
-    assert not (dest / "readme").exists() or (dest / "readme").samefile(dest / "README")
-    assert report.results[-1].status is ExtractionStatus.EXTRACTED
-
-
 @pytest.mark.parametrize("streaming", [False, True], ids=["random", "streaming"])
 @pytest.mark.parametrize(
     "group",
@@ -2626,22 +2594,6 @@ def test_one_report_says_that_all_of_a_member_is_written(
         on_progress=lambda p: seen.append((p.member_bytes_written, p.members_done)),
     )
     assert seen == [(_CHUNK, 0)] * (chunks - 1) + [(size, 1)]
-
-
-def test_one_report_says_that_all_of_a_staged_member_is_written(tmp_path: Path) -> None:
-    """The same for a member a ZIP from a pipe stages."""
-    source = tmp_path / "a.zip"
-    _write_zip(source, {"a": bytes(_CHUNK), "b": b"b"})
-    seen: list[tuple[str, int, int]] = []
-    open_and_extract(
-        NonSeekableBytesIO(source.read_bytes()),
-        tmp_path / "out",
-        streaming=True,
-        on_progress=lambda p: seen.append(
-            (p.member.name, p.member_bytes_written, p.members_done)
-        ),
-    )
-    assert [s for s in seen if s[0] == "a"] == [("a", _CHUNK, 1)]
 
 
 def test_progress_totals_respect_selector(tmp_path: Path) -> None:

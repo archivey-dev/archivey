@@ -15,6 +15,14 @@ line. How to write the entry: see
 
 ### Breaking changes
 
+- **Breaking:** ZIP and RAR archives can no longer be read from a source that cannot
+  seek. They raise `StreamNotSeekableError`, as 7z and ISO do. Copy the archive to a
+  file or an `io.BytesIO` first.
+- **Breaking:** `ArchiveMember.member_state_final` is gone. `is_current` and
+  `link_target_member` are settled when the loop over the members ends.
+- **Breaking, for plugin authors:** `CodecCall.input_runs_on` is gone, and
+  `ReaderContext.open_nested` refuses an inner ZIP or RAR with
+  `UnsupportedFeatureError`.
 - `archivey` commands: `--exclude` with a pattern that has no slash, such as `*.log` or
   `docs`, now matches in every folder. It used to match only at the top of the archive.
   Write `/docs` for only the top one. The patterns that choose members, and
@@ -50,6 +58,10 @@ line. How to write the entry: see
 
 ### Performance
 
+- Small files (64 KiB or less) of a ZIP or an uncompressed TAR are read in one step,
+  with the same checks as before. Reading 25,000 files of under 1 KB one by one takes
+  about a quarter of the time for a ZIP and half for a TAR. Listing a ZIP takes a third
+  less time, and half for one that the `zip` command wrote.
 - Files of a `.tar.gz` opened out of order after a listing open faster without the
   `seekable` extra: a file of 256 KiB or less in about 1.5 ms instead of 2.5 to 4.5 ms.
   archivey now keeps its restart points at the starts of files. They take up to four

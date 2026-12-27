@@ -50,21 +50,15 @@ still holds it, such as a pass stored in a variable and left with `break`. Until
 the archive, and `open()`, `read()` and a new pass raise `ArchiveyUsageError`. `with iter(archive)
 as members:` does the same for a loop over members. [Reading once](reading.md#reading-once)
 
-**Check `member.member_state_final` before acting on a streamed member.** A `stream_members` loop
-gives you each member before archivey has read the rest of the archive. For a ZIP from a pipe, a
-symlink is listed as a file and permissions are missing until the loop reaches the ZIP's index at
-the end. When names repeat, `is_current` can stay `True` on an old copy until the loop ends. Wait
-for the flag before you do something you can't take back with a member, such as uploading it or
-saving it to a database. `extract_all` already waits.
+**Wait for the end of the loop before you trust `member.is_current`.** A `stream_members` loop
+gives you each member before archivey has read the rest of the archive. When names repeat,
+`is_current` can stay `True` on an old copy until the loop ends. Wait until then before you do
+something you can't take back with it, such as saving the member to a database. A loop you leave
+early, or one that raises, doesn't update it. `extract_all` already waits.
 
-After a loop that runs to its end, every member is final, with two exceptions. A symlink's target
-stays unread under `ArchiveyConfig(read_link_targets=False)`. Without `streaming=True`, a member
-whose size the archive doesn't record, such as a `.bz2` file's, keeps `size=None` until something
-reads it to its end. To settle them, `archive.verify_all()` reads every member to its end, which
-fills in those sizes, and `archive.open(member)` on a symlink reads its target. A loop you leave
-early, one that raises, or one that stops on damage settles nothing, and closing the archive
-doesn't either: those members stay `False` for good.
-[Members that aren't final](reading.md#members-that-arent-final)
+A `size` or `link_target` of `None` can be filled in later too. `archive.verify_all()` reads every
+member to its end, which fills in the sizes, and `archive.open(member)` on a symlink reads its
+target. [Members that change later](reading.md#members-that-change-later)
 
 **Read a solid archive with `stream_members()`.** In a `.tar.xz` or most 7z archives, members are
 compressed together, so reaching a member means decompressing the data before it. `stream_members()`
@@ -83,8 +77,8 @@ works on any file. You get one pass, through `stream_members()`, `for member in 
 once](reading.md#reading-once)
 
 **Use `open_pipe` for a pipe, a socket or an HTTP response.** `open_archive` raises
-`StreamNotSeekableError` for a source that can't seek, because a pipe gives different results from
-a file for some formats: a ZIP's symlinks and permissions, for example, arrive only at its end.
+`StreamNotSeekableError` for a source that can't seek. `open_pipe` can't read every format: a ZIP or
+a RAR, for example, has to be saved to a file first.
 [Reading from a pipe](formats.md#reading-from-a-pipe)
 
 **Pass an `ArchiveMember` to pick one copy of a repeated name.** An archive can hold several

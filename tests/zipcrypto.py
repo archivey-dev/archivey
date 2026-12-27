@@ -374,3 +374,48 @@ def find_check_byte_collisions(
         f"found only {len(collisions)} of {count} verification-byte collisions "
         f"in {search} attempts (unlucky)"
     )
+
+
+def bit3_stored_zipcrypto(
+    password: bytes, data: bytes, *, dos_time: int = 0x5A3C, stored: bytes | None = None
+) -> bytes:
+    """One STORED ZipCrypto member written as a pipe writer would: bit 3, zero sizes
+    and CRC in the local header, a descriptor after the data. The check byte is then
+    the DOS time's high byte. ``stored`` replaces the encrypted data."""
+    name = b"a.txt"
+    crc = zlib.crc32(data)
+    enc = _encrypt(password, (dos_time >> 8) & 0xFF, data) if stored is None else stored
+    flags = 0x1 | 0x8
+    local = (
+        struct.pack(
+            "<IHHHHHIIIHH", 0x04034B50, 20, flags, 0, dos_time, 0, 0, 0, 0, len(name), 0
+        )
+        + name
+        + enc
+        + struct.pack("<IIII", 0x08074B50, crc, len(enc), len(data))
+    )
+    central = (
+        struct.pack(
+            "<IHHHHHHIIIHHHHHII",
+            0x02014B50,
+            20,
+            20,
+            flags,
+            0,
+            dos_time,
+            0,
+            crc,
+            len(enc),
+            len(data),
+            len(name),
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+        )
+        + name
+    )
+    end = struct.pack("<IHHHHIIH", 0x06054B50, 0, 0, 1, 1, len(central), len(local), 0)
+    return local + central + end

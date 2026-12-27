@@ -69,8 +69,8 @@ this page describes how the reader behaves today and may change. Rows also promi
 the public docs (`docs/formats.md`, Single-file compressors) change only together with
 that page. Behaviour shared with other readers and streams (the reader API, detection,
 seeking and its costs, when a cut or damaged stream raises, digests checked while
-reading, decoder memory, where native decoders run, what `member_state_final` says while
-a size is missing, a missing package) is not repeated here.
+reading, decoder memory, where native decoders run, a missing package) is not repeated
+here.
 
 **The one member**
 
