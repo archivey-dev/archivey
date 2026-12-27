@@ -12,13 +12,20 @@ import tarfile
 import threading
 import time
 import zipfile
+import zlib
 from collections.abc import Callable, Generator
 from pathlib import Path
 from typing import NoReturn
 
 import pytest
 
-from archivey import ExtractionReport, open_archive
+from archivey import (
+    ArchiveyConfig,
+    DiagnosticCode,
+    DiagnosticPolicy,
+    ExtractionReport,
+    open_archive,
+)
 from archivey.cli import test_cmd
 from archivey.cli.exit_codes import (
     EXIT_BROKEN_PIPE,
@@ -1485,6 +1492,52 @@ def test_test_fails_a_tar_cut_between_members(
     assert main(["test", "--hide-progress", str(archive)]) == EXIT_FAIL
     lines = capsys.readouterr().err.splitlines()
     assert lines[-1] == "1 OK, 0 failed, 1 sign of damage"
+
+
+def test_test_leaves_out_the_codes_the_policy_ignores(tmp_path: Path) -> None:
+    """``run_test(config=)`` agrees with ``VerifyReport.ok``: an ignored code still shows
+    in the reader's counts, and neither verdict fails for it."""
+    eof_marker = DiagnosticCode.ARCHIVE_EOF_MARKER_MISSING
+    unchecked = DiagnosticCode.DIGEST_UNVERIFIABLE
+    ignored_data = DiagnosticCode.MEMBER_DATA_IGNORED
+
+    buf = io.BytesIO()
+    with tarfile.open(fileobj=buf, mode="w", format=tarfile.USTAR_FORMAT) as tf:
+        info = tarfile.TarInfo("a.txt")
+        info.size = 3
+        tf.addfile(info, io.BytesIO(b"abc"))
+    cut = tmp_path / "cut.tar"
+    cut.write_bytes(buf.getvalue()[:1024])
+    # A directory with data and a zero CRC-32, which is no digest to check it against.
+    zero_crc = tmp_path / "zero-crc.zip"
+    with zipfile.ZipFile(zero_crc, "w") as zf:
+        zf.writestr(zipfile.ZipInfo("d/"), b"hidden data!")
+    crc = zlib.crc32(b"hidden data!").to_bytes(4, "little")
+    zero_crc.write_bytes(zero_crc.read_bytes().replace(crc, bytes(4)))
+
+    for archive, ignore, summary in (
+        (cut, (), "1 OK, 0 failed, 1 sign of damage"),
+        (cut, (eof_marker,), "1 OK, 0 failed"),
+        (zero_crc, (ignored_data,), "1 OK, 0 failed, 1 not verified"),
+        (zero_crc, (ignored_data, unchecked), "1 OK, 0 failed"),
+    ):
+        config = ArchiveyConfig(diagnostic_policy=DiagnosticPolicy(ignore=ignore))
+        err = io.StringIO()
+        code = test_cmd.run_test(
+            archive=str(archive),
+            patterns=[],
+            exclude=[],
+            verbose=False,
+            password=None,
+            track_io=False,
+            config=config,
+            hide_progress=True,
+            err=err,
+        )
+        with open_archive(archive, config=config) as reader:
+            ok = reader.verify_all().ok
+        assert err.getvalue().splitlines()[-1] == summary
+        assert (code == EXIT_OK) is ok is (summary == "1 OK, 0 failed")
 
 
 def test_test_prints_a_different_pass_end_fault_without_counting_it(
