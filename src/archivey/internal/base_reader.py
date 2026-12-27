@@ -2037,7 +2037,9 @@ class BaseArchiveReader(ArchiveReader):
         """The caller's predicate asked about every member now, once each and in archive
         order, so that no thread decodes a member the pass leaves out. ``None`` when
         nothing is decoded ahead, or the members are not listed yet: the pass then asks
-        as each member comes.
+        as each member comes. It does so too if a link is not final: its data, which the
+        pass reads, can show that it is a file, and the predicate must see what the pass
+        yields.
         """
         if (
             not self._DECODES_AHEAD
@@ -2046,8 +2048,11 @@ class BaseArchiveReader(ArchiveReader):
             or not self._decode_ahead_threads()
         ):
             return None
+        listing = self._pass_listing()
+        if any(m.is_link and not m.member_state_final for m in listing):
+            return None
         return CollectionSelector(
-            [member for member in self._pass_listing() if selector(member)],
+            [member for member in listing if selector(member)],
             record=False,
         )
 

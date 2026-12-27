@@ -11,7 +11,10 @@ the pass:
   so no lock is needed, ``on_source_read`` fires where it does without threads, and a
   worker never holds a file that ``close()`` wants to close.
 - **Limits, checksums, diagnostics, passwords.** They act on the bytes a pass reads.
-- **Errors.** A unit that does not decode to exactly its declared size, using exactly
+- **Errors of the source.** A read that raises one keeps it, and the pass raises it once
+  it has read the bytes before it. Then the pass goes on without threads from there, so
+  a caller that reads again gets what it would have had.
+- **Errors of the data.** A unit that does not decode to exactly its declared size, using exactly
   its input, gives no error of its own: :class:`AheadStream` decodes from there without
   threads, which raises what it always did.
 """
@@ -26,7 +29,10 @@ from dataclasses import dataclass, field
 from typing import BinaryIO, Protocol
 
 from archivey.internal.overrides import override
-from archivey.internal.streams.callers_source import from_source_callback
+from archivey.internal.streams.callers_source import (
+    from_source_callback,
+    from_source_read,
+)
 from archivey.internal.streams.streamtools.base import ReadOnlyIOStream
 
 # The most decoded bytes held for units the pass has not read. The unit it reads now can
@@ -118,6 +124,7 @@ class _Active:
     produced: int = 0
     done: bool = False
     failed: bool = False
+    source_error: Exception | None = None  # What the read after ``packed`` raised.
     dropped: bool = False
     read: bool = False
 
@@ -159,7 +166,8 @@ class DecodeAhead:
         """At most ``n`` bytes of the unit ``key``, or ``b""`` at its end.
 
         Units before it are dropped. Raises :class:`AheadFailed` once every byte decoded
-        before the failure has been returned, and for a ``key`` that is not ahead.
+        before the failure has been returned, and for a ``key`` that is not ahead. An
+        error of the source is raised as itself, once, and is that failure.
         """
         head = self._reach(key)
         head.read = True
@@ -171,7 +179,13 @@ class DecodeAhead:
                     return self._take(head, n)
                 if head.done:
                     return b""
-                if head.failed or self._broken:
+                if head.failed:
+                    raise AheadFailed
+                if head.source_error and (self._broken or self._starved(head)):
+                    error, head.source_error = head.source_error, None
+                    head.failed = True
+                    raise error
+                if self._broken:
                     raise AheadFailed
                 if not any(self._hungry(active) for active in self._window):
                     self._ready.wait()
@@ -251,8 +265,19 @@ class DecodeAhead:
         return (
             not active.fed
             and not active.failed
+            and active.source_error is None
             and not self._broken
             and active.packed_held < _FEED_AHEAD
+        )
+
+    @staticmethod
+    def _starved(active: _Active) -> bool:
+        """Whether every step that the unit's input so far allows was taken."""
+        decompressor = active.decompressor
+        return (
+            not active.busy
+            and not active.packed
+            and (decompressor is None or decompressor.needs_input)
         )
 
     def _feed(self) -> None:
@@ -265,6 +290,11 @@ class DecodeAhead:
                     data = active.source.read(min(_FEED, active.left))
                 except BaseException as exc:
                     if isinstance(exc, Exception) and not from_source_callback(exc):
+                        if from_source_read(exc):
+                            # Not left to the decode without threads: its read of the
+                            # same bytes may succeed, and nobody would learn of this.
+                            active.source_error = exc
+                            break
                         # The decode without threads meets it again, and raises it.
                         data = b""
                     else:
@@ -285,6 +315,8 @@ class DecodeAhead:
                     self._ready.notify_all()
                 if active is self._window[0] and (active.out or active.failed):
                     return  # The caller has bytes to take first.
+            if active is self._window[0] and active.source_error is not None:
+                return  # The caller hears of it before the source is read again.
 
     def _take(self, active: _Active, n: int) -> bytes:
         data = active.out[0]

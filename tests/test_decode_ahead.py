@@ -9,6 +9,7 @@ import io
 import itertools
 import lzma
 import random
+import stat
 import sys
 import threading
 import time
@@ -25,11 +26,12 @@ import pytest
 
 from archivey import ArchiveMember, ArchiveyConfig, open_archive
 from archivey.config import AcceleratorMode, DecoderLimits, ProcessIsolation
-from archivey.exceptions import ArchiveyError, ArchiveyUsageError
+from archivey.exceptions import ArchiveyError, ArchiveyUsageError, CorruptionError
 from archivey.internal import base_reader
 from archivey.internal.backends.sevenzip import reader as sevenzip_reader
 from archivey.internal.backends.zip import reader as zip_reader
 from archivey.internal.streams import decode_ahead
+from archivey.internal.streams.callers_source import mark_source_read
 from archivey.internal.streams.codecs import lzma2_restarts, rapidgzip_select
 from archivey.internal.streams.decode_ahead import (
     AheadFailed,
@@ -38,8 +40,13 @@ from archivey.internal.streams.decode_ahead import (
     DecodeAhead,
     InflateAhead,
 )
+from tests import sevenzip_salvage_util
 from tests.conftest import requires
 from tests.sevenzip_salvage_util import _DICT, write_7z
+from tests.test_windows_reparse import (
+    FILE_ATTRIBUTE_REPARSE_POINT,
+    _sevenzip_with_members,
+)
 
 _MIB = 1 << 20
 _THREADED = ArchiveyConfig(decode_threads=3)
@@ -250,6 +257,108 @@ def test_a_function_selector_is_asked_once_for_each_member_in_order(
     assert sorted(asked) == sorted(_FILES)
     assert names is None or asked == names
     assert "m2" not in got
+
+
+@pytest.mark.parametrize("threads", [1, 3])
+def test_a_function_selector_sees_a_link_as_the_pass_yields_it(
+    tmp_path: Path, threads: int
+) -> None:
+    # Listed as links: the data of the first shows that it is a file, and that of the
+    # second is the target.
+    reparse = 0x20 | FILE_ATTRIBUTE_REPARSE_POINT
+    unix_link = 0x8000 | (stat.S_IFLNK | 0o777) << 16
+    entries = [
+        ("weird", reparse, b"no reparse point" * 100),
+        ("link", unix_link, b"after"),
+        ("after", 0x20, b"next"),
+    ]
+    path = tmp_path / "links.7z"
+    _sevenzip_with_members(path, entries)
+    config = ArchiveyConfig(decode_threads=threads)
+    for listed in (False, True):
+        for wanted, names in (
+            (lambda m: m.is_file, ["weird", "after"]),
+            (lambda m: m.is_link, ["link"]),
+            (lambda m: m.link_target is not None, ["link"] if listed else []),
+        ):
+            with open_archive(path, config=config) as reader:
+                if listed:  # That reads the links, so all is known before the pass.
+                    reader.members()
+                got = [m.name for m, _ in reader.stream_members(wanted)]
+                assert got == names
+
+
+@pytest.mark.parametrize("threads", [1, 3])
+def test_a_folder_the_pass_leaves_out_can_be_damaged(
+    monkeypatch: pytest.MonkeyPatch, threads: int
+) -> None:
+    props = sevenzip_salvage_util._lzma2_props
+    monkeypatch.setattr(
+        sevenzip_salvage_util,
+        "_lzma2_props",
+        lambda size: b"\xff" if size == 1 else props(size),
+    )
+    files = {name: _FILES[name] for name in ("m0", "m2", "m9")}
+    data = write_7z(files, dict_sizes=[_DICT, 1, _DICT])
+    config = ArchiveyConfig(decode_threads=threads)
+    with open_archive(io.BytesIO(data), config=config) as reader:
+        got = {m.name: s.read() for m, s in reader.stream_members(["m0", "m9"]) if s}
+    assert got == {name: files[name] for name in ("m0", "m9")}
+    # The pass that reads it gets the error there, after the member before it.
+    with open_archive(io.BytesIO(data), config=config) as reader:
+        passing = reader.stream_members()
+        _, stream = next(passing)
+        assert stream is not None
+        assert stream.read() == files["m0"]
+        _, stream = next(passing)
+        assert stream is not None
+        with pytest.raises(CorruptionError):
+            stream.read()
+
+
+class _StallsOnce(io.BytesIO):
+    """Raises once, at a read of compressed data that holds the byte ``at``."""
+
+    def __init__(self, data: bytes, at: int, error: Exception) -> None:
+        super().__init__(data)
+        self._at = at
+        self.error: Exception | None = error
+
+    def read(self, n: int | None = -1, /) -> bytes:
+        start = self.tell()
+        # Not the few bytes of a header.
+        if self.error and n and n > 1000 and start <= self._at < start + n:
+            error, self.error = self.error, None
+            raise error
+        return super().read(n)
+
+
+@pytest.mark.parametrize("error", [OSError("stalled"), ValueError("stalled")])
+@pytest.mark.parametrize("part", [0.05, 0.5, 0.95])
+@pytest.mark.parametrize("threads", [1, 3])
+def test_an_error_of_the_source_reaches_the_caller_who_can_retry(
+    archive: bytes, threads: int, part: float, error: Exception
+) -> None:
+    source = _StallsOnce(archive, int(len(archive) * part), error)
+    got: dict[str, bytes] = {}
+    raised: list[Exception] = []
+    with open_archive(source, config=ArchiveyConfig(decode_threads=threads)) as reader:
+        for member, stream in reader.stream_members():
+            assert stream is not None
+            data = b""
+            while True:
+                try:
+                    chunk = stream.read(300_000)
+                except (OSError, ValueError) as exc:
+                    raised.append(exc)
+                    continue
+                if not chunk:
+                    break
+                data += chunk
+            got[member.name] = data
+    assert source.error is None
+    assert raised == [error]
+    assert got == _FILES
 
 
 @pytest.mark.parametrize("build", [_zip, _solid_7z])
@@ -703,6 +812,45 @@ def test_a_unit_that_is_not_exact_goes_serial(
         _drain(ahead, 1)
     assert _drain(ahead, 2) == data
     stream.close()
+    ahead.close()
+
+
+@pytest.mark.parametrize("key", [0, 1])
+def test_a_source_error_comes_after_the_bytes_before_it(key: int) -> None:
+    data = _content("x", 3_000_000)
+    raw = _deflate(data)
+    at = 2 * decode_ahead._FEED + 1
+    error = OSError("stalled")
+    mark_source_read(error)
+    bad = replace(_unit(key, data), open_packed=lambda: _StallsOnce(raw, at, error))
+    units = [bad] if key == 0 else [_unit(0, data), bad]
+    ahead = DecodeAhead(units, 2)
+    if key:
+        assert _drain(ahead, 0) == data
+    got = b""
+    with pytest.raises(OSError) as raised:
+        while True:
+            got += ahead.read(key, 100_000)
+    assert raised.value is error
+    # All that two whole reads of the source decode to.
+    assert got == zlib.decompressobj(-15).decompress(raw[: 2 * decode_ahead._FEED])
+    with pytest.raises(AheadFailed):
+        ahead.read(key, 1)
+    ahead.close()
+
+
+def test_a_source_error_of_a_unit_the_pass_skips_is_not_raised() -> None:
+    data = _content("x", 1_000_000)
+
+    def stalled() -> BinaryIO:
+        error = OSError("stalled")
+        mark_source_read(error)
+        raise error
+
+    bad = replace(_unit(1, data), open_packed=stalled)
+    ahead = DecodeAhead([_unit(0, data), bad, _unit(2, data)], 2)
+    assert _drain(ahead, 0) == data
+    assert _drain(ahead, 2) == data
     ahead.close()
 
 
