@@ -2220,7 +2220,8 @@ class ReaderContext:
 
         Call it before yielding the member. A member with a checksum in ``hashes``
         needs no call, and neither does one a :class:`SequentialReader` yields with a
-        checksum in :attr:`MemberSpan.digests`: the listing has the span.
+        checksum in :attr:`MemberSpan.digests` or with :attr:`MemberSpan.checked`: the
+        listing has the span.
         """
         member._listing_checksum = True
 
