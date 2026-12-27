@@ -28,6 +28,7 @@ line. How to write the entry: see
 - `DiagnosticContext` is a class now, no longer a union of the 40. A type checker sees
   only the fields that every context has. `archive_name`, `member_name` and `member_id`
   read as `None` on a context without the field, where they raised `AttributeError`.
+  For a wrong extension (`format_conflict`), `archive_name` gives its `source_name`.
   `to_dict()` still leaves them out.
 
 ### Performance
