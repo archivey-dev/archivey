@@ -327,7 +327,7 @@ class _StallsOnce(io.BytesIO):
     def read(self, n: int | None = -1, /) -> bytes:
         start = self.tell()
         # Not the few bytes of a header.
-        if self.error and n and n > 1000 and start <= self._at < start + n:
+        if self.error is not None and n and n > 1000 and start <= self._at < start + n:
             error, self.error = self.error, None
             raise error
         return super().read(n)
@@ -837,6 +837,38 @@ def test_a_source_error_comes_after_the_bytes_before_it(key: int) -> None:
     with pytest.raises(AheadFailed):
         ahead.read(key, 1)
     ahead.close()
+
+
+def test_a_source_error_is_waited_for_without_a_busy_loop(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    class Falsy(OSError):
+        def __bool__(self) -> bool:
+            return False
+
+    feeds = 0
+    feed = DecodeAhead._feed
+
+    def count(self: DecodeAhead) -> None:
+        nonlocal feeds
+        feeds += 1
+        assert feeds < 500, "read() goes round without waiting"
+        feed(self)
+
+    monkeypatch.setattr(DecodeAhead, "_feed", count)
+    data = _content("x", 3_000_000)
+    raw = _deflate(data)
+    error = Falsy("stalled")
+    mark_source_read(error)
+    source = _StallsOnce(raw, 2 * decode_ahead._FEED + 1, error)
+    bad = replace(_unit(0, data), open_packed=lambda: source)
+    # The units after it still want input when the source raises.
+    ahead = DecodeAhead([bad, *(_unit(i, data) for i in (1, 2, 3))], 3)
+    try:
+        with pytest.raises(Falsy):
+            _drain(ahead, 0)
+    finally:
+        ahead.close()
 
 
 def test_a_source_error_of_a_unit_the_pass_skips_is_not_raised() -> None:

@@ -181,13 +181,18 @@ class DecodeAhead:
                     return b""
                 if head.failed:
                     raise AheadFailed
-                if head.source_error and (self._broken or self._starved(head)):
+                if head.source_error is not None and (
+                    self._broken or self._starved(head)
+                ):
                     error, head.source_error = head.source_error, None
                     head.failed = True
                     raise error
                 if self._broken:
                     raise AheadFailed
-                if not any(self._hungry(active) for active in self._window):
+                # With an error to raise, ``_feed`` feeds nobody.
+                if head.source_error is not None or not any(
+                    self._hungry(active) for active in self._window
+                ):
                     self._ready.wait()
 
     def drain(self) -> None:
