@@ -148,6 +148,12 @@ def _destination(output: str, options: OutputOptions, sink: BinaryIO | None) -> 
     return sink
 
 
+def _is_undone(output: str) -> bool:
+    """Whether nothing is left at ``output`` when the write fails, as at a path. What
+    went to standard output, a named pipe or a device stays there."""
+    return output != "-" and (os.path.isfile(output) or not os.path.exists(output))
+
+
 def _write(
     output: str,
     options: OutputOptions,
@@ -316,6 +322,15 @@ def run_convert(
         err=err,
         progress=progress,
     ) as reader:
+        nothing_selected = "no member matches the patterns"
+        indexed = None
+        if selection.predicate is not None:
+            indexed = reader.members_report_if_available()
+        if indexed is not None:
+            # Judged before the output is begun: standard output can't be taken back.
+            selection.settle_from(indexed, err=err)
+            if selection.settled and selection.selects_nothing:
+                raise CliError(nothing_selected, code=EXIT_FAIL)
 
         def fill(writer: ArchiveWriter) -> None:
             try:
@@ -346,15 +361,20 @@ def run_convert(
                 ):
                     raise
                 # Smaller members are left out. This one was already half written.
+                result = (
+                    "Nothing was written"
+                    if _is_undone(output)
+                    else "Throw away what was written, which is only part of an archive"
+                )
                 raise CliError(
                     f"{format_error_detail(exc)}. "
-                    f"Nothing was written, because the damage showed only after part of "
-                    f"that member was. Pass --exclude to leave the member out.",
+                    f"{result}, because the damage showed only after part of that "
+                    f"member was. Pass --exclude to leave the member out.",
                     code=EXIT_FAIL,
                 ) from exc
-            if selection.report(err=err):
+            if not selection.settled and selection.report(err=err):
                 # Raised in the block, so no archive with nothing in it is left.
-                raise CliError("no member matches the patterns", code=EXIT_FAIL)
+                raise CliError(nothing_selected, code=EXIT_FAIL)
             listing = reader.members_report_if_available()
             members = () if listing is None else listing
             if reader.info.is_encrypted or any(m.is_encrypted for m in members):

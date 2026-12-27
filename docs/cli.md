@@ -204,7 +204,8 @@ name: `.zip`, `.tar`, `.tar.gz`, `.tar.bz2`, `.tar.xz` or `.tar.zst`, or `--form
 archive that archivey can read into a new one, and takes the same patterns as `extract`.
 
 - The new file appears only once it's complete. If one is already there, the command stops, unless
-  you pass `--overwrite replace`.
+  you pass `--overwrite replace`. `create` then refuses to pack that same file, since its contents
+  would be lost. If `*` brought it in, leave it out with `--exclude`.
 - `--exclude` works as it does [below](#choosing-members). `create` warns about one that matches
   nothing.
 - A file that can't be read is left out with a warning, and the exit code is `1`. With
@@ -222,7 +223,8 @@ archive that archivey can read into a new one, and takes the same patterns as `e
 - A TAR stores who owns each file, your login name included. `create --no-owners` leaves that out.
 - `--reproducible` gives the same bytes for the same files on another machine. A different version
   of the compression library can still change them.
-- `-` as the output writes to standard output, and needs `--format`.
+- `-` as the output writes to standard output, and needs `--format`. What was written there can't be
+  taken back, so a command that fails partway leaves part of an archive. Throw that away.
 - Neither command encrypts. When the archive you convert is encrypted, `convert` says so.
 
 ## Choosing members

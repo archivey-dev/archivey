@@ -374,3 +374,51 @@ def test_convert_max_size(
                 run()
         else:
             assert run() == code
+
+
+@pytest.mark.parametrize("given", ["notes.zip", "./notes.zip"])
+def test_create_does_not_lose_the_file_it_should_pack(
+    given: str, cwd: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    Path("notes.zip").write_bytes(b"mine")
+    argv = ["create", "notes.zip", "a", given, "--overwrite", "replace"]
+    assert main(argv) == EXIT_USAGE
+    err = capsys.readouterr().err
+    assert "contents would be lost" in err
+    assert "()" not in err
+    assert Path("notes.zip").read_bytes() == b"mine"
+    assert main([*argv, "--exclude", "notes.zip"]) == EXIT_OK
+    with zipfile.ZipFile("notes.zip") as z:
+        assert z.namelist() == ["a/", "a/README.md", "a/skip.log"]
+    # Found inside a folder, the old archive is only left out.
+    assert main(["create", "notes.zip", ".", "--overwrite", "replace"]) == EXIT_OK
+    with zipfile.ZipFile("notes.zip") as z:
+        assert "notes.zip" not in z.namelist()
+
+
+def _convert_to_stdout(*args: str) -> subprocess.CompletedProcess[bytes]:
+    argv = [sys.executable, "-m", "archivey", "convert", "in.zip", "-", *args]
+    return subprocess.run(argv, check=False, capture_output=True)
+
+
+@pytest.mark.parametrize("fmt", ["tar", "tar.gz", "zip"])
+def test_convert_writes_nothing_when_no_pattern_matches(fmt: str, cwd: Path) -> None:
+    assert main(["create", "in.zip", "a"]) == EXIT_OK
+    done = _convert_to_stdout("--format", fmt, "missing")
+    assert done.returncode == EXIT_FAIL
+    assert done.stdout == b""
+    assert done.stderr.count(b"pattern matched no members: 'missing'") == 1
+    assert b"no member matches" in done.stderr
+
+
+def test_convert_says_what_is_left_on_stdout(cwd: Path) -> None:
+    with zipfile.ZipFile("in.zip", "w") as z:
+        z.writestr("bad", b"b" * 3_000_000)
+    raw = bytearray(Path("in.zip").read_bytes())
+    raw[100] ^= 1
+    Path("in.zip").write_bytes(raw)
+    done = _convert_to_stdout("--format", "tar")
+    assert done.returncode == EXIT_FAIL
+    assert done.stdout
+    assert b"Throw away what was written" in done.stderr
+    assert b"Nothing was written" not in done.stderr
