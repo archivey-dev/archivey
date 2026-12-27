@@ -1649,58 +1649,6 @@ def test_the_fixtures_list_in_the_order_rpm_wrote_them() -> None:
     ]
 
 
-def _three_hard_link_sets(version: bytes | None, *, newest_first: bool) -> bytes:
-    """Three two-file hard-link sets after a plain file, as rpm ``version`` stores
-    them: ``newest_first`` puts the sets in the reverse of the header's order."""
-    files = [_F(b"/opt/t/a.txt", data=b"alpha\n")]
-    for inode, name in enumerate((b"b", b"c", b"d"), start=90):
-        for suffix in (b".pyc", b".pyo"):
-            files.append(_F(b"/opt/t/" + name + suffix, data=name * 9, inode=inode))
-    tags = {} if version is None else {1064: (_STRING, version)}
-    order = [0, 5, 6, 3, 4, 1, 2] if newest_first else [0, 1, 2, 3, 4, 5, 6]
-    return _build(_Package(files, extra_tags=tags, order=order))
-
-
-@pytest.mark.parametrize(
-    ("version", "newest_first"),
-    [
-        (b"4.4.2.3", True),
-        (b"4.5.90", True),
-        (b"4.9.1.3", True),
-        (b"4.10.0-beta1", True),
-        (b"5.4.10", True),
-        (b"4.10.0", False),
-        (b"4.18.2", False),
-        (b"6.0.0", False),
-        (b"not a version", False),
-        (None, False),
-    ],
-)
-@pytest.mark.parametrize("pipe", [False, True], ids=["file", "pipe"])
-def test_hard_link_sets_read_in_the_order_the_rpm_that_built_them_wrote(
-    version: bytes | None, newest_first: bool, pipe: bool
-) -> None:
-    """rpm before 4.10 stored the sets last one first. Fedora 10's koji-web (rpm
-    4.5.90) has four, and every one but the last read as a file with no data."""
-    data = _three_hard_link_sets(version, newest_first=newest_first)
-    source = NonSeekableBytesIO(data) if pipe else io.BytesIO(data)
-    sets = {b"d": 1, b"c": 2, b"b": 3} if newest_first else {b"b": 1, b"c": 2, b"d": 3}
-    expected = ["opt/t/a.txt"]
-    for name in sorted(sets, key=lambda n: sets[n]):
-        expected += [f"opt/t/{name.decode()}.pyo", f"opt/t/{name.decode()}.pyc"]
-    names, content = [], {}
-    with open_archive(source, format=RPM, pipe=pipe) as reader:
-        for member, stream in reader.stream_members():
-            names.append(member.name)
-            if member.is_file and stream is not None:
-                content[member.name] = stream.read()
-    assert names == expected
-    assert content == {
-        "opt/t/a.txt": b"alpha\n",
-        **{f"opt/t/{n}.pyo": n.encode() * 9 for n in "bcd"},
-    }
-
-
 def _differing_link() -> bytes:
     """``_tree()`` with ``opt/t/link`` pointing at ``q.txt`` in the header and at
     ``r.txt`` in its payload entry."""

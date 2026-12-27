@@ -111,11 +111,9 @@ cases.
   rpm writes their entries together, and only the set's last file in header order
   carries the data.
 - **Entry order.** rpm writes every file that is not in a hard-link set in header order,
-  then each set, with its files in header order. The sets come in the order of their
-  first files: rpm 4.12 and later in `lib/rpmfi.c` (`iterWriteArchiveNextFile`), rpm
-  4.10 and 4.11 in `lib/fsm.c`. Before 4.10.0 (its betas included), and in rpm5.org's
-  5.x, they come in the reverse of that order, because `saveHardLink` put each new set
-  at the head of its list. `RPMVERSION` tells which. rpm reads the entries in any order.
+  then each set, ordered by its first file, with its files in header order: rpm 4.12 and
+  later in `lib/rpmfi.c` (`iterWriteArchiveNextFile`), rpm 4.11 in `lib/fsm.c`
+  (`writeLinks`). rpm reads the entries in any order.
 - **A symlink's target is its entry's data**, and also in `FILELINKTOS`.
 
 ## 2. The pipeline here

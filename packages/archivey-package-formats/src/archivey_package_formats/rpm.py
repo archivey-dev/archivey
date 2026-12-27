@@ -55,7 +55,6 @@ from __future__ import annotations
 
 import hashlib
 import io
-import re
 import struct
 import typing
 from collections.abc import Callable, Iterator
@@ -135,7 +134,6 @@ TAG_FILEFLAGS = 1037
 TAG_FILEUSERNAME = 1039
 TAG_FILEGROUPNAME = 1040
 TAG_SOURCERPM = 1044
-TAG_RPMVERSION = 1064
 TAG_FILEDEVICES = 1095
 TAG_FILEINODES = 1096
 TAG_DIRINDEXES = 1116
@@ -562,9 +560,7 @@ class RpmReader(SequentialReader):
             digests,
             *columns,
         )
-        package.order = _write_order(
-            files, newest_set_first=_stores_newest_set_first(header)
-        )
+        package.order = _write_order(files)
         return package
 
     def _describe(
@@ -1080,37 +1076,19 @@ class _PayloadData(io.RawIOBase):
         super().close()
 
 
-def _stores_newest_set_first(header: Header) -> bool:
-    """Whether the rpm that built the package wrote its hard-link sets last one first.
-
-    ``saveHardLink`` (``lib/fsm.c``) put each new set at the head of its list until rpm
-    4.10.0, whose betas still did, and ``rpm5.org``'s 5.x kept that. A package that
-    names no version, or one that is not a version, is read as rpm writes now.
-    """
-    text = header.string(TAG_RPMVERSION) or b""
-    version = re.match(rb"(\d{1,4})\.(\d{1,4})", text)
-    if version is None:
-        return False
-    major, minor = int(version[1]), int(version[2])
-    if (major, minor) == (4, 10):
-        return b"beta" in text
-    return major == 5 or (major, minor) < (4, 10)
-
-
-def _write_order(files: list[_File], *, newest_set_first: bool = False) -> list[int]:
+def _write_order(files: list[_File]) -> list[int]:
     """The files that are not ghosts, by index, in the order rpm writes their payload
     entries, each file's ``rank`` set to its place in it.
 
-    Every rpm writes the files that are not in a hard-link set in header order, then
-    each set, with its files in header order and the data with the last. rpm 4.12 and
-    later (``lib/rpmfi.c``, ``iterWriteArchiveNextFile``) and rpm 4.10 and 4.11
-    (``lib/fsm.c``) order the sets by their first file; an older one writes them in the
-    reverse of that order, ``newest_set_first`` (:func:`_stores_newest_set_first`).
+    rpm 4.12 and later (``lib/rpmfi.c``, ``iterWriteArchiveNextFile``) and rpm 4.11
+    (``lib/fsm.c``, ``writeLinks``) both write every file that is not in a hard-link
+    set in header order, then each set, ordered by its first file, with its files in
+    header order and the data with the last.
     """
     order = [f.index for f in files if not f.links and not f.flags & RPMFILE_GHOST]
-    sets = [f.links for f in files if f.links and f.links[0] == f.index]
-    for links in reversed(sets) if newest_set_first else sets:
-        order.extend(links)
+    for file in files:
+        if file.links and file.links[0] == file.index:
+            order.extend(file.links)
     for rank, index in enumerate(order):
         files[index].rank = rank
     return order
