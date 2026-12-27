@@ -1086,15 +1086,31 @@ def test_an_interrupt_as_a_call_enters_its_scope_leaves_close_working(
 def test_an_interrupt_while_the_ratio_check_takes_the_decoder_leaves_close_working() -> (
     None
 ):
-    """The first read of a member opens its decoder and hands it to the ratio check.
-    An interrupt at that hand-over must leave a stream that closes without an error
-    and refuses later reads."""
-    with _member_of_pass(_layer_tar("w:gz"), pipe=True) as stream:
-        with _interrupt_in(bomb_tracker, 1), pytest.raises(_Interrupt):
-            stream.read(9_000)
-        with pytest.raises(ArchiveyUsageError):
-            stream.read(1)
-        stream.close()
+    """The first read of a member counts it toward the decode ratio, then opens its
+    decoder and hands it to the ratio check. After an interrupt at any line of that,
+    the stream closes without an error, and a later read gives the bytes at ``tell()``
+    or refuses. An interrupt at the hand-over itself refuses."""
+    data = _LAYER_MEMBERS["b.bin"]
+    refused = 0
+    for line in range(1, 200):
+        with _member_of_pass(_layer_tar("w:gz"), pipe=True) as stream:
+            interrupted = False
+            with _interrupt_in(bomb_tracker, line) as ran:
+                try:
+                    stream.read(9_000)
+                except _Interrupt:
+                    interrupted = True
+            if ran[0] < line:
+                break
+            if interrupted:
+                try:
+                    at = stream.tell()
+                    assert stream.read() == data[at:], line
+                except ArchiveyUsageError:
+                    refused += 1
+            stream.close()
+    assert line > 5, "the read never ran the module"
+    assert refused, "no line of the hand-over was reached"
 
 
 def _layer_cpio() -> bytes:
