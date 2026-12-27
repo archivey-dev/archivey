@@ -628,7 +628,7 @@ def brotli_through_its_package(monkeypatch: pytest.MonkeyPatch) -> None:
 @pytest.fixture
 def zip_general_path(monkeypatch: pytest.MonkeyPatch) -> None:
     """Open every ZIP member through the codec layer: no small member is read whole at
-    open (``ZipReader._unverified_small_member``).
+    open (``ZipReader._speculative_small_member``).
     For tests that inject faults into, or count, what that layer builds."""
     from archivey.internal.backends.zip import reader as zip_reader
     from archivey.internal.base_reader import BaseArchiveReader

@@ -5817,10 +5817,12 @@ class BaseArchiveReader(ArchiveReader):
         *,
         hold_kept: bool,
         op: str = "open()/read()",
+        max_bytes: int | None = None,
     ) -> ArchiveStreamImpl:
         """``open()``; ``hold_kept=False`` leaves out the layer that keeps decoded
         ranges (``open_nested`` puts its own above the stream). ``op`` names the call
-        in a refusal."""
+        in a refusal. A member whose recorded size is over ``max_bytes`` is refused
+        before its data is read: a backend's open may read all of a small one."""
         self._require_random_access(op)
         token = self._state.acquire_worker("open")
         try:
@@ -5877,6 +5879,10 @@ class BaseArchiveReader(ArchiveReader):
             judged: list[SolidRun] = []
 
             def before_open(target: ArchiveMember) -> None:
+                if max_bytes is not None and (target.size or 0) > max_bytes:
+                    raise self._over_cap(
+                        member.name, max_bytes, f"it holds {target.size} bytes"
+                    )
                 if target is not own and self._reports_member_read(target):
                     # A link reads its target's data: what that read reports
                     # holds for it too.
@@ -6313,8 +6319,7 @@ class BaseArchiveReader(ArchiveReader):
         whose member streams carry a layer the step has no place for: seekable
         streams, measurement counters, a cap on decoded bytes, archives in archives,
         an excluded method or package, and partial data on every error. So is a
-        remote source, which plans its requests from the ordinary open's hints (a ZIP
-        gives the same hint when its open reads a member whole).
+        remote source, which plans its requests from the ordinary open's hints.
         """
         config = self._config
         return (
@@ -6557,7 +6562,7 @@ class BaseArchiveReader(ArchiveReader):
         data = self._read_small_member(member, max_bytes)
         if data is not None:
             return data
-        f = self.open(member)
+        f = self._open_public(member, hold_kept=True, max_bytes=max_bytes)
         # Not ``with``: a stream of a reader closed since the open is closed, and
         # ``IOBase.__enter__`` would raise its closed-file error first.
         try:
