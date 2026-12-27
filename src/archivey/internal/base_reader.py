@@ -273,7 +273,10 @@ from archivey.internal.streams.kept_errors import (
     without_frames,
 )
 from archivey.internal.streams.readahead import ReadAheadStream
-from archivey.internal.streams.small_member_stream import SmallMemberStream
+from archivey.internal.streams.small_member_stream import (
+    SmallMemberOpenError,
+    SmallMemberStream,
+)
 from archivey.internal.streams.streamtools import (
     OneReadEachStream,
     OverReadError,
@@ -6391,7 +6394,8 @@ class BaseArchiveReader(ArchiveReader):
         diagnostics are always the ordinary path's. It emits nothing itself.
 
         An error a read of the source raises is no doubt: it is raised as it is, and
-        the caller translates it (:meth:`_whole_small_member`).
+        the caller translates it (:meth:`_whole_small_member`). One of a read that the
+        ordinary path makes in its open is raised in a :class:`SmallMemberOpenError`.
         """
         return None
 
@@ -6449,10 +6453,16 @@ class BaseArchiveReader(ArchiveReader):
         )
 
     def _whole_small_member(
-        self, member: ArchiveMember, *, hold_to_ratio: bool
+        self,
+        member: ArchiveMember,
+        *,
+        hold_to_ratio: bool,
+        stream: SmallMemberStream | None = None,
     ) -> bytes | None:
         """:meth:`_small_member_data`, counted toward the decode ratio and with the
-        member's level raised; ``None`` also when a limit needs the ordinary path."""
+        member's level raised; ``None`` also when a limit needs the ordinary path. An
+        error of the source is raised by ``stream``, which keeps it, when a pass's
+        stream reads."""
         if hold_to_ratio:
             assert member.size is not None
             one, _ = self._small_member_ratio_cap
@@ -6465,15 +6475,20 @@ class BaseArchiveReader(ArchiveReader):
         stack.append(scope)
         data: bytes | None = None
         failed: Exception | None = None
+        in_open = False
         try:
             data = self._small_member_data(member)
+        except SmallMemberOpenError as exc:
+            failed, in_open = exc.error, True
         except Exception as exc:  # noqa: BLE001 - re-raised below, translated
             failed = exc
         finally:
             leave_scope(stack, scope)
         if failed is not None and self._state.lifecycle is LifecycleState.OPEN:
             # The source failed, which is no doubt about the data: reading again could
-            # hide it. A pass's stream stays as it was, so its next read tries again.
+            # hide it.
+            if stream is not None:
+                stream._fail_as_ordinary(failed, in_open=in_open)
             self._raise_translated(failed, member.name)
         if data is None:
             return None
