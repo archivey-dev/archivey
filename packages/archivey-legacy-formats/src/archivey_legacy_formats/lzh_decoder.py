@@ -31,8 +31,9 @@ Where lhasa decodes damage into bytes the CRC then refuses, this decoder raises
 underfills its code space, or a match distance past the window.
 
 Zoo's LZH (method 2) is ``-lh5-`` and is decoded here too. :class:`LzhStream` is the
-member stream LHA and Zoo share, over :func:`decompressor` or archivey-speedups'
-``lzh`` kernel.
+member stream LHA and Zoo share: LHA's runs over :func:`decompressor` or
+archivey-speedups' ``lzh`` kernel, and Zoo's over :class:`LzhDecoder` alone, for
+:meth:`~LhaPushDecoder.ends_clean`, which the kernel does not have.
 """
 
 from __future__ import annotations
@@ -206,6 +207,10 @@ def _single(symbol: int) -> Tree:
     return [symbol << 5], 0
 
 
+def is_zeros(data: bytes) -> bool:
+    return data.count(0) == len(data)
+
+
 class LhaPushDecoder:
     """The push interface, input and output every LHA and ARJ method's decoder
     shares: ``lzma.LZMADecompressor``'s interface plus ``flush()``, the Python twin of
@@ -299,6 +304,16 @@ class LhaPushDecoder:
         if len(self._out) != self._start:
             return False
         return self._given - self._loaded + self._nbits < self._need()
+
+    def ends_clean(self) -> bool:
+        """Whether nothing but zero bits is left of the input given: for a caller whose
+        format allows no other bytes after the member's end. Ask it at :attr:`eof`."""
+        rest = self._bits & ((1 << self._nbits) - 1)
+        return (
+            not rest
+            and is_zeros(self._buf[self._pos :])
+            and all(map(is_zeros, self._queue))
+        )
 
     def _need(self) -> int:
         """Bits of input the next step starts only with, before :meth:`flush`."""
@@ -416,6 +431,12 @@ class LzhDecoder(LhaPushDecoder):
         self._block_left = 0
         self._commands: Tree = _EMPTY
         self._offsets: Tree = _EMPTY
+
+    @override
+    def ends_clean(self) -> bool:
+        # A block that goes on past the member's size is leftover input too, even when
+        # its commands take no bits.
+        return self._block_left == 0 and super().ends_clean()
 
     @override
     def _need(self) -> int:

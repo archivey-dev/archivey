@@ -22,7 +22,7 @@ It was first written as a plugin outside this repository, from the
 | Source | A file or a stream that can seek, from its start. Not a pipe: entries and comments can be anywhere in the file |
 | Listing cost | Entry by entry: two or three small reads each |
 | Access cost | `DIRECT`: each member is its own stream |
-| Dependencies | None but archivey. LZW through `zoo_lzw_decoder.py`, in Python; LZH through LHA's `lzh_decoder.py`, or archivey-speedups' `lzh` kernel when it is there |
+| Dependencies | None but archivey. LZW through `zoo_lzw_decoder.py`, and LZH through LHA's `lzh_decoder.py`, both in Python |
 | Encryption | None in the format |
 | Name encoding | Bytes. UTF-8 first, then `fallback_encoding`, then escaped, as in every format |
 | Checksums | A CRC-16 of each type 2 directory entry, checked when it is read; a CRC-16 of each member's data, checked by the read |
@@ -50,6 +50,7 @@ change only together with that page. Behaviour every reader shares is not repeat
 | A directory entry with a wrong tag, a failed CRC-16, a place inside the header, names that run past it or an unusable name raises `CorruptionError`, after the members before it. So does a chain that comes back to an entry it has passed | Only the entry says where the next one is (DR-1, DR-9) |
 | Entries marked deleted count toward `max_members` even when they are left out | A long chain of them would otherwise have no bound (DR-9) |
 | A member read to its end has its data checked against its CRC-16. A match sets `verified` to `Verification.CHECKSUM`, a mismatch raises `CorruptionError` | Bytes that differ from the archive's record must not pass as the member (DR-1) |
+| A set bit after the end of a member's LZW or LZH data, inside its stored size, raises `CorruptionError` once the content is read, though the CRC-16 matches. Zero bits there report nothing | Leftover input in a member is damage, and zeros are the end block and padding `zoo` writes (DR-3) |
 | A non-zero byte after the last byte the directory uses reports `ARCHIVE_TRAILING_DATA` | Something the listing does not account for (DR-3) |
 
 ## 1. Structures
@@ -87,13 +88,14 @@ The last entry has a next offset of 0 and names no member.
   table, 257 at the end. `.Z`'s decoder cannot read it: that one has no end code, starts
   its table one code earlier and pads its codes to groups of eight. About 3 MB/s.
 - **2**, LZH: the layout of LHA's `-lh5-`, which `lzh_decoder.py` reads as it is. Zoo
-  ends it with an empty block. The decoder stops at the member's size, as for LHA, so
-  the empty block is not looked at. A match before the first byte of output copies
-  spaces; no writer makes one, and the CRC-16 refuses the result. About 9 MB/s in
-  Python.
+  ends it with an empty block, 16 zero bits and the padding of its byte. A match before
+  the first byte of output copies spaces; no writer makes one, and the CRC-16 refuses
+  the result. About 9 MB/s, also with archivey-speedups: its `lzh` kernel does not tell
+  where in the input it stopped, which the check below needs.
 
-An LZW member that decodes to more than its size is `CorruptionError`; an LZH one stops
-there.
+A member that decodes to more than its size is `CorruptionError`. So is one with a set
+bit after its end (the LZW end code, or the last LZH block) inside its stored size,
+found by the read past the last byte.
 
 ## 3. Generations and deleted members
 

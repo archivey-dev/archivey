@@ -15,9 +15,7 @@ from archivey_legacy_formats import ZOO, ZooExtra, ZooOptions
 import archivey
 from archivey import ContainerFormat
 from archivey.config import (
-    ArchiveyConfig,
     DecoderLimits,
-    FormatPolicy,
     ListingLimits,
 )
 from archivey.cost import AccessCost, ListingCost
@@ -42,7 +40,6 @@ from archivey.types import (
     CompressionAlgorithm,
     CreateSystem,
     ExtractionStatus,
-    OptionalLibrary,
     Verification,
 )
 from tests.lha_util import crc16
@@ -162,16 +159,6 @@ def test_multiblock_lzw_and_lzh_seeking_and_concurrency() -> None:
             assert s2.read() == expected_lzh[-128:]
 
         assert reader.verify_all().ok
-
-
-def test_the_python_lzh_decoder_reads_the_samples_too() -> None:
-    """With archivey-speedups installed, the other tests run its LZH decoder."""
-    config = ArchiveyConfig(
-        formats=FormatPolicy(exclude_libraries={OptionalLibrary.ARCHIVEY_SPEEDUPS})
-    )
-    with archivey.open_archive(SAMPLES / "multiblock.zoo", config=config) as reader:
-        contents = [reader.read(member) for member in reader.members()]
-    assert contents == list(_expected_multiblock())
 
 
 def test_generations_and_deleted_default_vs_opt_in(tmp_path: Path) -> None:
@@ -774,8 +761,7 @@ def test_hostile_lzh_streams_and_bomb_protection() -> None:
     ):
         r.read("bomb.bin")
 
-    # 5. The same with size 100: the decoder stops at the member's size, and as for
-    # LHA what follows is not looked at.
+    # 5. The same with size 100: the blocks go on after the member's end.
     arc_overrun = build_zoo(
         [
             Entry(
@@ -787,8 +773,32 @@ def test_hostile_lzh_streams_and_bomb_protection() -> None:
             )
         ]
     )
-    with archivey.open_archive(io.BytesIO(arc_overrun)) as r:
-        assert r.read("over.bin") == b"A" * 100
+    with (
+        archivey.open_archive(io.BytesIO(arc_overrun)) as r,
+        pytest.raises(CorruptionError, match="goes on after"),
+    ):
+        r.read("over.bin")
+
+    # A last block with more commands than the member has bytes, all of no bits
+    long_block = _pack_msb(
+        [(200, 16), (0, 5), (0, 5), (0, 9), (ord("A"), 9), (0, 4), (0, 4), (0, 16)]
+    )
+    arc_long = build_zoo(
+        [
+            Entry(
+                name=b"long.bin",
+                data=long_block,
+                method=2,
+                org_size=100,
+                file_crc=crc16(b"A" * 100),
+            )
+        ]
+    )
+    with (
+        archivey.open_archive(io.BytesIO(arc_long)) as r,
+        pytest.raises(CorruptionError, match="goes on after"),
+    ):
+        r.read("long.bin")
 
     # 6. Invalid Huffman table (incomplete code lengths: n=2, len=[2, 2] -> sum 0.5 != 1.0)
     bad_huf = _pack_msb(
@@ -807,6 +817,88 @@ def test_hostile_lzh_streams_and_bomb_protection() -> None:
         pytest.raises(CorruptionError),
     ):
         r.read("h.txt")
+
+
+def _packed(sample: str, name: str) -> bytes:
+    """The stored bytes of a member of a sample."""
+    archive = (SAMPLES / sample).read_bytes()
+    at = archive.index(name.encode()) - 58  # the long name's place in its entry
+    offset = struct.unpack_from("<I", archive, at + 10)[0]
+    stored = struct.unpack_from("<I", archive, at + 24)[0]
+    return archive[offset : offset + stored]
+
+
+@pytest.mark.parametrize("method", [1, 2], ids=["lzw", "lzh"])
+@pytest.mark.parametrize(
+    ("extra", "clean"),
+    [
+        (b"", True),
+        (b"\0", True),
+        (bytes(200_000), True),
+        (b"\x01", False),
+        (b"\x80", False),
+        (b"\0\0\x01\0\0", False),
+        (bytes(200_000) + b"\x01", False),
+    ],
+    ids=["none", "zero", "zeros", "low_bit", "high_bit", "inside_zeros", "far"],
+)
+def test_bytes_after_the_end_of_packed_data(
+    method: int, extra: bytes, clean: bool
+) -> None:
+    """Only zero bytes may follow the end of LZW and LZH data inside a member's stored
+    size (DR-3), though the content and its CRC-16 are right."""
+    name = {1: "lzw_13bit.dat", 2: "lzh_multi.dat"}[method]
+    content = _expected_multiblock()[method - 1]
+    entry = Entry(
+        name=b"a",
+        data=_packed("multiblock.zoo", name) + extra,
+        method=method,
+        org_size=len(content),
+        file_crc=crc16(content),
+    )
+    archive = build_zoo([entry])
+    with archivey.open_archive(io.BytesIO(archive)) as reader:
+        assert reader.verify_all().ok is clean
+        if clean:
+            assert reader.read("a") == content
+            return
+        with pytest.raises(CorruptionError, match="goes on after"):
+            reader.read("a")
+        # The error comes once the content is out, and again on a second read.
+        with reader.open("a") as stream:
+            assert stream.read(len(content) - 1) == content[:-1]
+            for _ in range(2):
+                with pytest.raises(CorruptionError, match="goes on after"):
+                    stream.read()
+
+
+@pytest.mark.parametrize("method", [1, 2], ids=["lzw", "lzh"])
+def test_every_changed_bit_after_the_last_code_is_refused(method: int) -> None:
+    """The end of the data is found to the bit, not to the byte."""
+    # LZW: "A", then the end code. LZH: one block of one command, "A" with no bits.
+    # Each leaves the bits from ``used`` on unset.
+    if method == 1:
+        used, order = 18, "little"
+        packed = (ord("A") | 257 << 9).to_bytes(4, "little")
+    else:
+        used, order = 52, "big"
+        packed = ((1 << 36 | ord("A") << 8) << 20).to_bytes(9, "big")
+    for bit in range(used, 8 * len(packed)):
+        damaged = bytearray(packed)
+        damaged[bit // 8] ^= 1 << (bit % 8) if order == "little" else 0x80 >> bit % 8
+        for data, clean in ((packed, True), (bytes(damaged), False)):
+            entry = Entry(
+                name=b"a", data=data, method=method, org_size=1, file_crc=crc16(b"A")
+            )
+            with archivey.open_archive(io.BytesIO(build_zoo([entry]))) as reader:
+                assert reader.verify_all().ok is clean, bit
+
+
+@pytest.mark.parametrize("extra", [b"", b"\x01"])
+def test_an_empty_lzh_member_is_checked_too(extra: bytes) -> None:
+    entry = Entry(name=b"e", data=b"\0\0" + extra, method=2, org_size=0, file_crc=0)
+    with archivey.open_archive(io.BytesIO(build_zoo([entry]))) as reader:
+        assert reader.verify_all().ok is (not extra)
 
 
 def test_deleted_entry_after_active_one_does_not_replace_it(tmp_path: Path) -> None:

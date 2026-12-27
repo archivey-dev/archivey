@@ -31,7 +31,7 @@ import struct
 import typing
 from collections.abc import Iterator
 from datetime import timedelta, timezone
-from typing import TYPE_CHECKING, NamedTuple
+from typing import TYPE_CHECKING, BinaryIO, NamedTuple
 
 from archivey.cost import ListingCost
 from archivey.diagnostics import DiagnosticCode
@@ -54,7 +54,6 @@ from archivey.formats import (
     ReaderContext,
     ReaderSource,
 )
-from archivey.speedups import LzhFactory
 from archivey.terminal import quoted
 from archivey.types import (
     ArchiveInfoExtra,
@@ -66,8 +65,11 @@ from archivey.types import (
 )
 from archivey_legacy_formats import ZOO, ZooExtra, ZooOptions
 from archivey_legacy_formats.lha import RunningCrc16, crc16
-from archivey_legacy_formats.lzh_decoder import LzhStream, decompressor
+from archivey_legacy_formats.lzh_decoder import LzhDecoder, LzhStream, is_zeros
 from archivey_legacy_formats.zoo_lzw_decoder import ZooLzwStream
+
+if TYPE_CHECKING:
+    from _typeshed import WriteableBuffer
 
 # ``typing.override`` (Python 3.12) where there is one. A format written outside
 # archivey carries the same lines, so the module imports no internal name for it.
@@ -160,9 +162,6 @@ class ZooReader(IndexedReader[_Location]):
         self._context = context
         self._include_deleted = context.options(ZooOptions).include_deleted
         self._crc16 = context.speedup("crc16_arc") or crc16
-        # The decompressor class, looked up at the first member that needs one:
-        # under NATIVE_DECODERS the first lookup may start a decoder child.
-        self._lzh: LzhFactory | None = None
         self._deleted: int | None = None
         self._comment: str | None = None
 
@@ -498,14 +497,37 @@ class ZooReader(IndexedReader[_Location]):
         span = ((offset, end),)
         if method == _LZW:
             return MemberData(ZooLzwStream(view, size), digests=digests, ranges=span)
-        if self._lzh is None:
-            self._lzh = self._context.speedup("lzh") or decompressor
-        return MemberData(
-            LzhStream(view, "-lh5-", size, self._lzh),
-            digests=digests,
-            bounded=True,
-            ranges=span,
-        )
+        # Not ``bounded``: the read past the end is what checks the bytes after it.
+        return MemberData(_ZooLzhStream(view, size), digests=digests, ranges=span)
+
+
+class _ZooLzhStream(LzhStream):
+    """An LZH member's decoded bytes. Zoo ends the data with an empty block, which is
+    all zero bits, and pads it to a byte; any other byte after the last block is damage.
+
+    The decoder is always the Python one: archivey-speedups' ``lzh`` kernel does not
+    tell where in the input it stopped."""
+
+    def __init__(self, view: BinaryIO, size: int) -> None:
+        self._lzh = LzhDecoder("-lh5-", size)
+        # Kept, so that a second read past the end raises again.
+        self._clean = True
+        super().__init__(view, "-lh5-", size, lambda method, size: self._lzh)
+
+    @override
+    def readinto(self, b: WriteableBuffer, /) -> int:
+        count = super().readinto(b)
+        if not count and memoryview(b).nbytes:
+            self._check_rest()
+        return count
+
+    def _check_rest(self) -> None:
+        clean = self._clean and self._lzh.ends_clean()
+        while clean and (data := self._more()) is not None:
+            clean = is_zeros(data)
+        self._clean = clean
+        if not clean:
+            raise CorruptionError("the Zoo LZH data goes on after the member's end")
 
 
 class ZooHandler(IndexedFormatHandler):

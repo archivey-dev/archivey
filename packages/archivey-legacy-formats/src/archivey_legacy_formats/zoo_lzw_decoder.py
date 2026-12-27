@@ -42,7 +42,8 @@ _REFILL = 32
 
 class ZooLzwStream(io.RawIOBase):
     """The decoded bytes of one member of ``size`` bytes, whose stored bytes are
-    ``view``. A member that decodes to more than ``size`` is damaged."""
+    ``view``. A member that decodes to more than ``size`` is damaged, and so is one
+    with anything but zero bits after its end code."""
 
     # close() reads it, even after a failed __init__.
     _view: BinaryIO | None = None
@@ -140,6 +141,18 @@ class ZooLzwStream(io.RawIOBase):
             self._first = entry[0]
         return bytes(out)
 
+    def _check_rest(self) -> None:
+        """Refuse a set bit after the end code. What it finds stays in the buffer, so
+        a second read past the end raises again."""
+        assert self._view is not None
+        rest = self._input[self._input_at :]
+        while not self._bits and rest.count(0) == len(rest):
+            self._input, self._input_at = self._view.read(_READ), 0
+            rest = self._input
+            if not rest:
+                return
+        raise CorruptionError("the Zoo LZW data goes on after its end code")
+
     @override
     def readable(self) -> bool:
         return True
@@ -149,8 +162,9 @@ class ZooLzwStream(io.RawIOBase):
         with memoryview(b) as outer, outer.cast("B") as view:
             if not len(view):
                 return 0
-            if self._out_at >= len(self._out):
+            while self._out_at >= len(self._out):
                 if self._ended:
+                    self._check_rest()
                     return 0
                 self._out = self._decode(min(len(view), _DECODE))
                 self._out_at = 0
