@@ -65,7 +65,6 @@ import functools
 import hashlib
 import io
 import itertools
-import os
 import re
 import subprocess
 import unicodedata
@@ -79,11 +78,7 @@ from typing import Any, BinaryIO, NamedTuple
 
 from archivey.config import ArchiveyConfig, RarDecompressor, RarOptions, SpoolLimits
 from archivey.cost import AccessCost, CostReceipt, ListingCost, StreamCapability
-from archivey.diagnostics import (
-    DiagnosticCode,
-    DigestContext,
-    MemberHeaderDamageContext,
-)
+from archivey.diagnostics import DiagnosticCode
 from archivey.exceptions import (
     ArchiveyError,
     CorruptionError,
@@ -105,7 +100,6 @@ from archivey.internal.backends.rar.crypto import (
     rar5_data_key,
     rar5_hash_key,
 )
-from archivey.internal.backends.rar.detect import validate_rar_main_header
 from archivey.internal.backends.rar.diagnostics import (
     emit_end_block_damaged,
     emit_end_block_missing,
@@ -121,8 +115,6 @@ from archivey.internal.backends.rar.headers import (
     _RAR3_M0,
     _RAR5_XREDIR_REPARSE_POINTS,
     NEED_FIRST_VOLUME_MSG,
-    RAR5_ID,
-    RAR_ID,
     RarArchive,
     RarEncryptionInfo,
     RarMemberInfo,
@@ -191,7 +183,7 @@ from archivey.internal.backends.rar.unrar import (
     decompress_rar3_blob,
     find_rarlab_unrar,
     open_unrar_p,
-    rarlab_unrar_missing,
+    program_path,
     unrar_mask_carries_non_ascii,
     unrar_matches_names_as_windows,
     unrar_plain_name_max,
@@ -200,7 +192,6 @@ from archivey.internal.backends.rar.unrar import (
 from archivey.internal.base_reader import (
     MAX_LINK_TARGET_BYTES,
     BaseArchiveReader,
-    ReadBackend,
     SolidRun,
     pass_has_data,
 )
@@ -208,6 +199,10 @@ from archivey.internal.config import (
     KeyDerivationBudget,
     check_decoder_memory,
     format_options_of,
+)
+from archivey.internal.diagnostic_contexts import (
+    DigestContext,
+    MemberHeaderDamageContext,
 )
 from archivey.internal.diagnostics_collector import DiagnosticCollector
 from archivey.internal.excluded_libraries import as_reported
@@ -299,11 +294,9 @@ from archivey.types import (
     CompressionMethod,
     CreateSystem,
     HashAlgorithm,
-    MagicSignature,
     MemberExtra,
     MemberStreams,
     MemberType,
-    MissingComponent,
     RarExtra,
     SpecialFileType,
 )
@@ -415,15 +408,6 @@ def _rar_member_copy_notes(
             ),
         )
     return (f"{note} {refused}",)
-
-
-def _program_path(value: str | os.PathLike[str] | None) -> str | None:
-    """A config program path as the ``str`` the finders take (the config stores one).
-
-    The fields hold a ``str`` once constructed, but are annotated wider so that passing
-    a ``Path`` type-checks at construction; this narrows the annotation back.
-    """
-    return None if value is None else os.fspath(value)
 
 
 def _resolve_decompressor(
@@ -1880,10 +1864,10 @@ class RarReader(BaseArchiveReader):
         # The data program, with ``AUTO`` resolved once for the life of this reader.
         # ``RarOptions.unrar_path`` / ``unar_path``: the one binary each program
         # may be, or ``None`` to search ``PATH``. Every spawn passes them on.
-        self._unrar_program = _program_path(
+        self._unrar_program = program_path(
             format_options_of(self._config, RarOptions).unrar_path
         )
-        self._unar_program = _program_path(
+        self._unar_program = program_path(
             format_options_of(self._config, RarOptions).unar_path
         )
         self._decompressor = _resolve_decompressor(
@@ -4227,14 +4211,18 @@ class RarReader(BaseArchiveReader):
             end_run()
 
     @override
-    def _pass_member_stream(self, member: ArchiveMember) -> ArchiveStreamImpl:
+    def _pass_member_stream(
+        self,
+        member: ArchiveMember,
+        open_member: Callable[[ArchiveMember], MemberStreamParts] | None = None,
+    ) -> ArchiveStreamImpl:
         """A member in a batch of the nonsolid pass (:meth:`_iter_nonsolid_with_batches`)
         is served from its batch's run, opened on the first read; any other as the base
         pass serves it."""
         batched = self._pass_batched
         if batched is not None and id(member) in batched[0]:
             return self._lazy_member_stream(member, batched[1], register=False)
-        return super()._pass_member_stream(member)
+        return super()._pass_member_stream(member, open_member)
 
     def _whole_copy_fits(self) -> bool:
         """Whether the copy of the whole stream source for ``unrar`` fits the spool
@@ -6619,74 +6607,3 @@ class RarReader(BaseArchiveReader):
         with self._spool.lock:
             self._shared.close()
             self._spool.discard_files()
-
-
-class RarReadBackend(ReadBackend):
-    """Backend factory for RAR archives."""
-
-    FORMATS: tuple[ArchiveFormat, ...] = (ArchiveFormat.RAR,)
-    EXTENSIONS: Mapping[str, ArchiveFormat] = {
-        ".rar": ArchiveFormat.RAR,
-        ".cbr": ArchiveFormat.RAR,
-    }
-    MAGIC: tuple[MagicSignature, ...] = (
-        MagicSignature(0, RAR5_ID, ArchiveFormat.RAR),
-        MagicSignature(0, RAR_ID, ArchiveFormat.RAR),
-    )
-    # Both ids, so the scan resolves RAR4 vs RAR5 by which one comes first rather than
-    # matching their shared `Rar!\x1a\x07` prefix and re-reading to disambiguate.
-    SFX_MAGIC: tuple[MagicSignature, ...] = MAGIC
-    SFX_HIT_VALIDATOR = staticmethod(validate_rar_main_header)
-    SFX_PARSER_SCANS = True
-    SUPPORTS_PASSWORD = True
-    USES_ENCODING = True  # for RAR 1.5-4 names stored as 8-bit bytes
-    # Salvage mode searches past damage for the next header (``rar.search``).
-    SUPPORTS_SALVAGE = True
-    SUPPORTS_STREAMING_NON_SEEKABLE = False
-    NON_SEEKABLE_REASON = (
-        "archivey reads its headers first and then goes back for the data"
-    )
-    OPTIONAL_DEPENDENCY = None
-
-    @classmethod
-    @override
-    def missing_programs(cls, config: ArchiveyConfig) -> tuple[MissingComponent, ...]:
-        # Independent of ``RarOptions.decompressor``: the query answers for the default
-        # ``AUTO``, which uses unrar when one is usable. ``unrar_path`` decides which
-        # binary that is.
-        return rarlab_unrar_missing(
-            _program_path(format_options_of(config, RarOptions).unrar_path)
-        )
-
-    @override
-    def open_read(
-        self,
-        source: ArchiveSource,
-        format: ArchiveFormat,
-        streaming: bool,
-        passwords: _PasswordCandidates | None,
-        encoding: str | None,
-        archive_name: str | None,
-        config: ArchiveyConfig,
-        collector: DiagnosticCollector | None = None,
-        member_streams: MemberStreams = MemberStreams(0),
-        open_site: OpenSite | None = None,
-        start_offset: int = 0,
-        end_offset: int | None = None,
-        program_resources: ProgramResources | None = None,
-    ) -> RarReader:
-        del format
-        return RarReader(
-            source,
-            streaming,
-            passwords,
-            encoding,
-            archive_name,
-            config,
-            collector=collector,
-            member_streams=member_streams,
-            open_site=open_site,
-            start_offset=start_offset,
-            end_offset=end_offset,
-            program_resources=program_resources,
-        )

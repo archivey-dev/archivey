@@ -4,21 +4,28 @@
 which checks each stored digest as the bytes go by, then verifies the symlinks whose
 stored target the pass could not read (:func:`_link_needs_verification`). The summary
 counts members that passed, failed, were not tested, and were read without a digest
-to check them against; any of the last three makes the exit code 1.
+to check them against, and the signs of damage that failed no check, such as a TAR's
+missing end marker; any but the first makes the exit code 1.
 """
 
 from __future__ import annotations
 
 import sys
-from collections.abc import Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import BinaryIO, TextIO, cast
 
 from archivey import ArchiveReader
-from archivey.cli.common import open_for_cli, outer_format_for
+from archivey.cli.common import open_for_cli, outer_format_for, salvage_finds
 from archivey.cli.exit_codes import EXIT_FAIL, EXIT_OK
 from archivey.cli.filters import MemberSelection
 from archivey.cli.format import escape_member_name, format_error_detail
+from archivey.cli.json_output import (
+    diagnostic_records,
+    error_record,
+    member_record,
+    write_json_line,
+)
 from archivey.cli.logging_config import cli_opens_members
 from archivey.cli.member_reads import (
     PassProgress,
@@ -30,7 +37,7 @@ from archivey.cli.member_reads import (
 from archivey.cli.password import resolve_password
 from archivey.cli.progress import ProgressCallback, make_progress_callback
 from archivey.config import ArchiveyConfig, PasswordInput
-from archivey.diagnostics import DiagnosticCode
+from archivey.diagnostics import DiagnosticCode, DiagnosticGroup
 from archivey.exceptions import (
     ArchiveyUsageError,
     LinkTargetNotFoundError,
@@ -49,6 +56,28 @@ _UNVERIFIED_CODES = (
     DiagnosticCode.ENCRYPTED_MEMBER_UNVERIFIED,
 )
 
+# Codes saying the archive is damaged or possibly incomplete, though no member failed.
+# ``VerifyReport.ok`` is false for them too. Two are judged elsewhere: an unchecked
+# digest above, and a link without a target by ``_link_needs_verification``, which fails
+# it unless the archive never recorded one.
+_DAMAGE_CODES = tuple(
+    code
+    for code in DiagnosticCode
+    if code.group is DiagnosticGroup.DAMAGE
+    and code not in _UNVERIFIED_CODES
+    and code is not DiagnosticCode.SYMLINK_TARGET_UNAVAILABLE
+)
+
+
+# Prints what became of one member under ``--json``: its status and its error's record.
+_Record = Callable[[ArchiveMember, str, Mapping[str, object] | None], None]
+
+
+def _no_record(
+    member: ArchiveMember, status: str, error: Mapping[str, object] | None
+) -> None:
+    """The :data:`_Record` of a run without ``--json``."""
+
 
 def run_test(
     *,
@@ -62,11 +91,17 @@ def run_test(
     config: ArchiveyConfig | None = None,
     hide_progress: bool = False,
     outer: bool = False,
+    json_lines: bool = False,
+    stdin: BinaryIO | None = None,
     out: TextIO | None = None,
     err: TextIO | None = None,
 ) -> int:
-    """Run ``archivey test`` and return its exit code. Every line goes to ``err``."""
-    del out  # test writes summaries to stderr only
+    """Run ``archivey test`` and return its exit code.
+
+    Every line goes to ``err``. ``json_lines`` adds JSON on ``out``: an object for each
+    selected member, then one with the summary.
+    """
+    out = out if out is not None else sys.stdout
     err = err if err is not None else sys.stderr
     pwd: PasswordInput = resolve_password(password)
     selection = MemberSelection(patterns, exclude, exact=exact)
@@ -75,7 +110,9 @@ def run_test(
     # --outer tests the compression layer alone, as gzip -t does: the one member is
     # the whole decompressed stream, checked against the codec's own trailer.
     fmt = (
-        outer_format_for(archive, patterns, exclude, config=config, verb="test")
+        outer_format_for(
+            archive, patterns, exclude, stdin=stdin, config=config, verb="test"
+        )
         if outer
         else None
     )
@@ -85,16 +122,31 @@ def run_test(
     if on_progress is not None:
         # Every stderr line clears the status line and the bar first.
         err = on_progress.guard(err)
+        out = on_progress.guard_output(out)
+    found, note_found = salvage_finds()
+
+    def print_record(
+        member: ArchiveMember, status: str, error: Mapping[str, object] | None
+    ) -> None:
+        line = member_record(member, found=found)
+        line["status"] = status
+        line["error"] = error
+        write_json_line(line, out)
+
+    record: _Record = print_record if json_lines else _no_record
     with open_for_cli(
         archive,
         password=pwd,
         track_io=track_io,
         config=config,
+        stdin=stdin,
         err=err,
         format=fmt,
         # The reads of the archive's file: a status line until the first member, and
         # the bar's position when the members' total size is unknown.
         progress=on_progress,
+        on_diagnostic=note_found,
+        reopens=True,
     ) as reader:
         indexed = reader.members_report_if_available()
         total_bytes: int | None = None
@@ -115,6 +167,7 @@ def run_test(
                 selection,
                 progress=progress,
                 on_progress=on_progress,
+                record=record,
                 verbose=verbose,
                 err=err,
             )
@@ -131,7 +184,9 @@ def run_test(
         for link in result.links:
             if _link_needs_verification(link):
                 unverified.append(link)
-            elif verbose:
+                continue
+            record(link, "no_data", None)
+            if verbose:
                 print(f"skip {escape_member_name(link.name)}", file=err)
         if members_total is not None:
             members_total += len(unverified)
@@ -142,7 +197,11 @@ def run_test(
         # ``_verify_links`` catches so the link counts as a FAIL instead of ending the
         # run with a traceback.
         links_failed = _verify_links(
-            cast(ArchiveReader, reader), unverified, verbose=verbose, err=err
+            cast(ArchiveReader, reader),
+            unverified,
+            record=record,
+            verbose=verbose,
+            err=err,
         )
         failed = result.failed + links_failed
         ok = result.ok + len(unverified) - links_failed
@@ -159,26 +218,54 @@ def run_test(
             return EXIT_FAIL
 
         # Read before the reader closes; each such diagnostic was already logged with
-        # its reason, so the summary only counts them.
-        counts = reader.diagnostics.counts
+        # its reason, so the summary only counts them. ``counts`` includes the codes the
+        # policy ignores, which are left out here as ``VerifyReport.ok`` leaves them
+        # out.
+        diagnostics = reader.diagnostics
+        ignored = (config or ArchiveyConfig()).diagnostic_policy.ignore
+        counts = {
+            code: count
+            for code, count in diagnostics.counts.items()
+            if code not in ignored
+        }
         not_verified = sum(counts.get(code, 0) for code in _UNVERIFIED_CODES)
+        damage_signs = sum(counts.get(code, 0) for code in _DAMAGE_CODES)
         if result.untested_dirs and members_total is None:
             # No index counted them in advance: count the skipped directories here,
             # so they show as not tested either way.
             members_total = ok + failed + result.untested_dirs
 
+    # An untested remainder or an unchecked digest is an incomplete verification, and a
+    # sign of damage means the archive may not be whole.
+    not_tested = _not_tested(ok=ok, failed=failed, members_total=members_total)
+    clean = not (failed or not_tested or not_verified or damage_signs)
+    if json_lines:
+        write_json_line(
+            {
+                "summary": {
+                    "ok": clean,
+                    "passed": ok,
+                    "failed": failed,
+                    "not_tested": not_tested,
+                    "not_verified": not_verified,
+                    "damage_signs": damage_signs,
+                    "error": result.stop,
+                    "diagnostics": diagnostic_records(diagnostics.retained),
+                }
+            },
+            out,
+        )
     print(
         _test_summary(
             ok=ok,
             failed=failed,
             members_total=members_total,
             not_verified=not_verified,
+            damage_signs=damage_signs,
         ),
         file=err,
     )
-    # An untested remainder or an unchecked digest is an incomplete verification.
-    not_tested = _not_tested(ok=ok, failed=failed, members_total=members_total)
-    return EXIT_FAIL if failed or not_tested or not_verified else EXIT_OK
+    return EXIT_OK if clean else EXIT_FAIL
 
 
 @dataclass
@@ -191,6 +278,8 @@ class _PassResult:
     untested_dirs: int = 0
     # The pass raised, so later members were never offered.
     ended_early: bool = False
+    # The record of the error it raised, for ``--json``.
+    stop: Mapping[str, object] | None = None
     # Links whose target the pass had not read when it yielded them.
     links: list[ArchiveMember] = field(default_factory=list)
 
@@ -201,6 +290,7 @@ def _run_pass(
     *,
     progress: PassProgress,
     on_progress: ProgressCallback | None,
+    record: _Record,
     verbose: bool,
     err: TextIO,
 ) -> _PassResult:
@@ -237,6 +327,7 @@ def _run_pass(
                 raise
             except fault_types() as exc:
                 result.ended_early = True
+                result.stop = error_record(exc)
                 if member_error is None:
                     result.failed += 1
                     print(f"FAIL: {format_error_detail(exc)}", file=err)
@@ -261,6 +352,7 @@ def _run_pass(
                 # read from a pipe, whose size arrives after its data. Left
                 # out of the counts. A directory that declares data gets a
                 # stream and is read like a file, as `unzip -t` tests it.
+                record(member, "no_data", None)
                 if verbose:
                     print(f"skip {escape_member_name(member.name)}", file=err)
                 continue
@@ -270,6 +362,7 @@ def _run_pass(
                 result,
                 progress=progress,
                 on_progress=on_progress,
+                record=record,
                 verbose=verbose,
                 err=err,
             )
@@ -282,6 +375,7 @@ def _test_member(
     *,
     progress: PassProgress,
     on_progress: ProgressCallback | None,
+    record: _Record,
     verbose: bool,
     err: TextIO,
 ) -> BaseException | None:
@@ -312,9 +406,12 @@ def _test_member(
             # a second count.
             result.untested_dirs += 1
             verdict = "skip"
+            status = "not_tested"
         else:
             result.failed += 1
             verdict = "FAIL"
+            status = "failed"
+        record(member, status, error_record(exc))
         print(
             f"{verdict} {escape_member_name(member.name)}: {format_error_detail(exc)}",
             file=err,
@@ -324,6 +421,7 @@ def _test_member(
     # the ``try``: an OSError from either fails the member, and a member is counted
     # only once, OK or failed.
     result.ok += 1
+    record(member, "ok", None)
     return None
 
 
@@ -331,6 +429,7 @@ def _verify_links(
     reader: ArchiveReader,
     links: Sequence[ArchiveMember],
     *,
+    record: _Record,
     verbose: bool,
     err: TextIO,
 ) -> int:
@@ -347,11 +446,13 @@ def _verify_links(
             raise
         except (ArchiveyUsageError, *fault_types()) as exc:
             failed += 1
+            record(link, "failed", error_record(exc))
             print(
                 f"FAIL {escape_member_name(link.name)}: {format_error_detail(exc)}",
                 file=err,
             )
         else:
+            record(link, "ok", None)
             if verbose:
                 print(f"OK   {escape_member_name(link.name)}", file=err)
     return failed
@@ -419,10 +520,15 @@ def _not_tested(*, ok: int, failed: int, members_total: int | None) -> int:
 
 
 def _test_summary(
-    *, ok: int, failed: int, members_total: int | None, not_verified: int = 0
+    *,
+    ok: int,
+    failed: int,
+    members_total: int | None,
+    not_verified: int = 0,
+    damage_signs: int = 0,
 ) -> str:
-    """Format the quiet test summary, with the untested remainder and the unchecked
-    digests when there are any.
+    """Format the quiet test summary, with the untested remainder, the unchecked
+    digests and the signs of damage when there are any.
     """
     summary = f"{ok} OK, {failed} failed"
     not_tested = _not_tested(ok=ok, failed=failed, members_total=members_total)
@@ -430,4 +536,6 @@ def _test_summary(
         summary += f", {not_tested} not tested"
     if not_verified:
         summary += f", {not_verified} not verified"
+    if damage_signs:
+        summary += f", {damage_signs} sign{'s' if damage_signs != 1 else ''} of damage"
     return summary

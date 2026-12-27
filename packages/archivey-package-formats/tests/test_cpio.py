@@ -35,12 +35,13 @@ from archivey import (
     detect_format,
     open_archive,
 )
-from archivey.diagnostics import (
+from archivey.diagnostics import DiagnosticCode
+from archivey.formats import (
     ArchiveEofContext,
-    DiagnosticCode,
+    ForwardStream,
+    SequentialReader,
     SpecialFileDataContext,
 )
-from archivey.formats import ForwardStream, SequentialReader
 from archivey.internal.listing_limits import member_metadata_bytes
 from tests.conftest import requires, requires_zstd, zstd_backend
 from tests.cpio_samples import (

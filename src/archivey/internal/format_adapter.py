@@ -60,8 +60,7 @@ from archivey.detection_cost import BALANCED_BUDGET
 from archivey.diagnostics import (
     DiagnosticCode,
     DiagnosticContext,
-    SalvageScanContext,
-    validate_code_context,
+    _validate_code_context,
 )
 from archivey.exceptions import (
     ArchiveyError,
@@ -93,6 +92,7 @@ from archivey.formats import (
     ReaderArchiveInfo,
     ReaderContext,
     ReaderSource,
+    ReadStream,
     SequentialFormatHandler,
     SequentialReader,
     _TakenBytes,
@@ -116,6 +116,7 @@ from archivey.internal.config import (
 )
 from archivey.internal.dataclass_copy import copy_with
 from archivey.internal.detection import INNER_CONTAINER_PROBE_BYTES
+from archivey.internal.diagnostic_contexts import SalvageScanContext
 from archivey.internal.diagnostics_collector import DiagnosticCollector
 from archivey.internal.discovery import PluginRefusedError
 from archivey.internal.format_args import (
@@ -175,6 +176,7 @@ from archivey.internal.streams.codecs import (
 )
 from archivey.internal.streams.codecs.registry import save_codec_state
 from archivey.internal.streams.decompressor_stream import StreamChecksumError
+from archivey.internal.streams.helper_streams import PrefixedStream
 from archivey.internal.streams.kept_errors import KeptError
 from archivey.internal.streams.read_hints import mark_read_span, read_span_hint
 from archivey.internal.streams.readahead import ReadAheadStream
@@ -248,6 +250,11 @@ def _type_reads_full(cls: type) -> bool:
     # A buffered stream from the ``io`` module itself only: a plugin's own
     # ``BufferedIOBase`` subclass inherits no promise about the ``read`` it wrote.
     module = cls.__module__
+    # Two of archivey's own do not read full: a ``ReadStream`` is a base for a plugin's
+    # raw stream (a ``WrapperStream`` used as it is reads what its inner one does), and
+    # a ``prefixed_stream()`` hands on one read of its source at a time.
+    if issubclass(cls, (ReadStream, PrefixedStream)):
+        return False
     return module.startswith("archivey.") or (
         module in _STDLIB_IO_MODULES and issubclass(cls, io.BufferedIOBase)
     )
@@ -908,7 +915,7 @@ class _PluginAdapter(BaseArchiveReader):
                 "ReaderContext.link_target_unavailable()"
             )
         try:
-            validate_code_context(code, details)
+            _validate_code_context(code, details)
         except ValueError as exc:
             raise self._plugin_error(f"ReaderContext.report(): {exc}") from None
         if self._walk_step == _REWALK and getattr(
@@ -958,9 +965,10 @@ class _PluginAdapter(BaseArchiveReader):
         """Emit one diagnostic, filling in the archive name and member id where the
         plugin left them ``None``."""
         fill: dict[str, object] = {}
-        if getattr(details, "archive_name", "") is None:
+        own = vars(details)  # without the shared fields this kind of context lacks
+        if own.get("archive_name", "") is None:
             fill["archive_name"] = self._archive_name
-        if getattr(details, "member_id", "") is None and member_id is not None:
+        if own.get("member_id", "") is None and member_id is not None:
             fill["member_id"] = member_id
         self._diagnostics_collector.emit(
             code=code,
@@ -1414,7 +1422,7 @@ class _PluginAdapter(BaseArchiveReader):
         ):
             reader = backend_cls().open_read(
                 ArchiveSource.for_stream(
-                    cast(BinaryIO, _Primed(head, data))
+                    cast(BinaryIO, PrefixedStream(head, data))
                     if head and not seekable
                     else data,
                     # The view's length is a fact: the outer source holds its bytes.
@@ -2159,41 +2167,6 @@ def _outer_copy(member: ArchiveMember) -> ArchiveMember:
     return copy
 
 
-class _Primed(io.RawIOBase):
-    """``data`` with ``head``, its first bytes, read already, in front of it.
-
-    Closing it leaves ``data`` open, as ``ArchiveSource.for_stream`` leaves a stream
-    it did not open."""
-
-    def __init__(self, head: bytes, data: BinaryIO) -> None:
-        super().__init__()
-        self._head = head
-        self._data = data
-
-    @override
-    def readable(self) -> bool:
-        return True
-
-    @override
-    def readinto(self, buffer: Any) -> int:
-        # Both views are released before the return: ``RawIOBase.read`` resizes
-        # ``buffer`` next, which PyPy refuses while a dropped view waits for a collection.
-        with memoryview(buffer) as outer, outer.cast("B") as view:
-            head = self._head
-            if head:
-                n = min(len(view), len(head))
-                view[:n] = head[:n]
-                self._head = head[n:]
-                return n
-            # One read of the source's own, as a raw stream does it: a buffered
-            # ``read(n)`` loops until ``n`` bytes or the end, and so reaches a cut
-            # payload's missing end before the bytes ahead of it have been handed on.
-            read = getattr(self._data, "read1", self._data.read)
-            got = read(len(view)) or b""
-            view[: len(got)] = got
-            return len(got)
-
-
 class SpanningCheck:
     """A check over the data of several members that the reader runs itself,
     such as a makeself payload's MD5, which covers every file of the TAR in it.
@@ -2607,8 +2580,8 @@ def _with_fields(
     details: DiagnosticContext, fields: Mapping[str, object]
 ) -> DiagnosticContext:
     """``details`` with ``fields`` replaced: only fields the caller checked
-    ``details`` has (``getattr``). ``DiagnosticContext`` is a union of dataclasses,
-    some without those fields, so ``replace`` is called on it as ``Any``."""
+    ``details`` has. ``DiagnosticContext`` is the base of dataclasses and no dataclass
+    itself, so ``replace`` is called on it as ``Any``."""
     if not fields:
         return details
     return cast(DiagnosticContext, replace(cast(Any, details), **fields))
@@ -5752,6 +5725,5 @@ def registration_scope() -> Generator[None]:
         restore_registry()
         restore_codecs()
         restore_packages()
-        registry.codecs_changed()
         format_args._plugin_spellings.clear()
         format_args._plugin_spellings.update(spellings)

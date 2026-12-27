@@ -90,20 +90,7 @@ from archivey.cost import (
     ListingCost,
     StreamCapability,
 )
-from archivey.diagnostics import (
-    ArchiveEofContext,
-    ArchiveStructureContext,
-    DiagnosticCode,
-    DigestContext,
-    HeaderAmbiguityContext,
-    LocalHeaderContext,
-    MemberHeaderRecordContext,
-    OffsetWrapContext,
-    ReaderDisagreementContext,
-    SalvageScanContext,
-    SizeWrapContext,
-    raw_name_to_base64,
-)
+from archivey.diagnostics import DiagnosticCode
 from archivey.exceptions import (
     ArchiveyError,
     ArchiveyUsageError,
@@ -131,7 +118,6 @@ from archivey.internal.backends.zip.detect import (
     LOCAL_HEADER_SIZE,
     ZIP_LONE_PART_MSG,
     is_zip_split_segment_name,
-    validate_zip_local_header,
 )
 from archivey.internal.backends.zip.extras import (
     _NO_OWNER,
@@ -187,6 +173,7 @@ from archivey.internal.backends.zip.methods import (
     _ZIP_MASK_USE_DATA_DESCRIPTOR,
     _ZIP_MASK_UTF8,
     _ZIP_METHOD_CODECS,
+    DEFLATE_GROWTH,
     SMALL_MEMBER_MAX,
     inflate_whole,
 )
@@ -254,13 +241,25 @@ from archivey.internal.backends.zip.zipcrypto import (
 )
 from archivey.internal.base_reader import (
     BaseArchiveReader,
-    ReadBackend,
 )
 from archivey.internal.config import (
     StreamConfig,
     stream_config_from_archivey,
 )
 from archivey.internal.dataclass_copy import copy_with
+from archivey.internal.diagnostic_contexts import (
+    ArchiveEofContext,
+    ArchiveStructureContext,
+    DigestContext,
+    HeaderAmbiguityContext,
+    LocalHeaderContext,
+    MemberHeaderRecordContext,
+    OffsetWrapContext,
+    ReaderDisagreementContext,
+    SalvageScanContext,
+    SizeWrapContext,
+    raw_name_to_base64,
+)
 from archivey.internal.diagnostics_collector import DiagnosticCollector
 from archivey.internal.format_provenance import confirm_format, format_confirmed
 from archivey.internal.hashing import crc32_digest
@@ -340,7 +339,6 @@ from archivey.types import (
     CompressionMethod,
     CreateSystem,
     HashAlgorithm,
-    MagicSignature,
     MemberExtra,
     MemberStreams,
     MemberType,
@@ -5213,11 +5211,8 @@ class ZipReader(BaseArchiveReader):
         loc = member._raw
         if (
             type(loc) is not _ZipLocator
-            or loc.method not in (_METHOD_STORED, _METHOD_DEFLATE)
-            or not 0 <= loc.compressed_size <= SMALL_MEMBER_MAX
-            or not 0 <= loc.file_size <= SMALL_MEMBER_MAX
+            or not _reads_in_one_step(loc)
             or loc.file_size != member.size
-            or loc.size_unknown is not None
             or loc.flags & ~_PLAIN_FLAGS
             or loc.header_offset < 0
             # No CRC-32 to check, which the ordinary open reports.
@@ -5235,6 +5230,10 @@ class ZipReader(BaseArchiveReader):
             fp = self._fp
             if fp is None:
                 return None
+            # The ordinary open reads the data of a member of this size, too
+            # (:meth:`_speculative_small_member`).
+            in_open = loc.file_size <= SMALL_MEMBER_MAX
+            raw = b""
             try:
                 fp.seek(start)
                 fixed = fp.read(LOCAL_HEADER_SIZE)
@@ -5263,11 +5262,12 @@ class ZipReader(BaseArchiveReader):
                     or _UNICODE_PATH_TAG in names[name_len:]
                 ):
                     return None
-                # The ordinary open reads the data of a member of this size, too
-                # (:meth:`_speculative_small_member`).
-                raw = fp.read(loc.compressed_size)
+                if in_open:
+                    raw = fp.read(loc.compressed_size)
             except Exception as exc:
                 raise SmallMemberOpenError(exc) from exc
+            if not in_open:
+                raw = fp.read(loc.compressed_size)
         if len(raw) < loc.compressed_size:
             return None
         data = inflate_whole(raw, method, loc.file_size)
@@ -5296,13 +5296,14 @@ class ZipReader(BaseArchiveReader):
         most ``SMALL_MEMBER_MAX`` bytes.
 
         Called after :meth:`_with_local_method`, so the local header has been read,
-        checked and reported, and ``loc`` carries its data start and method.
+        checked and reported, and ``loc`` carries its data start and method. The quick
+        header check of :meth:`_small_member_data` does not serve here: it leaves a
+        header with ZIP64 sizes or a Unicode path field to the ordinary check, which
+        then reads the header again.
         """
         if (
-            loc.method not in (_METHOD_STORED, _METHOD_DEFLATE)
-            or not 0 <= loc.compressed_size <= SMALL_MEMBER_MAX
-            or not 0 <= loc.file_size <= SMALL_MEMBER_MAX
-            or loc.size_unknown is not None
+            loc.file_size > SMALL_MEMBER_MAX
+            or not _reads_in_one_step(loc)
             or loc.data_start is None
             or self._seek_declared()
             # A caller that asked for rapidgzip by name gets it, or the error that
@@ -5390,6 +5391,18 @@ class ZipReader(BaseArchiveReader):
             fp.close()
 
 
+def _reads_in_one_step(loc: _ZipLocator) -> bool:
+    """Whether the data of ``loc`` can be read and decoded in one step. The caller
+    bounds the size of the file."""
+    return (
+        loc.method in (_METHOD_STORED, _METHOD_DEFLATE)
+        # Data that does not compress grows a little.
+        and 0 <= loc.compressed_size <= loc.file_size + DEFLATE_GROWTH
+        and loc.file_size >= 0
+        and loc.size_unknown is None
+    )
+
+
 def _crc_is_digest(
     member_type: MemberType, file_size: int, crc: int, aes: WinZipAesInfo | None
 ) -> bool:
@@ -5416,80 +5429,3 @@ def _sequential_accelerator(mode: AcceleratorMode) -> AcceleratorMode:
     cost grows with the square of the member size.
     """
     return AcceleratorMode.OFF if mode is AcceleratorMode.AUTO else mode
-
-
-class ZipReadBackend(ReadBackend):
-    """Backend factory for ZIP archives."""
-
-    FORMATS: tuple[ArchiveFormat, ...] = (ArchiveFormat.ZIP,)
-    EXTENSIONS: Mapping[str, ArchiveFormat] = {
-        ".zip": ArchiveFormat.ZIP,
-        ".jar": ArchiveFormat.ZIP,
-        ".pyz": ArchiveFormat.ZIP,
-        ".whl": ArchiveFormat.ZIP,
-        ".apk": ArchiveFormat.ZIP,
-        ".cbz": ArchiveFormat.ZIP,
-    }
-    MAGIC: tuple[MagicSignature, ...] = (
-        MagicSignature(
-            0, b"\x50\x4b\x03\x04", ArchiveFormat.ZIP
-        ),  # standard local header
-        MagicSignature(
-            0, b"\x50\x4b\x05\x06", ArchiveFormat.ZIP
-        ),  # empty archive (EOCD)
-        MagicSignature(0, b"\x50\x4b\x07\x08", ArchiveFormat.ZIP),  # spanned marker
-        # APPNOTE 8.5.4: PKZIP may write PK00 ahead of the first local header of a set
-        # that ended up as one segment. 7-Zip and unzip read it as an ordinary ZIP.
-        MagicSignature(0, b"PK00PK\x03\x04", ArchiveFormat.ZIP),
-    )
-    # Local header only. The no-span marker needs no needle of its own: the local-header
-    # search finds it at offset 4. The other two ZIP magics are not useful search
-    # targets inside a stub window: PK\x05\x06 would precede a local header only for an
-    # empty archive, and PK\x07\x08 is the spanning marker (7-Zip's -sfx -v keeps the
-    # stub as a standalone executable, not concatenated with the volumes). Neither
-    # carries fields SFX_HIT_VALIDATOR can cheaply confirm — see formats/zip.md §2.1.
-    SFX_MAGIC: tuple[MagicSignature, ...] = (
-        MagicSignature(0, b"\x50\x4b\x03\x04", ArchiveFormat.ZIP),
-    )
-    SFX_HIT_VALIDATOR = staticmethod(validate_zip_local_header)
-    # The directory, which gives the members' names and sizes, comes last.
-    SUPPORTS_STREAMING_NON_SEEKABLE = False
-    NON_SEEKABLE_REASON = "its index is at the end of the file"
-    # Searches the bytes nothing listed accounts for (``zip.salvage``).
-    SUPPORTS_SALVAGE = True
-    SUPPORTS_PASSWORD = True  # per-member ZipCrypto/AES encryption
-    USES_ENCODING = True  # decodes unflagged names that are not valid UTF-8
-
-    @override
-    def open_read(
-        self,
-        source: ArchiveSource,
-        format: ArchiveFormat,
-        streaming: bool,
-        passwords: _PasswordCandidates | None,
-        encoding: str | None,
-        archive_name: str | None,
-        config: ArchiveyConfig,
-        collector: DiagnosticCollector | None = None,
-        member_streams: MemberStreams = MemberStreams(0),
-        open_site: OpenSite | None = None,
-        start_offset: int = 0,
-        end_offset: int | None = None,
-        program_resources: ProgramResources | None = None,
-    ) -> ZipReader:
-        # `format` is always ZIP here (single-format backend); accepted for the uniform
-        # ReadBackend signature.
-        return ZipReader(
-            source,
-            streaming,
-            passwords,
-            encoding,
-            archive_name,
-            config,
-            collector=collector,
-            member_streams=member_streams,
-            open_site=open_site,
-            start_offset=start_offset,
-            end_offset=end_offset,
-            program_resources=program_resources,
-        )

@@ -13,6 +13,7 @@ import io
 import threading
 from collections.abc import Callable, Iterator
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -515,18 +516,18 @@ def test_a_stream_close_from_a_callback_inside_open_raises(gated: Path) -> None:
 def test_reader_read_overtaken_after_its_open_raises_the_closed_error(
     gated: Path, concurrent: bool, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """``reader.read()`` whose reader closes between its ``open()`` and its read
+    """``reader.read()`` whose reader closes between its open and its read
     raises the reader's closed error naming ``read()``, not the stream's
     closed-file ``ValueError``."""
     reader = open_archive(gated, concurrent_operations=concurrent)
-    real_open = reader.open
+    real_open = reader._open_public  # type: ignore[attr-defined]
 
-    def open_then_close(member: object) -> object:
-        stream = real_open(member)  # type: ignore[arg-type]
+    def open_then_close(member: object, **options: Any) -> object:
+        stream = real_open(member, **options)
         reader.close()
         return stream
 
-    monkeypatch.setattr(reader, "open", open_then_close)
+    monkeypatch.setattr(reader, "_open_public", open_then_close)
     with pytest.raises(ArchiveyUsageError, match=r"read\(\) is not available"):
         reader.read("docs/a.txt")
 

@@ -77,19 +77,7 @@ from archivey.cost import (
     ListingCost,
     StreamCapability,
 )
-from archivey.diagnostics import (
-    ArchiveEofContext,
-    DiagnosticCode,
-    DigestContext,
-    DirectoryDataContext,
-    HeaderAmbiguityContext,
-    LinkDataContext,
-    MemberHeaderDamageContext,
-    MemberHeaderRecordContext,
-    ReaderDisagreementContext,
-    SalvageScanContext,
-    UnknownMemberTypeContext,
-)
+from archivey.diagnostics import DiagnosticCode
 from archivey.exceptions import (
     ArchiveyError,
     CorruptionError,
@@ -114,17 +102,26 @@ from archivey.internal.backends.tar.parser import (
     TarSpan,
     TarWalker,
     shown_value,
-    starts_with_header,
     tar_header_search,
     validate_sparse_map,
 )
 from archivey.internal.base_reader import (
     STREAMS_WITH_CHECKSUM,
     BaseArchiveReader,
-    ReadBackend,
-    open_at_script_payload,
 )
 from archivey.internal.callback_scope import is_own_refusal
+from archivey.internal.diagnostic_contexts import (
+    ArchiveEofContext,
+    DigestContext,
+    DirectoryDataContext,
+    HeaderAmbiguityContext,
+    LinkDataContext,
+    MemberHeaderDamageContext,
+    MemberHeaderRecordContext,
+    ReaderDisagreementContext,
+    SalvageScanContext,
+    UnknownMemberTypeContext,
+)
 from archivey.internal.diagnostics_collector import DiagnosticCollector
 from archivey.internal.listing_limits import TEXT_ENTRY_BYTES, metadata_limit_error
 from archivey.internal.logs import (
@@ -133,7 +130,6 @@ from archivey.internal.logs import (
 )
 from archivey.internal.name_encoding import NameFallback
 from archivey.internal.naming import (
-    COMPRESSED_TAR_SHORT_SUFFIXES,
     emit_member_name_normalized,
     normalize_member_name,
 )
@@ -141,7 +137,6 @@ from archivey.internal.nesting import NestDraws
 from archivey.internal.open_site import OpenSite
 from archivey.internal.overrides import override
 from archivey.internal.password import _PasswordCandidates
-from archivey.internal.pe_resources import ProgramResources
 from archivey.internal.salvage import ARCHIVE_LAYER, noting_search_limit
 from archivey.internal.salvage_segments import SalvageSegments, counts_exactly
 from archivey.internal.source import ArchiveSource
@@ -186,8 +181,6 @@ from archivey.types import (
     ArchiveMember,
     CompressionAlgorithm,
     CompressionMethod,
-    ContainerFormat,
-    MagicSignature,
     MemberExtra,
     MemberStreams,
     MemberType,
@@ -339,20 +332,6 @@ def _declared_span_end(span: TarSpan) -> int:
     there: a ``NO_DATA`` typeflag's ``data_offset`` is the block after its header and
     its ``stored_size`` is 0, so the span is measured from the declared ``size``."""
     return span.data_offset + (span.size + BLOCKSIZE - 1) // BLOCKSIZE * BLOCKSIZE
-
-
-# TAR's own extensions. Its pair with each single-file codec (``.tar.gz``, ``.tar.lz``,
-# ``.tar.brotli``) the registry makes from ``PAIR_EXTENSIONS`` and the codecs, so a
-# codec registered later has one too; the short aliases (``.tgz``) and ``.cbt``
-# (comic-book TAR) are listed here.
-_TAR_EXTENSIONS: dict[str, ArchiveFormat] = {
-    ".tar": ArchiveFormat.TAR,
-    ".cbt": ArchiveFormat.TAR,
-    **{
-        suffix: ArchiveFormat(ContainerFormat.TAR, stream)
-        for suffix, stream in COMPRESSED_TAR_SHORT_SUFFIXES.items()
-    },
-}
 
 
 # Shared across FILE/HARDLINK members — avoid per-member CompressionMethod construction.
@@ -3934,68 +3913,3 @@ class TarReader(BaseArchiveReader):
         # concurrent member read never runs on a stream being closed.
         with self._handle_guard():
             self._release_owned_stream()
-
-
-class TarReadBackend(ReadBackend):
-    """Backend factory for TAR archives (plain and compressed)."""
-
-    FORMATS: tuple[ArchiveFormat, ...] = (ArchiveFormat.TAR,)
-    # TAR inside each single-file compression stream: TAR_GZ, TAR_XZ, and so on.
-    STREAM_PAIRS = True
-    PAIR_EXTENSIONS = (".tar",)
-    EXTENSIONS: Mapping[str, ArchiveFormat] = _TAR_EXTENSIONS
-    # Plain tar is recognized by the POSIX/GNU "ustar" magic at offset 257. Compressed tars
-    # carry only their outer codec's magic; detection's inner-container probe (see
-    # internal/detection.py) decompresses a prefix and finds this same signature, as
-    # INNER_MAGIC, to report TAR_GZ etc.
-    MAGIC: tuple[MagicSignature, ...] = (
-        MagicSignature(257, b"ustar", ArchiveFormat.TAR),
-    )
-    INNER_MAGIC: tuple[MagicSignature, ...] = MAGIC
-    # A v7 tar (``tar --format=v7``, old bsdtar, star) has no magic. Its first header's
-    # checksum identifies it instead, as ``tarfile.is_tarfile`` and GNU tar take it.
-    HEADER_CHECKS: tuple[tuple[ArchiveFormat, Callable[[bytes], bool]], ...] = (
-        (ArchiveFormat.TAR, starts_with_header),
-    )
-    # TAR is walkable front-to-back, so open_pipe() works on a non-seekable source
-    # (random access always needs a seekable one — that side is format-independent).
-    SUPPORTS_STREAMING_NON_SEEKABLE = True
-    # Salvage mode searches past damage for the next header (TarWalker.salvage_search).
-    SUPPORTS_SALVAGE = True
-    USES_ENCODING = True  # the fallback codec for names that are not valid UTF-8
-
-    @override
-    def open_read(
-        self,
-        source: ArchiveSource,
-        format: ArchiveFormat,
-        streaming: bool,
-        passwords: _PasswordCandidates | None,
-        encoding: str | None,
-        archive_name: str | None,
-        config: ArchiveyConfig,
-        collector: DiagnosticCollector | None = None,
-        member_streams: MemberStreams = MemberStreams(0),
-        open_site: OpenSite | None = None,
-        start_offset: int = 0,
-        end_offset: int | None = None,
-        program_resources: ProgramResources | None = None,
-    ) -> TarReader:
-        # A stream behind a ``#!`` script starts past it (detection's payload offset).
-        open_at_script_payload(
-            source, start_offset, format, archive_name, end_offset, program_resources
-        )
-        # `format` carries the concrete (TAR, <stream>) variant the detector/caller resolved;
-        # the backend uses its stream to pick the codec to decompress with.
-        return TarReader(
-            source,
-            format,
-            streaming,
-            passwords,
-            encoding,
-            archive_name,
-            config,
-            collector=collector,
-            member_streams=member_streams,
-            open_site=open_site,
-        )

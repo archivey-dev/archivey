@@ -14,7 +14,6 @@ import io
 import random
 import tarfile
 import threading
-import time
 import unicodedata
 import warnings
 import zipfile
@@ -36,6 +35,7 @@ from archivey.internal.reader_state import (
 )
 from archivey.reader import ArchiveReader
 from archivey.types import MemberStreams
+from tests.memory_util import assert_linear
 from tests.test_concurrent_cooperative import (
     _assert_wound_down_once_in_order,
     _interrupt_close_at,
@@ -401,15 +401,22 @@ def test_listing_a_long_symlink_chain_is_linear(tmp_path: Path) -> None:
     path = _symlink_chain_tar(
         tmp_path / "chain.tar", n, last_target="end.txt", file_at_end=True
     )
-    start = time.perf_counter()
     with open_archive(path) as reader:
         members = {m.name: m for m in reader.members()}
-        elapsed = time.perf_counter() - start
         for i in (0, n // 2, n - 1):
             target = members[f"l{i}"].link_target_member
             assert target is not None and target.name == "end.txt"
         assert reader.read("l0") == b"payload"
-    assert elapsed < 5.0, f"listing {n} chained links took {elapsed:.1f}s"
+
+    def chain(links: int) -> Path:
+        path = tmp_path / f"{links}.tar"
+        return _symlink_chain_tar(path, links, last_target="end.txt", file_at_end=True)
+
+    def listed(path: Path) -> None:
+        with open_archive(path) as reader:
+            reader.members()
+
+    assert_linear(chain, listed, small=400)
 
 
 def test_open_long_dangling_chain_raises_link_target_not_found(

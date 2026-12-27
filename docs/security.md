@@ -236,7 +236,11 @@ costs only the member being read:
   and places that can't start processes. A damaged or crafted PPMd member can crash your process
   when pyppmd decodes it, and so can a crafted `.bz3` file; rapidgzip isn't used.
 
-AES decryption and checksums always run in your process. A child that crashes raises
+A [plugin's](adding-a-format.md#a-native-decoder-library) native decoder follows this setting only
+if the plugin tells archivey about it. archivey can't see one that a plugin calls by itself, and
+that one runs in your process.
+
+AES and ZipCrypto decryption and checksums always run in your process. A child that crashes raises
 `CorruptionError`, and one killed from outside raises `ResourceUnavailableError` (SIGKILL, most
 often the out-of-memory killer) or `ReadError`. No setting limits how long a decoder takes; for that, see
 the time-limit recipe [above](#where-the-guarantees-stop).
@@ -329,24 +333,25 @@ in the repository measures what each limit costs in time and memory on your mach
   `process_isolation` keeps in a child process. It costs up to twice the limit in memory
   while a PPMd member decodes, 32 MiB at the default. With archivey-speedups installed nothing is
   held, so the limit isn't used.
-- **`spool_limits.max_bytes`**, default 1 GiB, caps the temporary disk space for RAR archives.
-  `unrar` and `unar` need the archive as a file. Each `unrar` read of a member of an archive that
-  is not solid copies that member's packed bytes into a small RAR file (mode 0600, removed when
-  the member stream closes; for a header-encrypted archive it holds the member's decrypted header,
-  but not its name). A pass over such an archive copies its compressed members in batches of up
-  to 64 MiB of packed bytes, one file per batch, made when one of its members is read and removed when the pass
-  moves to the next batch; reading one member of a batch decodes the members before it in that batch. A solid
-  member's read copies its solid stream up to it into one such file
-  per stream, grown by later reads and removed when the reader closes. With `unrar` 7.00 or later, a
-  copy from a stream source over 64 MiB or over what the limit has room for, and a pass over a solid
-  RAR from a stream source that would otherwise take several runs or a whole copy over the limit,
-  are written as RAR volumes instead, one on disk at a time (16 MiB, or half the limit). Otherwise a
-  pass over a solid RAR copies whole solid streams a few at a time, up to 64 MiB of packed bytes or
-  one larger stream, or the whole archive when that would be one run, a member has an unknown
-  compression version, a volume is missing, or a RAR 1.5-4 member passes 4 GiB. A RAR opened from a
-  file object is copied whole for `unar`, and so are volumes archivey can't link into its temporary
-  folder and, for `unar`, an archive with data before it. A pass over a solid RAR also keeps the
-  members that later file copies repeat. It costs the disk space itself.
+- **`spool_limits.max_bytes`**, default 1 GiB, caps the temporary disk space for RAR archives, and
+  separately the copy that `open_pipe(allow_temp_copy=True)` makes of an archive. `unrar` and `unar`
+  need the archive as a file. Each `unrar` read of a member of an archive that is not solid copies
+  that member's packed bytes into a small RAR file (mode 0600, removed when the member stream
+  closes; for a header-encrypted archive it holds the member's decrypted header, but not its name).
+  A pass over such an archive copies its compressed members in batches of up to 64 MiB of packed
+  bytes, one file per batch, made when one of its members is read and removed when the pass moves to
+  the next batch; reading one member of a batch decodes the members before it in that batch. A solid
+  member's read copies its solid stream up to it into one such file per stream, grown by later reads
+  and removed when the reader closes. With `unrar` 7.00 or later, a copy from a stream source over
+  64 MiB or over what the limit has room for, and a pass over a solid RAR from a stream source that
+  would otherwise take several runs or a whole copy over the limit, are written as RAR volumes
+  instead, one on disk at a time (16 MiB, or half the limit). Otherwise a pass over a solid RAR
+  copies whole solid streams a few at a time, up to 64 MiB of packed bytes or one larger stream, or
+  the whole archive when that would be one run, a member has an unknown compression version, a
+  volume is missing, or a RAR 1.5-4 member passes 4 GiB. A RAR opened from a file object is copied
+  whole for `unar`, and so are volumes archivey can't link into its temporary folder and, for
+  `unar`, an archive with data before it. A pass over a solid RAR also keeps the members that later
+  file copies repeat. It costs the disk space itself.
 
 The costs were measured on one 2.8 GHz core.
 

@@ -10,15 +10,21 @@ import stat
 import sys
 import tarfile
 import threading
-import time
 import zipfile
+import zlib
 from collections.abc import Callable, Generator
 from pathlib import Path
 from typing import NoReturn
 
 import pytest
 
-from archivey import ExtractionReport, open_archive
+from archivey import (
+    ArchiveyConfig,
+    DiagnosticCode,
+    DiagnosticPolicy,
+    ExtractionReport,
+    open_archive,
+)
 from archivey.cli import test_cmd
 from archivey.cli.exit_codes import (
     EXIT_BROKEN_PIPE,
@@ -82,7 +88,7 @@ def test_inject_default_list() -> None:
     ]
     assert _inject_default_list(["x", "a.zip"]) == ["x", "a.zip"]
     assert _inject_default_list(["create", "a.zip"]) == ["create", "a.zip"]
-    # Bare "-" is a positional (reserved stdin), not an option.
+    # Bare "-" is a positional (stdin), not an option.
     assert _inject_default_list(["-"]) == ["list", "-"]
 
 
@@ -434,17 +440,13 @@ def test_dash_prefixed_verb_rejected(sample_zip: Path) -> None:
     assert main(["-x", str(sample_zip)]) == EXIT_USAGE
 
 
-def test_stdin_token_reserved(capsys: pytest.CaptureFixture[str]) -> None:
-    assert main(["list", "-"]) == EXIT_USAGE
-    assert main(["-"]) == EXIT_USAGE
-    err = capsys.readouterr().err
-    if sys.platform == "win32":
-        # Windows has no /dev/stdin, so the message names the action that works there.
-        assert "/dev/stdin" not in err
-        assert "copy the archive to a regular file" in err
-    else:
-        # The token is reserved, but a piped archive is readable through /dev/stdin.
-        assert "/dev/stdin" in err
+@pytest.mark.parametrize("verb", ["list", "test", "info", "extract", "hash"])
+def test_stdin_token_without_a_standard_input(
+    verb: str, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.setattr(sys, "stdin", None)
+    assert main([verb, "-"]) == EXIT_USAGE
+    assert "no standard input to read the archive from" in capsys.readouterr().err
 
 
 @pytest.mark.parametrize("verb", ["list", "test", "info", "extract", "hash"])
@@ -495,7 +497,7 @@ def test_top_level_errors_share_one_prefix(
     not_an_archive = tmp_path / "plain.bin"
     not_an_archive.write_bytes(b"not an archive at all\n" * 8)
     runs = {
-        "CliError": ["list", "-"],
+        "CliError": ["test", "--outer", str(tmp_path)],
         "ArchiveyError": ["list", str(not_an_archive)],
         "OSError": ["list", str(tmp_path / "missing.zip")],
     }
@@ -1459,6 +1461,70 @@ def test_test_counts_a_truncated_tar_member_once(
     # The pass-end error repeats the member's fault, so its detail is not printed again.
     assert not [ln for ln in lines if ln.startswith("archivey: ")]
     assert lines[-1] == "2 OK, 1 failed"
+
+
+def test_test_fails_a_tar_cut_between_members(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Every member left passes, and only the missing end marker shows the cut."""
+    buf = io.BytesIO()
+    with tarfile.open(fileobj=buf, mode="w", format=tarfile.USTAR_FORMAT) as tf:
+        for name in ("a.txt", "b.txt"):
+            info = tarfile.TarInfo(name)
+            info.size = 3
+            tf.addfile(info, io.BytesIO(b"abc"))
+    archive = tmp_path / "cut.tar"
+    archive.write_bytes(buf.getvalue()[:1024])
+
+    assert main(["test", "--hide-progress", str(archive)]) == EXIT_FAIL
+    lines = capsys.readouterr().err.splitlines()
+    assert lines[-1] == "1 OK, 0 failed, 1 sign of damage"
+
+
+def test_test_leaves_out_the_codes_the_policy_ignores(tmp_path: Path) -> None:
+    """``run_test(config=)`` agrees with ``VerifyReport.ok``: an ignored code still shows
+    in the reader's counts, and neither verdict fails for it."""
+    eof_marker = DiagnosticCode.ARCHIVE_EOF_MARKER_MISSING
+    unchecked = DiagnosticCode.DIGEST_UNVERIFIABLE
+    ignored_data = DiagnosticCode.MEMBER_DATA_IGNORED
+
+    buf = io.BytesIO()
+    with tarfile.open(fileobj=buf, mode="w", format=tarfile.USTAR_FORMAT) as tf:
+        info = tarfile.TarInfo("a.txt")
+        info.size = 3
+        tf.addfile(info, io.BytesIO(b"abc"))
+    cut = tmp_path / "cut.tar"
+    cut.write_bytes(buf.getvalue()[:1024])
+    # A directory with data and a zero CRC-32, which is no digest to check it against.
+    zero_crc = tmp_path / "zero-crc.zip"
+    with zipfile.ZipFile(zero_crc, "w") as zf:
+        zf.writestr(zipfile.ZipInfo("d/"), b"hidden data!")
+    crc = zlib.crc32(b"hidden data!").to_bytes(4, "little")
+    zero_crc.write_bytes(zero_crc.read_bytes().replace(crc, bytes(4)))
+
+    for archive, ignore, summary in (
+        (cut, (), "1 OK, 0 failed, 1 sign of damage"),
+        (cut, (eof_marker,), "1 OK, 0 failed"),
+        (zero_crc, (ignored_data,), "1 OK, 0 failed, 1 not verified"),
+        (zero_crc, (ignored_data, unchecked), "1 OK, 0 failed"),
+    ):
+        config = ArchiveyConfig(diagnostic_policy=DiagnosticPolicy(ignore=ignore))
+        err = io.StringIO()
+        code = test_cmd.run_test(
+            archive=str(archive),
+            patterns=[],
+            exclude=[],
+            verbose=False,
+            password=None,
+            track_io=False,
+            config=config,
+            hide_progress=True,
+            err=err,
+        )
+        with open_archive(archive, config=config) as reader:
+            ok = reader.verify_all().ok
+        assert err.getvalue().splitlines()[-1] == summary
+        assert (code == EXIT_OK) is ok is (summary == "1 OK, 0 failed")
 
 
 def test_test_prints_a_different_pass_end_fault_without_counting_it(
@@ -2739,16 +2805,15 @@ def test_may_land_on_existing_takes_linear_time_on_a_crafted_name(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """A root of many ``<`` against entries that nearly match their escapes: the check
-    compares each entry once, with no backtracking, so it answers at once."""
+    compares each entry once. With backtracking it would run into the test's time
+    limit."""
     from archivey.cli.smart_dest import _may_land_on_existing
 
     monkeypatch.chdir(tmp_path)
     for n in range(100):
         (tmp_path / ("%41" * 80 + f"Z{n}")).mkdir()
-    started = time.monotonic()
     assert _may_land_on_existing("<" * 24) is False
     assert _may_land_on_existing("<" * 4) is False
-    assert time.monotonic() - started < 1
 
 
 def test_may_land_on_existing_with_many_rewritable_characters_in_an_empty_cwd(
@@ -2989,6 +3054,7 @@ def test_a_failure_without_a_stderr_keeps_its_exit_code(
 ) -> None:
     monkeypatch.setattr(sys, "stdout", None)
     monkeypatch.setattr(sys, "stderr", None)
+    monkeypatch.setattr(sys, "stdin", None)
     assert main(["test", str(tmp_path / "missing.zip")]) == EXIT_FAIL
     assert main(["list", "-"]) == EXIT_USAGE
     assert main([]) == EXIT_USAGE
@@ -4454,11 +4520,8 @@ def test_log_records_escape_diagnostic_messages() -> None:
     ``%r``, so the diagnostic escapes its own message for the same reason an exception
     does.
     """
-    from archivey.diagnostics import (
-        Diagnostic,
-        DiagnosticCode,
-        MemberNameControlsContext,
-    )
+    from archivey.diagnostics import Diagnostic, DiagnosticCode
+    from archivey.internal.diagnostic_contexts import MemberNameControlsContext
 
     diagnostic = Diagnostic(
         occurrence_id="1",
@@ -5534,6 +5597,7 @@ def test_a_broken_pipe_while_checking_a_link_is_not_a_link_failure(
         test_cmd._verify_links(
             None,  # type: ignore[arg-type]
             [_a_link()],
+            record=test_cmd._no_record,
             verbose=False,
             err=io.StringIO(),
         )
@@ -5552,6 +5616,7 @@ def test_an_http_error_while_checking_a_link_is_a_link_failure(
     failed = test_cmd._verify_links(
         None,  # type: ignore[arg-type]
         [_a_link()],
+        record=test_cmd._no_record,
         verbose=False,
         err=err,
     )

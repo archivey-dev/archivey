@@ -13,7 +13,6 @@ import dataclasses
 import io
 import struct
 import subprocess
-import time
 from collections.abc import Callable
 from datetime import UTC, datetime
 from pathlib import Path
@@ -34,17 +33,17 @@ from archivey_disk_images.udf import (
 
 from archivey import detect_format, open_archive
 from archivey.config import ArchiveyConfig, ListingLimits
-from archivey.diagnostics import (
-    ArchiveEofContext,
-    DiagnosticCode,
-    MemberTimestampContext,
-    ReaderDisagreementContext,
-)
+from archivey.diagnostics import DiagnosticCode
 from archivey.exceptions import (
     CorruptionError,
     ResourceLimitError,
     TruncatedError,
     UnsupportedFeatureError,
+)
+from archivey.formats import (
+    ArchiveEofContext,
+    MemberTimestampContext,
+    ReaderDisagreementContext,
 )
 from archivey.types import MemberType
 from tests import udf_builder
@@ -55,6 +54,7 @@ from tests.conftest import (
     sevenzip_version,
     sevenzip_version_text,
 )
+from tests.memory_util import assert_costs_at_most
 from tests.udf_builder import BLOCK, WHEN, Node, build_udf, directory, retag, tag
 
 
@@ -289,11 +289,17 @@ def test_an_extent_over_many_metadata_runs_costs_one_step_per_run() -> None:
     runs = tuple((10 + 2 * index, 1) for index in range(200)) + ((1000, big),)
     firsts = tuple(range(200)) + (200,)
     volume._partitions[1] = _Partition(0, 200 + big, runs, firsts)
+
+    def split(length: int) -> list[Span]:
+        for _ in range(20):
+            spans = volume._extent_spans(1, 0, length, "a file's extent")
+        return spans
+
+    # Against the same 201 runs with one block of the last: block by block, the long
+    # extent would cost 2600 times as much.
+    assert_costs_at_most(10, lambda: split(0x3FFFF800), lambda: split(201 * BLOCK))
     before = weigh.nbytes
-    started = time.monotonic()
-    for _ in range(20):
-        spans = volume._extent_spans(1, 0, 0x3FFFF800, "a file's extent")
-    assert time.monotonic() - started < 2
+    spans = split(0x3FFFF800)
     assert len(spans) == 201
     assert spans[0] == Span(10 * BLOCK, BLOCK)
     assert sum(span.length for span in spans) == 0x3FFFF800

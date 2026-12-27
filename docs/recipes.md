@@ -94,8 +94,9 @@ with urllib.request.urlopen(URL) as response:
 
 This works for TAR, cpio, ar, deb, RPM and makeself archives and single compressed files. ZIP, RAR,
 7z, ISO, SquashFS, DMG, CAB, XAR, LHA and ARJ archives and macOS installer packages need a source
-that can seek, so for them `open_pipe` raises `StreamNotSeekableError`, and the download needs to be
-saved first, as in the previous recipe.
+that can seek, so for them `open_pipe` raises `StreamNotSeekableError`. Pass `allow_temp_copy=True`
+to let archivey [save such a download to a temporary file](reading.md#a-temporary-copy) and read
+that, or save it yourself, as in the previous recipe.
 
 If the download stops partway, the call raises `TruncatedError` or another `CorruptionError`, and
 the members written before then stay in `data/`. [Reading from a
@@ -416,7 +417,10 @@ shows it.
 ### Extract an upload
 
 Extract into a private staging folder next to the destination, and move it into place only when
-the whole extraction succeeded. Whatever goes wrong, the destination never holds part of an upload:
+the whole extraction succeeded. Whatever goes wrong, the destination never holds part of an upload.
+`extract_all(dest, on_problem="discard")` does this in one call, with your system's usual
+permissions on the new folder ([Extracting](extracting.md)). This version keeps the folder readable
+by its owner only:
 
 ```python
 import os

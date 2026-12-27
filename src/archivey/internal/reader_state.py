@@ -107,6 +107,18 @@ def _overlap_refused(message: str) -> ArchiveyUsageError:
     return exc
 
 
+def _what_to_do_about(active: OperationToken) -> str:
+    """The advice an overlap refusal ends with, when the pass in the way is a loop the
+    caller wrote: the usual cause is ``read()`` inside a ``stream_members()`` loop."""
+    if active.name != "stream_members":
+        return ""
+    return (
+        " Inside the loop, read the stream that stream_members() yields with each "
+        "member. After leaving the loop early, call close() on what stream_members() "
+        "returned."
+    )
+
+
 _CLOSED_MARK = "_archivey_reader_closed"
 
 
@@ -464,6 +476,7 @@ class ReaderState:
                 raise _overlap_refused(
                     f"Cannot start {name!r}: another reader operation "
                     f"({self._root.name!r}) is already active."
+                    f"{_what_to_do_about(self._root)}"
                 )
             if self._workers:
                 raise _overlap_refused(
@@ -688,6 +701,7 @@ class ReaderState:
                 raise _overlap_refused(
                     f"Cannot call {name!r}: another reader operation "
                     f"({self._root.name!r}) is already active."
+                    f"{_what_to_do_about(self._root)}"
                 )
             token = OperationToken(name=name, kind="worker")
             self._workers.add(token)

@@ -77,8 +77,8 @@ works on any file. You get one pass, through `stream_members()`, `for member in 
 once](reading.md#reading-once)
 
 **Use `open_pipe` for a pipe, a socket or an HTTP response.** `open_archive` raises
-`StreamNotSeekableError` for a source that can't seek. `open_pipe` can't read every format: a ZIP or
-a RAR, for example, has to be saved to a file first.
+`StreamNotSeekableError` for a source that can't seek. A ZIP or a RAR, for
+example, can't be read as it arrives: pass `allow_temp_copy=True` to read it from a temporary copy.
 [Reading from a pipe](formats.md#reading-from-a-pipe)
 
 **Pass an `ArchiveMember` to pick one copy of a repeated name.** An archive can hold several
@@ -94,21 +94,13 @@ two members can have the same name. `extract_all` keeps every file inside the de
 handles these cases. Code that writes files itself has to check the names itself. [What each
 policy does with unusual members](extracting.md#what-each-policy-does-with-unusual-members)
 
-**Catch errors around `extract_all`, and decide what to do with what's already written.** When
-the extraction gets a folder of its own, removing that folder on an error removes only what it
-wrote:
+**Decide what should happen to the files already written when `extract_all` raises.** They stay
+on disk by default. To get the whole archive or nothing, pass `on_problem="discard"` and a
+destination that is new or empty:
 
 ```python
-import os
-import shutil
-
-os.mkdir("out")  # raises if "out" exists, so the folder holds only this extraction
-try:
-    with archivey.open_archive("download.zip") as archive:
-        archive.extract_all("out/")
-except archivey.ArchiveyError:
-    shutil.rmtree("out")
-    raise
+with archivey.open_archive("download.zip") as archive:
+    archive.extract_all("out/", on_problem="discard")
 ```
 
 A damaged member raises `CorruptionError`. By default the extraction writes the other members
@@ -128,8 +120,8 @@ raises `MemoryError`. [Exceptions](errors-and-diagnostics.md#exceptions)
 
 **Look at `archive.diagnostics`, or make diagnostics raise.** Some problems don't raise. A TAR cut
 off exactly between two members, for example, still lists the members before the cut and records
-`ARCHIVE_EOF_MARKER_MISSING`. Diagnostics are kept in `archive.diagnostics`, and most are logged
-as warnings. `DiagnosticPolicy.STRICT` makes them raise.
+`ARCHIVE_EOF_MARKER_MISSING`, which makes `verify_all().ok` false. Diagnostics are kept in
+`archive.diagnostics`, and most are logged as warnings. `DiagnosticPolicy.STRICT` makes them raise.
 [Diagnostics](errors-and-diagnostics.md#diagnostics)
 
 ## Limits

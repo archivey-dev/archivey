@@ -54,8 +54,8 @@ def test_strict_codes_outside_damage_are_the_listed_exceptions() -> None:
     }
 
 
-# The "Damaged or possibly incomplete" recipe in docs/errors-and-diagnostics.md, run
-# from the page.
+# The loop check under "Damaged or possibly incomplete" in
+# docs/errors-and-diagnostics.md, run from the page.
 
 PAGE = Path(__file__).resolve().parents[1] / "docs" / "errors-and-diagnostics.md"
 
@@ -64,15 +64,17 @@ def _recipe_code() -> str:
     section = PAGE.read_text(encoding="utf-8").split(
         "### Damaged or possibly incomplete\n", 1
     )[1]
-    match = re.search(r"```python\n(.*?)```", section, re.DOTALL)
-    assert match is not None
-    return match.group(1)
+    blocks = re.findall(r"```python\n(.*?)```", section, re.DOTALL)
+    (loop_check,) = (block for block in blocks if "damaged = " in block)
+    return loop_check
 
 
 def _run_recipe(reader: archivey.ArchiveReader) -> bool:
+    whole = reader.verify_all().ok
     namespace: dict[str, Any] = {"reader": reader}
     exec(compile(_recipe_code(), str(PAGE), "exec"), namespace)  # noqa: S102
-    return not namespace["report"].ok or namespace["damaged"]
+    assert whole is not namespace["damaged"]
+    return namespace["damaged"]
 
 
 @pytest.fixture

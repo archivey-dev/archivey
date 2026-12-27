@@ -13,11 +13,7 @@ import stat
 from collections.abc import Container, Iterator, Mapping
 from typing import NamedTuple
 
-from archivey.diagnostics import (
-    ArchiveStructureContext,
-    DiagnosticCode,
-    MemberHeaderRecordContext,
-)
+from archivey.diagnostics import DiagnosticCode
 from archivey.exceptions import (
     ArchiveyError,
     CorruptionError,
@@ -25,6 +21,8 @@ from archivey.exceptions import (
     UnsupportedFeatureError,
 )
 from archivey.formats import (
+    ArchiveStructureContext,
+    MemberHeaderRecordContext,
     MemberRecord,
     ReaderContext,
     TimeField,

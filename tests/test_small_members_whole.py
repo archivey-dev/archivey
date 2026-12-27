@@ -11,10 +11,12 @@ from __future__ import annotations
 import gzip
 import io
 import random
+import struct
 import sys
 import tarfile
 import threading
 import zipfile
+import zlib
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
@@ -32,6 +34,7 @@ from archivey import (
 )
 from archivey.config import AcceleratorMode, DecoderLimits, PartialDataRecovery
 from archivey.exceptions import SourceChangedError
+from archivey.internal.backends.zip.reader import ZipReader
 from archivey.internal.base_reader import BaseArchiveReader
 from archivey.internal.streams.archive_stream import ArchiveStreamImpl
 from archivey.internal.streams.small_member_stream import (
@@ -45,7 +48,7 @@ _FILES = {
     "empty": b"",
     "d/one": b"x",
     "d/b.bin": random.Random(7).randbytes(700),
-    "large": random.Random(8).randbytes(70_000),
+    "large": random.Random(8).randbytes(1_050_000),
     "last": b"the last file",
 }
 _KINDS = ["zip", "tar"]
@@ -149,6 +152,71 @@ def test_the_step_reads_small_files_only(
         ar.members()
         assert {name: ar.read(name) for name in _FILES} == _FILES
         assert served == small
+
+
+@pytest.mark.parametrize("content", ["random", "text"])
+@pytest.mark.parametrize("kind", _KINDS)
+def test_files_of_the_limit_itself_are_read_in_one_step(
+    kind: str, content: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A size that is a power of two is a common one. Random data does not compress, so
+    its DEFLATE stream is a little longer than the file."""
+    limit = BaseArchiveReader._SMALL_MEMBER_SIZE
+    draw = random.Random(9)
+    files = {
+        f"{size}": draw.randbytes(size)
+        if content == "random"
+        else (b"some text, " * (size // 11 + 1))[:size]
+        for size in (65_536, limit - 1, limit, limit + 1)
+    }
+    served = _served(monkeypatch)
+    with open_archive(io.BytesIO(_archive(kind, files))) as ar:
+        for member in ar.members():
+            assert ar.read(member) == files[member.name]
+        assert served == list(files)[:-1]
+        served.clear()
+        for member, stream in ar.stream_members():
+            assert stream is not None
+            assert stream.read() == files[member.name]
+        assert served == list(files)[:-1]
+
+
+def test_open_reads_a_zip_file_of_its_limit_at_once(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    draw = random.Random(9)
+    files = {f"{size}": draw.randbytes(size) for size in (65_535, 65_536, 65_537)}
+    opened: list[str] = []
+    real = ZipReader._open_codec_member
+
+    def spy(self: ZipReader, loc: Any, member: ArchiveMember) -> Any:
+        opened.append(member.name)
+        return real(self, loc, member)
+
+    monkeypatch.setattr(ZipReader, "_open_codec_member", spy)
+    with open_archive(io.BytesIO(_archive("zip", files))) as ar:
+        for member in ar.members():
+            with ar.open(member) as stream:
+                assert stream.read(10) == files[member.name][:10]
+                assert stream.read() == files[member.name][10:]
+    assert opened == ["65537"]
+
+
+def test_open_reads_a_zip_file_with_zip64_sizes_at_once(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The local header that ``ZipFile.open(..., force_zip64=True)`` writes."""
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w") as zf, zf.open("a", "w", force_zip64=True) as out:
+        out.write(b"some data")
+
+    def refuse(*args: object) -> None:
+        raise AssertionError("opened through the codec layer")
+
+    monkeypatch.setattr(ZipReader, "_open_codec_member", refuse)
+    buf.seek(0)
+    with open_archive(buf) as ar, ar.open("a") as stream:
+        assert stream.read() == b"some data"
 
 
 @pytest.mark.parametrize("kind", _KINDS)
@@ -261,6 +329,8 @@ class _FailsOnce(io.BytesIO):
 @pytest.mark.parametrize("kind", _KINDS)
 @pytest.mark.parametrize("how", ["read", "pass", "pass, by size"])
 @pytest.mark.parametrize("where", ["header", "name", "data"])
+# An ordinary ZIP open reads the data too, up to 64 KiB.
+@pytest.mark.parametrize("size", [300, 70_000])
 @pytest.mark.parametrize(
     "error",
     [
@@ -272,6 +342,7 @@ class _FailsOnce(io.BytesIO):
 )
 def test_a_source_that_fails_once_is_not_read_again_unasked(
     kind: str,
+    size: int,
     how: str,
     where: str,
     error: Callable[[], Exception],
@@ -281,10 +352,10 @@ def test_a_source_that_fails_once_is_not_read_again_unasked(
     take it for a doubt, read again and hide it. A later read of the stream raises it
     again or goes on as the ordinary stream does."""
     # Stored in the ZIP too, so that the place of the data is known.
-    content = random.Random(3).randbytes(300)
+    content = random.Random(3).randbytes(size)
     data = _archive(kind, {"a.txt": content, "b": b"more"})
     # The first local header is the first thing in the ZIP.
-    at = {"header": 0, "name": 32, "data": data.index(content) + 10}[where]
+    at = {"header": 0, "name": 32, "data": data.index(content[:50]) + 10}[where]
 
     def outcome() -> object:
         source = _FailsOnce(data)
@@ -485,6 +556,99 @@ def test_a_compressed_tar_is_left_to_the_ordinary_stream(
     assert served == []
 
 
+def _with_unicode_path_fields(size: int, count: int) -> bytes:
+    """A stored ZIP whose local headers each send the member to the ordinary open: the
+    field Info-ZIP writes beside a name that is not ASCII."""
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w") as zf:
+        for i in range(count):
+            name = f"{i}.bin"
+            field = struct.pack("<BI", 1, zlib.crc32(name.encode())) + name.encode()
+            info = zipfile.ZipInfo(name)
+            info.extra = struct.pack("<HH", 0x7075, len(field)) + field
+            zf.writestr(info, random.Random(i).randbytes(size))
+    return buf.getvalue()
+
+
+@pytest.mark.parametrize("call", ["read", "open", "pass"])
+def test_a_compressed_source_is_not_decoded_again_for_a_member_in_doubt(
+    call: str,
+) -> None:
+    back: list[int] = []
+
+    class Source(gzip.GzipFile):
+        def seek(self, offset: int, whence: int = io.SEEK_SET) -> int:
+            if whence == io.SEEK_SET and offset < self.tell():
+                back.append(offset)
+            return super().seek(offset, whence)
+
+    data = gzip.compress(_with_unicode_path_fields(5_000, 40), 1)
+    with open_archive(Source(fileobj=io.BytesIO(data))) as ar:
+        members = ar.members()
+        back.clear()
+        if call == "pass":
+            for _, stream in ar.stream_members():
+                assert stream is not None
+                assert len(stream.read()) == 5_000
+        else:
+            for member in members:
+                if call == "read":
+                    assert len(ar.read(member)) == 5_000
+                else:
+                    with ar.open(member) as opened:
+                        assert len(opened.read()) == 5_000
+    # To the first member, after the directory at the end was read.
+    assert len(back) <= 2
+
+
+def test_a_small_member_of_a_compressed_source_skips_the_codec_layer(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    opened: list[str] = []
+    real = ZipReader._open_codec_member
+
+    def spy(self: ZipReader, loc: Any, member: ArchiveMember) -> Any:
+        opened.append(member.name)
+        return real(self, loc, member)
+
+    monkeypatch.setattr(ZipReader, "_open_codec_member", spy)
+    data = gzip.compress(_archive("zip"))
+    with open_archive(gzip.GzipFile(fileobj=io.BytesIO(data))) as ar:
+        for member in ar.members():
+            assert ar.read(member) == _FILES[member.name]
+            with ar.open(member) as stream:
+                assert stream.read() == _FILES[member.name]
+        for member, passed in ar.stream_members():
+            assert passed is not None
+            assert passed.read() == _FILES[member.name]
+    assert opened == ["large"] * 3
+
+
+def test_a_remote_member_in_doubt_is_requested_once(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    pytest.importorskip("fsspec")
+    from fsspec.core import OpenFile
+
+    from benchmarks.remote import CountingFileSystem
+
+    path = tmp_path / "a.zip"
+    path.write_bytes(_with_unicode_path_fields(60_000, 60))
+
+    def requested() -> list[tuple[str, int, int]]:
+        fs = CountingFileSystem()
+        with open_archive(OpenFile(fs, str(path))) as ar:
+            for member in ar.members():
+                with ar.open(member) as stream:
+                    assert len(stream.read()) == 60_000
+        return fs.log.ranges
+
+    with_step = requested()
+    with monkeypatch.context() as m:
+        _without(m)
+        assert with_step == requested()
+
+
 @pytest.mark.parametrize("kind", _KINDS)
 def test_a_seekable_reader_is_left_to_the_ordinary_stream(
     kind: str, monkeypatch: pytest.MonkeyPatch
@@ -568,6 +732,10 @@ def test_a_stream_of_a_closed_reader_or_a_past_member_refuses(
 def test_the_stream_does_what_the_ordinary_one_does_after_a_whole_read(
     kind: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    # Reading a stream by lines is slow, so "large" is small, and over a lower limit.
+    data = _archive(kind, {**_FILES, "large": random.Random(8).randbytes(5_000)})
+    monkeypatch.setattr(BaseArchiveReader, "_SMALL_MEMBER_SIZE", 4096)
+
     def outcome() -> list[object]:
         seen: list[object] = []
         calls: list[Callable[[ArchiveStreamImpl], object]] = [
@@ -585,7 +753,7 @@ def test_the_stream_does_what_the_ordinary_one_does_after_a_whole_read(
         ]
         for before in (False, True):
             for call in calls:
-                with open_archive(io.BytesIO(_archive(kind))) as ar:
+                with open_archive(io.BytesIO(data)) as ar:
                     for _, stream in ar.stream_members():
                         assert isinstance(stream, ArchiveStreamImpl)
                         if before:
@@ -595,7 +763,9 @@ def test_the_stream_does_what_the_ordinary_one_does_after_a_whole_read(
                         seen.append(_attempt(stream.read))
         return seen
 
+    served = _served(monkeypatch)
     fast = [str(seen).replace("StreamImpl", "Stream") for seen in outcome()]
+    assert served and "large" not in served
     with monkeypatch.context() as m:
         _without(m)
         general = [str(seen).replace("StreamImpl", "Stream") for seen in outcome()]

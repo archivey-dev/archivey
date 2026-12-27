@@ -145,8 +145,7 @@ def _inject_default_list(argv: list[str]) -> list[str]:
             # Everything after ``--`` is a positional, so no verb can follow it: the
             # default verb goes ahead of the separator (``list -- -weird.zip``).
             return argv[:i] + ["list"] + argv[i:]
-        # Bare "-" is the stdin positional (read by cat and hash, reserved for the other
-        # verbs), not an option.
+        # Bare "-" is the stdin positional, not an option.
         if tok.startswith("-") and tok != "-":
             key = tok.split("=", 1)[0]
             # Only the main parser's own options (today just ``--password``): before
@@ -403,6 +402,8 @@ class _Common(TypedDict):
     verbose: bool
     hide_progress: bool
     config: ArchiveyConfig | None
+    # Read when the archive is ``-``; ``None`` when fd 0 is closed.
+    stdin: BinaryIO | None
     out: TextIO
     err: TextIO
 
@@ -450,6 +451,7 @@ def _run_test(args: argparse.Namespace, common: _Common) -> int:
         **common,
         **_selection(args),
         outer=bool(args.outer),
+        json_lines=bool(args.json),
     )
 
 
@@ -463,6 +465,7 @@ def _run_extract(args: argparse.Namespace, common: _Common) -> int:
         stop_on_error=bool(args.stop_on_error),
         dry_run=bool(args.dry_run),
         outer=bool(args.outer),
+        json_lines=bool(args.json),
     )
 
 
@@ -480,7 +483,6 @@ def _run_cat(args: argparse.Namespace, common: _Common) -> int:
     # Nothing is written to the text layer first, but flush it anyway so its bytes
     # could never land after the binary ones.
     out.flush()
-    stdin = getattr(sys.stdin, "buffer", None)
     return run_cat(
         archive=common["archive"],
         password=common["password"],
@@ -493,7 +495,7 @@ def _run_cat(args: argparse.Namespace, common: _Common) -> int:
         outer=bool(args.outer),
         # The same closed-pipe translation as the text streams (see _DeadPipeWriter).
         sink=cast(BinaryIO, _DeadPipeWriter(buffer)),
-        stdin=stdin,
+        stdin=common["stdin"],
     )
 
 
@@ -510,7 +512,6 @@ def _run_hash(args: argparse.Namespace, common: _Common) -> int:
         tag=bool(args.tag),
         json_lines=bool(args.json),
         sink=None if buffer is None else cast(BinaryIO, _DeadPipeWriter(buffer)),
-        stdin=getattr(sys.stdin, "buffer", None),
     )
 
 
@@ -560,6 +561,7 @@ def _run_convert(args: argparse.Namespace, common: _Common) -> int:
         **_selection(args),
         options=_output_options(args),
         sink=_binary_out(common),
+        stdin=common["stdin"],
         password=common["password"],
         max_size=args.max_size,
         track_io=common["track_io"],
@@ -602,7 +604,7 @@ def _add_list_verb(
         run=_run_list,
         help="list archive members (default verb)",
     )
-    p_list.add_argument("archive", help="archive path")
+    p_list.add_argument("archive", help="archive path, or - to read it from stdin")
     _add_filter_args(p_list)
     p_list.add_argument(
         "--digests",
@@ -640,7 +642,7 @@ def _add_test_verb(
         run=_run_test,
         help="full-read integrity check (verify stored digests)",
     )
-    p_test.add_argument("archive", help="archive path")
+    p_test.add_argument("archive", help="archive path, or - to read it from stdin")
     p_test.add_argument(
         "--outer",
         action="store_true",
@@ -648,6 +650,14 @@ def _add_test_verb(
             "test only the compression layer, as gzip -t does: read the whole "
             "decompressed stream (the tar of a .tar.gz) and check its checksum, "
             "where the compressor has one"
+        ),
+    )
+    p_test.add_argument(
+        "--json",
+        action="store_true",
+        help=(
+            "print one JSON object per member and then one with a summary, one per "
+            "line, for scripts"
         ),
     )
     _add_filter_args(p_test)
@@ -668,7 +678,7 @@ def _add_extract_verb(
         epilog=_EXTRACT_EPILOG,
         help="safely extract members",
     )
-    p_extract.add_argument("archive", help="archive path")
+    p_extract.add_argument("archive", help="archive path, or - to read it from stdin")
     p_extract.add_argument(
         "-d",
         "--dest",
@@ -718,6 +728,14 @@ def _add_extract_verb(
             "gunzip -k does (data.tar from data.tar.gz or data.tgz)"
         ),
     )
+    p_extract.add_argument(
+        "--json",
+        action="store_true",
+        help=(
+            "print one JSON object per member, with what happened to it and where it "
+            "is, and then one with a summary, one per line, for scripts"
+        ),
+    )
     _add_filter_args(p_extract)
 
 
@@ -734,7 +752,7 @@ def _add_info_verb(
         run=_run_info,
         help="format detection + archive identity",
     )
-    p_info.add_argument("archive", help="archive path")
+    p_info.add_argument("archive", help="archive path, or - to read it from stdin")
     p_info.add_argument(
         "--json",
         action="store_true",
@@ -900,7 +918,7 @@ def _add_convert_verb(
         run=_run_convert,
         help="write an archive's members into a new archive",
     )
-    p_convert.add_argument("archive", help="archive path")
+    p_convert.add_argument("archive", help="archive path, or - to read it from stdin")
     p_convert.add_argument("output", help="the archive to write, or - for stdout")
     _add_filter_args(p_convert)
     p_convert.add_argument(
@@ -980,10 +998,58 @@ def _dispatch(args: argparse.Namespace, *, out: TextIO, err: TextIO) -> int:
         verbose=bool(args.verbose),
         hide_progress=bool(args.hide_progress),
         config=_config(probe_content=bool(args.probe_content), salvage=salvage),
+        stdin=_nameless_stdin(),
         out=out,
         err=err,
     )
     return cast(_Runner, run)(args, common)
+
+
+class _NamelessStdin(io.BufferedIOBase):
+    """``stdin`` without its ``name``, read through the same buffer.
+
+    A single compressed file that stores no name takes its archive's. From
+    ``<stdin>``, the name of ``sys.stdin.buffer``, ``list`` would show
+    ``<stdin>.uncompressed`` and ``extract`` would write ``%3Cstdin%3E``. Without a
+    name, every command calls the file ``data``.
+
+    A caller of ``main()`` can have read the start of stdin already, so the buffer can
+    hold bytes that its descriptor no longer gives: reads and seeks go to the buffer.
+    Closing this object leaves stdin open."""
+
+    def __init__(self, stdin: BinaryIO) -> None:
+        self._stdin = stdin
+
+    def readable(self) -> bool:
+        return True
+
+    def seekable(self) -> bool:
+        return self._stdin.seekable()
+
+    def read(self, size: int | None = -1, /) -> bytes:
+        return self._stdin.read(-1 if size is None else size)
+
+    def read1(self, size: int = -1, /) -> bytes:
+        read1 = getattr(self._stdin, "read1", self._stdin.read)
+        return cast(bytes, read1(size))
+
+    def seek(self, offset: int, whence: int = os.SEEK_SET, /) -> int:
+        return self._stdin.seek(offset, whence)
+
+    def tell(self) -> int:
+        return self._stdin.tell()
+
+    def fileno(self) -> int:
+        return self._stdin.fileno()
+
+
+def _nameless_stdin() -> BinaryIO | None:
+    """stdin's bytes without its name (:class:`_NamelessStdin`), or ``None`` when it is
+    closed."""
+    stdin = getattr(sys.stdin, "buffer", None)
+    if stdin is None or getattr(stdin, "closed", False):
+        return None
+    return cast(BinaryIO, _NamelessStdin(stdin))
 
 
 def _config(*, probe_content: bool, salvage: bool) -> ArchiveyConfig | None:

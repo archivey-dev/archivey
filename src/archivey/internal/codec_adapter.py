@@ -17,7 +17,7 @@ from typing import TYPE_CHECKING, Any, BinaryIO, ClassVar, cast, overload
 
 from archivey.config import ArchiveyConfig, DecoderLimits, ProcessIsolation
 from archivey.detection import DetectionConfidence
-from archivey.diagnostics import DiagnosticCode, SeekIndexContext
+from archivey.diagnostics import DiagnosticCode
 from archivey.exceptions import (
     ArchiveyError,
     ArchiveyUsageError,
@@ -31,6 +31,7 @@ from archivey.internal.detection_workspace import (
     DETECTION_LIMIT,
     PROBE_READ_AT_MAX_OFFSET_NONSEEKABLE,
 )
+from archivey.internal.diagnostic_contexts import SeekIndexContext
 from archivey.internal.diagnostics_collector import resolve_collector
 from archivey.internal.discovery import PluginRefusedError
 from archivey.internal.excluded_libraries import (
@@ -1709,7 +1710,6 @@ def register_codec_hint(
         before=frozenset(order[order.index(codec) + 1 :]),
     )
     registry.hint_codec(name, package, method)
-    registry.codecs_changed()
     if stream is not None:
         _add_spellings(registry, stream)
 
@@ -1766,7 +1766,6 @@ def register_found_codec(
         )
     )
     registry.set_provider(name, provider)
-    registry.codecs_changed()
     _add_spellings(registry, name)
     return [
         *(
@@ -1843,7 +1842,6 @@ def register_plugin_codec(
     add_stream_codec(plugin_codec_class(handler)())
     registry = get_registry()
     registry.set_provider(stream, provider)
-    registry.codecs_changed()
     _add_spellings(registry, stream)
 
 

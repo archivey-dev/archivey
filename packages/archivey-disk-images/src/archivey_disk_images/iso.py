@@ -71,17 +71,7 @@ if TYPE_CHECKING:
     from _typeshed import WriteableBuffer
 
 from archivey.config import ListingLimits
-from archivey.diagnostics import (
-    ArchiveEofContext,
-    DiagnosticCode,
-    MemberHeaderRecordContext,
-    MemberTimestampContext,
-    NameEncodingContext,
-    ReaderDisagreementContext,
-    SpecialFileDataContext,
-    UnreadSessionContext,
-    raw_name_to_base64,
-)
+from archivey.diagnostics import DiagnosticCode
 from archivey.exceptions import (
     ArchiveyError,
     CorruptionError,
@@ -91,14 +81,22 @@ from archivey.exceptions import (
 )
 from archivey.formats import (
     DEFAULT_TRAILING_SCAN,
+    ArchiveEofContext,
     IndexedFormatHandler,
     IndexedReader,
     Magic,
     MemberData,
+    MemberHeaderRecordContext,
     MemberRecord,
+    MemberTimestampContext,
+    NameEncodingContext,
     ReaderArchiveInfo,
     ReaderContext,
+    ReaderDisagreementContext,
     ReaderSource,
+    SpecialFileDataContext,
+    UnreadSessionContext,
+    raw_name_to_base64,
     str_retained_bytes,
     unix_member_type,
 )

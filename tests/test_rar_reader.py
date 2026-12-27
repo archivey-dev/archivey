@@ -32,12 +32,7 @@ from archivey.config import (
     RarOptions,
 )
 from archivey.cost import AccessCost
-from archivey.diagnostics import (
-    Diagnostic,
-    DiagnosticCode,
-    DiagnosticPolicy,
-    MemberHeaderRecordContext,
-)
+from archivey.diagnostics import Diagnostic, DiagnosticCode, DiagnosticPolicy
 from archivey.exceptions import (
     ArchiveyError,
     ArchiveyUsageError,
@@ -64,6 +59,7 @@ from archivey.internal.backends.rar.headers import (
 from archivey.internal.backends.rar.parser import parse_rar_archive, parse_rar_volumes
 from archivey.internal.backends.rar.rar3 import _decode_rar3_unicode_name
 from archivey.internal.backends.rar.rar5 import load_vint
+from archivey.internal.diagnostic_contexts import MemberHeaderRecordContext
 from archivey.internal.external.cli import terminate_process
 from archivey.internal.password_confirm import (
     PASSWORD_CONFIRM_PREFIX_BYTES,
