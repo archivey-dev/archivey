@@ -13,6 +13,12 @@ line. How to write the entry: see
 
 ## [Unreleased]
 
+### Added
+
+- `ArchiveReader.read(member, max_bytes=...)` raises `ResourceLimitError` for a member
+  that holds more, instead of reading it all into memory. It never returns part of a
+  member.
+
 ## [0.7.0] - 2026-12-26
 
 Most formats beyond the common ones are now read by five separate packages, and any

@@ -169,6 +169,7 @@ from archivey.exceptions import (
 )
 from archivey.internal.arg_checks import (
     check_bool,
+    check_byte_cap,
     check_callable,
     check_dest,
     check_extraction_limits,
@@ -347,6 +348,10 @@ Listing and a data pass leave the link targetless and report it
 raises the error itself. ``EncryptionError`` is not here: the backends catch it where
 they read and report it with its own reason.
 """
+
+_CAPPED_READ_CHUNK = 1 << 20
+"""How much one step of ``read(max_bytes=)`` asks a member stream for, so that a large
+cap does not make a decoder allocate a buffer of that size."""
 
 MAX_LINK_TARGET_BYTES = 4096
 """Longest symlink target, in stored bytes, that a reader accepts from member data.
@@ -6446,8 +6451,12 @@ class BaseArchiveReader(ArchiveReader):
         return self._open_member_handle(current)
 
     @override
-    def read(self, member: str | ArchiveMember) -> bytes:
-        """Read member data as bytes."""
+    def read(
+        self, member: str | ArchiveMember, *, max_bytes: int | None = None
+    ) -> bytes:
+        """Read member data as bytes, raising when it is over ``max_bytes``."""
+        if max_bytes is not None:
+            check_byte_cap(max_bytes, call="read(max_bytes=)")
         f = self.open(member)
         # Not ``with``: a stream of a reader closed since the open is closed, and
         # ``IOBase.__enter__`` would raise its closed-file error first.
@@ -6462,6 +6471,8 @@ class BaseArchiveReader(ArchiveReader):
             # bounded read past the first stream's end could not take its bytes back).
             # A close() on another thread defers until this read is out (the read is
             # a counted stream call), and its next checkpoint raises the closed error.
+            if max_bytes is not None:
+                return self._read_capped(f, member, max_bytes)
             data = f.read()
             self._state.check_open("read()")
             if self._config.recover_partial_data is PartialDataRecovery.ALL:
@@ -6478,6 +6489,38 @@ class BaseArchiveReader(ArchiveReader):
             raise
         finally:
             f.close()
+
+    def _read_capped(
+        self, f: ArchiveStreamImpl, member: str | ArchiveMember, max_bytes: int
+    ) -> bytes:
+        """The rest of ``f``, or :class:`ResourceLimitError` when it is over ``max_bytes``.
+
+        Reads bounded chunks to the end of the stream, whatever size is recorded: a
+        recorded size may be wrong, and asking for one byte past the cap is what tells a
+        member of exactly ``max_bytes`` from a larger one.
+        """
+        name = member if isinstance(member, str) else member.name
+        size = f.size
+        if size is not None and size > max_bytes:
+            raise self._over_cap(name, max_bytes, f"it holds {size} bytes")
+        chunks: list[bytes] = []
+        total = 0
+        while chunk := f.read(min(max_bytes + 1 - total, _CAPPED_READ_CHUNK)):
+            total += len(chunk)
+            if total > max_bytes:
+                raise self._over_cap(name, max_bytes, "its data goes on past that")
+            chunks.append(chunk)
+        self._state.check_open("read()")
+        return b"".join(chunks)
+
+    def _over_cap(self, name: str, max_bytes: int, why: str) -> ResourceLimitError:
+        return ResourceLimitError(
+            f"Member is over max_bytes={max_bytes} of this read() call: {why}. Pass a "
+            f"larger max_bytes, or read it in pieces with open().",
+            source_format=self._format,
+            archive_name=self._archive_name,
+            member_name=name,
+        )
 
     # --- Public API: verify_all() and checks that span members ------------------------
 

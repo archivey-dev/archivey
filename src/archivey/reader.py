@@ -1183,10 +1183,18 @@ class ArchiveReader(ForwardArchiveReader):
         ...
 
     @abstractmethod
-    def read(self, member: str | ArchiveMember) -> bytes:
-        """Read a member's full contents as ``bytes`` (no byte cap, only
-        :attr:`~archivey.config.DecoderLimits.max_ratio` — prefer :meth:`open` or
-        :meth:`~ForwardArchiveReader.stream_members` for anything not known to be small).
+    def read(
+        self, member: str | ArchiveMember, *, max_bytes: int | None = None
+    ) -> bytes:
+        """Read a member's full contents as ``bytes``.
+
+        ``max_bytes`` is the most the member may hold: a larger one raises
+        :class:`~archivey.ResourceLimitError`, before anything is decoded when the
+        archive records its size, and otherwise at the first byte past the cap. The
+        result is always the whole member, never a part of it. With no ``max_bytes``
+        only :attr:`~archivey.config.DecoderLimits.max_ratio` holds the read, so pass it
+        for an archive you don't trust, or read in pieces with :meth:`open` or
+        :meth:`~ForwardArchiveReader.stream_members`.
 
         Carries :meth:`open`'s solid-archive cost: on a ``SOLID`` archive this decodes
         every member preceding the requested one, so a loop over all members is
@@ -1194,7 +1202,8 @@ class ArchiveReader(ForwardArchiveReader):
 
         Raises:
             KeyError: No member has that name.
-            ArchiveyUsageError: As :meth:`open` raises it.
+            ArchiveyUsageError: As :meth:`open` raises it, or ``max_bytes`` is not a
+                whole number of at least 0.
             ArchiveyError: As :meth:`open` and reading its stream raise it:
                 :class:`~archivey.exceptions.LinkTargetNotFoundError`,
                 :class:`~archivey.EncryptionError`, :class:`~archivey.CorruptionError`,
