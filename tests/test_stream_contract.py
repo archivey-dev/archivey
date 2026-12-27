@@ -72,7 +72,6 @@ from archivey.internal.streams.counting import (
 )
 from archivey.internal.streams.crypto import AesDecryptStream, AesParams
 from archivey.internal.streams.decode_ahead import (
-    AheadFailed,
     AheadStream,
     DecodeAhead,
 )
@@ -117,15 +116,9 @@ def _blocks(_inner: BinaryIO) -> io.IOBase:
     return BlockStream(len(DATA), 64, lambda i: DATA[i * 64 : (i + 1) * 64])
 
 
-class _FailedAhead:
-    """A look-ahead whose one unit failed, so that the stream reads ``serial``."""
-
-    def read(self, _key: object, _n: int) -> bytes:
-        raise AheadFailed
-
-
 def _ahead(inner: BinaryIO) -> io.IOBase:
-    return AheadStream(cast(DecodeAhead, _FailedAhead()), ["unit"], inner)
+    # Nothing is ahead, so the stream reads ``inner``.
+    return AheadStream(DecodeAhead([], 1), ["unit"], inner)
 
 
 def _member_data_view(inner: BinaryIO) -> io.IOBase:
