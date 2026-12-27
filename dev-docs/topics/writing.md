@@ -30,7 +30,9 @@ contract. Everything else on this page describes how it works today and may chan
 the file it replaces, and renames it at the end. When it replaces a file, the data is
 forced to the disk first, so that a power cut leaves the old file or the new one.
 Without `overwrite="replace"` the rename is a hard link, which refuses a name that was
-taken meanwhile.
+taken meanwhile. On a file system without hard links, the name is first taken by
+creating an empty file, which refuses a taken name too, and the archive is renamed onto
+that.
 
 For anything else (a caller's stream, a named pipe, `/dev/stdout`) nothing can be taken
 back:
@@ -59,9 +61,22 @@ reads.
 
 A name that isn't UTF-8 is kept byte for byte with `hdrcharset=BINARY`. GNU tar prints a
 warning for that record and reads the name right. Extended attributes and ACLs of a TAR
-source are copied as they are.
+source are copied as they are, and so is a comment, which the reader leaves in
+`TarExtra.PAX_HEADERS`.
+
+A hard link is one more name of a file, and unpacking tools set what its header says on
+that file. So its header repeats the file's mode, owner and times, and a different value
+of the link's own is reported as dropped. `accessed` is not, because packing a file can
+change it between two names.
+
+Windows attributes have no place in a TAR and are reported. Three are left out silently:
+"folder" and "normal", which the entry says anyway, and "archive", which nearly every
+file has.
 
 ## 3. ZIP
+
+A ZIP keeps the first eight Windows attributes, the DOS ones. Any other is reported, by
+the rule for a TAR.
 
 A member of up to 1 MiB is held until its end, so its header has the sizes and the
 checksum. A larger one is streamed, with a data descriptor after it. The output is
