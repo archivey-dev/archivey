@@ -33,8 +33,12 @@ import pytest
 
 from archivey import open_archive
 from archivey.config import ArchiveyConfig, DecoderLimits
-from archivey.diagnostics import DiagnosticCode
-from archivey.exceptions import CorruptionError, TruncatedError
+from archivey.diagnostics import DiagnosticCode, DiagnosticPolicy
+from archivey.exceptions import (
+    CorruptionError,
+    DiagnosticRaisedError,
+    TruncatedError,
+)
 from archivey.internal.config import AcceleratorMode, StreamConfig
 from archivey.internal.streams import codecs
 from archivey.internal.streams.archive_stream import ArchiveStreamImpl
@@ -1052,6 +1056,62 @@ def test_a_second_zlib_stream_is_reported_as_trailing_data(
                 assert stream.read() == first[2:]
                 assert stream.tell() == len(first)
                 assert stream.read() == b""
+
+
+@requires("rapidgzip")
+def test_a_seek_to_the_end_after_a_whole_read_and_a_seek_back_finds_the_same_end(
+    tmp_path: Path,
+) -> None:
+    """After the seek back the stream keeps what it decodes, and finds its end from how
+    far it has decoded: not from the steps the whole read dropped."""
+    first = bytes(range(256)) * 10_000
+    path = tmp_path / "two.zz"
+    path.write_bytes(zlib.compress(first) + zlib.compress(b"second " * 300_000))
+    for mode in (_OFF, _ON):
+        config = ArchiveyConfig(use_rapidgzip=mode)
+        with (
+            open_archive(
+                path, format=ArchiveFormat.ZLIB, config=config, seekable_members=True
+            ) as reader,
+            reader.open(reader.members()[0]) as stream,
+        ):
+            assert stream.read() == first
+            stream.seek(0)
+            assert stream.seek(0, io.SEEK_END) == len(first)
+            stream.seek(0)
+            assert stream.read() == first
+
+
+@requires("rapidgzip")
+@pytest.mark.parametrize("seekable", [False, True], ids=["forward", "seekable"])
+def test_a_retry_after_refused_trailing_data_reads_the_first_zlib_stream(
+    tmp_path: Path, seekable: bool
+) -> None:
+    """``STRICT`` raises from the read that finds the second stream. The bytes kept for
+    a retry end at the first one, as with the accelerator off."""
+    first = bytes(range(256)) * 10_000
+    path = tmp_path / "two.zz"
+    path.write_bytes(zlib.compress(first) + zlib.compress(b"second " * 300_000))
+    for mode in (_OFF, _ON):
+        config = ArchiveyConfig(
+            use_rapidgzip=mode, diagnostic_policy=DiagnosticPolicy.STRICT
+        )
+        with (
+            open_archive(
+                path,
+                format=ArchiveFormat.ZLIB,
+                config=config,
+                seekable_members=seekable,
+            ) as reader,
+            reader.open(reader.members()[0]) as stream,
+        ):
+            with pytest.raises(DiagnosticRaisedError):
+                stream.read()
+            assert stream.read() == first
+            assert stream.tell() == len(first)
+            if seekable:
+                stream.seek(0)
+                assert stream.seek(0, io.SEEK_END) == len(first)
 
 
 @requires("rapidgzip")

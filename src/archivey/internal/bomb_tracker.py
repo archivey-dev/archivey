@@ -612,7 +612,17 @@ class _RatioCheck:
         if not hold_output(self._inner, True):
             return self._read_steps(-1)
         start = self._pos
-        data = read_held_to_end(self._inner, lambda: self._read_steps(-1))
+        try:
+            data = read_held_to_end(self._inner, lambda: self._read_steps(-1))
+        except BaseException:
+            # A report about the bytes past an earlier end can raise (``STRICT``): the
+            # steps kept for the retry end there too.
+            with suppress(Exception):
+                end = self._inner.tell()
+                if end < self._pos:
+                    self._unread = self._unread[: end - start]
+                    self._pos = end
+            raise
         self._pos = start + len(data)
         return data
 

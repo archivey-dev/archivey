@@ -190,6 +190,8 @@ class KeptRangesStream(DelegatingStream):
         # (or a size it reported): never from a seek result, which may lie past the
         # end. Finding the end starts here.
         self._high = 0
+        # ``_high`` when the reads that ``hold_output`` announced started.
+        self._high_before_hold = 0
         # The furthest offset a seek has sent the decoder to, past the end included.
         # Before keeping, a seek back before it or ``_high`` starts keeping.
         self._reached = 0
@@ -391,9 +393,15 @@ class KeptRangesStream(DelegatingStream):
         if self._keeping:
             return False
         told = hold_output(self._inner, held)
-        if told and not held and self._inner_pos is not None:
-            # The end may lie before what the reads returned.
-            self._inner_pos = self._inner.tell()
+        if told and held:
+            self._high_before_hold = self._high
+        elif told:
+            # The end may lie before what the reads returned: forget the rest.
+            with contextlib.suppress(Exception):
+                end = self._inner.tell()
+                self._high = max(self._high_before_hold, end)
+                if self._inner_pos is not None:
+                    self._inner_pos = end
         return told
 
     def _read_to_end(self) -> bytes:
