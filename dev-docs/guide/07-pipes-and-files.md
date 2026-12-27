@@ -47,7 +47,9 @@ function of its own on 2026-12-22, when asked whether archivey should copy a pip
 disk for the formats that need to seek. The function takes only the arguments one
 forward read can use, and its docstring can open with how a pipe's members differ. An
 option to copy the pipe first could go there later; the maintainer ranked it less
-important, so nothing copies a pipe today. The flag still works in 0.8 with a
+important, so archivey does not copy a whole pipe to make it seekable. (A RAR's data does
+pass through temporary volumes, one on disk at a time, within `SpoolLimits`:
+[below](#rar-an-external-program-that-wants-a-file).) The flag still works in 0.8 with a
 `DeprecationWarning` (DR-12a) and goes in 0.9.0.
 
 ### `seekable_members` and `concurrent_operations` (ADR 0003)
