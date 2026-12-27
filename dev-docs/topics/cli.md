@@ -16,7 +16,7 @@ files.
 | Lists, summaries of `info` and the bytes of `cat` go to stdout. Progress, warnings, errors and the counts of `test` and `extract` go to stderr | Output can be piped without cleaning it |
 | `0` means that everything asked for was done. `test` with something it could not test or could not check exits with `1`, and so does a listing that ended on damage, after it printed what it found | A script that checks only for `0` must not take half an answer for a whole one |
 | `3` means that `extract` ran to its end, wrote every member it may write, and refused at least one. A run that stopped early is never `3` | "The safe files are there" is worth telling apart from a failure |
-| With `--json`, stdout holds only JSON: one object per line for `list` and `hash`, one for `info`. Every key is always there, `null` means unknown, and a key goes or changes its meaning only as a name of the Python API does | A script can rely on `.size` without asking first which format it has. One object per line is read without loading a million members |
+| With `--json`, stdout holds only JSON: one object per line for `list`, `hash`, `test` and `extract`, one for `info`. `test` and `extract` end with an object whose one key is `summary`. Every key is always there, `null` means unknown, and a key goes or changes its meaning only as a name of the Python API does | A script can rely on `.size` without asking first which format it has. One object per line is read without loading a million members |
 | `hash` prints a line only for a file it read to the end without an error, and one line for each path. `sha256sum -c` accepts the lines in a folder where `extract` wrote every file under its own name | A checksum of damaged data looks like any other. A second line for an older copy of a file would fail the check |
 | With `--exact`, the `name` that `list --json` prints selects that member and no other name, and a folder, whose name ends in `/`, its contents, whatever `*`, `?`, `[` or `\` it holds. For the root `.` that a TAR can list, `./` brings the contents, since a file can be called `.` too. The exceptions are a name that is not valid text, which has `�` there and selects only a member whose stored name really has `�`, and a name with a NUL, which no process can take as an argument | `a[1].txt` as a pattern selects `a1.txt`: a script would read the wrong file. The plain listing escapes some characters, so its names are not for scripts. An archive can hold a file `d` and a folder `d/`, so `d` alone does not mean the folder |
 | When the reader of the output goes away, the command stops quietly with `141`, on Windows too, and also when it was only printing help or an error | A `test` cut off by `head` has not passed |
@@ -47,14 +47,15 @@ follows the same rules. The maintainer approved the design of `hash` on the same
 
 The first word is a command when it is exactly the name of one, and else an archive to
 list. Commands are never options (`-x` is refused with a hint), and there is one archive
-for each call. `create` and `convert` are reserved, and so is the letter `c`,
-which means "create" everywhere else.
+for each call. `create` (`c`) and `convert` write an archive; their first word is the
+output for `create` and the source for `convert`.
 
-Patterns are `archivey.paths.match_glob(pattern, with_contents=True)`, for selecting,
-for `--exclude` and for the warning alike. With an index, patterns are checked before
-anything is written. Without one they are checked in the same pass, because a pass of
-its own would decompress a `.tar.gz` twice. A pass that ends early says nothing about
-patterns, since the match could have come later.
+Patterns are `archivey.paths.match_glob(pattern, with_contents=True)`, for selecting and
+for the warning alike. `--exclude` uses it too, but `compile_patterns` puts `**/` before
+a pattern that has no `/`, and takes the `/` off the start of `/docs`. With an index,
+patterns are checked before anything is written. Without one they are checked in the
+same pass, because a pass of its own would decompress a `.tar.gz` twice. A pass that
+ends early says nothing about patterns, since the match could have come later.
 
 A pipe, a character device or a socket opens in one pass, by itself, because the command
 line has no option for it. A format that has to seek is refused with "copy it to a file
@@ -62,7 +63,9 @@ first", and never with advice that only a Python program can follow. `info` dete
 once, inside the open. After a failed open it detects again for what it can still say,
 but not on a pipe, where a second open could wait forever.
 
-`-` works for `cat` and `hash` only. The other commands name `/dev/stdin` instead.
+`-` is stdin for every command. A redirect from a file can seek and opens as the file it
+is. `extract` calls the new folder `stdin`, and every command calls a single compressed
+file that stores no name `data`, since those names can come from nowhere else.
 
 ## 2. Where `extract` puts the files
 
@@ -114,8 +117,13 @@ for people.
 
 `--json` (`cli/json_output.py`) needs no escaping of its own: the output is ASCII, so
 JSON writes each control character as `\u001b`. It has the names of the fields in the
-API, not those of `list --details`, so there is one vocabulary. A lone surrogate in a
-name becomes U+FFFD, because parsers disagree about it, and `raw_name` has the bytes.
+API, not those of `list --details`, so there is one vocabulary. `extract` adds the
+fields of `ExtractionResult`, with its paths as they are after the move of §2. The
+summary of `test` and `extract` is an object of its own because damage to the archive
+belongs to no member, and because a reader that gets no summary knows that the run was
+cut off. An extraction that stopped early has no list of results, so it prints the
+summary alone. A lone surrogate in a name becomes U+FFFD, because parsers disagree about
+it, and `raw_name` has the bytes.
 
 For a URL the secrets are removed first. What an fsspec backend prints is cleaned of the
 exact text that was typed, and of each link in a chain. `aiohttp` writes the address in

@@ -10,8 +10,8 @@ to agree on how far forward to look for it:
 * ``rar.headers._find_sfx_header`` — the RAR parser's own scan, which is what makes
   forced ``format=RAR`` work on an SFX file;
 * ``sevenzip.parser.find_signature_offset`` — the 7z equivalent;
-* ``zip.local_walk.LocalHeaderWalk`` — the forward ZIP walk's scan for its first local
-  header, for a ZIP read from a stream it cannot seek.
+* ``zip.local_walk.LocalHeaderWalk`` — the local-header walk's scan for the first one,
+  for a ZIP with no end record.
 
 They share :data:`SFX_MAX` rather than each carrying a bound of its own: separate
 limits drift, and a stub the RAR parser accepts but the detector does not would be a
@@ -1355,7 +1355,7 @@ def scan_miss_error(format_name: str, scan: MagicScan) -> CorruptionError:
 
 def rebased_source(source: ReaderSource, origin: int) -> ReaderSource:
     """``source`` from byte ``origin`` on, as the reader's whole source. Its offsets
-    count from ``origin``; :func:`file_offset` turns one back into a file offset."""
+    count from ``origin``; ``ReaderSource.file_offset`` turns one back into a file offset."""
     from archivey.formats import ReaderSource
 
     size = source.size
@@ -1368,36 +1368,3 @@ def rebased_source(source: ReaderSource, origin: int) -> ReaderSource:
     rebased._origin = source._origin + origin
     rebased._program = source._program
     return rebased
-
-
-def data_after_program(
-    source: ReaderSource, archive_end: int, nonzero_at: int
-) -> int | None:
-    """Where the first non-zero byte is that comes after the cabinet in ``source``
-    and does not belong to the program the cabinet is stored in, or ``None`` when
-    there is none (``ProgramResources.data_after``). The search starts at
-    ``nonzero_at``, the first non-zero byte after the cabinet. Without such a program
-    that byte is the answer. The offsets are ``source``'s."""
-    if source._program is None:
-        return nonzero_at
-    origin = source._origin
-    found = source._program.data_after(
-        origin + archive_end, origin + nonzero_at, in_section=True
-    )
-    return None if found is None else found - origin
-
-
-def file_offset(source: object, offset: int) -> int:
-    """``offset`` in ``source`` as an offset in the file, for an error message.
-
-    A reader behind a self-extracting stub sees the archive alone, so its offsets
-    count from the archive's first byte; a person reads the file from its first byte,
-    stub included. Every offset a message names counts from the file's start, as the
-    RAR reader's always have. ``source`` is a :class:`~archivey.formats.ReaderSource`
-    or anything else a reader's header code reads (the scan's :class:`PeekSource`,
-    whose errors never reach a message), which counts from 0."""
-    from archivey.formats import ReaderSource
-
-    if isinstance(source, ReaderSource):
-        return source._origin + offset
-    return offset

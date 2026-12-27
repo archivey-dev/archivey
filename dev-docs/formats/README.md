@@ -93,6 +93,8 @@ Topics, on safety and damage:
   searched, and how a found member is marked.
 - [`salvage-segments.md`](../topics/salvage-segments.md) — how salvage mode goes on past
   damage inside a compressed stream.
+- [`writing.md`](../topics/writing.md) — writing ZIP, TAR and compressed files: what is
+  promised when a write fails, and what each format can't hold.
 - [`process-isolation.md`](../topics/process-isolation.md) — which native decoders run
   in a child process, how the children are reused, and what a caller sees when one dies.
 
@@ -195,8 +197,8 @@ name) is a test. So:
   `dev-docs/invariants.md`, docstrings) and update or point each restatement in the
   same PR.
 
-Moving spec requirements to a page (the specs are gone, so this is for the delta specs
-of the open changes that still have them):
+Moving spec requirements to a page (the specs and the last open deltas are gone, so this
+is for a pull request opened before that):
 
 - **Map every requirement and scenario** in the PR body to a row, a test, or a drop, and
   say why for each drop.

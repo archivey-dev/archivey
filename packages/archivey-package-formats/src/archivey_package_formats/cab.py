@@ -42,16 +42,11 @@ import itertools
 import struct
 import threading
 import typing
-import zlib
 from collections.abc import Iterable, Iterator, Sequence
 from contextlib import suppress
 from typing import TYPE_CHECKING, NamedTuple
 
-from archivey.diagnostics import (
-    ArchiveEofContext,
-    DiagnosticCode,
-    UnexpectedNameDuplicateContext,
-)
+from archivey.diagnostics import DiagnosticCode
 from archivey.exceptions import (
     ArchiveyError,
     CorruptionError,
@@ -61,6 +56,7 @@ from archivey.exceptions import (
 )
 from archivey.formats import (
     DEFAULT_TRAILING_SCAN,
+    ArchiveEofContext,
     IndexedFormatHandler,
     IndexedReader,
     Magic,
@@ -69,9 +65,9 @@ from archivey.formats import (
     ReaderArchiveInfo,
     ReaderContext,
     ReaderSource,
+    ReadStream,
+    UnexpectedNameDuplicateContext,
 )
-from archivey.internal.block_inflate import inflate_block
-from archivey.internal.sfx import data_after_program, file_offset
 from archivey.speedups import LzxDecompressor, LzxFactory
 from archivey.terminal import quoted
 from archivey.types import (
@@ -87,9 +83,6 @@ from archivey_package_formats.lzx_decoder import (
     MIN_WINDOW_BITS,
     Decompressor as PythonLzx,
 )
-
-if TYPE_CHECKING:
-    from _typeshed import WriteableBuffer
 
 # ``typing.override`` (Python 3.12) where there is one. A format written outside
 # archivey carries the same lines, so the module imports no internal name for it.
@@ -331,7 +324,7 @@ class CabReader(IndexedReader[_Location]):
         except TruncatedError:
             raise TruncatedError(
                 f"the cabinet ends inside {what} at offset "
-                f"{file_offset(self._source, pos)}"
+                f"{self._source.file_offset(pos)}"
             ) from None
 
     def _read_cabinets(self) -> tuple[_Cabinet, ...]:
@@ -556,8 +549,8 @@ class CabReader(IndexedReader[_Location]):
             return
         self._context.report(
             DiagnosticCode.ARCHIVE_TRAILING_DATA,
-            f"The cabinet ends at byte {file_offset(self._source, end)}, and a non-zero "
-            f"byte at {file_offset(self._source, found)} belongs to nothing it names "
+            f"The cabinet ends at byte {self._source.file_offset(end)}, and a non-zero "
+            f"byte at {self._source.file_offset(found)} belongs to nothing it names "
             "(this file may hold something appended to the cabinet)",
             ArchiveEofContext(
                 format="cab",
@@ -629,10 +622,13 @@ class CabReader(IndexedReader[_Location]):
         length = DEFAULT_TRAILING_SCAN
         if stop is not None:
             length = min(length, stop - start)
-        found = self._source.first_nonzero(start, length) if length else None
-        if found is not None:
-            found = data_after_program(self._source, end, found)
-        return None if found is None or (stop is not None and found >= stop) else found
+        if not length:
+            return None
+        found = self._source.first_nonzero(start, length, archive_end=end)
+        # Past the program, the position can lie past ``stop`` too.
+        if found is not None and stop is not None and found >= stop:
+            return None
+        return found
 
     def _read_folders(
         self, cabinet: int, pos: int, count: int, reserve: int, data_reserve: int
@@ -1236,9 +1232,6 @@ class _FolderStream:
         self._pending = b""
         # MSZIP: the last 32 KiB of output, the next block's deflate dictionary.
         self._history = b""
-        # Stands for this stream in ``inflate_block``. The pool of decoder children keeps
-        # it after the archive closes, so it is not the stream itself.
-        self._child_key = object()
         # Set when a decode raised, so the stream is not parked for the next member.
         self.failed = False
         self._lzx: LzxDecompressor | None = None
@@ -1406,15 +1399,13 @@ class _FolderStream:
                 "with CK"
             )
         try:
-            out, ended = inflate_block(
-                self._reader._context.config.process_isolation,
+            out, ended = self._reader._context.inflate(
                 data[2:],
                 block.decoded + 1,
                 wbits=-15,
-                zdict=self._history or None,
-                stream=self._child_key,
+                dictionary=self._history or None,
             )
-        except zlib.error as exc:
+        except CorruptionError as exc:
             raise CorruptionError(
                 f"MSZIP data block {number} of folder {self.index}: {exc}"
             ) from None
@@ -1471,44 +1462,40 @@ class _FolderStream:
             n -= len(self.read(n))
 
 
-class _MemberStream(io.RawIOBase):
+class _MemberStream(ReadStream):
     """One member: ``size`` bytes of its folder's output, from where it starts."""
 
     # Set before ``__init__`` runs, so ``close()`` works on any instance.
     _folder: _FolderStream | None = None
 
     def __init__(self, reader: CabReader, folder: _FolderStream, size: int) -> None:
+        super().__init__()
         self._reader = reader
         self._folder = folder
         self._left = size
 
     @override
-    def readable(self) -> bool:
-        return True
-
-    @override
-    def readinto(self, b: WriteableBuffer, /) -> int:
+    def read(self, n: int = -1, /) -> bytes:
         # Full-count (ADR 0014): archivey takes a short read from its own stream as
         # the member's end, and a folder read stops at the end of each data block (at
-        # most 32 KiB) or LZX frame, so read on until the buffer is full or the member
-        # ends.
-        with memoryview(b) as outer, outer.cast("B") as view:
-            n = 0
-            while n < len(view) and self._left > 0 and self._folder is not None:
-                try:
-                    data = self._folder.read(min(len(view) - n, self._left))
-                except BaseException:
-                    # The caller gets none of this call's bytes: the next read starts
-                    # with them again.
-                    self._folder.unread(bytes(view[:n]))
-                    self._left += n
-                    raise
-                if not data:
-                    break
-                view[n : n + len(data)] = data
-                n += len(data)
-                self._left -= len(data)
-            return n
+        # most 32 KiB) or LZX frame, so read on until ``n`` bytes or the member's end.
+        parts: list[bytes] = []
+        got = 0
+        while got < n and self._left > 0 and self._folder is not None:
+            try:
+                data = self._folder.read(min(n - got, self._left))
+            except BaseException:
+                # The caller gets none of this call's bytes: the next read starts
+                # with them again.
+                self._folder.unread(b"".join(parts))
+                self._left += got
+                raise
+            if not data:
+                break
+            parts.append(data)
+            got += len(data)
+            self._left -= len(data)
+        return parts[0] if len(parts) == 1 else b"".join(parts)
 
     @override
     def close(self) -> None:

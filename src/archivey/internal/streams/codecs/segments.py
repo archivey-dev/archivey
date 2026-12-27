@@ -113,7 +113,7 @@ from archivey.internal.streams.decompressor_stream import (
     SeekPoint,
     release_decoder,
 )
-from archivey.internal.streams.streamtools.binaryio import resolve_seek
+from archivey.internal.streams.helper_streams import ReadAtStream
 from archivey.internal.streams.streamtools.slice import SlicingStream
 from archivey.types import BlockStart
 
@@ -1428,47 +1428,6 @@ def _input_size(read_at: Callable[[int, int], bytes]) -> int:
     return low
 
 
-class ReadAtIO(io.RawIOBase):
-    """A seekable reader over ``read_at`` for the index walk."""
-
-    def __init__(self, read_at: Callable[[int, int], bytes], size: int) -> None:
-        super().__init__()
-        self._read_at = read_at
-        self._size = size
-        self._pos = 0
-
-    @override
-    def readable(self) -> bool:
-        return True
-
-    @override
-    def seekable(self) -> bool:
-        return True
-
-    @override
-    def seek(self, offset: int, whence: int = io.SEEK_SET) -> int:
-        self._pos = resolve_seek(offset, whence, pos=self._pos, end=lambda: self._size)
-        return self._pos
-
-    @override
-    def tell(self) -> int:
-        return self._pos
-
-    @override
-    def read(self, size: int = -1) -> bytes:
-        if size < 0:
-            size = max(0, self._size - self._pos)
-        data = self._read_at(self._pos, size)
-        self._pos += len(data)
-        return data
-
-    @override
-    def readinto(self, buffer: Any) -> int:
-        data = self.read(len(buffer))
-        buffer[: len(data)] = data
-        return len(data)
-
-
 def layer_size(read_at: Callable[[int, int], bytes], memo: dict[str, Any]) -> int:
     """The size of the layer's input, found once per layer (:func:`_input_size`)."""
     if "size" not in memo:
@@ -1497,7 +1456,9 @@ def _xz_index(
         return memo["xz_index"]
     size = layer_size(read_at, memo)
     try:
-        blocks = _read_xz_index_backwards(cast(BinaryIO, ReadAtIO(read_at, size)), size)
+        blocks = _read_xz_index_backwards(
+            cast(BinaryIO, ReadAtStream(read_at, size)), size
+        )
     except ArchiveyError:
         blocks = None
     memo["xz_index"] = blocks

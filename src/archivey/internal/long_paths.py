@@ -98,6 +98,7 @@ def plain_os_error(exc: OSError) -> None:
 def make_dirs(
     path: str | os.PathLike[str],
     before: Callable[[list[str]], None] | None = None,
+    made: list[str] | None = None,
 ) -> list[str]:
     """``os.makedirs(path, exist_ok=True)`` as a loop, each call through
     :func:`long_path`; returns the directories it made, nearest the root first, as
@@ -115,6 +116,9 @@ def make_dirs(
     link to one, is made by nobody). What it raises stops the call with nothing made.
     It is not called when the ancestor that is there is not a directory: nothing can
     be made under that one, and the call raises what ``os.mkdir`` would.
+
+    ``made`` is the list to return, for a caller that needs it when the call raises: it
+    then holds the directories made before the error.
     """
     target = os.fspath(path)
     # The missing ancestors, nearest first; an existing one ends the chain.
@@ -133,7 +137,8 @@ def make_dirs(
         if not os.path.exists(long_path(target)):
             planned.append(target)
         before(planned)
-    made = []
+    if made is None:
+        made = []
     for ancestor in reversed(missing):
         # As in os.makedirs, an ancestor that is there after all (made since the
         # check, or a link that does not resolve) is left for the next mkdir to report.

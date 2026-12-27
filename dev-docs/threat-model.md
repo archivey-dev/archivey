@@ -139,10 +139,7 @@ resolve through it back into the destination.
 - Overwrites replace a symlink rather than follow it (`_prepare_destination`,
   `_place_link`), and file data is written to a `.archivey-tmp-<random>` sibling
   (`_temp_sibling`) and moved with `os.replace` (`_write_file_atomic`), so an
-  interrupted run never leaves a half-written file. A ZIP from a pipe writes its
-  members' data into one private `.archivey-tmp-<random>` directory under the
-  destination and moves each file from there once the central directory is read
-  (`_stage_then_place`); nothing else of the run is in the destination before then.
+  interrupted run never leaves a half-written file.
 - `_apply_metadata` strips setuid, setgid and sticky except under `TRUSTED`, and applies
   ownership only under `TRUSTED` as root.
 - A superseded copy is taken back where it was written, never where its name leads
@@ -160,7 +157,7 @@ resolve through it back into the destination.
   it was physically made. One that cannot be filled is removed (`_remove_placeholder`).
 
 **Residual.** A local process racing the destination (out of scope, §1). A hard kill, or a removal the filesystem
-refuses (logged), can leave `.archivey-tmp-*` files, or a pipe ZIP's staging directory of them,
+refuses (logged), can leave `.archivey-tmp-*` files,
 which are safe to delete once no extraction is running.
 
 **Tests.** `tests/test_extraction.py`: `test_check_universal_rejects_traversal`,
@@ -416,8 +413,7 @@ Each budget below is a byte, count or rounds budget. None of them bounds time; t
 #### Listing
 
 **Property.** Listing a hostile archive costs at most the listing budget, not what the
-archive declares; for a ZIP read from a pipe, the listing budget and the bound on the
-data its pass keeps for link targets beside it.
+archive declares.
 
 **Mechanism.**
 - `ListingLimits` (`max_members` 262,144, `max_metadata_bytes` 64 MiB; its third cap,
@@ -448,75 +444,53 @@ data its pass keeps for link targets beside it.
   parsed, never run (`archivey_package_formats/makeself.py`). CAB weighs the block
   tables it keeps, one per folder read, against `max_metadata_bytes` as they are read,
   at 256 bytes a block: folders may all name one run of block headers, so the tables are
-  not bounded by the file (`archivey_package_formats/cab.py`). A ZIP read from a pipe
-  has no directory at open: its forward pass charges `max_members` on each local header
-  as it yields the member, and again on the directory's entries after the last member,
-  whose text it weighs against `max_metadata_bytes` as it arrives
-  (`zip/forward_reader.py`). Until the directory says which members are links, the pass
-  also keeps the data of every member short enough to be one (4096 bytes decoded, 8 KiB
-  of an unread encrypted member's ciphertext, a reparse buffer's start of longer data).
-  That is files' data, which a file read never holds, so it is bounded separately rather
-  than inside the listing budget: at most `max_metadata_bytes` of it, the longest
-  dropped first (`ZipForwardReader._hold`). A piped listing can therefore hold about
-  twice `max_metadata_bytes`, 128 MiB at the defaults, plus one member's kept data while
-  the drop runs. A link whose data was dropped is listed without its target
-  (`SYMLINK_TARGET_UNAVAILABLE`, `reason="target_data_dropped"`). A ZIP file whose end
-  record sits behind more trailing bytes than the end-record search reads is walked
-  the same way at `open_archive`, which charges `max_members` on each local header
-  before passing its data (`ZipReader._walk_past_members`). When no end record
-  follows, the walk keeps each member's offset and descriptor fields (some 32 bytes a
-  member) and the listing rebuilds each member from its local header, so the members'
-  text is charged as they are listed, as from any directory.
-  SquashFS walks its whole directory tree before it lists a member. The walk charges
-  each path to `max_metadata_bytes` as it finds it (twice its length), and the first
-  pass charges every symlink target as it keeps it, so the name and target bytes held
-  before the members are made stay within the limit, even where directories share one
-  listing or symlink inodes overlap (`SquashfsReader._charge`,
-  [formats/squashfs.md](formats/squashfs.md) §2.2). For valid UTF-8 names or a
-  one-byte `fallback_encoding`, the charge is at most the members' weight; a multibyte
-  `fallback_encoding` that decodes to fewer characters
-  than the stored bytes (UTF-16) can refuse a listing up to about twice early. The
-  fixed cost per entry is bounded by `max_members` only (the residual below).
-  A DMG image weighs its run tables at open, before any run is kept (256 bytes per table
-  plus its name and 36 bytes per declared run, kept for the reader's life with what the
-  listing holds against `max_metadata_bytes`; the property list at 64 MiB), and the
-  first listing charges each HFS+ folder name, hard-link inode record and kept extended
-  attribute as it keeps them, and the reader counts what APFS keeps for the archive's
-  life (object maps, filesystem trees) against the same cap, with the APFS checkpoint
-  scan bounded at 64 MiB read, decoded or served from zero-fill runs
-  (`apfs.SCAN_BUDGET`); the open itself reads and decodes at most 64 MiB past the
-  property list (`udif.OPEN_BUDGET`). Zero-fill runs make a large disk from a tiny file,
-  so member reads count in the archive-wide ratio like ISO's. A volume whose listing
-  order would decode a compressed run twice lists in data order, as CAB and SquashFS do;
-  a run that a member stream or a pass in listing order decodes again counts in one
-  total per image, held to `max_ratio` times the file size like the checksum pass below
-  (the first decode of a run is free: [§5](#dmg-runs-decoded-once-are-free)). The
-  in-house ADC, LZFSE and LZVN decoders are bounded by the run's sectors. Each run a
-  listing decodes, a cache miss included, counts toward `max_decoded_bytes`
-  (`ReaderContext._listing_draw`, from `UdifImage._decode_run`), so a catalog spread
-  over more runs than the cache holds cannot decode without bound
-  ([formats/dmg.md](formats/dmg.md) §4). `verify_all()`'s partition CRC-32 pass decodes
-  runs no member read reaches (free space, metadata); its compressed and raw runs (which
-  may share stored bytes) are held to the archive-wide ratio on their own total, and its
-  zero-fill runs cost O(log n) without their bytes ([formats/dmg.md](formats/dmg.md)
-  §2.4). The TAR walker keeps nothing beyond the member list, except in salvage
-  mode on a walk that can read back (a plain file or a codec stream): there it keeps the
-  offset of each header its first pass finds past a gap, and charges each to
-  `max_metadata_bytes`. The caps bound memory, not work: a forward-only TAR walk reads
-  through every member it skips, and a TAR walk in either mode reads the declared span
-  of a link header whose first block is zero, each for the bytes present rather than the
-  size a header declares (a member declaring more than the archive holds raises
-  `TruncatedError` at the first short read), and that ZIP walk reads through the data of
-  every member whose local header leaves its size to a data descriptor, up to one read
-  of the file. The pipe pass also reads the entries its directory places in the bytes it
-  kept after the walk stopped (a gap between members, a second archive appended). Every
-  byte each attempt consumes there, a member read or a local header that fails to parse,
-  is counted against the bytes held, and past that the next entry is `CorruptionError`
-  before it is read (entries a writer laid out never overlap), so the attempts consume
-  the kept bytes at most twice, not once per entry. What the pass keeps of an attempt
-  whose local header does not parse is the parse error, without its traceback, about 1
-  KB per entry, released when the pass completes and held by the reader when it raises
-  (the residual below).
+  not bounded by the file (`archivey_package_formats/cab.py`). A ZIP file whose end
+  record sits behind more trailing bytes than the end-record search reads is walked over
+  its local headers at `open_archive`, which charges `max_members` on each local header
+  before passing its data (`ZipReader._walk_past_members`). When no end record follows,
+  the walk keeps each member's offset and descriptor fields (some 32 bytes a member) and
+  the listing rebuilds each member from its local header, so the members' text is
+  charged as they are listed, as from any directory. SquashFS walks its whole directory
+  tree before it lists a member. The walk charges each path to `max_metadata_bytes` as
+  it finds it (twice its length), and the first pass charges every symlink target as it
+  keeps it, so the name and target bytes held before the members are made stay within
+  the limit, even where directories share one listing or symlink inodes overlap
+  (`SquashfsReader._charge`, [formats/squashfs.md](formats/squashfs.md) §2.2). For valid
+  UTF-8 names or a one-byte `fallback_encoding`, the charge is at most the members'
+  weight; a multibyte `fallback_encoding` that decodes to fewer characters than the
+  stored bytes (UTF-16) can refuse a listing up to about twice early. The fixed cost per
+  entry is bounded by `max_members` only (the residual below). A DMG image weighs its
+  run tables at open, before any run is kept (256 bytes per table plus its name and 36
+  bytes per declared run, kept for the reader's life with what the listing holds against
+  `max_metadata_bytes`; the property list at 64 MiB), and the first listing charges each
+  HFS+ folder name, hard-link inode record and kept extended attribute as it keeps them,
+  and the reader counts what APFS keeps for the archive's life (object maps, filesystem
+  trees) against the same cap, with the APFS checkpoint scan bounded at 64 MiB read,
+  decoded or served from zero-fill runs (`apfs.SCAN_BUDGET`); the open itself reads and
+  decodes at most 64 MiB past the property list (`udif.OPEN_BUDGET`). Zero-fill runs
+  make a large disk from a tiny file, so member reads count in the archive-wide ratio
+  like ISO's. A volume whose listing order would decode a compressed run twice lists in
+  data order, as CAB and SquashFS do; a run that a member stream or a pass in listing
+  order decodes again counts in one total per image, held to `max_ratio` times the file
+  size like the checksum pass below (the first decode of a run is free:
+  [§5](#dmg-runs-decoded-once-are-free)). The in-house ADC, LZFSE and LZVN decoders are
+  bounded by the run's sectors. Each run a listing decodes, a cache miss included,
+  counts toward `max_decoded_bytes` (`ReaderContext._listing_draw`, from
+  `UdifImage._decode_run`), so a catalog spread over more runs than the cache holds
+  cannot decode without bound ([formats/dmg.md](formats/dmg.md) §4). `verify_all()`'s
+  partition CRC-32 pass decodes runs no member read reaches (free space, metadata); its
+  compressed and raw runs (which may share stored bytes) are held to the archive-wide
+  ratio on their own total, and its zero-fill runs cost O(log n) without their bytes
+  ([formats/dmg.md](formats/dmg.md) §2.4). The TAR walker keeps nothing beyond the
+  member list, except in salvage mode on a walk that can read back (a plain file or a
+  codec stream): there it keeps the offset of each header its first pass finds past a
+  gap, and charges each to `max_metadata_bytes`. The caps bound memory, not work: a
+  forward-only TAR walk reads through every member it skips, and a TAR walk in either
+  mode reads the declared span of a link header whose first block is zero, each for the
+  bytes present rather than the size a header declares (a member declaring more than the
+  archive holds raises `TruncatedError` at the first short read), and that ZIP walk
+  reads through the data of every member whose local header leaves its size to a data
+  descriptor, up to one read of the file.
 - 7z checks `max_members` while parsing, at `open_archive`
   (`internal/backends/sevenzip/parser.py`, the `max_members` checks on folders, unpack
   streams, their sum and `num_files`). Member-scaled counts are also checked against the
@@ -586,9 +560,7 @@ data its pass keeps for link targets beside it.
   (`reason="target_too_long"`), per the maintainer's ruling that such a target is
   corrupt or malicious. Without the cap, a 400 KB ZIP whose target was 400 MiB of zeros
   peaked at 2,400 MiB inside `members()`. A target resolved after registration is added
-  to the tracker as it arrives, so `max_metadata_bytes` sees it; the candidate data a
-  ZIP pass from a pipe keeps to find it is bounded separately (the listing bullet
-  above). A Windows reparse
+  to the tracker as it arrives, so `max_metadata_bytes` sees it. A Windows reparse
   buffer is read only as far as its own header declares. `read_link_targets=False` stops
   listing from reading these targets at all.
 - `ListingLimits.max_decoded_bytes` (4 GiB) caps the bytes one listing decodes on its
@@ -602,9 +574,8 @@ data its pass keeps for link targets beside it.
   that decodes outside a stage draws directly through `ReaderContext._listing_draw`
   (DMG's runs, in-house decoders included), under the same rule. A caller's member
   reads between steps do not count. A compressed TAR or cpio is decoded whole to list
-  (an RPM lists from its header and decodes nothing); a ZIP read from a pipe decodes
-  about 4 KiB of each compressed member it passes over. The error is an
-  `AlwaysStopResourceLimitError`, so the ZIP pass's drain does not skip past it.
+  (an RPM lists from its header and decodes nothing). The error is an
+  `AlwaysStopResourceLimitError`.
 
 **Residual.** Format-local parser ceilings allocate up to their limit during
 `open_archive` (7z: `max_members` or header size, whichever is tighter). The header-size
@@ -644,28 +615,20 @@ members are listed (ADR [0020](decisions/0020-native-zip-reader.md)) and keeps a
 locator per member, so nothing is built at open; an end record declaring more entries
 than `max_members` is refused at open, and the walk charges `max_members` in every mode,
 so an end record that understates the count is refused when the walk passes the limit.
-A ZIP read from a pipe charges the count on its local headers and its directory as it
-goes (above). The one thing it holds per entry outside `max_metadata_bytes` is the
-parse error of a local header its directory places after the walk's end that does not
-parse, kept without its traceback for that entry's failure: about 1 KB each, bounded by
-`max_members` (measured: 2 000 such entries hold about 1.9 MB more than as many entries
-with no local header). A pass that completes releases them; one that raises leaves them
-on the reader object until it is dropped. ZIP has no other part in this residual from any
-source.
-`max_metadata_bytes` counts retained metadata, not a transient decode buffer discarded
-before any member exists. ISO's counts are a superset of the listing's: the extra
-records of a multi-extent file and the Rock Ridge `rr_moved` scaffolding count as
-members, and the bytes are records as stored, System Use areas included, not only the
-text kept. An image right at a cap can therefore be refused at open. Below the caps
-the parser still builds the whole tree, so memory at open stays linear in the records
-the budget allows: about 0.8 KB per plain record measured with `pycdlib`, so roughly 210
-MB per tree at the default `max_members`; the native parser's records are smaller. The
-UDF tree, which archivey's own parser (`udf.py`) walks whole at open, listed or not, is
-counted as one more tree: each File Identifier but the parent entry and deleted ones is
-a member, and each directory's data, each File Entry (with the extended attributes and
-allocation descriptors it declares, or the bytes its tag's CRC covers when that is more)
-and each Indirect Entry (its tag and the bytes its CRC covers) is weighed against
-`max_metadata_bytes`, a directory before it is read. Each entry is
+ZIP has no other part in this residual. `max_metadata_bytes` counts retained metadata,
+not a transient decode buffer discarded before any member exists. ISO's counts are a
+superset of the listing's: the extra records of a multi-extent file and the Rock Ridge
+`rr_moved` scaffolding count as members, and the bytes are records as stored, System Use
+areas included, not only the text kept. An image right at a cap can therefore be refused
+at open. Below the caps the parser still builds the whole tree, so memory at open stays
+linear in the records the budget allows: about 0.8 KB per plain record measured with
+`pycdlib`, so roughly 210 MB per tree at the default `max_members`; the native parser's
+records are smaller. The UDF tree, which archivey's own parser (`udf.py`) walks whole at
+open, listed or not, is counted as one more tree: each File Identifier but the parent
+entry and deleted ones is a member, and each directory's data, each File Entry (with the
+extended attributes and allocation descriptors it declares, or the bytes its tag's CRC
+covers when that is more) and each Indirect Entry (its tag and the bytes its CRC covers)
+is weighed against `max_metadata_bytes`, a directory before it is read. Each entry is
 parsed and weighed once, however many File Identifiers lead to it, so a hard link costs
 only its File Identifier, and nothing a name does while listing walks the entry again.
 Every tree is kept once parsed, so `max_metadata_bytes` is one sum for the whole image,
@@ -921,18 +884,21 @@ memory, and is an [open gap](#7z-password-confirmation-on-a-late-crc).
 
 **Mechanism.** RAR member data goes through a program that reads only files, so a RAR
 opened from a stream is spooled (`internal/spool.py`), capped by `SpoolLimits.max_bytes`
-(1 GiB) and checked before anything is written. A copy `unrar` 7.00 or later is fed as
-rolling volumes (`rar/rolling.py`) charges one volume (16 MiB, or half the cap) before
-the first write and keeps one volume file on disk; a RAR read from a pipe
-(`rar/forward_reader.py`) is always fed that way, so it holds one volume, never the
-archive. A path source is read in place, except the prefixed and unlinkable cases the
-`SpoolLimits` docstring lists, which are capped the same way. The same cap holds the
-file a solid RAR pass keeps file-copy sources in (`rar/copy_sources.py`); that keep is
-charged from its first written byte until the pass has reached the last copy it counts
-for every source in the file, and at the latest to the end of the pass. A `members=`
-collection counts only the copies it selects, so one that selects none of a source's
-copies never starts the charge; a predicate is asked only as each member comes, so every
-copy counts. The keep is declined rather than refused when the cap has no room.
+(1 GiB) and checked before anything is written. `open_pipe(allow_temp_copy=True)` spools
+a whole archive that needs to seek (`internal/pipe_copy.py`), also capped by
+`max_bytes`, checked as it is written, because a pipe has no size. The two are counted
+apart: a RAR reader that still copies part of that file (`unar` with a prefixed archive)
+can take as much again. A copy `unrar` 7.00 or later is fed as rolling volumes
+(`rar/rolling.py`) charges one volume (16 MiB, or half the cap) before the first write
+and keeps one volume file on disk. A path source is read in place, except the prefixed
+and unlinkable cases the `SpoolLimits` docstring lists, which are capped the same way.
+The same cap holds the file a solid RAR pass keeps file-copy sources in
+(`rar/copy_sources.py`); that keep is charged from its first written byte until the pass
+has reached the last copy it counts for every source in the file, and at the latest to
+the end of the pass. A `members=` collection counts only the copies it selects, so one
+that selects none of a source's copies never starts the charge; a predicate is asked
+only as each member comes, so every copy counts. The keep is declined rather than
+refused when the cap has no room.
 
 #### Extraction bombs
 
@@ -986,8 +952,7 @@ much before the ratio refuses it, where it wrote about 5 MiB before that floor e
 `::test_live_ratio_waits_for_its_own_floor`,
 `::test_live_ratio_default_floor`, `::test_piped_blank_start_passes_like_a_file`,
 `::test_plain_tar_from_sized_pipe_counts_what_the_pipe_gave`,
-`tests/test_member_read_ratio.py::test_a_piped_zip_pass_is_held_to_the_live_ratio`,
-`::test_a_piped_zip_extraction_is_held_to_the_live_ratio`,
+`tests/test_member_read_ratio.py`:
 `::test_a_piped_sparse_tar_is_held_to_the_live_ratio`,
 `::test_a_seekable_zip_of_unknown_size_is_held_to_the_live_ratio`,
 `::test_a_seekable_source_counts_the_furthest_offset_once`,
@@ -1062,15 +1027,7 @@ never reported as success. Public:
 **Residual.** Wrong-key 7z header garbage survives in principle when it parses into a
 non-empty plausible header that also ends exactly at the end of the decoded buffer.
 py7zr writing the encoded-header CRC would narrow it further. Bytes returned before an
-error are of unknown quality. A ZIP member with bit 3 set (sizes in a data descriptor
-after its data) read from a pipe ends where its codec's stream ends, and the descriptor
-found after it dates the member's end from its own position, so junk between the two
-counts into the member's compressed size: refused from a file (DR-3), accepted from a
-pipe (DR-5a; the native ZIP reader's `design.md`, "Where a member's data ends"). Only a
-crafted archive has that shape; the decoded data is still checked against the CRC.
-The mirror shape, a codec stream that runs on into its descriptor, is refused from a
-file (`TruncatedError`) and read from a pipe, with the same CRC check
-(`dev-docs/formats/zip.md` §2.2.2).
+error are of unknown quality.
 
 **Tests.**
 `tests/test_codecs.py::test_verify_mismatch_raises_at_eof_without_losing_final_chunk`,
@@ -1104,7 +1061,10 @@ re-run in a fresh one before it is charged. A rapidgzip child stopped at its mem
 reads the rest of the stream.
 
 **Residual.** `MemoryError` passes through, and an in-process native decoder can still
-abort the process ([accepted](#a-native-decoder-crash-or-memoryerror)).
+abort the process ([accepted](#a-native-decoder-crash-or-memoryerror)). A plugin's
+native decoder goes to a child only when the plugin declares it (`native` on its
+`CodecHandler`). One it calls by itself runs in the caller's process under every
+setting: archivey cannot see it, and a plugin is trusted code.
 
 **Tests.** `tests/test_error_translation.py`, `tests/test_ppmd_crash_isolation.py`,
 `tests/test_accelerator_truncation_abort.py`, and the fuzz layers below.
@@ -1467,10 +1427,7 @@ restarts ends at that many points
 ([7z restart rules](formats/7z.md#restart-rules)). A zlib
 snapshot point holds about 40 KiB, so those entries alone could reach
 about 10 GiB under that cap; they are thinned at `MAX_SNAPSHOT_BYTES`, 32 MiB a stream,
-instead ([gzip §2.3](formats/gzip.md#23-member-data)). A ZIP read from a pipe
-consumes the stream once, and the entries its directory places in the bytes kept after
-its members consume those at most twice more, however many it names there
-([Resource use is bounded](#resource-use-is-bounded)). A "work per output byte" limit
+instead ([gzip §2.3](formats/gzip.md#23-member-data)). A "work per output byte" limit
 for BCJ2 was considered and not added: no other codec has one, and `ExtractionLimits`
 still bounds the amount, only the rate is lower. Detection of an unrecognised file with
 no known extension scans up to 2 MiB for an archive behind leading bytes, and 2 MiB of
@@ -1704,9 +1661,12 @@ the nest ratio: their bytes are in the outer reader's number. Code:
 
 ### Reads have no output bound
 
-`read()` and `open()` have no byte cap: `max_extracted_bytes` and `max_entries` apply to
-`extract` only, and a `read()` of an honest 1 GiB member holds 1 GiB. `max_ratio` does
-hold reads: each member stream is held to the per-member and archive-wide ratios
+`max_extracted_bytes` and `max_entries` apply to `extract` only, so by default a
+`read()` of an honest 1 GiB member holds 1 GiB. A caller caps one call with
+`read(member, max_bytes=)`, which raises `ResourceLimitError` for a larger member:
+before decoding when the size is recorded, and at the first byte past the cap otherwise.
+A stream from `open()` has no cap, as its caller chooses how much to read. `max_ratio`
+does hold reads: each member stream is held to the per-member and archive-wide ratios
 (`bomb_tracker.MemberRatioCheck`, one `ReadRatioTally` per reader), so a scan or hash of a
 bzip2 or xz bomb stops within a step past 5 MiB. A member whose data is the archive
 stream's own bytes (every TAR member but a sparse one) gets no guard: it cannot pass 1:1

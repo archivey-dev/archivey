@@ -25,6 +25,7 @@ from typing import Any, BinaryIO
 import pytest
 
 from archivey import ArchiveReader, open_archive
+from archivey.cli.main import main
 from archivey.config import ArchiveyConfig, ListingLimits
 from archivey.diagnostics import (
     DiagnosticCode,
@@ -1354,6 +1355,10 @@ def test_a_directory_reparse_point_with_no_data_stays_a_link(tmp_path: Path) -> 
         assert member.type is MemberType.SYMLINK
         assert member.link_target is None
         assert _unavailable_reasons(opened) == ["reparse_data_absent"]
+        report = opened.verify_all()
+        # Nothing is missing that the archive had, so the link is no sign of damage.
+        assert report.ok
+        assert report.damage == ()
 
 
 def test_the_reparse_bit_is_read_only_from_a_dos_creator(tmp_path: Path) -> None:
@@ -1880,3 +1885,25 @@ def test_a_retyped_member_extracts_from_another_readers_callback(
     with open_archive(outer) as reader:
         reader.extract_all(tmp_path / "out", filter=nested)
     assert outcomes == [_ORDINARY_CONTENT]
+
+
+def test_a_file_flagged_as_a_link_is_no_sign_of_damage(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """An ordinary file with the reparse flag, as a cloud placeholder archived with its
+    content: ``verify_all()`` and ``archivey test`` both pass it."""
+    archive = tmp_path / "flagged.zip"
+    _zip_with_reparse_member(
+        archive,
+        name="notes.txt",
+        attributes=0x20 | FILE_ATTRIBUTE_REPARSE_POINT,
+        data=b"ordinary file content, not a reparse buffer\n" * 4,
+    )
+    with open_archive(archive) as opened:
+        report = opened.verify_all()
+        assert opened.members()[0].type is MemberType.FILE
+        assert _unavailable_reasons(opened) == ["reparse_data_unrecognized"]
+    assert report.ok
+    assert report.damage == ()
+    assert main(["test", str(archive)]) == 0
+    assert "1 OK, 0 failed" in capsys.readouterr().err

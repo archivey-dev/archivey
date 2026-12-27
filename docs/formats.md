@@ -737,36 +737,26 @@ A pipe, a socket or an HTTP response can be read once, from start to end, with
 one that can seek included, so the lists below hold for the function, not for the object you pass.
 Whether a format can be read that way depends on where it keeps what archivey needs.
 
-- **Can be read from a pipe:** ZIP, TAR and compressed TAR, CPIO, ar, Debian packages, RPM,
-  makeself, and every single-file compressor. RAR can too, for an archive in one volume, when
-  `unrar` 7.00 or later is installed.
-- **Need a source that can seek:** 7z, ISO 9660, SquashFS, DMG, XAR and macOS installer packages,
-  CAB, LHA and ARJ. Opening one with `open_pipe` raises `StreamNotSeekableError`. Copy it to a file
-  or an `io.BytesIO` first, and open that with `open_archive`.
+- **Can be read from a pipe:** TAR and compressed TAR, CPIO, ar, Debian packages, RPM, makeself,
+  and every single-file compressor.
+- **Need a source that can seek:** ZIP, RAR, 7z, ISO 9660, SquashFS, DMG, XAR and macOS installer
+  packages, CAB, LHA and ARJ. Opening one with `open_pipe` raises `StreamNotSeekableError`, unless
+  you pass `allow_temp_copy=True`, which reads it from [a temporary
+  copy](reading.md#a-temporary-copy).
 
 Some formats behave differently from a pipe:
 
-- **ZIP** keeps a member's mode, owner, comment and symlink flag only in the index at its end, so
-  from a pipe they arrive when the pass gets there, and `member.member_state_final` turns `True`
-  then. A pass that stops before the index leaves them `False`. Extraction keeps the files in a
-  temporary folder inside the destination until the index has been read.
-- **RAR** writes what arrives into temporary volumes for `unrar`, 16 MiB each, one on disk at a
-  time. `unrar` gets one password, so with several candidates an encrypted RAR 1.5-4 member raises
-  `UnsupportedFeatureError`: pass the one password. A RAR5 file copy (`rar -oi`) raises
-  `UnsupportedFeatureError`, since its bytes are an earlier member's. After a member cut short, a
-  wrong password or a member with no size, that member and every later member with data raise.
-  Closing the reader can leave a read of the source pending, so give a socket a timeout, or call
-  `shutdown()` on it before you close it.
 - **TAR** reads up to 1 MiB past the end of the archive (4 MiB through gzip, bzip2, xz, zstd, LZ4,
   lzip or zlib) to check for trailing data, so the listing ends only when the sender closes the
   pipe.
 - **Compressed files** are decoded from what has arrived. bzip2 and bzip3 decode only whole blocks
   (about 900 kB, and 16 MiB by default), mozlz4 decodes only once the whole file has arrived, and
-  `open_archive` on a file of a few KiB waits for the pipe to close. Close the sending side when
+  `open_pipe` on a file of a few KiB waits for the pipe to close. Close the sending side when
   the file is done.
 - **Detection** sees only the start of a pipe. A `.dmg` isn't recognised, because its marker is at
-  the end. LZMA Alone, zlib and Brotli have no name to go by, so they need `format=`. An archive
-  behind other bytes is found only within the bytes that have arrived when detection runs.
+  the end, unless `allow_temp_copy=True` lets archivey look at a copy. LZMA Alone, zlib and Brotli
+  have no name to go by, so they need `format=`. An archive behind other bytes is found only within
+  the bytes that have arrived when detection runs.
 
 ## Self-extracting archives
 

@@ -2724,8 +2724,8 @@ class TarWalker:
         through their window (:class:`_Window`), which keeps the bytes for the walk's
         later reads, so the member's data stays readable through :meth:`open_data`, and
         copies out only the ``count`` bytes asked for. Such a walk looks no further than
-        :data:`_FORWARD_HOLD` bytes past where it stands, the span a RAR pipe holds
-        (the maintainer's ruling, 2026-11-21); past that it returns
+        :data:`_FORWARD_HOLD` bytes past where it stands, the maintainer's ruling for
+        a pipe (2026-11-21); past that it returns
         :data:`_HOLD_EXCEEDED`.
         """
         if self._seekable and self._win is None:
@@ -3865,8 +3865,7 @@ _MAX_DAMAGED_HEADER_RUN = 8
 _CLEAN_END_SCAN = 1 << 20
 
 # The bytes before the block it checks that a forward-only walk holds to confirm a
-# damaged header: the span a RAR pipe holds (rar.forward.KEEP_BYTES), which the
-# maintainer ruled the pipe limit for both (2026-11-21).
+# damaged header: the maintainer's ruling for a pipe (2026-11-21).
 _FORWARD_HOLD = 4 << 20
 
 # How far one step of the second pass's checked look decodes (_scan_toward).

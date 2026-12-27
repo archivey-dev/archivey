@@ -69,7 +69,7 @@ from archivey.internal.streams.streamtools import (
     resolve_seek,
     source_byte_size,
 )
-from archivey.internal.streams.streamtools.binaryio import decode_to
+from archivey.internal.streams.streamtools.binaryio import decode_to, hold_output
 from archivey.internal.streams.streamtools.slice import SlicingStream
 from archivey.types import MissingComponent, OptionalLibrary
 
@@ -333,6 +333,9 @@ class _StdlibSeekContract(DelegatingStream):
         if self._past_end is not None:
             return self._past_end
         return self._inner.tell()
+
+    def hold_output(self, held: bool) -> bool:
+        return hold_output(self._inner, held)
 
     def nearest_resume_offset(self, target: int) -> int | None:
         return ask_resume_offset(self._inner, target)

@@ -20,9 +20,8 @@ from archivey import (
     DiagnosticPolicy,
     open_archive,
 )
-from archivey.diagnostics import HeaderAmbiguityContext
 from archivey.exceptions import DiagnosticRaisedError
-from tests.streams_util import NonSeekableBytesIO
+from archivey.internal.diagnostic_contexts import HeaderAmbiguityContext
 
 PAYLOAD = b"hello"
 
@@ -39,18 +38,12 @@ def _zip(zip64_data: bytes | None) -> bytes:
     return buf.getvalue()
 
 
-def _contexts(archive: bytes, *, streaming: bool) -> list[HeaderAmbiguityContext]:
+def _contexts(archive: bytes) -> list[HeaderAmbiguityContext]:
     """The ``zip64_unused`` reports, after the member is read through."""
-    source = NonSeekableBytesIO(archive) if streaming else io.BytesIO(archive)
-    with open_archive(source, pipe=streaming) as ar:
-        if streaming:
-            for member, stream in ar.stream_members():
-                assert member.name == "a.txt"
-                assert stream.read() == PAYLOAD
-        else:
-            (member,) = ar.members()
-            assert member.size == len(PAYLOAD)
-            assert ar.read(member) == PAYLOAD
+    with open_archive(io.BytesIO(archive)) as ar:
+        (member,) = ar.members()
+        assert member.size == len(PAYLOAD)
+        assert ar.read(member) == PAYLOAD
         return [
             d.context
             for d in ar.diagnostics.retained
@@ -60,10 +53,9 @@ def _contexts(archive: bytes, *, streaming: bool) -> list[HeaderAmbiguityContext
         ]
 
 
-@pytest.mark.parametrize("streaming", [False, True], ids=["file", "pipe"])
-def test_differing_sizes_are_reported_and_the_entry_wins(streaming: bool) -> None:
+def test_differing_sizes_are_reported_and_the_entry_wins() -> None:
     archive = _zip(struct.pack("<QQ", 10**12, 10**12))
-    (context,) = _contexts(archive, streaming=streaming)
+    (context,) = _contexts(archive)
     assert context.member_name == "a.txt"
     assert context.field == "uncompressed size"
     assert context.more_fields == 1
@@ -72,7 +64,7 @@ def test_differing_sizes_are_reported_and_the_entry_wins(streaming: bool) -> Non
 def test_only_the_values_that_differ_count() -> None:
     # The uncompressed size agrees; the compressed size does not.
     archive = _zip(struct.pack("<QQ", len(PAYLOAD), 10**12))
-    (context,) = _contexts(archive, streaming=False)
+    (context,) = _contexts(archive)
     assert context.field == "compressed size"
     assert context.more_fields == 0
 
@@ -89,11 +81,8 @@ def test_only_the_values_that_differ_count() -> None:
     ],
     ids=["no field", "matching sizes", "matching sizes and offset", "short"],
 )
-@pytest.mark.parametrize("streaming", [False, True], ids=["file", "pipe"])
-def test_agreeing_or_absent_fields_report_nothing(
-    zip64_data: bytes | None, streaming: bool
-) -> None:
-    assert _contexts(_zip(zip64_data), streaming=streaming) == []
+def test_agreeing_or_absent_fields_report_nothing(zip64_data: bytes | None) -> None:
+    assert _contexts(_zip(zip64_data)) == []
 
 
 def test_the_message_pairs_each_value_with_the_entry_s() -> None:
@@ -112,18 +101,11 @@ def test_the_message_pairs_each_value_with_the_entry_s() -> None:
     )
 
 
-@pytest.mark.parametrize("streaming", [False, True], ids=["file", "pipe"])
-def test_strict_refuses_the_member(streaming: bool) -> None:
+def test_strict_refuses_the_member() -> None:
     archive = _zip(struct.pack("<QQ", 10**12, 10**12))
     config = ArchiveyConfig(diagnostic_policy=DiagnosticPolicy.STRICT)
-    source = NonSeekableBytesIO(archive) if streaming else io.BytesIO(archive)
-    with open_archive(source, pipe=streaming, config=config) as ar:
-        if streaming:
-            # A pipe applies the directory after the member is yielded, so the
-            # refusal comes when the pass reaches it.
-            with pytest.raises(DiagnosticRaisedError):
-                for _member, stream in ar.stream_members():
-                    stream.read()
-        else:
-            with pytest.raises(DiagnosticRaisedError):
-                ar.members()
+    with (
+        open_archive(io.BytesIO(archive), config=config) as ar,
+        pytest.raises(DiagnosticRaisedError),
+    ):
+        ar.members()

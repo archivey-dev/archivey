@@ -90,15 +90,14 @@ def _with_no_span_marker(data: bytes) -> bytes:
     return bytes(out)
 
 
-@pytest.mark.parametrize("pipe", [False, True], ids=["file", "pipe"])
-def test_zip_no_span_marker_magic(pipe: bool) -> None:
+def test_zip_no_span_marker_magic() -> None:
     # APPNOTE 8.5.4: PKZIP may write PK00 before the first local header of a set that
     # ended up as one segment; 7-Zip and unzip read it as an ordinary ZIP.
     data = _with_no_span_marker(_zip_bytes())
     info = detect_format(io.BytesIO(data))
     assert info == FormatInfo(ArchiveFormat.ZIP, DetectionConfidence.CERTAIN, "magic")
-    source = NonSeekableBytesIO(data) if pipe else io.BytesIO(data)
-    with open_archive(source, pipe=pipe) as archive:
+    source = io.BytesIO(data)
+    with open_archive(source) as archive:
         assert [(m.name, s.read()) for m, s in archive.stream_members()] == [
             ("a.txt", b"hello")
         ]

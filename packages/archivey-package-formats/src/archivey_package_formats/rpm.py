@@ -58,35 +58,33 @@ page: ``dev-docs/formats/rpm.md`` in the repository.
 from __future__ import annotations
 
 import hashlib
-import io
 import re
 import struct
 import typing
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING
 
-from archivey.diagnostics import (
-    DiagnosticCode,
-    DigestContext,
-    HeaderAmbiguityContext,
-    UnknownMemberTypeContext,
-)
+from archivey.diagnostics import DiagnosticCode
 from archivey.exceptions import (
     CorruptionError,
     ResourceLimitError,
     UnsupportedFeatureError,
 )
 from archivey.formats import (
+    DigestContext,
     ForwardStream,
     Hasher,
+    HeaderAmbiguityContext,
     Magic,
     MemberDigest,
     MemberSpan,
     ReaderArchiveInfo,
     ReaderContext,
+    ReadStream,
     SequentialFormatHandler,
     SequentialReader,
+    UnknownMemberTypeContext,
     unix_member_type,
 )
 from archivey.terminal import quoted
@@ -1156,29 +1154,22 @@ class _MemberDamage(CorruptionError):
     """Damage that fails one member's read and leaves the payload readable."""
 
 
-class _PayloadData(io.RawIOBase):
+class _PayloadData(ReadStream):
     """A file's data, found in the payload when first read (:class:`_Payload`)."""
 
     def __init__(self, cursor: _Payload, file: _File, member: ArchiveMember) -> None:
+        super().__init__()
         self._cursor = cursor
         self.file = file
         self.member = member
         self._started = False
 
     @override
-    def readable(self) -> bool:
-        return True
-
-    @override
-    def readinto(self, buffer: Any) -> int:
-        if self.closed:
-            raise ValueError("I/O operation on closed file")
+    def read(self, n: int = -1, /) -> bytes:
         if not self._started:
             self._started = True
             self._cursor.find(self)
-        data = self._cursor.read(self, len(buffer))
-        buffer[: len(data)] = data
-        return len(data)
+        return self._cursor.read(self, n)
 
     @override
     def close(self) -> None:

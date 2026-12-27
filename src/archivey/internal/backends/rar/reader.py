@@ -65,7 +65,6 @@ import functools
 import hashlib
 import io
 import itertools
-import os
 import re
 import subprocess
 import unicodedata
@@ -79,11 +78,7 @@ from typing import Any, BinaryIO, NamedTuple
 
 from archivey.config import ArchiveyConfig, RarDecompressor, RarOptions, SpoolLimits
 from archivey.cost import AccessCost, CostReceipt, ListingCost, StreamCapability
-from archivey.diagnostics import (
-    DiagnosticCode,
-    DigestContext,
-    MemberHeaderDamageContext,
-)
+from archivey.diagnostics import DiagnosticCode
 from archivey.exceptions import (
     ArchiveyError,
     CorruptionError,
@@ -94,7 +89,6 @@ from archivey.exceptions import (
     ReadError,
     ResourceLimitError,
     ResourceUnavailableError,
-    StreamNotSeekableError,
     TruncatedError,
     UnsupportedFeatureError,
     raw_message_of,
@@ -106,7 +100,6 @@ from archivey.internal.backends.rar.crypto import (
     rar5_data_key,
     rar5_hash_key,
 )
-from archivey.internal.backends.rar.detect import validate_rar_main_header
 from archivey.internal.backends.rar.diagnostics import (
     emit_end_block_damaged,
     emit_end_block_missing,
@@ -122,8 +115,6 @@ from archivey.internal.backends.rar.headers import (
     _RAR3_M0,
     _RAR5_XREDIR_REPARSE_POINTS,
     NEED_FIRST_VOLUME_MSG,
-    RAR5_ID,
-    RAR_ID,
     RarArchive,
     RarEncryptionInfo,
     RarMemberInfo,
@@ -192,7 +183,7 @@ from archivey.internal.backends.rar.unrar import (
     decompress_rar3_blob,
     find_rarlab_unrar,
     open_unrar_p,
-    rarlab_unrar_missing,
+    program_path,
     unrar_mask_carries_non_ascii,
     unrar_matches_names_as_windows,
     unrar_plain_name_max,
@@ -201,7 +192,6 @@ from archivey.internal.backends.rar.unrar import (
 from archivey.internal.base_reader import (
     MAX_LINK_TARGET_BYTES,
     BaseArchiveReader,
-    ReadBackend,
     SolidRun,
     pass_has_data,
 )
@@ -209,6 +199,10 @@ from archivey.internal.config import (
     KeyDerivationBudget,
     check_decoder_memory,
     format_options_of,
+)
+from archivey.internal.diagnostic_contexts import (
+    DigestContext,
+    MemberHeaderDamageContext,
 )
 from archivey.internal.diagnostics_collector import DiagnosticCollector
 from archivey.internal.excluded_libraries import as_reported
@@ -300,11 +294,9 @@ from archivey.types import (
     CompressionMethod,
     CreateSystem,
     HashAlgorithm,
-    MagicSignature,
     MemberExtra,
     MemberStreams,
     MemberType,
-    MissingComponent,
     RarExtra,
     SpecialFileType,
 )
@@ -416,15 +408,6 @@ def _rar_member_copy_notes(
             ),
         )
     return (f"{note} {refused}",)
-
-
-def _program_path(value: str | os.PathLike[str] | None) -> str | None:
-    """A config program path as the ``str`` the finders take (the config stores one).
-
-    The fields hold a ``str`` once constructed, but are annotated wider so that passing
-    a ``Path`` type-checks at construction; this narrows the annotation back.
-    """
-    return None if value is None else os.fspath(value)
 
 
 def _resolve_decompressor(
@@ -1708,12 +1691,9 @@ class _RollingUnrarStream(_UnrarOwnedStream):
     A failure of the thread (the source ended early, a disk error, a question it
     does not answer) stopped ``unrar``, so it is raised in place of the exit status.
 
-    Closing waits for the thread for up to :attr:`_FEEDER_WAIT` seconds (forever with
-    ``None``: the thread reads a seekable source, which answers); a thread still
-    writing a volume then removes the volumes itself when it returns.
+    Closing waits for the thread, which reads a seekable source, then removes the
+    volumes.
     """
-
-    _FEEDER_WAIT: float | None = None
 
     def __init__(
         self,
@@ -1740,11 +1720,6 @@ class _RollingUnrarStream(_UnrarOwnedStream):
             self._on_read()
         return data
 
-    @property
-    def feeder(self) -> VolumeFeeder:
-        """The thread that writes the volumes and answers ``unrar``'s prompts."""
-        return self._feeder
-
     @override
     def _raise_for_returncode(self, rc: int) -> None:
         error = self._feeder.error
@@ -1761,13 +1736,11 @@ class _RollingUnrarStream(_UnrarOwnedStream):
         finally:
             # unrar is gone, so its stderr ends and the thread returns; it may first
             # finish the volume it is writing.
-            self._feeder.close_after(self._remove_volumes, timeout=self._FEEDER_WAIT)
-
-    def _remove_volumes(self) -> None:
-        try:
-            self._volumes.close()
-        finally:
-            self._release()
+            self._feeder.join()
+            try:
+                self._volumes.close()
+            finally:
+                self._release()
 
 
 # What one read's ``unrar`` runs use: ``mask`` and ``close()``, and ``path()`` for a
@@ -1891,10 +1864,10 @@ class RarReader(BaseArchiveReader):
         # The data program, with ``AUTO`` resolved once for the life of this reader.
         # ``RarOptions.unrar_path`` / ``unar_path``: the one binary each program
         # may be, or ``None`` to search ``PATH``. Every spawn passes them on.
-        self._unrar_program = _program_path(
+        self._unrar_program = program_path(
             format_options_of(self._config, RarOptions).unrar_path
         )
-        self._unar_program = _program_path(
+        self._unar_program = program_path(
             format_options_of(self._config, RarOptions).unar_path
         )
         self._decompressor = _resolve_decompressor(
@@ -1942,18 +1915,7 @@ class RarReader(BaseArchiveReader):
         program_resources: ProgramResources | None,
     ) -> None:
         """The open steps after the per-reader state: the parse and the member table
-        (:meth:`__init__` lists them). The forward reader replaces them
-        (``rar.forward_reader``)."""
-        archive_name = self._archive_name
-        if not source.seekable():
-            # ``RarReadBackend.open_read`` routes such a source to the forward reader.
-            raise StreamNotSeekableError(
-                "RarReader reads a seekable source; a non-seekable one is read by "
-                "RarForwardReader.",
-                archive_name=archive_name,
-                source_format=ArchiveFormat.RAR,
-            )
-
+        (:meth:`__init__` lists them)."""
         # Where the RAR proper starts inside ``source``: detection's payload_offset
         # for a self-extracting file, 0 otherwise. The parser scan skips invalid
         # decoys the same way detection does (then falls back to the first
@@ -4249,14 +4211,18 @@ class RarReader(BaseArchiveReader):
             end_run()
 
     @override
-    def _pass_member_stream(self, member: ArchiveMember) -> ArchiveStreamImpl:
+    def _pass_member_stream(
+        self,
+        member: ArchiveMember,
+        open_member: Callable[[ArchiveMember], MemberStreamParts] | None = None,
+    ) -> ArchiveStreamImpl:
         """A member in a batch of the nonsolid pass (:meth:`_iter_nonsolid_with_batches`)
         is served from its batch's run, opened on the first read; any other as the base
         pass serves it."""
         batched = self._pass_batched
         if batched is not None and id(member) in batched[0]:
             return self._lazy_member_stream(member, batched[1], register=False)
-        return super()._pass_member_stream(member)
+        return super()._pass_member_stream(member, open_member)
 
     def _whole_copy_fits(self) -> bool:
         """Whether the copy of the whole stream source for ``unrar`` fits the spool
@@ -4583,23 +4549,14 @@ class RarReader(BaseArchiveReader):
         ],
         *,
         costs: dict[int, _DictionaryCost] | None = None,
-        on_pipe: Callable[[Callable[[], SolidBlockReader]], None] | None = None,
-        wrap_member: Callable[[ArchiveMember, BinaryIO], BinaryIO] | None = None,
         on_member_error: Callable[[ArchiveMember, ArchiveyError], None] | None = None,
     ) -> Iterator[tuple[ArchiveMember, ArchiveStreamImpl | None]]:
         """The solid pass over one process's output, demultiplexed by offset.
 
         ``costs`` replaces :meth:`_pass_dictionary_costs` when the output comes
         from one process per run of solid streams (:class:`_SolidPassPipe`), and
-        is read only when a member's stream is made, so a pass that lists as it
-        goes can fill it in as each member is listed. ``on_pipe`` is given the
-        function that starts the process (or returns the running one's output), for
-        a pass whose listing has to read that output itself
-        (``rar.forward_reader``). Such a pass may start the process to list, so
-        the ``_pipe`` promise below holds only for a pass without ``on_pipe``.
+        is read only when a member's stream is made.
 
-        ``wrap_member`` wraps the slice of a member placed by offset, before the
-        password watch and outer verifier, for checks on the source as it is read.
         ``on_member_error`` is given each error the stream of a member placed by
         offset raises, the verifier's included, and each error of a member ``plan``
         placed in another output (:class:`_OtherOutput`).
@@ -4631,10 +4588,8 @@ class RarReader(BaseArchiveReader):
             A caller that iterates the pass without reading any member — listing a
             solid RAR through ``stream_members``, or an extraction whose selector
             matches nothing — never spawns a process and is never asked for a
-            password, unless the pass was given ``on_pipe``: a pass that reads its
-            source forward starts the process when its listing needs a volume
-            ``unrar`` has to finish first. The stream-source copy lives here too, so
-            that caller also writes nothing.
+            password. The stream-source copy lives here too, so that caller also writes
+            nothing.
             """
             nonlocal solid
             if solid is None:
@@ -4646,9 +4601,6 @@ class RarReader(BaseArchiveReader):
                         tracked if sources is None else sources.tee(tracked)
                     )
             return solid
-
-        if on_pipe is not None:
-            on_pipe(_pipe)
 
         def _open(member: ArchiveMember) -> ArchiveStreamImpl | None:
             # Read straight from the archive (RAR3/4 stores the target as plain
@@ -4711,8 +4663,6 @@ class RarReader(BaseArchiveReader):
                     # close (no solid positioning, and no process, for unread members).
                     self._check_dictionary_memory(member, cost)
                     stream = _pipe().open_member(offset, size, lazy=True)
-                    if wrap_member is not None:
-                        stream = wrap_member(member, stream)
                     return self._watch_unverified(stream, member)
 
             else:
@@ -6657,83 +6607,3 @@ class RarReader(BaseArchiveReader):
         with self._spool.lock:
             self._shared.close()
             self._spool.discard_files()
-
-
-class RarReadBackend(ReadBackend):
-    """Backend factory for RAR archives."""
-
-    FORMATS: tuple[ArchiveFormat, ...] = (ArchiveFormat.RAR,)
-    EXTENSIONS: Mapping[str, ArchiveFormat] = {
-        ".rar": ArchiveFormat.RAR,
-        ".cbr": ArchiveFormat.RAR,
-    }
-    MAGIC: tuple[MagicSignature, ...] = (
-        MagicSignature(0, RAR5_ID, ArchiveFormat.RAR),
-        MagicSignature(0, RAR_ID, ArchiveFormat.RAR),
-    )
-    # Both ids, so the scan resolves RAR4 vs RAR5 by which one comes first rather than
-    # matching their shared `Rar!\x1a\x07` prefix and re-reading to disambiguate.
-    SFX_MAGIC: tuple[MagicSignature, ...] = MAGIC
-    SFX_HIT_VALIDATOR = staticmethod(validate_rar_main_header)
-    SFX_PARSER_SCANS = True
-    SUPPORTS_PASSWORD = True
-    USES_ENCODING = True  # for RAR 1.5-4 names stored as 8-bit bytes
-    # Salvage mode searches past damage for the next header (``rar.search``). It
-    # needs a seekable source: ``RarForwardReader`` (an archive inside another one)
-    # records SALVAGE_UNAVAILABLE instead.
-    SUPPORTS_SALVAGE = True
-    # Read front to back by ``RarForwardReader``, with RARLAB unrar 7.00 or later.
-    SUPPORTS_STREAMING_NON_SEEKABLE = True
-    OPTIONAL_DEPENDENCY = None
-
-    @classmethod
-    @override
-    def missing_programs(cls, config: ArchiveyConfig) -> tuple[MissingComponent, ...]:
-        # Independent of ``RarOptions.decompressor``: the query answers for the default
-        # ``AUTO``, which uses unrar when one is usable. ``unrar_path`` decides which
-        # binary that is.
-        return rarlab_unrar_missing(
-            _program_path(format_options_of(config, RarOptions).unrar_path)
-        )
-
-    @override
-    def open_read(
-        self,
-        source: ArchiveSource,
-        format: ArchiveFormat,
-        streaming: bool,
-        passwords: _PasswordCandidates | None,
-        encoding: str | None,
-        archive_name: str | None,
-        config: ArchiveyConfig,
-        collector: DiagnosticCollector | None = None,
-        member_streams: MemberStreams = MemberStreams(0),
-        open_site: OpenSite | None = None,
-        start_offset: int = 0,
-        end_offset: int | None = None,
-        program_resources: ProgramResources | None = None,
-    ) -> RarReader:
-        del format
-        reader_cls = RarReader
-        if not source.seekable():
-            # Only open_pipe() gets here with such a source (open_archive refuses
-            # one in every other mode). Imported here: that module builds on this one.
-            from archivey.internal.backends.rar.forward_reader import (
-                RarForwardReader,
-            )
-
-            reader_cls = RarForwardReader
-        return reader_cls(
-            source,
-            streaming,
-            passwords,
-            encoding,
-            archive_name,
-            config,
-            collector=collector,
-            member_streams=member_streams,
-            open_site=open_site,
-            start_offset=start_offset,
-            end_offset=end_offset,
-            program_resources=program_resources,
-        )

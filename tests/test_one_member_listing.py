@@ -354,6 +354,9 @@ def _normalizing(monkeypatch: pytest.MonkeyPatch, module: str) -> None:
         return "n_" + original(name, *args, **kwargs)  # type: ignore[arg-type]
 
     monkeypatch.setattr(backend, "normalize_member_name", renamed)
+    if module == "backends.zip.reader":
+        # A plain entry's name needs no normalizing, so it would not ask.
+        monkeypatch.setattr(backend, "_plain_member", lambda entry, index: None)
 
 
 @requires_for("archivey_disk_images", "iso")
@@ -416,7 +419,12 @@ def _failing_once(
     failed = [False]
 
     def walk(self: BaseArchiveReader) -> Iterator[ArchiveMember]:
-        members = original(self)
+        # A backend may yield several members as one list.
+        members = (
+            member
+            for pulled in original(self)
+            for member in (pulled if isinstance(pulled, list) else [pulled])
+        )
         index = 0
         while True:
             if index == at and not failed[0] and not inside:
@@ -655,11 +663,13 @@ def test_a_peek_racing_members_shares_one_walk(
         original = cls._iter_members
         calls = [0]
 
-        def slow(self: BaseArchiveReader) -> Iterator[ArchiveMember]:
+        def slow(
+            self: BaseArchiveReader,
+        ) -> Iterator[ArchiveMember | list[ArchiveMember]]:
             calls[0] += 1
-            for member in original(self):
-                time.sleep(0.002)
-                yield member
+            for pulled in original(self):
+                time.sleep(0.002 * (len(pulled) if isinstance(pulled, list) else 1))
+                yield pulled
 
         monkeypatch.setattr(cls, "_iter_members", slow)
         results: dict[str, object] = {}

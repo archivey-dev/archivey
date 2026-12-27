@@ -15,9 +15,9 @@ import pytest
 
 from archivey import open_archive
 from archivey.exceptions import PluginError
-from archivey.formats import ForwardStream, MemberSpan
-from archivey.internal.watched_take import take_watched
+from archivey.formats import ForwardStream, MemberSpan, WatchedTake
 from tests.nested_samples import FILES, jump_reads, shuffled
+from tests.streams_util import NonSeekableBytesIO
 from tests.test_format_api_nested import (
     BoxesHandler,
     BoxesReader,
@@ -100,7 +100,7 @@ def test_a_reader_that_leaves_an_inner_archive_early(
 ) -> None:
     """The walk closed the inner reader after two members: an open behind it walks
     again, and never reads through the closed one."""
-    monkeypatch.setattr(BoxesReader, "consume", "first2")
+    monkeypatch.setattr(BoxesReader, "first_two_only", True)
     data = _boxes(
         (b"T", _box_tar([("a", b"a"), ("b", b"b"), ("c", b"c")])),
         (b"X", _box_tar([("x", b"x"), ("y", b"y"), ("z", b"z")], xz=True)),
@@ -165,22 +165,55 @@ def test_a_watched_take_shows_each_byte_once_and_in_order() -> None:
         start = header - unread
         size = rng.randrange(0, len(data) - start)
         seen: list[bytes] = []
-        watched = take_watched(forward, size, seen.append, unread=unread)
+        watched = forward.take_watched(size, seen.append, unread=unread)
         assert watched is not None
-        view, finish = watched
+        view = watched.stream
         for _ in range(rng.randrange(6)):
             if rng.random() < 0.5:
                 view.seek(rng.randrange(size + 1))
             view.read(rng.randrange(size + 1))
         view.close()
-        finish()
+        watched.finish()
         assert b"".join(seen) == data[start : start + size]
         assert forward.read(5) == data[start + size : start + size + 5]
 
 
 def test_a_watched_take_needs_bytes_it_can_read_again() -> None:
     forward = _forward(b"x" * 100)
-    assert take_watched(forward, 101, lambda _: None) is None
+    assert forward.take_watched(101, lambda _: None) is None
     assert forward.offset == 0
     pipe = ForwardStream(io.BytesIO(b"x" * 100).read, lambda offset, n: None)
-    assert take_watched(pipe, 10, lambda _: None) is None
+    assert pipe.take_watched(10, lambda _: None) is None
+
+
+def test_a_stream_over_a_watched_take_reads_while_the_take_is_there() -> None:
+    forward = _forward(b"HELLO, WORLD" + b"next")
+    watched = forward.take_watched(12, lambda _: None)
+    assert watched is not None
+    decoded = io.BytesIO(b"hello, world")
+    over = watched.over(decoded, lambda: None)
+    assert over.seekable()
+    assert over.read(5) == b"hello"
+    over.seek(7)
+    assert over.read() == b"world"
+    # The reader that built it reads it to its end after the inner reader closed its.
+    over.close()
+    assert not decoded.closed and not watched.stream.closed
+
+    over = watched.over(decoded, lambda: None)
+    forward.read(1)
+    with pytest.raises(PluginError, match="moved past its bytes"):
+        over.read(1)
+
+
+def test_a_stream_over_a_watched_take_has_to_seek() -> None:
+    watched = _forward(b"x" * 10).take_watched(10, lambda _: None)
+    assert watched is not None
+    with pytest.raises(PluginError, match="can seek"):
+        watched.over(NonSeekableBytesIO(b"x" * 10), lambda: None)
+
+
+def test_only_a_watched_take_archivey_made_has_a_stream_over_it() -> None:
+    made = WatchedTake(io.BytesIO(b"abc"), lambda: None)
+    with pytest.raises(PluginError, match="take_watched"):
+        made.over(io.BytesIO(b"abc"), lambda: None)

@@ -26,8 +26,11 @@ from archivey import (
     MemberType,
     open_archive,
 )
-from archivey.diagnostics import NameDuplicateContext, ReaderDisagreementContext
 from archivey.exceptions import DiagnosticRaisedError
+from archivey.internal.diagnostic_contexts import (
+    NameDuplicateContext,
+    ReaderDisagreementContext,
+)
 from tests.conftest import requires
 from tests.streams_util import NonSeekableBytesIO
 from tests.tar_build import END, block, data, field, octal, pax
@@ -43,14 +46,12 @@ def _star_mark(h: bytearray) -> None:
     h[508:512] = b"tar\x00"
 
 
-def _reported(archive: bytes, *, streaming: bool = False) -> list[tuple[str, str, str]]:
+def _reported(archive: bytes, *, pipe: bool = False) -> list[tuple[str, str, str]]:
     """(member name, code, shape or earlier member id) for each of the two codes."""
-    source = NonSeekableBytesIO(archive) if streaming else io.BytesIO(archive)
+    source = NonSeekableBytesIO(archive) if pipe else io.BytesIO(archive)
     found = []
-    with open_archive(source, pipe=streaming) as ar:
-        members = (
-            [m for m, _ in ar.stream_members()] if streaming else list(ar.members())
-        )
+    with open_archive(source, pipe=pipe) as ar:
+        members = [m for m, _ in ar.stream_members()] if pipe else list(ar.members())
         for member in members:
             for d in member.diagnostics:
                 if isinstance(d.context, ReaderDisagreementContext):
@@ -120,10 +121,10 @@ _TAR_SHAPES = {
 
 
 @pytest.mark.parametrize("label", list(_TAR_SHAPES))
-@pytest.mark.parametrize("streaming", [False, True])
-def test_tar_shape_is_reported(label: str, streaming: bool) -> None:
+@pytest.mark.parametrize("pipe", [False, True])
+def test_tar_shape_is_reported(label: str, pipe: bool) -> None:
     archive, expected = _TAR_SHAPES[label]
-    assert _reported(archive, streaming=streaming) == expected
+    assert _reported(archive, pipe=pipe) == expected
 
 
 _TAR_ORDINARY = {
@@ -292,17 +293,14 @@ def _zip_with_local_names(central: tuple[str, str], local: tuple[str, str]) -> b
         (("a.txt", "b.txt"), ("a.txt", "a.txt"), []),
     ],
 )
-@pytest.mark.parametrize("pipe", [False, True])
 def test_a_zip_duplicate_is_decided_on_the_directory_names(
     central: tuple[str, str],
     local: tuple[str, str],
     expected: list[tuple[str, str, str]],
-    pipe: bool,
 ) -> None:
-    """A ZIP read from a pipe names its members from the directory, read last, so
-    it compares those names, as a file read does."""
+    """A local header's other name is not in the listing, so it is no duplicate."""
     archive = _zip_with_local_names(central, local)
-    assert _reported(archive, streaming=pipe) == expected
+    assert _reported(archive) == expected
 
 
 def _zip_with_nul_name() -> bytes:
@@ -325,12 +323,9 @@ def _newc(name: bytes, payload: bytes, mode: int = 0o100644, ino: int = 1) -> by
     return header + payload + b"\0" * (-len(payload) % 4)
 
 
-@pytest.mark.parametrize("streaming", [False, True])
-def test_a_nul_in_a_zip_name_is_reported(streaming: bool) -> None:
+def test_a_nul_in_a_zip_name_is_reported() -> None:
     """unzip writes the name up to the NUL and 7-Zip refuses the archive."""
-    assert _reported(_zip_with_nul_name(), streaming=streaming) == [
-        ("a\x00b.txt", _DISAGREE, "nul_in_name")
-    ]
+    assert _reported(_zip_with_nul_name()) == [("a\x00b.txt", _DISAGREE, "nul_in_name")]
 
 
 @requires("archivey_package_formats")
@@ -370,18 +365,16 @@ _DIRECTORY_BY_ATTRIBUTE = {
 
 
 @pytest.mark.parametrize("label", list(_DIRECTORY_BY_ATTRIBUTE))
-@pytest.mark.parametrize("streaming", [False, True])
 def test_a_zip_directory_by_attribute_is_a_directory(
-    label: str, streaming: bool, tmp_path: pathlib.Path
+    label: str, tmp_path: pathlib.Path
 ) -> None:
     """APPNOTE 4.4.15 marks the type in the attributes; 7-Zip and libarchive make a
     directory, unzip a file."""
     archive = _DIRECTORY_BY_ATTRIBUTE[label]
-    assert _reported(archive, streaming=streaming) == [
+    assert _reported(archive) == [
         ("d/", _DISAGREE, "directory_attribute_without_slash")
     ]
-    source = NonSeekableBytesIO(archive) if streaming else io.BytesIO(archive)
-    with open_archive(source, pipe=streaming) as ar:
+    with open_archive(io.BytesIO(archive)) as ar:
         ar.extract_all(tmp_path, on_problem="continue")
     assert (tmp_path / "d").is_dir()
 
@@ -431,17 +424,3 @@ def test_an_ordinary_zip_directory_reports_nothing(
         (member,) = ar.members()
     assert member.type is MemberType.DIRECTORY
     assert member.diagnostics == ()
-
-
-def test_a_pipe_pass_yields_a_directory_by_attribute_as_its_name_says() -> None:
-    """The attributes come with the central directory, after the pass: the pass
-    yields the file the name says, and the member is a directory afterwards (DR-25)."""
-    archive = _DIRECTORY_BY_ATTRIBUTE["dos directory bit"]
-    with open_archive(NonSeekableBytesIO(archive), pipe=True) as ar:
-        yielded = [
-            (member, member.name, member.type, stream is not None)
-            for member, stream in ar.stream_members()
-        ]
-    ((member, name, member_type, has_stream),) = yielded
-    assert (name, member_type, has_stream) == ("d", MemberType.FILE, True)
-    assert (member.name, member.type) == ("d/", MemberType.DIRECTORY)

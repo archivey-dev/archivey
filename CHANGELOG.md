@@ -13,11 +13,62 @@ line. How to write the entry: see
 
 ## [Unreleased]
 
+### Breaking changes
+
+- **Breaking:** ZIP and RAR archives can no longer be read from a source that cannot
+  seek. They raise `StreamNotSeekableError`, as 7z and ISO do. Copy the archive to a
+  file or an `io.BytesIO` first, or pass `allow_temp_copy=True` to `open_pipe()`.
+- **Breaking:** `ArchiveMember.member_state_final` is gone. `is_current` and
+  `link_target_member` are settled when the loop over the members ends.
+- **Breaking, for plugin authors:** `CodecCall.input_runs_on` is gone, and
+  `ReaderContext.open_nested` refuses an inner ZIP or RAR with
+  `UnsupportedFeatureError`.
+- `archivey` commands: `--exclude` with a pattern that has no slash, such as `*.log` or
+  `docs`, now matches in every folder. It used to match only at the top of the archive.
+  Write `/docs` for only the top one. The patterns that choose members, and
+  `match_glob()`, did not change.
+- **Breaking:** `DiagnosticContext` is a class now, no longer a union of the 40. A type
+  checker sees only the fields that every context has. `archive_name`, `member_name` and
+  `member_id` read as `None` on a context without the field, where they raised
+  `AttributeError`. For a wrong extension (`format_conflict`), `archive_name` gives its
+  `source_name`. `to_dict()` still leaves them out.
+- **Breaking:** `from archivey.diagnostics import *` binds only the 12 names that the
+  module keeps (see Deprecated).
+
 ### Added
 
+- `archivey extract --json` and `archivey test --json` print an object for each member,
+  with what happened to it and where it was written, and then a summary.
+- Every command that reads an archive takes it from stdin when its name is `-`, not only
+  `cat` and `hash`. A single compressed file from stdin that stores no name is called
+  `data`, where `hash` and `cat` called it `<stdin>.uncompressed`.
+- Archivey writes archives: ZIP, and TAR plain or with gzip, bzip2, xz or zstd. The new
+  module `archivey.writing` is experimental, so its names can still change.
+  `create_archive()` packs files, folders, bytes and streams, and copies the members of
+  an archive you are reading. `create_stream()` compresses one file. A write that fails
+  leaves no file behind. See [Writing archives](docs/writing.md).
+- `archivey create` packs files and folders, and `archivey convert` writes an archive
+  again in another format.
+- `ArchiveReader.read(member, max_bytes=...)` raises `ResourceLimitError` for a member
+  that holds more, instead of reading it all into memory. It never returns part of a
+  member.
+- `extract_all(dest, on_problem="discard")` extracts the whole archive or nothing: when
+  a member fails or is refused, or anything else ends the call with an error, everything
+  it wrote is removed. `dest` must be missing or an empty folder.
 - `archivey.open_pipe(source)` reads an archive from a pipe, a socket or any other
   source that cannot seek, once and from start to end. It replaces
   `open_archive(source, pipe=True)` and reads the same way.
+- `open_pipe(allow_temp_copy=True)` reads every format, plugins' included. A format that
+  needs to seek, such as ZIP, RAR, 7z or ISO, is copied to a temporary file first, up to
+  `SpoolLimits.max_bytes` (1 GiB by default).
+- New for formats that a package or a program adds: `ReaderContext.inflate()`,
+  `ReaderSource.file_offset()`, `first_nonzero(archive_end=)`,
+  `ForwardStream.take_watched()`, `CodecHandler.checks_before_output`, and an `inflate`
+  argument for a `refines` check. Also the context classes a format reports with (see
+  Deprecated). For a stream of the format's own, `ReadStream` and `WrapperStream` are
+  bases that need only a `read(n)`, and `decoder_stream()`, `read_at_stream()`,
+  `prefixed_stream()` and `resolve_seek()` cover the common cases.
+  `archivey.formats.API_VERSION` is now `(1, 2)`.
 
 ### Changed
 
@@ -28,19 +79,51 @@ line. How to write the entry: see
 
 ### Deprecated
 
+- `archivey.diagnostics` keeps 12 names. The 40 context classes, such as
+  `ScanRaceContext`, still work there with a warning, and go in 0.9.0. The fields of
+  `diagnostic.context` are the same: read them without the class, from the new
+  [table of fields](https://archivey-dev.github.io/archivey/api/#fields-of-each-code). A
+  format plugin imports the 14 classes it may create, and `raw_name_to_base64`, from
+  `archivey.formats`. `format_path_name` and `validate_code_context` go too, with no
+  replacement.
 - `open_archive(pipe=)` still works, with a `DeprecationWarning`, and 0.9.0 removes it.
   Use `open_pipe()` in place of `pipe=True`, and leave `pipe=False` out.
 
+### Changed
+
+- **Breaking:** `verify_all().ok` is `False`, and `archivey test` exits with 1, when the
+  archive shows signs of damage that failed no check, such as a TAR cut between two
+  members or bytes after the end of the archive. The new `report.damage` lists them. An
+  intact TAR from a program that leaves out the end marker fails too: from Python,
+  ignore `ARCHIVE_EOF_MARKER_MISSING` in the `DiagnosticPolicy` to accept those.
+- `help(archivey)` starts with the main calls and the mistakes that are easy to make.
+- Printing a report from `extract_all()`, `verify_all()` or `members_report()` gives one
+  line with the counts and the first problem, instead of every field of every member.
+
 ### Performance
 
+- Reading a file line by line (`for line in stream`, `readline()`) no longer reads one
+  byte at a time: a 1 MB text file in a ZIP takes about 0.1 seconds, not several. The
+  lines are read in steps of 8 KiB, so in a file whose checksum fails, the lines of the
+  last step are not returned, as with `read(8192)`.
+- Small files (64 KiB or less) of a ZIP or an uncompressed TAR are read in one step,
+  with the same checks as before, and so are files of up to 1 MiB when a program asks
+  for the whole file. Reading 25,000 files of under 1 KB one by one takes about a
+  quarter of the time for a ZIP and half for a TAR. Listing a ZIP takes a third less
+  time, and half for one that the `zip` command wrote.
 - Files of a `.tar.gz` opened out of order after a listing open faster without the
   `seekable` extra: a file of 256 KiB or less in about 1.5 ms instead of 2.5 to 4.5 ms.
   archivey now keeps its restart points at the starts of files. They take up to four
   times the memory, under the same 32 MiB limit per archive.
+- The first archive a program opens takes about a fifth less time to start: archivey
+  loads the code of the one format it opens, not of ZIP, TAR, 7z and RAR together. A
+  script that opens one ZIP took 0.05 to 0.1 s less of about 0.3 s on one machine.
 - Files of a makeself installer written with `--base64` or `--ssl-encrypt`, opened out of
   order, no longer decode everything before them each time: 20 files of a 100 MB installer
   in a random order went from 6.9 s to about 1.8 s (base64) and from 3.3 s to 0.7 s
   (encrypted). This needs archivey and `archivey-package-formats` from this release.
+- Opening an archive is faster, which shows with many small ones: about 0.45 ms instead
+  of 0.8 for a ZIP, and 1.3 ms instead of 1.7 for a `.tar.gz`.
 
 ## [0.7.0] - 2026-12-26
 

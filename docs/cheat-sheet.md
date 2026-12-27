@@ -45,7 +45,7 @@ What each call returns, and the errors you're most likely to meet. The
   `fsspec.open(url)` ([Remote archives](remote.md)). A missing file raises
   `FileNotFoundError`, and a file in no format archivey reads raises `FormatDetectionError`. A
   file object that can't seek, such as a pipe, raises `StreamNotSeekableError`: open it with
-  `archivey.open_pipe(source)`, which reads TAR, ZIP, cpio, ar, deb, RPM, makeself and single
+  `archivey.open_pipe(source)`, which reads TAR, cpio, ar, deb, RPM, makeself and single
   compressed files from one. [Opening an archive](opening.md)
 - **`for member in archive`** and **`archive.members()`** give
   [`ArchiveMember`][archivey.ArchiveMember] objects. A directory's name ends with `/` in every
@@ -53,10 +53,12 @@ What each call returns, and the errors you're most likely to meet. The
 - **`archive.get(name)`** returns the member with that name, or `None`.
 - **`archive.read(name)`** returns the member's contents as `bytes`, and
   **`archive.open(name)`** a file object to read them in pieces. Both take a name or an
-  `ArchiveMember`. A name the archive doesn't have raises `KeyError`, a directory raises
-  `ArchiveyUsageError` unless the archive stored data in it, and a link whose target isn't in
-  the archive raises `LinkTargetNotFoundError`. Only one stream from `open` can be open at a
-  time, and it can't seek. [Choosing how to read](reading.md) has the options that change both.
+  `ArchiveMember`. `archive.read(name, max_bytes=10_000_000)` raises `ResourceLimitError` for a
+  larger member instead of filling memory. A name the archive doesn't have raises `KeyError`, a
+  directory raises `ArchiveyUsageError` unless the archive stored data in it, and a link whose
+  target isn't in the archive raises `LinkTargetNotFoundError`. Only one stream from `open` can be
+  open at a time, and it can't seek. [Choosing how to read](reading.md) has the options that change
+  both.
 - **`archive.stream_members()`** yields `(member, stream)` pairs in archive order. The stream is
   `None` for links and most directories, and works only until the loop moves on.
   [Read everything in one pass](index.md#read-everything-in-one-pass)
@@ -78,8 +80,8 @@ What each call returns, and the errors you're most likely to meet. The
 no `members()`, `get()`, `read()` or `open()`: they raise `ArchiveyUsageError`. [Reading
 once](reading.md#reading-once)
 
-`open_pipe(source)` reads a pipe, a socket or an HTTP response the same way, and gives
-what a pipe gives, which isn't always what a file gives. [Reading from a
+`open_pipe(source)` reads a pipe, a socket's `makefile("rb")` or an HTTP response the same way, and
+gives what a pipe gives, which isn't always what a file gives. [Reading from a
 pipe](formats.md#reading-from-a-pipe)
 
 ## Exceptions

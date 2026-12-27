@@ -57,8 +57,11 @@ line for each member.
 It exits with `1` when a member fails, and also when a member couldn't be tested or its checksum
 couldn't be checked, even if nothing failed. That happens, for example, when the members after a
 damaged spot can't be reached, or when a gzip file's checksum sits past the point where archivey
-stops looking for it. The warning printed for each one says why. A member whose format stores no
-checksum at all, such as a Brotli or `.Z` file, passes once it reads to the end without an error.
+stops looking for it. Signs that the archive is damaged or cut short count too, such as a TAR with
+no end marker, which is what a cut between two members leaves. A few programs write TARs without
+that marker, so an archive that is whole can fail for it. The warning printed for each one says why.
+A member whose format stores no checksum at all, such as a Brotli or `.Z` file, passes once it reads
+to the end without an error.
 
 `--outer` checks only the compression layer, as `gzip -t` does. For a `.tar.gz`, archivey reads the
 whole decompressed tar and checks gzip's own checksum, without looking at the members inside. gzip,
@@ -187,10 +190,50 @@ Data reaches stdout as it's decoded, so if a member's checksum fails at the end,
 already written. `cat` then prints the error and exits with `1`, as `zcat` does, so check the exit
 code before you trust the output.
 
+## Creating and converting archives
+
+These two commands are experimental, like the `archivey.writing` module they use.
+
+```bash
+archivey create backup.tar.gz docs/ notes.txt
+archivey create site.zip . --exclude .git --exclude '*.log'
+archivey create notes.txt.gz notes.txt
+archivey convert old.7z new.zip
+```
+
+`create` (or `c`) packs files and folders, each under the path you typed. The format comes from the
+name: `.zip`, `.tar`, `.tar.gz`, `.tar.bz2`, `.tar.xz` or `.tar.zst`, or `--format`. A `.gz`,
+`.bz2`, `.xz` or `.zst` name without `.tar` compresses one file. `convert` writes the members of an
+archive that archivey can read into a new one, and takes the same patterns as `extract`.
+
+- The new file appears only once it's complete. If one is already there, the command stops, unless
+  you pass `--overwrite replace`. `create` then refuses to pack that same file, since its contents
+  would be lost. If `*` brought it in, leave it out with `--exclude`.
+- `--exclude` works as it does [below](#choosing-members). `create` warns about one that matches
+  nothing.
+- A file that can't be read is left out with a warning, and the exit code is `1`. With
+  `--stop-on-error` no file is written instead. If the error comes in the middle of a large file,
+  such as a damaged member over 1 MB, no file is written either way. In a ZIP, and
+  wherever each file is compressed on its own, `--exclude` that file to convert the rest. That
+  doesn't help with a `.tar.gz` or another archive compressed as a whole, or with one that is cut
+  short: the damage stops the files after it too.
+- A file that grows after it was listed, as a log does, goes into an archive with the size it had
+  when it was listed, with a warning, and the exit code is `1`, as with GNU `tar`. A single
+  compressed file, such as `log.gz`, gets everything up to the end.
+- `convert` stops once the members hold more than 2 GiB together. `--max-size 50G` raises that, and
+  `--max-size none` removes it. Archivey's other limits still apply.
+- `--level` is `fast`, `default`, `max` or a number, and `--compression` picks a ZIP's method.
+- A TAR stores who owns each file, your login name included. `create --no-owners` leaves that out.
+- `--reproducible` gives the same bytes for the same files on another machine. A different version
+  of the compression library can still change them.
+- `-` as the output writes to standard output, and needs `--format`. What was written there can't be
+  taken back, so a command that fails partway leaves part of an archive. Throw that away.
+- Neither command encrypts. When the archive you convert is encrypted, `convert` says so.
+
 ## Choosing members
 
-`list`, `test`, `extract`, `hash` and `cat` take patterns after the archive name, and work on the
-members that match:
+`list`, `test`, `extract`, `hash`, `cat` and `convert` take patterns after the archive name, and
+work on the members that match:
 
 - `*` matches within one folder: `'*.md'` matches `README.md` at the top level, not
   `docs/guide.md`.
@@ -199,16 +242,21 @@ members that match:
   `docs.txt`.
 
 `--exclude PATTERN` leaves out the members it matches, even ones a pattern selected, and can be
-given more than once. On Windows, `\` works in place of `/`. Quote patterns, so the shell doesn't
-expand them first.
+given more than once. Without a `/`, it matches in every folder, as in `tar` and `.gitignore`:
+`--exclude .git` leaves out each folder of that name, and `--exclude '*.pyc'` every `.pyc` file.
+With a `/`, it matches from the top, like the patterns above. So `/docs` leaves out only the top
+`docs`.
+
+On Windows, `\` works in place of `/`. Quote patterns, so the shell doesn't expand them first.
 
 With `--exact`, patterns and `--exclude` are names instead: `*`, `?` and `[` mean themselves.
 `archivey cat a.zip 'a[1].txt'` prints `a1.txt`, and `archivey cat a.zip --exact 'a[1].txt'` prints
 `a[1].txt`. A folder's name ends in `/` and brings its contents: `docs/` is the folder, and `docs`
-is only a file with that name. A TAR made with `tar -cf x.tar .` lists its root folder as `.`, and
-`./` brings what is in it. Use `--exact` in a script that passes on names, and take them from
-the `name` that [`list --json`](#json-for-scripts) prints, because the plain listing escapes some
-characters.
+is only a file with that name. An excluded name is then the whole name too, so
+`--exact --exclude .git/` leaves out only the top `.git`. A TAR made with `tar -cf x.tar .` lists
+its root folder as `.`, and `./` brings what is in it. Use `--exact` in a script that passes on
+names, and take them from the `name` that [`list --json`](#json-for-scripts) prints, because the
+plain listing escapes some characters.
 
 Two kinds of name can't be selected this way. One that isn't valid text has `�` in its `name`, which
 selects a different file if one really has `�` there. And no command can be given a name that holds
@@ -216,8 +264,8 @@ a NUL character (`\u0000` in the JSON).
 
 If a pattern matches nothing, archivey says so. When nothing at all is selected, because no pattern
 matches or `--exclude` leaves nothing, `test`, `extract`, `hash` and `cat` exit with `1`; `list`
-exits with `0`. From Python, the same matching is `members=match_glob(pattern, with_contents=True)`
-from `archivey.paths`.
+exits with `0`. From Python, `members=match_glob(pattern, with_contents=True)` from `archivey.paths`
+selects as the patterns do.
 
 ## JSON for scripts
 
@@ -260,6 +308,33 @@ the format.
   stored. Keys in `extra` that become the same this way get a number, such as `user.a� (2)`.
 - **`diagnostics`** lists the warnings about the member, each with a `code` and a `message`.
 - **`found_by_salvage`** says how [`--salvage`](#reading-a-damaged-archive) found the member.
+
+`archivey extract --json` and `archivey test --json` print the same object for each member with
+what happened to it, and then one last object with a single key, `summary`:
+
+```bash
+archivey extract a.zip --json | jq -r 'select(.status == "extracted") | .path'
+archivey extract a.zip --json | jq -r 'select(.error) | "\(.name): \(.error.message)"'
+archivey test a.zip --json | jq -e 'select(.summary) | .summary.ok'
+```
+
+- **`extract`** adds the fields of [`ExtractionResult`](api.md) to each member. `status` is one of
+  `extracted`, `blocked`, `failed`, `not_overwritten`, `overwritten`, `superseded` and
+  `link_target_unavailable`. `path` is where the file is now, or `null` if it wasn't written, and
+  `error` says why a member was blocked or failed. With `--dry-run`, `path` is where it would go.
+- **`test`** adds `status`, one of `ok`, `failed`, `not_tested` and `no_data`, which is a folder or
+  a link with nothing to read, and `error`.
+- **`summary`** has `ok`, which is `true` when the exit code is `0`, the counts, the warnings about
+  the archive in `diagnostics`, and in `error` what stopped the command before the end, or `null`.
+  For `extract`, `dest` is the folder the files went into. If the files couldn't be moved out of the
+  new folder that `extract` made for them, `error` says why and `dest` is the folder that still
+  holds what didn't move. An extraction that stopped early, as
+  `--stop-on-error` does, prints only the summary, without the members written before the stop, and
+  the counts it doesn't know are `null`. For `test`, `failed` can also count a stop that belongs to
+  no single member, which only `error` describes.
+
+If the command couldn't start, for example because the file isn't an archive or no member matched a
+pattern, there's no `summary`: the reason is on stderr.
 
 `archivey hash --json` prints the same object for each file, with two more keys: `computed` holds
 the checksums it calculated, while `hashes` has the ones the archive stores, and `error` is `null`
@@ -334,20 +409,21 @@ that can seek, so a pipe or `-` is refused.
 
 ## Reading from a pipe
 
-`archivey cat -` reads the archive from stdin. The other commands take a path, and a pipe can
-still reach them as `/dev/stdin` on Linux and macOS:
+Every command that reads an archive takes it from stdin when you give `-` for its name:
 
 ```bash
-cat backup.tar.gz | archivey list /dev/stdin
+curl -s https://example.com/backup.tar.gz | archivey extract -
 ```
 
+There's no name to take the folder's name from, so `extract -` calls it `stdin/`. Pass `-d` to
+choose another.
+
 A pipe can only be read once, from start to end, so archivey reads it in a single pass. That works
-for TAR (compressed or not), ZIP, cpio, ar, deb, RPM and makeself archives, single compressed files
-such as `.gz`, and RAR in one volume with RARLAB `unrar` 7.00 or later. 7z, ISO and the other
-formats need to jump around in the file, so from a pipe they fail with exit `1` and a message to
-copy the input to a file first. `extract --outer` and `test --outer` also need a file; for a pipe,
-use `archivey cat - --outer`. A redirect from a file, as in `archivey cat - < backup.7z`, isn't a
-pipe, so every format works that way.
+for TAR (compressed or not), cpio, ar, deb, RPM and makeself archives, and single compressed files
+such as `.gz`. ZIP, RAR, 7z, ISO and the other formats need to jump around in the file, so from a
+pipe they fail with exit `1` and a message to copy the input to a file first. `extract --outer` and
+`test --outer` also need a file; for a pipe, use `archivey cat - --outer`. A redirect from a file,
+as in `archivey list - < backup.7z`, isn't a pipe, so every format works that way.
 
 ## Reading from a URL
 

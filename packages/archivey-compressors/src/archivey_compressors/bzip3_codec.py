@@ -116,12 +116,6 @@ class Bzip3Decompressor:
 
     # A failed block raises only once the blocks before it are handed out
     # (``_raise_after``), which the codec declares (``holds_back_errors``).
-    # libbzip3 checks a block's CRC-32 before it returns the block, so every byte
-    # handed out passed it (``checked_spans``). Not a public name: core's
-    # ``FramedDecoder`` reads it by ``getattr`` (through the call's lease wrapper),
-    # and no public name documents it yet (plugin-platform ``tasks.md`` 0.3), so the
-    # richer decoder protocol must keep it or bzip3's verification level drops.
-    checks_output = True
 
     def __init__(
         self,
@@ -385,6 +379,7 @@ class Bzip3Handler(CodecHandler):
     magic = (Magic(0, BZIP3_MAGIC),)
     # Every block carries a CRC-32 that libbzip3 checks before it returns the block.
     checks_content = True
+    checks_before_output = True
     # No end mark: the blocks run to the end of the input.
     concatenated = False
     # Every block decodes on its own: a decode can start at any block.

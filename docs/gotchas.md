@@ -50,21 +50,15 @@ still holds it, such as a pass stored in a variable and left with `break`. Until
 the archive, and `open()`, `read()` and a new pass raise `ArchiveyUsageError`. `with iter(archive)
 as members:` does the same for a loop over members. [Reading once](reading.md#reading-once)
 
-**Check `member.member_state_final` before acting on a streamed member.** A `stream_members` loop
-gives you each member before archivey has read the rest of the archive. For a ZIP from a pipe, a
-symlink is listed as a file and permissions are missing until the loop reaches the ZIP's index at
-the end. When names repeat, `is_current` can stay `True` on an old copy until the loop ends. Wait
-for the flag before you do something you can't take back with a member, such as uploading it or
-saving it to a database. `extract_all` already waits.
+**Wait for the end of the loop before you trust `member.is_current`.** A `stream_members` loop
+gives you each member before archivey has read the rest of the archive. When names repeat,
+`is_current` can stay `True` on an old copy until the loop ends. Wait until then before you do
+something you can't take back with it, such as saving the member to a database. A loop you leave
+early, or one that raises, doesn't update it. `extract_all` already waits.
 
-After a loop that runs to its end, every member is final, with two exceptions. A symlink's target
-stays unread under `ArchiveyConfig(read_link_targets=False)`. Without `streaming=True`, a member
-whose size the archive doesn't record, such as a `.bz2` file's, keeps `size=None` until something
-reads it to its end. To settle them, `archive.verify_all()` reads every member to its end, which
-fills in those sizes, and `archive.open(member)` on a symlink reads its target. A loop you leave
-early, one that raises, or one that stops on damage settles nothing, and closing the archive
-doesn't either: those members stay `False` for good.
-[Members that aren't final](reading.md#members-that-arent-final)
+A `size` or `link_target` of `None` can be filled in later too. `archive.verify_all()` reads every
+member to its end, which fills in the sizes, and `archive.open(member)` on a symlink reads its
+target. [Members that change later](reading.md#members-that-change-later)
 
 **Read a solid archive with `stream_members()`.** In a `.tar.xz` or most 7z archives, members are
 compressed together, so reaching a member means decompressing the data before it. `stream_members()`
@@ -83,8 +77,8 @@ works on any file. You get one pass, through `stream_members()`, `for member in 
 once](reading.md#reading-once)
 
 **Use `open_pipe` for a pipe, a socket or an HTTP response.** `open_archive` raises
-`StreamNotSeekableError` for a source that can't seek, because a pipe gives different results from
-a file for some formats: a ZIP's symlinks and permissions, for example, arrive only at its end.
+`StreamNotSeekableError` for a source that can't seek. A ZIP or a RAR, for
+example, can't be read as it arrives: pass `allow_temp_copy=True` to read it from a temporary copy.
 [Reading from a pipe](formats.md#reading-from-a-pipe)
 
 **Pass an `ArchiveMember` to pick one copy of a repeated name.** An archive can hold several
@@ -100,21 +94,13 @@ two members can have the same name. `extract_all` keeps every file inside the de
 handles these cases. Code that writes files itself has to check the names itself. [What each
 policy does with unusual members](extracting.md#what-each-policy-does-with-unusual-members)
 
-**Catch errors around `extract_all`, and decide what to do with what's already written.** When
-the extraction gets a folder of its own, removing that folder on an error removes only what it
-wrote:
+**Decide what should happen to the files already written when `extract_all` raises.** They stay
+on disk by default. To get the whole archive or nothing, pass `on_problem="discard"` and a
+destination that is new or empty:
 
 ```python
-import os
-import shutil
-
-os.mkdir("out")  # raises if "out" exists, so the folder holds only this extraction
-try:
-    with archivey.open_archive("download.zip") as archive:
-        archive.extract_all("out/")
-except archivey.ArchiveyError:
-    shutil.rmtree("out")
-    raise
+with archivey.open_archive("download.zip") as archive:
+    archive.extract_all("out/", on_problem="discard")
 ```
 
 A damaged member raises `CorruptionError`. By default the extraction writes the other members
@@ -134,16 +120,18 @@ raises `MemoryError`. [Exceptions](errors-and-diagnostics.md#exceptions)
 
 **Look at `archive.diagnostics`, or make diagnostics raise.** Some problems don't raise. A TAR cut
 off exactly between two members, for example, still lists the members before the cut and records
-`ARCHIVE_EOF_MARKER_MISSING`. Diagnostics are kept in `archive.diagnostics`, and most are logged
-as warnings. `DiagnosticPolicy.STRICT` makes them raise.
+`ARCHIVE_EOF_MARKER_MISSING`, which makes `verify_all().ok` false. Diagnostics are kept in
+`archive.diagnostics`, and most are logged as warnings. `DiagnosticPolicy.STRICT` makes them raise.
 [Diagnostics](errors-and-diagnostics.md#diagnostics)
 
 ## Limits
 
 **Read members of an untrusted archive in pieces.** `stream.read(n)` holds about `n` bytes
 however large the member is. `read()` with no size returns the whole member as bytes in memory.
-archivey refuses a member that decodes to more than 800 times its compressed size, but a large
-member below that ratio is still read whole. `member.size` gives the size in advance, though some
+If you do want the whole member, say how large it may be: `archive.read(name, max_bytes=10_000_000)`
+raises `ResourceLimitError` for a larger one, and never returns part of it. Every read refuses a
+member that decodes to more than 800 times its compressed size, but without `max_bytes` a large
+member below that ratio is read whole. `member.size` gives the size in advance, though some
 formats leave it unset. [Where the guarantees stop](security.md#where-the-guarantees-stop)
 
 **Open an archive found inside another with `open_nested` or `parent=`.**

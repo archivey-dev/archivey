@@ -20,7 +20,6 @@ import shutil
 import struct
 import subprocess
 import threading
-import time
 import zipapp
 import zipfile
 import zlib
@@ -44,16 +43,16 @@ from archivey.exceptions import (
     TruncatedError,
     UnsupportedFeatureError,
 )
+from archivey.internal.backends.rar.backend import RarReadBackend
 from archivey.internal.backends.rar.detect import validate_rar_main_header
 from archivey.internal.backends.rar.headers import RAR5_ID, RAR_ID
-from archivey.internal.backends.rar.reader import RarReadBackend
+from archivey.internal.backends.sevenzip.backend import SevenZipReadBackend
 from archivey.internal.backends.sevenzip.detect import (
     validate_sevenzip_signature_header,
 )
 from archivey.internal.backends.sevenzip.parser import MAGIC_7Z, find_signature_offset
-from archivey.internal.backends.sevenzip.reader import SevenZipReadBackend
+from archivey.internal.backends.zip.backend import ZipReadBackend
 from archivey.internal.backends.zip.detect import validate_zip_local_header
-from archivey.internal.backends.zip.reader import ZipReadBackend
 from archivey.internal.password import _PasswordCandidates
 
 # Chunk-boundary tests need the real trim size.
@@ -82,7 +81,6 @@ from tests.detection_cost_util import trailer_allowance, within_budget
 from tests.streams_util import (
     NonSeekableBytesIO,
     brotli_compressed_metablock_header,
-    open_mode,
 )
 from tests.test_detection_workspace import InstrumentedBytesIO
 
@@ -709,7 +707,7 @@ def test_start_offset_is_believed_rather_than_rescanned(tmp_path: Path) -> None:
 
 
 def test_a_format_without_stubs_refuses_a_start_offset(tmp_path: Path) -> None:
-    from archivey.internal.backends.tar.reader import TarReadBackend
+    from archivey.internal.backends.tar.backend import TarReadBackend
     from archivey.internal.source import ArchiveSource
 
     path = tmp_path / "x.tar"
@@ -730,7 +728,7 @@ def test_a_format_without_stubs_refuses_a_start_offset(tmp_path: Path) -> None:
 def test_a_format_without_stubs_refuses_an_end_offset(tmp_path: Path) -> None:
     # Only a signed self-extractor has a payload end, and only RAR, 7z and ZIP are
     # found behind one; an end handed to any other backend is refused, not ignored.
-    from archivey.internal.backends.tar.reader import TarReadBackend
+    from archivey.internal.backends.tar.backend import TarReadBackend
     from archivey.internal.source import ArchiveSource
 
     path = tmp_path / "x.tar"
@@ -1801,8 +1799,10 @@ def test_the_last_step_scan_does_not_wait_on_a_held_open_pipe() -> None:
     r_fd, w_fd = os.pipe()
     data = b"hello, this is not an archive\n" * 2500  # more than the pipe buffer
     done = threading.Event()
+    waited_out = False
 
     def write() -> None:
+        nonlocal waited_out
         # The scan may stop reading before the writer is done: it fails once it has
         # what it needs, and the test then closes the read end. A write after that
         # gets EPIPE. Raw writes, so the error lands here and not in a buffered
@@ -1816,17 +1816,18 @@ def test_the_last_step_scan_does_not_wait_on_a_held_open_pipe() -> None:
         except OSError:
             pass
         finally:
-            done.wait(30)  # hold the pipe open until the test is over
+            # Hold the pipe open until the test is over. A scan that waits for more data
+            # gets its end only when this gives up.
+            waited_out = not done.wait(30)
             os.close(w_fd)
 
     writer = threading.Thread(target=write, daemon=True)
     writer.start()
     try:
         with os.fdopen(r_fd, "rb") as r:
-            started = time.monotonic()
             with pytest.raises(FormatDetectionError):
                 detect_format(r)
-            assert time.monotonic() - started < 10
+            assert not waited_out
     finally:
         done.set()
         writer.join()
@@ -2336,18 +2337,16 @@ def _unzipsfx_archive(tmp_path: Path, payload_at: int) -> bytes:
 
 
 @requires_binary("unzipsfx", "zip")
-@pytest.mark.parametrize("source", ["file", "pipe"])
 @pytest.mark.parametrize(
     "budget", [FAST_BUDGET, BALANCED_BUDGET], ids=["fast", "default"]
 )
 def test_an_unzipsfx_self_extractor_streams_from_its_payload_offset(
-    tmp_path: Path, budget: DetectionBudget, source: str
+    tmp_path: Path, budget: DetectionBudget
 ) -> None:
     # 128 KiB is inside both scan windows.
     data = _unzipsfx_archive(tmp_path, payload_at=128 << 10)
-    src = NonSeekableBytesIO(data) if source == "pipe" else io.BytesIO(data)
     config = ArchiveyConfig(detection_budget=budget)
-    with open_archive(src, **open_mode(src, streaming=True), config=config) as reader:
+    with open_archive(io.BytesIO(data), streaming=True, config=config) as reader:
         assert reader.format_info is not None
         assert reader.format_info.payload_offset == 128 << 10
         read = {m.name: s.read() for m, s in reader.stream_members() if s is not None}
@@ -2355,31 +2354,25 @@ def test_an_unzipsfx_self_extractor_streams_from_its_payload_offset(
 
 
 @requires_binary("unzipsfx", "zip")
-@pytest.mark.parametrize("source", ["file", "pipe"])
 def test_a_self_extractor_past_the_fast_window_needs_the_default_or_a_named_format(
-    tmp_path: Path, source: str
+    tmp_path: Path,
 ) -> None:
     # 1 MiB is past FAST's 256 KiB scan and inside the default 2 MiB one.
     data = _unzipsfx_archive(tmp_path, payload_at=1 << 20)
-
-    def src() -> io.RawIOBase | io.BytesIO:
-        return NonSeekableBytesIO(data) if source == "pipe" else io.BytesIO(data)
-
     with pytest.raises(FormatDetectionError, match="executable header"):
         open_archive(
-            src(),
+            io.BytesIO(data),
             streaming=True,
-            pipe=source == "pipe",
             config=ArchiveyConfig(detection_budget=FAST_BUDGET),
         )
-    with open_archive(src(), streaming=True, pipe=source == "pipe") as reader:
+    with open_archive(io.BytesIO(data), streaming=True) as reader:
         assert reader.format_info is not None
         assert reader.format_info.payload_offset == 1 << 20
         read = {m.name: s.read() for m, s in reader.stream_members() if s is not None}
     assert read == _FILES
-    # Naming the format skips detection; the walk finds the first local header itself.
+    # Naming the format skips detection; the end record gives the payload's place.
     with open_archive(
-        src(), streaming=True, pipe=source == "pipe", format=ArchiveFormat.ZIP
+        io.BytesIO(data), streaming=True, format=ArchiveFormat.ZIP
     ) as reader:
         read = {m.name: s.read() for m, s in reader.stream_members() if s is not None}
     assert read == _FILES
@@ -2443,19 +2436,6 @@ def test_a_file_cut_inside_its_signature_is_truncated(
     with (
         pytest.raises(TruncatedError, match=expected),
         open_archive(path) as reader,
-    ):
-        list(reader.iter_members())
-
-
-@pytest.mark.parametrize("held", range(4))
-def test_a_zip_read_forward_cut_inside_its_signature_is_truncated(held: int) -> None:
-    """The forward ZIP reader, which a source that cannot seek gets, decides the same
-    way in its own scan for the first local header. (7z refuses such a source, and
-    RAR reads it through the same parser as a file.)"""
-    source = NonSeekableBytesIO(b"PK\x03\x04"[:held])
-    with (
-        pytest.raises(TruncatedError, match="ZIP archive is truncated"),
-        open_archive(source, pipe=True, format=ArchiveFormat.ZIP) as reader,
     ):
         list(reader.iter_members())
 

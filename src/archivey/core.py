@@ -52,11 +52,7 @@ from archivey.config import (
     PasswordInput,
 )
 from archivey.detection import FormatInfo as FormatInfo  # noqa: PLC0414
-from archivey.diagnostics import (
-    DiagnosticCode,
-    OnDiagnostic,
-    UnusedArgumentContext,
-)
+from archivey.diagnostics import DiagnosticCode, OnDiagnostic
 from archivey.exceptions import (
     ArchiveyError,
     CorruptionError,
@@ -92,6 +88,7 @@ from archivey.internal.detection import (
     directory_format_info,
     probe_config,
 )
+from archivey.internal.diagnostic_contexts import UnusedArgumentContext
 from archivey.internal.diagnostics_collector import collector_from_config
 from archivey.internal.format_adapter import replacement_backend
 from archivey.internal.format_args import (
@@ -110,6 +107,7 @@ from archivey.internal.open_site import OpenSite, capture_open_site
 from archivey.internal.overrides import override
 from archivey.internal.password import _PasswordCandidates
 from archivey.internal.pe_resources import ProgramResources
+from archivey.internal.pipe_copy import copy_to_temporary_file
 from archivey.internal.read_progress import LOCAL_REPORT_STEP
 from archivey.internal.registry import (
     format_availability,
@@ -642,36 +640,49 @@ def open_pipe(
     on_source_read: OnSourceRead | None = None,
     source_read_step: int | None = None,
     parent: ForwardArchiveReader | None = None,
+    allow_temp_copy: bool = False,
 ) -> ForwardArchiveReader:
-    """Open an archive that can be read only once: a pipe, a socket, an HTTP response.
+    """Open an archive that can be read only once, such as a pipe or an HTTP response.
+
+    For a ``socket.socket``, pass its file object: ``makefile("rb")``.
 
     The source is read once, front to back, from its current position to its end, and
     never seeks. Archivey does not copy the whole of it to disk or memory to make up for
-    that. Reading a compressed RAR member needs a writable temporary folder: ``unrar``
-    gets what arrives in temporary volumes, one on disk at a time. A source that could
-    seek (a path, an open file, a ``BytesIO``) is read the same way, so code can be
-    tested with a file and give the results it gives with a pipe. For a source that can
-    seek, :func:`~archivey.open_archive` reads more formats and knows each member in
-    full from the start; prefer it.
+    that. A source that could seek (a path, an open file, a ``BytesIO``) is read the
+    same way, so code can be tested with a file and give the results it gives with a
+    pipe. For a source that can seek, :func:`~archivey.open_archive` reads more formats
+    and knows each member in full from the start; prefer it.
 
     The reader makes one pass over the members, like ``open_archive(streaming=True)``:
-    use ``stream_members()``, iteration or ``extract_all()``. Fewer formats can be read
-    this way (user docs, "Reading from a pipe").
+    use ``stream_members()``, iteration or ``extract_all()``.
 
-    **A ZIP member's type can change after it is yielded.** A ZIP keeps each member's
-    type, permissions and link target in its index at the end of the archive. Until a
-    pass reaches that index, a symlink, a special entry or a directory whose name has no
-    trailing ``/`` has ``is_file`` ``True`` and ``member_state_final`` ``False``; such a
-    directory's ``name`` gains its ``/`` at the index. Check ``member_state_final``
-    before you act on ``name``, ``is_file``, ``is_dir``, ``is_link`` or ``type``.
+    **Formats that need to seek.** A TAR and some others can be read this way as they
+    are (user docs, "Reading from a pipe"). A ZIP, RAR, 7z or ISO cannot, and raises
+    ``StreamNotSeekableError``. ``allow_temp_copy=True`` reads those too: archivey
+    copies the archive to a temporary file and reads that, so one call reads every
+    format. Then nothing is read from the archive until all of it has arrived. A format
+    that needs no copy is still read as it arrives. An archive archivey does not
+    recognise from its start is copied as well, because some formats, such as DMG, are
+    recognised only at their end. So are ``.bz2`` and ``.xz`` files (not ``.tar.bz2`` or
+    ``.tar.xz``), since a disk image can start like one: pass ``format=`` to read such a
+    file as it arrives. ``on_source_read`` reports the reads of the source, so with a
+    copy it runs only while the copy is made: raising there cannot stop a read of the
+    members.
+
+    The copy goes to the platform's temporary directory (``tempfile.gettempdir()``) and
+    is removed when the reader closes. An archive larger than
+    :attr:`SpoolLimits.max_bytes <archivey.config.SpoolLimits.max_bytes>`, 1 GiB unless
+    ``config=`` says otherwise, raises ``ResourceLimitError``.
 
     The other arguments mean what they mean in :func:`~archivey.open_archive`.
 
     Raises what :func:`~archivey.open_archive` raises, except:
 
         StreamNotSeekableError: The format cannot be read as a pipe: one whose
-            ``format_availability(format).required_source`` is ``SEEKABLE``, such as 7z
-            or ISO.
+            ``format_availability(format).required_source`` is ``SEEKABLE``, such as ZIP,
+            RAR, 7z or ISO. ``allow_temp_copy=True`` reads it from a copy instead.
+        ResourceLimitError: Also when ``allow_temp_copy=True`` and the archive is larger
+            than ``SpoolLimits.max_bytes``.
         ArchiveyUsageError: Also for a directory, for a volume set (one stream cannot
             carry several files), and for a config that turns salvage on.
     """
@@ -689,6 +700,7 @@ def open_pipe(
         on_source_read=on_source_read,
         source_read_step=source_read_step,
         parent=parent,
+        allow_temp_copy=allow_temp_copy,
     )
 
 
@@ -707,10 +719,13 @@ def _open(
     on_source_read: OnSourceRead | None,
     source_read_step: int | None,
     parent: ForwardArchiveReader | None,
+    allow_temp_copy: bool = False,
 ) -> ForwardArchiveReader:
     """The open both public openers share. ``function`` is the one called, for the
     errors about its arguments."""
     open_site = capture_open_site()
+
+    check_bool(allow_temp_copy, call=f"{function}(allow_temp_copy=…)")
 
     format = _check_open_arguments(
         function=function,
@@ -796,6 +811,10 @@ def _open(
     slot = _SourceSlot(resolved.source)
     try:
         with noting_fsspec_decoding(source):
+            if allow_temp_copy:
+                resolved = _copy_if_it_must_seek(
+                    slot, resolved, format=format, config=effective_config
+                )
             reader = _open_resolved(
                 slot,
                 resolved,
@@ -908,6 +927,69 @@ def _read_as_pipe(resolved: ResolvedSource) -> ResolvedSource:
     if not source.seekable():
         return resolved
     return replace(resolved, source=ArchiveSource.read_as_pipe(source))
+
+
+def _copy_if_it_must_seek(
+    slot: _SourceSlot,
+    resolved: ResolvedSource,
+    *,
+    format: ArchiveFormat | None,
+    config: ArchiveyConfig,
+) -> ResolvedSource:
+    """For ``open_pipe(allow_temp_copy=True)``: when the format cannot be read from the
+    pipe, copy it to a temporary file, put that in ``slot`` and return it.
+
+    The format is found here only to decide that: what this detection reports goes
+    nowhere, and the open detects again, over the pipe (which replays what detection
+    read) or over the copy, where it can read the whole file. A pipe whose start names
+    no format is copied too, since some formats are named only by their end, and so is
+    one whose start names a format that a marker at the end can overrule (a disk image
+    starts with its first bzip2 or xz block). For any other format, what this open would
+    refuse whatever the source is refused before the copy.
+    """
+    probe = probe_config(config)
+    try:
+        decision = _decide_format(
+            slot,
+            resolved,
+            format=format,
+            config=probe,
+            collector=collector_from_config(probe),
+        )
+    except FormatDetectionError as exc:
+        if from_source_callback(exc):
+            raise
+        found = ArchiveFormat.UNKNOWN
+        may_be_another = False
+    else:
+        found = decision.format
+        # Then the refusals below, which are about ``found``, wait for the copy: the
+        # archive may be of a format that this open does read.
+        may_be_another = format is None and get_registry().trailer_can_preempt(found)
+        if not may_be_another:
+            replacement = config.formats._replacement_for(found)
+            _refuse_unopenable_format(config, decision, slot.current, replacement)
+            if not _needs_seek(found, replacement):
+                return resolved
+            # Raises when the package that reads the format is missing.
+            get_registry().reader_for_format(
+                found, replacement=replacement, excluded=config.formats._libraries_off
+            )
+    copied = copy_to_temporary_file(
+        slot.current,
+        limits=config.spool_limits,
+        format=found,
+        streams_if_named=may_be_another,
+    )
+    return replace(resolved, source=slot.replace(copied))
+
+
+def _needs_seek(format: ArchiveFormat, replacement: type[FormatHandler] | None) -> bool:
+    """Whether the reader this open would use for ``format`` needs a source that can
+    seek."""
+    if replacement is not None:
+        return not replacement_backend(replacement).SUPPORTS_STREAMING_NON_SEEKABLE
+    return get_registry().needs_seekable_source(format)
 
 
 def _check_open_arguments(
@@ -1387,8 +1469,8 @@ def _backend_for_source(
     registry = get_registry()
 
     # Access-mode contract: no mode implicitly buffers a pipe, and only open_pipe()
-    # reads one. Pipe mode still needs a format with a front-to-back walk (TAR, ZIP's
-    # local headers, raw codecs); ISO and 7z cannot.
+    # reads one. Pipe mode still needs a format that reads front to back (TAR, CPIO,
+    # raw codecs); ZIP, RAR, 7z and ISO do not.
     source_is_read_once = (
         not archive_source.is_directory and not archive_source.seekable()
     )
@@ -1407,12 +1489,7 @@ def _backend_for_source(
     # half below: a refused open reports the same ``password=``
     # diagnostic whichever half refuses it. They read only class attributes, so they
     # need no optional package.
-    needs_seek = (
-        not replacement_backend(replacement).SUPPORTS_STREAMING_NON_SEEKABLE
-        if replacement is not None
-        else registry.needs_seekable_source(resolved_format)
-    )
-    if source_is_read_once and needs_seek:
+    if source_is_read_once and _needs_seek(resolved_format, replacement):
         refused_cls = (
             replacement_backend(replacement)
             if replacement is not None
@@ -1436,15 +1513,18 @@ def _backend_for_source(
                 "starts (where the stream was when this call began)."
             )
         else:
-            # One message whatever the mode: no flag makes this source readable.
+            # One message whatever the mode: only a copy makes this source readable.
             message = (
                 f"Format {resolved_format.display_name} cannot be read from a source "
                 f"that cannot seek, in any mode ({refused_cls.NON_SEEKABLE_REASON}). "
                 + (
                     "Detection has already read from this source, so copy the "
-                    "archive from its start to a file or a BytesIO and open that."
+                    "archive from its start to a file or a BytesIO and open that, or "
+                    "open a new source with archivey.open_pipe(allow_temp_copy=True), "
+                    "which makes the copy."
                     if detection_read
-                    else "Copy the archive to a file or a BytesIO and open that."
+                    else "Copy the archive to a file or a BytesIO and open that, or use "
+                    "archivey.open_pipe(allow_temp_copy=True), which makes the copy."
                 )
             )
         raise StreamNotSeekableError(

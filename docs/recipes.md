@@ -92,17 +92,15 @@ with urllib.request.urlopen(URL) as response:
         archive.extract_all("data/", overwrite="replace")
 ```
 
-This works for TAR, ZIP, cpio, ar, deb, RPM and makeself archives and single compressed files. A RAR
-archive in one volume works too when RARLAB `unrar` 7.00 or later is installed. 7z, ISO, SquashFS,
-DMG, CAB, XAR, LHA and ARJ archives and macOS installer packages need a source that can seek, so for
-them `open_archive` raises `StreamNotSeekableError`, and the download needs to be saved first, as in
-the previous recipe.
+This works for TAR, cpio, ar, deb, RPM and makeself archives and single compressed files. ZIP, RAR,
+7z, ISO, SquashFS, DMG, CAB, XAR, LHA and ARJ archives and macOS installer packages need a source
+that can seek, so for them `open_pipe` raises `StreamNotSeekableError`. Pass `allow_temp_copy=True`
+to let archivey [save such a download to a temporary file](reading.md#a-temporary-copy) and read
+that, or save it yourself, as in the previous recipe.
 
-If the download stops partway, the call raises `TruncatedError` or another `CorruptionError`. From
-a TAR, the members written before then stay in `data/`. A ZIP keeps its index at the end, so its
-members are put in place only once the whole download has arrived, and a download that stops
-earlier leaves nothing in `data/`. [Reading from a pipe](reading.md#reading-from-a-pipe) has the
-details.
+If the download stops partway, the call raises `TruncatedError` or another `CorruptionError`, and
+the members written before then stay in `data/`. [Reading from a
+pipe](reading.md#reading-from-a-pipe) has the details.
 
 ### Read members without extracting
 
@@ -172,8 +170,7 @@ print(row_counts)
 a stream of its contents. The function passed to it chooses the members, and the others are skipped
 without being handed to you. Each stream works only until the loop moves on. Opened with
 `open_pipe(response)` instead, the same loop also reads from an HTTP response, as in [Extract while
-downloading](#extract-while-downloading), but a ZIP member's type can still change after the loop
-hands it to you: the next recipe checks it after the loop. [Read everything in one
+downloading](#extract-while-downloading). [Read everything in one
 pass](index.md#read-everything-in-one-pass) explains the loop.
 
 ### Hash an archive from a pipe
@@ -197,25 +194,16 @@ with archivey.open_pipe(sys.stdin.buffer) as archive:
     report.raise_for_failure()
 
 for member in report.members:
-    if member.is_file and member.is_current:
-        digest = hashes.get(id(member))
-        if digest is None:
-            print("not hashed:", member.name, file=sys.stderr)
-            continue
-        print(digest, member.name)
+    if member.is_current and id(member) in hashes:
+        print(hashes[id(member)], member.name)
 ```
 
 The loop hashes every member that has a stream, and the listing after it decides which hashes to
-keep. A ZIP from a pipe gives you each member with what the short header in front of it says, so a
-symlink looks like a file until the loop reaches the index at the end of the archive
-([Reading from a pipe](reading.md#reading-from-a-pipe)). `members_report()` after the loop returns
-the settled listing, and the same member objects the loop gave you, now updated. Checking
-`is_file` there skips the symlinks, and `is_current` skips an earlier copy of a name that a later
-member replaces. A member the index doesn't list is left out of `report.members` too, so its hash
-is never printed. A crafted ZIP can also hand over a member as a directory, with no data, and then
-list it as a file in the index: the script names it on stderr instead of printing a hash.
-`raise_for_failure()` raises if the archive was cut off or damaged, so the
-script doesn't print a partial list as if it were the whole archive.
+print. An archive can hold two copies of a name, and extracting keeps the later one, but the loop
+gives you the earlier copy before archivey has seen the later. `members_report()` after the loop
+returns the same member objects the loop gave you, now updated, so checking `is_current` there skips
+the replaced copy. `raise_for_failure()` raises if the archive was cut off or damaged, so the script
+doesn't print a partial list as if it were the whole archive.
 
 ## Checking uploaded archives
 
@@ -429,7 +417,10 @@ shows it.
 ### Extract an upload
 
 Extract into a private staging folder next to the destination, and move it into place only when
-the whole extraction succeeded. Whatever goes wrong, the destination never holds part of an upload:
+the whole extraction succeeded. Whatever goes wrong, the destination never holds part of an upload.
+`extract_all(dest, on_problem="discard")` does this in one call, with your system's usual
+permissions on the new folder ([Extracting](extracting.md)). This version keeps the folder readable
+by its owner only:
 
 ```python
 import os

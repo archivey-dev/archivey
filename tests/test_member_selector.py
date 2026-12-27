@@ -17,9 +17,9 @@ from archivey.diagnostics import (
     DiagnosticCode,
     DiagnosticPolicy,
     DiagnosticSummary,
-    SelectorUnmatchedContext,
 )
 from archivey.exceptions import DiagnosticRaisedError
+from archivey.internal.diagnostic_contexts import SelectorUnmatchedContext
 from archivey.internal.diagnostics_collector import DiagnosticCollector
 from archivey.internal.selection import (
     CollectionSelector,

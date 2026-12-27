@@ -18,15 +18,15 @@ from pathlib import Path
 import pytest
 
 from archivey import ArchiveyConfig, DiagnosticPolicy, open_archive
-from archivey.diagnostics import DiagnosticCode, MemberHeaderDamageContext
+from archivey.diagnostics import DiagnosticCode
 from archivey.exceptions import (
     CorruptionError,
     DiagnosticRaisedError,
     TruncatedError,
 )
-from archivey.internal.backends.rar.forward import KEEP_BYTES
 from archivey.internal.backends.rar.headers import RarArchive
 from archivey.internal.backends.rar.parser import parse_rar_archive, parse_rar_volumes
+from archivey.internal.diagnostic_contexts import MemberHeaderDamageContext
 from tests.conftest import requires, requires_binary
 from tests.salvage_util import SALVAGE
 from tests.streams_util import open_mode
@@ -42,28 +42,6 @@ _NAMES = [
 ]
 _FIXTURE_FILES = ["basic_nonsolid__.rar", "basic_nonsolid__rar4.rar"]
 _SOLID_FILES = ["basic_solid__.rar", "basic_solid__rar4.rar"]
-
-
-class _Pipe(io.RawIOBase):
-    """A non-seekable source over ``data``, read in small pieces."""
-
-    def __init__(self, data: bytes) -> None:
-        self._data = io.BytesIO(data)
-
-    def readable(self) -> bool:
-        return True
-
-    def seekable(self) -> bool:
-        return False
-
-    def readinto(self, buffer: bytearray | memoryview) -> int:  # type: ignore[override]
-        data = self._data.read(min(len(buffer), 4093))
-        memoryview(buffer).cast("B")[: len(data)] = data
-        return len(data)
-
-
-def _pipe(data: bytes) -> io.BufferedReader:
-    return io.BufferedReader(_Pipe(data))
 
 
 def _parse(data: bytes) -> RarArchive:
@@ -137,7 +115,7 @@ def _expected(data: bytes) -> dict[str, bytes | None]:
 
 @pytest.mark.parametrize("where", ["last_byte", "name_byte"])
 @pytest.mark.parametrize("fixture", _FIXTURE_FILES + _SOLID_FILES)
-@pytest.mark.parametrize("access", ["random", "streaming", "pipe"])
+@pytest.mark.parametrize("access", ["random", "streaming"])
 @requires_binary("unrar")
 def test_a_damaged_member_header_is_followed_and_listed_flagged(
     fixture: str, where: str, access: str
@@ -152,8 +130,7 @@ def test_a_damaged_member_header_is_followed_and_listed_flagged(
         damaged = _flip(data, _last_byte(data, 2))
     else:
         damaged = _flip(data, _name_byte(data, 2), value=ord("X"))
-    source: object = _pipe(damaged) if access == "pipe" else io.BytesIO(damaged)
-    seen, error = _read_pass(source, streaming=access != "random")
+    seen, error = _read_pass(io.BytesIO(damaged), streaming=access != "random")
 
     damaged_name = seen[2][0]
     assert len(seen) == 6
@@ -330,11 +307,8 @@ _NO_SIZE = [
 
 
 @pytest.mark.parametrize(("fixture", "at", "new"), _NO_SIZE)
-@pytest.mark.parametrize(
-    "access", ["random", pytest.param("pipe", marks=requires_binary("unrar"))]
-)
 def test_a_header_size_that_cannot_be_one_keeps_the_members_before_it(
-    fixture: str, at: int, new: bytes, access: str
+    fixture: str, at: int, new: bytes
 ) -> None:
     """The size is as unchecked as the rest of a damaged header, so it is the same
     damage. It used to refuse the whole archive at open, where ``unrar lb`` 7.00
@@ -342,8 +316,7 @@ def test_a_header_size_that_cannot_be_one_keeps_the_members_before_it(
     data = (_FIXTURES / fixture).read_bytes()
     start = _headers(data)[2][0] + at
     damaged = data[:start] + new + data[start + len(new) :]
-    source = _pipe(damaged) if access == "pipe" else io.BytesIO(damaged)
-    seen, error = _read_pass(source, streaming=access == "pipe")
+    seen, error = _read_pass(io.BytesIO(damaged))
     expected = _expected(data)
     assert [(name, content) for name, content, _ in seen] == [
         (name, expected[name]) for name in _NAMES[:2]
@@ -438,7 +411,7 @@ def test_an_encrypted_damaged_header_is_not_followed(fixture: str) -> None:
 
 
 # ---------------------------------------------------------------------------
-# Built archives: chains, the pipe's held bytes, digest-less solid members
+# Built archives: chains, digest-less solid members
 # ---------------------------------------------------------------------------
 
 
@@ -668,22 +641,6 @@ def test_rar4_a_landing_whose_data_runs_past_the_end_is_not_followed() -> None:
     assert archive.truncated is None
 
 
-@requires_binary("unrar")
-def test_rar4_a_pipe_does_not_follow_a_landing_whose_data_runs_past_the_end() -> None:
-    """The same archive from a pipe: the forward source finds the end of the file by
-    reading to it, and gives the same answer as a file."""
-    landing = _rar3_stored("fake", b"z" * 1000)[:-1000]
-    data = (
-        _rar3_start()
-        + _rar3_stored("a.txt", b"a")
-        + _rar3_stored("b.bin", b"x" * 10 + landing, pack_size=10)
-    )
-    seen, error = _read_pass(_pipe(data), streaming=True)
-    assert [name for name, _, _ in seen] == ["a.txt"]
-    assert isinstance(error, CorruptionError)
-    assert not isinstance(error, TruncatedError)
-
-
 def test_rar4_nine_damaged_headers_in_a_row_stop_the_walk() -> None:
     """The chain cap is 8 in RAR 1.5-4 too. Fails if ``_MAX_DAMAGED_HEADER_CHAIN``
     is raised."""
@@ -710,47 +667,6 @@ def test_the_damage_message_stays_short() -> None:
     assert archive.damaged is not None
     assert len(archive.damaged) < 2000
     assert "196 more damaged headers were followed" in archive.damaged
-
-
-@requires_binary("unrar")
-def test_a_pipe_follows_a_damaged_header_while_it_holds_the_span() -> None:
-    small = _damage_name(
-        _archive(
-            _stored("a.txt", b"a"),
-            _stored("b.bin", b"b" * 1000),
-            _stored("c.txt", b"c"),
-        ),
-        "b.bin",
-    )
-    seen, error = _read_pass(_pipe(small), streaming=True)
-    assert [(n, c) for n, c, _ in seen] == [
-        ("a.txt", b"a"),
-        ("X.bin", b"b" * 1000),
-        ("c.txt", b"c"),
-    ]
-    assert isinstance(error, CorruptionError)
-
-
-@requires_binary("unrar")
-def test_a_pipe_stops_at_a_damaged_header_past_its_held_bytes() -> None:
-    """A pipe keeps only its last ``KEEP_BYTES`` for a seek back, so a damaged member
-    longer than that cannot be confirmed there: the walk stops, and says that a file
-    would go on. The same bytes from a file list all three."""
-    big = b"\xa5" * (KEEP_BYTES + 4096)
-    data = _damage_name(
-        _archive(_stored("a.txt", b"a"), _stored("b.bin", big), _stored("c.txt", b"c")),
-        "b.bin",
-    )
-    with open_archive(io.BytesIO(data)) as reader:
-        assert [m.name for m in reader.members_report().members] == [
-            "a.txt",
-            "X.bin",
-            "c.txt",
-        ]
-    seen, error = _read_pass(_pipe(data), streaming=True)
-    assert [n for n, _, _ in seen] == ["a.txt"]
-    assert error is not None
-    assert "save the archive to a file" in str(error)
 
 
 @pytest.mark.parametrize(
@@ -1323,14 +1239,7 @@ def _rar3_old_unix_owner_block(owner: bytes, group: bytes) -> bytes:
 
 
 @pytest.mark.parametrize("bit", range(8))
-@pytest.mark.parametrize(
-    "pipe",
-    [
-        pytest.param(False, id="file"),
-        pytest.param(True, id="pipe", marks=requires_binary("unrar")),
-    ],
-)
-def test_rar4_a_damaged_type_byte_is_a_damaged_header(bit: int, pipe: bool) -> None:
+def test_rar4_a_damaged_type_byte_is_a_damaged_header(bit: int) -> None:
     """A FILE header whose type byte is damaged fails its CRC16 like any other, so the
     listing ends there in ``CorruptionError``. Without the check the block is stepped
     over by its sizes and the member is lost with no error. The two types whose CRC16
@@ -1340,8 +1249,7 @@ def test_rar4_a_damaged_type_byte_is_a_damaged_header(bit: int, pipe: bool) -> N
     offset, _ = _headers(data)[1]
     assert data[offset + 2] == 0x74
     damaged = _flip(data, offset + 2, value=0x74 ^ (1 << bit))
-    source = _pipe(damaged) if pipe else io.BytesIO(damaged)
-    with open_archive(source, pipe=pipe) as reader:
+    with open_archive(io.BytesIO(damaged)) as reader:
         report = reader.members_report()
     names = [m.name for m in report.members]
     if damaged[offset + 2] in (0x76, 0x79):

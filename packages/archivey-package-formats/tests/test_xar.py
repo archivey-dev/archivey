@@ -26,12 +26,12 @@ from archivey import (
     open_archive,
 )
 from archivey.config import AcceleratorMode
-from archivey.diagnostics import (
+from archivey.exceptions import DiagnosticRaisedError
+from archivey.formats import (
     ArchiveEofContext,
     MemberTimestampContext,
     UnknownMemberTypeContext,
 )
-from archivey.exceptions import DiagnosticRaisedError
 from archivey.types import CompressionAlgorithm, HashAlgorithm, Verification
 from tests.conftest import requires
 from tests.isolation_util import ISOLATED, refuse_decoders_in_this_process
@@ -1052,6 +1052,15 @@ def test_a_toc_stream_cut_after_its_data_is_refused() -> None:
     header = HEADER.pack(b"xar!", HEADER.size, 1, len(stored), len(xml), 0)
     with pytest.raises(CorruptionError, match="not the 22"):
         _open(header + stored, format=XAR)
+
+
+@pytest.mark.parametrize("size", [2**63, 2**64 - 1])
+def test_a_toc_size_past_any_memory_is_refused(size: int) -> None:
+    stored = zlib.compress(b"<xar><toc></toc></xar>")
+    header = HEADER.pack(b"xar!", HEADER.size, 1, len(stored), size, 0)
+    config = ArchiveyConfig(listing_limits=archivey.config.ListingLimits.UNLIMITED)
+    with pytest.raises(CorruptionError, match=f"not the {size}"):
+        _open(header + stored, format=XAR, config=config)
 
 
 def test_compressed_members_seek() -> None:

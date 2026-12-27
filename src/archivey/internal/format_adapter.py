@@ -60,8 +60,7 @@ from archivey.detection_cost import BALANCED_BUDGET
 from archivey.diagnostics import (
     DiagnosticCode,
     DiagnosticContext,
-    SalvageScanContext,
-    validate_code_context,
+    _validate_code_context,
 )
 from archivey.exceptions import (
     ArchiveyError,
@@ -93,6 +92,7 @@ from archivey.formats import (
     ReaderArchiveInfo,
     ReaderContext,
     ReaderSource,
+    ReadStream,
     SequentialFormatHandler,
     SequentialReader,
     _TakenBytes,
@@ -116,7 +116,7 @@ from archivey.internal.config import (
 )
 from archivey.internal.dataclass_copy import copy_with
 from archivey.internal.detection import INNER_CONTAINER_PROBE_BYTES
-from archivey.internal.detection_workspace import RefinementPeek, peek_isolation
+from archivey.internal.diagnostic_contexts import SalvageScanContext
 from archivey.internal.diagnostics_collector import DiagnosticCollector
 from archivey.internal.discovery import PluginRefusedError
 from archivey.internal.format_args import (
@@ -149,6 +149,7 @@ from archivey.internal.salvage import (
     SalvageState,
     WalkSalvage,
     emit_salvage_unavailable,
+    noting_search_limit,
     requesting_salvage,
 )
 from archivey.internal.salvage_segments import SalvageSegments, counts_exactly
@@ -175,6 +176,7 @@ from archivey.internal.streams.codecs import (
 )
 from archivey.internal.streams.codecs.registry import save_codec_state
 from archivey.internal.streams.decompressor_stream import StreamChecksumError
+from archivey.internal.streams.helper_streams import PrefixedStream
 from archivey.internal.streams.kept_errors import KeptError
 from archivey.internal.streams.read_hints import mark_read_span, read_span_hint
 from archivey.internal.streams.readahead import ReadAheadStream
@@ -248,6 +250,11 @@ def _type_reads_full(cls: type) -> bool:
     # A buffered stream from the ``io`` module itself only: a plugin's own
     # ``BufferedIOBase`` subclass inherits no promise about the ``read`` it wrote.
     module = cls.__module__
+    # Two of archivey's own do not read full: a ``ReadStream`` is a base for a plugin's
+    # raw stream (a ``WrapperStream`` used as it is reads what its inner one does), and
+    # a ``prefixed_stream()`` hands on one read of its source at a time.
+    if issubclass(cls, (ReadStream, PrefixedStream)):
+        return False
     return module.startswith("archivey.") or (
         module in _STDLIB_IO_MODULES and issubclass(cls, io.BufferedIOBase)
     )
@@ -908,7 +915,7 @@ class _PluginAdapter(BaseArchiveReader):
                 "ReaderContext.link_target_unavailable()"
             )
         try:
-            validate_code_context(code, details)
+            _validate_code_context(code, details)
         except ValueError as exc:
             raise self._plugin_error(f"ReaderContext.report(): {exc}") from None
         if self._walk_step == _REWALK and getattr(
@@ -958,9 +965,10 @@ class _PluginAdapter(BaseArchiveReader):
         """Emit one diagnostic, filling in the archive name and member id where the
         plugin left them ``None``."""
         fill: dict[str, object] = {}
-        if getattr(details, "archive_name", "") is None:
+        own = vars(details)  # without the shared fields this kind of context lacks
+        if own.get("archive_name", "") is None:
             fill["archive_name"] = self._archive_name
-        if getattr(details, "member_id", "") is None and member_id is not None:
+        if own.get("member_id", "") is None and member_id is not None:
             fill["member_id"] = member_id
         self._diagnostics_collector.emit(
             code=code,
@@ -1414,7 +1422,7 @@ class _PluginAdapter(BaseArchiveReader):
         ):
             reader = backend_cls().open_read(
                 ArchiveSource.for_stream(
-                    cast(BinaryIO, _Primed(head, data))
+                    cast(BinaryIO, PrefixedStream(head, data))
                     if head and not seekable
                     else data,
                     # The view's length is a fact: the outer source holds its bytes.
@@ -2159,41 +2167,6 @@ def _outer_copy(member: ArchiveMember) -> ArchiveMember:
     return copy
 
 
-class _Primed(io.RawIOBase):
-    """``data`` with ``head``, its first bytes, read already, in front of it.
-
-    Closing it leaves ``data`` open, as ``ArchiveSource.for_stream`` leaves a stream
-    it did not open."""
-
-    def __init__(self, head: bytes, data: BinaryIO) -> None:
-        super().__init__()
-        self._head = head
-        self._data = data
-
-    @override
-    def readable(self) -> bool:
-        return True
-
-    @override
-    def readinto(self, buffer: Any) -> int:
-        # Both views are released before the return: ``RawIOBase.read`` resizes
-        # ``buffer`` next, which PyPy refuses while a dropped view waits for a collection.
-        with memoryview(buffer) as outer, outer.cast("B") as view:
-            head = self._head
-            if head:
-                n = min(len(view), len(head))
-                view[:n] = head[:n]
-                self._head = head[n:]
-                return n
-            # One read of the source's own, as a raw stream does it: a buffered
-            # ``read(n)`` loops until ``n`` bytes or the end, and so reaches a cut
-            # payload's missing end before the bytes ahead of it have been handed on.
-            read = getattr(self._data, "read1", self._data.read)
-            got = read(len(view)) or b""
-            view[: len(got)] = got
-            return len(got)
-
-
 class SpanningCheck:
     """A check over the data of several members that the reader runs itself,
     such as a makeself payload's MD5, which covers every file of the TAR in it.
@@ -2399,7 +2372,7 @@ class _OpenNest:
 
     def damage(self) -> CorruptionError | None:
         """The damage that ended the bytes the inner reader reads, when they are
-        decoded ones (``over_taken``)."""
+        decoded ones (``WatchedTake.over``)."""
         view = self._view
         return view.damage() if isinstance(view, _TakenLayer) else None
 
@@ -2511,11 +2484,13 @@ class _Walk:
     data again (``_DataWalk``) is another, with views of its own. Each keeps the
     winners of the password requests it resolved (``winners``)."""
 
-    __slots__ = ("layer", "views", "winners")
+    __slots__ = ("layer", "salvages", "views", "winners")
 
     def __init__(self) -> None:
         self.layer: _Layer | None = None
         self.views: list[BinaryIO] = []
+        # The salvage search of each layer (``salvage.walk_salvage``).
+        self.salvages: list[WalkSalvage] = []
         # The password that won each request this walk resolved, by request key:
         # the walk's data so far was unlocked with these.
         self.winners: dict[tuple[object, ...], SavedWinner] = {}
@@ -2605,8 +2580,8 @@ def _with_fields(
     details: DiagnosticContext, fields: Mapping[str, object]
 ) -> DiagnosticContext:
     """``details`` with ``fields`` replaced: only fields the caller checked
-    ``details`` has (``getattr``). ``DiagnosticContext`` is a union of dataclasses,
-    some without those fields, so ``replace`` is called on it as ``Any``."""
+    ``details`` has. ``DiagnosticContext`` is the base of dataclasses and no dataclass
+    itself, so ``replace`` is called on it as ``Any``."""
     if not fields:
         return details
     return cast(DiagnosticContext, replace(cast(Any, details), **fields))
@@ -3209,9 +3184,33 @@ class SequentialReaderAdapter(_PluginAdapter):
             try:
                 # It may also yield NeedsPassword requests, which every step takes
                 # through ``_walk_next`` and resolves before a span is seen.
-                return self._plugin_iter(self._sequential.walk(forward), "walk")
+                steps = self._plugin_iter(self._sequential.walk(forward), "walk")
+                return (
+                    self._ending_salvage(walk, steps)
+                    if self._salvage_mode.enabled
+                    else steps
+                )
             finally:
                 self._walk_step = None
+
+    def _ending_salvage(self, walk: _Walk, steps: Iterator[Any]) -> Iterator[Any]:
+        """``steps``, a walk's, with its salvage records finished where it ends: after
+        its last member, or in the damage error it raises, which then says whether
+        ``SalvageLimits.max_search_bytes`` stopped a search."""
+        try:
+            yield from steps
+        except CorruptionError as error:
+            if from_source_callback(error) or not walk.salvages:
+                raise
+            states = [salvage.state for salvage in walk.salvages]
+            for state in states:
+                state.finish()
+            stopped = next((state for state in states if state.limit_reached), None)
+            if stopped is None:
+                raise
+            raise noting_search_limit(stopped, error) from error.__cause__
+        for salvage in walk.salvages:
+            salvage.state.finish()
 
     def _random_access_layer(
         self,
@@ -3241,9 +3240,11 @@ class SequentialReaderAdapter(_PluginAdapter):
             walk, _Layer(view, shared, drawn=compressed), seekable=not compressed
         )
         if self._salvage_mode.enabled:
-            self._walk_salvages[layer.forward] = self._layer_salvage(
+            salvage = self._layer_salvage(
                 walk, layer, shared, stream_format, layer_name
             )
+            self._walk_salvages[layer.forward] = salvage
+            walk.salvages.append(salvage)
         return layer
 
     def _skip_data(self, forward: ForwardStream, n: int) -> None:
@@ -3809,9 +3810,9 @@ class SequentialReaderAdapter(_PluginAdapter):
         """Keep ``member``'s data range, so its segment's block checks can raise it.
 
         The walk lists a segment's files in data order, and a later segment's after
-        an earlier one's (a retry from a segment's first byte, ``WalkSalvage.rejected``,
-        comes before any file of that segment is listed), so each range goes at the
-        end, as the TAR reader's do.
+        an earlier one's (a retry from a segment's first byte,
+        ``WalkSalvage._rejected``, comes before any file of that segment is listed), so
+        each range goes at the end, as the TAR reader's do.
         """
         segments = self._salvage_segments
         assert segments is not None
@@ -5215,7 +5216,7 @@ def register_found(
             )
     if entry.salvage:
         # After the checks of its name and signatures, which no change to this key
-        # would pass. The search has no public name yet, so the claim would be false.
+        # would pass. The search is not public, so the claim would be false.
         raise ArchiveyUsageError(
             f"{who}: 'salvage' is for archivey's own packages, since the search it "
             f"promises is not public"
@@ -5347,6 +5348,24 @@ def _spelled(entry: HandlerEntry) -> tuple[ArchiveFormat, ...]:
     """What a plugin's format is called by: itself, and its compressed pairs."""
     pairs = compressed_formats(entry.format) if entry.sequential else ()
     return (entry.format, *pairs)
+
+
+def takes_keyword(
+    function: Callable[..., object], name: str, *, only: bool = False
+) -> bool:
+    """Whether ``function`` names a parameter ``name`` that can be passed by keyword,
+    which is how a plugin's function opts into an argument it need not take. With
+    ``only``, one that can be passed no other way."""
+    try:
+        signature = inspect.signature(function)
+    except (TypeError, ValueError):
+        return False
+    parameter = signature.parameters.get(name)
+    if parameter is None:
+        return False
+    return parameter.kind is inspect.Parameter.KEYWORD_ONLY or (
+        not only and parameter.kind is inspect.Parameter.POSITIONAL_OR_KEYWORD
+    )
 
 
 def check_requires(name: str, requires: object) -> None:
@@ -5484,7 +5503,7 @@ def _backend_class(
         "REQUIRED_MODULES": entry.requires,
         "TRAILER": entry.trailers,
         "MAGIC_REFINEMENTS": tuple(
-            (base, _refinement_check(check, load, provider))
+            (base, _refinement_check(check, load, provider, api=entry.api))
             for base, check in entry.refines
         ),
         "SUPPORTS_SALVAGE": entry.salvage,
@@ -5538,25 +5557,49 @@ def load_probe(probe: str, load: Callable[[str], object] = load) -> object:
 
 
 def _refinement_check(
-    path: str, load: Callable[[str], object], provider: str | None
+    path: str,
+    load: Callable[[str], object],
+    provider: str | None,
+    *,
+    api: tuple[int, int] | None,
 ) -> Callable[..., bool] | None:
     """The check a refinement names, or ``None`` when the entry has none: the place
-    kept for a package (``HandlerEntry.refines``)."""
+    kept for a package (``HandlerEntry.refines``).
+
+    ``inflate`` came in plugin API 1.1, so a check of a package that asks for 1.0 is
+    called with two arguments: a parameter of that name is its own."""
     if not path:
         return None
-    check = _lazy(path, load)
+    # The function, and whether it takes ``inflate``: read once, at the first call.
+    loaded: list[tuple[Callable[..., object], bool]] = []
+
+    def check(
+        peek: Callable[[int], bytes], name: str | None, *, inflate: Callable[..., Any]
+    ) -> bool:
+        """The check, imported at its first call, given ``inflate`` if it takes it."""
+        if not loaded:
+            function = cast("Callable[..., object]", load(path))
+            offered = api is None or api >= (1, 1)
+            takes_it = offered and takes_keyword(function, "inflate", only=True)
+            loaded.append((function, takes_it))
+        function, takes_inflate = loaded[0]
+        if takes_inflate:
+            return bool(function(peek, name, inflate=inflate))
+        return bool(function(peek, name))
+
     if provider in (None, CORE_PROVIDER):
         return check
 
-    def quiet(peek: Callable[[int], bytes], name: str | None) -> bool:
+    def quiet(
+        peek: Callable[[int], bytes], name: str | None, *, inflate: Callable[..., Any]
+    ) -> bool:
         """An installed package's: one that fails says no, and the file stays the wider
         format, which the same package reads. What the source raises in ``peek`` is no
         failure of the check: it ends the detection. So an ``OSError`` that arrives here
         is the check's own (a data file its package lacks)."""
         with source_errors_out():
-            guarded = RefinementPeek(source_read(peek), peek_isolation(peek))
             try:
-                return bool(check(guarded, name))
+                return check(source_read(peek), name, inflate=inflate)
             except MemoryError:
                 raise
             except ResourceUnavailableError as exc:
@@ -5677,6 +5720,5 @@ def registration_scope() -> Generator[None]:
         restore_registry()
         restore_codecs()
         restore_packages()
-        registry.codecs_changed()
         format_args._plugin_spellings.clear()
         format_args._plugin_spellings.update(spellings)

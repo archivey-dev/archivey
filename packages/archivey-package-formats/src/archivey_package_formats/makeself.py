@@ -51,7 +51,7 @@ from dataclasses import dataclass, field
 from operator import itemgetter
 from typing import TYPE_CHECKING, Any, BinaryIO, NamedTuple, Protocol, cast
 
-from archivey.diagnostics import ArchiveEofContext, DiagnosticCode
+from archivey.diagnostics import DiagnosticCode
 from archivey.exceptions import (
     ArchiveyUsageError,
     CorruptionError,
@@ -61,6 +61,7 @@ from archivey.exceptions import (
 )
 from archivey.formats import (
     DEFAULT_TRAILING_SCAN,
+    ArchiveEofContext,
     ForwardStream,
     Magic,
     MemberSpan,
@@ -68,11 +69,12 @@ from archivey.formats import (
     PasswordConfirmVerdict,
     ReaderArchiveInfo,
     ReaderContext,
+    ReadStream,
     SequentialFormatHandler,
     SequentialReader,
     SpanningCheck,
+    WatchedTake,
 )
-from archivey.internal.watched_take import over_taken, take_watched
 from archivey.types import (
     ArchiveFormat,
     ArchiveInfoExtra,
@@ -293,14 +295,14 @@ class MakeselfReader(SequentialReader):
             # On a seekable source the TAR reader reads the file's own bytes, through
             # the layers below if any, with random access: a member opened out of order
             # is reached through the compression's restart points (``open_nested``).
-            watched = take_watched(
-                stream, size, digests.update, unread=len(pending.data)
+            watched = stream.take_watched(
+                size, digests.update, unread=len(pending.data)
             )
             payload: _Payload | None = None
             data: BinaryIO
             if watched is not None:
                 pending.data = b""
-                data = stored = watched[0]
+                data = stored = watched.stream
             else:
                 payload = _Payload(pending, stream, size, digests.hashers, index)
                 data = stored = io.BufferedReader(payload, _READ_SIZE)
@@ -319,7 +321,7 @@ class MakeselfReader(SequentialReader):
                     )
                     data = io.BufferedReader(top, _READ_SIZE)
                 if watched is not None and top is not None:
-                    data = top.under_tar(stored)
+                    data = top.under_tar(watched)
                 for span in self._context.open_nested(data, inner):
                     if check is not None:
                         # The digests cover the stored bytes: with them intact, the
@@ -353,7 +355,7 @@ class MakeselfReader(SequentialReader):
                 payload.drain()
             if check is not None:
                 if watched is not None:
-                    watched[1]()
+                    watched.finish()
                 self._conclude(check, header, index, digests)
         self._check_end(pending, stream)
 
@@ -1103,7 +1105,7 @@ class _Cksum:
         return _reverse32(state ^ 0xFFFFFFFF) ^ 0xFFFFFFFF
 
 
-class _Payload(io.RawIOBase):
+class _Payload(ReadStream):
     """One payload's bytes as stored, fed to its digests as they are read: first what
     the header read left over, then the archive's next bytes."""
 
@@ -1115,6 +1117,7 @@ class _Payload(io.RawIOBase):
         hashers: list[Any],
         index: int,
     ) -> None:
+        super().__init__()
         self._pending = pending
         self._stream = stream
         self._left = size
@@ -1123,14 +1126,14 @@ class _Payload(io.RawIOBase):
         self._taken: BinaryIO | None = None
 
     @override
-    def readable(self) -> bool:
-        return True
+    def read(self, n: int = -1, /) -> bytes:
+        return self._next(n)
 
-    @override
-    def readinto(self, buffer: Any) -> int:
-        want = min(len(buffer), self._left)
+    def _next(self, n: int) -> bytes:
+        """Up to ``n`` of the payload's next bytes, fed to its digests."""
+        want = min(n, self._left)
         if want == 0:
-            return 0
+            return b""
         pending = self._pending.data
         if pending:
             data = pending[:want]
@@ -1147,13 +1150,12 @@ class _Payload(io.RawIOBase):
         for hasher in self._hashers:
             hasher.update(data)
         self._left -= len(data)
-        buffer[: len(data)] = data
-        return len(data)
+        return data
 
     def drain(self) -> None:
         """Read what the TAR reader left of the payload, for its digests."""
-        buffer = bytearray(_READ_SIZE)
-        while self.readinto(buffer):
+        # Not ``read``: the TAR reader may have closed this stream by now.
+        while self._next(_READ_SIZE):
             pass
 
 
@@ -1380,10 +1382,10 @@ class _DecodeLayer(io.RawIOBase):
         self._pos = offset
         return offset
 
-    def under_tar(self, stored: BinaryIO) -> BinaryIO:
+    def under_tar(self, stored: WatchedTake) -> BinaryIO:
         """This over ``stored``, for ``open_nested`` to read with random access."""
         self._ends_at_damage = True
-        return over_taken(stored, cast("BinaryIO", self), lambda: self.damage)
+        return stored.over(cast("BinaryIO", self), lambda: self.damage)
 
     def check_to_end(self) -> None:
         """Decode all that no read or seek decoded yet, and raise the damage in it."""

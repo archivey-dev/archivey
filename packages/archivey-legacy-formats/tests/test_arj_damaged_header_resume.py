@@ -23,8 +23,9 @@ from archivey import (
     MemberType,
     open_archive,
 )
-from archivey.diagnostics import DiagnosticCode, MemberHeaderDamageContext
+from archivey.diagnostics import DiagnosticCode
 from archivey.exceptions import CorruptionError, DiagnosticRaisedError, TruncatedError
+from archivey.formats import MemberHeaderDamageContext
 from tests.arj_util import archive as _archive, header as _header
 from tests.streams_util import ShortReadBytesIO
 

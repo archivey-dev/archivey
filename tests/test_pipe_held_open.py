@@ -216,7 +216,6 @@ def _read_members(reader: ArchiveReader) -> list[tuple[str, bytes]]:
 
 
 _CASES: list[tuple[str, Callable[[int], bytes], ArchiveFormat]] = [
-    ("zip", _zip, ArchiveFormat.ZIP),
     ("tar", _tar, ArchiveFormat.TAR),
     ("gz", _gzip, ArchiveFormat.GZ),
     ("tar.gz", _tar_gz, ArchiveFormat.TAR_GZ),
@@ -491,38 +490,6 @@ def _zip_with_data_descriptors(datas: list[bytes]) -> bytes:
         "the first member has bit 3 set"
     )
     return payload
-
-
-@pytest.mark.parametrize("buffered", [False, True], ids=["raw", "buffered"])
-def test_a_zip_with_data_descriptors_ends_its_last_member_only_when_the_writer_closes(
-    buffered: bool,
-) -> None:
-    """Every member but the last reads whole while the writer holds the pipe.
-
-    A member with a data descriptor ends where the next signature starts. The last
-    member's end, and the central directory after it, come only with the close.
-    """
-    datas = [os.urandom(1000), os.urandom(1000)]
-    got: list[bytes] = []
-    with (
-        _releasable_pipe(_zip_with_data_descriptors(datas), buffered=buffered) as (
-            stream,
-            closed,
-            release_in,
-        ),
-        open_archive(stream, pipe=True) as reader,
-    ):
-        assert not closed.is_set(), "open_archive waited for the writer"
-        for member, member_stream in reader.stream_members():
-            assert member_stream is not None
-            if member.name == "m0.bin":
-                got.append(member_stream.read())
-                assert not closed.is_set(), "the first member waited for the writer"
-            else:
-                release_in(_RELEASE_DELAY_SECONDS)
-                got.append(member_stream.read())
-                assert closed.is_set(), "the last member ended before the writer closed"
-    assert got == datas
 
 
 class _Trickle(io.RawIOBase):
@@ -840,7 +807,6 @@ _SHORT_WAITS = [
     # Under 258 bytes: TAR's ``ustar`` at offset 257 is ahead of every other row in the
     # signature table, so no match settles before byte 257 has arrived. The zstd stream holds
     # zeros, so it decodes past the 512 bytes the inner-TAR probe needs.
-    pytest.param(lambda: _zip(20), id="zip-under-258-bytes"),
     pytest.param(
         lambda: _zstd(bytes(2000)), id="zst-under-258-bytes", marks=requires_zstd()
     ),

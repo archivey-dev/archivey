@@ -39,6 +39,12 @@ from archivey.cli import sources
 from archivey.cli.cat_cmd import run_cat
 from archivey.cli.choices import cli_choices
 from archivey.cli.common import refuse_salvage_without_seek
+from archivey.cli.create_cmd import (
+    OutputOptions,
+    parse_max_size,
+    run_convert,
+    run_create,
+)
 from archivey.cli.errors import CliError
 from archivey.cli.exit_codes import (
     EXIT_BROKEN_PIPE,
@@ -76,6 +82,8 @@ examples:
   archivey t archive.zip                verify integrity
   archivey cat archive.zip notes.txt    write a member's contents to stdout
   archivey hash archive.zip             SHA-256 of each file, as sha256sum prints it
+  archivey create new.tar.gz docs/      pack a folder
+  archivey convert old.7z new.zip       write the same files in another format
 """
 
 _CAT_EPILOG = """\
@@ -99,7 +107,7 @@ examples:
   archivey x archive.zip                extract safely (into ./archive/ if needed)
   archivey x archive.zip -d out         extract into out/ (use -d . for cwd)
   archivey x archive.zip '*.py'         extract matching members only
-  archivey x archive.zip --exclude 't*' extract all except exclude patterns
+  archivey x archive.zip --exclude '*.o' leave out .o files, in every folder
   archivey x archive.zip --dry-run      run every check and read, write nothing
   archivey x data.tar.zst --outer       decompress only: write data.tar
 """
@@ -137,8 +145,7 @@ def _inject_default_list(argv: list[str]) -> list[str]:
             # Everything after ``--`` is a positional, so no verb can follow it: the
             # default verb goes ahead of the separator (``list -- -weird.zip``).
             return argv[:i] + ["list"] + argv[i:]
-        # Bare "-" is the stdin positional (read by cat and hash, reserved for the other
-        # verbs), not an option.
+        # Bare "-" is the stdin positional, not an option.
         if tok.startswith("-") and tok != "-":
             key = tok.split("=", 1)[0]
             # Only the main parser's own options (today just ``--password``): before
@@ -157,7 +164,7 @@ def _inject_default_list(argv: list[str]) -> list[str]:
 class _Grammar(NamedTuple):
     """What the default-verb injection and the usage errors read from the parser."""
 
-    # Every verb word: aliases and reserved verbs too.
+    # Every verb word, aliases too.
     verbs: frozenset[str]
     # The main parser's own value-taking options (see ``_inject_default_list``).
     value_options: frozenset[str]
@@ -259,12 +266,15 @@ def _unrecognized_hints(tokens: list[str]) -> str:
     return hints
 
 
-def _common_parent(*, suppress_defaults: bool) -> _ArchiveyArgumentParser:
+def _common_parent(
+    *, suppress_defaults: bool, writing: bool = False
+) -> _ArchiveyArgumentParser:
     """Shared flags available before or after the verb.
 
     Build *two* instances (see ``build_parser``): the top-level copy carries real
     defaults; the subparser copy uses ``SUPPRESS`` so an absent post-verb flag cannot
     clobber a value the main parser already set (argparse shared-parents pitfall).
+    ``writing`` hides from the help what only a verb that reads an archive can use.
     """
     p = _ArchiveyArgumentParser(add_help=False, allow_abbrev=False)
     default_none: object = argparse.SUPPRESS if suppress_defaults else None
@@ -272,7 +282,9 @@ def _common_parent(*, suppress_defaults: bool) -> _ArchiveyArgumentParser:
     p.add_argument(
         "--password",
         default=default_none,
-        help="archive password (prefer a TTY prompt; visible in process lists)",
+        help=argparse.SUPPRESS
+        if writing
+        else "archive password (prefer a TTY prompt; visible in process lists)",
     )
     p.add_argument(
         "-v",
@@ -303,7 +315,9 @@ def _common_parent(*, suppress_defaults: bool) -> _ArchiveyArgumentParser:
         "--probe-content",
         action="store_true",
         default=default_false,
-        help=(
+        help=argparse.SUPPRESS
+        if writing
+        else (
             "recognise a raw LZMA, zlib or Brotli stream by trial-decoding it, "
             "whatever the file is named (off by default: random files can pass)"
         ),
@@ -312,7 +326,9 @@ def _common_parent(*, suppress_defaults: bool) -> _ArchiveyArgumentParser:
         "--salvage",
         action="store_true",
         default=default_false,
-        help=(
+        help=argparse.SUPPRESS
+        if writing
+        else (
             "read past damage: search for the next header the format accepts and "
             "list what it finds there, marked 'found by salvage'; extract keeps the "
             "bytes of a member whose data fails part-way (needs a file that can "
@@ -361,8 +377,9 @@ def _add_filter_args(parser: argparse.ArgumentParser) -> None:
         default=[],
         metavar="PATTERN",
         help=(
-            "glob exclude pattern, matched like the includes (repeatable; exclude "
-            "wins over include)"
+            "leave out what matches, even what a pattern selected; without a / it "
+            "matches in every folder, and /docs only at the top; with --exact, it is "
+            "a whole name (repeatable)"
         ),
     )
     parser.add_argument(
@@ -385,6 +402,8 @@ class _Common(TypedDict):
     verbose: bool
     hide_progress: bool
     config: ArchiveyConfig | None
+    # Read when the archive is ``-``; ``None`` when fd 0 is closed.
+    stdin: BinaryIO | None
     out: TextIO
     err: TextIO
 
@@ -432,6 +451,7 @@ def _run_test(args: argparse.Namespace, common: _Common) -> int:
         **common,
         **_selection(args),
         outer=bool(args.outer),
+        json_lines=bool(args.json),
     )
 
 
@@ -445,6 +465,7 @@ def _run_extract(args: argparse.Namespace, common: _Common) -> int:
         stop_on_error=bool(args.stop_on_error),
         dry_run=bool(args.dry_run),
         outer=bool(args.outer),
+        json_lines=bool(args.json),
     )
 
 
@@ -462,7 +483,6 @@ def _run_cat(args: argparse.Namespace, common: _Common) -> int:
     # Nothing is written to the text layer first, but flush it anyway so its bytes
     # could never land after the binary ones.
     out.flush()
-    stdin = getattr(sys.stdin, "buffer", None)
     return run_cat(
         archive=common["archive"],
         password=common["password"],
@@ -475,7 +495,7 @@ def _run_cat(args: argparse.Namespace, common: _Common) -> int:
         outer=bool(args.outer),
         # The same closed-pipe translation as the text streams (see _DeadPipeWriter).
         sink=cast(BinaryIO, _DeadPipeWriter(buffer)),
-        stdin=stdin,
+        stdin=common["stdin"],
     )
 
 
@@ -492,12 +512,63 @@ def _run_hash(args: argparse.Namespace, common: _Common) -> int:
         tag=bool(args.tag),
         json_lines=bool(args.json),
         sink=None if buffer is None else cast(BinaryIO, _DeadPipeWriter(buffer)),
-        stdin=getattr(sys.stdin, "buffer", None),
     )
 
 
-def _refuse_reserved(args: argparse.Namespace, common: _Common) -> NoReturn:
-    raise CliError(args._reserved_message, code=EXIT_USAGE)
+def _output_options(args: argparse.Namespace) -> OutputOptions:
+    return OutputOptions(
+        format=args.format,
+        compression=args.compression,
+        level=args.level,
+        overwrite=args.overwrite,
+        reproducible=bool(args.reproducible),
+        stop_on_error=bool(args.stop_on_error),
+    )
+
+
+def _binary_out(common: _Common) -> BinaryIO | None:
+    out = common["out"]
+    buffer = getattr(out, "buffer", None)
+    if buffer is None:
+        return None
+    out.flush()
+    return cast(BinaryIO, _DeadPipeWriter(buffer))
+
+
+def _run_create(args: argparse.Namespace, common: _Common) -> int:
+    if args.password is not None:
+        # Taken in silence, it would look like the archive is encrypted.
+        raise CliError("archivey cannot encrypt an archive yet", code=EXIT_USAGE)
+    if args.salvage or args.probe_content:
+        option = "--salvage" if args.salvage else "--probe-content"
+        raise CliError(f"{option} is for reading an archive", code=EXIT_USAGE)
+    return run_create(
+        archive=common["archive"],
+        paths=list(args.patterns),
+        exclude=list(args.exclude),
+        options=_output_options(args),
+        sink=_binary_out(common),
+        owners=not args.no_owners,
+        err=common["err"],
+        config=common["config"],
+    )
+
+
+def _run_convert(args: argparse.Namespace, common: _Common) -> int:
+    return run_convert(
+        archive=common["archive"],
+        output=args.output,
+        **_selection(args),
+        options=_output_options(args),
+        sink=_binary_out(common),
+        stdin=common["stdin"],
+        password=common["password"],
+        max_size=args.max_size,
+        track_io=common["track_io"],
+        hide_progress=common["hide_progress"],
+        config=common["config"],
+        err=common["err"],
+    )
 
 
 def _add_verb(
@@ -533,7 +604,7 @@ def _add_list_verb(
         run=_run_list,
         help="list archive members (default verb)",
     )
-    p_list.add_argument("archive", help="archive path")
+    p_list.add_argument("archive", help="archive path, or - to read it from stdin")
     _add_filter_args(p_list)
     p_list.add_argument(
         "--digests",
@@ -571,7 +642,7 @@ def _add_test_verb(
         run=_run_test,
         help="full-read integrity check (verify stored digests)",
     )
-    p_test.add_argument("archive", help="archive path")
+    p_test.add_argument("archive", help="archive path, or - to read it from stdin")
     p_test.add_argument(
         "--outer",
         action="store_true",
@@ -579,6 +650,14 @@ def _add_test_verb(
             "test only the compression layer, as gzip -t does: read the whole "
             "decompressed stream (the tar of a .tar.gz) and check its checksum, "
             "where the compressor has one"
+        ),
+    )
+    p_test.add_argument(
+        "--json",
+        action="store_true",
+        help=(
+            "print one JSON object per member and then one with a summary, one per "
+            "line, for scripts"
         ),
     )
     _add_filter_args(p_test)
@@ -599,7 +678,7 @@ def _add_extract_verb(
         epilog=_EXTRACT_EPILOG,
         help="safely extract members",
     )
-    p_extract.add_argument("archive", help="archive path")
+    p_extract.add_argument("archive", help="archive path, or - to read it from stdin")
     p_extract.add_argument(
         "-d",
         "--dest",
@@ -649,6 +728,14 @@ def _add_extract_verb(
             "gunzip -k does (data.tar from data.tar.gz or data.tgz)"
         ),
     )
+    p_extract.add_argument(
+        "--json",
+        action="store_true",
+        help=(
+            "print one JSON object per member, with what happened to it and where it "
+            "is, and then one with a summary, one per line, for scripts"
+        ),
+    )
     _add_filter_args(p_extract)
 
 
@@ -665,7 +752,7 @@ def _add_info_verb(
         run=_run_info,
         help="format detection + archive identity",
     )
-    p_info.add_argument("archive", help="archive path")
+    p_info.add_argument("archive", help="archive path, or - to read it from stdin")
     p_info.add_argument(
         "--json",
         action="store_true",
@@ -743,24 +830,108 @@ def _add_hash_verb(
     _add_filter_args(p_hash)
 
 
-def _add_reserved_verbs(
+def _add_output_args(parser: argparse.ArgumentParser) -> None:
+    parser.add_argument(
+        "--format",
+        default=None,
+        metavar="FORMAT",
+        help="output format, such as zip or tar.gz (default: from the output's name)",
+    )
+    parser.add_argument(
+        "--compression",
+        default=None,
+        metavar="METHOD",
+        help="a ZIP's method: deflate (default), stored, bzip2, lzma or zstd",
+    )
+    parser.add_argument(
+        "--level",
+        default=None,
+        metavar="LEVEL",
+        help="fast, default, max or the method's own number",
+    )
+    parser.add_argument(
+        "--overwrite",
+        choices=("error", "replace"),
+        default="error",
+        help="when the output exists: refuse (default), or replace it once done",
+    )
+    parser.add_argument(
+        "--reproducible",
+        action="store_true",
+        help=(
+            "same bytes for the same files on any machine: one fixed time "
+            "(SOURCE_DATE_EPOCH, or 1980-01-01), no owners, plain permissions"
+        ),
+    )
+    parser.add_argument(
+        "--stop-on-error",
+        action="store_true",
+        help="give up at the first file that cannot be read, instead of leaving it out",
+    )
+
+
+def _add_create_verb(
     sub: argparse._SubParsersAction[_ArchiveyArgumentParser],
     common_sub: _ArchiveyArgumentParser,
 ) -> None:
-    """Define the verbs reserved for later, which refuse to run (``_refuse_reserved``)."""
-    for name, hint in (
-        ("create", "archive creation is not implemented yet"),
-        ("convert", "archive conversion is not implemented yet"),
-    ):
-        p = _add_verb(
-            sub,
-            name,
-            common_sub=common_sub,
-            run=_refuse_reserved,
-            help=f"reserved ({hint})",
-        )
-        p.add_argument("archive", nargs="?", default=None)
-        p.set_defaults(_reserved_message=hint)
+    """Define ``create`` / ``c``."""
+    p_create = _add_verb(
+        sub,
+        "create",
+        aliases=["c"],
+        common_sub=common_sub,
+        run=_run_create,
+        help="pack files and folders into a new archive",
+    )
+    p_create.add_argument("archive", help="the archive to write, or - for stdout")
+    # ``patterns`` is where _parse_cli_args puts positionals that follow an option.
+    p_create.add_argument(
+        "patterns", nargs="*", metavar="PATH", help="files and folders to pack"
+    )
+    p_create.add_argument(
+        "--exclude",
+        action="append",
+        default=[],
+        metavar="PATTERN",
+        help=(
+            "leave out what matches, by its name in the archive; without a / it "
+            "matches in every folder, and /docs only at the top (repeatable)"
+        ),
+    )
+    p_create.add_argument(
+        "--no-owners",
+        action="store_true",
+        help="do not store who owns each file, which a TAR otherwise names",
+    )
+    _add_output_args(p_create)
+
+
+def _add_convert_verb(
+    sub: argparse._SubParsersAction[_ArchiveyArgumentParser],
+    common_sub: _ArchiveyArgumentParser,
+) -> None:
+    """Define ``convert``."""
+    p_convert = _add_verb(
+        sub,
+        "convert",
+        common_sub=common_sub,
+        run=_run_convert,
+        help="write an archive's members into a new archive",
+    )
+    p_convert.add_argument("archive", help="archive path, or - to read it from stdin")
+    p_convert.add_argument("output", help="the archive to write, or - for stdout")
+    _add_filter_args(p_convert)
+    p_convert.add_argument(
+        "--max-size",
+        type=parse_max_size,
+        default=None,
+        metavar="SIZE",
+        help=(
+            "stop when the members hold more than this together, such as 500M or 10G, "
+            "or none for no limit (default: 2G)"
+        ),
+    )
+    _add_output_args(p_convert)
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -772,9 +943,8 @@ def build_parser() -> argparse.ArgumentParser:
     parser = _ArchiveyArgumentParser(
         prog="archivey",
         description=(
-            "Inspect, verify, and safely extract archives. "
-            "Bare invocation defaults to list. "
-            "Forthcoming: create, convert."
+            "Inspect, verify, safely extract, create and convert archives. "
+            "Bare invocation defaults to list."
         ),
         epilog=_TOP_EPILOG,
         formatter_class=argparse.RawDescriptionHelpFormatter,
@@ -800,7 +970,8 @@ def build_parser() -> argparse.ArgumentParser:
     _add_info_verb(sub, common_sub)
     _add_cat_verb(sub, common_sub)
     _add_hash_verb(sub, common_sub)
-    _add_reserved_verbs(sub, common_sub)
+    _add_create_verb(sub, _common_parent(suppress_defaults=True, writing=True))
+    _add_convert_verb(sub, common_sub)
 
     return parser
 
@@ -817,9 +988,8 @@ def _dispatch(args: argparse.Namespace, *, out: TextIO, err: TextIO) -> int:
         build_parser().print_help(err)
         return EXIT_USAGE
 
-    # A reserved verb refuses as reserved, before any salvage check.
-    salvage = bool(args.salvage) and run is not _refuse_reserved
-    if salvage:
+    salvage = bool(args.salvage)
+    if salvage and run is not _run_create:  # Its archive is the output.
         refuse_salvage_without_seek(args.archive)
     common = _Common(
         archive=args.archive,
@@ -828,10 +998,58 @@ def _dispatch(args: argparse.Namespace, *, out: TextIO, err: TextIO) -> int:
         verbose=bool(args.verbose),
         hide_progress=bool(args.hide_progress),
         config=_config(probe_content=bool(args.probe_content), salvage=salvage),
+        stdin=_nameless_stdin(),
         out=out,
         err=err,
     )
     return cast(_Runner, run)(args, common)
+
+
+class _NamelessStdin(io.BufferedIOBase):
+    """``stdin`` without its ``name``, read through the same buffer.
+
+    A single compressed file that stores no name takes its archive's. From
+    ``<stdin>``, the name of ``sys.stdin.buffer``, ``list`` would show
+    ``<stdin>.uncompressed`` and ``extract`` would write ``%3Cstdin%3E``. Without a
+    name, every command calls the file ``data``.
+
+    A caller of ``main()`` can have read the start of stdin already, so the buffer can
+    hold bytes that its descriptor no longer gives: reads and seeks go to the buffer.
+    Closing this object leaves stdin open."""
+
+    def __init__(self, stdin: BinaryIO) -> None:
+        self._stdin = stdin
+
+    def readable(self) -> bool:
+        return True
+
+    def seekable(self) -> bool:
+        return self._stdin.seekable()
+
+    def read(self, size: int | None = -1, /) -> bytes:
+        return self._stdin.read(-1 if size is None else size)
+
+    def read1(self, size: int = -1, /) -> bytes:
+        read1 = getattr(self._stdin, "read1", self._stdin.read)
+        return cast(bytes, read1(size))
+
+    def seek(self, offset: int, whence: int = os.SEEK_SET, /) -> int:
+        return self._stdin.seek(offset, whence)
+
+    def tell(self) -> int:
+        return self._stdin.tell()
+
+    def fileno(self) -> int:
+        return self._stdin.fileno()
+
+
+def _nameless_stdin() -> BinaryIO | None:
+    """stdin's bytes without its name (:class:`_NamelessStdin`), or ``None`` when it is
+    closed."""
+    stdin = getattr(sys.stdin, "buffer", None)
+    if stdin is None or getattr(stdin, "closed", False):
+        return None
+    return cast(BinaryIO, _NamelessStdin(stdin))
 
 
 def _config(*, probe_content: bool, salvage: bool) -> ArchiveyConfig | None:
@@ -903,10 +1121,6 @@ def _parse_cli_args(
             setattr(args, name, stand_ins[value])
         elif isinstance(value, list):
             setattr(args, name, [stand_ins.get(v, v) for v in value])
-    if hasattr(args, "_reserved_message"):
-        # The verb is refused as not there yet (``_refuse_reserved``), whatever follows
-        # it: "unrecognized arguments" would send the user looking for its syntax.
-        return args
     # A ``--`` left in ``rest`` is the one passed above; tail tokens are positionals.
     rest = [tok for tok in rest if tok != "--"]
     unknown_opts = [
