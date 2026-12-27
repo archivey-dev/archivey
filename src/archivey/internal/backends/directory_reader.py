@@ -34,13 +34,14 @@ from archivey.cost import (
     ListingCost,
     StreamCapability,
 )
-from archivey.diagnostics import DiagnosticCode, ScanRaceContext
+from archivey.diagnostics import DiagnosticCode
 from archivey.exceptions import ExtractionError
 from archivey.internal.base_reader import (
     BaseArchiveReader,
     ReadBackend,
     reject_start_offset,
 )
+from archivey.internal.diagnostic_contexts import ScanRaceContext
 from archivey.internal.diagnostics_collector import DiagnosticCollector
 from archivey.internal.filters import resolve_or_raise_on_loop
 from archivey.internal.logs import backends as logger
@@ -118,8 +119,8 @@ _SCAN_BY_FD = (
 class _Identity(NamedTuple):
     """An entry's ``(st_dev, st_ino)`` from the listing.
 
-    A FILE member carries it in its ``_raw``; the walk keeps one per subdirectory it
-    has yet to scan.
+    A FILE or HARDLINK member carries it in its ``_raw``; the walk keeps one per
+    subdirectory it has yet to scan.
     """
 
     dev: int
@@ -444,7 +445,11 @@ class DirectoryReader(BaseArchiveReader):
                     first_name = first_names.setdefault(identity, rel_path)
                 if first_name is not None and first_name != rel_path:
                     yield self._make_member(
-                        rel_path, st, MemberType.HARDLINK, first_name
+                        rel_path,
+                        st,
+                        MemberType.HARDLINK,
+                        first_name,
+                        identity=identity,
                     )
                 else:
                     # The listing's identity rides on the member (`_raw`), so opening it

@@ -23,10 +23,11 @@ import pytest
 
 import tests.test_close_deferred as deferred
 from archivey import open_archive
-from archivey.diagnostics import DiagnosticCode, MemberTimestampContext
+from archivey.diagnostics import DiagnosticCode
 from archivey.exceptions import ArchiveyUsageError
 from archivey.formats import MemberData, ReaderContext, ReaderSource, register_format
 from archivey.internal import base_reader
+from archivey.internal.diagnostic_contexts import MemberTimestampContext
 from archivey.internal.format_adapter import registration_scope
 from archivey.internal.streams.streamtools.locked import HandleLock
 from tests.conftest import requires, requires_unrar_cli

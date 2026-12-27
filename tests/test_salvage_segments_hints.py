@@ -19,8 +19,9 @@ import pytest
 
 from archivey import ArchiveFormat, open_archive
 from archivey.config import ListingLimits, SalvageLimits
-from archivey.diagnostics import Diagnostic, SalvageScanContext
+from archivey.diagnostics import Diagnostic
 from archivey.exceptions import CorruptionError, ResourceLimitError
+from archivey.internal.diagnostic_contexts import SalvageScanContext
 from archivey.internal.streams.codecs.segmented import SegmentedStream
 from archivey.internal.streams.codecs.segments import SegmentCodec
 from archivey.types import ContainerFormat, StreamFormat

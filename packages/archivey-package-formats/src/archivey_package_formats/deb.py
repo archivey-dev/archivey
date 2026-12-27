@@ -25,9 +25,9 @@ file: the walk holds it (it is part of the control tar, so it arrives first) and
 each data file its digest in ``ArchiveMember.hashes``, which a read then checks. A line
 that is not an MD5 and a name is skipped, as ``dpkg --verify`` skips it.
 
-The reader uses archivey's public names, apart from the salvage search's
-(``archivey.internal.salvage``), which has no public name yet
-(``tests/test_plugin_modules_use_public_api.py`` lists what it may use). With
+The reader uses archivey's public names, apart from the salvage search
+(``archivey.internal.salvage``), which is not public (``tests/public_names.py``
+lists what it may use). With
 ``ArchiveyConfig(salvage=...)``, damage to an ar header after ``debian-binary`` starts a
 search for the next one (``_search``), with the ar reader's header search and
 confirmation.
@@ -43,13 +43,14 @@ import typing
 from collections.abc import Generator, Iterator
 from typing import TYPE_CHECKING, BinaryIO
 
-from archivey.diagnostics import DiagnosticCode, DigestContext
+from archivey.diagnostics import DiagnosticCode
 from archivey.exceptions import (
     CorruptionError,
     TruncatedError,
     UnsupportedFeatureError,
 )
 from archivey.formats import (
+    DigestContext,
     ForwardStream,
     Magic,
     MemberSpan,
@@ -57,6 +58,7 @@ from archivey.formats import (
     ReaderContext,
     SequentialFormatHandler,
     SequentialReader,
+    is_callback_error,
 )
 from archivey.internal.salvage import WalkSalvage, walk_salvage
 from archivey.terminal import quoted
@@ -216,14 +218,14 @@ class DebReader(SequentialReader):
                 hit = self._search(salvage, stream, search_from)
                 search_from = None
                 if hit is None:
-                    raise salvage.ending(damage)
+                    raise damage
                 offset, name, size = hit
             else:
                 offset = stream.offset
                 try:
                     name, size = self._header(stream)
                 except CorruptionError as err:
-                    if salvage is None or not salvage.is_damage(err):
+                    if salvage is None or is_callback_error(err):
                         raise
                     damage = damage or err
                     search_from = offset
@@ -237,14 +239,14 @@ class DebReader(SequentialReader):
                     # Data that runs past the layer's end, as ``_search`` refuses for
                     # a found header: not listed, since reading it would end the pass
                     # in TruncatedError. The search goes on past this header.
-                    search_from = salvage.after(offset)
+                    search_from = offset + 1
                     continue
                 confirmed = ar_confirmed(
                     salvage, offset + HEADER_SIZE + size + (size & 1)
                 )
                 if not confirmed:
                     # The search goes on inside its data, past this header.
-                    search_from = salvage.after(offset)
+                    search_from = offset + 1
             if name.startswith(b"_"):
                 stream.skip(size)
                 stream.read(size & 1)
@@ -266,7 +268,7 @@ class DebReader(SequentialReader):
                     # Past the damage, a control tar that does not open is not one:
                     # the search goes on past its header.
                     assert salvage is not None
-                    search_from = salvage.after(offset)
+                    search_from = offset + 1
                     continue
                 whole = yield from self._found(
                     salvage if damage else None, spans, offset, confirmed, searched
@@ -277,7 +279,7 @@ class DebReader(SequentialReader):
                     # The control tar failed after listing members: the search goes
                     # on past its header, for the data tar.
                     assert salvage is not None
-                    search_from = salvage.after(offset)
+                    search_from = offset + 1
                     continue
                 stream.read(size & 1)
                 continue
@@ -287,7 +289,7 @@ class DebReader(SequentialReader):
                     # A header past the damage that is not a package member: the
                     # search goes on past it.
                     assert salvage is not None
-                    search_from = salvage.after(offset)
+                    search_from = offset + 1
                     continue
                 if not control:
                     raise CorruptionError(
@@ -305,17 +307,15 @@ class DebReader(SequentialReader):
                 # Past the damage, a data tar that does not open is not one: the
                 # search goes on past its header, as for a control tar.
                 assert salvage is not None
-                search_from = salvage.after(offset)
+                search_from = offset + 1
                 continue
             yield from self._found(
                 salvage if damage else None, spans, offset, confirmed, searched
             )
             # dpkg-deb reads no further: members after the data tar are not part of
             # the package.
-            if salvage is not None:
-                if damage is not None:
-                    raise salvage.ending(damage)
-                salvage.state.finish()
+            if damage is not None:
+                raise damage
             return
 
     @staticmethod
@@ -338,7 +338,7 @@ class DebReader(SequentialReader):
         except StopIteration:
             return iter(())
         except CorruptionError as exc:
-            if not WalkSalvage.is_damage(exc):
+            if is_callback_error(exc):
                 raise
             return None
         return itertools.chain((first,), spans)
@@ -371,7 +371,7 @@ class DebReader(SequentialReader):
                     )
                 yield span
         except CorruptionError as exc:
-            if salvage is None or not salvage.is_damage(exc):
+            if salvage is None or is_callback_error(exc):
                 raise
             return False
         return True
@@ -383,15 +383,14 @@ class DebReader(SequentialReader):
         the package holds, with its offset, name and size; the stream is moved to
         its data. ``None`` when none is found."""
         while True:
-            result = salvage.search(AR_HEADER_SEARCH, start=start)
-            if result.found is None:
+            at = salvage.search(AR_HEADER_SEARCH, start=start)
+            if at is None:
                 return None
-            at = result.found
             salvage.seek(at)
             try:
                 name, size = self._header(stream)
             except CorruptionError as exc:
-                if not salvage.is_damage(exc):
+                if is_callback_error(exc):
                     raise
                 start = at
                 continue

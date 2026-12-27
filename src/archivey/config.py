@@ -392,43 +392,39 @@ class ListingLimits:
     its ISO 9660 and Joliet trees and the UDF descriptors and File Entries, and XAR
     applies ``max_members`` and weighs its
     table of contents' size and every path it builds there against
-    ``max_metadata_bytes``, so ``open_archive`` raises. A ZIP read from a
-    stream that cannot seek has no directory to read at open: its pass charges
-    ``max_members`` on each local header as it yields the member, and again on the
-    directory's entries after the last member, and weighs the directory's text
-    against ``max_metadata_bytes`` as it arrives. A ZIP file whose end record sits
-    behind more than 64 KiB of trailing bytes is walked the same way at open, which
-    charges ``max_members`` on each local header.
-    ISO counts the UDF tree it parses against ``max_members`` too, one per UDF name,
-    whether or not ``members()`` lists UDF: an image whose UDF tree has more names than
-    its ISO 9660 tree can be refused for the UDF tree. ISO counts members per tree but
-    weighs bytes as one sum for the whole image, every tree together. ISO also weighs
-    every full path of the UDF tree as it builds it at open, in a separate sum against
-    ``max_metadata_bytes``, whether or not UDF is the listed tree. The listing weighs
-    the same paths as member names, normalized (a ``.`` or empty segment dropped), so a
-    UDF tree whose names that shortens can be refused at open although its listing would
-    fit. RPM refuses a header that lists more files than ``max_members`` at open, before
-    it builds the file list. makeself weighs its shell header against
-    ``max_metadata_bytes`` as it reads it, at open, and refuses a header that lists more
-    payloads than ``max_members``. TAR refuses, in every mode, an extended header (PAX
-    or GNU long name) that declares more than is left of ``max_metadata_bytes``, before
-    reading it. In salvage mode, a header the search found whose data the archive cannot
-    hold (it runs past the end of a file, or a sparse map does not fit its member's
-    data) is passed over as noise instead. While it parses a PAX header, TAR also
-    charges 256 bytes for each distinct keyword, once: a repeated keyword does not count
-    again. A Debian package holds its ``debian-binary``, ``DEBIAN/control`` and
-    ``DEBIAN/md5sums`` whole, and refuses the one whose size takes their sum past
-    ``max_metadata_bytes``, before reading it. It also counts against ``max_members``
-    the path steps of the data tar's symlink resolutions that grow faster than the tar:
-    every step inside a symlink target that a resolution follows, and every step of
-    resolving again the symlinks that a later symlink moves. It refuses the package when
-    they cross it. SquashFS walks the whole directory tree before it lists a member, and
-    weighs the paths it finds, and the symlink targets it keeps for later, against
-    ``max_metadata_bytes`` as it goes: a listing whose names and kept targets cross the
-    limit raises before its first member. Other symlink targets are weighed as each
-    member is made. For names that are valid UTF-8 or use a one-byte ``encoding``, the
-    early weight is at most what the members weigh; a multibyte ``encoding`` such as
-    UTF-16 can make it refuse a listing up to about twice before its members would.
+    ``max_metadata_bytes``, so ``open_archive`` raises. A ZIP file whose end record sits
+    behind more than 64 KiB of trailing bytes is walked by its local headers at open,
+    which charges ``max_members`` on each local header. ISO counts the UDF tree it
+    parses against ``max_members`` too, one per UDF name, whether or not ``members()``
+    lists UDF: an image whose UDF tree has more names than its ISO 9660 tree can be
+    refused for the UDF tree. ISO counts members per tree but weighs bytes as one sum
+    for the whole image, every tree together. ISO also weighs every full path of the UDF
+    tree as it builds it at open, in a separate sum against ``max_metadata_bytes``,
+    whether or not UDF is the listed tree. The listing weighs the same paths as member
+    names, normalized (a ``.`` or empty segment dropped), so a UDF tree whose names that
+    shortens can be refused at open although its listing would fit. RPM refuses a header
+    that lists more files than ``max_members`` at open, before it builds the file list.
+    makeself weighs its shell header against ``max_metadata_bytes`` as it reads it, at
+    open, and refuses a header that lists more payloads than ``max_members``. TAR
+    refuses, in every mode, an extended header (PAX or GNU long name) that declares more
+    than is left of ``max_metadata_bytes``, before reading it. In salvage mode, a header
+    the search found whose data the archive cannot hold (it runs past the end of a file,
+    or a sparse map does not fit its member's data) is passed over as noise instead.
+    While it parses a PAX header, TAR also charges 256 bytes for each distinct keyword,
+    once: a repeated keyword does not count again. A Debian package holds its
+    ``debian-binary``, ``DEBIAN/control`` and ``DEBIAN/md5sums`` whole, and refuses the
+    one whose size takes their sum past ``max_metadata_bytes``, before reading it. It
+    also counts against ``max_members`` the path steps of the data tar's symlink
+    resolutions that grow faster than the tar: every step inside a symlink target that a
+    resolution follows, and every step of resolving again the symlinks that a later
+    symlink moves. It refuses the package when they cross it. SquashFS walks the whole
+    directory tree before it lists a member, and weighs the paths it finds, and the
+    symlink targets it keeps for later, against ``max_metadata_bytes`` as it goes: a
+    listing whose names and kept targets cross the limit raises before its first member.
+    Other symlink targets are weighed as each member is made. For names that are valid
+    UTF-8 or use a one-byte ``encoding``, the early weight is at most what the members
+    weigh; a multibyte ``encoding`` such as UTF-16 can make it refuse a listing up to
+    about twice before its members would.
     """
 
     max_members: int | None = 262_144
@@ -476,12 +472,6 @@ class ListingLimits:
     ``open_archive()`` can refuse a deep UDF tree. A cabinet's block tables, read as
     members of each folder are first opened and kept for the reader's life, count 256
     bytes per data block, so opening a member can raise too.
-
-    A ZIP read from a stream that cannot seek also keeps the data of each member
-    short enough to be a symlink until its directory says which members are links.
-    That data does not count here; the pass holds at most this many bytes of it,
-    dropping the longest first. A link whose data was dropped is listed without its
-    target and reports ``SYMLINK_TARGET_UNAVAILABLE``.
 
     An archive a format reads inside its own (``ReaderContext.open_nested``) counts
     toward the same total: what its reader keeps beyond the members it hands out is
@@ -726,8 +716,7 @@ class DecoderLimits:
     member ends early, the state in which it can crash. Fed in pieces, it cannot tell a
     corrupt stream that ended from a valid one waiting for input. Holding costs memory
     in this process: the held input, and about as much again while it is copied. A
-    larger member, and a ZIP member read from a stream that cannot seek with its sizes
-    stored after its data, is fed in pieces. ``None`` holds every member whose size is
+    larger member is fed in pieces. ``None`` holds every member whose size is
     known, at a memory cost that grows with the member."""
 
     max_ratio: float | None = 800.0
@@ -862,6 +851,9 @@ class SpoolLimits:
     files that must be linked into a temporary directory, which ``unar`` always reads
     from and ``unrar`` needs for an explicit list of volumes it would not find by name,
     are copied there when the system can make neither a symlink nor a hard link.
+
+    ``open_pipe(allow_temp_copy=True)`` copies a whole archive of any format that needs
+    to seek. ``unrar`` and ``unar`` then read a RAR from that copy, as from a path.
 
     Applied from the reader's open :attr:`ArchiveyConfig.spool_limits` for its lifetime.
     ``None`` on a field disables that guard. :attr:`UNLIMITED` disables it.
@@ -1204,7 +1196,9 @@ class ArchiveyConfig:
     member takes another. Counts stay exact past the cap. A random-access member walk
     also keeps, until it ends, a record that a walk started over after a failure
     replays: the codes of the diagnostics emitted for the members it has built, and the
-    full diagnostics only for the member being typed. That record takes no slot.
+    full diagnostics only for the member being typed. That record takes no slot. The
+    first diagnostic of each ``DAMAGE`` code that the policy does not ignore takes none
+    either: it is kept whatever the cap, zero included, for ``VerifyReport.damage``.
     """
 
     formats: FormatPolicy = field(default_factory=FormatPolicy)

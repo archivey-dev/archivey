@@ -38,13 +38,7 @@ from typing import BinaryIO
 
 from archivey.config import ArchiveyConfig, ListingLimits
 from archivey.cost import AccessCost, CostReceipt, ListingCost, StreamCapability
-from archivey.diagnostics import (
-    ArchiveEofContext,
-    ArchiveStructureContext,
-    DiagnosticCode,
-    DigestContext,
-    SalvageScanContext,
-)
+from archivey.diagnostics import DiagnosticCode
 from archivey.exceptions import (
     ArchiveyError,
     CorruptionError,
@@ -138,6 +132,12 @@ from archivey.internal.config import (
     StreamConfig,
     stream_config_from_archivey,
     without_accelerators,
+)
+from archivey.internal.diagnostic_contexts import (
+    ArchiveEofContext,
+    ArchiveStructureContext,
+    DigestContext,
+    SalvageScanContext,
 )
 from archivey.internal.diagnostics_collector import DiagnosticCollector
 from archivey.internal.file_copy_pass import DEFAULT_FILE_COPY_PASS, FileCopyPass

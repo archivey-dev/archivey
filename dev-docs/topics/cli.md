@@ -47,14 +47,15 @@ follows the same rules. The maintainer approved the design of `hash` on the same
 
 The first word is a command when it is exactly the name of one, and else an archive to
 list. Commands are never options (`-x` is refused with a hint), and there is one archive
-for each call. `create` and `convert` are reserved, and so is the letter `c`,
-which means "create" everywhere else.
+for each call. `create` (`c`) and `convert` write an archive; their first word is the
+output for `create` and the source for `convert`.
 
-Patterns are `archivey.paths.match_glob(pattern, with_contents=True)`, for selecting,
-for `--exclude` and for the warning alike. With an index, patterns are checked before
-anything is written. Without one they are checked in the same pass, because a pass of
-its own would decompress a `.tar.gz` twice. A pass that ends early says nothing about
-patterns, since the match could have come later.
+Patterns are `archivey.paths.match_glob(pattern, with_contents=True)`, for selecting and
+for the warning alike. `--exclude` uses it too, but `compile_patterns` puts `**/` before
+a pattern that has no `/`, and takes the `/` off the start of `/docs`. With an index,
+patterns are checked before anything is written. Without one they are checked in the
+same pass, because a pass of its own would decompress a `.tar.gz` twice. A pass that
+ends early says nothing about patterns, since the match could have come later.
 
 A pipe, a character device or a socket opens in one pass, by itself, because the command
 line has no option for it. A format that has to seek is refused with "copy it to a file

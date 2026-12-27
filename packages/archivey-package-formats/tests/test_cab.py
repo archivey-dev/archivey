@@ -11,7 +11,7 @@ import struct
 import subprocess
 import weakref
 from pathlib import Path
-from typing import BinaryIO
+from typing import Any, BinaryIO
 
 import pytest
 from archivey_package_formats import CAB, cab, huffman_table, lzx_decoder
@@ -33,8 +33,8 @@ from archivey import (
 )
 from archivey.config import DecoderLimits, ListingLimits
 from archivey.cost import AccessCost
-from archivey.diagnostics import ArchiveEofContext, UnexpectedNameDuplicateContext
 from archivey.exceptions import DiagnosticRaisedError
+from archivey.formats import ArchiveEofContext, UnexpectedNameDuplicateContext
 from archivey.internal import kernels
 from archivey.internal.streams.codecs import deps
 from archivey.types import (
@@ -2166,6 +2166,37 @@ def test_mszip_decodes_in_a_child(monkeypatch: pytest.MonkeyPatch) -> None:
         (member,) = archive.members()
         with pytest.raises(CorruptionError, match="MSZIP data block"):
             archive.read(member)
+
+
+def test_each_folder_counts_toward_what_a_decoder_child_serves(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A child ends after a number of folders, and one folder's blocks count as one."""
+    from archivey.internal.streams.codecs import decoder_child
+
+    monkeypatch.setattr(decoder_child, "MAX_DECODERS_PER_CHILD", 3)
+    decoder_child.POOL.close_idle()
+    started = []
+    start = decoder_child._Process.__init__
+
+    def counting(process: decoder_child._Process, *args: Any, **kwargs: Any) -> None:
+        started.append(process)
+        start(process, *args, **kwargs)
+
+    monkeypatch.setattr(decoder_child._Process, "__init__", counting)
+
+    def children(files: list[CabFile], folders: int) -> int:
+        started.clear()
+        raw = write_cab(files, [CabFolder("mszip")] * folders)
+        with open_archive(io.BytesIO(raw), config=ISOLATED) as archive:
+            assert [archive.read(m) for m in archive.members()] == [
+                f.data for f in files
+            ]
+        decoder_child.POOL.close_idle()
+        return len(started)
+
+    assert children([CabFile(f"f{i}", b"data", i) for i in range(9)], 9) == 3
+    assert children([CabFile("long", bytes(range(256)) * 1280)], 1) == 1
 
 
 def test_an_idle_decoder_child_keeps_no_closed_cabinet_alive() -> None:

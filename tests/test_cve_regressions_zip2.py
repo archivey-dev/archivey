@@ -30,18 +30,13 @@ from archivey.types import ExtractionStatus, OverwritePolicy
 from tests.conftest import requires
 from tests.extract_util import open_and_extract
 from tests.memory_util import traced_peak
-from tests.streams_util import NonSeekableBytesIO, open_mode
 from tests.test_cve_regressions import _outside_layout, _zip as _zip_entries
 
-# ``pipe`` reads a stream that cannot seek, so a ZIP is read by its local headers.
-_MODES = pytest.mark.parametrize("mode", ["random", "stream", "pipe"])
+_MODES = pytest.mark.parametrize("mode", ["random", "stream"])
 
 
 def _open(data: bytes, mode: str, **kwargs):
-    source = NonSeekableBytesIO(data) if mode == "pipe" else io.BytesIO(data)
-    return open_archive(
-        source, **open_mode(source, streaming=mode != "random"), **kwargs
-    )
+    return open_archive(io.BytesIO(data), streaming=mode == "stream", **kwargs)
 
 
 def _zip(*members: tuple[str, bytes], extra: bytes = b"") -> bytes:
@@ -128,12 +123,8 @@ def test_ghsa_wjr6_mhvj_cjvm_last_end_record_wins(mode: str, tmp_path: Path) -> 
     data = _two_archives(malformed_ntfs=True)
     assert zipfile.ZipFile(io.BytesIO(data)).namelist() == ["payload.sh"]
     assert _extracted(data, mode, tmp_path) == ["payload.sh"]
-    if mode != "pipe":
-        # A pipe meets ``benign.txt`` first and yields it; the directory then drops
-        # it (``ARCHIVE_UNLISTED_DATA``, docs/formats.md), and extraction above
-        # kept only what the directory lists.
-        with _open(data, mode) as reader:
-            assert [m.name for m, _ in reader.stream_members()] == ["payload.sh"]
+    with _open(data, mode) as reader:
+        assert [m.name for m, _ in reader.stream_members()] == ["payload.sh"]
 
 
 @_MODES
@@ -173,18 +164,14 @@ def test_ghsa_m665_v7pm_7grj_local_name_differs(mode: str, tmp_path: Path) -> No
     with _open(archive, mode) as reader:
         seen = [(m.name, s.read() if s else None) for m, s in reader.stream_members()]
         counts = reader.diagnostics.counts
-    # A pipe yields each member as its local header names it, before the directory
-    # (read last) gives the name the extraction above used (docs/formats.md).
-    name = "cron_worker.sh" if mode == "pipe" else "doc_report.pdf"
-    assert seen == [(name, b"payload")]
+    assert seen == [("doc_report.pdf", b"payload")]
     assert counts[DiagnosticCode.MEMBER_LOCAL_HEADER_DIFFERS] == 1
 
 
 @_MODES
 def test_ghsa_gmfj_vffv_32pw_missing_end_record(mode: str) -> None:
     # The crate's validating stream reader finished without error on a ZIP cut just
-    # before its end-of-central-directory record. Here every mode raises: a pipe
-    # reads the directory and then needs the end record after it.
+    # before its end-of-central-directory record. Here every mode raises.
     data = _zip(("a", b"aaa"), ("b", b"bbb"))
     with pytest.raises(TruncatedError, match="end of central directory"):
         _drain(data[: _eocd(data)], mode)
@@ -235,8 +222,7 @@ def test_ghsa_8p9w_4prr_vvqh_empty_entries_inside_another(mode: str) -> None:
     # The crate's overlap check skipped entries of no compressed data and did not
     # count local headers, so two empty entries over one local header placed inside
     # another member's stored data passed it. That header lies inside ``outer.bin``'s
-    # data here, so the read refuses the overlap; a pass that cannot seek reads the
-    # data whole and finds no local header where the directory says.
+    # data here, so the read refuses the overlap.
     inner = _zip(("a", b""))
     inner_local = inner[: inner.index(b"PK\x01\x02")]
     inner_entry = inner[inner.index(b"PK\x01\x02") : inner.index(b"PK\x05\x06")]
@@ -319,7 +305,7 @@ def test_ghsa_8hxf_qr8p_62x4_member_declaring_past_the_end(mode: str) -> None:
         build_aes_zip([(b"a.bin", b"hello" * 10)], password=b"pw", method=0)
     )
     # Keep the member and drop the directory: the declared size now runs past the
-    # end, and a pass that cannot seek meets the end inside the member too.
+    # end.
     cut = bytes(data[: data.index(b"PK\x01\x02") - 4])
     with pytest.raises(TruncatedError):
         _read_all(cut, mode)

@@ -85,6 +85,7 @@ judge arbitrary bytes will sometimes say yes:
 
 from __future__ import annotations
 
+import functools
 from collections.abc import Callable
 from contextlib import closing
 from dataclasses import dataclass, replace
@@ -101,12 +102,7 @@ from archivey.config import (
 )
 from archivey.detection import DetectedBy, DetectionConfidence, FormatInfo
 from archivey.detection_cost import DetectionBudget, TierSkipReason
-from archivey.diagnostics import (
-    DetectionDecoderLimitContext,
-    DiagnosticCode,
-    FormatConflictContext,
-    OnDiagnostic,
-)
+from archivey.diagnostics import DiagnosticCode, OnDiagnostic
 from archivey.exceptions import (
     ArchiveyError,
     CorruptionError,
@@ -123,6 +119,7 @@ from archivey.internal.arg_checks import (
     check_path_not_empty,
     require_source,
 )
+from archivey.internal.block_inflate import inflate_block
 from archivey.internal.caller_stop import public_boundary, raise_recarried
 from archivey.internal.config_copy import config_with_callbacks
 from archivey.internal.detection_cost_receipt import MutableDetectionCostReceipt
@@ -131,7 +128,10 @@ from archivey.internal.detection_workspace import (
     PROBE_READ_AT_MAX_OFFSET_NONSEEKABLE,
     CandidateView,
     PrefixWorkspace,
-    RefinementPeek,
+)
+from archivey.internal.diagnostic_contexts import (
+    DetectionDecoderLimitContext,
+    FormatConflictContext,
 )
 from archivey.internal.diagnostics_collector import (
     DiagnosticCollector,
@@ -533,16 +533,18 @@ def _allowed_refinements(
 def _refined(
     fmt: ArchiveFormat,
     refinements: _Refinements,
-    peek: RefinementPeek,
+    peek: Callable[..., bytes],
+    inflate: Callable[..., tuple[bytes, bool]],
     *,
     name: str | None,
     named: ArchiveFormat | None,
 ) -> ArchiveFormat:
     """``fmt``, whose magic matched, or the first narrower format that claims the bytes.
-    ``name`` is the file's, and ``named`` the format its extension names."""
+    ``name`` is the file's, and ``named`` the format its extension names. ``inflate``
+    decodes a deflate block where the caller's ``process_isolation`` says."""
     for narrower, check in refinements.get(fmt, ()):
         # With no code to ask, the name's extension alone decides.
-        if named == narrower if check is None else check(peek, name):
+        if named == narrower if check is None else check(peek, name, inflate=inflate):
             return narrower
     return fmt
 
@@ -772,9 +774,13 @@ class _InnerCandidates:
         for sig in self.magic:
             if head[sig.offset : sig.offset + len(sig.magic)] == sig.magic:
                 # The decoded head is all there is, for a refinement's check too.
-                peek = RefinementPeek(lambda end, start=0: head[start:end], isolation)
                 return _refined(
-                    sig.format, self.refinements, peek, name=name, named=named
+                    sig.format,
+                    self.refinements,
+                    lambda end, start=0, /: head[start:end],
+                    functools.partial(inflate_block, isolation),
+                    name=name,
+                    named=named,
                 )
         # A first header that checks itself: a v7 tar has no magic.
         for fmt, check in self.header_checks:
@@ -2413,17 +2419,15 @@ def _magic_hit(detection: _DetectionPass, magic_fmt: ArchiveFormat) -> FormatInf
         detection.formats._allows_provider,
     )
     if magic_fmt in refinements:
-        peek = RefinementPeek(
-            workspace.candidate_view(
-                0, limit=workspace.read_ceiling, arrived=workspace.forward_only
-            ),
-            workspace.isolation,
+        view = workspace.candidate_view(
+            0, limit=workspace.read_ceiling, arrived=workspace.forward_only
         )
         named = detection.ext_match
         magic_fmt = _refined(
             magic_fmt,
             refinements,
-            peek,
+            lambda end, start=0, /: view(end, start),
+            functools.partial(inflate_block, workspace.isolation),
             name=detection.name,
             named=None if named is None else named[0],
         )

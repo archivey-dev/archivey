@@ -72,8 +72,8 @@ Internal refactors, review docs and chore work stay out.
 
 Keep the entry short enough to read in one go: about 1,000 words, and no more than 1,500
 for a release as large as 0.7.0. Put the breaking changes together in one section, and
-several removed names in a table of old and new. Leave out a detail that the docs already
-have.
+several removed names in a table of old and new. Leave out a detail that the docs
+already have.
 
 Write the lines in the user docs voice
 ([`write-user-docs`](../.claude/skills/write-user-docs/SKILL.md) §Voice). In particular,

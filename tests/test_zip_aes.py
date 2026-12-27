@@ -31,10 +31,8 @@ from archivey.internal.backends.zip import aes as zip_aes
 from archivey.internal.backends.zip.aes import (
     WinZipAesCodecEnd,
     WinZipAesDecryptStream,
-    WinZipAesForwardStream,
     WinZipAesInfo,
     derive_winzip_aes_keys,
-    open_winzip_aes_forward,
     open_winzip_aes_member,
     parse_winzip_aes_extra,
 )
@@ -1204,121 +1202,20 @@ def test_method_99_without_encryption_flag_lists_as_encrypted() -> None:
             ar.open(member)
 
 
-def _forward_envelope() -> tuple[bytes, bytes, bytes, bytes]:
-    """Keys and an AE ciphertext with its code, for :class:`WinZipAesForwardStream`."""
-    enc_key, auth_key, _ = derive_winzip_aes_keys(_PASSWORD, salt=bytes(16), key_len=32)
-    cipher = aes_ctr_le_encrypt(enc_key, _PAYLOAD)
-    mac = hmac.new(auth_key, cipher, hashlib.sha1).digest()[:10]
-    return enc_key, auth_key, cipher, mac
-
-
 @requires("cryptography")
-@pytest.mark.parametrize("pulled", [0, 4, 10, 30])
-@pytest.mark.parametrize("tamper", [False, True])
-def test_forward_stream_authenticates_once_told_where_the_data_ends(
-    pulled: int, tamper: bool
-) -> None:
-    """A codec member's stage reads past the code into what follows, or stops short
-    of it; the walk's ``passed_over`` holds what it did not read."""
-    enc_key, auth_key, cipher, mac = _forward_envelope()
-    if tamper:
-        mac = bytes([mac[0] ^ 1]) + mac[1:]
-    rest = mac + b"PK\x07\x08 and what follows"
-    read, passed_over = rest[:pulled], rest[pulled:10] if pulled < 10 else b""
-    stage = WinZipAesForwardStream(
-        io.BytesIO(cipher + read),
-        enc_key=enc_key,
-        auth_key=auth_key,
-        header_len=18,
-        hold_back=64,
-    )
-    assert stage.read(len(_PAYLOAD)) == _PAYLOAD
-    stage.read(1 << 10)  # on into the code and past it, as a codec's layers read ahead
-    with pytest.raises(ValueError, match="read it in pieces"):
-        stage.read()
-    with pytest.raises(ValueError, match="read it in pieces"):
-        stage.readall()
-    data_len = 18 + len(cipher) + 10
-    if tamper:
-        with pytest.raises(CorruptionError, match="HMAC mismatch"):
-            stage.authenticate_end(data_len, passed_over)
-    else:
-        stage.authenticate_end(data_len, passed_over)
-    with pytest.raises(CorruptionError, match=r"too short .*\(27 < 28\)"):
-        stage.authenticate_end(27, b"")
-
-
-@requires("cryptography")
-@pytest.mark.parametrize("tamper", [False, True])
-def test_forward_stream_ending_with_its_data_holds_back_the_code(tamper: bool) -> None:
-    enc_key, auth_key, cipher, mac = _forward_envelope()
-    if tamper:
-        mac = bytes([mac[0] ^ 1]) + mac[1:]
-    stage = WinZipAesForwardStream(
-        io.BytesIO(cipher[10:] + mac),
-        enc_key=enc_key,
-        auth_key=auth_key,
-        header_len=18,
-        hold_back=None,
-        read_ahead=cipher[:10],
-    )
-    if tamper:
-        with pytest.raises(CorruptionError, match="HMAC mismatch"):
-            stage.read()
-    else:
-        assert stage.read() == _PAYLOAD
-
-
-@pytest.mark.parametrize(
-    ("hold_back", "data", "refusal"),
-    [
-        # Whole and too short: no library could read it, so the gate comes after.
-        pytest.param(None, b"\x01" * 20, CorruptionError, id="too-short"),
-        # Cut: the gate comes first, as for a sized member.
-        pytest.param(64, b"\x01" * 5, PackageNotInstalledError, id="cut"),
-    ],
-)
-def test_forward_open_checks_in_the_sized_open_order(
-    monkeypatch: pytest.MonkeyPatch,
-    hold_back: int | None,
-    data: bytes,
-    refusal: type[Exception],
-) -> None:
-    monkeypatch.setattr(zip_aes, "_crypto_available", lambda: False)
-    with pytest.raises(refusal):
-        open_winzip_aes_forward(
-            io.BytesIO(data),
-            aes=WinZipAesInfo(2, 3, 8),
-            password=_PASSWORD,
-            hold_back=hold_back,
-        )
-
-
-@requires("cryptography")
-@pytest.mark.parametrize("forward", [False, True], ids=["sized", "forward"])
-def test_aes_hmac_mismatch_keeps_withholding_the_last_chunk(forward: bool) -> None:
+def test_aes_hmac_mismatch_keeps_withholding_the_last_chunk() -> None:
     """A read after the mismatch raises again; it never hands out the chunk the
     failed read withheld, or a clean end."""
     payload = os.urandom(100_000)
     enc_key, auth_key = os.urandom(32), os.urandom(32)
     cipher = aes_ctr_le_encrypt(enc_key, payload)
     mac = bytes(10)
-    stage: WinZipAesDecryptStream | WinZipAesForwardStream
-    if forward:
-        stage = WinZipAesForwardStream(
-            io.BytesIO(cipher + mac),
-            enc_key=enc_key,
-            auth_key=auth_key,
-            header_len=18,
-            hold_back=None,
-        )
-    else:
-        stage = WinZipAesDecryptStream(
-            io.BytesIO(cipher + mac),
-            enc_key=enc_key,
-            auth_key=auth_key,
-            cipher_len=len(cipher),
-        )
+    stage = WinZipAesDecryptStream(
+        io.BytesIO(cipher + mac),
+        enc_key=enc_key,
+        auth_key=auth_key,
+        cipher_len=len(cipher),
+    )
     out = b""
     with pytest.raises(CorruptionError, match="HMAC mismatch"):
         while chunk := stage.read(1 << 16):

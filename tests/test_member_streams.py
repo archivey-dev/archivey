@@ -407,10 +407,12 @@ def test_read_zero_after_a_consuming_verify_still_refuses() -> None:
     from archivey import ArchiveyUsageError, open_archive
 
     data = io.BytesIO()
-    import zipfile
+    import tarfile
 
-    with zipfile.ZipFile(data, "w") as writer:
-        writer.writestr("x", b"payload")
+    with tarfile.open(fileobj=data, mode="w") as writer:
+        info = tarfile.TarInfo("x")
+        info.size = len(b"payload")
+        writer.addfile(info, io.BytesIO(b"payload"))
     data.seek(0)
     with open_archive(data, pipe=True) as reader:
         streams = reader.stream_members()

@@ -32,12 +32,7 @@ from archivey.config import (
     RarOptions,
 )
 from archivey.cost import AccessCost
-from archivey.diagnostics import (
-    Diagnostic,
-    DiagnosticCode,
-    DiagnosticPolicy,
-    MemberHeaderRecordContext,
-)
+from archivey.diagnostics import Diagnostic, DiagnosticCode, DiagnosticPolicy
 from archivey.exceptions import (
     ArchiveyError,
     ArchiveyUsageError,
@@ -64,6 +59,7 @@ from archivey.internal.backends.rar.headers import (
 from archivey.internal.backends.rar.parser import parse_rar_archive, parse_rar_volumes
 from archivey.internal.backends.rar.rar3 import _decode_rar3_unicode_name
 from archivey.internal.backends.rar.rar5 import load_vint
+from archivey.internal.diagnostic_contexts import MemberHeaderRecordContext
 from archivey.internal.external.cli import terminate_process
 from archivey.internal.password_confirm import (
     PASSWORD_CONFIRM_PREFIX_BYTES,
@@ -1579,13 +1575,11 @@ def test_compressed_member_of_unknown_size_lists_none_until_read() -> None:
         member = archive.get("subdir/file2.txt")
         assert member is not None and member._raw.size_unknown
         assert member.size is None
-        assert not member.member_state_final
         with archive.open(member) as stream:
             assert stream.read(3) == want[member.name][:3]
         assert member.size is None
         assert archive.read(member) == want[member.name]
         assert member.size == sizes[member.name]
-        assert member.member_state_final
 
 
 @requires_binary("unrar")
@@ -1656,7 +1650,6 @@ def test_hard_link_of_unknown_size_lists_none() -> None:
         assert link.size is None
         assert archive.read(link) == b"Hello 1!"
         assert link.size is None
-        assert link.member_state_final
 
 
 @requires_binary("unrar")

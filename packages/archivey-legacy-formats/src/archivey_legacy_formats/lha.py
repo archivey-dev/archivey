@@ -46,12 +46,7 @@ from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING, BinaryIO, NamedTuple
 
 from archivey.cost import ListingCost
-from archivey.diagnostics import (
-    ArchiveEofContext,
-    DiagnosticCode,
-    MemberHeaderDamageContext,
-    MemberTimestampContext,
-)
+from archivey.diagnostics import DiagnosticCode
 from archivey.exceptions import (
     ArchiveyError,
     CorruptionError,
@@ -60,18 +55,20 @@ from archivey.exceptions import (
     UnsupportedFeatureError,
 )
 from archivey.formats import (
+    ArchiveEofContext,
     IndexedFormatHandler,
     IndexedReader,
     Magic,
     MemberData,
     MemberDigest,
+    MemberHeaderDamageContext,
     MemberRecord,
+    MemberTimestampContext,
     ReaderArchiveInfo,
     ReaderContext,
     ReaderSource,
     unix_member_type,
 )
-from archivey.internal.sfx import file_offset
 from archivey.speedups import Crc16, LzhFactory
 from archivey.terminal import quoted
 from archivey.types import (
@@ -356,8 +353,8 @@ class _Headers:
 
     def _at(self, offset: int) -> int:
         """``offset`` as a file offset, for a message: past a self-extracting stub,
-        the source starts at the archive (``sfx.file_offset``)."""
-        return file_offset(self._source, offset)
+        the source starts at the archive (``ReaderSource.file_offset``)."""
+        return self._source.file_offset(offset)
 
     def _read(self, pos: int, length: int, what: str) -> bytes:
         try:

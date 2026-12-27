@@ -150,6 +150,63 @@ See [Diagnostics](errors-and-diagnostics.md#diagnostics).
 ::: archivey.diagnostics.DiagnosticSummary
 ::: archivey.diagnostics.OnDiagnostic
 
+### Fields of each code
+
+`diagnostic.context` always has `kind`, `archive_name`, `member_name` and `member_id`. When the
+warning is about no one member, `member_name` is empty or `None`. The rest of its fields depend on
+the code. A file name in them is as the archive stores it, so escape it before you print it.
+
+<!-- diagnostic fields: written by scripts/checks/diagnostic_fields.py --write -->
+
+| Codes | `kind` | Other fields |
+| --- | --- | --- |
+| `MEMBER_NAME_NORMALIZED` | `name_normalization` | `raw_name_base64` (str or None), `presented_name` (str), `normalized_name` (str) |
+| `MEMBER_NAME_FALLBACK_ENCODING`, `MEMBER_NAME_ENCODING_MISMATCH` | `name_encoding` | `raw_name_base64` (str or None), `fallback_encoding` (str), `declared_encoding` (str) |
+| `MEMBER_NAME_BIDI_CONTROL`, `MEMBER_NAME_ZERO_WIDTH_CHARACTER`, `MEMBER_NAME_INVISIBLE_CHARACTER` | `member_name_controls` | `raw_name_base64` (str or None), `controls` (str), `field` (str), `category` (str) |
+| `FORMAT_EXTENSION_CONFLICT` | `format_conflict` | `source_name` (str or None), `extension` (str or None), `extension_format` (str), `detected_format` (str) |
+| `EXPLICIT_FORMAT_LISTED_EMPTY`, `EXTENSION_FORMAT_UNCONFIRMED`, `PROBE_FORMAT_UNCONFIRMED` | `unconfirmed_format` | `format` (str), `chosen_by` (str), `detected_format` (str or None) |
+| `DETECTION_DECODER_LIMITED` | `detection_decoder_limit` | `tier` (str), `stream_format` (str), `max_decoder_memory` (int), `needed` (int or None) |
+| `EMPTY_ARCHIVE` | `empty_archive` | `format` (str) |
+| `PASSWORD_ARGUMENT_UNUSED` | `unused_argument` | `argument` (str), `format` (str), `reason` (str) |
+| `SCAN_ENTRY_VANISHED` | `scan_race` | `relative_path` (str), `entry_kind` (str) |
+| `ARCHIVE_EOF_MARKER_MISSING`, `ARCHIVE_TRAILING_DATA` | `archive_eof` | `format` (str), `expected_marker` (str), `expected_bytes` (int), `observed_bytes` (int), `observed_kind` (str) |
+| `ARCHIVE_UNLISTED_DATA` | `unlisted_data` | `format` (str), `offset` (int), `compressed_size` (int or None) |
+| `ARCHIVE_UNREAD_SESSION` | `unread_session` | `format` (str), `sector` (int) |
+| `ARCHIVE_STRUCTURE_INCONSISTENT` | `archive_structure` | `format` (str), `structure` (str), `offset` (int) |
+| `MEMBER_TIMESTAMP_INVALID` | `member_timestamp` | `field` (str), `source` (str), `value_repr` (str) |
+| `MEMBER_HEADER_DAMAGED` | `member_header_damage` | `format` (str), `volume_index` (int or None), `header_offset` (int) |
+| `MEMBER_HEADER_RECORD_SKIPPED` | `member_header_record` | `record` (str), `record_id` (int or None), `reason` (str), `list_truncated` (bool) |
+| `SYMLINK_TARGET_UNAVAILABLE` | `symlink_target` | `reason` (str) |
+| `DIGEST_UNVERIFIABLE` | `digest` | `algorithm` (str), `reason` (str) |
+| `MEMBER_DATA_IGNORED` | `directory_data` | `size` (int), `compressed_size` (int or None) |
+| `MEMBER_DATA_IGNORED` | `link_data` | `size` (int) |
+| `MEMBER_HEADER_AMBIGUOUS` | `header_ambiguity` | `ambiguity` (str), `field` (str), `more_fields` (int) |
+| `ENCRYPTED_MEMBER_UNVERIFIED` | `encrypted_verification` | `check` (str), `reason` (str) |
+| `SEEK_INDEX_DEGRADED` | `seek_index` | `codec` (str), `scan` (str), `error_type` (str) |
+| `SEEK_TABLE_THINNED` | `seek_table_thinned` | `codec` (str), `scan` (str) |
+| `STREAM_REWIND_REDECOMPRESSES` | `stream_rewind` | `codec` (str), `from_offset` (int), `to_offset` (int), `accelerator` (str or None) |
+| `SOLID_OPEN_REDECOMPRESSES` | `solid_reopen` | `bytes_again` (int) |
+| `MEMBER_SELECTOR_UNMATCHED` | `selector_unmatched` | `entry` (str), `entry_kind` (str) |
+| `MEMBER_SPECIAL_FILE_HAS_DATA` | `special_file_data` | `special_file_type` (str), `size` (int or None) |
+| `MEMBER_LOCAL_HEADER_DIFFERS`, `MEMBER_LOCAL_CRC_USED` | `local_header` | `field` (str), `local_raw_name_base64` (str or None), `local_crc32` (int or None), `local_method` (int or None), `central_method` (int or None), `local_offset` (int or None), `central_offset` (int or None) |
+| `ARCHIVE_OFFSET_WRAPPED` | `offset_wrap` | `format` (str), `record` (str), `stored_offset` (int), `corrected_offset` (int) |
+| `MEMBER_SIZE_WRAPPED` | `size_wrap` | `format` (str), `stored_compressed_size` (int), `compressed_size` (int), `stored_size` (int), `size` (int or None) |
+| `MEMBER_TYPE_UNKNOWN` | `unknown_member_type` | `stored_type` (str), `size` (int or None) |
+| `MEMBER_NAME_DUPLICATE` | `name_duplicate` | `earlier_member_id` (int or None), `earlier_type` (str), `member_type` (str) |
+| `MEMBER_NAME_DUPLICATE_UNEXPECTED` | `name_duplicate_unexpected` | `format` (str) |
+| `SOURCE_CHANGE_UNDETECTABLE` | `source_change` | `protocol` (str), `reason` (str) |
+| `MEMBER_PATH_REFUSED` | `path_refused` | `policy` (str), `reason` (str) |
+| `MEMBER_NOT_WRITTEN` | `member_not_written` | `reason` (str), `failed` (bool) |
+| `MEMBER_SOURCE_GREW` | `member_source_grew` | `stored_size` (int) |
+| `MEMBER_NAME_UNSAFE` | `member_name_unsafe` | `reason` (str) |
+| `MEMBER_METADATA_DROPPED` | `member_metadata_dropped` | `fields` (tuple of str) |
+| `MEMBER_READERS_DISAGREE` | `reader_disagreement` | `shape` (str) |
+| `MEMBER_FOUND_BY_SCAN`, `MEMBER_NAME_UNKNOWN`, `MEMBER_HIDDEN` | `salvage_scan` | `format` (str), `method` (str), `offset` (int), `confirmed` (bool), `unchecked` (tuple of str), `volume_index` (int or None), `segment` (int or None), `decoded_offset_known` (bool) |
+| `ARCHIVE_REGION_SKIPPED` | `region_skipped` | `format` (str), `layer` (str), `offset` (int), `length` (int or None), `reason` (str), `volume_index` (int or None), `segment` (int or None), `decoded_offset_known` (bool) |
+| `SALVAGE_UNAVAILABLE` | `salvage_unavailable` | `format` (str), `reason` (str) |
+
+<!-- end of diagnostic fields -->
+
 ## Errors
 
 archivey's exceptions have three roots. `ArchiveyError` covers problems with the archive
@@ -223,8 +280,9 @@ once archivey is installed.
 
 ## Writing
 
-`archivey.writing` creates TAR archives and compressed files. It is experimental: any release may
-change or remove it (see [Versioning](versioning.md)).
+[Creating archives](writing.md) shows these in use. `archivey.writing` creates ZIP and TAR archives
+and compressed files. It is experimental: any release may change or remove it (see
+[Versioning](versioning.md)).
 
 ::: archivey.writing.create_archive
 ::: archivey.writing.create_stream

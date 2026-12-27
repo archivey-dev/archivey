@@ -31,17 +31,14 @@ from functools import partial
 from typing import TYPE_CHECKING, Any, BinaryIO, NoReturn, TypeVar, cast
 
 from archivey.config import REWIND_REDECODE_WARN_BYTES
-from archivey.diagnostics import (
-    DiagnosticCode,
-    DiagnosticSummary,
-    StreamRewindContext,
-)
+from archivey.diagnostics import DiagnosticCode, DiagnosticSummary
 from archivey.exceptions import (
     ArchiveyError,
     ArchiveyUsageError,
     CorruptionError,
 )
 from archivey.internal.caller_stop import CallerStop, is_interrupt
+from archivey.internal.diagnostic_contexts import StreamRewindContext
 from archivey.internal.diagnostics_collector import leave_scope, resolve_collector
 from archivey.internal.logs import streams as logger
 from archivey.internal.overrides import override
@@ -899,7 +896,7 @@ class ArchiveStreamImpl(ArchiveStream):
         """``read()`` under ``return_failed_chunks``: read to the end in steps, and
         when a step raises after earlier steps gave bytes, return those bytes and keep
         the error for the next read. A layer below that reads to its end in one call
-        (a ZIP pass from a pipe, a verifier's sized drain) would lose them with the
+        (a verifier's sized drain) would lose them with the
         raise."""
         chunks: list[bytes] = []
         while True:
@@ -1029,7 +1026,7 @@ class ArchiveStreamImpl(ArchiveStream):
         """Tell the layers that watch this stream's errors (``stamp``) about a check
         the verifier just failed and deferred (``return_failed_chunks``), as if it
         raised now. The caller may move on without the read that raises it, and a pass
-        that has to know a member failed (a RAR pipe's output may stop lining up after
+        that has to know a member failed (``unrar``'s output may stop lining up after
         it) must still hear of it. The raise itself stays for the next read."""
         if isinstance(error, ArchiveyError):
             self._stamp(error)

@@ -183,7 +183,6 @@ class BombTracker:
         self._owner = None if self._nest is None else self._nest.refusal_stamp
         self._max_entries = max_entries
         self._entry_count = 0
-        self._staged_uncounted = 0  # see ``start_staged``
         self._total_bytes = 0  # decoded output, cumulative across all members
         # Bytes copied from a file this run already wrote (the hardlink copy fallback).
         # They count toward the byte cap. The part copied at the filesystem's link-count
@@ -220,26 +219,6 @@ class BombTracker:
         self._member_bytes = 0
         if entry:
             self.count_entry()
-
-    def start_staged(self, member: ArchiveMember, *, kept_out: bool) -> bool:
-        """``start_member`` for a member a pass writes to its staging directory, and
-        whether it was counted as an entry.
-
-        One the overwrite policy looks set to keep out (``kept_out``) is not, so that
-        only the entries a run writes use up the limit. Its staged file is still a file
-        on disk until the pass ends, so at most ``max_entries`` members go uncounted,
-        and any after them count: the staging directory never holds more than twice the
-        limit. Files an earlier extraction wrote under the same limit are no more than
-        that.
-        """
-        counted = not kept_out or (
-            self._max_entries is not None
-            and self._staged_uncounted >= self._max_entries
-        )
-        if not counted:
-            self._staged_uncounted += 1
-        self.start_member(member, entry=counted)
-        return counted
 
     def count_entry(self) -> None:
         """Count the entry the current member is about to make (``check_entry_room``)."""
@@ -296,18 +275,16 @@ class BombTracker:
     def refund(self, member_bytes: int, *, entry: bool = True) -> None:
         """Stop counting one member that a streaming pass wrote and then did not keep.
 
-        Two passes do this. A streaming pass takes back a member as superseded: random
-        access never writes a shadowed duplicate, so it never counts one
-        (``dev-docs/topics/extraction.md``: no bomb-limit counting for the skip). A pass
-        that stages its members (a ZIP from a pipe) removes the staged data of a member
-        it does not place. Either way the entry is gone from the destination, so the
-        entry count stops counting it, unless the member still has one (``entry=False``:
-        a link placed without its staged data). Its bytes are gone too unless a hardlink
-        made to it still holds them, so the caller passes ``member_bytes`` as 0 in that
-        case and the byte cap keeps them. The archive-wide ratio counts them either
-        way: those bytes were decoded, and a name repeated many times must not decode
-        for free. ``total_bytes``, which progress reports, is not reduced: it counts
-        what was written.
+        A streaming pass takes back a member as superseded: random access never writes a
+        shadowed duplicate, so it never counts one (``dev-docs/topics/extraction.md``:
+        no bomb-limit counting for the skip). The entry is gone from the destination, so
+        the entry count stops counting it (``entry=False`` leaves that count, for a
+        refund of the bytes alone). Its bytes are gone too unless a hardlink made to it
+        still holds them, so the caller passes ``member_bytes`` as 0 in that case and
+        the byte cap keeps them. The archive-wide ratio counts them either way: those
+        bytes were decoded, and a name repeated many times must not decode for free.
+        ``total_bytes``, which progress reports, is not reduced: it counts what was
+        written.
         """
         if entry:
             self._entry_count -= 1

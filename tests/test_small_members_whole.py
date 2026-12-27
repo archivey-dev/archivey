@@ -35,7 +35,6 @@ from archivey import (
 from archivey.config import AcceleratorMode, DecoderLimits, PartialDataRecovery
 from archivey.exceptions import SourceChangedError
 from archivey.internal.backends.sevenzip.reader import SevenZipReader
-from archivey.internal.backends.zip import reader as zip_reader
 from archivey.internal.backends.zip.reader import ZipReader
 from archivey.internal.base_reader import BaseArchiveReader
 from archivey.internal.streams.archive_stream import ArchiveStreamImpl
@@ -77,7 +76,6 @@ def _archive(kind: str, files: dict[str, bytes] = _FILES) -> bytes:
 def _without(m: pytest.MonkeyPatch) -> None:
     """Leave every member to the ordinary open."""
     m.setattr(BaseArchiveReader, "_SMALL_MEMBER_SIZE", -1)
-    m.setattr(zip_reader, "SMALL_MEMBER_MAX", -1)
     # 7z's own pass picks its stream by the folder, whatever the size limit.
     m.setattr(SevenZipReader, "_is_one_step_folder", lambda self, index: False)
 
@@ -210,6 +208,23 @@ def test_open_reads_a_zip_file_of_its_limit_at_once(
     assert opened == ["65537"]
 
 
+def test_open_reads_a_zip_file_with_zip64_sizes_at_once(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The local header that ``ZipFile.open(..., force_zip64=True)`` writes."""
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w") as zf, zf.open("a", "w", force_zip64=True) as out:
+        out.write(b"some data")
+
+    def refuse(*args: object) -> None:
+        raise AssertionError("opened through the codec layer")
+
+    monkeypatch.setattr(ZipReader, "_open_codec_member", refuse)
+    buf.seek(0)
+    with open_archive(buf) as ar, ar.open("a") as stream:
+        assert stream.read() == b"some data"
+
+
 @pytest.mark.parametrize("kind", _KINDS)
 def test_an_intact_archive_reads_the_same(
     kind: str, monkeypatch: pytest.MonkeyPatch
@@ -320,6 +335,8 @@ class _FailsOnce(io.BytesIO):
 @pytest.mark.parametrize("kind", _KINDS)
 @pytest.mark.parametrize("how", ["read", "pass", "pass, by size"])
 @pytest.mark.parametrize("where", ["header", "name", "data"])
+# An ordinary ZIP open reads the data too, up to 64 KiB.
+@pytest.mark.parametrize("size", [300, 70_000])
 @pytest.mark.parametrize(
     "error",
     [
@@ -331,6 +348,7 @@ class _FailsOnce(io.BytesIO):
 )
 def test_a_source_that_fails_once_is_not_read_again_unasked(
     kind: str,
+    size: int,
     how: str,
     where: str,
     error: Callable[[], Exception],
@@ -340,10 +358,10 @@ def test_a_source_that_fails_once_is_not_read_again_unasked(
     take it for a doubt, read again and hide it. A later read of the stream raises it
     again or goes on as the ordinary stream does."""
     # Stored in the ZIP too, so that the place of the data is known.
-    content = random.Random(3).randbytes(300)
+    content = random.Random(3).randbytes(size)
     data = _archive(kind, {"a.txt": content, "b": b"more"})
     # The first local header is the first thing in the ZIP.
-    at = {"header": 0, "name": 32, "data": data.index(content) + 10}[where]
+    at = {"header": 0, "name": 32, "data": data.index(content[:50]) + 10}[where]
 
     def outcome() -> object:
         source = _FailsOnce(data)

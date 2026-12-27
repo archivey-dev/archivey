@@ -110,9 +110,12 @@ and the size. For a file the step cannot read, it becomes the ordinary stream on
 first read. 7z's own pass does so only for a file alone in a folder that the step can
 decode: the files of a solid folder share its decoder and get the ordinary stream.
 
-ZIP's `open()` uses the same read for a file of up to 64 KiB. There the bytes go into an
-ordinary stream, whose verifier checks the CRC-32. The limit is lower because a caller
-of `open()` may read only a part.
+ZIP has a second, older shortcut for files of up to 64 KiB inside the ordinary open
+(`_speculative_small_member`). It serves the reads that do not take this one, such as
+`open()`. Its limit is lower because a caller of `open()` may read only a part. It runs
+after the ordinary check of the local header, so that a header the quick check leaves
+in doubt (ZIP64 sizes, a Unicode path field) is not read twice: that costs time, and on
+a compressed source a decode from the start. Both decode through `inflate_whole`.
 
 One internal stream opts out of repeating its verdict: the codec stream under a
 random-access compressed TAR (`repeat_verdict=False`). No caller reads it. The reader's

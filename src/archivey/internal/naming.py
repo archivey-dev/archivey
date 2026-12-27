@@ -18,8 +18,8 @@ import unicodedata
 from collections.abc import Collection, Mapping
 from typing import TYPE_CHECKING, Literal
 
-from archivey.diagnostics import (
-    DiagnosticCode,
+from archivey.diagnostics import DiagnosticCode
+from archivey.internal.diagnostic_contexts import (
     MemberNameControlsContext,
     NameNormalizationContext,
     raw_name_to_base64,

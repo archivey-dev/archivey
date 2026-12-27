@@ -24,8 +24,8 @@ from archivey import ArchiveyConfig, DiagnosticCode, DiagnosticPolicy, open_arch
 from archivey.cli.logging_config import cli_logging, cli_opens_members
 from archivey.config import RarDecompressor, RarOptions
 from archivey.cost import AccessCost
-from archivey.diagnostics import SolidReopenContext
 from archivey.exceptions import CorruptionError, DiagnosticRaisedError
+from archivey.internal.diagnostic_contexts import SolidReopenContext
 from tests.conftest import binary_refusal
 
 _LOGGER = "archivey.backends"

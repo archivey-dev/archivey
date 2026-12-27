@@ -32,20 +32,12 @@ import io
 import re
 import struct
 import typing
-import zlib
 from collections.abc import Iterator
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, NamedTuple
 from xml.parsers import expat
 
-from archivey.diagnostics import (
-    ArchiveEofContext,
-    DiagnosticCode,
-    DigestContext,
-    MemberTimestampContext,
-    UnexpectedNameDuplicateContext,
-    UnknownMemberTypeContext,
-)
+from archivey.diagnostics import DiagnosticCode
 from archivey.exceptions import (
     CorruptionError,
     ResourceLimitError,
@@ -53,17 +45,21 @@ from archivey.exceptions import (
     UnsupportedFeatureError,
 )
 from archivey.formats import (
+    ArchiveEofContext,
+    DigestContext,
     IndexedFormatHandler,
     IndexedReader,
     Magic,
     MemberData,
     MemberRecord,
+    MemberTimestampContext,
     ReaderArchiveInfo,
     ReaderContext,
     ReaderSource,
+    UnexpectedNameDuplicateContext,
+    UnknownMemberTypeContext,
     str_retained_bytes,
 )
-from archivey.internal.block_inflate import inflate_block
 from archivey.terminal import quoted
 from archivey.types import (
     EXTRA_SPECIAL_FILE_TYPE,
@@ -601,10 +597,8 @@ class XarReader(IndexedReader[_Location]):
             )
         stored = self._read(header_size, toc_stored, "the table of contents")
         try:
-            xml, ended = inflate_block(
-                context.config.process_isolation, stored, toc_size + 1
-            )
-        except zlib.error as exc:
+            xml, ended = context.inflate(stored, toc_size + 1)
+        except CorruptionError as exc:
             raise CorruptionError(
                 f"the XAR table of contents does not decompress: {exc}"
             ) from None

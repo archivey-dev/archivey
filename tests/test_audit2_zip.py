@@ -26,23 +26,19 @@ import pytest
 
 import archivey
 from archivey.config import AcceleratorMode, ArchiveyConfig
-from archivey.diagnostics import (
-    DiagnosticCode,
-    DiagnosticPolicy,
-    SymlinkTargetContext,
-)
+from archivey.diagnostics import DiagnosticCode, DiagnosticPolicy
 from archivey.exceptions import (
     ArchiveyError,
     CorruptionError,
     DiagnosticRaisedError,
     TruncatedError,
 )
+from archivey.internal.diagnostic_contexts import SymlinkTargetContext
 from archivey.internal.streams.codecs.rapidgzip_child import RapidgzipChildStream
 from archivey.internal.streams.decompressor_stream import DataAfterEndError, SeekPoint
 from archivey.types import CreateSystem
 from tests.conftest import requires, requires_binary
 from tests.extract_util import open_and_extract
-from tests.streams_util import NonSeekableBytesIO
 
 
 @dataclass
@@ -422,22 +418,14 @@ def _unicode_comment_zip(
 
 @pytest.mark.filterwarnings("error")
 @pytest.mark.parametrize("encoding", [None, "cp1252"])
-@pytest.mark.parametrize("pipe", [False, True], ids=["seekable", "pipe"])
-def test_unicode_comment_field_gives_the_member_comment(
-    encoding: str | None, pipe: bool
-) -> None:
+def test_unicode_comment_field_gives_the_member_comment(encoding: str | None) -> None:
     # 7-Zip shows the field's text (`7z l -slt`: `Comment = café ü`); Info-ZIP unzip
     # 6.00 prints the header bytes. The field's CRC covers the stored comment, so it is
     # an in-band oracle that outranks a caller's encoding=, as the Unicode Path field
     # does for a name.
     blob = _unicode_comment_zip(_unicode_comment_field())
-    source: io.RawIOBase | io.BytesIO = (
-        NonSeekableBytesIO(blob) if pipe else io.BytesIO(blob)
-    )
-    opener = archivey.open_pipe if pipe else archivey.open_archive
-    with opener(source, config=ArchiveyConfig(fallback_encoding=encoding)) as ar:
-        # A pipe pass fills the comment in when it reaches the directory, after the
-        # last member, so the member is checked once the pass is done.
+    config = ArchiveyConfig(fallback_encoding=encoding)
+    with archivey.open_archive(io.BytesIO(blob), config=config) as ar:
         (member,) = [member for member, _ in ar.stream_members()]
         assert member.comment == _UNICODE_COMMENT_REAL
         assert member.diagnostics == ()

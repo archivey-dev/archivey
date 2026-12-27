@@ -12,13 +12,13 @@
     },
     "zip_read_all": {
       "bytes_decompressed": 131072,
-      "source_seek_count": 38,
+      "source_seek_count": 69,
       "unpacked_bytes": 131072,
       "notes": ""
     },
     "zip_extract": {
       "bytes_decompressed": 131072,
-      "source_seek_count": 38,
+      "source_seek_count": 69,
       "unpacked_bytes": 131072,
       "notes": ""
     },
@@ -42,7 +42,7 @@
     },
     "zip_read_all_accel_off": {
       "bytes_decompressed": 131072,
-      "source_seek_count": 38,
+      "source_seek_count": 69,
       "unpacked_bytes": 131072,
       "notes": "stdlib deflate codec; accelerators forced OFF"
     },
