@@ -20,6 +20,9 @@ line. How to write the entry: see
   members or bytes after the end of the archive. The new `report.damage` lists them. An
   intact TAR from a program that leaves out the end marker fails too: from Python,
   ignore `ARCHIVE_EOF_MARKER_MISSING` in the `DiagnosticPolicy` to accept those.
+- `help(archivey)` starts with the main calls and the mistakes that are easy to make.
+- Printing a report from `extract_all()`, `verify_all()` or `members_report()` gives one
+  line with the counts and the first problem, instead of every field of every member.
 
 ## [0.7.0] - 2026-12-26
 

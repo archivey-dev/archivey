@@ -1,9 +1,60 @@
 """Archivey — Python library for reading, streaming, and safely extracting archives.
 
-The public API has two tiers. The names most callers need are importable from
-``archivey`` itself and listed in ``__all__``: the entry functions, the reader, member,
-format and report types, the configuration and policy types, and the errors callers
-catch most. Every other public name is imported from the submodule that defines it:
+**The main calls:**
+
+    import archivey
+
+    # Open any supported format. The format comes from the file's contents.
+    with archivey.open_archive("photos.zip") as archive:
+        for member in archive:                      # ArchiveMember objects
+            print(member.name, member.size, member.is_file)
+        data = archive.read("notes.txt")            # the whole file, as bytes
+        with archive.open("video.mp4") as stream:   # a file object, for a large one
+            start = stream.read(1024)
+
+    # Read every member in one pass: the fast way for .tar.xz, .7z and .rar.
+    with archivey.open_archive("backup.tar.gz") as archive:
+        for member, stream in archive.stream_members():
+            if stream is not None:                  # None for a link or a directory
+                size = len(stream.read())
+
+    # Extract safely. The names in the archive cannot write outside "out".
+    with archivey.open_archive("download.zip") as archive:
+        archive.extract_all("out")
+
+    # Check every member. A damaged archive gives a report, not an exception.
+    with archivey.open_archive("backup.tar.gz") as archive:
+        report = archive.verify_all()
+        if not report.ok:
+            print(report)
+
+    # Decompress a single file.
+    with archivey.open_stream("notes.txt.gz") as stream:
+        data = stream.read()
+
+**Easy to get wrong:**
+
+- Read a stream from ``stream_members()`` inside the loop, before it moves on. While the
+  loop runs, ``archive.open()`` and ``archive.read()`` raise.
+- Extract with ``extract_all()``. Do not build a path from ``member.name``: it can be
+  absolute or contain ``..``.
+- ``extract_all()`` writes every member it can, then raises the first problem's error,
+  whose ``report`` attribute has a result per member. What it wrote stays on disk.
+  ``on_problem="continue"`` returns the report instead: test ``report.ok``.
+- ``ArchiveyError`` covers problems with the archive. A missing name raises
+  ``KeyError``, a missing file ``FileNotFoundError``, and a mistake in the calling code
+  ``ArchiveyUsageError``, which is not an ``ArchiveyError``.
+- Pass ``password=`` to ``open_archive()`` for an encrypted archive.
+- Pass ``pipe=True`` for a source that cannot seek, such as a pipe or a socket. The
+  archive can then be read once, from start to end.
+
+The documentation is at https://archivey-dev.github.io/archivey/.
+
+**Where the names are.** The public API has two tiers. The names most callers need are
+importable from ``archivey`` itself and listed in ``__all__``: the entry functions, the
+reader, member, format and report types, the configuration and policy types, and the
+errors callers catch most. Every other public name is imported from the submodule that
+defines it:
 
 - :mod:`archivey.core` — ``open_archive`` / ``open_stream`` / detection and the format
   registry queries
