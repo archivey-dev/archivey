@@ -41,6 +41,12 @@ from archivey.internal.streams.native_memory import ZLIB_COPY_LEAKS
 # Output between two snapshot seek points one decode records (:class:`ZlibSnapshot`).
 # A seek decodes about half of it on average: about 2 ms on a 4-core machine.
 SNAPSHOT_SPACING = 1 << 20
+# The spacing of the snapshots taken where the stream's reader has said it will seek
+# (``DecompressorStream.expect_seek_to``): one is taken at such an offset once the last
+# one is this far back. A TAR's member headers are those offsets, and opening a member
+# of 256 KiB or less out of order takes 1 to 2 ms with it and 2.5 to 4.5 ms without. It
+# costs up to four times the snapshots, under the same ``MAX_SNAPSHOT_BYTES``.
+EXPECTED_SPACING = 256 << 10
 # What one ``decompressobj.copy()`` holds: zlib's inflate state, about 7 KiB, and its
 # 32 KiB window (``tracemalloc`` counts 39 KiB on zlib 1.3).
 SNAPSHOT_HELD_BYTES = 40 << 10
@@ -78,19 +84,82 @@ class ZlibSnapshot:
 
 
 def _snapshot_point(
-    decomp: Any, produced: int, fed_end: int, member: tuple[int, int] | None = None
+    decomp: Any,
+    produced: int,
+    fed_end: int,
+    member: tuple[int, int] | None = None,
+    *,
+    spacing: int = SNAPSHOT_SPACING,
 ) -> SeekPoint:
     """A snapshot seek point taken at the start of a feed: output offset ``produced``,
-    compressed offset ``fed_end``, where the feed's new input starts."""
+    compressed offset ``fed_end``, where the feed's new input starts. ``spacing`` is
+    the spacing it was taken under."""
     return SeekPoint(
         produced,
         fed_end,
         ZlibSnapshot(
             decomp.copy(),
             held_bytes=SNAPSHOT_HELD_BYTES + len(decomp.unconsumed_tail),
+            min_gap=spacing // 2,
             member=member,
         ),
     )
+
+
+class _PlacedSnapshots:
+    """What the two zlib decoders share to take a snapshot where the stream's reader
+    will seek (``DecompressorStream.expect_seek_to``).
+
+    The stream ends a decode step at such an offset and names it
+    (:meth:`expect_point`), so the next feed starts there. A snapshot is taken at that
+    feed when the last one is :data:`EXPECTED_SPACING` back. When it is closer, the
+    offset gets none, and neither does any feed after it: a snapshot under that
+    spacing sits only at an offset the reader named, so offsets closer together than
+    the spacing share one. The stream also says which offset comes next
+    (:meth:`expect_point_at`), and a snapshot due by ``SNAPSHOT_SPACING`` waits for an
+    offset less than ``EXPECTED_SPACING`` ahead, which would otherwise get none.
+
+    An offset the decode had passed before the reader named it gets no snapshot, and
+    neither does one a decode with no bound ran over: the next named offset does, and
+    ``SNAPSHOT_SPACING`` covers the rest.
+    """
+
+    _snapshots: bool
+    _produced: int
+    _last_snapshot: int
+    # The output offset of a feed that starts where the reader will seek.
+    _expected_here: int | None = None
+    _next_expected: int | None = None
+
+    @property
+    def places_points(self) -> bool:
+        """Whether this decoder takes snapshots at all (declared seek demand or restart
+        points, and a ``zlib`` whose ``copy()`` works)."""
+        return self._snapshots
+
+    def expect_point(self, offset: int) -> None:
+        """The feed that starts at output ``offset`` starts where the reader will
+        seek."""
+        self._expected_here = offset
+
+    def expect_point_at(self, offset: int | None) -> None:
+        """The next output offset a snapshot is wanted at, or ``None``."""
+        self._next_expected = offset
+
+    def _spacing_reached(self) -> int | None:
+        """The spacing the next snapshot is due under, or ``None`` when none is due."""
+        since = self._produced - self._last_snapshot
+        if since >= EXPECTED_SPACING and self._expected_here == self._produced:
+            return EXPECTED_SPACING
+        if since < SNAPSHOT_SPACING:
+            return None
+        ahead = self._next_expected
+        if ahead is not None and 0 < ahead - self._produced < EXPECTED_SPACING:
+            return None
+        return SNAPSHOT_SPACING
+
+    def _snapshot_taken(self) -> None:
+        self._last_snapshot = self._produced
 
 
 def _zlib_label(wbits: int) -> str:
@@ -219,7 +288,7 @@ def _decode_to_error(decomp: Any, data: bytes, max_length: int) -> bytes:
     return b""
 
 
-class ZlibDecoder(_KeepsOutputBeforeErrors):
+class ZlibDecoder(_PlacedSnapshots, _KeepsOutputBeforeErrors):
     """Inflate a raw-deflate or zlib-wrapped stream via ``zlib.decompressobj``.
 
     With ``index`` (declared seek demand), a :class:`ZlibSnapshot` is a seek point
@@ -290,9 +359,13 @@ class ZlibDecoder(_KeepsOutputBeforeErrors):
         if not data:
             return DecodeOut(b"")
         points: list[SeekPoint] = []
-        if self._snapshots and self._produced - self._last_snapshot >= SNAPSHOT_SPACING:
-            self._last_snapshot = self._produced
-            points.append(_snapshot_point(self._decomp, self._produced, self._fed_end))
+        if self._snapshots and (spacing := self._spacing_reached()) is not None:
+            self._snapshot_taken()
+            points.append(
+                _snapshot_point(
+                    self._decomp, self._produced, self._fed_end, spacing=spacing
+                )
+            )
         self._fed_end += len(chunk)
         out = self._inflate_step(data, max_length, self._error)
         self._produced += len(out)
@@ -317,7 +390,7 @@ class ZlibDecoder(_KeepsOutputBeforeErrors):
         return self._raise_next is None and not self._decomp.unconsumed_tail
 
 
-class GzipDecoder(_KeepsOutputBeforeErrors):
+class GzipDecoder(_PlacedSnapshots, _KeepsOutputBeforeErrors):
     """gzip-window inflate with multi-member chaining.
 
     Uses ``wbits=16+MAX_WBITS`` so zlib validates CRC/ISIZE. Right after a member,
@@ -466,11 +539,15 @@ class GzipDecoder(_KeepsOutputBeforeErrors):
         else:
             tail = self._decomp.unconsumed_tail
             data = tail + chunk
-            if data and self._snapshot_due():
-                self._last_snapshot = self._produced
+            if data and (spacing := self._snapshot_due()) is not None:
+                self._snapshot_taken()
                 points.append(
                     _snapshot_point(
-                        self._decomp, self._produced, self._fed_end, self._member
+                        self._decomp,
+                        self._produced,
+                        self._fed_end,
+                        self._member,
+                        spacing=spacing,
                     )
                 )
         self._fed_end += len(chunk)
@@ -544,15 +621,13 @@ class GzipDecoder(_KeepsOutputBeforeErrors):
         self._produced += produced_total
         return DecodeOut(b"".join(output), points)
 
-    def _snapshot_due(self) -> bool:
-        """Whether a feed inside a member starts with a snapshot seek point
-        (:class:`ZlibSnapshot`). Never before a member's first output, which is the
-        member's own point."""
-        return (
-            self._snapshots
-            and self._pending_point is None
-            and self._produced - self._last_snapshot >= SNAPSHOT_SPACING
-        )
+    def _snapshot_due(self) -> int | None:
+        """The spacing a feed inside a member starts with a snapshot seek point under
+        (:class:`ZlibSnapshot`), or ``None`` when it starts with none. Never before a
+        member's first output, which is the member's own point."""
+        if not self._snapshots or self._pending_point is not None:
+            return None
+        return self._spacing_reached()
 
     def flush(self) -> DecodeOut:
         self._raise_pending()
