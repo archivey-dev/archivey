@@ -34,6 +34,7 @@ from archivey.formats import (
     MemberRecord,
     ReaderContext,
     ReaderSource,
+    SequentialReader,
     block_stream,
     register_format,
 )
@@ -359,3 +360,17 @@ def test_the_guide_lists_every_name_once() -> None:
     assert all(
         issubclass(getattr(formats, name), DiagnosticContext) for name in details
     )
+
+
+def test_a_plugin_that_imports_the_old_reader_base_still_loads() -> None:
+    """Interface 1 had ``FormatReader``, and a package that asks for "1.0" is accepted
+    until the major goes up."""
+    assert formats.API_VERSION[0] == 1
+    assert "FormatReader" not in formats.__all__
+    with pytest.warns(DeprecationWarning, match="IndexedReader") as caught:
+        from archivey.formats import FormatReader
+    assert caught[0].filename == __file__
+    assert issubclass(IndexedReader, FormatReader)
+    assert issubclass(SequentialReader, FormatReader)
+    with pytest.raises(AttributeError, match="no attribute 'NoSuchReader'"):
+        getattr(formats, "NoSuchReader")  # noqa: B009

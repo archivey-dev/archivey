@@ -59,6 +59,7 @@ import functools
 import io
 import re
 import struct
+import warnings
 from abc import ABC, abstractmethod
 from collections.abc import (
     Callable,
@@ -73,6 +74,7 @@ from dataclasses import InitVar, dataclass, field
 from enum import Enum
 from pathlib import Path
 from typing import (
+    TYPE_CHECKING,
     Any,
     BinaryIO,
     ClassVar,
@@ -2597,6 +2599,11 @@ class _FormatReader(ABC):
         """Release what ``open()`` acquired. archivey closes the source itself."""
 
 
+if TYPE_CHECKING:
+    # The old public name, for a plugin that still imports it (``__getattr__``).
+    FormatReader = _FormatReader
+
+
 class IndexedReader(_FormatReader, Generic[LocatorT]):
     """A format with an index: list the members, then open any one of them.
 
@@ -3725,6 +3732,24 @@ def buffered_stream(stream: BinaryIO | io.RawIOBase) -> BinaryIO:
     Closing the result closes ``stream``.
     """
     return cast(BinaryIO, ensure_bufferedio(stream, owns=True))
+
+
+def __getattr__(name: str) -> object:
+    """Serve ``FormatReader``, which was public in 0.7.0, with a warning at the caller's
+    line (PEP 562).
+
+    A manifest that asks for interface 1 is accepted for as long as the major is 1, so a
+    name of that interface keeps importing until then. Delete this when the major of
+    ``API_VERSION`` goes up."""
+    if name != "FormatReader":
+        raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+    warnings.warn(
+        "archivey.formats.FormatReader is deprecated. Use IndexedReader or "
+        "SequentialReader.",
+        DeprecationWarning,
+        stacklevel=2,
+    )
+    return _FormatReader
 
 
 def _bind_policy_hint() -> None:
