@@ -27,6 +27,7 @@ from archivey import (
     open_archive,
 )
 from archivey.exceptions import DiagnosticRaisedError
+from archivey.formats import DEFAULT_TRAILING_SCAN
 from tests.cab_util import CabFile, CabFolder, write_cab
 from tests.pe_build import elf_file, pe_file, pe_with_resources
 from tests.test_signed_sfx import _payload
@@ -113,6 +114,15 @@ def test_bytes_after_the_program_are_reported(
     assert _read(clean, forced=forced, config=_STRICT) == (_READ, [])
     assert _read(padded, forced=forced, config=_STRICT) == (_READ, [])
     assert _read(data, forced=forced) == (_READ, [at])
+
+
+def test_bytes_after_a_long_program_are_reported() -> None:
+    """More of the program follows the cabinet than one scan for trailing data reads."""
+    more = b"\x77" * (DEFAULT_TRAILING_SCAN + 1000)
+    data, _ = pe_with_resources([_ICON, _CAB], after_resources=more, overlay=b"JUNK")
+    at = data.index(b"JUNK") - (data.index(_CAB) + len(_CAB))
+    assert at > DEFAULT_TRAILING_SCAN
+    assert _read(data, forced=False) == (_READ, [at])
 
 
 @_forced
