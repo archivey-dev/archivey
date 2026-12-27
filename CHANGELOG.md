@@ -37,6 +37,11 @@ line. How to write the entry: see
 
 ### Added
 
+- `archivey extract --json` and `archivey test --json` print an object for each member,
+  with what happened to it and where it was written, and then a summary.
+- Every command that reads an archive takes it from stdin when its name is `-`, not only
+  `cat` and `hash`. A single compressed file from stdin that stores no name is called
+  `data`, where `hash` and `cat` called it `<stdin>.uncompressed`.
 - Archivey writes archives: ZIP, and TAR plain or with gzip, bzip2, xz or zstd. The new
   module `archivey.writing` is experimental, so its names can still change.
   `create_archive()` packs files, folders, bytes and streams, and copies the members of
