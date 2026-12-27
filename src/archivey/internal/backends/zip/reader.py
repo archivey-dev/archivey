@@ -5228,11 +5228,12 @@ class ZipReader(BaseArchiveReader):
         # map, and a duplicate member name can't resolve to the wrong entry.
         loc = member._raw
         assert isinstance(loc, _ZipLocator), "ZIP member is missing its locator"
-        if (
+        small = (
             loc.file_size <= SMALL_MEMBER_MAX
             and self._opens_small_members_whole
             and not self._seek_declared()
-        ):
+        )
+        if small and self._reads_again_cheaply:
             # Opening a member through the codec layer costs about a hundred
             # microseconds. The stream serves the bytes through the same verifier (which
             # checks the CRC-32) and ratio guard as any member's.
@@ -5292,7 +5293,50 @@ class ZipReader(BaseArchiveReader):
         # layer -> fused CRC/size verify.
         if _is_encrypted_entry(loc.flags, loc.method):
             return self._open_encrypted_member(loc, member)
+        if small and not self._reads_again_cheaply:
+            data = self._small_member_after_header(loc, member)
+            if data is not None:
+                return self._verified_member_parts(
+                    io.BytesIO(data), member, seekable=False
+                )
         return self._open_codec_member(loc, member)
+
+    def _small_member_after_header(
+        self, loc: _ZipLocator, member: ArchiveMember
+    ) -> bytes | None:
+        """The rest of :meth:`_unverified_small_member`, once the ordinary open has
+        checked the local header: a source that must not be read backwards for a header
+        in doubt still skips the codec layer."""
+        if not _reads_in_one_step(loc) or loc.data_start is None:
+            return None
+        with self._lock:
+            fp = self._fp
+            if fp is None:
+                return None
+            raw = b""
+            failed: Exception | None = None
+            try:
+                # The header check usually leaves the handle there, and a decoder's
+                # seek costs time even then.
+                if fp.tell() != loc.data_start:
+                    fp.seek(loc.data_start)
+                raw = fp.read(loc.compressed_size)
+            except _LOCAL_HEADER_ERRORS as exc:
+                failed = exc
+        if failed is not None:
+            self._reraise_member_error(failed, member.name)
+        if len(raw) < loc.compressed_size:
+            return None
+        return inflate_whole(raw, loc.method, loc.file_size)
+
+    @functools.cached_property
+    def _reads_again_cheaply(self) -> bool:
+        """Whether the step may read a header it then leaves to the ordinary open. A
+        compressed source would decode again from its last resume point; a remote one is
+        expensive to seek too, but fetched bytes are kept."""
+        source = self._source
+        assert source is not None
+        return not source.seek_is_expensive or bool(source.remote_sources)
 
     @functools.cached_property
     def _opens_small_members_whole(self) -> bool:
@@ -5307,11 +5351,6 @@ class ZipReader(BaseArchiveReader):
         Decided once: it depends on what the listing found, and every member opens
         after that (:meth:`_data_bounds`).
         """
-        return self._small_members_supported()
-
-    @override
-    def _small_members_supported(self) -> bool:
-        source = self._source
         return (
             # Only members the directory lists, where it says they are.
             self._salvage is None
@@ -5320,8 +5359,12 @@ class ZipReader(BaseArchiveReader):
             and self._data_bounds().moved is None
             and self._member_decoder_config.use_rapidgzip is not AcceleratorMode.ON
             and not self._member_decoder_config.natives.isolated
-            and source is not None
+            and self._source is not None
         )
+
+    @override
+    def _small_members_supported(self) -> bool:
+        return self._opens_small_members_whole and self._reads_again_cheaply
 
     @override
     def _small_member_data(self, member: ArchiveMember) -> bytes | None:
@@ -5344,12 +5387,8 @@ class ZipReader(BaseArchiveReader):
         loc = member._raw
         if (
             type(loc) is not _ZipLocator
-            or loc.method not in (_METHOD_STORED, _METHOD_DEFLATE)
-            # The caller bounds the size. Data that does not compress grows a little.
-            or not 0 <= loc.compressed_size <= loc.file_size + DEFLATE_GROWTH
-            or loc.file_size < 0
+            or not _reads_in_one_step(loc)
             or loc.file_size != member.size
-            or loc.size_unknown is not None
             or loc.flags & ~_PLAIN_FLAGS
             or loc.header_offset < 0
             # No CRC-32 to check, which the ordinary open reports.
@@ -5442,6 +5481,18 @@ class ZipReader(BaseArchiveReader):
             fp, self._fp = self._fp, None
         if fp is not None and fp is not self._source:
             fp.close()
+
+
+def _reads_in_one_step(loc: _ZipLocator) -> bool:
+    """Whether the data of ``loc`` can be read and decoded in one step. The caller
+    bounds the size of the file."""
+    return (
+        loc.method in (_METHOD_STORED, _METHOD_DEFLATE)
+        # Data that does not compress grows a little.
+        and 0 <= loc.compressed_size <= loc.file_size + DEFLATE_GROWTH
+        and loc.file_size >= 0
+        and loc.size_unknown is None
+    )
 
 
 def _crc_is_digest(

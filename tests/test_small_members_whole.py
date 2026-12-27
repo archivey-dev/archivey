@@ -11,10 +11,12 @@ from __future__ import annotations
 import gzip
 import io
 import random
+import struct
 import sys
 import tarfile
 import threading
 import zipfile
+import zlib
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
@@ -534,6 +536,76 @@ def test_a_compressed_tar_is_left_to_the_ordinary_stream(
         assert ar.read("a.txt") == _FILES["a.txt"]
         assert [s.read() for _, s in ar.stream_members() if s is not None]
     assert served == []
+
+
+def _with_unicode_path_fields(size: int, count: int) -> bytes:
+    """A stored ZIP whose local headers each send the member to the ordinary open: the
+    field Info-ZIP writes beside a name that is not ASCII."""
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w") as zf:
+        for i in range(count):
+            name = f"{i}.bin"
+            field = struct.pack("<BI", 1, zlib.crc32(name.encode())) + name.encode()
+            info = zipfile.ZipInfo(name)
+            info.extra = struct.pack("<HH", 0x7075, len(field)) + field
+            zf.writestr(info, random.Random(i).randbytes(size))
+    return buf.getvalue()
+
+
+@pytest.mark.parametrize("call", ["read", "open", "pass"])
+def test_a_compressed_source_is_not_decoded_again_for_a_member_in_doubt(
+    call: str,
+) -> None:
+    back: list[int] = []
+
+    class Source(gzip.GzipFile):
+        def seek(self, offset: int, whence: int = io.SEEK_SET) -> int:
+            if whence == io.SEEK_SET and offset < self.tell():
+                back.append(offset)
+            return super().seek(offset, whence)
+
+    data = gzip.compress(_with_unicode_path_fields(5_000, 40), 1)
+    with open_archive(Source(fileobj=io.BytesIO(data))) as ar:
+        members = ar.members()
+        back.clear()
+        if call == "pass":
+            for _, stream in ar.stream_members():
+                assert stream is not None
+                assert len(stream.read()) == 5_000
+        else:
+            for member in members:
+                if call == "read":
+                    assert len(ar.read(member)) == 5_000
+                else:
+                    with ar.open(member) as opened:
+                        assert len(opened.read()) == 5_000
+    # To the first member, after the directory at the end was read.
+    assert len(back) <= 2
+
+
+def test_a_remote_member_in_doubt_is_requested_once(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    pytest.importorskip("fsspec")
+    from fsspec.core import OpenFile
+
+    from benchmarks.remote import CountingFileSystem
+
+    path = tmp_path / "a.zip"
+    path.write_bytes(_with_unicode_path_fields(60_000, 60))
+
+    def requested() -> list[tuple[str, int, int]]:
+        fs = CountingFileSystem()
+        with open_archive(OpenFile(fs, str(path))) as ar:
+            for member in ar.members():
+                with ar.open(member) as stream:
+                    assert len(stream.read()) == 60_000
+        return fs.log.ranges
+
+    with_step = requested()
+    with monkeypatch.context() as m:
+        _without(m)
+        assert with_step == requested()
 
 
 @pytest.mark.parametrize("kind", _KINDS)
