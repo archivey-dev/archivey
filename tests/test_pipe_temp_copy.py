@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+import bz2
 import gc
 import gzip
 import io
+import random
 import tarfile
 import tempfile
 import zipfile
@@ -15,6 +17,7 @@ import pytest
 
 import archivey
 from archivey import (
+    ArchiveFormat,
     ArchiveyConfig,
     ArchiveyUsageError,
     DiagnosticCode,
@@ -179,6 +182,27 @@ def test_the_copy_is_bounded_by_the_spool_limit(copies: Path) -> None:
     with pytest.raises(ResourceLimitError, match=r"SpoolLimits\.max_bytes"):
         archivey.open_pipe(NonSeekableBytesIO(data), allow_temp_copy=True, config=short)
     assert list(copies.iterdir()) == []
+
+
+def test_a_bzip2_file_over_the_limit_names_the_way_to_stream_it(copies: Path) -> None:
+    # Copied since a disk image can start like it, with or without a reader for DMG.
+    data = bz2.compress(random.Random(1).randbytes(20_000))
+    config = ArchiveyConfig(spool_limits=SpoolLimits(max_bytes=1000))
+    with pytest.raises(
+        ResourceLimitError, match=r"format=ArchiveFormat\.BZ2"
+    ) as raised:
+        archivey.open_pipe(
+            NonSeekableBytesIO(data), allow_temp_copy=True, config=config
+        )
+    assert raised.value.source_format == ArchiveFormat.BZ2
+    assert list(copies.iterdir()) == []
+    with archivey.open_pipe(
+        NonSeekableBytesIO(data),
+        allow_temp_copy=True,
+        config=config,
+        format=ArchiveFormat.BZ2,
+    ) as archive:
+        assert len(list(archive)) == 1
 
 
 class _Fails(NonSeekableBytesIO):

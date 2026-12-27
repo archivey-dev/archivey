@@ -678,10 +678,10 @@ def open_pipe(
     copied as well. A format that needs no copy is still read as it arrives. An archive
     archivey does not recognise from its start is copied as well, because some formats,
     such as DMG, are recognised only at their end. So are ``.bz2`` and ``.xz`` files
-    (not ``.tar.bz2`` or ``.tar.xz``) when a reader for DMG is installed, since a disk
-    image can start like one: pass ``format=`` to read such a file as it arrives.
-    ``on_source_read`` reports the reads of the source, so with a copy it runs only
-    while the copy is made: raising there cannot stop a read of the members.
+    (not ``.tar.bz2`` or ``.tar.xz``), since a disk image can start like one: pass
+    ``format=`` to read such a file as it arrives. ``on_source_read`` reports the reads
+    of the source, so with a copy it runs only while the copy is made: raising there
+    cannot stop a read of the members.
 
     The copy goes to the platform's temporary directory (``tempfile.gettempdir()``) and
     is removed when the reader closes. An archive larger than
@@ -975,13 +975,13 @@ def _copy_if_it_must_seek(
         if from_source_callback(exc):
             raise
         found = ArchiveFormat.UNKNOWN
+        may_be_another = False
     else:
         found = decision.format
-        if format is None and get_registry().trailer_can_preempt(found):
-            # Before the refusals below, which are about ``found``: the archive may be
-            # of a format that this open does read.
-            found = ArchiveFormat.UNKNOWN
-        else:
+        # Then the refusals below, which are about ``found``, wait for the copy: the
+        # archive may be of a format that this open does read.
+        may_be_another = format is None and get_registry().trailer_can_preempt(found)
+        if not may_be_another:
             replacement = config.formats._replacement_for(found)
             _refuse_unopenable_format(config, decision, slot.current, replacement)
             if not _needs_seek(found, replacement) and _pipe_members_complete(
@@ -993,7 +993,10 @@ def _copy_if_it_must_seek(
                 found, replacement=replacement, excluded=config.formats._libraries_off
             )
     copied = copy_to_temporary_file(
-        slot.current, limits=config.spool_limits, format=found
+        slot.current,
+        limits=config.spool_limits,
+        format=found,
+        streams_if_named=may_be_another,
     )
     return replace(resolved, source=slot.replace(copied))
 
