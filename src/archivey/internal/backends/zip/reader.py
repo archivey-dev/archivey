@@ -5143,11 +5143,9 @@ class ZipReader(BaseArchiveReader):
             and self._data_bounds().moved is None
             and self._member_decoder_config.use_rapidgzip is not AcceleratorMode.ON
             and not self._member_decoder_config.natives.isolated
-            # The step reads in fewer calls, which a progress callback would see.
             and source is not None
             and source.size is not None
             and not source.seek_is_expensive
-            and source.reporter is None
         )
 
     @override

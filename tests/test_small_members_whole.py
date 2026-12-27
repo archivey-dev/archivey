@@ -37,6 +37,7 @@ from archivey.internal.streams.small_member_stream import (
     _ORDINARY_STATE,
     SmallMemberStream,
 )
+from archivey.types import SourceProgress
 
 _FILES = {
     "a.txt": b"hello " * 50,
@@ -603,8 +604,9 @@ def test_a_second_reader_of_a_path_reads_what_the_file_holds(
 
 @pytest.mark.parametrize("how", ["name", "size", "tell", "read", "close", "nothing"])
 @pytest.mark.parametrize("source", ["callback", "caller's stream"])
+@pytest.mark.parametrize("kind", _KINDS)
 def test_a_call_from_a_callback_inside_the_read_changes_nothing(
-    how: str, source: str, monkeypatch: pytest.MonkeyPatch
+    kind: str, how: str, source: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Asking the stream for its name turns it ordinary in the middle of its read,
     which then must not hand the bytes out a second time."""
@@ -633,7 +635,7 @@ def test_a_call_from_a_callback_inside_the_read_changes_nothing(
                 during_read()
                 return super().read(size)
 
-        data = _archive("tar", files)
+        data = _archive(kind, files)
         if source == "callback":
             opened = open_archive(
                 io.BytesIO(data), on_source_read=during_read, source_read_step=0
@@ -658,6 +660,55 @@ def test_a_call_from_a_callback_inside_the_read_changes_nothing(
         _without(m)
         assert fast == outcome()
     assert (b"", 40_000) in fast
+
+
+@pytest.mark.parametrize("kind", _KINDS)
+def test_progress_after_each_file_is_the_same(
+    kind: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The step makes fewer calls of the source, but reads the same bytes of it."""
+
+    def outcome() -> list[tuple[str, int, int]]:
+        reports: list[SourceProgress] = []
+        seen: list[tuple[str, int, int]] = []
+        data = io.BytesIO(_archive(kind))
+        with open_archive(
+            data, on_source_read=reports.append, source_read_step=0
+        ) as ar:
+            for member in ar.members():
+                ar.read(member)
+                seen.append((member.name, reports[-1].bytes_read, reports[-1].position))
+            for member, stream in ar.stream_members():
+                assert stream is not None
+                stream.read()
+                seen.append((member.name, reports[-1].bytes_read, reports[-1].position))
+        return seen
+
+    served = _served(monkeypatch)
+    fast = outcome()
+    assert served
+    with monkeypatch.context() as m:
+        _without(m)
+        assert fast == outcome()
+
+
+@pytest.mark.parametrize("kind", _KINDS)
+def test_what_the_progress_callback_raises_stops_the_read(kind: str) -> None:
+    class Stop(Exception):
+        pass
+
+    armed: list[bool] = []
+
+    def callback(_: SourceProgress) -> None:
+        if armed:
+            raise Stop
+
+    data = io.BytesIO(_archive(kind))
+    with open_archive(data, on_source_read=callback, source_read_step=0) as ar:
+        ar.members()
+        armed.append(True)
+        with pytest.raises(Stop):
+            ar.read("d/b.bin")
 
 
 def test_a_stream_another_thread_turned_ordinary_is_read_once(
