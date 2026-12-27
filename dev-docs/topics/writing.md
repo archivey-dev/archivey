@@ -28,6 +28,7 @@ contract. Everything else on this page describes how it works today and may chan
 | `add_members()` is held to `ExtractionLimits`, as `extract_all()` is, copies of hard links included. `add_path()` has no limit | An archive from outside can expand without end; the caller's own files don't |
 | `add_path()` follows no symlink, and refuses a file that was swapped between listing and opening | It opens files the way [the folder reader](../formats/directory.md) does |
 | An archive never contains itself, under any of its names. Another hard link to the file it replaces is packed, because that name keeps the old contents | Packing a folder into a file inside it would not end |
+| A path given to `add_path()` that is itself the file being replaced is refused, not left out | The caller asked to pack it, and replacing it would lose it |
 
 ## 1. How failure is made visible
 
