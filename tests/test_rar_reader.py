@@ -1575,13 +1575,11 @@ def test_compressed_member_of_unknown_size_lists_none_until_read() -> None:
         member = archive.get("subdir/file2.txt")
         assert member is not None and member._raw.size_unknown
         assert member.size is None
-        assert not member.member_state_final
         with archive.open(member) as stream:
             assert stream.read(3) == want[member.name][:3]
         assert member.size is None
         assert archive.read(member) == want[member.name]
         assert member.size == sizes[member.name]
-        assert member.member_state_final
 
 
 @requires_binary("unrar")
@@ -1652,7 +1650,6 @@ def test_hard_link_of_unknown_size_lists_none() -> None:
         assert link.size is None
         assert archive.read(link) == b"Hello 1!"
         assert link.size is None
-        assert link.member_state_final
 
 
 @requires_binary("unrar")

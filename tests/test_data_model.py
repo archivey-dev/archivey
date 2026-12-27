@@ -118,8 +118,6 @@ def test_replace_copies_every_field_as_dataclasses_replace_does() -> None:
         fast = m.replace(**changes)
         slow = dataclasses.replace(m, **changes)
         for f in fields:
-            if f.name in ("_listing_pending", "_size_unread"):
-                continue  # replace() clears both on the copy
             assert getattr(fast, f.name) is getattr(slow, f.name), f.name
             assert getattr(fast, f.name) is changes.get(f.name, given[f.name]), f.name
     with pytest.raises(TypeError, match="unexpected keyword argument 'nope'"):

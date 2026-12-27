@@ -101,7 +101,6 @@ property archivey.ArchiveMember.is_other: bool
 property archivey.ArchiveMember.is_reparse_point: bool
 property archivey.ArchiveMember.link_target_unrecorded: bool
 property archivey.ArchiveMember.member_id: int
-property archivey.ArchiveMember.member_state_final: bool
 method archivey.ArchiveMember.modified_utc(self, tz_for_naive: tzinfo | None = None) -> datetime | None
 method archivey.ArchiveMember.replace(self, **kwargs: object) -> ArchiveMember
 property archivey.ArchiveMember.verifiable: Verification
@@ -1000,8 +999,7 @@ field archivey.formats.BlockStart.input_offset: int
 field archivey.formats.BlockStart.output_offset: int
 field archivey.formats.BlockStart.state: Hashable = None
 class archivey.formats.CodecCall()
-init archivey.formats.CodecCall(size: int | None = None, properties: bytes | None = None, limits: DecoderLimits = <factory>, probe_bound: int | None = None, restart: BlockStart | None = None, method_id: int | None = None, method_flags: int = 0, input_runs_on: bool = False) -> None
-field archivey.formats.CodecCall.input_runs_on: bool = False
+init archivey.formats.CodecCall(size: int | None = None, properties: bytes | None = None, limits: DecoderLimits = <factory>, probe_bound: int | None = None, restart: BlockStart | None = None, method_id: int | None = None, method_flags: int = 0) -> None
 field archivey.formats.CodecCall.limits: DecoderLimits = <factory>
 field archivey.formats.CodecCall.method_flags: int = 0
 field archivey.formats.CodecCall.method_id: int | None = None

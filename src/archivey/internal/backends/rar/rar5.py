@@ -20,7 +20,6 @@ from __future__ import annotations
 import hashlib
 import hmac
 import io
-from collections.abc import Iterator
 from dataclasses import dataclass, field
 from datetime import datetime
 from typing import TYPE_CHECKING, BinaryIO, Literal
@@ -58,7 +57,6 @@ from archivey.internal.backends.rar.headers import (
     RAR5_ID,
     RAR5_QO_UNMATCHED_COPIES,
     DamagedServiceHeader,
-    ForwardMember,
     RarArchive,
     RarEncryptionInfo,
     RarFound,
@@ -76,7 +74,6 @@ from archivey.internal.backends.rar.headers import (
     _emit_file_member,
     _emit_walked_member,
     _followed_damaged_header,
-    _forward_hold_note,
     _header_failure,
     _load_byte,
     _load_bytes,
@@ -889,9 +886,6 @@ class _Rar5Walk:
         # _RAR5_QO_PAYLOAD_MAX, so trying on every MAIN would let a 17-byte header buy
         # that read again.
         self.qo_tried = not use_qo
-        #: Yield each FILE member from :meth:`walk` before its data is skipped.
-        self.yield_files = False
-        self.pending: ForwardMember | None = None
         # Salvage mode (``ArchiveyConfig(salvage=...)``); see the class docstring.
         self.salvage = salvage
         if salvage is not None:
@@ -924,8 +918,7 @@ class _Rar5Walk:
 
     def run(self) -> RarArchive:
         """Walk the blocks after the signature and return what they describe."""
-        for _ in self.walk():
-            pass
+        self.walk()
         return self.result()
 
     @property
@@ -1065,13 +1058,8 @@ class _Rar5Walk:
         self.main_lost = True
         self.damage_at = start
 
-    def walk(self) -> Iterator[ForwardMember]:
-        """Walk the blocks after the signature.
-
-        With :attr:`yield_files` set, each FILE member is yielded before its data is
-        skipped, with the source at its data, so a forward reader can consume the
-        data first (the skip is then a no-op). Otherwise nothing is yielded.
-        """
+    def walk(self) -> None:
+        """Walk the blocks after the signature."""
         source = self.source
         if self.pending_search is not None:
             start, self.pending_search = self.pending_search, None
@@ -1110,12 +1098,6 @@ class _Rar5Walk:
                 for damaged in chain:
                     _seek_to(source, damaged.data_offset)
                     self._on_file_or_service(damaged, damaged=True)
-                    pending, self.pending = self.pending, None
-                    if pending is not None:
-                        yield pending
-                        _seek_after_packed(
-                            source, pending.data_offset, pending.data_size
-                        )
                 continue
             try:
                 self.headers_read += 1
@@ -1160,12 +1142,6 @@ class _Rar5Walk:
                     break
                 if block.block_type in (_RAR5_FILE, _RAR5_SERVICE):
                     self._on_file_or_service(block)
-                    pending, self.pending = self.pending, None
-                    if pending is not None:
-                        yield pending
-                        _seek_after_packed(
-                            source, pending.data_offset, pending.data_size
-                        )
                     continue
                 # Unknown block — skip data area.
                 _seek_after_packed(source, block.data_offset, block.add_size)
@@ -1257,8 +1233,7 @@ class _Rar5Walk:
                     )
                 else:
                     self._stop_at_damage(
-                        self._damage_text(exc, header_start)
-                        + (_forward_hold_note(source) if chain is not None else ""),
+                        self._damage_text(exc, header_start),
                         header_start,
                     )
                 return None
@@ -1306,10 +1281,7 @@ class _Rar5Walk:
         followed: the next header's IV would come from a size no CRC checked, and
         ``unrar`` stops there too.
 
-        ``[]`` means the chain was confirmed but the source no longer holds its
-        start, which happens only on a pipe (``rar.forward``); the source is left
-        wherever the check took it, as the walk stops. On success it is at the first
-        header's data.
+        On success the source is at the first header's data.
         """
         if self.hdr_enc is not None:
             return None
@@ -1339,10 +1311,7 @@ class _Rar5Walk:
         except CorruptionError:
             # A cut, an invalid size or an end-block-shaped header: not confirmed.
             return None
-        try:
-            _seek_to(source, chain[0].data_offset)
-        except CorruptionError:
-            return []
+        _seek_to(source, chain[0].data_offset)
         return chain
 
     def _damaged_fields_parse(self, block: _Rar5Block) -> bool:
@@ -1548,11 +1517,6 @@ class _Rar5Walk:
                     max_metadata_bytes=self.max_metadata_bytes,
                 )
                 self.seen_file_offsets.add(member.header_offset)
-                if self.yield_files:
-                    self.pending = ForwardMember(
-                        member, block.data_offset, block.add_size
-                    )
-                    return
         else:
             if (
                 member.skipped_header_records or member.header_walk_stop_reason

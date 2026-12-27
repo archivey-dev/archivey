@@ -307,14 +307,6 @@ class ArchiveEofContext(DiagnosticContext):
 class UnlistedDataContext(DiagnosticContext):
     """A member's data that no entry of the archive's index points to.
 
-    A ZIP read from a source that cannot seek finds members by their local headers,
-    and learns only from the central directory, after the last one, which of them the
-    archive lists. A local entry the directory does not list (an update appended
-    without rewriting it, or a planted member) is dropped from the listing, as the
-    seekable read never sees it. ``member_name`` and ``member_id`` are what the pass
-    gave it before then; ``offset`` is where its local header starts and
-    ``compressed_size`` the bytes of data after it.
-
     A DMG disk image (``format`` ``"dmg"``) reports a partition it does not list:
     ``member_name`` is the partition's name (its partition map entry, or its run
     table), ``member_id`` is ``None``, ``offset`` is where the partition starts on
@@ -534,9 +526,7 @@ class DirectoryDataContext(DiagnosticContext):
     one (``None`` where the format does not record it). The directory is still
     created. A declared size is reachable through ``open()`` / ``read()`` and the
     stream ``stream_members()`` yields for the directory, where the backend can decode
-    the body (RAR delivers stored data only), except a bit-3 ZIP directory read from
-    a source that cannot seek: its size arrives after its data, so the pass yields
-    ``None`` for it and the message says so. A ``size`` of 0 over a non-empty body
+    the body (RAR delivers stored data only). A ``size`` of 0 over a non-empty body
     has nothing to read, so ``open()`` refuses it and the pass yields ``None``.
     """
 
@@ -819,9 +809,8 @@ class LocalHeaderContext(DiagnosticContext):
 
     ``"method"``: the local header names another compression method (``local_method``)
     than the directory (``central_method``). The member is decoded by the local method,
-    which sits next to the data and is the one a read from a pipe uses, so a file and a
-    pipe read the same bytes; the CRC-32 still checks them. A tool that trusts the
-    directory decodes other bytes or fails, so ``STRICT`` refuses the member.
+    which sits next to the data; the CRC-32 still checks the bytes. A tool that trusts
+    the directory decodes other bytes or fails, so ``STRICT`` refuses the member.
 
     ``"offset"``: the local header is not where the central directory's position puts
     it (``central_offset``) but at the offset the entry stores (``local_offset``), both
@@ -833,8 +822,7 @@ class LocalHeaderContext(DiagnosticContext):
 
     ``"size"``: the local header gives other sizes than the directory, and no data
     descriptor defers them. The directory's sizes are used, so a tool that trusts the
-    local header reads more or fewer bytes; ``STRICT`` refuses the member. A read from
-    a pipe has only the local sizes, and fails.
+    local header reads more or fewer bytes; ``STRICT`` refuses the member.
 
     ``"crc32"``: the central directory stores CRC-32 0 and the local header a non-zero
     value (``local_crc32``). The data is checked against the local value, as unzip

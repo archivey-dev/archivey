@@ -276,9 +276,8 @@ pyppmd has a known issue that can crash it on damaged or crafted data (ADR 0022,
 
 - **Where it runs:** every PPMd member in a child, unless the setting is `NONE`.
 - **How it is fed:** a member up to `DecoderLimits.max_ppmd_held_input` compressed bytes is
-  held in the parent and handed to pyppmd whole. A larger member, or a ZIP member from a non-seekable stream with its sizes after
-  its data, is fed in pieces. This holds under every setting. Under `NONE` it is the only
-  protection.
+  held in the parent and handed to pyppmd whole. A larger member is fed in pieces. This
+  holds under every setting. Under `NONE` it is the only protection.
 
 A solid 7z folder is one decoder for all its members, so it takes one child.
 

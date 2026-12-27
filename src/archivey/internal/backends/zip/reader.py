@@ -6,8 +6,6 @@ Layout this code assumes::
     [ central directory ]              # walked when the members are first listed (INDEXED)
     [ EOCD (+ optional ZIP64) ]        # at EOF: this reader seeks to it
 
-A source that cannot seek is read front to back by ``zip.forward_reader`` instead.
-
 How members are listed (``_open_index``, then ``_iter_members``):
 
 1. Find the end record near EOF and read where the central directory starts.
@@ -41,8 +39,7 @@ Who does what:
   WinZip AES (method 99, ``internal.backends.zip.aes``, real method from extra field
   ``0x9901``). One password ladder for both: a confirm per candidate when
   several are possible (a shared CRC pass for STORED ZipCrypto). The plans and verdicts
-  the ladder shares with the pipe reader are in ``zip.passwords``; the stages and the
-  candidate loops are here.
+  are in ``zip.passwords``; the stages and the candidate loops are here.
 - PKWARE Strong Encryption — refused (``UnsupportedFeatureError``).
 
 Multi-volume sets:
@@ -64,17 +61,19 @@ from __future__ import annotations
 
 import io
 import lzma
+import re
 import stat
 import struct
 import threading
 import unicodedata
+import zlib
 from array import array
 from collections.abc import Callable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, replace
+from datetime import UTC, datetime
 from functools import lru_cache
 from itertools import pairwise
 from typing import (
-    TYPE_CHECKING,
     Any,
     BinaryIO,
     Literal,
@@ -116,6 +115,7 @@ from archivey.internal.backends.zip.aes import (
 )
 from archivey.internal.backends.zip.detect import (
     LOCAL_HEADER_SIGNATURE,
+    LOCAL_HEADER_SIZE,
     ZIP_LONE_PART_MSG,
     is_zip_split_segment_name,
     validate_zip_local_header,
@@ -128,6 +128,7 @@ from archivey.internal.backends.zip.extras import (
     _ZIP_EXTRA_UNICODE_PATH,
     _ZIP_EXTRA_ZIP64,
     ExtraField,
+    _dos_modified,
     _local_field_renames,
     _rival_unicode_path,
     _unicode_comment_text,
@@ -196,6 +197,7 @@ from archivey.internal.backends.zip.parser import (
     SpannedPartsError,
     WalkFinding,
     local_header_at,
+    local_header_fields,
     locate_end_record,
     read_end_record,
     read_local_header,
@@ -306,6 +308,7 @@ from archivey.internal.streams.codecs import (
     open_codec_stream,
 )
 from archivey.internal.streams.crypto import note_crypto_use
+from archivey.internal.streams.small_member_stream import SmallMemberOpenError
 from archivey.internal.streams.streamtools import (
     DelegatingStream,
     SharedView,
@@ -347,10 +350,6 @@ from archivey.types import (
 
 _new_tuple = tuple.__new__
 
-if TYPE_CHECKING:
-    from contextlib import AbstractContextManager
-
-    from archivey.internal.streams.streamtools import ReadableStream
 
 # Decoding of a comment under a set UTF-8 flag its name's bytes do not refute: UTF-8,
 # else cp437 (the ZIP appnote default, which maps every byte and therefore never fails).
@@ -570,11 +569,10 @@ class _ZipLocator:
     """
 
     #: Position in the central directory, or past it for a member a walk over the
-    #: local headers found past damage (``_PastDamage.offsets``); from a pipe, the
-    #: member's id. Not the member's id from a file, which counts in data order
-    #: (``ZipReader._iter_members``). Keys the overlap guard, which tells
-    #: same-offset entries apart by it, and decides which of two copies of a name
-    #: is current.
+    #: local headers found past damage (``_PastDamage.offsets``). Not
+    #: the member's id, which counts in data order (``ZipReader._iter_members``). Keys
+    #: the overlap guard, which tells same-offset entries apart by it, and decides which
+    #: of two copies of a name is current.
     index: int
     #: Absolute position of the local header.
     header_offset: int
@@ -717,7 +715,7 @@ def _max_members_error(
     max_members: int, counted: str = "ZIP central directory holds"
 ) -> ResourceLimitError:
     """``counted`` names what crossed the limit: the directory, or the local headers a
-    forward walk met before any directory."""
+    walk over them met."""
     return ResourceLimitError(
         f"Listing limit reached: max_members={max_members} ({counted} more than "
         f"{max_members} entries)"
@@ -930,6 +928,126 @@ def _member_typing(
     )
 
 
+#: A name that ``normalize_member_name`` may change, or that holds a NUL.
+_UNCLEAN_NAME = re.compile(rb"^/|//|^\./|/\./|/\.$|^\.$|\\|\0").search
+
+
+def _is_zip_command_extra(extra: bytes) -> bool:
+    """Whether ``extra`` is just what Info-ZIP ``zip`` writes for every entry on Unix:
+    an Extended Timestamp with the modification time, and the owner's ids in four bytes
+    each. A time with its top bit set is left out: which one it is depends on the DOS
+    date (``_zip_timestamps``)."""
+    return (
+        len(extra) == 24
+        and extra.startswith(b"UT\x05\0")
+        # The modification time is there, and no bit but the three times'.
+        and extra[4] & 0xF9 == 1
+        and extra[8] < 0x80
+        and extra[9:15] == b"ux\x0b\0\x01\x04"
+        and extra[19] == 4
+    )
+
+
+def _plain_member(entry: CentralEntry, index: int) -> ArchiveMember | None:
+    """The member ``ZipReader._to_member`` builds from ``entry``, built directly when the
+    entry is plain; ``None`` for ``_to_member`` to build it.
+
+    Plain is what nearly every entry of a ZIP is: a file or a directory with a clean
+    ASCII name, stored or deflated, with no comment, no encryption, a valid DOS time,
+    and no extra field but ``zip``'s own. ``_to_member`` would report nothing about it
+    and looks at a dozen features it does not have, which takes about twice the time.
+    ``test_zip_plain_entries.py`` compares the two over every field.
+    """
+    name = entry.name
+    extra = entry.extra
+    method = entry.method
+    if (
+        not name.isascii()
+        or not name
+        or (method != _METHOD_DEFLATE and method != _METHOD_STORED)
+        or entry.flags & ~_PLAIN_FLAGS
+        or entry.comment
+        or (extra and not _is_zip_command_extra(extra))
+        or entry.offset_correction
+        or entry.undeferred_offset >= 0
+        or _UNCLEAN_NAME(name)
+    ):
+        return None
+    text = name.decode("ascii")
+    size = entry.file_size
+    crc = entry.crc
+    ends_in_slash = text[-1] == "/"
+    create_system, mode, member_type, reparse_fallback, special, by_attribute = (
+        _member_typing(
+            entry.version_made_by >> 8, entry.external_attr, ends_in_slash, size == 0
+        )
+    )
+    hashes: Mapping[HashAlgorithm, bytes]
+    if member_type is MemberType.FILE and not ends_in_slash and (crc or not size):
+        hashes = _ZipHashes(crc)
+    elif (
+        member_type is MemberType.DIRECTORY
+        and ends_in_slash
+        and not size
+        and not entry.compressed_size
+    ):
+        hashes = {}
+    else:
+        return None
+    if reparse_fallback is not None or special is not None or by_attribute:
+        return None
+    try:
+        modified = _dos_modified(entry.dos_date, entry.dos_time)
+    except ValueError:
+        return None
+    uid = gid = None
+    if extra:
+        modified = datetime.fromtimestamp(int.from_bytes(extra[5:9], "little"), UTC)
+        uid = int.from_bytes(extra[15:19], "little")
+        gid = int.from_bytes(extra[20:24], "little")
+    # Positional up to ``gid``, in field order: test_hot_path_constructors pins it.
+    return ArchiveMember(
+        member_type,  # type
+        text,  # name
+        name,  # raw_name
+        size,  # size
+        entry.compressed_size,  # compressed_size
+        modified,  # modified
+        None,  # accessed
+        None,  # created
+        None,  # ctime
+        mode,  # mode
+        uid,  # uid
+        gid,  # gid
+        compression=_ZIP_COMPRESSION_TUPLES[method],
+        hashes=hashes,
+        extra=MemberExtra({ZipExtra.COMPRESS_TYPE: method}),
+        create_system=create_system,
+        # Positional too, as in ``_to_member``.
+        _raw=_ZipLocator(
+            index,  # index
+            entry.header_offset,  # header_offset
+            entry.compressed_size,  # compressed_size
+            size,  # file_size
+            crc,  # crc
+            entry.flags,  # flags
+            method,  # method
+            entry.dos_time,  # dos_time
+            name,  # name
+            None,  # aes
+            False,  # strong_encryption
+            None,  # reparse_fallback
+            None,  # size_unknown
+        ),
+    )
+
+
+#: The flag bits a plain entry may set (``_plain_member``, and a member read in one
+#: step): the deflate level (bits 1 and 2), a data descriptor and a UTF-8 name. None
+#: changes how its bytes are decoded.
+_PLAIN_FLAGS = 0x6 | _ZIP_MASK_USE_DATA_DESCRIPTOR | _ZIP_MASK_UTF8
+
+
 class ZipReader(BaseArchiveReader):
     """Reads a ZIP archive: the central directory and local headers through
     ``zip.parser``, member data through archivey's decrypt stages and codec layer."""
@@ -1048,17 +1166,7 @@ class ZipReader(BaseArchiveReader):
     def _open_index(
         self, source: ArchiveSource, start_offset: int, end_offset: int | None
     ) -> None:
-        """Find the end record and get ready to walk the central directory.
-
-        :class:`~archivey.internal.backends.zip.forward_reader.ZipForwardReader`
-        replaces this for a source that cannot seek.
-        """
-        if not source.seekable():
-            raise StreamNotSeekableError(
-                "ZIP archives cannot be read from a non-seekable source: the central "
-                "directory lives at the end of the file.",
-                archive_name=self._archive_name,
-            )
+        """Find the end record and get ready to walk the central directory."""
         # The counter and the slice over the source close nothing of the caller's;
         # the base closes the source itself after ``_close_archive``.
         handle = whole = self._track_source_seeks(source)
@@ -1129,7 +1237,7 @@ class ZipReader(BaseArchiveReader):
             except CorruptionError as exc:
                 # End records that cannot be used (a damaged ZIP64 record after a
                 # saturated classic one, a directory that would start before the
-                # file): the members are what the local headers hold, as from a pipe.
+                # file): the members are what the local headers hold.
                 if from_source_callback(exc):
                     raise
                 if self._list_after_bad_end_records(exc, walked):
@@ -1205,7 +1313,7 @@ class ZipReader(BaseArchiveReader):
         """List the members the local headers hold, then raise ``error``, for end
         records ``read_end_record`` refused; ``False`` when the walk finds no member,
         and ``error`` is raised at open. A walk that stops first (a cut, a limit)
-        raises its own error, as the pipe read meets it first. ``walked`` is the walk
+        raises its own error, which it meets first. ``walked`` is the walk
         the tail search already made, reused; the headers are walked here only when
         it made none."""
         if walked is None:
@@ -1242,15 +1350,14 @@ class ZipReader(BaseArchiveReader):
     def _missing_end_record(
         self, walked: _WalkedMembers, stopped: int, file_size: int
     ) -> ArchiveyError:
-        """Why no end record follows the members the walk passed, in the words a read
-        from a pipe uses (``missing_end_record_error``); ``stopped`` is where the step
+        """Why no end record follows the members the walk passed
+        (``missing_end_record_error``); ``stopped`` is where the step
         over the directory after them stopped."""
         return missing_end_record_error(
             self._read_at,
             walked.members_end,
             walked.after,
             stopped,
-            whole=True,
             file_size=file_size,
             origin=self._origin,
         ) or CorruptionError(NO_END_RECORD_MSG)
@@ -1308,18 +1415,16 @@ class ZipReader(BaseArchiveReader):
         """Walk the members' local headers from the start: their offsets and
         descriptors, where they end and why the walk stopped.
 
-        The walk is the one a read from a pipe makes, with no data decoded: a member
-        whose local header states its size is seeked over, and a bit-3 member's data
-        is scanned for its descriptor, so the walk reads at most the source once, as a
-        pipe read does. Each local header is charged against ``max_members`` before
-        its data is passed, as the pipe read charges it: past the limit the walk
-        stops there and the archive opens. A pass that lists as it goes (streaming,
-        from a file or a pipe) then yields the members before the limit and raises
-        it; a random-access listing raises it with nothing listed, since there only
-        damage keeps the members before it (``_materialize_members``). Made at most
-        once per reader (``_local_walk``): by the tail search, for end records
-        ``read_end_record`` refused when the search found them without it, or for a
-        directory damaged part way.
+        No data is decoded: a member whose local header states its size is seeked over,
+        and a bit-3 member's data is scanned for its descriptor, so the walk reads at
+        most the source once. Each local header is charged against ``max_members``
+        before its data is passed: past the limit the walk stops there and the archive
+        opens. A streaming pass, which lists as it goes, then yields the members before
+        the limit and raises it; a random-access listing raises it with nothing listed,
+        since there only damage keeps the members before it (``_materialize_members``).
+        Made at most once per reader (``_local_walk``): by the tail search, for end
+        records ``read_end_record`` refused when the search found them without it, or
+        for a directory damaged part way.
         """
         max_members = self._config.listing_limits.max_members
         walked = _WalkedMembers()
@@ -1354,18 +1459,6 @@ class ZipReader(BaseArchiveReader):
                 except ArchiveyError as exc:
                     walked.add(entry.offset, None)
                     walked.cut = entry.index
-                    if isinstance(
-                        exc, UnsupportedFeatureError
-                    ) and not from_source_callback(exc):
-                        # No descriptor fits the member's data. Only a pipe can do
-                        # without one by reading a file: here no directory the reader
-                        # can use gives the size either, so this is damage, and the
-                        # listing keeps the members before it.
-                        exc = CorruptionError(
-                            f"ZIP member #{entry.index} defers its sizes to a data "
-                            "descriptor, and none matches its data with a ZIP "
-                            "signature after it, so where its data ends is unknown"
-                        )
                     walked.error = exc
                     return walked
                 walked.add(entry.offset, descriptor)
@@ -1394,8 +1487,7 @@ class ZipReader(BaseArchiveReader):
             return read_exact(fp, n)
 
     def _refuse_declared_count_over_limit(self) -> None:
-        """Refuse an end record declaring more entries than ``max_members``, as soon
-        as it is read: at open from a file, at the end of a forward pass.
+        """Refuse an end record declaring more entries than ``max_members``, at open.
 
         Only when the directory is large enough to hold that many (46 bytes each): a
         count it cannot hold is a wrong field, which the walk reports as a count
@@ -1423,7 +1515,7 @@ class ZipReader(BaseArchiveReader):
         if end.zip64_damage is None:
             return
         # Set only after a whole ZIP64 locator was read right before the classic
-        # record, from a file or a pipe's tail alike.
+        # record.
         locator_offset = end.eocd_offset - ZIP64_LOCATOR_SIZE
         self._diagnostics_collector.emit(
             code=DiagnosticCode.ARCHIVE_EOF_MARKER_MISSING,
@@ -1560,8 +1652,7 @@ class ZipReader(BaseArchiveReader):
         self._emit_trailing_data(found)
 
     def _emit_trailing_data(self, found: int) -> None:
-        """Report a non-zero byte ``found`` bytes past the end record's comment; the
-        seekable read and the forward walk both find it."""
+        """Report a non-zero byte ``found`` bytes past the end record's comment."""
         self._diagnostics_collector.emit(
             code=DiagnosticCode.ARCHIVE_TRAILING_DATA,
             message=(
@@ -1616,13 +1707,12 @@ class ZipReader(BaseArchiveReader):
         return None
 
     @override
-    def _iter_members(self) -> Iterator[ArchiveMember]:
+    def _iter_members(self) -> Iterator[ArchiveMember | list[ArchiveMember]]:
         """The members, in the order their local headers are in the file (data order).
 
         The whole directory is walked first, then a member is built from each entry
-        in the order of the local-header offsets, so a directory that lists its
-        entries in another order lists the members as a read from a pipe meets them
-        (``zip.forward_reader``). A member's id is its position in that order. The
+        in the order of the local-header offsets, whatever order the directory lists
+        them in. A member's id is its position in that order. The
         entry's position in the directory stays in ``_ZipLocator.index``: it keys the
         overlap guard (``_DataBounds``) and decides which of two members with one
         name is current (``_reordered_members``). Two entries over one local
@@ -1631,13 +1721,12 @@ class ZipReader(BaseArchiveReader):
 
         The walk holds the entries until it ends. It records each header offset for
         the overlap guard, and charges ``max_members``, and the text it holds against
-        ``max_metadata_bytes``, as a read from a pipe charges them
-        (``_charge_held_directory``): it raises before building one member more than
-        the limit. Damage raises after the members before it, and after the members
-        the local headers hold past it (``_past_damage``), all in data order; the
-        end-record findings come after the last member. A ZIP with no end record has
-        no directory to walk: its members come from the local headers the walk at
-        open found (``_iter_walked``), already in data order.
+        ``max_metadata_bytes`` (``_charge_held_directory``): it raises before building
+        one member more than the limit. Damage raises after the members before it, and
+        after the members the local headers hold past it (``_past_damage``), all in data
+        order; the end-record findings come after the last member. A ZIP with no end
+        record has no directory to walk: its members come from the local headers the
+        walk at open found (``_iter_walked``), already in data order.
         """
         if self._salvage_mode.enabled:
             # A listing that starts over after a failure searches again.
@@ -1671,8 +1760,7 @@ class ZipReader(BaseArchiveReader):
                 entries.append(entry)
         except CorruptionError as damage:
             # A directory damaged part way: the members after the damage are the
-            # ones the local headers hold, as a read from a pipe lists them, then
-            # the damage is raised (``_past_damage``).
+            # ones the local headers hold, then the damage is raised (``_past_damage``).
             past = self._past_damage_found = self._past_damage(offsets)
             self._set_bounds(offsets, count=None, bounds=past.bounds)
             failure = self._error_past_damage(past, damage)
@@ -1705,7 +1793,17 @@ class ZipReader(BaseArchiveReader):
             assert past is not None
             return self._member_past_damage(past, slot, listed[slot])
 
-        yield from self._in_data_order(listed, build, found)
+        def plain(slot: int) -> ArchiveMember | None:
+            if slot >= directory_entries:
+                return None
+            entry = entries[slot]
+            assert entry is not None
+            member = _plain_member(entry, slot)
+            if member is not None:
+                entries[slot] = None
+            return member
+
+        yield from self._in_data_order(listed, build, found, plain)
         self._raise_salvage_stop(found)
         if failure is not None:
             raise noting_search_limit(self._salvage_mode, failure)
@@ -1720,10 +1818,13 @@ class ZipReader(BaseArchiveReader):
         listed: array[int],
         build: Callable[..., ArchiveMember],
         found: _FoundMembers | None,
-    ) -> Iterator[ArchiveMember]:
+        plain: Callable[[int], ArchiveMember | None] | None = None,
+    ) -> Iterator[ArchiveMember | list[ArchiveMember]]:
         """The members at the offsets ``listed``, each built by ``build(member_id,
         slot)`` from its position in ``listed``, in data order, with the members
-        salvage ``found`` among them."""
+        salvage ``found`` among them. ``plain(slot)`` builds a plain one, or returns
+        ``None``; when nothing moves, plain ones come in runs
+        (``BaseArchiveReader._iter_members``)."""
         if found is not None and found.headers:
             offsets = array("q", listed)
             offsets.extend(header.offset for header in found.headers)
@@ -1743,8 +1844,22 @@ class ZipReader(BaseArchiveReader):
         # Most directories are in data order. Keep that order implicit: a
         # permutation would hold another Python integer per entry across yields.
         elif all(a <= b for a, b in pairwise(listed)):
+            run: list[ArchiveMember] = []
             for slot in range(len(listed)):
+                member = plain(slot) if plain is not None else None
+                if member is not None:
+                    run.append(member)
+                    if len(run) >= self._walk_run_length:
+                        yield run
+                        run = []
+                    continue
+                # Built once the run before it is out: what it reports comes after them.
+                if run:
+                    yield run
+                    run = []
                 yield build(slot, slot)
+            if run:
+                yield run
         else:
             # Stable: entries over one offset keep the directory's order.
             order = sorted(range(len(listed)), key=listed.__getitem__)
@@ -2118,9 +2233,8 @@ class ZipReader(BaseArchiveReader):
         is listed.
 
         Of two members with one name, the one the directory lists last is current,
-        as unzip writes it and as a read from a pipe decides once the directory
-        arrives; the members past a damaged directory follow its entries, in file
-        order (``_past_damage``). Marked before any is listed, so a streaming pass,
+        as unzip writes it; the members past a damaged directory follow its entries, in
+        file order (``_past_damage``). Marked before any is listed, so a streaming pass,
         and extraction, never take a copy the directory supersedes for the current
         one; a lookup by name returns the current copy. ``MEMBER_NAME_DUPLICATE``
         pairs the copies in listing order, as every listing does
@@ -2213,10 +2327,9 @@ class ZipReader(BaseArchiveReader):
         """Stop holding directory entries: their text passed ``max_metadata_bytes``.
 
         The listing holds the entries until the last is read, to list the members in
-        data order (``_iter_members``); a read from a pipe holds them to match each to
-        a local header. The held text is what is weighed, charged to the listing,
-        which it would have become, so the listing raises ``ResourceLimitError``
-        here.
+        data order (``_iter_members``). The held text is what is weighed, charged to the
+        listing, which it would have become, so the listing raises
+        ``ResourceLimitError`` here.
         """
         self._listing_tracker.account_retained_bytes(held)
         raise AssertionError("held directory text over the cap passed the tracker")
@@ -2352,15 +2465,16 @@ class ZipReader(BaseArchiveReader):
             return self._walked_error(past.walked, None)
         return damage
 
-    def _iter_walked(self, walked: _WalkedMembers) -> Iterator[ArchiveMember]:
+    def _iter_walked(
+        self, walked: _WalkedMembers
+    ) -> Iterator[ArchiveMember | list[ArchiveMember]]:
         """The members of a ZIP with no end record, from the local headers the walk at
         open found, then the error that ended the walk (``_list_walked_members``).
 
-        Each member is built as a read from a pipe builds it before the directory
-        arrives (``_local_member``), with a bit-3 member's CRC and sizes from its data
-        descriptor; nothing the directory alone holds is guessed. A member whose data
-        the walk could not get past is listed last, as the pipe lists it, and its
-        read raises the walk's error (``_open_member``).
+        Each member is built from its local header alone (``_local_member``), with a
+        bit-3 member's CRC and sizes from its data descriptor; nothing the directory
+        alone holds is guessed. A member whose data the walk could not get past is
+        listed last, and its read raises the walk's error (``_open_member``).
         """
         cut = walked.cut
         cut_name: str | None = None
@@ -2824,8 +2938,6 @@ class ZipReader(BaseArchiveReader):
             if unicode_name is not None:
                 if self._names.guesses and not raw_name.isascii():
                     # Evidence for the other names, though the field decides this one.
-                    # The field may be in the central directory alone, where a pipe
-                    # meets it only after it has guessed from the local header's name.
                     self._sniff_unflagged_name(raw_name, decoded)
                 name_source = unicode_name.decode("utf-8")
                 if unicode_name != raw_name:
@@ -2851,15 +2963,6 @@ class ZipReader(BaseArchiveReader):
             unicode_path_used=unicode_name is not None,
         )
 
-    def _directory_data_reach(self, entry: CentralEntry) -> str | None:
-        """Where the data of the directory ``entry`` describes can be read, for the
-        ``MEMBER_DATA_IGNORED`` message, or ``None`` for the shared wording.
-
-        ``None`` here: this reader lists from the central directory before any pass,
-        so a pass knows the size and yields the bytes. The pipe reader overrides it.
-        """
-        return None
-
     def _to_member(
         self, entry: CentralEntry, index: int, slot: int | None = None
     ) -> ArchiveMember:
@@ -2867,8 +2970,7 @@ class ZipReader(BaseArchiveReader):
 
         ``index`` is the member's position in the listing, which becomes its id and
         names it in the reports below. ``slot`` is the entry's position in the
-        directory, kept in ``_ZipLocator.index``; ``index`` when not given, as for a
-        read from a pipe, which numbers its members as it meets their local headers.
+        directory, kept in ``_ZipLocator.index``; ``index`` when not given.
         The steps, in order:
 
         1. The type and name: the creator's host (``version_made_by``) decides how the
@@ -3130,9 +3232,7 @@ class ZipReader(BaseArchiveReader):
         if member.type is MemberType.DIRECTORY and _zip_directory_stores_data(entry):
             # APPNOTE 4.3.8 gives a directory no data; unzip, 7-Zip and bsdtar create
             # the directory and drop the bytes silently. Say so; a read delivers them.
-            self._emit_directory_data_ignored(
-                member, index, reach=self._directory_data_reach(entry)
-            )
+            self._emit_directory_data_ignored(member, index)
             if directory_without_anchor:
                 self._report_directory_data_unchecked(member, index, entry.file_size)
         if special is not None and member.type is MemberType.FILE:
@@ -3491,23 +3591,17 @@ class ZipReader(BaseArchiveReader):
         loc: _ZipLocator,
         member: ArchiveMember,
         local_name: bytes,
-        *,
-        listed_name: str | None = None,
     ) -> None:
         """Report that the local header of ``member`` names it ``local_name``.
 
         Read anyway, by the directory's name: archivey takes every field from the
-        directory, so the local copy decides nothing. ``listed_name``: the local
-        header's name, which the listing keeps (a ZIP read forward inside another
-        archive, whose listing named the member before the directory arrived). Reported
+        directory, so the local copy decides nothing. Reported
         on the member's first open only, so a password ladder that reads the header once
         per candidate counts it once; a policy that raises on the code raises on every
         open.
 
-        Only a file or a link reports it. Reporting a directory from a pipe would
-        break extraction parity under a policy that raises on the code, because
-        extraction from a file never reads a directory's data and so never reaches
-        its local header.
+        Only a file or a link reports it: extraction never reads a directory's data,
+        so it never reaches a directory's local header.
         """
         if member.type not in (MemberType.FILE, MemberType.SYMLINK):
             return
@@ -3517,25 +3611,15 @@ class ZipReader(BaseArchiveReader):
             self._local_names_reported.add(loc.index)
         if not first and code not in self._diagnostics_collector.policy.raise_on:
             return
-        if listed_name is None:
-            message = (
-                f"ZIP member {quoted(member.name)}: its local header stores the name "
-                f"{quoted(_stored_text(local_name))}; the central directory's name "
-                "is used, as unzip and 7-Zip use it."
-            )
-        else:
-            message = (
-                f"ZIP member {quoted(listed_name)}: its central directory entry names "
-                f"it {quoted(member.name)}; the local header's name is kept, because "
-                "this ZIP is read forward inside another archive (from a pipe, or from "
-                "data the outer format decodes), whose listing named the member "
-                "before the directory arrived."
-            )
+        message = (
+            f"ZIP member {quoted(member.name)}: its local header stores the name "
+            f"{quoted(_stored_text(local_name))}; the central directory's name "
+            "is used, as unzip and 7-Zip use it."
+        )
         self._emit_local_header_differs(
             member,
             member._member_id,
             field="name",
-            member_name=listed_name,
             local_name=local_name,
             message=message,
         )
@@ -3566,8 +3650,7 @@ class ZipReader(BaseArchiveReader):
             message=(
                 f"ZIP member {quoted(member.name)}: its local header names compression "
                 f"method {local_method} and its central directory entry method "
-                f"{loc.method}; the local header's method is used, as a read from a "
-                "pipe uses it."
+                f"{loc.method}; the local header's method is used."
             ),
         )
 
@@ -3577,8 +3660,7 @@ class ZipReader(BaseArchiveReader):
         """Report that the local header of ``member`` gives other ``sizes`` than the
         directory (``_local_sizes_differ``), whose sizes the read uses.
 
-        A read from a pipe has only the local header's sizes, so it refuses the
-        member. Reported on the member's first open only, and by a file or link only,
+        Reported on the member's first open only, and by a file or link only,
         as :meth:`_report_local_name` is and for the same reasons.
         """
         if member.type not in (MemberType.FILE, MemberType.SYMLINK):
@@ -3639,32 +3721,20 @@ class ZipReader(BaseArchiveReader):
         )
 
     def _local_member(self, entry: LocalEntry, index: int) -> ArchiveMember:
-        """The member as its local header describes it, until the directory arrives.
+        """The member as its local header describes it, for one no directory entry lists.
 
         No field the directory alone holds is guessed: ``mode``, ``create_system`` and
         ``comment`` are ``None``, and the type is ``FILE`` or ``DIRECTORY`` from the
         name.
 
         ``uid`` and ``gid`` are ``None`` too, although the local header has its own
-        extra field and Info-ZIP writers put the owner there. ``zip`` writes ``0x7875``
-        in both headers; the 16-bit ``0x7855`` and ``0x5855`` hold the ids in the local
-        header only, and their directory copies are empty or hold the times alone. A
-        file read takes the owner from the directory alone, so a local-only ``0x7855``
-        gives it no owner, and the pass must end with the directory's owner too. Left
-        ``None`` here, the owner reaches extraction the way the mode does: extraction
-        places the member only once the directory is read, with the directory's owner.
-        Yielding the local ids instead would give the pass an owner no file read
-        gives. A ZIP with no directory has no owner from either read.
+        extra field and Info-ZIP writers put the owner there: a listing takes the owner
+        from the directory alone.
 
-        A backslash is a literal character until the host says otherwise, except at the
-        end of the name, which makes the member a ``DIRECTORY`` until then: a DOS or
-        Windows writer marks its folders that way, and the pass stages no bytes for
-        what is usually a folder. A member the host then makes a file with data is not
-        placed: it fails, its data never staged, where a file read writes it. Nothing is
-        reported here: on a pipe the directory's version of the member reports what it
-        finds, once. A ZIP with no directory lists this member as it stands
-        (``_iter_walked``), and reports nothing for it either, as the pipe read reports
-        nothing when no directory arrives; the listing then raises.
+        A backslash is a literal character, as the host that would say otherwise is not
+        known, except at the end of the name, which makes the member a ``DIRECTORY``: a
+        DOS or Windows writer marks its folders that way. Nothing is reported about the
+        member's fields; the listing raises after the members.
         """
         header = entry.header
         central = _central_from_local(entry)
@@ -3938,14 +4008,11 @@ class ZipReader(BaseArchiveReader):
         """``loc`` with the compression method its local header names, and the data
         start it gives, so the open reads that header once.
 
-        The local header sits next to the data, and a read from a pipe decodes by it,
-        having nothing else; a file read does the same, so both read the same bytes,
-        which the CRC-32 still checks. A method that differs from the directory's is
+        The local header sits next to the data, so its method decides; the CRC-32 still
+        checks the bytes. A method that differs from the directory's is
         reported (``MEMBER_LOCAL_HEADER_DIFFERS``, which ``STRICT`` refuses: a tool that
         trusts the directory decodes other bytes or fails). Headers that disagree on
-        the encryption are refused (:func:`encryption_differences`), as the pass
-        refuses them: the pass decrypts by the local header, this read by the central
-        one.
+        the encryption are refused (:func:`encryption_differences`).
 
         The local header is read and checked here, ahead of the codec and password
         refusals in the open, on purpose: the check holds the overlap guard against a
@@ -5053,16 +5120,9 @@ class ZipReader(BaseArchiveReader):
         # extraction raise it.
         self._link_target_from_data(
             member,
-            self._link_target_opener(member),
+            lambda: self._open_member_handle(member),
             reparse_fallback=loc.reparse_fallback,
         )
-
-    def _link_target_opener(
-        self, member: ArchiveMember
-    ) -> Callable[[], AbstractContextManager[ReadableStream]]:
-        """How ``_ensure_link_target`` opens a link's data: the member itself here; the
-        bytes the pass kept in a forward walk."""
-        return lambda: self._open_member_handle(member)
 
     @override
     def _open_member(self, member: ArchiveMember) -> MemberStreamParts:
@@ -5079,7 +5139,7 @@ class ZipReader(BaseArchiveReader):
         walked = self._salvage
         if walked is not None and loc.index == walked.cut:
             # The walk could not get past this member's data: a read fails where the
-            # walk did, as from a pipe.
+            # walk did.
             raise self._walked_error(walked, member.name)
         found = self._found
         if (
@@ -5123,6 +5183,97 @@ class ZipReader(BaseArchiveReader):
         if fast is not None:
             return fast
         return self._open_codec_member(loc, member)
+
+    @override
+    def _small_members_supported(self) -> bool:
+        source = self._source
+        return (
+            # Only members the directory lists, where it says they are.
+            self._salvage is None
+            and self._found is None
+            and self._past_damage_found is None
+            and self._data_bounds().moved is None
+            and self._member_decoder_config.use_rapidgzip is not AcceleratorMode.ON
+            and not self._member_decoder_config.natives.isolated
+            and source is not None
+            and source.size is not None
+            and not source.seek_is_expensive
+        )
+
+    @override
+    def _small_member_data(self, member: ArchiveMember) -> bytes | None:
+        """The local header and the data, in the reads the ordinary open and read make
+        of them. So a source that fails fails in the same one, and no byte past the data
+        is read, whatever lengths the directory gives. With the checks
+        of :meth:`_checked_local_header`, :meth:`_with_local_method` and the verifier.
+
+        ``None`` whenever one of those would refuse the member or report on it: the
+        two headers differ in anything but the times, the CRC-32 and the versions
+        (which no read compares), or the data is not what the directory says."""
+        loc = member._raw
+        if (
+            type(loc) is not _ZipLocator
+            or loc.method not in (_METHOD_STORED, _METHOD_DEFLATE)
+            or not 0 <= loc.compressed_size <= SMALL_MEMBER_MAX
+            or not 0 <= loc.file_size <= SMALL_MEMBER_MAX
+            or loc.file_size != member.size
+            or loc.size_unknown is not None
+            or loc.flags & ~_PLAIN_FLAGS
+            or loc.header_offset < 0
+            # No CRC-32 to check, which the ordinary open reports.
+            or type(member.hashes) is not _ZipHashes
+        ):
+            return None
+        start = loc.header_offset
+        room = self._data_bounds().end_for(loc) - start
+        name_end = LOCAL_HEADER_SIZE + len(loc.name)
+        assert self._source is not None and self._source.size is not None
+        if room < name_end or start >= self._source.size:
+            # An offset past the end may be past what a seek takes, too.
+            return None
+        with self._lock:
+            fp = self._fp
+            if fp is None:
+                return None
+            try:
+                fp.seek(start)
+                fixed = fp.read(LOCAL_HEADER_SIZE)
+                if len(fixed) < LOCAL_HEADER_SIZE:
+                    return None
+                flags, method, stored_sizes, name_len, extra_len = local_header_fields(
+                    fixed
+                )
+                if (
+                    not fixed.startswith(LOCAL_HEADER_SIGNATURE)
+                    or method != loc.method
+                    or flags & ~_PLAIN_FLAGS
+                    or name_len != len(loc.name)
+                    # The data runs into the next member (the overlap guard).
+                    or name_end + extra_len + loc.compressed_size > room
+                    or (
+                        not flags & _ZIP_MASK_USE_DATA_DESCRIPTOR
+                        and stored_sizes != (loc.compressed_size, loc.file_size)
+                    )
+                ):
+                    return None
+                names = fp.read(name_len + extra_len)
+                if (
+                    len(names) < name_len + extra_len
+                    or not names.startswith(loc.name)
+                    or _UNICODE_PATH_TAG in names[name_len:]
+                ):
+                    return None
+                # The ordinary open reads the data of a member of this size, too
+                # (:meth:`_speculative_small_member`).
+                raw = fp.read(loc.compressed_size)
+            except Exception as exc:
+                raise SmallMemberOpenError(exc) from exc
+        if len(raw) < loc.compressed_size:
+            return None
+        data = inflate_whole(raw, method, loc.file_size)
+        if data is None or zlib.crc32(data) != loc.crc:
+            return None
+        return data
 
     def _speculative_small_member(
         self, loc: _ZipLocator, member: ArchiveMember
@@ -5170,17 +5321,20 @@ class ZipReader(BaseArchiveReader):
             fp = self._fp
             if fp is None:
                 return None
+            failed: Exception | None = None
+            raw = b""
             # The local header check usually leaves the handle at the data's start:
             # a seek there would cost a request on a remote source for nothing.
             try:
                 if fp.tell() != loc.data_start:
                     fp.seek(loc.data_start)
                 raw = read_exact(fp, loc.compressed_size)
-            except _LOCAL_HEADER_ERRORS:
-                # An error from the source is a doubt like any other: the general path
-                # reads again and raises it where it raises it, translated and stamped
-                # with the member. ``OSError`` propagates as it does there.
-                return None
+            except _LOCAL_HEADER_ERRORS as exc:
+                failed = exc
+        if failed is not None:
+            # An error from the source is no doubt about the data. Reading again could
+            # hide it. ``OSError`` propagates by itself.
+            self._reraise_member_error(failed, member.name)
         if len(raw) != loc.compressed_size:
             return None
         # The CRC is left to the member's verifier, which checks it as the caller's
@@ -5242,17 +5396,11 @@ def _crc_is_digest(
     """Whether a member's CRC-32 field is a digest of its data, to list in
     ``hashes``: for a file or symlink, and for a directory that declares data
     unless the field is 0, a directory's conventional value. Never for AE-2, which
-    stores 0 by design and relies on its HMAC. The seekable reader's three
+    stores 0 by design and relies on its HMAC. The reader's three
     producers of ``hashes[CRC32]`` take it from here: the central directory's
     members, the local headers' and a data descriptor's update, so the read is
     checked, and several passwords anchored, alike on each.
-
-    The pipe pass (``zip.forward_reader``) keeps its own rule for a bit-3 member:
-    it verifies as it lists, so it lists a descriptor's CRC only once the CRC it
-    computed matched, and a directory gets none until the central directory
-    arrives (``zip.md``, "Pipe rules" 10). A pass that reads a
-    directory's data checks it by this rule all the same
-    (``_PassData._crc_is_digest``)."""
+    """
     if aes is not None and aes.is_ae2:
         return False
     if member_type is MemberType.DIRECTORY:
@@ -5304,9 +5452,9 @@ class ZipReadBackend(ReadBackend):
         MagicSignature(0, b"\x50\x4b\x03\x04", ArchiveFormat.ZIP),
     )
     SFX_HIT_VALIDATOR = staticmethod(validate_zip_local_header)
-    # A pipe is read forward over the local headers (`ZipForwardReader`), and the
-    # members are updated from the central directory at the end of the pass.
-    SUPPORTS_STREAMING_NON_SEEKABLE = True
+    # The directory, which gives the members' names and sizes, comes last.
+    SUPPORTS_STREAMING_NON_SEEKABLE = False
+    NON_SEEKABLE_REASON = "its index is at the end of the file"
     # Searches the bytes nothing listed accounts for (``zip.salvage``).
     SUPPORTS_SALVAGE = True
     SUPPORTS_PASSWORD = True  # per-member ZipCrypto/AES encryption
@@ -5331,16 +5479,7 @@ class ZipReadBackend(ReadBackend):
     ) -> ZipReader:
         # `format` is always ZIP here (single-format backend); accepted for the uniform
         # ReadBackend signature.
-        reader_cls = ZipReader
-        if not source.seekable():
-            # Only open_pipe() gets here with such a source (open_archive refuses
-            # one in every other mode). Imported here: that module builds on this one.
-            from archivey.internal.backends.zip.forward_reader import (
-                ZipForwardReader,
-            )
-
-            reader_cls = ZipForwardReader
-        return reader_cls(
+        return ZipReader(
             source,
             streaming,
             passwords,
