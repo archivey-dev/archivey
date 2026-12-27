@@ -33,8 +33,8 @@ from archivey import (
 )
 from archivey.config import DecoderLimits, ListingLimits
 from archivey.cost import AccessCost
-from archivey.diagnostics import ArchiveEofContext, UnexpectedNameDuplicateContext
 from archivey.exceptions import DiagnosticRaisedError
+from archivey.formats import ArchiveEofContext, UnexpectedNameDuplicateContext
 from archivey.internal import kernels
 from archivey.internal.streams.codecs import deps
 from archivey.types import (

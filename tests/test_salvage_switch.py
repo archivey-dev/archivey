@@ -27,15 +27,14 @@ import pytest
 
 from archivey import ArchiveyConfig, DiagnosticCode, DiagnosticPolicy, open_archive
 from archivey.config import SalvageLimits
-from archivey.diagnostics import (
-    ARCHIVE_INTEGRITY_CODES,
+from archivey.diagnostics import ARCHIVE_INTEGRITY_CODES, _validate_code_context
+from archivey.exceptions import ArchiveyUsageError
+from archivey.internal.base_reader import BaseArchiveReader
+from archivey.internal.diagnostic_contexts import (
     RegionSkippedContext,
     SalvageScanContext,
     SalvageUnavailableContext,
-    validate_code_context,
 )
-from archivey.exceptions import ArchiveyUsageError
-from archivey.internal.base_reader import BaseArchiveReader
 from archivey.internal.diagnostics_collector import DiagnosticCollector
 from archivey.internal.salvage import SalvageState, emit_salvage_unavailable
 from tests.conftest import requires, requires_for
@@ -431,7 +430,7 @@ def test_config_salvage_none_is_off(tmp_path: Path) -> None:
 def test_salvage_contexts_pair_with_their_codes_and_are_json_safe(
     code: DiagnosticCode, context: object
 ) -> None:
-    validate_code_context(code, context)  # type: ignore[arg-type]
+    _validate_code_context(code, context)  # type: ignore[arg-type]
     payload = context.to_dict()  # type: ignore[attr-defined]
     assert json.loads(json.dumps(payload)) == payload
 

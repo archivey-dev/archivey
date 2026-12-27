@@ -987,7 +987,10 @@ the docs catch most (`ArchiveyError`, `ArchiveyUsageError`, `FormatDetectionErro
 `CorruptionError`, `TruncatedError`, `EncryptionError`, `ResourceLimitError`,
 `UnsupportedFeatureError`, `PackageNotInstalledError`). Chosen
 over keeping only the two base errors at the root (23 names) and over keeping all 21
-(43 names). `tests/test_root_tiers.py` pins the list.
+(43 names). `tests/test_root_tiers.py` pins the list. In 0.8.0 the 40 context classes
+left `archivey.diagnostics` for one public `DiagnosticContext`: nobody needs the class
+to read a diagnostic, and they were a fifth of the API listing. The 14 that a format
+package creates are in `archivey.formats` (2026-12-27).
 
 ### DR-14. One obvious way, and one mechanism per job
 

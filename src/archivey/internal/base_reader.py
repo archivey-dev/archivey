@@ -132,22 +132,9 @@ from archivey.detection import FormatInfo
 from archivey.diagnostics import (
     DiagnosticCode,
     DiagnosticSummary,
-    DigestContext,
-    DirectoryDataContext,
-    EmptyArchiveContext,
-    EncryptedVerificationContext,
     ExtractionReport,
     MemberListReport,
-    MemberTimestampContext,
-    NameDuplicateContext,
-    NameEncodingContext,
-    ReaderDisagreementContext,
-    SolidReopenContext,
-    SpecialFileDataContext,
-    SymlinkTargetContext,
-    UnconfirmedFormatContext,
     VerifyReport,
-    raw_name_to_base64,
 )
 from archivey.exceptions import (
     ArchiveyError,
@@ -179,6 +166,21 @@ from archivey.internal.arg_checks import (
     describe_value,
 )
 from archivey.internal.cpus import usable_cpus
+from archivey.internal.diagnostic_contexts import (
+    DigestContext,
+    DirectoryDataContext,
+    EmptyArchiveContext,
+    EncryptedVerificationContext,
+    MemberTimestampContext,
+    NameDuplicateContext,
+    NameEncodingContext,
+    ReaderDisagreementContext,
+    SolidReopenContext,
+    SpecialFileDataContext,
+    SymlinkTargetContext,
+    UnconfirmedFormatContext,
+    raw_name_to_base64,
+)
 from archivey.internal.diagnostics_collector import (
     DiagnosticCollector,
     DiagnosticScope,
@@ -6722,6 +6724,7 @@ class BaseArchiveReader(ArchiveReader):
         return VerifyReport(
             failures=failures,
             structure_error=self._listing_error(),
+            damage=self._diagnostics_collector.first_damage(),
             diagnostics=joined_summaries(listed_before, scope.summary()),
         )
 

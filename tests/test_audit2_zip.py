@@ -26,17 +26,14 @@ import pytest
 
 import archivey
 from archivey.config import AcceleratorMode, ArchiveyConfig
-from archivey.diagnostics import (
-    DiagnosticCode,
-    DiagnosticPolicy,
-    SymlinkTargetContext,
-)
+from archivey.diagnostics import DiagnosticCode, DiagnosticPolicy
 from archivey.exceptions import (
     ArchiveyError,
     CorruptionError,
     DiagnosticRaisedError,
     TruncatedError,
 )
+from archivey.internal.diagnostic_contexts import SymlinkTargetContext
 from archivey.internal.streams.codecs.rapidgzip_child import RapidgzipChildStream
 from archivey.internal.streams.decompressor_stream import DataAfterEndError, SeekPoint
 from archivey.types import CreateSystem

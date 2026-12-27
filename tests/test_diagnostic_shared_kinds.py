@@ -14,15 +14,17 @@ import pytest
 from archivey.diagnostics import (
     _CODE_CONTEXT_KINDS,
     _SHARED_KIND_DISCRIMINATORS,
-    ArchiveEofContext,
     DiagnosticCode,
     DiagnosticContext,
+    _validate_code_context,
+)
+from archivey.internal.diagnostic_contexts import (
+    ArchiveEofContext,
     LocalHeaderContext,
     MemberNameControlsContext,
     NameEncodingContext,
     SalvageScanContext,
     UnconfirmedFormatContext,
-    validate_code_context,
 )
 
 _MATCHED: list[tuple[DiagnosticCode, DiagnosticContext]] = [
@@ -120,7 +122,7 @@ def test_every_shared_kind_code_has_a_discriminator() -> None:
 def test_matching_pair_is_accepted(
     code: DiagnosticCode, context: DiagnosticContext
 ) -> None:
-    validate_code_context(code, context)
+    _validate_code_context(code, context)
 
 
 # Each code paired with a sibling's context: same kind, wrong discriminator.
@@ -142,7 +144,7 @@ def test_sibling_context_is_rejected(
 ) -> None:
     field_name, allowed = _SHARED_KIND_DISCRIMINATORS[code]
     with pytest.raises(ValueError, match=rf"^{code.name} requires {field_name}="):
-        validate_code_context(code, context)
+        _validate_code_context(code, context)
     assert getattr(context, field_name) not in allowed
 
 

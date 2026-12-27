@@ -31,18 +31,20 @@ from archivey.diagnostics import (
     ARCHIVE_INTEGRITY_CODES,
     DiagnosticContext,
     DiagnosticSummary,
-    DirectoryDataContext,
-    LinkDataContext,
-    LocalHeaderContext,
-    MemberTimestampContext,
-    NameNormalizationContext,
-    ScanRaceContext,
 )
 from archivey.exceptions import (
     ArchiveyUsageError,
     CorruptionError,
     DiagnosticRaisedError,
     FilterRejectionError,
+)
+from archivey.internal.diagnostic_contexts import (
+    DirectoryDataContext,
+    LinkDataContext,
+    LocalHeaderContext,
+    MemberTimestampContext,
+    NameNormalizationContext,
+    ScanRaceContext,
 )
 from archivey.internal.diagnostics_collector import (
     DiagnosticCollector,
@@ -201,7 +203,7 @@ def test_context_json_safe_and_immutable() -> None:
 
 
 def test_symlink_context_has_no_password_material() -> None:
-    from archivey.diagnostics import SymlinkTargetContext
+    from archivey.internal.diagnostic_contexts import SymlinkTargetContext
 
     ctx = SymlinkTargetContext(
         archive_name="a.zip",
@@ -1339,7 +1341,7 @@ def test_the_logged_line_is_the_escaped_message(
 ) -> None:
     """The WARNING line carries ``diagnostic.message``, which escaping has made inert,
     not the raw text the emit site passed in."""
-    from archivey.diagnostics import EmptyArchiveContext
+    from archivey.internal.diagnostic_contexts import EmptyArchiveContext
 
     logger = logging.getLogger("archivey.test.escaped_log")
     collector = DiagnosticCollector(logger=logger)
@@ -1454,7 +1456,7 @@ def test_a_forked_child_draws_its_own_occurrence_ids() -> None:
 def test_escalate_only_names_the_outer_member_inside_member_ids_from() -> None:
     """S79-A19: the raise ``escalate_only`` makes inside ``member_ids_from`` names
     the member as ``emit`` does, shifted into the outer listing."""
-    from archivey.diagnostics import StreamRewindContext
+    from archivey.internal.diagnostic_contexts import StreamRewindContext
 
     collector = DiagnosticCollector(
         policy=DiagnosticPolicy(raise_on={DiagnosticCode.STREAM_REWIND_REDECOMPRESSES})
@@ -1483,7 +1485,7 @@ def test_escalate_only_names_the_outer_member_inside_member_ids_from() -> None:
 def test_a_held_callback_error_ends_the_emit() -> None:
     """S79-A20: once ``deferring_raises`` holds the callback's error, the emit stops:
     no checkpoint, and no raise recorded for a replay to repeat."""
-    from archivey.diagnostics import EmptyArchiveContext
+    from archivey.internal.diagnostic_contexts import EmptyArchiveContext
 
     class CallbackBoom(RuntimeError):
         pass
@@ -1517,7 +1519,7 @@ def test_a_held_callback_error_ends_the_emit() -> None:
 def test_a_log_handler_error_is_held_like_a_callback_error() -> None:
     """S79-A20: inside ``deferring_raises`` a raising log handler is held, and the
     callback is not called after it."""
-    from archivey.diagnostics import EmptyArchiveContext
+    from archivey.internal.diagnostic_contexts import EmptyArchiveContext
 
     class HandlerBoom(RuntimeError):
         pass
@@ -1551,7 +1553,7 @@ def test_a_replay_raises_where_the_callback_failed_the_first_run(
 ) -> None:
     """Review K1 (1956): a retried walk that replays an emit whose code is in
     ``raise_on`` raises there, however the first run's delivery ended."""
-    from archivey.diagnostics import EmptyArchiveContext
+    from archivey.internal.diagnostic_contexts import EmptyArchiveContext
 
     def callback(_d: Diagnostic) -> None:
         raise RuntimeError("callback")
@@ -1589,7 +1591,7 @@ def test_a_nested_replay_gives_the_outer_one_back(
 ) -> None:
     """S79-A17: a replay block inside another on the same thread restores the outer
     one on exit, so the outer step's later emits are recorded and not repeated."""
-    from archivey.diagnostics import EmptyArchiveContext
+    from archivey.internal.diagnostic_contexts import EmptyArchiveContext
 
     collector = DiagnosticCollector()
     ctx = EmptyArchiveContext(archive_name="a.tar", format="tar")
@@ -1622,7 +1624,7 @@ def test_a_nested_replay_gives_the_outer_one_back(
 def test_a_scope_entered_twice_counts_an_emit_once() -> None:
     """S79-A18: re-entering the same scope on one thread does not count an emit
     twice, which would show a dropped diagnostic that was never dropped."""
-    from archivey.diagnostics import EmptyArchiveContext
+    from archivey.internal.diagnostic_contexts import EmptyArchiveContext
 
     collector = DiagnosticCollector()
     scope = collector.new_scope()
@@ -1867,7 +1869,7 @@ def test_member_ids_from_shifts_every_member_id_a_context_carries() -> None:
     """S79-C16: inside ``member_ids_from`` a report names the outer listing's
     members in every field that names one, ``earlier_member_id`` too, so a report
     never mixes the inner and the outer numbering."""
-    from archivey.diagnostics import NameDuplicateContext
+    from archivey.internal.diagnostic_contexts import NameDuplicateContext
 
     collector = DiagnosticCollector()
     with collector.member_ids_from(10):
@@ -1892,12 +1894,12 @@ def test_member_ids_from_shifts_every_member_id_a_context_carries() -> None:
 def test_every_member_id_field_of_a_context_is_shifted() -> None:
     """S79-C16: a new context field that names a member by id is shifted inside
     ``member_ids_from`` too (``_MEMBER_ID_FIELDS``)."""
-    import archivey.diagnostics as diagnostics_module
+    from archivey.internal import diagnostic_contexts
     from archivey.internal.diagnostics_collector import _MEMBER_ID_FIELDS
 
     found = {
         field.name
-        for value in vars(diagnostics_module).values()
+        for value in vars(diagnostic_contexts).values()
         if isinstance(value, type) and dataclasses.is_dataclass(value)
         for field in dataclasses.fields(value)
         if not field.name.startswith("_")
@@ -1923,7 +1925,8 @@ def test_a_summary_derives_how_many_occurrences_it_does_not_retain() -> None:
 
 
 def _a_diagnostic():
-    from archivey.diagnostics import Diagnostic, EmptyArchiveContext
+    from archivey.diagnostics import Diagnostic
+    from archivey.internal.diagnostic_contexts import EmptyArchiveContext
 
     return Diagnostic(
         occurrence_id="x",

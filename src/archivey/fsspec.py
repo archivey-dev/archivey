@@ -30,7 +30,7 @@ from fsspec.mapping import FSMap
 
 from archivey.config import ArchiveyConfig, PasswordInput
 from archivey.core import open_archive
-from archivey.diagnostics import DiagnosticCode, OnDiagnostic, PathRefusedContext
+from archivey.diagnostics import DiagnosticCode, OnDiagnostic
 from archivey.exceptions import (
     DiagnosticRaisedError,
     FilterRejectionError,
@@ -38,6 +38,7 @@ from archivey.exceptions import (
 )
 from archivey.internal.base_reader import MAX_LINK_TARGET_BYTES
 from archivey.internal.caller_stop import each_step_public, public_methods
+from archivey.internal.diagnostic_contexts import PathRefusedContext
 from archivey.internal.enum_args import coerce_enum
 from archivey.internal.extraction import hardlink_chain_end
 from archivey.internal.filters import (

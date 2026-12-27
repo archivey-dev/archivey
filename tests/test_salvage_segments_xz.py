@@ -30,7 +30,6 @@ from archivey import (
     open_archive,
 )
 from archivey.config import ProcessIsolation, SalvageLimits
-from archivey.diagnostics import RegionSkippedContext
 from archivey.exceptions import (
     ArchiveyError,
     CorruptionError,
@@ -38,6 +37,7 @@ from archivey.exceptions import (
     UnsupportedFeatureError,
 )
 from archivey.internal.config import DecoderLimits, StreamConfig
+from archivey.internal.diagnostic_contexts import RegionSkippedContext
 from archivey.internal.diagnostics_collector import DiagnosticCollector
 from archivey.internal.salvage import SalvageState
 from archivey.internal.streams.codecs import (

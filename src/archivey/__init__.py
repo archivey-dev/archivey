@@ -126,7 +126,8 @@ def _pin_public_module() -> None:
     Classes are not pinned: a class's string annotations and ``inspect.getsource``
     both go through its ``__module__``, and a pin would send them to the wrong
     namespace. A public class belongs in a public module, and
-    ``tests/test_public_api.py`` fails on one defined under ``internal``.
+    ``tests/test_public_api.py`` fails on one defined under ``internal``, except the
+    diagnostic contexts, which pickle by ``kind``.
     """
     import sys
     from types import FunctionType

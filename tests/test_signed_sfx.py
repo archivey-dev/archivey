@@ -20,12 +20,13 @@ import pytest
 
 from archivey import detect_format, open_archive
 from archivey.config import BALANCED_BUDGET, ArchiveyConfig
-from archivey.diagnostics import ArchiveEofContext, DiagnosticCode, DiagnosticPolicy
+from archivey.diagnostics import DiagnosticCode, DiagnosticPolicy
 from archivey.exceptions import (
     CorruptionError,
     DiagnosticRaisedError,
     FormatDetectionError,
 )
+from archivey.internal.diagnostic_contexts import ArchiveEofContext
 from archivey.types import ArchiveFormat
 from tests.conftest import requires_for
 from tests.lha_util import Member, archive as lha_archive
