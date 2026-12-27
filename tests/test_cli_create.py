@@ -437,14 +437,12 @@ def test_convert_says_what_is_left_on_stdout(cwd: Path) -> None:
 def test_convert_reads_the_archive_from_stdin(cwd: Path, piped: bool) -> None:
     with tarfile.open("in.tar.gz", "w:gz") as tar:
         tar.add("a/README.md")
-    argv = [sys.executable, "-m", "archivey", "convert", "-", "out.zip"]
+    argv = ["-m", "archivey", "convert", "-", "out.zip"]
     with open("in.tar.gz", "rb") as source:
-        if piped:
-            done = subprocess.run(
-                argv, input=source.read(), capture_output=True, check=False
-            )
-        else:
-            done = subprocess.run(argv, stdin=source, capture_output=True, check=False)
+        stdin: dict[str, Any] = {"input": source.read()} if piped else {"stdin": source}
+        done = subprocess.run(
+            [sys.executable, *argv], **stdin, capture_output=True, check=False
+        )
     assert done.returncode == EXIT_OK, done.stderr
     with zipfile.ZipFile("out.zip") as z:
         assert z.namelist() == ["a/README.md"]
