@@ -195,6 +195,7 @@ def _vacate(codec: Codec) -> None:
         del codec_registry._BY_STREAM_FORMAT[held.stream_format]
     if isinstance(held, PackagedCodec):
         del get_registry()._hinted_codecs[held.name]
+    codec_registry._codecs_changed()
 
 
 @pytest.fixture

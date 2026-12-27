@@ -197,8 +197,8 @@ if TYPE_CHECKING:
 
     # For a format, the narrower ones that share its magic, each with its check, or
     # ``None`` where the call may not run it.
-    _Refinements = dict[
-        ArchiveFormat, list[tuple[ArchiveFormat, RefinementCheck | None]]
+    _Refinements = Mapping[
+        ArchiveFormat, Sequence[tuple[ArchiveFormat, RefinementCheck | None]]
     ]
 
 # Decompressed bytes the inner-container probe decodes: enough to see a TAR ``ustar``
@@ -758,11 +758,11 @@ class _InnerCandidates:
     """The signals that can name the container inside a compressed stream, minus the
     plugin formats the policy turns off and the probes of excluded packages."""
 
-    magic: list[MagicSignature]
+    magic: Sequence[MagicSignature]
     """Inner-container magic (``ReadBackend.INNER_MAGIC``): TAR's ``ustar``, then each
     sequential plugin's."""
 
-    header_checks: list[tuple[ArchiveFormat, Callable[[bytes], bool]]]
+    header_checks: Sequence[tuple[ArchiveFormat, Callable[[bytes], bool]]]
     """Self-checking first headers (``ReadBackend.HEADER_CHECKS``)."""
 
     probes: Sequence[tuple[ArchiveFormat, ContentProbe]]
