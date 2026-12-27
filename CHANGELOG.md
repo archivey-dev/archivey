@@ -17,9 +17,9 @@ line. How to write the entry: see
 
 - **Breaking:** `verify_all().ok` is `False`, and `archivey test` exits with 1, when the
   archive shows signs of damage that failed no check, such as a TAR cut between two
-  members. The new `report.damage` lists them. An intact TAR from a program that leaves
-  out the end marker fails too: from Python, ignore `ARCHIVE_EOF_MARKER_MISSING` in the
-  `DiagnosticPolicy` to accept those.
+  members or bytes after the end of the archive. The new `report.damage` lists them. An
+  intact TAR from a program that leaves out the end marker fails too: from Python,
+  ignore `ARCHIVE_EOF_MARKER_MISSING` in the `DiagnosticPolicy` to accept those.
 
 ## [0.7.0] - 2026-12-26
 

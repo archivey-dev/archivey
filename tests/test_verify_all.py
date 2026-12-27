@@ -612,11 +612,11 @@ def _twice(reader: ArchiveReader) -> object:
 def test_listing_diagnostics_are_in_the_report_whatever_ran_first(
     tmp_path: Path, before: Callable[[ArchiveReader], object]
 ) -> None:
-    # A TAR with no end-of-archive blocks: the walk reports it, and the archive still
-    # verifies. The report holds it once, whether the listing ran before the call,
+    # A TAR with no end-of-archive blocks: the walk reports it, and the archive
+    # is not ``ok``. The report holds it once, whether the listing ran before the call,
     # partly before, during it, or in an earlier verify_all().
     report = _verify_after(_no_eof_tar(tmp_path), before)
-    assert report.ok
+    assert not report.ok
     assert report.diagnostics.counts == {DiagnosticCode.ARCHIVE_EOF_MARKER_MISSING: 1}
     assert [d.code for d in report.diagnostics.retained] == [
         DiagnosticCode.ARCHIVE_EOF_MARKER_MISSING
@@ -636,7 +636,7 @@ def test_findings_at_open_are_in_the_report(tmp_path: Path, list_first: bool) ->
         if list_first:
             reader.members()
         report = reader.verify_all()
-    assert report.ok
+    assert not report.ok
     assert report.diagnostics.counts == {DiagnosticCode.ARCHIVE_TRAILING_DATA: 1}
 
 

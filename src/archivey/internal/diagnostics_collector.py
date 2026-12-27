@@ -893,7 +893,13 @@ class DiagnosticCollector:
 
         if ignored:
             return diagnostic, False
-        if code.group is DiagnosticGroup.DAMAGE:
+        if code.group is DiagnosticGroup.DAMAGE and not (
+            # A link the archive records no target for, as 7-Zip writes some Windows
+            # links: nothing is missing that the archive had.
+            code is DiagnosticCode.SYMLINK_TARGET_UNAVAILABLE
+            and member is not None
+            and member.link_target_unrecorded
+        ):
             self._first_damage.setdefault(code, diagnostic)
         if self._slots_used >= self._max_retained:
             return diagnostic, False

@@ -2615,6 +2615,10 @@ class VerifyReport:
     was opened, an earlier read's included. ``reader.diagnostics.counts`` says how many
     there were of each. A code the :class:`DiagnosticPolicy` ignores is not here.
 
+    A link that the archive records no target for
+    (``ArchiveMember.link_target_unrecorded``) is not here either: some writers store
+    Windows links that way.
+
     A sign is not proof. Some old or unusual writers leave out the end marker of a TAR,
     and then the whole archive is still there."""
 

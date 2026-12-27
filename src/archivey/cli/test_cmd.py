@@ -51,11 +51,15 @@ _UNVERIFIED_CODES = (
 )
 
 # Codes saying the archive is damaged or possibly incomplete, though no member failed.
-# ``VerifyReport.ok`` is false for them too. An unchecked digest is counted above.
+# ``VerifyReport.ok`` is false for them too. Two are judged elsewhere: an unchecked
+# digest above, and a link without a target by ``_link_needs_verification``, which fails
+# it unless the archive never recorded one.
 _DAMAGE_CODES = tuple(
     code
     for code in DiagnosticCode
-    if code.group is DiagnosticGroup.DAMAGE and code not in _UNVERIFIED_CODES
+    if code.group is DiagnosticGroup.DAMAGE
+    and code not in _UNVERIFIED_CODES
+    and code is not DiagnosticCode.SYMLINK_TARGET_UNAVAILABLE
 )
 
 
@@ -172,10 +176,6 @@ def run_test(
         counts = reader.diagnostics.counts
         not_verified = sum(counts.get(code, 0) for code in _UNVERIFIED_CODES)
         damage_signs = sum(counts.get(code, 0) for code in _DAMAGE_CODES)
-        # A link that failed above was reported while listing too: count it once.
-        damage_signs -= min(
-            links_failed, counts.get(DiagnosticCode.SYMLINK_TARGET_UNAVAILABLE, 0)
-        )
         if result.untested_dirs and members_total is None:
             # No index counted them in advance: count the skipped directories here,
             # so they show as not tested either way.

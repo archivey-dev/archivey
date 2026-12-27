@@ -423,8 +423,9 @@ diagnostic code has a `group` that says what it tells you, and the codes in
 wrong or unchecked. `report.damage` has the first diagnostic of each such code found since the
 archive was opened, and `report.ok` is `False` when there is any.
 
-A sign of damage isn't proof. Some writers leave out the end marker of a TAR, and then the whole
-archive is there but `ok` is `False`. To accept those archives, ignore the code when you open them:
+A sign of damage isn't proof. Extra bytes after the end of an archive are one too, and some writers
+leave out the end marker of a TAR, and then the whole archive is there but `ok` is `False`. To
+accept those archives, ignore the code when you open them:
 
 ```python
 from archivey import ArchiveyConfig, DiagnosticPolicy
