@@ -26,10 +26,8 @@ from archivey.exceptions import (
     CorruptionError,
     EncryptionError,
     TruncatedError,
-    UnsupportedFeatureError,
 )
 from archivey.types import CompressionAlgorithm
-from tests.streams_util import NonSeekableBytesIO
 from tests.zip_legacy_build import (
     BitWriter,
     LegacyEntry,
@@ -141,10 +139,10 @@ def test_members_decode_from_a_file(legacy_zip: tuple[Path, dict]) -> None:
     assert seen == expected
 
 
-def test_members_decode_from_a_pipe(legacy_zip: tuple[Path, dict]) -> None:
+def test_members_decode_in_a_streaming_pass(legacy_zip: tuple[Path, dict]) -> None:
     path, expected = legacy_zip
     seen = {}
-    with open_archive(NonSeekableBytesIO(path.read_bytes()), pipe=True) as reader:
+    with open_archive(path, streaming=True) as reader:
         for member, stream in reader.stream_members():
             assert stream is not None
             seen[member.name] = stream.read()
@@ -280,34 +278,16 @@ def test_an_encrypted_member_reads(entry: LegacyEntry) -> None:
         reader.read(reader.get("a.txt"))
 
 
-def test_a_pipe_reduce_member_with_a_data_descriptor_is_refused() -> None:
-    """With bit 3 the size is only after the data, and Reduce does not mark its end.
-    From a file, the central directory gives the size and the member reads."""
-    data = build_zip([reduce_entry("x", _TEXT, factor=2)], descriptor=True)
-    with (
-        open_archive(NonSeekableBytesIO(data), pipe=True) as reader,
-        pytest.raises(UnsupportedFeatureError, match="Reduce"),
-    ):
-        for _, stream in reader.stream_members():
-            assert stream is not None
-            stream.read()
-    with open_archive(io.BytesIO(data)) as reader:
-        assert reader.read(reader.get("x")) == _TEXT
-
-
-def test_a_pipe_dcl_member_with_a_data_descriptor_reads() -> None:
-    """DCL Implode marks its end, so a pipe finds where the data stops."""
+def test_members_with_data_descriptors_read() -> None:
+    """With bit 3 the sizes are only after the data, and Reduce does not mark its end:
+    the central directory gives the size."""
     entries = [
-        dcl_implode_entry("x", _TEXT, coded=True, window_bits=6),
+        reduce_entry("x", _TEXT, factor=2),
         dcl_implode_entry("y", b"second", coded=False, window_bits=4),
     ]
-    data = build_zip(entries, descriptor=True)
-    seen = {}
-    with open_archive(NonSeekableBytesIO(data), pipe=True) as reader:
-        for member, stream in reader.stream_members():
-            assert stream is not None
-            seen[member.name] = stream.read()
-    assert seen == {"x": _TEXT, "y": b"second"}
+    with open_archive(io.BytesIO(build_zip(entries, descriptor=True))) as reader:
+        assert reader.read("x") == _TEXT
+        assert reader.read("y") == b"second"
 
 
 @pytest.mark.parametrize("coded", [False, True])

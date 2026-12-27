@@ -15,6 +15,14 @@ line. How to write the entry: see
 
 ### Breaking changes
 
+- **Breaking:** ZIP and RAR archives can no longer be read from a source that cannot
+  seek. They raise `StreamNotSeekableError`, as 7z and ISO do. Copy the archive to a
+  file or an `io.BytesIO` first.
+- **Breaking:** `ArchiveMember.member_state_final` is gone. `is_current` and
+  `link_target_member` are settled when the loop over the members ends.
+- **Breaking, for plugin authors:** `CodecCall.input_runs_on` is gone, and
+  `ReaderContext.open_nested` refuses an inner ZIP or RAR with
+  `UnsupportedFeatureError`.
 - `archivey` commands: `--exclude` with a pattern that has no slash, such as `*.log` or
   `docs`, now matches in every folder. It used to match only at the top of the archive.
   Write `/docs` for only the top one. The patterns that choose members, and

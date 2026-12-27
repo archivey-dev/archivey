@@ -370,9 +370,7 @@ def test_an_interrupt_while_closing_the_walk_still_releases_the_archive(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, last_out: bool
 ) -> None:
     """Teardown is claimed once and never retried, so an interrupt in its first step
-    (closing the walk) must still run the backend and source releases. (Its first
-    step was settling the listing, which teardown no longer does: closing the reader
-    leaves ``member_state_final`` as it is.)"""
+    (closing the walk) must still run the backend and source releases."""
     reader = open_archive(_plain_zip(tmp_path), concurrent_operations=last_out)
     assert isinstance(reader, BaseArchiveReader)
     reader.members()

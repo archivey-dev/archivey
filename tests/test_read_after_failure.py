@@ -16,7 +16,6 @@ import random
 import sys
 import tarfile
 import threading
-import zipfile
 import zlib
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
@@ -347,16 +346,11 @@ def _pipe_bytes(kind: str, data: bytes) -> bytes:
     out = io.BytesIO()
     if kind == "gz":
         return gzip.compress(data)
-    if kind.startswith("tar"):
-        with tarfile.open(fileobj=out, mode="w") as tar:
-            info = tarfile.TarInfo("a")
-            info.size = len(data)
-            tar.addfile(info, io.BytesIO(data))
-        return gzip.compress(out.getvalue()) if kind == "tar.gz" else out.getvalue()
-    method = zipfile.ZIP_DEFLATED if kind == "zip deflated" else zipfile.ZIP_STORED
-    with zipfile.ZipFile(out, "w", method) as zf:
-        zf.writestr("a", data)
-    return out.getvalue()
+    with tarfile.open(fileobj=out, mode="w") as tar:
+        info = tarfile.TarInfo("a")
+        info.size = len(data)
+        tar.addfile(info, io.BytesIO(data))
+    return gzip.compress(out.getvalue()) if kind == "tar.gz" else out.getvalue()
 
 
 @contextmanager
@@ -371,7 +365,7 @@ def _one_content(kind: str, source: Any) -> Iterator[Any]:
             return  # the rest of the pipe is not asked for
 
 
-_PIPE_KINDS = ["gz", "tar", "tar.gz", "zip", "zip deflated"]
+_PIPE_KINDS = ["gz", "tar", "tar.gz"]
 
 
 @pytest.mark.parametrize("error", [TransientSourceError, BlockingIOError])

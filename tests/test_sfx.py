@@ -82,7 +82,6 @@ from tests.detection_cost_util import trailer_allowance, within_budget
 from tests.streams_util import (
     NonSeekableBytesIO,
     brotli_compressed_metablock_header,
-    open_mode,
 )
 from tests.test_detection_workspace import InstrumentedBytesIO
 
@@ -2336,18 +2335,16 @@ def _unzipsfx_archive(tmp_path: Path, payload_at: int) -> bytes:
 
 
 @requires_binary("unzipsfx", "zip")
-@pytest.mark.parametrize("source", ["file", "pipe"])
 @pytest.mark.parametrize(
     "budget", [FAST_BUDGET, BALANCED_BUDGET], ids=["fast", "default"]
 )
 def test_an_unzipsfx_self_extractor_streams_from_its_payload_offset(
-    tmp_path: Path, budget: DetectionBudget, source: str
+    tmp_path: Path, budget: DetectionBudget
 ) -> None:
     # 128 KiB is inside both scan windows.
     data = _unzipsfx_archive(tmp_path, payload_at=128 << 10)
-    src = NonSeekableBytesIO(data) if source == "pipe" else io.BytesIO(data)
     config = ArchiveyConfig(detection_budget=budget)
-    with open_archive(src, **open_mode(src, streaming=True), config=config) as reader:
+    with open_archive(io.BytesIO(data), streaming=True, config=config) as reader:
         assert reader.format_info is not None
         assert reader.format_info.payload_offset == 128 << 10
         read = {m.name: s.read() for m, s in reader.stream_members() if s is not None}
@@ -2355,31 +2352,25 @@ def test_an_unzipsfx_self_extractor_streams_from_its_payload_offset(
 
 
 @requires_binary("unzipsfx", "zip")
-@pytest.mark.parametrize("source", ["file", "pipe"])
 def test_a_self_extractor_past_the_fast_window_needs_the_default_or_a_named_format(
-    tmp_path: Path, source: str
+    tmp_path: Path,
 ) -> None:
     # 1 MiB is past FAST's 256 KiB scan and inside the default 2 MiB one.
     data = _unzipsfx_archive(tmp_path, payload_at=1 << 20)
-
-    def src() -> io.RawIOBase | io.BytesIO:
-        return NonSeekableBytesIO(data) if source == "pipe" else io.BytesIO(data)
-
     with pytest.raises(FormatDetectionError, match="executable header"):
         open_archive(
-            src(),
+            io.BytesIO(data),
             streaming=True,
-            pipe=source == "pipe",
             config=ArchiveyConfig(detection_budget=FAST_BUDGET),
         )
-    with open_archive(src(), streaming=True, pipe=source == "pipe") as reader:
+    with open_archive(io.BytesIO(data), streaming=True) as reader:
         assert reader.format_info is not None
         assert reader.format_info.payload_offset == 1 << 20
         read = {m.name: s.read() for m, s in reader.stream_members() if s is not None}
     assert read == _FILES
-    # Naming the format skips detection; the walk finds the first local header itself.
+    # Naming the format skips detection; the end record gives the payload's place.
     with open_archive(
-        src(), streaming=True, pipe=source == "pipe", format=ArchiveFormat.ZIP
+        io.BytesIO(data), streaming=True, format=ArchiveFormat.ZIP
     ) as reader:
         read = {m.name: s.read() for m, s in reader.stream_members() if s is not None}
     assert read == _FILES
@@ -2443,19 +2434,6 @@ def test_a_file_cut_inside_its_signature_is_truncated(
     with (
         pytest.raises(TruncatedError, match=expected),
         open_archive(path) as reader,
-    ):
-        list(reader.iter_members())
-
-
-@pytest.mark.parametrize("held", range(4))
-def test_a_zip_read_forward_cut_inside_its_signature_is_truncated(held: int) -> None:
-    """The forward ZIP reader, which a source that cannot seek gets, decides the same
-    way in its own scan for the first local header. (7z refuses such a source, and
-    RAR reads it through the same parser as a file.)"""
-    source = NonSeekableBytesIO(b"PK\x03\x04"[:held])
-    with (
-        pytest.raises(TruncatedError, match="ZIP archive is truncated"),
-        open_archive(source, pipe=True, format=ArchiveFormat.ZIP) as reader,
     ):
         list(reader.iter_members())
 
