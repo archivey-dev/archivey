@@ -8,6 +8,7 @@ import lzma
 import random
 import shutil
 import subprocess
+import sys
 import zlib
 from pathlib import Path
 from typing import Any
@@ -169,6 +170,73 @@ def test_given_up_output_is_refused(fmt: str, block_size: int, size: int) -> Non
         archivey.open_stream(io.BytesIO(out.getvalue()), format=fmt) as read,
     ):
         read.read()
+
+
+@pytest.mark.parametrize("last", ["compress", "finish"])
+@pytest.mark.parametrize("fail_at", [1, 2, 4])
+@pytest.mark.parametrize("step", [50_000, 250_000])
+@pytest.mark.parametrize("fmt", [*FORMATS, "gz-large"])
+def test_a_compressor_that_fails_leaves_output_that_is_refused(
+    fmt: str, step: int, fail_at: int, last: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Memory runs out when a block starts or ends, with whole blocks already out."""
+    block_size = 100_000 if fmt == "gz-large" else 50_000
+    fmt = fmt.removesuffix("-large")
+    out = io.BytesIO()
+    stream = create_stream(out, fmt, block_size=block_size)
+    encoder: Any = stream._output._encoder  # ty: ignore[unresolved-attribute]
+    make = encoder._make
+    calls = 0
+
+    def failing() -> Any:
+        nonlocal calls
+        calls += 1
+        if calls == fail_at and last == "compress":
+            raise MemoryError("stop")
+        inner = make()
+        if calls == fail_at:
+            monkeypatch.setattr(inner, "finish", raise_memory_error, raising=False)
+        return inner
+
+    def raise_memory_error() -> bytes:
+        raise MemoryError("stop")
+
+    monkeypatch.setattr(encoder, "_make", failing)
+    data = DATA[: block_size * (fail_at + 1)]
+    with pytest.raises(MemoryError, match="stop"), stream:
+        for at in range(0, len(data), step):
+            stream.write(data[at : at + step])
+    assert out.getvalue()
+    with pytest.raises(Exception):  # noqa: B017 - each library has its own
+        _whole(out.getvalue(), fmt)
+    with (
+        pytest.raises(ArchiveyError),
+        archivey.open_stream(io.BytesIO(out.getvalue()), format=fmt) as read,
+    ):
+        read.read()
+
+
+@pytest.mark.skipif(
+    not sys.platform.startswith("linux"), reason="RLIMIT_AS is enforced on Linux"
+)
+def test_one_compressor_at_a_time() -> None:
+    """Each of xz's at level 9 takes 674 MB, so two don't fit under this limit."""
+    code = """
+import io, resource
+from archivey.writing import create_stream
+with open("/proc/self/statm") as f:
+    now = int(f.read().split()[0]) * resource.getpagesize()
+limit = now + (900 << 20)
+resource.setrlimit(resource.RLIMIT_AS, (limit, limit))
+out = io.BytesIO()
+with create_stream(out, "xz", level=9, block_size=4096) as stream:
+    for _ in range(3):
+        stream.write(bytes(4096))
+"""
+    done = subprocess.run(
+        [sys.executable, "-c", code], capture_output=True, text=True, check=False
+    )
+    assert done.returncode == 0, done.stderr
 
 
 def test_tar(tmp_path: Path) -> None:
