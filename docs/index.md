@@ -88,10 +88,9 @@ place of a stream, and each stream works only until the loop moves on. A directo
 hides data in the archive is the exception: it can come with a stream of those bytes, which is
 why the loop tests `member.is_file`.
 
-A member from the loop may not be final yet: archivey can still update it once it has read further,
-for example to turn what looked like a file into a symlink in a ZIP read from a pipe.
-`member.member_state_final` is `False` until then, and stays `False` if the loop stops early.
-[Reading once](reading.md#reading-once) says when that happens and what to do about it.
+A member from the loop can still change: archivey updates it once it has read further, for example
+when a later member with the same name replaces it. Wait for the end of the loop before you rely on
+`member.is_current`. [Reading once](reading.md#reading-once) has the details.
 
 ## Extract
 

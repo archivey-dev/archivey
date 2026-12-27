@@ -252,15 +252,7 @@ def run_hash(
             can_reopen = not is_read_once(archive)
         run.read_links(can_reopen=can_reopen)
         if not run.ended_early and not selection.settled:
-            listed = reader.members_report_if_available()
-            if listed is not None and listed.error is None:
-                # Judged again on what the archive lists: the directory at the end of a
-                # ZIP read from a pipe can leave out, rename or retype what the pass saw.
-                selection = MemberSelection(patterns, exclude, exact=exact)
-                run.settle(selection.settle_from(listed, err=err))
-                run.failed |= selection.selects_nothing
-            else:
-                run.failed |= selection.report(err=err)
+            run.failed |= selection.report(err=err)
         for row in run.waiting():
             printer.write_row(row)
     return EXIT_FAIL if run.failed else EXIT_OK
@@ -471,47 +463,9 @@ class _HashRun:
             return
         self._hash(row, stream)
 
-    def settle(self, selected: Sequence[ArchiveMember]) -> None:
-        """Hold the rows to ``selected``, what the patterns select in the finished
-        listing: no row for anything else, and a failure for a file without one."""
-        read = {row.member.member_id: row for row in self._rows}
-        rows: list[_Row] = []
-        for member in selected:
-            row = read.get(member.member_id)
-            is_link = member.type is MemberType.HARDLINK
-            if is_link and member.member_id in self._links_to_symlinks:
-                continue
-            if not (member.is_file or is_link):
-                if row is not None and self.verbose:
-                    # The pass took it for a file, so it has not said this yet.
-                    print(f"skip {escape_member_name(member.name)}", file=self.err)
-                continue
-            if row is None:
-                if not member.is_current:
-                    continue
-                row = _Row(member)
-                self._fail(
-                    row,
-                    _failure(
-                        CliError(
-                            "the archive gives this file another name or type at its "
-                            "end, after the pipe had passed its data; hash it from a "
-                            "file instead"
-                        )
-                    ),
-                )
-            rows.append(row)
-        self._rows = sorted(rows, key=lambda row: row.member.member_id)
-
     def waiting(self) -> list[_Row]:
-        """The rows not printed yet, without those that a later copy replaces and those
-        that the finished listing leaves out: a ZIP read from a pipe can hold a file
-        that its directory, at the end, does not list."""
+        """The rows not printed yet, without those that a later copy replaces."""
         rows = [row for row in self._rows if row.member.is_current]
-        report = self.reader.members_report_if_available()
-        if report is not None:
-            listed = {member.member_id for member in report.members}
-            rows = [row for row in rows if row.member.member_id in listed]
         if self.ended_early:
             # A listing that stopped half-way has not said which copies are current.
             rows = list({row.member.name: row for row in rows}.values())

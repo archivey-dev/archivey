@@ -52,7 +52,7 @@ are the formats that need something the public interface does not offer:
 
 | Format | What it needs from the internal tier |
 | --- | --- |
-| ZIP | Two readers (index-first from a file, front-to-back from a pipe), passwords with a shared confirmation ladder, ZipCrypto and WinZip AES, self-extractor stubs, 7-Zip split volumes, a hand-tuned listing fast path |
+| ZIP | A walk over the local headers beside the index, for damaged archives, passwords with a shared confirmation ladder, ZipCrypto and WinZip AES, self-extractor stubs, 7-Zip split volumes, a hand-tuned listing fast path |
 | TAR | Its own walk over every compression stream, reading data through the walk, sparse files, the accelerator and its seek points |
 | 7z | Solid folders and their coder graphs, encrypted headers, AES key derivation with a cost limit, multi-volume sets, stubs |
 | RAR | An external program for data, spooling, synthetic archives, multi-volume sets with gaps, file copies inside solid archives |

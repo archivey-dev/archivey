@@ -27,7 +27,11 @@ from archivey import (
 )
 from archivey.config import ExtractionLimits
 from archivey.diagnostics import DiagnosticCode, DiagnosticPolicy
-from archivey.exceptions import DiagnosticRaisedError, LinkTargetNotFoundError
+from archivey.exceptions import (
+    DiagnosticRaisedError,
+    LinkTargetNotFoundError,
+    StreamNotSeekableError,
+)
 from archivey.internal.writing import disk
 from archivey.internal.writing.destination import _same_entry
 from archivey.writing import ArchiveWriter, create_archive
@@ -480,6 +484,19 @@ def test_reproducible_across_trees(fmt: str, tree: Path, tmp_path: Path) -> None
     assert packed[0] == packed[1]
 
 
+def _on_disk(root: Path) -> dict[str, str | bytes | None]:
+    """What each path under ``root`` holds: a link's target, a file's bytes, or ``None``
+    for a directory."""
+    return {
+        path.relative_to(root).as_posix(): os.readlink(path)
+        if path.is_symlink()
+        else None
+        if path.is_dir()
+        else path.read_bytes()
+        for path in root.rglob("*")
+    }
+
+
 @posix
 @pytest.mark.skipif(not shutil.which("tar"), reason="needs tar")
 def test_gnu_tar_unpacks_the_same_tree(tree: Path, tmp_path: Path) -> None:
@@ -490,7 +507,7 @@ def test_gnu_tar_unpacks_the_same_tree(tree: Path, tmp_path: Path) -> None:
     out = tmp_path / "out"
     out.mkdir()
     subprocess.run(["tar", "-xf", tmp_path / "x.tar", "-C", out], check=True)
-    subprocess.run(["diff", "-r", "--no-dereference", tree, out / "proj"], check=True)
+    assert _on_disk(out / "proj") == _on_disk(tree)
 
 
 # -- from another archive ---------------------------------------------------------------
@@ -588,8 +605,8 @@ def test_zip_to_tar(tmp_path: Path) -> None:
     }
     with (
         path.open("rb") as raw,
+        pytest.raises(StreamNotSeekableError),
         archivey.open_pipe(raw) as reader,
-        pytest.raises(UnsupportedFeatureError, match="from a pipe"),
     ):
         _build("tar", lambda a: a.add_members(reader))
 

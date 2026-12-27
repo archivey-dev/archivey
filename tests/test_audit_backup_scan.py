@@ -38,7 +38,6 @@ from archivey.exceptions import (
     CorruptionError,
     DiagnosticRaisedError,
     EncryptionError,
-    UnsupportedFeatureError,
 )
 from archivey.internal import detection
 from archivey.internal.hashing import crc32_digest
@@ -46,7 +45,6 @@ from archivey.internal.streams import codecs as codecs_module
 from archivey.types import CompressionAlgorithm, HashAlgorithm
 from tests import moved_formats
 from tests.conftest import requires
-from tests.streams_util import NonSeekableBytesIO
 from tests.zip_aes_fixture import build_aes_zip
 
 # --- LZMA Alone: zero runs decode as an endless stream of zero literals. -------------
@@ -264,44 +262,24 @@ def _one_member_zip(
 def _read_only_member(
     blob: bytes,
     *,
-    pipe: bool = False,
     strict: bool = False,
     policy: DiagnosticPolicy | None = None,
 ) -> bytes:
     if strict:
         policy = DiagnosticPolicy.STRICT
     config = ArchiveyConfig(diagnostic_policy=policy) if policy else ArchiveyConfig()
-    if pipe:
-        with archivey.open_archive(
-            NonSeekableBytesIO(blob), pipe=True, config=config
-        ) as ar:
-            read = []
-            for _, stream in ar.stream_members():
-                assert stream is not None
-                read.append(stream.read())
-            (data,) = read
-            # The directory, which the pass reads after the member, can still fail
-            # it; the report says.
-            assert ar.members_report().error is None
-            return data
     with archivey.open_archive(io.BytesIO(blob), config=config) as ar:
         (member,) = ar.members()
         with ar.open(member) as stream:
             return stream.read()
 
 
-def _local_header_reports(blob: bytes, *, pipe: bool) -> list[LocalHeaderContext]:
+def _local_header_reports(blob: bytes) -> list[LocalHeaderContext]:
     """What the member reported about its local header, once its data was read."""
-    source = NonSeekableBytesIO(blob) if pipe else io.BytesIO(blob)
-    with archivey.open_archive(source, pipe=pipe) as ar:
-        if pipe:
-            for _, stream in ar.stream_members():
-                assert stream is not None
-                stream.read()
-            (member,) = ar.members_report().members
-        else:
-            (member,) = ar.members()
-            ar.read(member)
+    source = io.BytesIO(blob)
+    with archivey.open_archive(source) as ar:
+        (member,) = ar.members()
+        ar.read(member)
     return [
         diagnostic.context
         for diagnostic in member.diagnostics
@@ -319,75 +297,65 @@ def _local_header_reports(blob: bytes, *, pipe: bool) -> list[LocalHeaderContext
 # case 2 reports ``MEMBER_LOCAL_CRC_USED``, which STRICT reads (2026-10-15).
 
 
-@pytest.mark.parametrize("pipe", [False, True], ids=["file", "pipe"])
-def test_local_name_in_another_codepage_still_reads(pipe: bool) -> None:
+def test_local_name_in_another_codepage_still_reads() -> None:
     # Seen in the scan: the central directory holds 0xF4 (ô in Latin-1/cp1252) and the
     # local header 0x93 (ô in cp437/cp850), both without the UTF-8 flag. Archivey takes
     # every name from the central directory, so the local copy decides nothing else.
     blob = _one_member_zip(
         b"payload", central_name=b"Patag\xf4nia.mp3", local_name=b"Patag\x93nia.mp3"
     )
-    assert _read_only_member(blob, pipe=pipe) == b"payload"
-    (context,) = _local_header_reports(blob, pipe=pipe)
+    assert _read_only_member(blob) == b"payload"
+    (context,) = _local_header_reports(blob)
     assert context.field == "name"
     assert context.local_raw_name_base64 == raw_name_to_base64(b"Patag\x93nia.mp3")
     assert context.local_crc32 is None
     with pytest.raises(DiagnosticRaisedError):
-        _read_only_member(blob, pipe=pipe, strict=True)
+        _read_only_member(blob, strict=True)
 
 
-def _directory_codes(blob: bytes, *, pipe: bool, policy: DiagnosticPolicy) -> list[str]:
+def _directory_codes(blob: bytes, *, policy: DiagnosticPolicy) -> list[str]:
     """The codes the one directory member of ``blob`` carries once a read has gone
-    through its data: ``read()`` from a file, the pass from a pipe."""
-    source = NonSeekableBytesIO(blob) if pipe else io.BytesIO(blob)
+    through its data."""
+    source = io.BytesIO(blob)
     config = ArchiveyConfig(diagnostic_policy=policy)
-    with archivey.open_archive(source, pipe=pipe, config=config) as ar:
-        if pipe:
-            for _ in ar.stream_members():
-                pass
-            report = ar.members_report()
-            assert report.error is None
-            (member,) = report.members
-        else:
-            (member,) = ar.members()
-            if member.size:
-                assert ar.read(member) == b"x" * member.size
+    with archivey.open_archive(source, config=config) as ar:
+        (member,) = ar.members()
+        if member.size:
+            assert ar.read(member) == b"x" * member.size
     assert (member.name, member.type) == ("crack/", MemberType.DIRECTORY)
     return sorted(str(diagnostic.code) for diagnostic in member.diagnostics)
 
 
 @pytest.mark.parametrize("data", [b"", b"x" * 22], ids=["empty", "with-data"])
-@pytest.mark.parametrize("pipe", [False, True], ids=["file", "pipe"])
 def test_local_name_with_a_backslash_names_a_directory_without_a_report(
-    pipe: bool, data: bytes
+    data: bytes,
 ) -> None:
     # Seen in the scan: ``crack/`` in the directory, ``crack\\`` in the local header.
     # A directory's name decides nothing its local header could change, and
-    # extraction reads no directory's data, so neither read reports it, even under
+    # extraction reads no directory's data, so it is not reported, even under
     # a policy that raises on the code, and even when ``read()`` has gone through
     # declared data.
     blob = _one_member_zip(data, central_name=b"crack/", local_name=b"crack\\")
     policy = DiagnosticPolicy(raise_on={DiagnosticCode.MEMBER_LOCAL_HEADER_DIFFERS})
-    codes = _directory_codes(blob, pipe=pipe, policy=policy)
+    codes = _directory_codes(blob, policy=policy)
     assert codes == ([] if not data else ["member_data_ignored"])
 
 
-@pytest.mark.parametrize("pipe", [False, True], ids=["file", "pipe"])
-def test_zero_central_crc_over_directory_data_reads_alike(pipe: bool) -> None:
+def test_zero_central_crc_over_directory_data_is_unchecked() -> None:
     # A directory keeps no digest when its CRC-32 field is 0, whatever the local
-    # header says: the bytes ``read()`` gives are unchecked from a file, and the pass
-    # does not count the local value against the directory's 0.
+    # header says: the bytes ``read()`` gives are unchecked and the local value does
+    # not count against the directory's 0.
     blob = _one_member_zip(b"x" * 22, central_name=b"crack/", central_crc=0)
-    codes = _directory_codes(blob, pipe=pipe, policy=DiagnosticPolicy())
+    codes = _directory_codes(blob, policy=DiagnosticPolicy())
     assert codes == ["digest_unverifiable", "member_data_ignored"]
 
 
 # The local header and the directory name different compression methods. The member
-# decodes by the local method, which sits next to the data and is the one a pipe has, so
-# a file and a pipe read the same bytes (maintainer ruling 2026-10-21: the local header
-# is the likelier to be right). It reports ``MEMBER_LOCAL_HEADER_DIFFERS``, which STRICT
-# refuses. The CRC-32 still checks the bytes. The listing keeps the directory's method,
-# as it keeps every field. unzip, 7-Zip and stdlib ``zipfile`` differ on this shape.
+# decodes by the local method, which sits next to the data (maintainer ruling
+# 2026-10-21: the local header is the likelier to be right). It reports
+# ``MEMBER_LOCAL_HEADER_DIFFERS``, which STRICT refuses. The CRC-32 still checks the
+# bytes. The listing keeps the directory's method, as it keeps every field. unzip, 7-Zip
+# and stdlib ``zipfile`` differ on this shape.
 
 _METHOD_TEXT = b"hello world " * 450
 
@@ -401,14 +369,13 @@ _METHOD_TEXT = b"hello world " * 450
         "directory-bzip2-number-over-deflate",
     ],
 )
-@pytest.mark.parametrize("pipe", [False, True], ids=["file", "pipe"])
 def test_local_method_that_differs_decodes_by_the_local_header(
-    pipe: bool, deflate: bool, central_method: int
+    deflate: bool, central_method: int
 ) -> None:
     # The body and the local header agree; only the directory names another method.
     blob = _one_member_zip(_METHOD_TEXT, deflate=deflate, central_method=central_method)
-    assert _read_only_member(blob, pipe=pipe) == _METHOD_TEXT
-    (context,) = _local_header_reports(blob, pipe=pipe)
+    assert _read_only_member(blob) == _METHOD_TEXT
+    (context,) = _local_header_reports(blob)
     assert (context.field, context.local_method, context.central_method) == (
         "method",
         8 if deflate else 0,
@@ -416,7 +383,7 @@ def test_local_method_that_differs_decodes_by_the_local_header(
     )
     assert (context.local_raw_name_base64, context.local_crc32) == (None, None)
     with pytest.raises(DiagnosticRaisedError):
-        _read_only_member(blob, pipe=pipe, strict=True)
+        _read_only_member(blob, strict=True)
 
 
 def test_the_listing_keeps_the_directory_method() -> None:
@@ -452,79 +419,50 @@ def test_a_method_difference_is_reported_once_per_member() -> None:
 
 
 @pytest.mark.parametrize("data", [b"", b"x" * 22], ids=["empty", "with-data"])
-@pytest.mark.parametrize("pipe", [False, True], ids=["file", "pipe"])
 def test_a_directory_whose_headers_name_different_methods_reports_nothing(
-    pipe: bool, data: bytes
+    data: bytes,
 ) -> None:
-    # As for the name: extraction reads no directory's data, so neither read reports
-    # it, even under a policy that raises on the code.
+    # As for the name: extraction reads no directory's data, so it is
+    # not reported, even under a policy that raises on the code.
     blob = _one_member_zip(data, central_name=b"crack/", central_method=8)
     policy = DiagnosticPolicy(raise_on={DiagnosticCode.MEMBER_LOCAL_HEADER_DIFFERS})
-    codes = _directory_codes(blob, pipe=pipe, policy=policy)
+    codes = _directory_codes(blob, policy=policy)
     assert codes == ([] if not data else ["member_data_ignored"])
 
 
-@pytest.mark.parametrize("pipe", [False, True], ids=["file", "pipe"])
-def test_a_local_method_that_does_not_fit_the_data_is_corruption(pipe: bool) -> None:
+def test_a_local_method_that_does_not_fit_the_data_is_corruption() -> None:
     # The local header says stored over a deflated body, as in the shape unzip fails
     # with exit 2: decoding by the local method gives bytes the CRC-32 refuses, or
-    # fewer than the declared size, from a file and a pipe alike.
+    # fewer than the declared size.
     blob = _one_member_zip(_METHOD_TEXT, deflate=True, local_method=0)
     with pytest.raises(CorruptionError):
-        _read_only_member(blob, pipe=pipe)
+        _read_only_member(blob)
 
 
-@pytest.mark.parametrize("pipe", [False, True], ids=["file", "pipe"])
-def test_a_method_difference_is_reported_on_a_member_that_fails_its_crc(
-    pipe: bool,
-) -> None:
-    """The directory names another method and another CRC-32. A file read reports the
-    method as it opens the member, then refuses the data on the directory's CRC-32;
-    the pass reads the data by the local header and fails the member at the end, on
-    the CRC-32 the headers disagree on. Both report the method once and raise."""
+def test_a_method_difference_is_reported_on_a_member_that_fails_its_crc() -> None:
+    """The directory names another method and another CRC-32. The open reports
+    the method, then the data is refused on the directory's CRC-32."""
     blob = _one_member_zip(_METHOD_TEXT, central_method=8, central_crc=0x1234_5678)
-    source = NonSeekableBytesIO(blob) if pipe else io.BytesIO(blob)
-    with archivey.open_archive(source, pipe=pipe) as ar:
+    source = io.BytesIO(blob)
+    with archivey.open_archive(source) as ar:
         try:
             with pytest.raises(CorruptionError, match="(?i)crc"):
-                if pipe:
-                    for _, stream in ar.stream_members():
-                        assert stream is not None
-                        stream.read()
-                else:
-                    ar.read("member.bin")
+                ar.read("member.bin")
         finally:
             counts = ar.diagnostics.counts
     assert counts[DiagnosticCode.MEMBER_LOCAL_HEADER_DIFFERS] == 1
 
 
-@pytest.mark.parametrize("pipe", [False, True], ids=["file", "pipe"])
-def test_a_method_difference_beside_an_overlapping_size_differs_by_read(
-    pipe: bool,
-) -> None:
+def test_a_method_difference_beside_an_overlapping_size_is_not_reported() -> None:
     """The directory names another method and a compressed size that runs past the
-    directory's start. A file read's overlap guard refuses the member while checking
-    its local header, before any report; the pass, which keeps no such bound, reports
-    the method and fails the member at the end on the sizes. A recorded difference
-    (DR-5a): both raise ``CorruptionError``, only the pass reports."""
+    directory's start. The overlap guard refuses the member while checking its local
+    header, before any report."""
     blob = bytearray(_one_member_zip(_METHOD_TEXT, central_method=8))
     struct.pack_into("<I", blob, blob.index(b"PK\x01\x02") + 20, len(_METHOD_TEXT) * 2)
-    source = NonSeekableBytesIO(bytes(blob)) if pipe else io.BytesIO(bytes(blob))
-    match = "bytes stored against" if pipe else "Overlapped entries"
-    with archivey.open_archive(source, pipe=pipe) as ar:
-        try:
-            with pytest.raises(CorruptionError, match=match):
-                if pipe:
-                    for _, stream in ar.stream_members():
-                        assert stream is not None
-                        stream.read()
-                else:
-                    ar.read("member.bin")
-        finally:
-            counts = ar.diagnostics.counts
-    assert counts.get(DiagnosticCode.MEMBER_LOCAL_HEADER_DIFFERS, 0) == (
-        1 if pipe else 0
-    )
+    with archivey.open_archive(io.BytesIO(bytes(blob))) as ar:
+        with pytest.raises(CorruptionError, match="Overlapped entries"):
+            ar.read("member.bin")
+        assert DiagnosticCode.MEMBER_LOCAL_HEADER_DIFFERS not in ar.diagnostics.counts
 
 
 def test_a_damaged_local_header_is_refused_before_an_unsupported_method() -> None:
@@ -539,18 +477,13 @@ def test_a_damaged_local_header_is_refused_before_an_unsupported_method() -> Non
             ar.read(member)
 
 
-def _drain_aes(blob: bytes, *, pipe: bool) -> None:
+def _drain_aes(blob: bytes) -> None:
     """Read every member of the WinZip AES ``blob`` with the right password, and
     check, whatever it raises, that no method difference was reported."""
-    source = NonSeekableBytesIO(blob) if pipe else io.BytesIO(blob)
-    with archivey.open_archive(source, pipe=pipe, password=b"pw") as ar:
+    source = io.BytesIO(blob)
+    with archivey.open_archive(source, password=b"pw") as ar:
         try:
-            if pipe:
-                for _, stream in ar.stream_members():
-                    if stream is not None:
-                        stream.read()
-            else:
-                ar.read("a.txt")
+            ar.read("a.txt")
         finally:
             counts = ar.diagnostics.counts
             assert DiagnosticCode.MEMBER_LOCAL_HEADER_DIFFERS not in counts
@@ -566,48 +499,33 @@ def _aes_record_method_offsets(blob: bytes) -> list[int]:
 
 
 @requires("cryptography")
-@pytest.mark.parametrize("pipe", [False, True], ids=["file", "pipe"])
-def test_winzip_aes_in_the_directory_only_is_corruption(pipe: bool) -> None:
+def test_winzip_aes_in_the_directory_only_is_corruption() -> None:
     """Method 99 in the directory and 8 in the local header: the AES record is the
-    directory's, so the headers disagree on the encryption and a file read refuses the
-    member. A pipe has the local header alone, which says ZipCrypto (bit 0, method 8),
-    so the AES data fails its check byte there: refused too, as a wrong password.
-    Neither reports a method difference."""
+    directory's, so the headers disagree on the encryption and the read refuses the
+    member, without a method difference reported."""
     blob = bytearray(build_aes_zip([(b"a.txt", b"h" * 22)], password=b"pw"))
     struct.pack_into("<H", blob, 8, 8)  # the local header's method
-    expected = (
-        pytest.raises(EncryptionError)
-        if pipe
-        else pytest.raises(CorruptionError, match="disagree on its encryption")
-    )
-    with expected:
-        _drain_aes(bytes(blob), pipe=pipe)
+    with pytest.raises(CorruptionError, match="disagree on its encryption"):
+        _drain_aes(bytes(blob))
 
 
 @requires("cryptography")
-@pytest.mark.parametrize("pipe", [False, True], ids=["file", "pipe"])
-def test_winzip_aes_in_the_local_header_only_is_corruption(pipe: bool) -> None:
-    """Method 99 in the local header and 8 in the directory: a file read refuses it on
-    the headers. The pass decodes by the local AES record and fails the member at the
-    end, once the directory disagrees. Both raise ``CorruptionError`` and neither
-    reports a method difference."""
+def test_winzip_aes_in_the_local_header_only_is_corruption() -> None:
+    """Method 99 in the local header and 8 in the directory: the read refuses it on
+    the headers, without a method difference reported."""
     blob = bytearray(build_aes_zip([(b"a.txt", b"h" * 22)], password=b"pw"))
     struct.pack_into("<H", blob, blob.index(b"PK\x01\x02") + 10, 8)
     with pytest.raises(CorruptionError) as caught:
-        _drain_aes(bytes(blob), pipe=pipe)
+        _drain_aes(bytes(blob))
     assert not isinstance(caught.value, EncryptionError)
 
 
 @requires("cryptography")
-@pytest.mark.parametrize("pipe", [False, True], ids=["file", "pipe"])
-def test_winzip_aes_records_naming_different_methods_are_corruption(
-    pipe: bool,
-) -> None:
+def test_winzip_aes_records_naming_different_methods_are_corruption() -> None:
     """Method 99 in both headers, but the local AES record says stored where the
-    directory's says deflate. A file read refuses the member on the records. The pass
-    decodes by the local record; both sizes are set to the deflated length, so the
-    stored "decode" of AE-2 data, which no CRC-32 checks, matches every size, and the
-    member fails at the end of the pass on the records."""
+    directory's says deflate. Both sizes are set to the deflated length, so a stored
+    "decode" of AE-2 data, which no CRC-32 checks, would match every size: the read
+    refuses the member on the records."""
     blob = bytearray(build_aes_zip([(b"a.txt", b"h" * 2000)], password=b"pw"))
     local_field, central_field = _aes_record_method_offsets(bytes(blob))
     assert struct.unpack_from("<H", blob, central_field) == (8,)
@@ -618,7 +536,7 @@ def test_winzip_aes_records_naming_different_methods_are_corruption(
     struct.pack_into("<I", blob, 22, deflated)
     struct.pack_into("<I", blob, central + 24, deflated)
     with pytest.raises(CorruptionError, match="AES compression method 0 against 8"):
-        _drain_aes(bytes(blob), pipe=pipe)
+        _drain_aes(bytes(blob))
 
 
 def _aes_zip_with_a_patched_record(
@@ -635,88 +553,66 @@ def _aes_zip_with_a_patched_record(
 
 
 @requires("cryptography")
-@pytest.mark.parametrize("pipe", [False, True], ids=["file", "pipe"])
 @pytest.mark.parametrize(
-    ("build", "offset", "value", "differ", "pipe_error"),
+    ("build", "offset", "value", "differ"),
     [
-        # A local key length the right password does not fit: refused mid-pass.
-        ({}, 4, 1, "AES key strength 1 against 3", EncryptionError),
-        ({"strength": 1}, 4, 3, "AES key strength 3 against 1", EncryptionError),
-        # AE-1 checks a CRC-32 that AE-2 data leaves at 0: refused mid-pass.
-        ({}, 0, 1, "AE-1 against AE-2", "Digest mismatch for .crc32."),
-        # AE-2 checks no CRC-32, so the pass reads the data and refuses the member at
-        # its end, on the records.
-        ({"vendor_version": 1}, 0, 2, "AE-2 against AE-1", "AE-2 against AE-1"),
+        ({}, 4, 1, "AES key strength 1 against 3"),
+        ({"strength": 1}, 4, 3, "AES key strength 3 against 1"),
+        ({}, 0, 1, "AE-1 against AE-2"),
+        ({"vendor_version": 1}, 0, 2, "AE-2 against AE-1"),
     ],
     ids=["strength-1-over-3", "strength-3-over-1", "ae1-over-ae2", "ae2-over-ae1"],
 )
 def test_winzip_aes_records_that_differ_in_any_field_are_corruption(
-    pipe: bool,
     build: dict[str, int],
     offset: int,
     value: int,
     differ: str,
-    pipe_error: str | type[Exception],
 ) -> None:
     """Method 99 in both headers and the same real method, but another AES version
-    or strength in the local record. A file read decodes by the central record and
-    the pass by the local one, so a file read refuses the member on the records,
-    naming the field; the pass refuses it too, mid-pass or at its end."""
+    or strength in the local record: the read refuses the member on the records,
+    naming the field."""
     blob = _aes_zip_with_a_patched_record(
         offset=offset, value=value, size=2 if offset == 0 else 1, **build
     )
-    expected: type[Exception] = CorruptionError
-    match = differ
-    if pipe and isinstance(pipe_error, type):
-        expected, match = pipe_error, "Wrong password"
-    elif pipe:
-        match = pipe_error
-    with pytest.raises(expected, match=match):
-        _drain_aes(blob, pipe=pipe)
+    with pytest.raises(CorruptionError, match=differ):
+        _drain_aes(blob)
 
 
 @requires("cryptography")
-@pytest.mark.parametrize("pipe", [False, True], ids=["file", "pipe"])
 @pytest.mark.parametrize(
     ("offset", "value", "central"),
     [(-4, 0x9902, False), (4, 7, False), (-4, 0x9902, True)],
     ids=["local-tag", "local-strength", "central-tag"],
 )
 def test_a_missing_winzip_aes_record_is_named(
-    pipe: bool, offset: int, value: int, central: bool
+    offset: int, value: int, central: bool
 ) -> None:
     """Method 99 in both headers, but one side's 0x9901 record is absent (another
-    tag) or unparseable (strength 7). A file read names the side that lacks it; a
-    pipe, which decodes by the local record, refuses a missing local one as
-    unsupported before the directory arrives, and names a missing central one at
-    the end of the pass."""
+    tag) or unparseable (strength 7). The error names the side that lacks it."""
     blob = _aes_zip_with_a_patched_record(
         offset=offset, value=value, size=2 if offset == -4 else 1, central=central
     )
     side = "the directory" if central else "the local header"
-    expected: type[Exception] = CorruptionError
     match = f"{side} holds no valid WinZip AES record"
-    if pipe and not central:
-        expected, match = UnsupportedFeatureError, "without a valid WinZip AES"
-    with pytest.raises(expected, match=match) as caught:
-        _drain_aes(blob, pipe=pipe)
+    with pytest.raises(CorruptionError, match=match) as caught:
+        _drain_aes(blob)
     assert "None" not in str(caught.value)
 
 
-@pytest.mark.parametrize("pipe", [False, True], ids=["file", "pipe"])
-def test_zero_central_crc_with_a_right_local_crc_reads(pipe: bool) -> None:
+def test_zero_central_crc_with_a_right_local_crc_reads() -> None:
     # Every .air package in the scan (6) stores ``META-INF/AIR/hash`` this way: the
     # packager writes the 32-byte hash after the central entry was made.
     blob = _one_member_zip(b"h" * 32, central_name=b"META-INF/AIR/hash", central_crc=0)
-    assert _read_only_member(blob, pipe=pipe) == b"h" * 32
-    (context,) = _local_header_reports(blob, pipe=pipe)
+    assert _read_only_member(blob) == b"h" * 32
+    (context,) = _local_header_reports(blob)
     assert (context.field, context.local_crc32) == ("crc32", zlib.crc32(b"h" * 32))
     assert context.local_raw_name_base64 is None
     # The data is still checked, against the local value, so STRICT reads it; only a
     # policy that raises on the code itself refuses it.
-    assert _read_only_member(blob, pipe=pipe, strict=True) == b"h" * 32
+    assert _read_only_member(blob, strict=True) == b"h" * 32
     with pytest.raises(DiagnosticRaisedError):
-        _read_only_member(blob, pipe=pipe, policy=DiagnosticPolicy.PEDANTIC)
+        _read_only_member(blob, policy=DiagnosticPolicy.PEDANTIC)
 
 
 def test_zero_central_crc_reports_the_local_crc_as_the_digest() -> None:
@@ -729,47 +625,38 @@ def test_zero_central_crc_reports_the_local_crc_as_the_digest() -> None:
     assert counts[DiagnosticCode.MEMBER_LOCAL_CRC_USED] == 1
 
 
-@pytest.mark.parametrize("pipe", [False, True], ids=["file", "pipe"])
-def test_zero_central_crc_with_a_wrong_local_crc_is_still_corruption(
-    pipe: bool,
-) -> None:
+def test_zero_central_crc_with_a_wrong_local_crc_is_still_corruption() -> None:
     # The local value stands in for the directory's 0; the data is still checked.
     blob = bytearray(
         _one_member_zip(b"h" * 32, central_name=b"META-INF/AIR/hash", central_crc=0)
     )
     blob[14] ^= 0xFF  # the local header's CRC-32
     with pytest.raises(CorruptionError):
-        _read_only_member(bytes(blob), pipe=pipe)
+        _read_only_member(bytes(blob))
 
 
-@pytest.mark.parametrize("pipe", [False, True], ids=["file", "pipe"])
-def test_zero_crc_in_both_headers_over_data_is_still_corruption(pipe: bool) -> None:
+def test_zero_crc_in_both_headers_over_data_is_still_corruption() -> None:
     # Nothing stands in: both copies say 0 and the data's CRC-32 is not 0.
     blob = bytearray(
         _one_member_zip(b"h" * 32, central_name=b"META-INF/AIR/hash", central_crc=0)
     )
     blob[14:18] = b"\0\0\0\0"
     with pytest.raises(CorruptionError):
-        _read_only_member(bytes(blob), pipe=pipe)
+        _read_only_member(bytes(blob))
 
 
 @requires("cryptography")
-@pytest.mark.parametrize("pipe", [False, True], ids=["file", "pipe"])
-def test_ae2_zero_central_crc_ignores_a_local_crc(pipe: bool) -> None:
+def test_ae2_zero_central_crc_ignores_a_local_crc() -> None:
     """AE-2 stores CRC-32 0 by design and its HMAC checks the data, so a non-zero
-    local CRC-32 stands in for nothing: no digest and no report, from a file or a pipe."""
+    local CRC-32 stands in for nothing: no digest and no report."""
     blob = bytearray(build_aes_zip([(b"a.txt", b"h" * 22)], password=b"pw"))
     assert blob[14:18] == b"\0\0\0\0"  # the local header's CRC-32
     blob[14:18] = struct.pack("<I", zlib.crc32(b"h" * 22))
     config = ArchiveyConfig(diagnostic_policy=DiagnosticPolicy.STRICT)
-    source = NonSeekableBytesIO(bytes(blob)) if pipe else io.BytesIO(bytes(blob))
-    with archivey.open_archive(source, pipe=pipe, password="pw", config=config) as ar:
-        if pipe:
-            read = [stream.read() for _, stream in ar.stream_members() if stream]
-            (member,) = ar.members_report().members
-        else:
-            (member,) = ar.members()
-            read = [ar.read(member)]
+    source = io.BytesIO(bytes(blob))
+    with archivey.open_archive(source, password="pw", config=config) as ar:
+        (member,) = ar.members()
+        read = [ar.read(member)]
         counts = ar.diagnostics.counts
     assert read == [b"h" * 22]
     assert member.hashes == {}
@@ -779,12 +666,11 @@ def test_ae2_zero_central_crc_ignores_a_local_crc(pipe: bool) -> None:
 # Case 3 stays refused: the declared size is the bound that stops decoding (DR-9a).
 
 
-@pytest.mark.parametrize("pipe", [False, True], ids=["file", "pipe"])
-def test_understated_size_with_a_matching_crc_is_refused(pipe: bool) -> None:
+def test_understated_size_with_a_matching_crc_is_refused() -> None:
     # Seen in the scan: 12 deflated MP3s in one archive (two copies), each declaring
     # about 3.5% less than it decodes to; the CRC covers the full output. unzip
     # ignores the size and passes; 7-Zip fails.
     data = bytes(range(256)) * 400
     blob = _one_member_zip(data, declared_size=len(data) * 965 // 1000, deflate=True)
     with pytest.raises(CorruptionError, match="exceeds its declared size"):
-        _read_only_member(blob, pipe=pipe)
+        _read_only_member(blob)

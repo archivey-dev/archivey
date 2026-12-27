@@ -286,9 +286,7 @@ check a newer run before assuming a later release still fails.
     correctly.
   - An input of 32 KiB that expands to about 64 KiB segfaults the interpreter.
   - `Deflater` output differs from CPython's from byte 129, and CPython's `Inflater`
-    refuses it with error -3. That is the `CorruptionError … error code is -3` in
-    `tests/test_zip_walk_codec_end.py::test_a_codec_member_ends_where_its_codec_ends[signed-deflate64]`
-    and `[unsigned-deflate64]`, whose fixtures the test compresses with `Deflater`.
+    refuses it with error -3.
   - 1,000,000 bytes of one 44-byte line repeated, passed to one `Deflater.deflate`
     call, segfault the interpreter; 900,000 bytes do not. 1,000,000 zero bytes or
     random bytes do not either.

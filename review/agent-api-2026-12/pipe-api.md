@@ -87,7 +87,7 @@ every surviving occurrence keeps its ID and no ID is reused for another
 occurrence. A name, report position or largest ID cannot identify the winner.
 
 Reproduce the following with the existing `_Hand` fixture builder in
-[tests/test_zip_pipe.py](../../tests/test_zip_pipe.py). Combine its unlisted
+tests/test_zip_pipe.py (removed with ZIP from a pipe in 0.8.0). Combine its unlisted
 entry and reverse-directory cases. In physical order add `dup` with bytes
 `first`, `omitted` with bytes `ignore`, and `dup` with bytes `second`.
 Finish with `hand.directory(2, 0)`. Capture the integer **at yield time**,

@@ -814,7 +814,6 @@ def codec_call(
         restart=params.restart,
         method_id=params.method_id,
         method_flags=params.method_flags,
-        input_runs_on=params.input_runs_on,
         _speedups=speedups,
         _reopen_input=reopen_input,
     )

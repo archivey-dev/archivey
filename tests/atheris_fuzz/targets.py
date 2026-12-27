@@ -88,7 +88,7 @@ from tests.atheris_fuzz.seeds import (
     zstd_seeds,
 )
 from tests.detection_cost_util import within_budget
-from tests.streams_util import NonSeekableBytesIO
+from tests.streams_util import NonSeekableBytesIO, open_mode
 
 # 64 MiB, not the 2 GiB default. A mutated 7z or ZIP can declare a dictionary of
 # that default, and the read below would reserve it. Real seeds in this harness
@@ -195,12 +195,16 @@ def detect_format_one(data: bytes) -> None:
 def zip_open_one(data: bytes) -> None:
     """ZIP open → list a few members → bounded ``open``/``read`` (native codec/AES).
 
-    The second open is a pipe. That selects the forward reader, which walks local
-    headers and data descriptors instead of the central directory.
+    The second open is a ``streaming=True`` pass over the same bytes. The third cuts
+    the end record off, so the members are listed by the walk over the local headers and
+    data descriptors.
     """
     fixed = fixup_zip_local_and_cd_crc(data)
     _zip_seekable(fixed)
-    _zip_forward(fixed)
+    _zip_streaming(fixed)
+    end = fixed.rfind(b"PK\x01\x02")
+    if end > 0:
+        _zip_seekable(fixed[:end])
 
 
 def _zip_seekable(data: bytes) -> None:
@@ -218,10 +222,10 @@ def _zip_seekable(data: bytes) -> None:
         return
 
 
-def _zip_forward(data: bytes) -> None:
+def _zip_streaming(data: bytes) -> None:
     try:
         with open_archive(
-            NonSeekableBytesIO(data),
+            io.BytesIO(data),
             format=ArchiveFormat.ZIP,
             streaming=True,
             config=_FUZZ_CONFIG,
@@ -515,10 +519,8 @@ def _exercise_hit_validators(data: bytes) -> None:
         validate_sevenzip_signature_header(peek_more, remaining)
 
 
-# Containers that can be read from a pipe. 7z, RAR and ISO refuse one.
-_PIPE_CONTAINERS = frozenset(
-    {ContainerFormat.ZIP, ContainerFormat.TAR, ContainerFormat.RAW_STREAM}
-)
+# Containers that can be read from a pipe. ZIP, 7z, RAR and ISO refuse one.
+_PIPE_CONTAINERS = frozenset({ContainerFormat.TAR, ContainerFormat.RAW_STREAM})
 
 
 def open_detected_one(data: bytes) -> None:
@@ -581,7 +583,7 @@ def _open_sampled(
         with open_archive(
             source,
             format=format,
-            streaming=streaming,
+            **open_mode(source, streaming=streaming),
             config=config,
             password=password,
         ) as arc:
@@ -936,7 +938,7 @@ def iter_target_specs() -> list[dict]:
             "fn": zip_open_one,
             "seeds": zip_seeds,
             "fixup": None,  # CRC fixup applied inside zip_open_one
-            # Seekable and pipe opens both decode members. A spin there has to
+            # Every open decodes members. A spin there has to
             # die inside the slice, the same as the other read targets.
             "per_input_timeout": stream_timeout,
         },

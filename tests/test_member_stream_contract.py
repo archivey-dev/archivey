@@ -46,7 +46,6 @@ from tests.conftest import (
     requires,
     requires_for,
     requires_zstd,
-    unrar_reads_from_pipes,
 )
 from tests.corruption_util import raises_corruption_not_truncation
 from tests.sample_archives import (
@@ -1029,13 +1028,9 @@ def _nested_params() -> list:
     return params
 
 
-# Formats open_archive() reads from a non-seekable source (streaming=True only); RAR
-# with RARLAB unrar 7.00 or later.
-_STREAMS_FROM_PIPE = (
-    frozenset(k for k in FORMAT_KEYS if k.startswith("tar"))
-    | {"zip"}
-    | set(_BY_ID["single-file"].formats)
-    | ({"rar"} if unrar_reads_from_pipes() else set())
+# Formats open_archive() reads from a non-seekable source (streaming=True only).
+_STREAMS_FROM_PIPE = frozenset(k for k in FORMAT_KEYS if k.startswith("tar")) | set(
+    _BY_ID["single-file"].formats
 )
 
 
@@ -1367,7 +1362,9 @@ def test_stream_members_do_not_nest_archive_streams(tmp_path: Path) -> None:
             if not member.is_file or stream is None:
                 continue
             assert isinstance(stream, ArchiveStreamImpl)
-            assert stream.read() == b"payload"
+            # In two reads: a first read of the whole small member opens nothing
+            # (``SmallMemberStream``).
+            assert stream.read(3) + stream.read() == b"payload"
             inner = stream._inner
             assert inner is not None
             assert not isinstance(inner, ArchiveStreamImpl)
@@ -1392,11 +1389,14 @@ def _three_file_archives(tmp_path: Path) -> list[Path]:
     return [zip_path, tar_path]
 
 
-@pytest.mark.parametrize("operation", ["stream_members", "extract_all"])
-def test_each_member_read_builds_one_archive_stream(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, operation: str
+@pytest.mark.parametrize(
+    ("operation", "streams"), [("in pieces", 3), ("whole", 0), ("extract_all", 0)]
+)
+def test_each_member_read_builds_at_most_one_archive_stream(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, operation: str, streams: int
 ) -> None:
-    """A member is served by one ``ArchiveStreamImpl``, built once.
+    """A member is served by one ``ArchiveStreamImpl``, built once, or by none when a
+    first read asks for all of a small member (``SmallMemberStream``).
 
     The lazy handle a pass hands out takes over what ``_open_member`` opened
     (``MemberStreamParts``), rather than building a second handle around it and
@@ -1415,9 +1415,10 @@ def test_each_member_read_builds_one_archive_stream(
         with open_archive(path) as ar:
             ar.members()
             monkeypatch.setattr(ArchiveStreamImpl, "__init__", counting_init)
-            if operation == "stream_members":
+            if operation != "extract_all":
+                size = -1 if operation == "whole" else 1
                 read = [
-                    stream.read()
+                    stream.read(size)
                     for member, stream in ar.stream_members()
                     if member.is_file and stream is not None
                 ]
@@ -1425,7 +1426,7 @@ def test_each_member_read_builds_one_archive_stream(
             else:
                 ar.extract_all(tmp_path / f"out-{path.suffix[1:]}")
             monkeypatch.undo()
-        assert len(built) == 3, path.name
+        assert len(built) == streams, path.name
         built.clear()
 
 
