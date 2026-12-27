@@ -13,16 +13,37 @@ line. How to write the entry: see
 
 ## [Unreleased]
 
+### Breaking changes
+
+- `archivey` commands: `--exclude` with a pattern that has no slash, such as `*.log` or
+  `docs`, now matches in every folder. It used to match only at the top of the archive.
+  Write `/docs` for only the top one. The patterns that choose members, and
+  `match_glob()`, did not change.
+
 ### Added
 
 - `archivey extract --json` and `archivey test --json` print an object for each member,
   with what happened to it and where it was written, and then a summary.
-- Every command reads the archive from stdin when its name is `-`, not only `cat` and
-  `hash`. A single compressed file from stdin that stores no name is called `data`,
-  where `hash` and `cat` called it `<stdin>.uncompressed`.
+- Every command that reads an archive takes it from stdin when its name is `-`, not only
+  `cat` and `hash`. A single compressed file from stdin that stores no name is called
+  `data`, where `hash` and `cat` called it `<stdin>.uncompressed`.
+- Archivey writes archives: ZIP, and TAR plain or with gzip, bzip2, xz or zstd. The new
+  module `archivey.writing` is experimental, so its names can still change.
+  `create_archive()` packs files, folders, bytes and streams, and copies the members of
+  an archive you are reading. `create_stream()` compresses one file. A write that fails
+  leaves no file behind. See [Writing archives](docs/writing.md).
+- `archivey create` packs files and folders, and `archivey convert` writes an archive
+  again in another format.
+- `ArchiveReader.read(member, max_bytes=...)` raises `ResourceLimitError` for a member
+  that holds more, instead of reading it all into memory. It never returns part of a
+  member.
 - `archivey.open_pipe(source)` reads an archive from a pipe, a socket or any other
   source that cannot seek, once and from start to end. It replaces
   `open_archive(source, pipe=True)` and reads the same way.
+- New for formats that a package or a program adds: `ReaderContext.inflate()`,
+  `ReaderSource.file_offset()`, `first_nonzero(archive_end=)`,
+  `ForwardStream.take_watched()`, `CodecHandler.checks_before_output`, and an `inflate`
+  argument for a `refines` check. `archivey.formats.API_VERSION` is now `(1, 1)`.
 
 ### Deprecated
 

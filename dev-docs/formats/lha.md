@@ -178,9 +178,9 @@ The scan is archivey's, not the package's: the row for LHA in core's hint table
 (`internal/format_table.py`, `behind_stub` and `stub_validator`) turns it on, so a
 self-extractor is recognised the same with the package and without it. The format API
 gives a reader no start offset: `IndexedReaderAdapter` hands it the archive as its whole
-source (`ReadBackend.open_read`'s promise), and the reader asks `sfx.file_offset` where
-that starts for the offsets in its messages. A manifest cannot declare a stub scan, and
-an outside plugin's format still refuses an offset.
+source (`ReadBackend.open_read`'s promise), and the reader asks
+`ReaderSource.file_offset` where that starts for the offsets in its messages. A manifest
+cannot declare a stub scan, and an outside plugin's format still refuses an offset.
 
 ### 2.2 Open and list
 
