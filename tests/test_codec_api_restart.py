@@ -10,13 +10,14 @@ from __future__ import annotations
 
 import io
 import pickle
+import tarfile
 from collections.abc import Callable, Iterator
 from typing import ClassVar
 
 import pytest
 
-from archivey import ArchiveyUsageError, open_stream
-from archivey.exceptions import PluginError
+from archivey import ArchiveFormat, ArchiveyUsageError, open_archive, open_stream
+from archivey.exceptions import PluginError, TruncatedError
 from archivey.formats import (
     BlockStart,
     CodecCall,
@@ -26,7 +27,8 @@ from archivey.formats import (
     register_codec,
 )
 from archivey.internal.format_adapter import registration_scope
-from archivey.types import StreamFormat
+from archivey.internal.salvage_segments import counts_exactly
+from archivey.types import StreamFormat, Verification
 from tests.memory_util import traced_peak
 
 _MAGIC = b"BLK1"
@@ -253,6 +255,54 @@ def test_the_good_bytes_before_damage_come_back_once_or_by_a_second_decode(
                 got += chunk
     assert got == b"goodmore"
     assert len(BlockHandler.calls) == decoders
+
+
+class _ChecksAtTheEndHandler(BlockHandler):
+    checks_content = True
+
+
+class _ChecksBlocksHandler(_ChecksAtTheEndHandler):
+    checks_before_output = True
+
+
+@pytest.mark.parametrize("handler", [_ChecksAtTheEndHandler, _ChecksBlocksHandler])
+def test_what_a_codec_checked_before_it_returned_it_is_verified(
+    handler: type[CodecHandler],
+) -> None:
+    """A member of a TAR in the codec's stream, cut inside its second member: only the
+    codec that checks each block first has verified the member by then. A salvage
+    search trusts such a codec's offsets after damage too."""
+    tar = io.BytesIO()
+    with tarfile.open(fileobj=tar, mode="w") as made:
+        for name in ("a", "b"):
+            info = tarfile.TarInfo(name)
+            info.size = 600
+            made.addfile(info, io.BytesIO(name.encode() * 600))
+    data = tar.getvalue()
+    raw = blk_compress(*(data[i : i + 200] for i in range(0, len(data), 200)))[:2500]
+    checked = handler.checks_before_output
+    with registration_scope():
+        register_codec(handler)
+        with open_archive(
+            io.BytesIO(raw), format=ArchiveFormat("tar", "blk")
+        ) as archive:
+            report = archive.members_report()
+            assert isinstance(report.error, TruncatedError)
+            member = report.members[0]
+            assert archive.read(member) == b"a" * 600
+            assert (member.verified is Verification.CHECKSUM) is checked
+        assert counts_exactly(StreamFormat("blk")) is checked
+
+
+def test_a_codec_that_checks_first_has_to_say_it_checks() -> None:
+    class Contradicts(BlockHandler):
+        checks_before_output = True
+
+    with (
+        registration_scope(),
+        pytest.raises(ArchiveyUsageError, match="needs checks_content = True"),
+    ):
+        register_codec(Contradicts)
 
 
 class _Opaque:

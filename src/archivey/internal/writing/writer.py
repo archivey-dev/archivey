@@ -20,7 +20,7 @@ from archivey.exceptions import (
     _UsageValueError,
 )
 from archivey.internal.arg_checks import describe_value
-from archivey.internal.writing.names import encode_name
+from archivey.internal.writing.names import encode_name, unsafe_name
 from archivey.terminal import quoted
 from archivey.types import MemberType
 
@@ -95,11 +95,15 @@ class MemberWriter:
         *,
         reproducible: bool,
         report_dropped: Callable[[ArchiveMember, tuple[str, ...]], None],
+        report_name: Callable[[ArchiveMember, str | None, MemberType | None], None],
     ) -> None:
         self.backend = backend
         self.output = output
         self._time = reproducible_time() if reproducible else None
         self._report_dropped = report_dropped
+        #: Gets why a name that is kept anyway is unsafe, and the type of an earlier
+        #: member it repeats.
+        self._report_name = report_name
         #: By the bytes a name is stored as: two strings can give the same.
         self._types: dict[bytes, MemberType] = {}
         self._lock = threading.Lock()
@@ -162,12 +166,14 @@ class MemberWriter:
         compression: CompressionAlgorithm | None,
         level: object,
         call: str,
+        names_from_archive: bool = False,
+        size_error: Callable[[str], Exception] = _UsageValueError,
     ) -> None:
         """Write one member. ``size`` is ``None`` when it is not known."""
         with self:
             self.check_open()
             key = _key(member.name)
-            if key in self._types:
+            if not names_from_archive and key in self._types:
                 raise _UsageValueError(
                     f"{call} got the name {quoted(member.name)} a second time."
                 )
@@ -180,21 +186,31 @@ class MemberWriter:
             if (
                 member.type is MemberType.HARDLINK
                 and self._types.get(_key(member.link_target or "", what="link target"))
-                is not MemberType.FILE
+                # An earlier hard link is one more name of a file.
+                not in (MemberType.FILE, MemberType.HARDLINK)
             ):
-                raise _UsageValueError(
+                text = (
                     f"The hard link {quoted(member.name)} must point at a file added "
                     f"before it, and {quoted(member.link_target or '')} is not one."
                 )
+                if names_from_archive:  # A defect of the source, not of the call.
+                    raise UnsupportedFeatureError(text, member_name=member.name)
+                raise _UsageValueError(text)
             if self._time is not None:
                 member = _reproducible(member, self._time)
             # The first piece is read before the header is written, so that a source
             # that cannot be read at all costs only its own member.
             held = next(chunks, b"")
             if size is not None:
-                _check_size(member.name, len(held), size)
+                _check_size(member.name, len(held), size, size_error)
                 if not held and size:
-                    raise _short(member.name, 0, size)
+                    raise _short(member.name, 0, size, size_error)
+            if names_from_archive:
+                unsafe, earlier = unsafe_name(member.name), self._types.get(key)
+                if earlier is MemberType.DIRECTORY and member.type is earlier:
+                    earlier = None  # Every reader makes one folder of the two.
+                if unsafe is not None or earlier is not None:
+                    self._report_name(member, unsafe, earlier)
             dropped = self.backend.dropped(member)
             if dropped:
                 self._report_dropped(member, dropped)
@@ -202,7 +218,7 @@ class MemberWriter:
             try:
                 self.backend.begin(member, size, compression=compression, level=level)
                 begun = True
-                self._write_data(member, held, chunks, size)
+                self._write_data(member, held, chunks, size, size_error)
             except BaseException as exc:
                 if begun or self.output.taken != self._boundary:
                     self._fail(exc)
@@ -216,6 +232,7 @@ class MemberWriter:
         held: bytes,
         chunks: Iterator[bytes],
         size: int | None,
+        size_error: Callable[[str], Exception],
     ) -> None:
         done = 0
         # One piece is always held back. A source that checks itself does so at its end,
@@ -225,11 +242,11 @@ class MemberWriter:
             # Checked before the held piece goes out: a member that gives too much must
             # not be left complete either.
             if size is not None:
-                _check_size(member.name, done + len(chunk), size)
+                _check_size(member.name, done + len(chunk), size, size_error)
             self.backend.data(held)
             held = chunk
         if size is not None and done + len(held) != size:
-            raise _short(member.name, done + len(held), size)
+            raise _short(member.name, done + len(held), size, size_error)
         if held:
             self.backend.data(held)
         self.backend.end()
@@ -285,17 +302,17 @@ def _nul_refusal(member: ArchiveMember) -> str | None:
     return None
 
 
-def _check_size(name: str, got: int, size: int) -> None:
+def _check_size(
+    name: str, got: int, size: int, error: Callable[[str], Exception]
+) -> None:
     if got > size:
-        raise _UsageValueError(
-            f"{quoted(name)} has more than the {size} bytes announced for it."
-        )
+        raise error(f"{quoted(name)} has more than the {size} bytes announced for it.")
 
 
-def _short(name: str, got: int, size: int) -> Exception:
-    return _UsageValueError(
-        f"{quoted(name)} ended after {got} of the {size} bytes announced."
-    )
+def _short(
+    name: str, got: int, size: int, error: Callable[[str], Exception]
+) -> Exception:
+    return error(f"{quoted(name)} ended after {got} of the {size} bytes announced.")
 
 
 def _reproducible(member: ArchiveMember, moment: datetime) -> ArchiveMember:

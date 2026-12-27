@@ -248,6 +248,9 @@ value archivey.DiagnosticCode.MEMBER_NAME_DUPLICATE = 'member_name_duplicate'
 value archivey.DiagnosticCode.MEMBER_NAME_DUPLICATE_UNEXPECTED = 'member_name_duplicate_unexpected'
 value archivey.DiagnosticCode.SOURCE_CHANGE_UNDETECTABLE = 'source_change_undetectable'
 value archivey.DiagnosticCode.MEMBER_PATH_REFUSED = 'member_path_refused'
+value archivey.DiagnosticCode.MEMBER_NOT_WRITTEN = 'member_not_written'
+value archivey.DiagnosticCode.MEMBER_SOURCE_GREW = 'member_source_grew'
+value archivey.DiagnosticCode.MEMBER_NAME_UNSAFE = 'member_name_unsafe'
 value archivey.DiagnosticCode.MEMBER_METADATA_DROPPED = 'member_metadata_dropped'
 value archivey.DiagnosticCode.MEMBER_READERS_DISAGREE = 'member_readers_disagree'
 value archivey.DiagnosticCode.MEMBER_FOUND_BY_SCAN = 'member_found_by_scan'
@@ -932,6 +935,12 @@ code-literal archivey.diagnostics.DiagnosticCodeStr 'detection_decoder_limited'
 code-literal archivey.diagnostics.DiagnosticCodeStr 'detection-decoder-limited'
 code-literal archivey.diagnostics.DiagnosticCodeStr 'member_path_refused'
 code-literal archivey.diagnostics.DiagnosticCodeStr 'member-path-refused'
+code-literal archivey.diagnostics.DiagnosticCodeStr 'member_not_written'
+code-literal archivey.diagnostics.DiagnosticCodeStr 'member-not-written'
+code-literal archivey.diagnostics.DiagnosticCodeStr 'member_source_grew'
+code-literal archivey.diagnostics.DiagnosticCodeStr 'member-source-grew'
+code-literal archivey.diagnostics.DiagnosticCodeStr 'member_name_unsafe'
+code-literal archivey.diagnostics.DiagnosticCodeStr 'member-name-unsafe'
 code-literal archivey.diagnostics.DiagnosticCodeStr 'member_metadata_dropped'
 code-literal archivey.diagnostics.DiagnosticCodeStr 'member-metadata-dropped'
 code-literal archivey.diagnostics.DiagnosticCodeStr 'member_found_by_scan'
@@ -944,7 +953,7 @@ code-literal archivey.diagnostics.DiagnosticCodeStr 'member_name_unknown'
 code-literal archivey.diagnostics.DiagnosticCodeStr 'member-name-unknown'
 code-literal archivey.diagnostics.DiagnosticCodeStr 'member_hidden'
 code-literal archivey.diagnostics.DiagnosticCodeStr 'member-hidden'
-alias archivey.diagnostics.DiagnosticContext = NameNormalizationContext | NameEncodingContext | MemberNameControlsContext | UnusedArgumentContext | EmptyArchiveContext | UnconfirmedFormatContext | FormatConflictContext | DetectionDecoderLimitContext | ScanRaceContext | ArchiveEofContext | ArchiveStructureContext | UnlistedDataContext | UnreadSessionContext | MemberTimestampContext | MemberHeaderDamageContext | MemberHeaderRecordContext | SymlinkTargetContext | DigestContext | DirectoryDataContext | LinkDataContext | HeaderAmbiguityContext | EncryptedVerificationContext | SeekIndexContext | SeekTableThinnedContext | StreamRewindContext | SolidReopenContext | SelectorUnmatchedContext | SpecialFileDataContext | LocalHeaderContext | OffsetWrapContext | SizeWrapContext | UnknownMemberTypeContext | SourceChangeContext | PathRefusedContext | MemberMetadataDroppedContext | NameDuplicateContext | UnexpectedNameDuplicateContext | ReaderDisagreementContext | SalvageScanContext | RegionSkippedContext | SalvageUnavailableContext
+alias archivey.diagnostics.DiagnosticContext = NameNormalizationContext | NameEncodingContext | MemberNameControlsContext | UnusedArgumentContext | EmptyArchiveContext | UnconfirmedFormatContext | FormatConflictContext | DetectionDecoderLimitContext | ScanRaceContext | ArchiveEofContext | ArchiveStructureContext | UnlistedDataContext | UnreadSessionContext | MemberTimestampContext | MemberHeaderDamageContext | MemberHeaderRecordContext | SymlinkTargetContext | DigestContext | DirectoryDataContext | LinkDataContext | HeaderAmbiguityContext | EncryptedVerificationContext | SeekIndexContext | SeekTableThinnedContext | StreamRewindContext | SolidReopenContext | SelectorUnmatchedContext | SpecialFileDataContext | LocalHeaderContext | OffsetWrapContext | SizeWrapContext | UnknownMemberTypeContext | SourceChangeContext | PathRefusedContext | MemberNotWrittenContext | MemberSourceGrewContext | MemberNameUnsafeContext | MemberMetadataDroppedContext | NameDuplicateContext | UnexpectedNameDuplicateContext | ReaderDisagreementContext | SalvageScanContext | RegionSkippedContext | SalvageUnavailableContext
 class archivey.diagnostics.DiagnosticGroup(StrEnum)
 enum archivey.diagnostics.DiagnosticGroup
 value archivey.diagnostics.DiagnosticGroup.DAMAGE = 'damage'
@@ -1081,6 +1090,28 @@ field archivey.diagnostics.MemberNameControlsContext.member_id: int | None = Non
 field archivey.diagnostics.MemberNameControlsContext.member_name: str = ''
 field archivey.diagnostics.MemberNameControlsContext.raw_name_base64: str | None = None
 method archivey.diagnostics.MemberNameControlsContext.to_dict(self) -> dict[str, object]
+class archivey.diagnostics.MemberNameUnsafeContext(_JsonSafeContext)
+init archivey.diagnostics.MemberNameUnsafeContext(kind: Literal['member_name_unsafe'] = 'member_name_unsafe', archive_name: str | None = None, member_name: str = '', reason: str = '') -> None
+field archivey.diagnostics.MemberNameUnsafeContext.archive_name: str | None = None
+field archivey.diagnostics.MemberNameUnsafeContext.kind: Literal['member_name_unsafe'] = 'member_name_unsafe'
+field archivey.diagnostics.MemberNameUnsafeContext.member_name: str = ''
+field archivey.diagnostics.MemberNameUnsafeContext.reason: str = ''
+method archivey.diagnostics.MemberNameUnsafeContext.to_dict(self) -> dict[str, object]
+class archivey.diagnostics.MemberNotWrittenContext(_JsonSafeContext)
+init archivey.diagnostics.MemberNotWrittenContext(kind: Literal['member_not_written'] = 'member_not_written', archive_name: str | None = None, member_name: str = '', reason: str = '', failed: bool = True) -> None
+field archivey.diagnostics.MemberNotWrittenContext.archive_name: str | None = None
+field archivey.diagnostics.MemberNotWrittenContext.failed: bool = True
+field archivey.diagnostics.MemberNotWrittenContext.kind: Literal['member_not_written'] = 'member_not_written'
+field archivey.diagnostics.MemberNotWrittenContext.member_name: str = ''
+field archivey.diagnostics.MemberNotWrittenContext.reason: str = ''
+method archivey.diagnostics.MemberNotWrittenContext.to_dict(self) -> dict[str, object]
+class archivey.diagnostics.MemberSourceGrewContext(_JsonSafeContext)
+init archivey.diagnostics.MemberSourceGrewContext(kind: Literal['member_source_grew'] = 'member_source_grew', archive_name: str | None = None, member_name: str = '', stored_size: int = 0) -> None
+field archivey.diagnostics.MemberSourceGrewContext.archive_name: str | None = None
+field archivey.diagnostics.MemberSourceGrewContext.kind: Literal['member_source_grew'] = 'member_source_grew'
+field archivey.diagnostics.MemberSourceGrewContext.member_name: str = ''
+field archivey.diagnostics.MemberSourceGrewContext.stored_size: int = 0
+method archivey.diagnostics.MemberSourceGrewContext.to_dict(self) -> dict[str, object]
 class archivey.diagnostics.MemberTimestampContext(_JsonSafeContext)
 init archivey.diagnostics.MemberTimestampContext(kind: Literal['member_timestamp'] = 'member_timestamp', archive_name: str | None = None, member_name: str = '', member_id: int | None = None, field: str = '', source: str = '', value_repr: str = '') -> None
 field archivey.diagnostics.MemberTimestampContext.archive_name: str | None = None
@@ -1340,7 +1371,7 @@ function archivey.paths.numbered_name(name: str, n: int, *, is_dir: bool) -> str
 function archivey.paths.sanitize_names(member: ArchiveMember) -> ArchiveMember
 module archivey.formats
 constant archivey.formats.API_VERSION: tuple
-item archivey.formats.API_VERSION 0
+item archivey.formats.API_VERSION 1
 item archivey.formats.API_VERSION 1
 class archivey.formats.BlockStart()
 init archivey.formats.BlockStart(input_offset: int, output_offset: int, state: Hashable = None) -> None
@@ -1363,6 +1394,7 @@ method archivey.formats.CodecCall.native(self, *args: Any, optional: bool = Fals
 method archivey.formats.CodecCall.reopen_input(self) -> BinaryIO | None
 method archivey.formats.CodecCall.speedup(self, name: SpeedupName) -> object | None
 class archivey.formats.CodecHandler(ABC)
+attribute archivey.formats.CodecHandler.checks_before_output = False
 attribute archivey.formats.CodecHandler.checks_content = False
 attribute archivey.formats.CodecHandler.concatenated = True
 method archivey.formats.CodecHandler.decompressor(self, call: CodecCall) -> Decompressor
@@ -1416,6 +1448,7 @@ method archivey.formats.ForwardStream.read_exact(self, n: int) -> bytes
 method archivey.formats.ForwardStream.read_struct(self, fmt: str | struct.Struct) -> tuple[Any, ...]
 method archivey.formats.ForwardStream.skip(self, n: int) -> None
 method archivey.formats.ForwardStream.take(self, n: int) -> BinaryIO
+method archivey.formats.ForwardStream.take_watched(self, n: int, update: Callable[[bytes], object], *, unread: int = 0) -> WatchedTake | None
 class archivey.formats.FrameCheck()
 init archivey.formats.FrameCheck(head: int, judge: Callable[[bytes], bool | None]) -> None
 field archivey.formats.FrameCheck.head: int
@@ -1528,6 +1561,7 @@ method archivey.formats.ReaderContext.decompress(self, data: BinaryIO, method: C
 method archivey.formats.ReaderContext.decompress_block(self, data: bytes, method: CompressionAlgorithm | StreamFormat, *, max_size: int, one_stream: bool = False) -> bytes
 property archivey.formats.ReaderContext.encoding: str | None
 method archivey.formats.ReaderContext.hold(self, member: ArchiveMember, *, reason: str | None = None) -> None
+method archivey.formats.ReaderContext.inflate(self, data: bytes, max_size: int, *, wbits: int = 15, dictionary: bytes | None = None) -> tuple[bytes, bool]
 method archivey.formats.ReaderContext.link_target_unavailable(self, member: ArchiveMember, *, reason: str, message: str, target_in_archive: bool) -> None
 method archivey.formats.ReaderContext.mark_checked(self, member: ArchiveMember) -> None
 method archivey.formats.ReaderContext.metadata_limit_error(self, detail: str) -> ResourceLimitError
@@ -1545,7 +1579,8 @@ method archivey.formats.ReaderContext.skip_decoded(self, read: Callable[[int], b
 method archivey.formats.ReaderContext.spanning_check(self, key: Hashable) -> SpanningCheck
 method archivey.formats.ReaderContext.speedup(self, name: SpeedupName) -> object | None
 class archivey.formats.ReaderSource()
-method archivey.formats.ReaderSource.first_nonzero(self, start: int, length: int = 1048576) -> int | None
+method archivey.formats.ReaderSource.file_offset(self, offset: int) -> int
+method archivey.formats.ReaderSource.first_nonzero(self, start: int, length: int = 1048576, *, archive_end: int | None = None) -> int | None
 property archivey.formats.ReaderSource.max_read_hints: int
 property archivey.formats.ReaderSource.path: Path | None
 method archivey.formats.ReaderSource.read_at(self, offset: int, n: int) -> bytes
@@ -1600,6 +1635,11 @@ class archivey.formats.StreamChecksumError(CorruptionError)
 init archivey.formats.StreamChecksumError(message: str, *, source_format: ArchiveFormat | None = None, archive_name: str | None = None, member_name: str | None = None, link_target: str | None = None, format_unconfirmed: bool = False) -> None
 field archivey.formats.StreamChecksumError.report: ExtractionReport | None
 alias archivey.formats.TimeField = Literal['modified', 'accessed', 'created']
+class archivey.formats.WatchedTake()
+init archivey.formats.WatchedTake(stream: BinaryIO, finish: Callable[[], None]) -> None
+field archivey.formats.WatchedTake.stream: BinaryIO
+method archivey.formats.WatchedTake.finish(self) -> None
+method archivey.formats.WatchedTake.over(self, data: BinaryIO, damage: Callable[[], CorruptionError | None]) -> BinaryIO
 function archivey.formats.block_stream(size: int, block_size: int, read_block: Callable[[int], bytes | BinaryIO]) -> BinaryIO
 function archivey.formats.buffered_stream(stream: BinaryIO | io.RawIOBase) -> BinaryIO
 function archivey.formats.collision_key(name: str, policy: ExtractionPolicy) -> str
@@ -1618,11 +1658,13 @@ init archivey.writing.ArchiveWriter() -> None
 method archivey.writing.ArchiveWriter.abort(self) -> None
 method archivey.writing.ArchiveWriter.add_bytes(self, name: str, data: bytes | bytearray | memoryview, *, modified: datetime | None = None, mode: int | None = None, compression: CompressionAlgorithm | str | None = None, level: int | Literal['fast', 'default', 'max'] | None = None) -> None
 method archivey.writing.ArchiveWriter.add_member(self, member: ArchiveMember, data: bytes | bytearray | memoryview | BinaryIO | None = None, *, compression: CompressionAlgorithm | str | None = None, level: int | Literal['fast', 'default', 'max'] | None = None) -> None
+method archivey.writing.ArchiveWriter.add_members(self, reader: ForwardArchiveReader, members: MemberSelector = None, *, filter: MemberFilter | None = None, limits: ExtractionLimits | None = None, on_problem: Literal['stop', 'continue'] = 'stop') -> None
+method archivey.writing.ArchiveWriter.add_path(self, path: str | PathLike[str], *, name: str | None = None, filter: MemberFilter | None = None, owners: bool = True, on_problem: Literal['stop', 'continue'] = 'stop') -> None
 method archivey.writing.ArchiveWriter.add_stream(self, name: str, stream: BinaryIO, *, size: int | None = None, modified: datetime | None = None, mode: int | None = None, compression: CompressionAlgorithm | str | None = None, level: int | Literal['fast', 'default', 'max'] | None = None) -> None
 method archivey.writing.ArchiveWriter.close(self) -> None
 property archivey.writing.ArchiveWriter.diagnostics: DiagnosticSummary
-function archivey.writing.create_archive(dest: str | PathLike[str] | BinaryIO, format: ArchiveFormat | str | None = None, *, compression: CompressionAlgorithm | str | None = None, level: int | Literal['fast', 'default', 'max'] = 'default', overwrite: Literal['error', 'replace'] = 'error', reproducible: bool = False, config: ArchiveyConfig | None = None, on_diagnostic: OnDiagnostic | None = None) -> ArchiveWriter
-function archivey.writing.create_stream(dest: str | PathLike[str] | BinaryIO, format: ArchiveFormat | StreamFormat | str | None = None, *, level: int | Literal['fast', 'default', 'max'] = 'default', overwrite: Literal['error', 'replace'] = 'error') -> BinaryIO
+function archivey.writing.create_archive(dest: str | PathLike[str] | BinaryIO, format: ArchiveFormat | str | None = None, *, compression: CompressionAlgorithm | str | None = None, level: int | Literal['fast', 'default', 'max'] = 'default', block_size: int | None = None, overwrite: Literal['error', 'replace'] = 'error', reproducible: bool = False, config: ArchiveyConfig | None = None, on_diagnostic: OnDiagnostic | None = None) -> ArchiveWriter
+function archivey.writing.create_stream(dest: str | PathLike[str] | BinaryIO, format: ArchiveFormat | StreamFormat | str | None = None, *, level: int | Literal['fast', 'default', 'max'] = 'default', block_size: int | None = None, overwrite: Literal['error', 'replace'] = 'error') -> BinaryIO
 module archivey.speedups
 class archivey.speedups.BlockDecompress(Protocol)
 init archivey.speedups.BlockDecompress(*args, **kwargs)
@@ -1740,6 +1782,24 @@ cli-option (global) --track-io [action=StoreTrue nargs=0 default=False]
 cli-option (global) --probe-content [action=StoreTrue nargs=0 default=False]
 cli-option (global) --salvage [action=StoreTrue nargs=0 default=False]
 cli-option (global) --version [action=StoreTrue nargs=0 default=False]
+cli-verb c
+cli-option c --help, -h [action=Help nargs=0]
+cli-option c --password [action=Store]
+cli-option c --verbose, -v [action=StoreTrue nargs=0]
+cli-option c --hide-progress [action=StoreTrue nargs=0]
+cli-option c --track-io [action=StoreTrue nargs=0]
+cli-option c --probe-content [action=StoreTrue nargs=0]
+cli-option c --salvage [action=StoreTrue nargs=0]
+cli-arg c archive [action=Store]
+cli-arg c patterns [action=Store nargs='*']
+cli-option c --exclude [action=Append default=[]]
+cli-option c --no-owners [action=StoreTrue nargs=0 default=False]
+cli-option c --format [action=Store]
+cli-option c --compression [action=Store]
+cli-option c --level [action=Store]
+cli-option c --overwrite [action=Store choices={error, replace} default='error']
+cli-option c --reproducible [action=StoreTrue nargs=0 default=False]
+cli-option c --stop-on-error [action=StoreTrue nargs=0 default=False]
 cli-verb cat
 cli-option cat --help, -h [action=Help nargs=0]
 cli-option cat --password [action=Store]
@@ -1761,7 +1821,18 @@ cli-option convert --hide-progress [action=StoreTrue nargs=0]
 cli-option convert --track-io [action=StoreTrue nargs=0]
 cli-option convert --probe-content [action=StoreTrue nargs=0]
 cli-option convert --salvage [action=StoreTrue nargs=0]
-cli-arg convert archive [action=Store nargs='?']
+cli-arg convert archive [action=Store]
+cli-arg convert output [action=Store]
+cli-arg convert patterns [action=Store nargs='*']
+cli-option convert --exclude [action=Append default=[]]
+cli-option convert --exact [action=StoreTrue nargs=0 default=False]
+cli-option convert --max-size [action=Store type=parse_max_size]
+cli-option convert --format [action=Store]
+cli-option convert --compression [action=Store]
+cli-option convert --level [action=Store]
+cli-option convert --overwrite [action=Store choices={error, replace} default='error']
+cli-option convert --reproducible [action=StoreTrue nargs=0 default=False]
+cli-option convert --stop-on-error [action=StoreTrue nargs=0 default=False]
 cli-verb create
 cli-option create --help, -h [action=Help nargs=0]
 cli-option create --password [action=Store]
@@ -1770,7 +1841,16 @@ cli-option create --hide-progress [action=StoreTrue nargs=0]
 cli-option create --track-io [action=StoreTrue nargs=0]
 cli-option create --probe-content [action=StoreTrue nargs=0]
 cli-option create --salvage [action=StoreTrue nargs=0]
-cli-arg create archive [action=Store nargs='?']
+cli-arg create archive [action=Store]
+cli-arg create patterns [action=Store nargs='*']
+cli-option create --exclude [action=Append default=[]]
+cli-option create --no-owners [action=StoreTrue nargs=0 default=False]
+cli-option create --format [action=Store]
+cli-option create --compression [action=Store]
+cli-option create --level [action=Store]
+cli-option create --overwrite [action=Store choices={error, replace} default='error']
+cli-option create --reproducible [action=StoreTrue nargs=0 default=False]
+cli-option create --stop-on-error [action=StoreTrue nargs=0 default=False]
 cli-verb detect
 cli-option detect --help, -h [action=Help nargs=0]
 cli-option detect --password [action=Store]
