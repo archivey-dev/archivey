@@ -469,6 +469,18 @@ rule is a promise.
      rule 10).
    - Bytes that are not ZIP after any bit-3 member raise the same error in other words.
 
+#### Plain entries
+
+Nearly every entry is plain: a file or folder with a clean ASCII name, stored or
+deflated, with no comment or encryption, and no extra field but the two that `zip`
+writes. The listing builds its member directly (`_plain_member`) and registers such
+members in runs of up to 256 (`BaseArchiveReader._register_run`). Any other entry goes
+through `_to_member`, and so does the whole directory when it is out of data order. The
+short path reports nothing. A run with a repeated name, or close to a listing limit, is
+registered member by member. `tests/test_zip_plain_entries.py` compares both paths over
+every field, so a new field or report added to `_to_member` for plain entries fails
+there.
+
 #### How the walk applies the directory rules
 
 The local headers past the damage are walked once, as for a ZIP with no end record. The
