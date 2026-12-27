@@ -1204,7 +1204,9 @@ class ArchiveyConfig:
     member takes another. Counts stay exact past the cap. A random-access member walk
     also keeps, until it ends, a record that a walk started over after a failure
     replays: the codes of the diagnostics emitted for the members it has built, and the
-    full diagnostics only for the member being typed. That record takes no slot.
+    full diagnostics only for the member being typed. That record takes no slot. The
+    first diagnostic of each ``DAMAGE`` code that the policy does not ignore takes none
+    either: it is kept whatever the cap, zero included, for ``VerifyReport.damage``.
     """
 
     formats: FormatPolicy = field(default_factory=FormatPolicy)
