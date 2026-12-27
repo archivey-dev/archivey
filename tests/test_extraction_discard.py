@@ -279,6 +279,77 @@ def test_links_and_locked_folders_move_with_the_rest(
     assert locked.st_mtime == 1_000_000_000
 
 
+@pytest.mark.skipif(os.name == "nt", reason="POSIX symlink targets")
+@pytest.mark.parametrize("policy", ["strict", "standard", "trusted"])
+@pytest.mark.parametrize("existing", [False, True])
+def test_a_dry_run_judges_an_absolute_target_as_the_real_run_does(
+    tmp_path: Path, policy: str, existing: bool
+) -> None:
+    dest = tmp_path / "out"
+    if existing:
+        dest.mkdir()
+    path = tmp_path / "a.tar"
+    with tarfile.open(path, "w") as tf:
+        info = tarfile.TarInfo("f")
+        info.size = 1
+        tf.addfile(info, io.BytesIO(b"x"))
+        link = tarfile.TarInfo("link")
+        link.type = tarfile.SYMTYPE
+        link.linkname = str(dest / "f")
+        tf.addfile(link)
+
+    def outcome(dry_run: bool) -> object:
+        with archivey.open_archive(path) as reader:
+            try:
+                report = reader.extract_all(
+                    dest,
+                    on_problem="discard",
+                    policy=policy,  # type: ignore[arg-type]
+                    dry_run=dry_run,
+                )
+            except FilterRejectionError as exc:
+                return str(exc)
+        return [(r.status, r.path) for r in report]
+
+    predicted = outcome(True)
+    assert predicted == outcome(False)
+    assert isinstance(predicted, list) == (policy == "trusted")
+
+
+@pytest.mark.parametrize("name", ["a.txt", "d"])
+@pytest.mark.parametrize("hard_links", [True, False])
+def test_a_move_never_replaces_an_entry_that_appears_in_between(
+    good: Path,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    name: str,
+    hard_links: bool,
+) -> None:
+    """Another writer takes the name after the scan that found the folder empty."""
+    dest = tmp_path / "out"
+    dest.mkdir()
+    real = discard._move_to_free_name
+
+    def move(source: Path, target: Path) -> None:
+        if target.name == name:
+            target.write_bytes(b"theirs")
+        real(source, target)
+
+    monkeypatch.setattr(discard, "_move_to_free_name", move)
+    if not hard_links:
+
+        def no_link(*args: object, **kwargs: object) -> None:
+            raise PermissionError(1, "Operation not permitted")
+
+        monkeypatch.setattr(os, "link", no_link)
+    with (
+        archivey.open_archive(good) as reader,
+        pytest.raises(ExtractionError, match="Something else was written"),
+    ):
+        reader.extract_all(dest, on_problem="discard")
+    assert _tree(dest) == {name: b"theirs"}
+
+
 def test_a_failed_move_takes_back_what_was_moved(
     good: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

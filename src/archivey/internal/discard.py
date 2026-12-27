@@ -11,6 +11,7 @@ messages are the caller's, and calls :meth:`Staged.move_into_place` at the end.
 from __future__ import annotations
 
 import contextlib
+import errno
 import os
 import stat
 import tempfile
@@ -92,8 +93,9 @@ class Staged:
 
     def move_into_place(self) -> None:
         """Move the finished output to the caller's dest: one rename for a new dest,
-        and one per top-level entry for an empty one. When a rename fails, what was
-        moved is moved back, to be removed with the rest."""
+        and one per top-level entry for an empty one, never onto an entry that someone
+        else put there meanwhile. When a rename fails, what was moved is moved back, to
+        be removed with the rest."""
         if not self.existed:
             try:
                 _rename(self.root, self.shown_dest)
@@ -111,12 +113,16 @@ class Staged:
         moved: list[str] = []
         try:
             for name in names:
-                _rename(self.root / name, self.shown_dest / name)
+                _move_to_free_name(self.root / name, self.shown_dest / name)
                 moved.append(name)
-        except BaseException:
+        except BaseException as exc:
             for name in moved:
                 with contextlib.suppress(OSError):
                     _rename(self.shown_dest / name, self.root / name)
+            if isinstance(exc, OSError) and os.path.lexists(
+                long_path(self.shown_dest / names[len(moved)])
+            ):
+                raise self._taken() from exc
             raise
 
     def _taken(self) -> ExtractionError:
@@ -124,6 +130,30 @@ class Staged:
             "Something else was written to the destination during the extraction: "
             f"{display_path(self.shown_dest)}"
         )
+
+
+def _move_to_free_name(source: Path, target: Path) -> None:
+    """``_rename``, which raises when ``target`` exists.
+
+    ``os.rename`` replaces a file on POSIX, so a file or symlink gets its new name as a
+    hard link, which fails on a taken one, and then loses the old. It cannot replace a
+    directory that holds anything, or a file with a directory. Where the filesystem has
+    no hard links, the name is looked up first, and a writer can come in between.
+    """
+    if os.name != "nt" and not stat.S_ISDIR(os.lstat(source).st_mode):
+        try:
+            os.link(source, target, follow_symlinks=False)
+        except FileExistsError:
+            raise
+        except (OSError, NotImplementedError):
+            if os.path.lexists(target):
+                raise FileExistsError(
+                    errno.EEXIST, os.strerror(errno.EEXIST), str(target)
+                ) from None
+        else:
+            os.unlink(source)
+            return
+    _rename(source, target)
 
 
 def _rename(source: Path, target: Path) -> None:

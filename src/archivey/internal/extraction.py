@@ -1330,8 +1330,12 @@ class ExtractionCoordinator:
 
     @property
     def _on_disk(self) -> Callable[[str], str] | None:
-        """``check_universal``'s ``link_target_on_disk``: set on a dry run only."""
-        return self._dry.target_on_disk if self._dry is not None else None
+        """``check_universal``'s ``link_target_on_disk``: set on a dry run only, and not
+        under ``OnProblem.DISCARD``, whose real run resolves an absolute target under
+        dest while dest is still empty, and so refuses it."""
+        if self._dry is None or self._discard:
+            return None
+        return self._dry.target_on_disk
 
     def _keeps_rooted_target(self, target: str) -> bool:
         """Whether a symlink to ``target`` (as stored) is written wherever it points:
@@ -1352,7 +1356,8 @@ class ExtractionCoordinator:
         """
         if _WINDOWS:
             target = target.replace("/", "\\")
-        return target if self._dry is None else self._dry.target_on_disk(target)
+        rewrite = self._on_disk
+        return target if rewrite is None else rewrite(target)
 
     def _shown(self, path: Path) -> Path:
         """``path`` as the caller sees it (see ``DryRun.shown``, ``Staged.shown``)."""
