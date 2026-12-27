@@ -240,6 +240,7 @@ class LhaPushDecoder:
             raise ValueError("a member size below 0")
         self._method = method
         self._left = size  # output bytes not yet decoded
+        self._overran = False  # the last command went past ``size``
         # The window as it stands before the first byte, then output not yet handed
         # over from ``_start``. Repeating a one-byte bytearray fills it in place: a
         # listing builds a decoder for each MacLHA member, and -lhx-'s window is
@@ -306,11 +307,13 @@ class LhaPushDecoder:
         return self._given - self._loaded + self._nbits < self._need()
 
     def ends_clean(self) -> bool:
-        """Whether nothing but zero bits is left of the input given: for a caller whose
-        format allows no other bytes after the member's end. Ask it at :attr:`eof`."""
+        """Whether the last command ended with the member and nothing but zero bits is
+        left of the input given: for a caller whose format allows nothing else at the
+        member's end. Ask it at :attr:`eof`."""
         rest = self._bits & ((1 << self._nbits) - 1)
         return (
-            not rest
+            not self._overran
+            and not rest
             and is_zeros(self._buf[self._pos :])
             and all(map(is_zeros, self._queue))
         )
@@ -411,6 +414,7 @@ class LhaPushDecoder:
         if self._left < 0:
             del self._out[len(self._out) + self._left :]
             self._left = 0
+            self._overran = True
         self._check_overread()
 
 

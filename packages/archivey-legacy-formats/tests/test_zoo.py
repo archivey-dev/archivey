@@ -894,6 +894,30 @@ def test_every_changed_bit_after_the_last_code_is_refused(method: int) -> None:
                 assert reader.verify_all().ok is clean, bit
 
 
+@pytest.mark.parametrize("method", [1, 2], ids=["lzw", "lzh"])
+@pytest.mark.parametrize("cut", [1, 2, 10, 39, 200])
+def test_data_that_decodes_past_the_member_size_is_refused(
+    method: int, cut: int
+) -> None:
+    """Also when only the last command, a match, runs past the size."""
+    name = {1: "lzw.txt", 2: "lzh_multi.dat"}[method]
+    sample = {1: "methods.zoo", 2: "multiblock.zoo"}[method]
+    content = {1: METHODS_FILES["lzw.txt"], 2: _expected_multiblock()[1]}[method]
+    short = content[:-cut]
+    entry = Entry(
+        name=b"a",
+        data=_packed(sample, name),
+        method=method,
+        org_size=len(short),
+        file_crc=crc16(short),
+    )
+    with (
+        archivey.open_archive(io.BytesIO(build_zoo([entry]))) as reader,
+        pytest.raises(CorruptionError),
+    ):
+        reader.read("a")
+
+
 @pytest.mark.parametrize("extra", [b"", b"\x01"])
 def test_an_empty_lzh_member_is_checked_too(extra: bytes) -> None:
     entry = Entry(name=b"e", data=b"\0\0" + extra, method=2, org_size=0, file_crc=0)
