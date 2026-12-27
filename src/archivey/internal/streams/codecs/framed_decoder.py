@@ -309,6 +309,7 @@ class FramedDecoder(BaseDecoder):
         frame_check: FrameCheck | None = None,
         restart_points: bool = False,
         holds_back_errors: bool = False,
+        checks_before_output: bool = False,
         codec_name: str = "codec",
         plugin_states: bool = False,
         source: BinaryIO | None = None,
@@ -321,6 +322,7 @@ class FramedDecoder(BaseDecoder):
         self._plugin_states = plugin_states
         self._restart_points = restart_points
         self._holds_back_errors = holds_back_errors
+        self._checks_before_output = checks_before_output
         # The codec's per-frame check test and what it found (``frame_checks``): the
         # first ``frame_check.head`` bytes of each stream, collected as they are fed.
         self._frame_check = frame_check
@@ -385,7 +387,9 @@ class FramedDecoder(BaseDecoder):
         # sits behind a wrapper whose lookups cost more): its blocks and whether it
         # checks every byte it returns (``checks_output``, a class constant).
         self._report = getattr(self._decomp, "block_starts", None)
-        self._checks_output = bool(getattr(self._decomp, "checks_output", False))
+        self._checks_output = self._checks_before_output or bool(
+            getattr(self._decomp, "checks_output", False)
+        )
         self._fed = False
         # Past a stream's end, looking for the next one.
         self._between = False
@@ -447,6 +451,7 @@ class FramedDecoder(BaseDecoder):
             frame_check=self._frame_check,
             restart_points=self._restart_points,
             holds_back_errors=self._holds_back_errors,
+            checks_before_output=self._checks_before_output,
             codec_name=self._codec_name,
             plugin_states=self._plugin_states,
             source=inner,
@@ -533,7 +538,9 @@ class FramedDecoder(BaseDecoder):
             release_decoder(self._decomp)
             self._decomp = self._build(None, self._fed_end - len(rest))
             self._report = getattr(self._decomp, "block_starts", None)
-            self._checks_output = bool(getattr(self._decomp, "checks_output", False))
+            self._checks_output = self._checks_before_output or bool(
+                getattr(self._decomp, "checks_output", False)
+            )
             self._between = False
             if self._frame_check is not None:
                 self._head = b""
@@ -900,7 +907,8 @@ class FramedDecoder(BaseDecoder):
     @property
     def checks_every_byte(self) -> bool:
         """Whether every byte this decoder hands out has passed a block check: its
-        decompressor says so (``checks_output``: bzip2 one block at a time, bzip3)."""
+        codec says so (``checks_before_output``), or its decompressor
+        (``checks_output``: bzip2 one block at a time)."""
         return self._checks_output
 
     @property
@@ -1012,6 +1020,7 @@ def FramedDecompressorStream(
     frame_check: FrameCheck | None = None,
     restart_points: bool = False,
     holds_back_errors: bool = False,
+    checks_before_output: bool = False,
     plugin_states: bool = False,
     file_index: bool = True,
     source_origin: int = 0,
@@ -1035,6 +1044,7 @@ def FramedDecompressorStream(
             frame_check=frame_check,
             restart_points=restart_points,
             holds_back_errors=holds_back_errors,
+            checks_before_output=checks_before_output,
             codec_name=codec_name,
             plugin_states=plugin_states,
             source=inner,
