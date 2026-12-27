@@ -53,10 +53,12 @@ What each call returns, and the errors you're most likely to meet. The
 - **`archive.get(name)`** returns the member with that name, or `None`.
 - **`archive.read(name)`** returns the member's contents as `bytes`, and
   **`archive.open(name)`** a file object to read them in pieces. Both take a name or an
-  `ArchiveMember`. A name the archive doesn't have raises `KeyError`, a directory raises
-  `ArchiveyUsageError` unless the archive stored data in it, and a link whose target isn't in
-  the archive raises `LinkTargetNotFoundError`. Only one stream from `open` can be open at a
-  time, and it can't seek. [Choosing how to read](reading.md) has the options that change both.
+  `ArchiveMember`. `archive.read(name, max_bytes=10_000_000)` raises `ResourceLimitError` for a
+  larger member instead of filling memory. A name the archive doesn't have raises `KeyError`, a
+  directory raises `ArchiveyUsageError` unless the archive stored data in it, and a link whose
+  target isn't in the archive raises `LinkTargetNotFoundError`. Only one stream from `open` can be
+  open at a time, and it can't seek. [Choosing how to read](reading.md) has the options that change
+  both.
 - **`archive.stream_members()`** yields `(member, stream)` pairs in archive order. The stream is
   `None` for links and most directories, and works only until the loop moves on.
   [Read everything in one pass](index.md#read-everything-in-one-pass)

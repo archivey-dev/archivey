@@ -219,6 +219,28 @@ def test_reads_near_the_ratio_limit_are_the_same(
     assert refused == 0 if kind == "tar" else 0 < refused < 4
 
 
+@pytest.mark.parametrize("kind", _KINDS)
+def test_a_read_with_a_cap_is_the_same(
+    kind: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def outcome() -> list[object]:
+        seen: list[object] = []
+        with open_archive(io.BytesIO(_archive(kind))) as ar:
+            for m in ar.members():
+                size = m.size or 0
+                for cap in (size - 1, size, size + 1):
+                    seen.append(_attempt(lambda m=m, c=cap: ar.read(m, max_bytes=c)))
+                    seen.append(m.verified)
+        return seen
+
+    served = _served(monkeypatch)
+    fast = outcome()
+    assert served.count("a.txt") == 2
+    assert ResourceLimitError.__name__ in str(fast)
+    _without(monkeypatch)
+    assert fast == outcome()
+
+
 def test_members_a_pass_skips_count_toward_the_ratio(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
