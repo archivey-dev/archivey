@@ -16,7 +16,7 @@ import archivey
 from archivey import ArchiveyConfig, ArchiveyUsageError
 from archivey.exceptions import DiagnosticRaisedError
 from archivey.types import ContainerFormat
-from tests.conftest import requires, requires_for, requires_unrar_cli
+from tests.conftest import requires, requires_for
 
 
 def _zip_with_name(raw: bytes) -> bytes:
@@ -466,39 +466,6 @@ def test_a_legacy_name_without_the_flag_is_not_a_wrong_flag() -> None:
     assert _MISMATCH not in _codes(_zip_with_name(_RAW))
 
 
-@pytest.mark.parametrize("damage_directory", [False, True], ids=["healthy", "no-cd"])
-def test_a_zip_member_read_from_a_pipe_carries_its_codec_on_first_yield(
-    damage_directory: bool,
-) -> None:
-    """A pipe yields each ZIP member from its local header, before the central
-    directory: its name was decoded there, so ``name_encoding`` names that codec at
-    once, and still does after the directory reconciles the member. Without a
-    directory the local-header member is the only one there is."""
-    data = _zip_with_name(_RAW)
-    if damage_directory:
-        data = data[: data.rfind(b"PK\x01\x02")]
-    first: list[str | None] = []
-    reported: list[archivey.DiagnosticCode] = []
-    with archivey.open_archive(io.BytesIO(data), streaming=True, pipe=True) as r:
-        try:
-            for member, _stream in r.stream_members():
-                first.append(member.name_encoding)
-                reported += [d.code for d in member.diagnostics if d.code is _FALLBACK]
-        except archivey.ArchiveyError:
-            assert damage_directory
-        if not damage_directory:
-            report = r.members_report()
-            assert report.error is None
-            assert [m.name_encoding for m in report.members] == ["cp437"]
-            codes = [d.code for m in report.members for d in m.diagnostics]
-            assert codes.count(_FALLBACK) == 1
-    assert first == ["cp437"]
-    if damage_directory:
-        # The report comes with the directory entry; a member with none carries the
-        # field alone (dev-docs/formats/zip.md §5).
-        assert reported == []
-
-
 def _rock_ridge_image_with_nested_name(raw: bytes) -> bytes:
     """A Rock Ridge image (no Joliet tree) holding ``dd/`` + ``raw``. ``#`` stands in
     for ``raw`` while pycdlib writes the image, then the bytes are swapped in."""
@@ -642,12 +609,11 @@ def _rar5_with_name(raw: bytes) -> bytes:
     )
 
 
-def _rar5_member(raw: bytes, *, pipe: bool, **kwargs: object) -> archivey.ArchiveMember:
-    from tests.streams_util import NonSeekableBytesIO
+def _rar5_member(raw: bytes, **kwargs: object) -> archivey.ArchiveMember:
 
     data = _rar5_with_name(raw)
-    source = NonSeekableBytesIO(data) if pipe else io.BytesIO(data)
-    with archivey.open_archive(source, pipe=pipe, **kwargs) as reader:  # type: ignore[arg-type]
+    source = io.BytesIO(data)
+    with archivey.open_archive(source, **kwargs) as reader:  # type: ignore[arg-type]
         report = reader.members_report()
         if report.error is not None:
             raise report.error
@@ -655,21 +621,13 @@ def _rar5_member(raw: bytes, *, pipe: bool, **kwargs: object) -> archivey.Archiv
     return member
 
 
-@pytest.mark.parametrize(
-    "pipe",
-    [
-        pytest.param(False, id="file"),
-        # A RAR from a pipe is read through RARLAB unrar 7.00 or later.
-        pytest.param(True, id="pipe", marks=requires_unrar_cli()),
-    ],
-)
-def test_a_rar5_name_that_is_not_utf8_breaks_its_declared_encoding(pipe: bool) -> None:
+def test_a_rar5_name_that_is_not_utf8_breaks_its_declared_encoding() -> None:
     """RAR5 declares every name UTF-8, and no RARLAB writer stores these bytes (RAR
     for Unix maps bytes its locale refuses to U+E080..U+E0FF), so such a name is reported as a
     mismatch. The name keeps its surrogate escapes: no writer means no code page to
     guess, so ``fallback_encoding`` does not apply."""
     config = ArchiveyConfig(fallback_encoding="cp1252")
-    member = _rar5_member(_RAW, pipe=pipe, config=config)
+    member = _rar5_member(_RAW, config=config)
     assert member.name == "caf\udce9.txt"
     assert member.name_encoding == "surrogateescape"
     (mismatch,) = [d for d in member.diagnostics if d.code is _MISMATCH]
@@ -701,7 +659,7 @@ def test_a_rar5_name_a_writer_makes_is_not_a_mismatch(
     raw: bytes, name_encoding: str | None
 ) -> None:
     strict = ArchiveyConfig(diagnostic_policy=archivey.DiagnosticPolicy.STRICT)
-    member = _rar5_member(raw, pipe=False, config=strict)
+    member = _rar5_member(raw, config=strict)
     assert _MISMATCH not in {d.code for d in member.diagnostics}
     assert member.name_encoding == name_encoding
 
@@ -719,7 +677,7 @@ def test_a_rar5_name_a_writer_makes_is_not_a_mismatch(
     ],
 )
 def test_a_rar5_name_no_writer_makes_is_a_mismatch(raw: bytes) -> None:
-    member = _rar5_member(raw, pipe=False)
+    member = _rar5_member(raw)
     assert _MISMATCH in {d.code for d in member.diagnostics}
     assert member.name_encoding == "surrogateescape"
 
@@ -727,63 +685,8 @@ def test_a_rar5_name_no_writer_makes_is_a_mismatch(raw: bytes) -> None:
 def test_strict_refuses_a_rar5_name_that_is_not_utf8() -> None:
     strict = ArchiveyConfig(diagnostic_policy=archivey.DiagnosticPolicy.STRICT)
     with pytest.raises(DiagnosticRaisedError) as excinfo:
-        _rar5_member(_RAW, pipe=False, config=strict)
+        _rar5_member(_RAW, config=strict)
     assert excinfo.value.diagnostic.code is _MISMATCH
-
-
-@requires_unrar_cli()
-@pytest.mark.parametrize(
-    ("raw", "codes"),
-    [
-        pytest.param(_RAW, [_MISMATCH], id="not-utf-8"),
-        pytest.param(b"a\xed\xa0\x80.txt", [], id="encoded-lone-surrogate"),
-    ],
-)
-def test_a_rar5_name_inside_a_plugin_archive_is_reported_once(
-    raw: bytes, codes: list[archivey.DiagnosticCode]
-) -> None:
-    """A plugin that lists a RAR through ``open_nested`` adds no fallback report of
-    its own: the RAR reader already settled what to report about the name."""
-    from collections.abc import Iterator
-
-    from archivey import ArchiveFormat, StreamFormat
-    from archivey.formats import (
-        ForwardStream,
-        Magic,
-        MemberSpan,
-        ReaderContext,
-        SequentialFormatHandler,
-        SequentialReader,
-        register_format,
-    )
-    from archivey.internal.format_adapter import registration_scope
-
-    class BoxReader(SequentialReader):
-        def __init__(self, context: ReaderContext) -> None:
-            self._context = context
-
-        def walk(self, stream: ForwardStream) -> Iterator[MemberSpan]:
-            stream.read_exact(6)
-            yield from self._context.open_nested(stream, ArchiveFormat.RAR)
-
-    class BoxHandler(SequentialFormatHandler):
-        format = ArchiveFormat(ContainerFormat("rarbox"), StreamFormat.UNCOMPRESSED)
-        magic = (Magic(0, b"RARBOX"),)
-
-        def open_sequential(self, context: ReaderContext) -> BoxReader:
-            return BoxReader(context)
-
-    data = b"RARBOX" + _rar5_with_name(raw)
-    with registration_scope():
-        register_format(BoxHandler)
-        with archivey.open_archive(io.BytesIO(data)) as reader:
-            report = reader.members_report()
-            if report.error is not None:
-                raise report.error
-            (member,) = report.members
-    assert member.name_encoding == "surrogateescape"
-    names = (_MISMATCH, _FALLBACK)
-    assert [d.code for d in member.diagnostics if d.code in names] == codes
 
 
 @pytest.mark.parametrize(

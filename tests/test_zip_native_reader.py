@@ -50,8 +50,9 @@ from archivey.internal.backends.zip.reader import ZipReader
 from archivey.types import ArchiveFormat, HashAlgorithm
 from tests.corruption_util import raises_corruption_not_truncation
 from tests.pe_build import pe_file
-from tests.test_zip_pipe_encrypted import _PASSWORD, _bit3_stored_zipcrypto
-from tests.test_zip_pipe_parity import _with_modes
+from tests.test_zip_damaged_directory import _with_modes
+from tests.zip_descriptors import NonSeekableSink
+from tests.zipcrypto import bit3_stored_zipcrypto
 
 _NAMES = ("a.txt", "b.txt", "c.txt")
 
@@ -79,7 +80,7 @@ def _central_headers(data: bytes) -> list[int]:
 
 # --- A damaged directory lists, then raises -----------------------------------------
 # The entries before the damage list from the directory, the members after it from
-# their local headers, as a read from a pipe lists them; then the damage is raised.
+# their local headers; then the damage is raised.
 
 
 def _with_bad_third_header() -> bytes:
@@ -170,7 +171,7 @@ def _bit3_with_bad_second_header(*, last_descriptor: bool) -> bytes:
     ``last_descriptor`` the last member's data descriptor has a damaged signature and
     CRC, two fields, so a walk over the local headers cannot find where its data
     ends."""
-    data = bytearray(_with_modes(pipe=True))
+    data = bytearray(_with_modes(bit3=True))
     if not last_descriptor:
         last = bytes(data).rindex(b"PK\x07\x08")
         data[last : last + 4] = b"ZZZZ"
@@ -623,7 +624,7 @@ def _bad_utf8_second_name(*, local_too: bool, header_offset: int | None) -> byte
     """Three bit-3 members whose second directory entry is flagged UTF-8 over a name
     that is not (read as unflagged), optionally pointing at ``header_offset``, and
     whose third directory entry is unreadable."""
-    data = bytearray(_with_modes(pipe=True))
+    data = bytearray(_with_modes(bit3=True))
     second = _central_headers(bytes(data))[1]
     spots = [(second, 8)]
     if local_too:
@@ -814,26 +815,12 @@ def test_start_offset_scan_stays_inside_the_slice() -> None:
 _PAST_WINDOW = b"\x01" * (1 << 20)
 
 
-class _Pipe(io.RawIOBase):
-    """A sink that cannot seek: stdlib ``zipfile`` then sets bit 3 on every member."""
-
-    def __init__(self) -> None:
-        self.data = bytearray()
-
-    def writable(self) -> bool:
-        return True
-
-    def write(self, b: bytes | bytearray | memoryview) -> int:  # type: ignore[override]
-        self.data += b
-        return len(b)
-
-
 def _bit3_zip(method: int) -> bytes:
-    out = _Pipe()
+    out = NonSeekableSink()
     with zipfile.ZipFile(out, "w", method) as zf:
         for name in _NAMES:
             zf.writestr(name, name.encode() * 3)
-    return bytes(out.data)
+    return out.getvalue()
 
 
 @pytest.mark.parametrize("method", [zipfile.ZIP_STORED, zipfile.ZIP_DEFLATED])
@@ -911,18 +898,16 @@ def test_the_walk_charges_each_local_header_against_max_members() -> None:
 
 def test_an_encrypted_bit3_stored_member_is_walked_past_without_its_password() -> None:
     """Its descriptor's CRC covers the plaintext, so the scan matches its size only."""
-    data = _bit3_stored_zipcrypto(b"secret contents" * 50)
+    password = b"secret"
+    data = bit3_stored_zipcrypto(password, b"secret contents" * 50)
     with open_archive(
-        io.BytesIO(data + _PAST_WINDOW), format=ArchiveFormat.ZIP, password=_PASSWORD
+        io.BytesIO(data + _PAST_WINDOW), format=ArchiveFormat.ZIP, password=password
     ) as reader:
         (member,) = reader.members()
         assert reader.read(member) == b"secret contents" * 50
 
 
 # --- A ZIP with no end record lists its members, then raises -----------------------
-#
-# File and pipe reads are compared shape by shape in test_zip_pipe_parity.py; these
-# pin what the file read does with what it lists.
 
 
 def test_a_zip_with_no_end_record_peeks_its_listing_as_an_index() -> None:
@@ -1265,8 +1250,6 @@ def test_listing_does_not_keep_extra_fields_or_comments_alive() -> None:
 
 
 # --- Damaged ZIP64 end records -------------------------------------------------------
-#
-# File and pipe reads are compared in test_zip_pipe_parity.py; these pin the report.
 
 
 def _with_damaged_zip64_record(data: bytes) -> bytes:
@@ -1339,27 +1322,12 @@ def test_decoded_name_field_order_is_pinned() -> None:
     )
 
 
-class _ReadPipe(io.RawIOBase):
-    """A source that cannot seek, for the forward reader."""
-
-    def __init__(self, data: bytes) -> None:
-        self._data = io.BytesIO(data)
-
-    def readable(self) -> bool:
-        return True
-
-    def readinto(self, buffer: memoryview) -> int:  # type: ignore[override]
-        chunk = self._data.read(len(buffer))
-        buffer[: len(chunk)] = chunk
-        return len(chunk)
-
-
 @pytest.mark.parametrize("damage", ["junk_after_directory", "junk_for_directory"])
 def test_a_missing_end_record_behind_a_stub_names_the_offset_in_the_file(
     damage: str,
 ) -> None:
     """With no end record, the reader walks the local headers and words why none
-    follows them. Detected, forced and from a pipe, the message names the offset in
+    follows them. Detected and forced, the message names the offset in
     the file: the plain archive's offset plus the stub's length."""
     stub = pe_file(0x1000)
     data = _zip()
@@ -1370,11 +1338,10 @@ def test_a_missing_end_record_behind_a_stub_names_the_offset_in_the_file(
         directory = data.find(b"PK\x01\x02")
         broken = data[:directory] + b"JUNK" * 8
 
-    def offset(source: object, fmt: ArchiveFormat | None = None) -> int:
-        pipe = isinstance(source, _ReadPipe)
+    def offset(source: io.BytesIO, fmt: ArchiveFormat | None = None) -> int:
         with (
             pytest.raises(CorruptionError) as exc,
-            open_archive(source, format=fmt, pipe=pipe) as reader,  # type: ignore[arg-type]
+            open_archive(source, format=fmt) as reader,
         ):
             for _member, stream in reader.stream_members():
                 if stream is not None:
@@ -1386,4 +1353,3 @@ def test_a_missing_end_record_behind_a_stub_names_the_offset_in_the_file(
     plain = offset(io.BytesIO(broken))
     assert offset(io.BytesIO(stub + broken)) == plain + len(stub)
     assert offset(io.BytesIO(stub + broken), ArchiveFormat.ZIP) == plain + len(stub)
-    assert offset(_ReadPipe(stub + broken), ArchiveFormat.ZIP) == plain + len(stub)

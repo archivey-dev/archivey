@@ -22,7 +22,6 @@ bytes and files; which reads use it is the reader's choice.
 
 from __future__ import annotations
 
-import io
 import os
 import struct
 import tempfile
@@ -482,26 +481,6 @@ class SyntheticMember:
     @property
     def size(self) -> int:
         return len(self.header) + self.data_size
-
-
-def marker_member(position: int, data: bytes) -> SyntheticMember:
-    """A stored RAR5 member of ``data``, for ``unrar`` to print after the member before
-    it. Its clear solid flag does not restart the decoder: it is stored."""
-    name = placeholder_name(position).encode("ascii")
-    header = _rar5_block(
-        _vint(_RAR5_FILE)
-        + _vint(_RAR5_FLAG_DATA)
-        + _vint(len(data))
-        + _vint(_RAR5_FILE_HAS_CRC32)
-        + _vint(len(data))  # unpacked size
-        + _vint(0o100644)
-        + struct.pack("<L", zlib.crc32(data))
-        + _vint(0)  # stored, no solid flag
-        + _vint(1)  # Unix
-        + _vint(len(name))
-        + name
-    )
-    return SyntheticMember(header, lambda: [(io.BytesIO(data), len(data))], len(data))
 
 
 class SyntheticArchive:

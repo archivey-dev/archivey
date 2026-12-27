@@ -130,14 +130,6 @@ class PpmdDecoder(BaseDecoder):
     7-Zip does (:meth:`_check_end`); a byte it leaves is ``DataAfterEndError`` through
     the stream.
 
-    ``input_runs_on`` (PPMd8 without ``unpack_size`` only) says the input does not
-    end where the stream does: a ZIP member read from a pipe, whose sizes come after
-    its data, is followed by the rest of the archive. Holding input until the source
-    ends would hold the rest of the archive, so pyppmd is fed in pieces, in-process
-    too under ``ProcessIsolation.NONE``. The stream ends at the end mark, and a byte after it is
-    :attr:`input_after_end`, so the ``refuse_input_after_end`` stream it requires stops
-    there.
-
     **Invariant:** ``pack_size`` must measure the same byte stream that
     ``feed()`` accumulates into ``_fed_compressed`` (the PPMd coder's compressed
     input — after ZIP method-98 header stripping / as the 7z pack ``SlicingStream``
@@ -157,17 +149,8 @@ class PpmdDecoder(BaseDecoder):
         pack_size: int | None = None,
         max_held_input: int | None = _DEFAULT_MAX_HELD_INPUT,
         refuse_input_after_end: bool = False,
-        input_runs_on: bool = False,
         isolation: ProcessIsolation = ProcessIsolation.KNOWN_CRASHES,
     ) -> None:
-        if input_runs_on and (
-            variant != 8 or unpack_size is not None or not refuse_input_after_end
-        ):
-            raise ValueError(
-                "input_runs_on is for PPMd8 without unpack_size, in a "
-                "refuse_input_after_end stream: only an end mark can end a stream "
-                "whose input runs on, and only that stream stops there"
-            )
         if variant != 8 and unpack_size is None:
             raise ValueError(
                 "PPMd7 (7z var.H) requires unpack_size: the format has no end mark, "
@@ -218,9 +201,6 @@ class PpmdDecoder(BaseDecoder):
         self._refusal: str | None = None
         self._decomp: _PpmdNativeDecoder | None = None
         self._refuse_input_after_end = refuse_input_after_end
-        self._input_runs_on = input_runs_on
-        # Set once an ``input_runs_on`` stream has decoded its end mark.
-        self._end_marked = False
         # Input fed after the output reached ``unpack_size``, before the end check
         # (``_check_end``), and whether that check has run.
         self._tail = b""
@@ -289,7 +269,6 @@ class PpmdDecoder(BaseDecoder):
             pack_size=self._pack_size,
             max_held_input=self._max_held_input,
             refuse_input_after_end=self._refuse_input_after_end,
-            input_runs_on=self._input_runs_on,
             isolation=self._isolation,
         )
 
@@ -381,21 +360,12 @@ class PpmdDecoder(BaseDecoder):
 
     def feed(self, chunk: bytes, max_length: int = -1) -> DecodeOut:
         self._check_refusal()
-        if self._end_marked:
-            if chunk:
-                self._input_after_end = True
-            return DecodeOut(b"")
         if chunk:
             self._fed_compressed += len(chunk)
         if self._held is not None:
             self._held += chunk
             limit = self._max_held_input
-            if self._input_runs_on:
-                # No size to hold it to: fed in pieces from the first input.
-                if not self._held:
-                    return DecodeOut(b"")
-                chunk = self._release_now()
-            elif (limit is not None and len(self._held) > limit) or (
+            if (limit is not None and len(self._held) > limit) or (
                 self._pack_complete() is True
             ):
                 # Whole when the member fits under the limit, in pieces past it. A
@@ -441,29 +411,12 @@ class PpmdDecoder(BaseDecoder):
             return DecodeOut(b"")
         out = self._decode(chunk, limit)
         self._produced += len(out)
-        if self._input_runs_on:
-            self._note_end_mark(len(out), limit)
         if self._draining and len(out) < limit:
             # All input is in, so a short return is the end: ask pyppmd nothing more
             # on the drain; the stream's next ``flush`` settles the member.
             self._draining = False
         self._maybe_check_end()
         return DecodeOut(out)
-
-    def _note_end_mark(self, produced: int, limit: int) -> None:
-        """Mark an ``input_runs_on`` stream ended once a decode reached its end mark.
-
-        A decode that stops short of its request at ``eof`` has decoded the end mark;
-        a full one is not counted, as pyppmd stops at its request before it reads
-        what follows. pyppmd's ``unused_data`` is then the input after the end mark,
-        exactly.
-        """
-        if self._end_marked or not self._native.eof:
-            return
-        if produced < _request_size(limit):
-            self._end_marked = True
-            if _unused(self._native):
-                self._input_after_end = True
 
     def _at_declared_size(self) -> bool:
         """Whether a ``refuse_input_after_end`` member has all its output, its input
@@ -655,7 +608,6 @@ def PpmdDecompressorStream(
     pack_size: int | None = None,
     max_held_input: int | None = _DEFAULT_MAX_HELD_INPUT,
     refuse_input_after_end: bool = False,
-    input_runs_on: bool = False,
     collector: DiagnosticCollector | None = None,
     isolation: ProcessIsolation = ProcessIsolation.KNOWN_CRASHES,
 ) -> DecompressorStream:
@@ -678,7 +630,6 @@ def PpmdDecompressorStream(
             pack_size=pack_size,
             max_held_input=max_held_input,
             refuse_input_after_end=refuse_input_after_end,
-            input_runs_on=input_runs_on,
             isolation=isolation,
         ),
         collector=collector,

@@ -185,24 +185,19 @@ def _failure_then_refusal() -> bytes:
     return bytes(data)
 
 
-@pytest.mark.parametrize("source", ["random-access", "streaming", "pipe"])
+@pytest.mark.parametrize("source", ["random-access", "streaming"])
 def test_finish_raises_a_failure_that_comes_before_a_refusal(
     tmp_path: Path, source: str
 ) -> None:
     # FINISH raises the first problem in member order: here the failure, with the
     # refusal after it in the same report, and the member after both written.
-    from tests.streams_util import NonSeekableBytesIO
-
-    data = _failure_then_refusal()
     path = tmp_path / "a.zip"
-    path.write_bytes(data)
+    path.write_bytes(_failure_then_refusal())
     dest = tmp_path / "out"
-    opened = (
-        open_archive(NonSeekableBytesIO(data), pipe=True)  # type: ignore[arg-type]
-        if source == "pipe"
-        else open_archive(path, streaming=source == "streaming")
-    )
-    with opened as reader, pytest.raises(CorruptionError) as caught:
+    with (
+        open_archive(path, streaming=source == "streaming") as reader,
+        pytest.raises(CorruptionError) as caught,
+    ):
         reader.extract_all(dest, on_problem="finish")
     report = caught.value.report
     assert report is not None
