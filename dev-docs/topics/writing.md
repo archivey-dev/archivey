@@ -102,7 +102,18 @@ never sought.
   `ctime`, which no tool can set on a file. Nearly every member from a TAR or a folder
   has them, so they would hide the losses that matter.
 
-## 4. Decisions
+## 4. Independent blocks
+
+`block_size=` ends the compressor every so many bytes and starts a new one. Each form is
+an ordinary file of its format, with what archivey's own reader looks for in order to
+jump: the BGZF or mgzip size in a gzip header, the xz index, and the seek table of the
+Seekable Zstandard format. bzip2 is refused: it always compresses in blocks, so the
+option would add nothing. See [seeking](seeking.md).
+
+A TAR has no index, so the blocks help only once the members' places are known. Listing
+it still decompresses everything before the last header.
+
+## 5. Decisions
 
 | Decision | Why | Rejected |
 | --- | --- | --- |
@@ -111,12 +122,13 @@ never sought.
 | A TAR needs a file's size first; ZIP doesn't | It fails on the first call whatever the data, so it can't surprise anyone later | Holding unknown data in memory or in a temporary file |
 | No password, 7z or plugin writers | Nobody has asked for them yet | |
 
-## 5. Where the tests are
+## 6. Where the tests are
 
 | Tests | What they pin |
 | --- | --- |
 | `tests/test_writing.py` | TAR and `create_stream()`: names, sizes, failure to a path and to a stream for every compression |
 | `tests/test_writing_zip.py` | ZIP: methods, ZIP64, descriptors, times, what is dropped |
+| `tests/test_writing_blocks.py` | `block_size=`: jumps, and other tools reading the output |
 
-They read the output back with archivey and with `tarfile`, `zipfile`, GNU tar, `unzip`
-and 7-Zip where these are installed.
+They read the output back with archivey and with `tarfile`, `zipfile`, GNU tar, `unzip`,
+7-Zip and `bgzip` where these are installed.

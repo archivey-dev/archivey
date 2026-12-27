@@ -56,6 +56,7 @@ from archivey.internal.format_args import (
 )
 from archivey.internal.overrides import override
 from archivey.internal.writing.backend import WriteBackend
+from archivey.internal.writing.blocks import block_encoder, check_block_size
 from archivey.internal.writing.destination import (
     coerce_overwrite,
     destination_path,
@@ -108,6 +109,16 @@ _STREAM_SUFFIXES: Final[Mapping[str, StreamFormat]] = {
 }
 
 
+def _outer_encoder(
+    stream: StreamFormat, level: object, block_size: int | None, call: str
+) -> Encoder:
+    if block_size is None:
+        return stream_encoder(stream, level, call=call)
+    return block_encoder(
+        stream, level, check_block_size(block_size, call=call), call=call
+    )
+
+
 def _ending(fmt: ArchiveFormat) -> str:
     extension = fmt.file_extension()
     # A folder, for one, has no ending.
@@ -148,6 +159,7 @@ def create_archive(
     *,
     compression: CompressionAlgorithm | str | None = None,
     level: int | Literal["fast", "default", "max"] = "default",
+    block_size: int | None = None,
     overwrite: Literal["error", "replace"] = "error",
     reproducible: bool = False,
     config: ArchiveyConfig | None = None,
@@ -173,6 +185,10 @@ def create_archive(
 
     ``level`` is a number the compression method knows, or ``"fast"``, ``"default"`` or
     ``"max"``.
+
+    ``block_size`` compresses a TAR in independent blocks of that many bytes. A reader
+    that has listed the archive can then go to a member without decompressing what is
+    before it. The listing itself still reads everything. See :func:`create_stream`.
 
     ``overwrite`` says what to do when a file is already at the path: raise
     ``FileExistsError``, or ``"replace"`` it once the new archive is complete.
@@ -214,6 +230,11 @@ def create_archive(
     method = CompressionAlgorithm.DEFLATE
     if fmt.container == ContainerFormat.ZIP:
         method = _zip_method(compression, call) or method
+        if block_size is not None:
+            raise _UsageValueError(
+                f"{call} takes no block_size= for a ZIP: each member can already be "
+                f"read on its own."
+            )
         # Fail now on a level or a library that is not there. Making a compressor to
         # find out would cost LZMA's 674 MB, which PyPy keeps until its next collection.
         resolve_level(method, level, call=call)
@@ -224,7 +245,7 @@ def create_archive(
         if compression is not None:
             raise _tar_compression_error(call)
         # A plain TAR compresses nothing: any other level is a mistake worth naming.
-        encoder = stream_encoder(fmt.stream, level, call=call)
+        encoder = _outer_encoder(fmt.stream, level, block_size, call)
     output = EncodedOutput(open_destination(dest, replace=replace, call=call), encoder)
     try:
         backend: WriteBackend
@@ -592,6 +613,7 @@ def create_stream(
     format: ArchiveFormat | StreamFormat | str | None = None,
     *,
     level: int | Literal["fast", "default", "max"] = "default",
+    block_size: int | None = None,
     overwrite: Literal["error", "replace"] = "error",
 ) -> BinaryIO:
     """Start a compressed file at ``dest`` and return a stream to write the data to.
@@ -603,6 +625,13 @@ def create_stream(
 
     The formats are gzip, bzip2, xz and zstd. The arguments are those of
     :func:`create_archive`.
+
+    ``block_size`` compresses the data in independent blocks of that many bytes, from
+    4096 to 2**30, so that a reader can start in the middle. The file is a little larger
+    and any tool still reads it whole. gzip blocks of up to 65280 bytes are BGZF, as
+    ``bgzip`` writes; larger ones are held in memory until they end. zstd gets the table
+    of the Seekable Zstandard format. bzip2 refuses ``block_size``, because it always
+    compresses in blocks.
 
     Closing the stream finishes the file; ``dest`` itself is left open when it is a
     stream. Leaving the ``with`` block through an exception gives the file up. Wrap the
@@ -636,7 +665,7 @@ def create_stream(
         stream = fmt
     if stream == StreamFormat.UNCOMPRESSED:
         raise _UsageValueError(f"{call} needs a compressed format.")
-    encoder = stream_encoder(stream, level, call=call)
+    encoder = _outer_encoder(stream, level, block_size, call)
     output = EncodedOutput(open_destination(dest, replace=replace, call=call), encoder)
     return cast("BinaryIO", _CompressedStream(output))
 

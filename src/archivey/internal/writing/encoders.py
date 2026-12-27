@@ -7,6 +7,7 @@ no header holds a time, a file name or the operating system.
 from __future__ import annotations
 
 import bz2
+import contextlib
 import lzma
 import struct
 import zlib
@@ -268,15 +269,21 @@ WRITABLE_STREAMS: Final = tuple(
 )
 
 
-def stream_encoder(stream: StreamFormat, level: object, *, call: str) -> Encoder:
-    """An encoder for a whole file compressed as ``stream``."""
+def stream_level(stream: StreamFormat, level: object, *, call: str) -> int:
+    """``level=`` as a number, for a whole file compressed as ``stream``. Refuses a
+    compression that archivey can't write."""
     method = _STREAM_METHODS.get(stream)
     if method is None:
         raise UnsupportedFeatureError(
             f"archivey cannot write {stream.value} compression. It can write "
             f"{', '.join(WRITABLE_STREAMS)}."
         )
-    number = resolve_level(method, level, call=call)
+    return resolve_level(method, level, call=call)
+
+
+def stream_encoder(stream: StreamFormat, level: object, *, call: str) -> Encoder:
+    """An encoder for a whole file compressed as ``stream``."""
+    number = stream_level(stream, level, call=call)
     if stream == StreamFormat.GZIP:
         return GzipEncoder(number)
     if stream == StreamFormat.BZIP2:
@@ -309,7 +316,13 @@ class EncodedOutput:
     def finish(self) -> None:
         """End the compressed stream and put the output in place."""
         try:
-            self._put(self._encoder.finish())
+            end = self._encoder.finish()
+        except BaseException:
+            # What is out can be a run of whole blocks, which reads as complete.
+            self.abandon()
+            raise
+        try:
+            self._put(end)
         except BaseException:
             self.destination.discard()
             raise
@@ -317,11 +330,12 @@ class EncodedOutput:
 
     def abandon(self) -> None:
         """Leave a path as it was, and a stream with output no decompressor takes for
-        complete. Never raises for a destination that is itself broken."""
+        complete. Raises no ``Exception``: the destination's or the compressor's own
+        failure is likely why the write is abandoned. A compressor that fails here too,
+        before any output went out, leaves the stream empty."""
         try:
-            if not self.destination.vanishes:
-                self._put(self._encoder.abandon())
-        except (OSError, ValueError):
-            pass  # The destination's own failure is likely why the write is abandoned.
+            with contextlib.suppress(Exception):
+                if not self.destination.vanishes:
+                    self._put(self._encoder.abandon())
         finally:
             self.destination.discard()
