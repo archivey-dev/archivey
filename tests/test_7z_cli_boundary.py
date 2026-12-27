@@ -90,6 +90,7 @@ _UNCONVERTED: dict[str, int] = {
     "test_sevenzip_surrogate_names.py": 1,
     "test_tar_parser_differential.py": 3,
     "test_utf16_surrogate_names.py": 1,
+    "test_writing.py": 3,
 }
 
 

@@ -386,10 +386,14 @@ The first listing, per volume (`listing.HfsWalk`):
   again in its member's name, because both strings are kept.
 
 Type precedence: hard-link Finder markers first (`hlnk`/`hfs+` file link,
-`fdrp`/`MACS` directory link), then a non-zero BSD mode, then the Finder `slnk`/`rhap`
-tags. The first path to an inode is the `FILE`; later ones are `HARDLINK` to it. With
-several volumes, each volume's members sit under a top-level directory named after the
-volume (D1), with `Untitled` and ` 1`, ` 2`, ... suffixes as macOS names mount points.
+`fdrp`/`MACS` with record flag 0x20, `kHFSHasLinkChainMask`, directory link), then a
+non-zero BSD mode, then the Finder `slnk`/`rhap` tags. `fdrp`/`MACS` without the flag
+is a Finder alias to a folder, an ordinary file whose target is in its resource fork
+(the drag-to-install `Applications` icon of older images); macOS tests the same three
+(`hfs_catalog.c`). The first path to an inode is the `FILE`; later ones are `HARDLINK`
+to it. With several volumes, each volume's members sit under a top-level directory
+named after the volume (D1), with `Untitled` and ` 1`, ` 2`, ... suffixes as macOS
+names mount points.
 
 Damage in a catalog node stops that volume's listing: the members before it are
 delivered, the other volumes are listed, then the error is raised. A record whose name
