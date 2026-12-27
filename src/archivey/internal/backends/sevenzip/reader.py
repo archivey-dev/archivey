@@ -54,9 +54,6 @@ from archivey.exceptions import (
 )
 from archivey.internal import kernels
 from archivey.internal.backends.sevenzip.aes import SevenZipKeyCache
-from archivey.internal.backends.sevenzip.detect import (
-    validate_sevenzip_signature_header,
-)
 from archivey.internal.backends.sevenzip.methods import is_aes, lookup
 from archivey.internal.backends.sevenzip.parser import (
     MAGIC_7Z,
@@ -120,7 +117,6 @@ from archivey.internal.base_reader import (
     MAX_LINK_TARGET_BYTES,
     UNREADABLE_LINK_TARGET_ERRORS,
     BaseArchiveReader,
-    ReadBackend,
     SolidRun,
     pass_has_data,
 )
@@ -233,7 +229,6 @@ from archivey.types import (
     CompressionMethod,
     CreateSystem,
     HashAlgorithm,
-    MagicSignature,
     MemberExtra,
     MemberStreams,
     MemberType,
@@ -3571,62 +3566,7 @@ class SevenZipReader(BaseArchiveReader):
             self._shared.close()
 
 
-class SevenZipReadBackend(ReadBackend):
-    """Backend factory for 7z archives."""
-
-    FORMATS: tuple[ArchiveFormat, ...] = (ArchiveFormat.SEVEN_Z,)
-    EXTENSIONS: Mapping[str, ArchiveFormat] = {
-        ".7z": ArchiveFormat.SEVEN_Z,
-        ".cb7": ArchiveFormat.SEVEN_Z,
-    }
-    MAGIC: tuple[MagicSignature, ...] = (
-        MagicSignature(0, b"7z\xbc\xaf'\x1c", ArchiveFormat.SEVEN_Z),
-    )
-    SFX_MAGIC: tuple[MagicSignature, ...] = MAGIC
-    SFX_HIT_VALIDATOR = staticmethod(validate_sevenzip_signature_header)
-    SFX_PARSER_SCANS = True
-    SUPPORTS_PASSWORD = True
-    SUPPORTS_SALVAGE = True
-    SUPPORTS_STREAMING_NON_SEEKABLE = False
-    NON_SEEKABLE_REASON = "its index is at the end of the file"
-    OPTIONAL_DEPENDENCY = None
-
-    @override
-    def open_read(
-        self,
-        source: ArchiveSource,
-        format: ArchiveFormat,
-        streaming: bool,
-        passwords: _PasswordCandidates | None,
-        encoding: str | None,
-        archive_name: str | None,
-        config: ArchiveyConfig,
-        collector: DiagnosticCollector | None = None,
-        member_streams: MemberStreams = MemberStreams(0),
-        open_site: OpenSite | None = None,
-        start_offset: int = 0,
-        end_offset: int | None = None,
-        program_resources: ProgramResources | None = None,
-    ) -> SevenZipReader:
-        del format
-        return SevenZipReader(
-            source,
-            streaming,
-            passwords,
-            encoding,
-            archive_name,
-            config,
-            collector=collector,
-            member_streams=member_streams,
-            open_site=open_site,
-            start_offset=start_offset,
-            end_offset=end_offset,
-            program_resources=program_resources,
-        )
-
-
 __all__ = [
-    "SevenZipReadBackend",
     "SevenZipReader",
     "load_sevenzip_archive",
 ]

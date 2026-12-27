@@ -37,6 +37,7 @@ from _pytest.mark import ParameterSet
 
 from archivey import open_archive
 from archivey.config import DecoderLimits
+from archivey.formats import WrapperStream
 from archivey.internal.backends.rar.copy_sources import _TeeBlock
 from archivey.internal.backends.sevenzip.pipeline import _DecodedPastSizeCheck
 from archivey.internal.backends.sevenzip.reader import (
@@ -74,6 +75,11 @@ from archivey.internal.streams.decode_ahead import (
     DecodeAhead,
 )
 from archivey.internal.streams.decompressor_stream import DecompressorStream
+from archivey.internal.streams.helper_streams import (
+    DecoderStream,
+    PrefixedStream,
+    ReadAtStream,
+)
 from archivey.internal.streams.kept_ranges import KeptRangesStream
 from archivey.internal.streams.readahead import ReadAheadStream
 from archivey.internal.streams.respawn import RespawnStream
@@ -109,6 +115,20 @@ DATA = bytes(range(256)) * 4
 # A factory builds the stream over ``inner``; the classes that ignore it are in
 # ``_NO_INNER``.
 Factory = Callable[[BinaryIO], io.IOBase]
+
+
+class _Stored:
+    """A decompressor of data stored as it is, which never ends by itself."""
+
+    eof = False
+    needs_input = True
+    unused_data = b""
+
+    def decompress(self, data: bytes, max_length: int = -1) -> bytes:
+        return data
+
+    def end_input(self) -> None:
+        self.eof = True
 
 
 def _blocks(_inner: BinaryIO) -> io.IOBase:
@@ -148,6 +168,7 @@ _FACTORIES: dict[type, Factory] = {
     DecodeRatioGuard: lambda inner: DecodeRatioGuard(
         inner, limits=DecoderLimits(), static_size=None, consumed=None
     ),
+    DecoderStream: lambda inner: DecoderStream(inner, _Stored()),
     DecompressorStream: lambda inner: DecompressorStream(
         inner,
         make_decoder=lambda _point, _inner: _ScalingDecoder(1, honour_max_length=True),
@@ -160,6 +181,8 @@ _FACTORIES: dict[type, Factory] = {
     MemberDataView: _member_data_view,
     OutputCountingStream: lambda inner: OutputCountingStream(inner, ByteCounter()),
     PipeView: lambda inner: PipeView(inner, owns=True, name=None),
+    PrefixedStream: lambda inner: PrefixedStream(b"ab", inner, close=inner.close),
+    ReadAtStream: lambda _inner: ReadAtStream(lambda at, n: DATA[at : at + n], 100),
     ReadAheadStream: lambda inner: ReadAheadStream(inner, 16),
     RespawnStream: lambda inner: RespawnStream(
         lambda: io.BytesIO(DATA), inner, size=None, what="member"
@@ -174,6 +197,7 @@ _FACTORIES: dict[type, Factory] = {
         inner, size=None, on_unverified=lambda _s: None
     ),
     VerifyingStream: lambda inner: VerifyingStream(inner, {}),
+    WrapperStream: WrapperStream,
     ZipCryptoDecryptStream: lambda inner: ZipCryptoDecryptStream(
         inner, new_keys(b"pw"), length=len(DATA)
     ),
@@ -196,7 +220,7 @@ _FACTORIES: dict[type, Factory] = {
 }
 
 # Classes that hold their bytes themselves: no inner stream to close or starve.
-_NO_INNER = {BlockStream, SmallMemberStream}
+_NO_INNER = {BlockStream, ReadAtStream, SmallMemberStream}
 
 # Each class not built here, and what it needs that a plain inner stream cannot give.
 # The behaviour of each is covered by its own module's tests.
@@ -230,6 +254,7 @@ _NOT_BUILT: dict[str, str] = {
     "AesDecryptStream": "AES parameters and a cipher backend",
     "_MemberSlice": "a solid block reader",
     "ArchiveStream": "abstract public type",
+    "ReadStream": "abstract public type: a plugin's own read()",
 }
 
 

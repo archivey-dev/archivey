@@ -19,7 +19,6 @@ import struct
 import sys
 import tarfile
 import tempfile
-import time
 import unicodedata
 import uuid
 from collections import Counter
@@ -52,6 +51,7 @@ from archivey.internal.listing_limits import ListingDecodeCount
 from archivey.types import Verification
 from tests import apfs_build as a, dmg_build as d
 from tests.conftest import requires
+from tests.memory_util import assert_linear
 from tests.streams_util import NonSeekableBytesIO, ShortReadBytesIO
 
 _FIXTURES = (
@@ -894,10 +894,9 @@ def test_volume_names_match_the_probing_rule() -> None:
 def test_volume_names_that_differ_only_in_case_are_named_in_linear_time() -> None:
     """Each suffix probe rebuilt the casefolded set of the names taken, so labels
     that differ only in case took cubic time (800 of them took seconds)."""
-    labels = ["a", "A"] * 10_000
-    start = time.perf_counter()
+    assert_linear(lambda n: ["a", "A"] * n, volume_names, small=2_000)
+    labels = ["a", "A"] * 1000
     names = volume_names(labels)
-    assert time.perf_counter() - start < 5
     assert names[:4] == ["a", "A 1", "a 2", "A 3"]
     assert len({n.casefold() for n in names}) == len(labels)
 
@@ -2318,9 +2317,8 @@ def test_a_zero_fill_run_of_a_petabyte_is_checked_in_no_time() -> None:
     ).image
     with _open(image) as reader:
         assert reader.get("a.txt").verifiable is Verification.CHECKSUM
-        started = time.monotonic()
+        # Hashing a petabyte of zeros would run into the test's time limit.
         assert reader.verify_all().ok, reader.verify_all().failures
-        assert time.monotonic() - started < 5
         assert reader.get("a.txt").verified is Verification.CHECKSUM
 
 

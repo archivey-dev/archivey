@@ -20,7 +20,6 @@ import shutil
 import struct
 import subprocess
 import threading
-import time
 import zipapp
 import zipfile
 import zlib
@@ -44,16 +43,16 @@ from archivey.exceptions import (
     TruncatedError,
     UnsupportedFeatureError,
 )
+from archivey.internal.backends.rar.backend import RarReadBackend
 from archivey.internal.backends.rar.detect import validate_rar_main_header
 from archivey.internal.backends.rar.headers import RAR5_ID, RAR_ID
-from archivey.internal.backends.rar.reader import RarReadBackend
+from archivey.internal.backends.sevenzip.backend import SevenZipReadBackend
 from archivey.internal.backends.sevenzip.detect import (
     validate_sevenzip_signature_header,
 )
 from archivey.internal.backends.sevenzip.parser import MAGIC_7Z, find_signature_offset
-from archivey.internal.backends.sevenzip.reader import SevenZipReadBackend
+from archivey.internal.backends.zip.backend import ZipReadBackend
 from archivey.internal.backends.zip.detect import validate_zip_local_header
-from archivey.internal.backends.zip.reader import ZipReadBackend
 from archivey.internal.password import _PasswordCandidates
 
 # Chunk-boundary tests need the real trim size.
@@ -708,7 +707,7 @@ def test_start_offset_is_believed_rather_than_rescanned(tmp_path: Path) -> None:
 
 
 def test_a_format_without_stubs_refuses_a_start_offset(tmp_path: Path) -> None:
-    from archivey.internal.backends.tar.reader import TarReadBackend
+    from archivey.internal.backends.tar.backend import TarReadBackend
     from archivey.internal.source import ArchiveSource
 
     path = tmp_path / "x.tar"
@@ -729,7 +728,7 @@ def test_a_format_without_stubs_refuses_a_start_offset(tmp_path: Path) -> None:
 def test_a_format_without_stubs_refuses_an_end_offset(tmp_path: Path) -> None:
     # Only a signed self-extractor has a payload end, and only RAR, 7z and ZIP are
     # found behind one; an end handed to any other backend is refused, not ignored.
-    from archivey.internal.backends.tar.reader import TarReadBackend
+    from archivey.internal.backends.tar.backend import TarReadBackend
     from archivey.internal.source import ArchiveSource
 
     path = tmp_path / "x.tar"
@@ -1800,8 +1799,10 @@ def test_the_last_step_scan_does_not_wait_on_a_held_open_pipe() -> None:
     r_fd, w_fd = os.pipe()
     data = b"hello, this is not an archive\n" * 2500  # more than the pipe buffer
     done = threading.Event()
+    waited_out = False
 
     def write() -> None:
+        nonlocal waited_out
         # The scan may stop reading before the writer is done: it fails once it has
         # what it needs, and the test then closes the read end. A write after that
         # gets EPIPE. Raw writes, so the error lands here and not in a buffered
@@ -1815,17 +1816,18 @@ def test_the_last_step_scan_does_not_wait_on_a_held_open_pipe() -> None:
         except OSError:
             pass
         finally:
-            done.wait(30)  # hold the pipe open until the test is over
+            # Hold the pipe open until the test is over. A scan that waits for more data
+            # gets its end only when this gives up.
+            waited_out = not done.wait(30)
             os.close(w_fd)
 
     writer = threading.Thread(target=write, daemon=True)
     writer.start()
     try:
         with os.fdopen(r_fd, "rb") as r:
-            started = time.monotonic()
             with pytest.raises(FormatDetectionError):
                 detect_format(r)
-            assert time.monotonic() - started < 10
+            assert not waited_out
     finally:
         done.set()
         writer.join()

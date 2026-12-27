@@ -65,6 +65,7 @@ from archivey.formats import (
     ReaderArchiveInfo,
     ReaderContext,
     ReaderSource,
+    ReadStream,
     UnexpectedNameDuplicateContext,
 )
 from archivey.speedups import LzxDecompressor, LzxFactory
@@ -82,9 +83,6 @@ from archivey_package_formats.lzx_decoder import (
     MIN_WINDOW_BITS,
     Decompressor as PythonLzx,
 )
-
-if TYPE_CHECKING:
-    from _typeshed import WriteableBuffer
 
 # ``typing.override`` (Python 3.12) where there is one. A format written outside
 # archivey carries the same lines, so the module imports no internal name for it.
@@ -1464,44 +1462,40 @@ class _FolderStream:
             n -= len(self.read(n))
 
 
-class _MemberStream(io.RawIOBase):
+class _MemberStream(ReadStream):
     """One member: ``size`` bytes of its folder's output, from where it starts."""
 
     # Set before ``__init__`` runs, so ``close()`` works on any instance.
     _folder: _FolderStream | None = None
 
     def __init__(self, reader: CabReader, folder: _FolderStream, size: int) -> None:
+        super().__init__()
         self._reader = reader
         self._folder = folder
         self._left = size
 
     @override
-    def readable(self) -> bool:
-        return True
-
-    @override
-    def readinto(self, b: WriteableBuffer, /) -> int:
+    def read(self, n: int = -1, /) -> bytes:
         # Full-count (ADR 0014): archivey takes a short read from its own stream as
         # the member's end, and a folder read stops at the end of each data block (at
-        # most 32 KiB) or LZX frame, so read on until the buffer is full or the member
-        # ends.
-        with memoryview(b) as outer, outer.cast("B") as view:
-            n = 0
-            while n < len(view) and self._left > 0 and self._folder is not None:
-                try:
-                    data = self._folder.read(min(len(view) - n, self._left))
-                except BaseException:
-                    # The caller gets none of this call's bytes: the next read starts
-                    # with them again.
-                    self._folder.unread(bytes(view[:n]))
-                    self._left += n
-                    raise
-                if not data:
-                    break
-                view[n : n + len(data)] = data
-                n += len(data)
-                self._left -= len(data)
-            return n
+        # most 32 KiB) or LZX frame, so read on until ``n`` bytes or the member's end.
+        parts: list[bytes] = []
+        got = 0
+        while got < n and self._left > 0 and self._folder is not None:
+            try:
+                data = self._folder.read(min(n - got, self._left))
+            except BaseException:
+                # The caller gets none of this call's bytes: the next read starts
+                # with them again.
+                self._folder.unread(b"".join(parts))
+                self._left += got
+                raise
+            if not data:
+                break
+            parts.append(data)
+            got += len(data)
+            self._left -= len(data)
+        return parts[0] if len(parts) == 1 else b"".join(parts)
 
     @override
     def close(self) -> None:

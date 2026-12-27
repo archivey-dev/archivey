@@ -12,7 +12,7 @@ from archivey.cli.common import (
     open_for_cli,
     outer_directory_error,
     refuse_outer_selection,
-    reject_stdin_token,
+    require_archive,
     source_read,
     write_whole,
 )
@@ -81,10 +81,7 @@ def run_cat(
     does.
     """
     err = err if err is not None else sys.stderr
-    if archive == "-" and stdin is None:
-        # fd 0 closed or detached: the other verbs' "pass /dev/stdin" hint would not
-        # help, since there is no standard input behind that path either.
-        raise CliError("no standard input to read the archive from", code=EXIT_USAGE)
+    require_archive(archive, stdin)
     if outer:
         refuse_outer_selection(patterns, exclude, verb="writes")
         if track_io:
@@ -128,7 +125,6 @@ def _cat_outer(
         source: Any = stdin
         shown = "stdin"
     else:
-        reject_stdin_token(archive)
         source = resolve_archive(archive)
         shown = shown_archive(archive)
         if not is_remote(archive) and os.path.isdir(archive):
