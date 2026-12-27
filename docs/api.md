@@ -196,6 +196,7 @@ the code. A file name in them is as the archive stores it, so escape it before y
 | `MEMBER_NAME_DUPLICATE_UNEXPECTED` | `name_duplicate_unexpected` | `format` (str) |
 | `SOURCE_CHANGE_UNDETECTABLE` | `source_change` | `protocol` (str), `reason` (str) |
 | `MEMBER_PATH_REFUSED` | `path_refused` | `policy` (str), `reason` (str) |
+| `MEMBER_METADATA_DROPPED` | `member_metadata_dropped` | `fields` (tuple of str) |
 | `MEMBER_READERS_DISAGREE` | `reader_disagreement` | `shape` (str) |
 | `MEMBER_FOUND_BY_SCAN`, `MEMBER_NAME_UNKNOWN`, `MEMBER_HIDDEN` | `salvage_scan` | `format` (str), `method` (str), `offset` (int), `confirmed` (bool), `unchecked` (tuple of str), `volume_index` (int or None), `segment` (int or None), `decoded_offset_known` (bool) |
 | `ARCHIVE_REGION_SKIPPED` | `region_skipped` | `format` (str), `layer` (str), `offset` (int), `length` (int or None), `reason` (str), `volume_index` (int or None), `segment` (int or None), `decoded_offset_known` (bool) |
@@ -273,6 +274,15 @@ once archivey is installed.
 ::: archivey.fsspec.ArchiveyFileSystem
     options:
       members: [reader, close]
+
+## Writing
+
+`archivey.writing` creates TAR archives and compressed files. It is experimental: any release may
+change or remove it (see [Versioning](versioning.md)).
+
+::: archivey.writing.create_archive
+::: archivey.writing.create_stream
+::: archivey.writing.ArchiveWriter
 
 ## Display and naming helpers
 
