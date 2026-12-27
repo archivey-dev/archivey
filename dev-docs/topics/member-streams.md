@@ -88,6 +88,27 @@ describes how it is done today and may change.
   does not pass `-1` down. The cap is what stops an over-long member from filling
   memory.
 
+### Small files in one step
+
+These layers cost several times the decode of a file of a few hundred bytes. So a
+random-access ZIP or a plain TAR reads a file of up to 64 KiB in one step when the
+caller asks for all of it: by `read()` on the reader, or by a first `read()` of the
+whole file on a pass's stream (`SmallMemberStream`). The backend's `_small_member_data`
+reads the bytes and makes every check that the layers would make. It returns `None` on
+any doubt, and then the layers read the file from the start. So it never raises for
+damage and never reports anything: every error and diagnostic comes from the layers
+above.
+
+A pass's stream that is asked for anything else becomes an ordinary `ArchiveStreamImpl`,
+class included. Readers whose streams carry more than those checks do not use the step
+(`_reads_small_members_whole`): seekable streams, archives inside archives, a cap on
+decoded bytes, `recover_partial_data=ALL` and excluded packages or methods. A file near
+a decode limit does not use it either.
+
+ZIP has a second, older shortcut for small files inside the ordinary open
+(`_speculative_small_member`). It serves the reads that do not take this one, such as
+`open()`. Both decode through `inflate_whole`.
+
 One internal stream opts out of repeating its verdict: the codec stream under a
 random-access compressed TAR (`repeat_verdict=False`). No caller reads it. The reader's
 own views seek before each read, and repeating would drop the start of a cut member.

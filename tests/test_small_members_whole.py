@@ -1,0 +1,395 @@
+"""Small members read in one step: ``read()`` and a pass's ``SmallMemberStream``.
+
+The step (``BaseArchiveReader._whole_small_member``) is a shortcut, so most tests make
+the same calls with it and without it (``_without``) and compare what a caller sees:
+bytes, errors, levels and diagnostics. ``test_zip_small_member_fast_path.py`` compares
+many more damaged ZIPs, through this step and the one inside the ordinary open.
+"""
+
+from __future__ import annotations
+
+import gzip
+import io
+import random
+import tarfile
+import threading
+import zipfile
+from collections.abc import Callable
+from pathlib import Path
+
+import pytest
+
+from archivey import (
+    ArchiveMember,
+    ArchiveReader,
+    ArchiveyConfig,
+    ArchiveyUsageError,
+    DiagnosticPolicy,
+    ResourceLimitError,
+    open_archive,
+)
+from archivey.config import AcceleratorMode, DecoderLimits, PartialDataRecovery
+from archivey.internal.base_reader import BaseArchiveReader
+from archivey.internal.streams.archive_stream import ArchiveStreamImpl
+from archivey.internal.streams.small_member_stream import (
+    _ORDINARY_STATE,
+    SmallMemberStream,
+)
+
+_FILES = {
+    "a.txt": b"hello " * 50,
+    "empty": b"",
+    "d/one": b"x",
+    "d/b.bin": random.Random(7).randbytes(700),
+    "large": random.Random(8).randbytes(70_000),
+    "last": b"the last file",
+}
+_KINDS = ["zip", "tar"]
+
+
+def _archive(kind: str, files: dict[str, bytes] = _FILES) -> bytes:
+    buf = io.BytesIO()
+    if kind == "zip":
+        with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as zf:
+            for name, data in files.items():
+                zf.writestr(name, data)
+    else:
+        with tarfile.open(fileobj=buf, mode="w") as tf:
+            for name, data in files.items():
+                info = tarfile.TarInfo(name)
+                info.size = len(data)
+                tf.addfile(info, io.BytesIO(data))
+    return buf.getvalue()
+
+
+def _without(m: pytest.MonkeyPatch) -> None:
+    """Leave every member to the ordinary open."""
+    m.setattr(BaseArchiveReader, "_SMALL_MEMBER_SIZE", -1)
+
+
+def _served(m: pytest.MonkeyPatch) -> list[str]:
+    """The names of the members the step returns, filled as it does."""
+    names: list[str] = []
+    real = BaseArchiveReader._whole_small_member
+
+    def spy(
+        self: BaseArchiveReader, member: ArchiveMember, *, hold_to_ratio: bool
+    ) -> bytes | None:
+        data = real(self, member, hold_to_ratio=hold_to_ratio)
+        if data is not None:
+            names.append(member.name)
+        return data
+
+    m.setattr(BaseArchiveReader, "_whole_small_member", spy)
+    return names
+
+
+def _attempt(fn: Callable[[], object]) -> object:
+    try:
+        return fn()
+    except Exception as exc:  # noqa: BLE001 - the error is what is compared
+        return type(exc).__name__, str(exc)
+
+
+def _outcome(data: bytes, config: ArchiveyConfig | None = None) -> list[object]:
+    """What a caller sees of ``data``: by a pass over it, a pass after a listing, a pass
+    with sized reads, and by name."""
+    config = config or ArchiveyConfig()
+    seen: list[object] = []
+
+    def run(use: Callable[[ArchiveReader], None]) -> None:
+        def attempt() -> None:
+            with open_archive(io.BytesIO(data), config=config) as ar:
+                use(ar)
+                counts = ar.diagnostics.counts
+                seen.append(sorted((c.value, n) for c, n in counts.items()))
+
+        seen.append(_attempt(attempt))
+
+    def a_pass(ar: ArchiveReader, reads: Callable[[int], list[int]]) -> None:
+        for member, stream in ar.stream_members():
+            if stream is not None:
+                for n in reads(member.size or 0):
+                    seen.append(_attempt(lambda s=stream, n=n: s.read(n)))
+                    seen.append(_attempt(stream.tell))
+                seen.append(_attempt(lambda s=stream: s.verified))
+            seen.append((member.name, member.verified, member.verifiable))
+
+    def by_name(ar: ArchiveReader) -> None:
+        for member in ar.members():
+            if member.is_file:
+                seen.append(_attempt(lambda m=member: ar.read(m)))
+                seen.append((member.name, member.verified, member.verifiable))
+                seen.append(_attempt(lambda m=member: ar.read(m.name)))
+
+    run(lambda ar: a_pass(ar, lambda size: [-1, -1]))
+    run(lambda ar: (ar.members(), a_pass(ar, lambda size: [-1, -1]))[1])
+    run(lambda ar: a_pass(ar, lambda size: [size, 5, -1]))
+    run(lambda ar: a_pass(ar, lambda size: [size + 1, 0, 5]))
+    run(lambda ar: a_pass(ar, lambda size: [0, 5, -1, 5]))
+    run(by_name)
+    return seen
+
+
+@pytest.mark.parametrize("kind", _KINDS)
+def test_the_step_reads_small_files_only(
+    kind: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    small = [name for name in _FILES if name != "large"]
+    served = _served(monkeypatch)
+    with open_archive(io.BytesIO(_archive(kind))) as ar:
+        got = {m.name: s.read() for m, s in ar.stream_members() if s is not None}
+        assert got == _FILES
+        # The last file of a TAR is not judged until the listing ends (below).
+        assert set(served) >= set(small[:-1])
+        assert "large" not in served
+        served.clear()
+        ar.members()
+        assert {name: ar.read(name) for name in _FILES} == _FILES
+        assert served == small
+
+
+@pytest.mark.parametrize("kind", _KINDS)
+def test_an_intact_archive_reads_the_same(
+    kind: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    data = _archive(kind)
+    fast = _outcome(data)
+    with monkeypatch.context() as m:
+        _without(m)
+        assert fast == _outcome(data)
+
+
+@pytest.mark.parametrize("kind", _KINDS)
+def test_a_damaged_archive_reads_the_same(
+    kind: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    files = {name: data for name, data in _FILES.items() if name != "large"}
+    data = _archive(kind, files)
+    rng = random.Random(11)
+    copies = [data[: rng.randrange(1, len(data))] for _ in range(40)]
+    for _ in range(80):
+        damaged = bytearray(data)
+        damaged[rng.randrange(len(data))] ^= 1 << rng.randrange(8)
+        copies.append(bytes(damaged))
+    for copy in copies:
+        fast = _outcome(copy)
+        with monkeypatch.context() as m:
+            _without(m)
+            assert fast == _outcome(copy)
+
+
+@pytest.mark.parametrize("kind", _KINDS)
+@pytest.mark.parametrize(
+    "config",
+    [
+        ArchiveyConfig(use_rapidgzip=AcceleratorMode.OFF),
+        ArchiveyConfig(recover_partial_data=PartialDataRecovery.ALL),
+        ArchiveyConfig(diagnostic_policy=DiagnosticPolicy.STRICT),
+        ArchiveyConfig(decoder_limits=DecoderLimits(max_nest_decoded_bytes=900)),
+    ],
+    ids=["no rapidgzip", "partial data", "strict", "decoded cap"],
+)
+def test_a_configured_reader_reads_the_same(
+    kind: str, config: ArchiveyConfig, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    data = _archive(kind)
+    fast = _outcome(data, config)
+    with monkeypatch.context() as m:
+        _without(m)
+        assert fast == _outcome(data, config)
+
+
+@pytest.mark.parametrize("kind", _KINDS)
+def test_reads_near_the_ratio_limit_are_the_same(
+    kind: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Members under the activation threshold add up to a total over it."""
+    data = _archive(kind, {f"f{i}": b"\0" * 1000 for i in range(30)})
+    refused = 0
+    for ratio in (0.1, 0.5, 2.0, 50.0):
+        limits = DecoderLimits(max_ratio=ratio, ratio_activation_threshold=5000)
+        config = ArchiveyConfig(decoder_limits=limits)
+        fast = _outcome(data, config)
+        refused += any(ResourceLimitError.__name__ in str(seen) for seen in fast)
+        with monkeypatch.context() as m:
+            _without(m)
+            assert fast == _outcome(data, config)
+    # A TAR's own bytes are never more than the archive.
+    assert refused == 0 if kind == "tar" else 0 < refused < 4
+
+
+def test_a_compressed_tar_is_left_to_the_ordinary_stream(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    served = _served(monkeypatch)
+    with open_archive(io.BytesIO(gzip.compress(_archive("tar")))) as ar:
+        assert ar.read("a.txt") == _FILES["a.txt"]
+        assert [s.read() for _, s in ar.stream_members() if s is not None]
+    assert served == []
+
+
+@pytest.mark.parametrize("kind", _KINDS)
+def test_a_seekable_reader_is_left_to_the_ordinary_stream(
+    kind: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    served = _served(monkeypatch)
+    with open_archive(io.BytesIO(_archive(kind)), seekable_members=True) as ar:
+        ar.members()
+        assert ar.read("a.txt") == _FILES["a.txt"]
+    assert served == []
+
+
+@pytest.mark.parametrize("kind", _KINDS)
+def test_read_is_refused_beside_an_open_stream(
+    kind: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    with open_archive(io.BytesIO(_archive(kind))) as ar:
+        ar.members()
+        with ar.open("d/b.bin") as stream:
+            stream.read(3)
+            with pytest.raises(ArchiveyUsageError):
+                ar.read("a.txt")
+        assert ar.read("a.txt") == _FILES["a.txt"]
+
+
+@pytest.mark.parametrize("kind", _KINDS)
+def test_read_refuses_a_copy_of_a_member_as_before(
+    kind: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A copy, or another reader's member, is not the listed object."""
+
+    def outcome() -> list[object]:
+        data = _archive(kind)
+        with (
+            open_archive(io.BytesIO(data)) as ar,
+            open_archive(io.BytesIO(data)) as other,
+        ):
+            copy = ar.members()[0].replace()
+            foreign = other.members()[0]
+            return [_attempt(lambda m=m: ar.read(m)) for m in (copy, foreign, 3)]  # type: ignore[arg-type]
+
+    fast = outcome()
+    with monkeypatch.context() as m:
+        _without(m)
+        general = outcome()
+    # The message names the archive ids, which differ in every reader.
+    assert [type(o) for o in fast] == [type(o) for o in general]
+    assert [o[0] for o in fast] == [o[0] for o in general]  # type: ignore[index]
+
+
+@pytest.mark.parametrize("kind", _KINDS)
+@pytest.mark.parametrize("read_first", [False, True])
+def test_a_stream_of_a_closed_reader_or_a_past_member_refuses(
+    kind: str, read_first: bool, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def outcome() -> list[object]:
+        seen: list[object] = []
+        with open_archive(io.BytesIO(_archive(kind))) as ar:
+            streams = []
+            for member, stream in ar.stream_members():
+                assert stream is not None
+                if read_first:
+                    stream.read()
+                streams.append(stream)
+                if member.name == "d/one":
+                    break
+        for stream in streams:
+            seen.append(_attempt(stream.read))
+            seen.append(stream.closed)
+            stream.close()
+            seen.append(_attempt(stream.read))
+            seen.append(_attempt(stream.tell))
+        return seen
+
+    fast = outcome()
+    with monkeypatch.context() as m:
+        _without(m)
+        assert fast == outcome()
+
+
+@pytest.mark.parametrize("kind", _KINDS)
+def test_the_stream_does_what_the_ordinary_one_does_after_a_whole_read(
+    kind: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def outcome() -> list[object]:
+        seen: list[object] = []
+        calls: list[Callable[[ArchiveStreamImpl], object]] = [
+            lambda s: s.tell(),
+            lambda s: s.readline(),
+            lambda s: s.readinto(bytearray(4)),
+            lambda s: s.readall(),
+            lambda s: list(s),
+            lambda s: s.seekable(),
+            lambda s: s.seek(0),
+            lambda s: s.readable(),
+            lambda s: s.verified,
+            lambda s: s.name,
+            lambda s: s.nothing_like_this,  # type: ignore[attr-defined]
+        ]
+        for before in (False, True):
+            for call in calls:
+                with open_archive(io.BytesIO(_archive(kind))) as ar:
+                    for _, stream in ar.stream_members():
+                        assert isinstance(stream, ArchiveStreamImpl)
+                        if before:
+                            seen.append(stream.read())
+                        got = _attempt(lambda s=stream, call=call: call(s))
+                        seen.append(str(got).replace("SmallMember", "Archive"))
+                        seen.append(_attempt(stream.read))
+        return seen
+
+    fast = [str(seen).replace("StreamImpl", "Stream") for seen in outcome()]
+    with monkeypatch.context() as m:
+        _without(m)
+        general = [str(seen).replace("StreamImpl", "Stream") for seen in outcome()]
+    assert fast == general
+
+
+@pytest.mark.parametrize("kind", _KINDS)
+def test_threads_read_small_members_of_one_reader(kind: str) -> None:
+    files = {f"f{i}": bytes([i]) * (100 + i) for i in range(60)}
+    wrong: list[str] = []
+    with open_archive(
+        io.BytesIO(_archive(kind, files)), concurrent_operations=True
+    ) as ar:
+        ar.members()
+
+        def work() -> None:
+            for name, data in files.items():
+                if ar.read(name) != data:
+                    wrong.append(name)
+
+        threads = [threading.Thread(target=work) for _ in range(4)]
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join()
+    assert wrong == []
+
+
+@pytest.mark.parametrize("kind", _KINDS)
+def test_a_second_reader_of_a_path_reads_what_the_file_holds(
+    kind: str, tmp_path: Path
+) -> None:
+    path = tmp_path / f"a.{kind}"
+    path.write_bytes(_archive(kind))
+    with open_archive(path) as ar:
+        ar.members()
+        assert [ar.read(name) for name in _FILES] == list(_FILES.values())
+
+
+def test_every_attribute_of_the_ordinary_stream_makes_it_ordinary() -> None:
+    """What ``ArchiveStreamImpl`` sets on a new stream is either set on the small one
+    or listed in ``_ORDINARY_STATE``: a class default it reads instead would be wrong."""
+    with open_archive(io.BytesIO(_archive("zip"))) as ar:
+        for _, stream in ar.stream_members():
+            assert type(stream) is SmallMemberStream
+            ordinary = stream._ordinary()
+            missing = set(vars(ordinary)) - set(vars(stream)) - set(_ORDINARY_STATE)
+            # Set by the pass's forward-only rule, which holds for the small one too.
+            assert missing == {"_seekable_hint", "_on_close"}
+            assert SmallMemberStream._seekable_hint is False
+            assert ordinary._on_close is None
+            assert type(stream) is SmallMemberStream
+            break

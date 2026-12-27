@@ -1,11 +1,12 @@
 """A small ZIP member read whole at open gives what the codec layer gives.
 
-``ZipReader._speculative_small_member`` (a file) and the pipe reader's ``_decode`` (a
-source that cannot seek, deflate members) read and check a small member in one go,
-through ``methods.inflate_whole``, and hand every doubt to the general path. These tests
-hold the outcome to the general path's: the same bytes, the same error type and message,
-the same verification level and the same diagnostics, on intact archives and on damaged
-copies of them.
+``ZipReader._small_member_data`` (a read of the whole member of a file),
+``ZipReader._speculative_small_member`` (every other open of one) and the pipe reader's
+``_decode`` (a source that cannot seek, deflate members) read and check a small member
+in one go, through ``methods.inflate_whole``, and hand every doubt to the general path.
+These tests hold the outcome to the general path's: the same bytes, the same error type
+and message, the same verification level and the same diagnostics, on intact archives
+and on damaged copies of them.
 """
 
 from __future__ import annotations
@@ -299,13 +300,15 @@ def test_a_declared_size_one_short_reads_the_same(
     "error",
     [
         pytest.param(lambda: ValueError("boom"), id="value-error"),
+        pytest.param(lambda: OSError(5, "boom"), id="os-error"),
         pytest.param(
             lambda: SourceChangedError("the object changed"), id="source-changed"
         ),
     ],
 )
+@pytest.mark.parametrize("how", ["open", "read", "pass"])
 def test_an_error_from_the_source_reads_the_same(
-    monkeypatch: pytest.MonkeyPatch, error: Callable[[], Exception]
+    monkeypatch: pytest.MonkeyPatch, error: Callable[[], Exception], how: str
 ) -> None:
     """The source raises once a read reaches the payload: the error comes out as the
     general path gives it: archivey's own stamped with the member, any other as is."""
@@ -329,13 +332,21 @@ def test_an_error_from_the_source_reads_the_same(
             member = ar.get("x.txt")
             source.armed = True
             try:
-                with ar.open(member) as stream:
-                    stream.read()
+                if how == "read":
+                    ar.read(member)
+                elif how == "pass":
+                    for _, stream in ar.stream_members():
+                        assert stream is not None
+                        stream.read()
+                else:
+                    with ar.open(member) as stream:
+                        stream.read()
             except Exception as exc:  # noqa: BLE001 - the error is what is compared
                 return (
                     type(exc).__name__,
                     str(exc),
                     getattr(exc, "member_name", None),
+                    getattr(exc, "__notes__", None),
                 )
             return ("read",)
 
@@ -347,7 +358,7 @@ def test_an_error_from_the_source_reads_the_same(
     if isinstance(error(), SourceChangedError):
         assert general[2] == "x.txt"
     else:
-        assert general == ("ValueError", "boom", None)
+        assert general == (type(error()).__name__, str(error()), None, None)
 
 
 def test_a_small_deflate_member_honours_rapidgzip_on(

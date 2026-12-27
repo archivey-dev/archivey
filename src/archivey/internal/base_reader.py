@@ -61,6 +61,7 @@ from __future__ import annotations
 import contextlib
 import functools
 import logging
+import math
 import sys
 import threading
 import uuid
@@ -221,6 +222,7 @@ from archivey.internal.open_site import OpenSite
 from archivey.internal.password import is_unverified_data_error
 from archivey.internal.password_confirm import UnverifiedPasswordReadWatch
 from archivey.internal.reader_state import (
+    LifecycleState,
     LiveStreamReservation,
     OperationToken,
     PassKind,
@@ -269,6 +271,7 @@ from archivey.internal.streams.kept_errors import (
     without_frames,
 )
 from archivey.internal.streams.readahead import ReadAheadStream
+from archivey.internal.streams.small_member_stream import SmallMemberStream
 from archivey.internal.streams.streamtools import (
     OneReadEachStream,
     OverReadError,
@@ -1984,6 +1987,9 @@ class BaseArchiveReader(ArchiveReader):
             if not pass_has_data(member):
                 return None
             if in_walk is not None:
+                small = self._small_member_stream(member, in_walk)
+                if small is not None:
+                    return small
                 return self._lazy_member_stream(member, in_walk, register=False)
             return self._pass_member_stream(member)
 
@@ -2000,6 +2006,9 @@ class BaseArchiveReader(ArchiveReader):
     def _pass_member_stream(self, member: ArchiveMember) -> ArchiveStreamImpl:
         """The stream a data pass yields for ``member``, which has data. Lazy by
         default (see :meth:`_iter_with_data`)."""
+        small = self._small_member_stream(member)
+        if small is not None:
+            return small
         return self._lazy_member_stream(member, register=False)
 
     def _read_pass_link_target(self, member: ArchiveMember) -> None:
@@ -6353,6 +6362,165 @@ class BaseArchiveReader(ArchiveReader):
             self._settle_solid_open(run, decoded=False)
             raise
 
+    # --- Small members, read in one step ----------------------------------------------
+
+    #: The largest member read whole in one step. A backend may take fewer.
+    _SMALL_MEMBER_SIZE: ClassVar[int] = 64 * 1024
+    #: What a backend's checks in :meth:`_small_member_data` prove of a member.
+    _SMALL_MEMBER_LEVEL: ClassVar[Verification] = Verification.CHECKSUM
+
+    def _small_member_data(self, member: ArchiveMember) -> bytes | None:
+        """All the data of the small file ``member``, read and checked in one step, or
+        ``None`` for the ordinary open to read it from the start.
+
+        A shortcut and nothing else. It makes every check the ordinary open and read
+        make, and returns the bytes only when all of them pass and the ordinary path
+        would report nothing. On any doubt it returns ``None``, so results, errors and
+        diagnostics are always the ordinary path's. It emits nothing itself.
+        """
+        return None
+
+    def _small_members_supported(self) -> bool:
+        """Whether this archive's members may be read by :meth:`_small_member_data`:
+        the backend's part of :meth:`_reads_small_members_whole`."""
+        return False
+
+    @functools.cached_property
+    def _reads_small_members_whole(self) -> bool:
+        """Whether this reader reads small members in one step at all.
+
+        Decided once, from what does not change after the open. Out are the readers
+        whose member streams carry a layer the step has no place for: seekable
+        streams, measurement counters, a cap on decoded bytes, archives in archives,
+        an excluded method or package, and partial data on every error. So is a
+        remote source, which plans its requests from the ordinary open's hints.
+        """
+        config = self._config
+        return (
+            not self._streaming
+            and (self._source is None or not self._source.remote_sources)
+            and self._nest_level == 0
+            and self._decompressed_counter is None
+            and self._nest.max_decoded_bytes is None
+            and not self._state.seekable
+            and not config.formats.exclude
+            and config.formats.providers is None
+            and config.recover_partial_data is not PartialDataRecovery.ALL
+            and self._live_consumed() is None
+            and self._small_members_supported()
+        )
+
+    def _small_member_stream(
+        self,
+        member: ArchiveMember,
+        open_member: Callable[[ArchiveMember], MemberStreamParts] | None = None,
+    ) -> SmallMemberStream | None:
+        """A pass's stream for ``member`` that reads it in one step when it can, or
+        ``None`` when ``member`` is not a small file of a reader that does."""
+        if (
+            member.type is not MemberType.FILE
+            or member.size is None
+            or member.size > self._SMALL_MEMBER_SIZE
+            or not self._reads_small_members_whole
+            or self._reports_member_read(member)
+        ):
+            return None
+        return SmallMemberStream(
+            self,
+            member,
+            functools.partial(
+                self._lazy_member_stream, member, open_member, register=False
+            ),
+        )
+
+    def _whole_small_member(
+        self, member: ArchiveMember, *, hold_to_ratio: bool
+    ) -> bytes | None:
+        """:meth:`_small_member_data`, counted toward the decode ratio and with the
+        member's level raised; ``None`` also when a limit needs the ordinary path."""
+        if hold_to_ratio and not self._small_member_within_ratio(member):
+            return None
+        data = self._small_member_data(member)
+        if data is None:
+            return None
+        if hold_to_ratio:
+            assert member._member_id is not None
+            total = self._read_ratio_tally.advance(member._member_id, len(data))
+            self._nest.report_pass(total)
+        level = self._SMALL_MEMBER_LEVEL
+        raise_member_level(member, level, level)
+        return data
+
+    @functools.cached_property
+    def _small_member_ratio_cap(self) -> tuple[float, float]:
+        """The size of one member, and the total of all members read, up to which no
+        ratio rule can refuse a read (:meth:`_hold_to_ratio`)."""
+        limits = self._ratio_limits()
+        if limits.max_ratio is None:
+            return math.inf, math.inf
+        floor = limits.ratio_activation_threshold
+        archive = self._trusted_source_size()
+        if archive is None:
+            return -1, -1
+        return floor, max(floor, limits.max_ratio * archive)
+
+    def _small_member_within_ratio(self, member: ArchiveMember) -> bool:
+        """Whether reading all of ``member`` stays clear of every ratio rule. When it
+        may not, the ordinary stream's guard judges it."""
+        if member._member_id == self._size_unvouched:
+            return False
+        assert member.size is not None
+        one, total = self._small_member_ratio_cap
+        # Read without the lock, and counting the member twice when it was read
+        # before: either only sends a member near the limit to the guard.
+        return member.size <= one and (
+            self._read_ratio_tally.others(-1) + member.size <= total
+        )
+
+    def _read_small_member(self, member: str | ArchiveMember) -> bytes | None:
+        """:meth:`read` in one step, or ``None`` for ``read`` to open the member: it is
+        not a small file, the listing has not run or ended on damage, another call or
+        stream is in the way, or the data is in doubt."""
+        if (
+            self._materialized is None
+            or self._walk_error is not None
+            or self._state.lifecycle is not LifecycleState.OPEN
+            or not self._reads_small_members_whole
+        ):
+            return None
+        if isinstance(member, str):
+            found = self._last_by_exact_name(member)
+            if found is None:
+                return None
+            member = found
+        elif not isinstance(member, ArchiveMember):
+            return None
+        index = member._member_id
+        if (
+            member.type is not MemberType.FILE
+            or member.size is None
+            or member.size > self._SMALL_MEMBER_SIZE
+            # Only the listed object itself, not a copy or another reader's member.
+            or member._archive_id != self._archive_id
+            or index is None
+            or index >= len(self._listed)
+            or self._listed[index] is not member
+            or self._reports_member_read(member)
+        ):
+            return None
+        state = self._state
+        self._listing_tracker.assert_within_limits()
+        token = state.acquire_worker("open")
+        try:
+            if state.live_stream_blocks_open():
+                return None
+            data = self._whole_small_member(member, hold_to_ratio=True)
+            if data is not None:
+                state.check_open("read()")
+            return data
+        finally:
+            state.release_worker(token)
+
     def _open_with_link_follow(
         self,
         member: ArchiveMember,
@@ -6448,6 +6616,9 @@ class BaseArchiveReader(ArchiveReader):
     @override
     def read(self, member: str | ArchiveMember) -> bytes:
         """Read member data as bytes."""
+        data = self._read_small_member(member)
+        if data is not None:
+            return data
         f = self.open(member)
         # Not ``with``: a stream of a reader closed since the open is closed, and
         # ``IOBase.__enter__`` would raise its closed-file error first.
@@ -6974,7 +7145,11 @@ class BaseArchiveReader(ArchiveReader):
                 if selector is None or selector(m):
                     if stream is not None and self._reports_member_read(m):
                         stream = self._reporting_stream(m, stream)
-                    if stream is not None:
+                    if type(stream) is SmallMemberStream:
+                        # It does the same for itself when it becomes ordinary.
+                        stream._checkpoint = checkpoint
+                        stream._hold_to_ratio = hold_to_ratio
+                    elif stream is not None:
                         # One rule for every backend, here rather than in each
                         # _iter_with_data: a pass handle never seeks. A seek would
                         # re-decode behind the pass, and a handle that could seek on

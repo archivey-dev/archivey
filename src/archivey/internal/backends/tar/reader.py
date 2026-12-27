@@ -3659,6 +3659,50 @@ class TarReader(BaseArchiveReader):
         with self._translated_errors(member.name):
             return super()._open_member_handle(member)
 
+    # A TAR stores no checksum of its members' data.
+    _SMALL_MEMBER_LEVEL = Verification.LENGTH
+
+    @override
+    def _small_members_supported(self) -> bool:
+        # A compressed tar's members draw on the codec stream's own checks and limits.
+        return (
+            not self._compressed
+            and self._volume_count == 1
+            and self._plain_source_size is not None
+            and not self._salvage_mode.enabled
+        )
+
+    @override
+    def _small_member_data(self, member: ArchiveMember) -> bytes | None:
+        span = member._raw
+        size = member.size
+        if (
+            size is None
+            or not isinstance(span, TarSpan)
+            or span.sparse is not None
+            or span.stored_size != size
+            or self._plain_source_size is None
+            # A cut member: reading it here would move the walk past its data.
+            or span.data_offset + size > self._plain_source_size
+        ):
+            return None
+        try:
+            if self._walk_done:
+                with self._io_guard():
+                    self._stream.seek(span.data_offset)
+                    data = self._stream.read(size)
+            else:
+                # A pass that reads through the walk, which stands at the data.
+                with self._walk_lock:
+                    at_data = self._walker.open_data(span)
+                    if not at_data.in_place():
+                        return None
+                    data = at_data.read(size)
+        except (ArchiveyError, EOFError, ValueError):
+            # A closed or changed source: the ordinary read words the error.
+            return None
+        return data if len(data) == size else None
+
     def _track_member_level(self, member: ArchiveMember) -> None:
         """Keep ``member``'s data range, so the codec's block checks can raise it."""
         span = member._raw
