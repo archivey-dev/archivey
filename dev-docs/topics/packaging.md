@@ -159,11 +159,11 @@ error for `"bzip3"` says so.
 - A format package under `packages/` uses only archivey's public names, as any plugin
   has to, so the plugin interface is tried by real formats. archivey keeps the format's
   name, extensions and signatures, equal to the package's manifest, and names the format
-  nowhere else, except in its old constants. In 0.7 the packages of archivey's own may
-  also use three private modules (`archivey.internal.salvage`, `archivey.internal.sfx`
-  and `archivey.internal.watched_take`), only the names that `tests/public_names.py`
-  lists. archivey keeps those working for the oldest 0.7 release of each package, and a
-  test runs that release. In 0.8 they use public names only.
+  nowhere else, except in its old constants. The exception is the salvage search
+  (`archivey.internal.salvage`), which stays private and which the CPIO, ar and Debian
+  readers use. `tests/test_plugin_modules_use_public_api.py` fails on any other private
+  name. The oldest release of each package for the current minor version is tested with
+  the newest archivey (`scripts/ci/check_format_packages.py`).
 - A public class is defined in a public module. A function may live under `internal/`,
   and then its `__module__` is set to the module that exports it.
 - The root exports what most callers need. Everything else is only in its submodule,

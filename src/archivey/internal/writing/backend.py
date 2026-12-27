@@ -11,12 +11,38 @@ from __future__ import annotations
 from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING
 
+from archivey.types import MemberType, TarExtra
+
 if TYPE_CHECKING:
     from archivey.internal.writing.destination import Sink
     from archivey.types import ArchiveMember, CompressionAlgorithm
 
+#: The name of the unfinished member that ``poison`` writes.
+INCOMPLETE_NAME = "archivey-incomplete-archive"
+#: Windows attributes whose loss is not reported. "Folder" and "normal" say nothing that
+#: the entry doesn't. "Archive" means that no backup tool has seen the file yet: nearly
+#: every file has it, so reporting it would hide the rest.
+_QUIET_ATTRIBUTES = 0x10 | 0x80 | 0x20
+_REPARSE_POINT = 0x400
+
 _EPOCH = datetime(1970, 1, 1, tzinfo=UTC)
 _MICROSECOND = timedelta(microseconds=1)
+
+
+def loses_attributes(member: ArchiveMember, *, kept: int) -> bool:
+    """Whether ``member`` has a Windows attribute worth a report that is not among the
+    bits ``kept``."""
+    quiet = _QUIET_ATTRIBUTES
+    if member.type is MemberType.SYMLINK:
+        quiet |= _REPARSE_POINT  # That is how Windows marks a symlink.
+    return bool((member.windows_attrs or 0) & ~(quiet | kept))
+
+
+def member_comment(member: ArchiveMember) -> str | None:
+    """The comment, which the TAR reader leaves in the source's own records."""
+    if member.comment is not None:
+        return member.comment
+    return member.extra.get(TarExtra.PAX_HEADERS, {}).get("comment")
 
 
 class WriteBackend:
@@ -24,6 +50,8 @@ class WriteBackend:
 
     #: Whether ``begin`` takes a file whose size is not known yet.
     unknown_size = False
+    #: Whether each member picks its own compression.
+    member_compression = False
     #: Whether a hard link can point at an earlier member.
     hard_links = False
 
@@ -63,8 +91,9 @@ class WriteBackend:
         raise NotImplementedError
 
     def poison(self) -> None:
-        """Called between members in place of ``finish``, for output that cannot be
-        taken back: write what makes every reader see that the archive is cut short."""
+        """Called in place of ``finish``, while no byte of an unfinished member went out,
+        for output that cannot be taken back: write what makes every reader see that the
+        archive is cut short."""
 
     def microseconds(self, moment: datetime | None) -> int | None:
         """``moment`` as microseconds since 1970. Exact: no float is involved.

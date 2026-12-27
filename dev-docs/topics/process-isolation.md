@@ -116,6 +116,7 @@ setting is `NONE`.
 A few decodes happen outside the codec layer, and follow the same setting:
 
 - A deflate block that a reader or a detection check decodes whole goes through
+  `ReaderContext.inflate`, or the `inflate` a `refines` check is given, both of them
   `inflate_block` (`internal/block_inflate.py`): the XAR table of contents, the look
   into it that tells a macOS package from a plain XAR, and a cabinet's MSZIP blocks.
 - The ZIP shortcut that inflates a small member in one call is not used under

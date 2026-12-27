@@ -21,6 +21,10 @@ line. How to write the entry: see
 - `archivey.open_pipe(source)` reads an archive from a pipe, a socket or any other
   source that cannot seek, once and from start to end. It replaces
   `open_archive(source, pipe=True)` and reads the same way.
+- New for formats that a package or a program adds: `ReaderContext.inflate()`,
+  `ReaderSource.file_offset()`, `first_nonzero(archive_end=)`,
+  `ForwardStream.take_watched()`, `CodecHandler.checks_before_output`, and an `inflate`
+  argument for a `refines` check. `archivey.formats.API_VERSION` is now `(1, 1)`.
 - `archivey-legacy-formats` reads Zoo archives (`.zoo`): stored, LZW and LZH members,
   generations, comments and time zones. Files marked deleted are counted, and listed with
   `ZooOptions(include_deleted=True)`.
