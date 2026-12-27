@@ -3,8 +3,8 @@
 Parses archive headers into :class:`~.headers.RarArchive` /
 :class:`~.headers.RarMemberInfo` without decompressing member data and without importing
 ``rarfile``. This module picks the walk for each volume (:mod:`.rar3` for RAR 1.5-4,
-:mod:`.rar5` for RAR5), merges a volume set, runs salvage's search for a lost start,
-and opens the forward walk a pipe reads. What the walks share (the member and archive
+:mod:`.rar5` for RAR5), merges a volume set, and runs salvage's search for a lost
+start. What the walks share (the member and archive
 records, damage bookkeeping, low-level readers, the on-disk layout) is in
 :mod:`.headers`; header decryption and key derivation are in :mod:`.crypto`.
 
@@ -18,7 +18,7 @@ records, damage bookkeeping, low-level readers, the on-disk layout) is in
 from __future__ import annotations
 
 import itertools
-from collections.abc import Iterator, Sequence
+from collections.abc import Sequence
 from typing import TYPE_CHECKING, BinaryIO
 
 from archivey.exceptions import (
@@ -35,10 +35,6 @@ from archivey.internal.backends.rar.headers import (
     _OFFSET_IN_VOLUME,
     _PRIVATE_WALK_ERRORS,
     NEED_FIRST_VOLUME_MSG,
-    RAR5_ID,
-    RAR_ID,
-    ForwardMember,
-    ForwardWalk,
     RarArchive,
     _add_damage,
     _append_damaged_service_header,
@@ -50,7 +46,6 @@ from archivey.internal.backends.rar.headers import (
     _public_walk_error,
     _RarSalvage,
     _rebase_member_offsets,
-    _require_exact,
     mark_missing_next_volume,
 )
 from archivey.internal.backends.rar.rar3 import (
@@ -760,71 +755,3 @@ def _parse_lost_start(
     if archive.main_lost:
         _flags_without_main(archive, first_volume)
     return archive
-
-
-# ---------------------------------------------------------------------------
-# Forward walk (a pipe reads the archive front to back)
-# ---------------------------------------------------------------------------
-
-
-def open_forward_walk(
-    source: BinaryIO,
-    *,
-    password: str | bytes | None,
-    kdf_cache: RarKdfCache,
-    excluded: LibrariesOff = NO_EXCLUSIONS,
-    max_members: int | None,
-    max_metadata_bytes: int | None,
-    name_fallback: NameFallback = NO_NAME_FALLBACK,
-) -> tuple[int, ForwardWalk]:
-    """``(version, walk)`` for an archive read front to back from ``source``.
-
-    ``source`` is at the signature (a self-extracting stub already skipped) and
-    seeks only forward, or back within what it still holds (``rar.forward``). The
-    walk yields each FILE member before its data (:meth:`_Rar5Walk.walk`) and
-    never reads a quick-open record. Its errors are the public ones.
-    """
-    start = source.tell()
-    version, sfx_offset = _find_sfx_header(source, start)
-    source.seek(start + sfx_offset)
-    walk: _Rar5Walk | _Rar3Walk
-    try:
-        if version == 5:
-            _require_exact(source, len(RAR5_ID), "RAR5 signature")
-            walk = _Rar5Walk(
-                source,
-                password=password,
-                kdf_cache=kdf_cache,
-                excluded=excluded,
-                sfx_offset=sfx_offset,
-                volume_index=0,
-                use_qo=False,
-                max_members=max_members,
-                max_metadata_bytes=max_metadata_bytes,
-            )
-        else:
-            _require_exact(source, len(RAR_ID), "RAR3 signature")
-            walk = _Rar3Walk(
-                source,
-                password=password,
-                kdf_cache=kdf_cache,
-                excluded=excluded,
-                sfx_offset=sfx_offset,
-                volume_index=0,
-                max_members=max_members,
-                max_metadata_bytes=max_metadata_bytes,
-                name_fallback=name_fallback,
-                password_proven=False,
-            )
-    except _PRIVATE_WALK_ERRORS as exc:
-        raise _public_walk_error(exc) from None
-    walk.yield_files = True
-    return version, walk
-
-
-def public_walk_errors(walk: Iterator[ForwardMember]) -> Iterator[ForwardMember]:
-    """``walk`` with its private errors translated, as :func:`_parse_rar_volume` does."""
-    try:
-        yield from walk
-    except _PRIVATE_WALK_ERRORS as exc:
-        raise _public_walk_error(exc) from None

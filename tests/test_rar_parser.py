@@ -30,11 +30,9 @@ from archivey.internal.backends.rar.crypto import (
     rar5_data_key,
     rar5_hash_key,
 )
-from archivey.internal.backends.rar.forward import ForwardSource
 from archivey.internal.backends.rar.headers import _Rar3Comment
 from archivey.internal.backends.rar.parser import (
     _settle_rar15_solid,
-    open_forward_walk,
     parse_rar_archive,
     parse_rar_volumes,
 )
@@ -1344,25 +1342,14 @@ def test_a_header_encrypted_rar4_archive_shows_its_compressed_comment() -> None:
 
 @requires("cryptography")
 @pytest.mark.parametrize("low16", [False, True], ids=["utf-16", "low-16-bits"])
-@pytest.mark.parametrize("pipe", [False, True], ids=["file", "pipe"])
 def test_encrypted_rar4_headers_open_with_either_form_of_an_emoji_password(
-    low16: bool, pipe: bool
+    low16: bool,
 ) -> None:
     """``rar`` for Linux hashes the low 16 bits of a character above U+FFFF; a program
     with 16-bit characters hashes its two UTF-16 units."""
     password = "\U0001f600pw"
     member = _rar3_stored_file(b"a.txt", b"hello", flags=0x8000)
     data = _hp_rar4(password, (member, b"hello"), low16=low16)
-    if pipe:
-        _, walk = open_forward_walk(
-            ForwardSource(io.BytesIO(data)),
-            password=password,
-            kdf_cache=RarKdfCache(),
-            max_members=None,
-            max_metadata_bytes=None,
-        )
-        assert [found.member.filename for found in walk.walk()] == ["a.txt"]
-        return
     with open_archive(io.BytesIO(data), password=["other", password]) as archive:
         assert [m.name for m in archive.members()] == ["a.txt"]
         assert archive.read("a.txt") == b"hello"

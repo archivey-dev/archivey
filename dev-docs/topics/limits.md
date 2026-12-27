@@ -84,8 +84,6 @@ decoding any. The other formats' rules are in the docstring of `ListingLimits`.
   a gzip of zeros fails each time and not by a few bytes.
 - **Kept bytes are declined, copies are refused.** Reading must not fail for lack of a
   shortcut.
-- **Data that `extract_all()` holds back in the destination for a ZIP from a pipe is not
-  spooling.** It is output, and `ExtractionLimits` holds it.
 - **Options of one format are not fields of the config**, so a plugin's format is set
   the same way as a built-in one. An options object holds plain values only.
 
