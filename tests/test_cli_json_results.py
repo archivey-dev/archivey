@@ -142,6 +142,47 @@ def test_a_dry_run_says_where_the_files_would_go(cwd: Path, two_tops: Path) -> N
     assert list(cwd.iterdir()) == []
 
 
+def test_a_dry_run_names_the_files_as_the_real_run_does(
+    cwd: Path, tmp_path: Path
+) -> None:
+    """The archive's one folder merges into the user's own. The names it finds taken
+    there get a number, also when the archive holds that numbered name itself."""
+    archive = tmp_path / "foo.tar"
+    names = ["foo/a (1).txt", "foo/a.txt", "foo/b.txt", "foo/sub/c.txt"]
+    with tarfile.open(archive, "w") as tar:
+        for name in names:
+            info = tarfile.TarInfo(name)
+            info.size = 3
+            tar.addfile(info, io.BytesIO(b"abc"))
+    (cwd / "foo").mkdir()
+    (cwd / "foo" / "a.txt").write_bytes(b"MINE")
+    (cwd / "foo" / "sub").write_bytes(b"MINE")
+
+    _, dry, dry_summary = _run("extract", "--json", "--dry-run", str(archive))
+    _, real, real_summary = _run("extract", "--json", str(archive))
+    paths = [member["path"] for member in real]
+    assert [member["path"] for member in dry] == paths
+    assert paths == [
+        str(Path(p))
+        for p in ("foo/a (1).txt", "foo/a (2).txt", "foo/b.txt", "foo/sub (1)/c.txt")
+    ]
+    assert dry_summary is not None and real_summary is not None
+    assert dry_summary["renamed"] == real_summary["renamed"] == 2
+
+
+def test_every_command_gives_a_file_from_stdin_one_name(
+    cwd: Path, tmp_path: Path
+) -> None:
+    """A name that ``list`` shows works as a pattern for ``extract``."""
+    source = tmp_path / "plain.gz"
+    source.write_bytes(gzip.compress(b"abc", mtime=0))
+    for argv in (("list",), ("test",), ("test", "--outer"), ("hash",), ("extract",)):
+        with source.open("rb") as stdin:
+            done = _redirected(*argv, "--json", "-", stdin=stdin)
+        assert json.loads(done.stdout.splitlines()[0])["name"] == "data", argv
+    assert (cwd / "data").read_bytes() == b"abc"
+
+
 def test_a_stopped_extraction_prints_the_summary_alone(
     cwd: Path, two_tops: Path
 ) -> None:

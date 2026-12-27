@@ -438,7 +438,6 @@ def _run_test(args: argparse.Namespace, common: _Common) -> int:
 
 
 def _run_extract(args: argparse.Namespace, common: _Common) -> int:
-    common["stdin"] = _stdin_to_extract(common["stdin"])
     return run_extract(
         **common,
         **_selection(args),
@@ -450,22 +449,6 @@ def _run_extract(args: argparse.Namespace, common: _Common) -> int:
         outer=bool(args.outer),
         json_lines=bool(args.json),
     )
-
-
-def _stdin_to_extract(stdin: BinaryIO | None) -> BinaryIO | None:
-    """``stdin`` without its name, or itself when it has no descriptor.
-
-    A single compressed file that stores no name is extracted under its archive's, and
-    ``<stdin>``, the name of ``sys.stdin.buffer``, would be written as ``%3Cstdin%3E``.
-    A file opened on a descriptor has the number as its name, which the library takes as
-    none, so the file is called ``data``."""
-    if stdin is None:
-        return None
-    try:
-        raw = io.FileIO(stdin.fileno(), "rb", closefd=False)
-    except (OSError, ValueError):
-        return stdin
-    return io.BufferedReader(raw)
 
 
 def _run_info(args: argparse.Namespace, common: _Common) -> int:
@@ -862,11 +845,30 @@ def _dispatch(args: argparse.Namespace, *, out: TextIO, err: TextIO) -> int:
         verbose=bool(args.verbose),
         hide_progress=bool(args.hide_progress),
         config=_config(probe_content=bool(args.probe_content), salvage=salvage),
-        stdin=getattr(sys.stdin, "buffer", None),
+        stdin=_nameless_stdin(),
         out=out,
         err=err,
     )
     return cast(_Runner, run)(args, common)
+
+
+def _nameless_stdin() -> BinaryIO | None:
+    """stdin without its name, itself when it has no descriptor, or ``None`` when it is
+    closed.
+
+    A single compressed file that stores no name takes its archive's. From
+    ``<stdin>``, the name of ``sys.stdin.buffer``, ``list`` would show
+    ``<stdin>.uncompressed`` and ``extract`` would write ``%3Cstdin%3E``. A file opened
+    on a descriptor has the number as its name, which the library takes as none, so
+    every command calls the file ``data``."""
+    stdin = getattr(sys.stdin, "buffer", None)
+    if stdin is None:
+        return None
+    try:
+        raw = io.FileIO(stdin.fileno(), "rb", closefd=False)
+    except (OSError, ValueError):
+        return stdin
+    return io.BufferedReader(raw)
 
 
 def _config(*, probe_content: bool, salvage: bool) -> ArchiveyConfig | None:

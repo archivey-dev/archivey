@@ -261,6 +261,36 @@ def _merge_move(
     return free
 
 
+def _predict_merge(
+    name: str,
+    is_dir: bool,
+    dest: Path,
+    listing: Callable[[str], list[tuple[str, bool]]],
+    moved: dict[str, Path],
+) -> int:
+    """Record in ``moved`` where :func:`_merge_move` would put the entry ``name``, and
+    return how many entries it would rename. For a merge that :func:`_first_clash`
+    let through, so every collision is one ``rename`` resolves.
+
+    The same walk, in the same order, with nothing moved. A name that an earlier entry
+    would take is known only from ``moved``, not from the disk, and by its spelling: on
+    a case-insensitive filesystem another spelling of it counts as free."""
+    landed = moved.values()
+    if not os.path.lexists(dest) and dest not in landed:
+        moved[name] = dest
+        return 0
+    if is_dir and is_real_dir(dest):
+        moved[name] = dest
+        return sum(
+            _predict_merge(
+                f"{name}/{entry}", entry_is_dir, dest / entry, listing, moved
+            )
+            for entry, entry_is_dir in listing(name)
+        )
+    moved[name] = free_name(dest, is_dir=is_dir, taken=landed)
+    return 1
+
+
 def _policy_resolves(overwrite: OverwritePolicy) -> bool:
     """Whether :func:`_merge_move` resolves a collision: only ``rename`` does, by
     moving ours to a free name. ``replace`` and ``skip`` would replace the operator's
@@ -712,10 +742,10 @@ def predict_hoist(
     there, and the report carries the entries it left at the top. A single entry is
     lifted to the wrapper's parent under its own name, as the hoist lifts it. Where that
     name exists already, the hoist would merge into it: the collisions the overwrite
-    policy resolves are not listed, but one it cannot resolve keeps the entry in the
-    wrapper, as it does in the hoist (:func:`_first_clash`, over the entries the scratch
-    tree held). The entry also stays in the wrapper for the hoist's other reasons,
-    judged from the symlinks the scratch tree held, and a line says why.
+    policy resolves are counted but not listed, and one it cannot resolve keeps the
+    entry in the wrapper, as it does in the hoist (:func:`_first_clash`, over the
+    entries the scratch tree held). The entry also stays in the wrapper for the hoist's
+    other reasons, judged from the symlinks the scratch tree held, and a line says why.
     """
     tops = dry_run_top_level(report)
     if len(tops) != 1:
@@ -758,11 +788,16 @@ def predict_hoist(
     if reason is not None:
         print(f"would keep in {escape_path(wrapper)}/: {reason}", file=err)
         return HoistResult(wrapper)
-    if not in_place and os.path.lexists(dest) and not (is_dir and is_real_dir(dest)):
-        # Not a merge: the check above let it through, so ``rename`` moves the root
-        # to the first free name, as the real hoist's ``_merge_move`` does. That
-        # rename is a collision the policy resolves, so it gets no line of its own.
-        dest = free_name(dest, is_dir=is_dir)
+    moved = {name: dest}
+    renamed = 0
+    if not in_place:
+        # The check above let the merge through, so ``rename`` moves each entry whose
+        # name is taken to the first free one. Such a rename gets no line of its own.
+        moved = {}
+        renamed = _predict_merge(
+            name, is_dir, dest, _recorded_listing(entries or ()), moved
+        )
+        dest = moved[name]
     label = f"{escape_path(dest)}{'/' if is_dir else ''}"
     if in_place:
         print(f"would remove wrapper; content at {label}", file=err)
@@ -776,7 +811,9 @@ def predict_hoist(
         print(f"would move to {label}", file=err)
     # ``dest`` is where the root lands, a rename's free name included, as the real
     # hoist records it.
-    return HoistResult(dest, dest_label=label, moves=Moves({name: dest.name}))
+    return HoistResult(
+        dest, dest_label=label, renamed=renamed, moves=Moves.of(moved, wrapper)
+    )
 
 
 def dry_run_top_level(report: ExtractionReport) -> tuple[tuple[str, bool], ...]:

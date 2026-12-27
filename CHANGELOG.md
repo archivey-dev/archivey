@@ -18,7 +18,8 @@ line. How to write the entry: see
 - `archivey extract --json` and `archivey test --json` print an object for each member,
   with what happened to it and where it was written, and then a summary.
 - Every command reads the archive from stdin when its name is `-`, not only `cat` and
-  `hash`.
+  `hash`. A single compressed file from stdin that stores no name is called `data`,
+  where `hash` and `cat` called it `<stdin>.uncompressed`.
 
 ### Changed
 
