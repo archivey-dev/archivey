@@ -60,6 +60,7 @@ from __future__ import annotations
 
 import contextlib
 import functools
+import io
 import logging
 import sys
 import threading
@@ -6465,14 +6466,14 @@ class BaseArchiveReader(ArchiveReader):
             # reader's closed error naming read(), not the closed-file ValueError,
             # also once the shutdown has closed the stream (below).
             f._checkpoint = partial(self._state.check_open, "read()")
+            if max_bytes is not None:
+                return self._read_capped(f, member, max_bytes)
             # One completing read, not bounded chunks: a codec may decide where the
             # member ends only on the read that completes it (the zlib accelerator
             # hands a second concatenated stream to the standard library there, and a
             # bounded read past the first stream's end could not take its bytes back).
             # A close() on another thread defers until this read is out (the read is
             # a counted stream call), and its next checkpoint raises the closed error.
-            if max_bytes is not None:
-                return self._read_capped(f, member, max_bytes)
             data = f.read()
             self._state.check_open("read()")
             if self._config.recover_partial_data is PartialDataRecovery.ALL:
@@ -6497,21 +6498,26 @@ class BaseArchiveReader(ArchiveReader):
 
         Reads bounded chunks to the end of the stream, whatever size is recorded: a
         recorded size may be wrong, and asking for one byte past the cap is what tells a
-        member of exactly ``max_bytes`` from a larger one.
+        member of exactly ``max_bytes`` from a larger one. The zlib accelerator, which
+        settles where the member ends only on a completing read, accepts what bounded
+        reads took past it, as it does for a caller of ``open()``. The read that finds
+        the end also raises an error kept under ``PartialDataRecovery.ALL``.
         """
         name = member if isinstance(member, str) else member.name
         size = f.size
         if size is not None and size > max_bytes:
             raise self._over_cap(name, max_bytes, f"it holds {size} bytes")
-        chunks: list[bytes] = []
+        # ``getvalue`` hands over the buffer without a copy, so the peak stays near the
+        # cap; joining a list of chunks would hold the data twice.
+        data = io.BytesIO()
         total = 0
         while chunk := f.read(min(max_bytes + 1 - total, _CAPPED_READ_CHUNK)):
             total += len(chunk)
             if total > max_bytes:
                 raise self._over_cap(name, max_bytes, "its data goes on past that")
-            chunks.append(chunk)
+            data.write(chunk)
         self._state.check_open("read()")
-        return b"".join(chunks)
+        return data.getvalue()
 
     def _over_cap(self, name: str, max_bytes: int, why: str) -> ResourceLimitError:
         return ResourceLimitError(

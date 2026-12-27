@@ -5,7 +5,9 @@ from __future__ import annotations
 import bz2
 import gzip
 import io
+import os
 import tarfile
+import tracemalloc
 import zipfile
 from pathlib import Path
 from typing import Any
@@ -13,7 +15,13 @@ from typing import Any
 import pytest
 
 import archivey
-from archivey import ArchiveyUsageError, CorruptionError, ResourceLimitError
+from archivey import (
+    ArchiveyConfig,
+    ArchiveyUsageError,
+    CorruptionError,
+    ResourceLimitError,
+)
+from archivey.config import PartialDataRecovery
 from archivey.internal.streams.archive_stream import ArchiveStreamImpl
 
 DATA = bytes(range(256)) * 40
@@ -82,14 +90,42 @@ def test_a_cap_of_zero_reads_an_empty_member(tmp_path: Path) -> None:
         assert reader.read("empty", max_bytes=0) == b""
 
 
-def test_a_capped_read_still_checks_the_checksum(tmp_path: Path) -> None:
+@pytest.mark.parametrize("damage", ["bad checksum", "cut"])
+@pytest.mark.parametrize("recover", list(PartialDataRecovery))
+def test_a_capped_read_raises_on_damage(
+    tmp_path: Path, damage: str, recover: PartialDataRecovery
+) -> None:
+    if damage == "cut":
+        path = tmp_path / "data.bin.gz"
+        path.write_bytes(gzip.compress(os.urandom(5000))[:-1000])
+    else:
+        path = tmp_path / "a.zip"
+        with zipfile.ZipFile(path, "w") as zf:
+            zf.writestr("data.bin", DATA)
+        raw = path.read_bytes()
+        path.write_bytes(raw.replace(DATA[:64], b"\xff" * 64, 1))
+    config = ArchiveyConfig(recover_partial_data=recover)
+    with archivey.open_archive(path, config=config) as reader:
+        (member,) = reader.members()
+        with pytest.raises(CorruptionError):
+            reader.read(member, max_bytes=len(DATA))
+
+
+def test_a_capped_read_holds_the_data_once(tmp_path: Path) -> None:
+    size = 8 << 20
     path = tmp_path / "a.zip"
     with zipfile.ZipFile(path, "w") as zf:
-        zf.writestr("data.bin", DATA)
-    raw = path.read_bytes()
-    path.write_bytes(raw.replace(DATA[:64], b"\xff" * 64, 1))
-    with archivey.open_archive(path) as reader, pytest.raises(CorruptionError):
-        reader.read("data.bin", max_bytes=len(DATA))
+        zf.writestr("data.bin", bytes(size))
+    with archivey.open_archive(path) as reader:
+        reader.members()
+        tracemalloc.start()
+        try:
+            data = reader.read("data.bin", max_bytes=size)
+            peak = tracemalloc.get_traced_memory()[1]
+        finally:
+            tracemalloc.stop()
+    assert len(data) == size
+    assert peak < 1.6 * size
 
 
 @pytest.mark.parametrize("cap", [-1, True, "10", 1.5])

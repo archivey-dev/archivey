@@ -1702,10 +1702,13 @@ the nest ratio: their bytes are in the outer reader's number. Code:
 `BaseArchiveReader._trusted_source_size`, `_view_of_taken`,
 `_NestedData.on_demand`.
 
-### Reads have no output bound
+### Reads have no output bound by default
 
-`read()` and `open()` have no byte cap: `max_extracted_bytes` and `max_entries` apply to
-`extract` only, and a `read()` of an honest 1 GiB member holds 1 GiB. `max_ratio` does
+`max_extracted_bytes` and `max_entries` apply to `extract` only, so a `read()` of an honest
+1 GiB member holds 1 GiB. A caller caps one call with `read(member, max_bytes=)`, which
+raises `ResourceLimitError` for a larger member: before decoding when the size is recorded,
+and at the first byte past the cap otherwise. A stream from `open()` has no cap, as its
+caller chooses how much to read. `max_ratio` does
 hold reads: each member stream is held to the per-member and archive-wide ratios
 (`bomb_tracker.MemberRatioCheck`, one `ReadRatioTally` per reader), so a scan or hash of a
 bzip2 or xz bomb stops within a step past 5 MiB. A member whose data is the archive
