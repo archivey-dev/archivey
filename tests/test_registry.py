@@ -17,6 +17,7 @@ import types
 import zipfile
 from collections.abc import Iterable, Mapping
 from pathlib import Path
+from typing import NoReturn
 
 import pytest
 
@@ -24,6 +25,7 @@ from archivey import (
     ArchiveFormat,
     ArchiveyConfig,
     FormatPolicy,
+    detect_format,
     format_availability,
     open_archive,
     open_stream,
@@ -35,8 +37,17 @@ from archivey.exceptions import (
     StreamNotSeekableError,
     UnsupportedFeatureError,
 )
+from archivey.formats import (
+    IndexedFormatHandler,
+    Magic,
+    ReaderContext,
+    ReaderSource,
+    register_format,
+)
 from archivey.internal import autoload, registry as registry_module
 from archivey.internal.base_reader import ReadBackend
+from archivey.internal.detection import _Extensions
+from archivey.internal.format_adapter import registration_scope
 from archivey.internal.open_names import core_names
 from archivey.internal.registry import BackendRegistry, get_registry
 from archivey.internal.streams import codecs as codecs_module
@@ -192,6 +203,77 @@ def test_recognised_only_backend_is_refused_with_its_message(
 def test_magic_and_extension_tables_aggregate(registry: BackendRegistry) -> None:
     assert MagicSignature(257, b"ustar", ArchiveFormat.TAR) in registry.magic_entries()
     assert registry.extension_map()[".tar"] == ArchiveFormat.TAR
+
+
+def test_detection_tables_are_built_once_until_a_format_is_added() -> None:
+    registry = get_registry()
+    with registration_scope():
+        built: list[str] = []
+
+        def build() -> str:
+            built.append("table")
+            return "table"
+
+        assert [registry.derived("test", build) for _ in range(3)] == ["table"] * 3
+        assert len(built) == 1
+        magic = registry.magic_entries()
+        assert registry.magic_entries() is magic
+
+        class Later(IndexedFormatHandler):
+            format = ArchiveFormat("later")
+            magic = (Magic(0, b"LATER"),)
+            extensions = (".later",)
+
+            def open(self, source: ReaderSource, context: ReaderContext) -> NoReturn:
+                raise AssertionError("only detected")
+
+        register_format(Later)
+        registry.derived("test", build)
+        assert len(built) == 2
+        assert detect_format(io.BytesIO(b"LATER" * 200)).format == Later.format
+        assert registry.extension_map()[".later"] == Later.format
+
+    assert all(sig.format.container != "later" for sig in registry.magic_entries())
+    assert ".later" not in registry.extension_map()
+
+
+def test_a_table_begun_before_a_registration_is_not_kept() -> None:
+    registry = get_registry()
+    with registration_scope():
+
+        def build() -> str:
+            # Another thread registers a codec meanwhile.
+            registry.codecs_changed()
+            return "stale"
+
+        assert registry.derived("test", build) == "stale"
+        assert registry.derived("test", lambda: "new") == "new"
+
+
+@pytest.mark.parametrize(
+    ("name", "expected"),
+    [
+        ("a.zip", ".zip"),
+        ("A.TAR.GZ", ".tar.gz"),
+        ("b.gz", ".gz"),
+        (".gz", ".gz"),
+        ("zip", None),
+        ("", None),
+        (None, None),
+        ("dots.in.the.name.tgz", ".tgz"),
+        ("x" * 300 + ".7z", ".7z"),
+        ("a.zip.txt", None),
+    ],
+)
+def test_the_longest_extension_of_a_name_wins(
+    name: str | None, expected: str | None
+) -> None:
+    extension_map = get_registry().extension_map()
+    found = _Extensions.of(extension_map).match(name)
+    if expected is None:
+        assert found is None
+    else:
+        assert found == (extension_map[expected], expected)
 
 
 # ---------------------------------------------------------------------------

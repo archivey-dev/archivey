@@ -41,7 +41,7 @@ import os
 import threading
 from collections.abc import Callable, Iterable
 from types import ModuleType
-from typing import TYPE_CHECKING, Any, Protocol, cast
+from typing import TYPE_CHECKING, Any, Protocol, TypeVar, cast
 
 from archivey.config import (
     DEFAULT_ARCHIVEY_CONFIG,
@@ -110,6 +110,8 @@ from archivey.types import (
 if TYPE_CHECKING:
     from archivey.format_policy import FormatPolicy
     from archivey.formats import FormatHandler
+
+T = TypeVar("T")
 
 
 class ContentProbe(Protocol):
@@ -205,6 +207,15 @@ def _longer_signatures_first(entries: list[MagicSignature]) -> list[MagicSignatu
     return list(ordered)
 
 
+def _required_source(backend_cls: type[ReadBackend]) -> StreamCapability:
+    """What a source must be able to do for ``backend_cls`` to read it."""
+    return (
+        StreamCapability.FORWARD_ONLY
+        if backend_cls.SUPPORTS_STREAMING_NON_SEEKABLE
+        else StreamCapability.SEEKABLE
+    )
+
+
 def _order_longer_first(entries: list[MagicSignature]) -> list[MagicSignature]:
     ordered: list[MagicSignature] = []
     for entry in entries:
@@ -220,6 +231,17 @@ def _order_longer_first(entries: list[MagicSignature]) -> list[MagicSignature]:
         )
         ordered.insert(at, entry)
     return ordered
+
+
+def _kept(build: Callable[[BackendRegistry], T]) -> Callable[[BackendRegistry], T]:
+    """A method whose answer :meth:`BackendRegistry.derived` keeps. Every caller gets the
+    same object, and may not change it."""
+
+    @functools.wraps(build)
+    def answer(self: BackendRegistry) -> T:
+        return self.derived(build, lambda: build(self))
+
+    return answer
 
 
 class BackendRegistry:
@@ -247,12 +269,31 @@ class BackendRegistry:
         self._method_packages: dict[CompressionAlgorithm, str] = {}
         # A plugin container or stream name to its ``provider=``; one namespace.
         self._providers: dict[str, str | None] = {}
-        self._plugin_magic_cache: list[MagicSignature] | None = None
         # The backend with ``RAW_STREAMS``, which reads a bare single-file compressed
         # stream (``.gz``, ``.xz``): those formats have no ``_readers`` entry of their
         # own, so a codec registered later is readable too (``_backend_for``).
         self._raw_stream_backend: type[ReadBackend] | None = None
-        self._extension_map_cache: dict[str, ArchiveFormat] | None = None
+        # What :meth:`derived` has built from the tables above and the codec list.
+        self._derived: dict[object, object] = {}
+
+    def derived(self, key: object, build: Callable[[], T]) -> T:
+        """What ``build`` returns, kept under ``key`` until a backend or a codec is
+        registered or removed.
+
+        For the tables detection reads on every open. ``build`` must depend on nothing
+        but the registered backends and codecs, and its result is shared, so nobody may
+        change it. What a call's ``FormatPolicy`` or an installed package decides is no
+        part of it.
+        """
+        # A registration replaces the dict. A table that another thread began to build
+        # before it goes into the old one, and is not seen again.
+        kept = self._derived
+        if key not in kept:
+            kept[key] = build()
+        return cast("T", kept[key])
+
+    def _tables_changed(self) -> None:
+        self._derived = {}
 
     def register_reader(self, backend_cls: type[ReadBackend]) -> None:
         """Register a built-in backend for each format in its ``FORMATS``.
@@ -265,7 +306,7 @@ class BackendRegistry:
             self._readers[fmt] = backend_cls
         if backend_cls.RAW_STREAMS:
             self._raw_stream_backend = backend_cls
-        self._extension_map_cache = None
+        self._tables_changed()
 
     def register_hinted(self, backend_cls: type[ReadBackend]) -> None:
         """Register the backend of a hinted format: the stand-in first, and the
@@ -290,6 +331,7 @@ class BackendRegistry:
             self._method_packages[method] = package
         if isinstance(name, StreamFormat):
             self._providers[name] = package
+        self._tables_changed()
 
     def hinted_package(
         self, name: ContainerFormat | StreamFormat | CompressionAlgorithm
@@ -329,8 +371,7 @@ class BackendRegistry:
 
     def codecs_changed(self) -> None:
         """Drop what is cached from the codec list: a codec was registered."""
-        self._extension_map_cache = None
-        self._plugin_magic_cache = None
+        self._tables_changed()
 
     def _backend_for(self, fmt: ArchiveFormat) -> type[ReadBackend] | None:
         """The backend that reads ``fmt``, or ``None``.
@@ -441,6 +482,7 @@ class BackendRegistry:
 
     def set_provider(self, name: OpenName, provider: str | None) -> None:
         self._providers[name] = provider
+        self._tables_changed()
 
     def plugin_libraries(self) -> tuple[str, ...]:
         """The modules the registered plugins declare, in their ``requires`` and
@@ -514,7 +556,7 @@ class BackendRegistry:
             self._readers = dict(readers)
             self._reader_classes = list(classes)
             self._raw_stream_backend = raw_stream
-            self._extension_map_cache = None
+            self._tables_changed()
 
         return restore
 
@@ -523,8 +565,7 @@ class BackendRegistry:
         self._plugin_classes.append(backend_cls)
         for fmt in backend_cls.FORMATS:
             self._readers[fmt] = backend_cls
-        self._extension_map_cache = None
-        self._plugin_magic_cache = None
+        self._tables_changed()
 
     def plugin_backends(self) -> tuple[type[ReadBackend], ...]:
         """The backends of the formats archivey does not read itself: the hinted ones,
@@ -550,8 +591,7 @@ class BackendRegistry:
             self._method_packages = dict(method_packages)
             self._plugin_classes = list(plugin_classes)
             self._providers = dict(providers)
-            self._extension_map_cache = None
-            self._plugin_magic_cache = None
+            self._tables_changed()
 
         return restore
 
@@ -559,7 +599,9 @@ class BackendRegistry:
     # The container format backends (`ReadBackend.MAGIC`/`EXTENSIONS`/`CONTENT_PROBES`) and
     # the stream-codec objects (`stream_codecs()`). The detector reads both via these methods,
     # so a new standalone codec is detectable by adding one `StreamCodec` — no edits here.
+    # Every open reads most of them, so they are built once (`_kept`).
 
+    @_kept
     def magic_entries(self) -> list[MagicSignature]:
         """All exact magic signals across registered backends and the stream codecs.
 
@@ -589,17 +631,15 @@ class BackendRegistry:
         return is_plugin_name(name) and name not in self._hinted_codecs
 
     def _plugin_magic(self) -> list[MagicSignature]:
-        if self._plugin_magic_cache is None:
-            signatures: list[tuple[OpenName, Iterable[MagicSignature]]] = [
-                (cls.FORMATS[0].container, cls.MAGIC) for cls in self._plugin_classes
-            ]
-            signatures.extend(
-                (codec.stream_format, codec.magic)
-                for codec in stream_codecs()
-                if codec.stream_format is not None and self._is_plugin_codec(codec)
-            )
-            self._plugin_magic_cache = self._plugins_in_order(signatures)
-        return self._plugin_magic_cache
+        signatures: list[tuple[OpenName, Iterable[MagicSignature]]] = [
+            (cls.FORMATS[0].container, cls.MAGIC) for cls in self._plugin_classes
+        ]
+        signatures.extend(
+            (codec.stream_format, codec.magic)
+            for codec in stream_codecs()
+            if codec.stream_format is not None and self._is_plugin_codec(codec)
+        )
+        return self._plugins_in_order(signatures)
 
     def _plugins_in_order(
         self, signatures: list[tuple[OpenName, Iterable[MagicSignature]]]
@@ -618,6 +658,7 @@ class BackendRegistry:
             by_owner.setdefault(owner, []).extend(entries)
         return [sig for own in by_owner.values() for sig in _order_longer_first(own)]
 
+    @_kept
     def inner_magic_entries(self) -> list[MagicSignature]:
         """Magic the inner-container probe matches in decoded bytes (``INNER_MAGIC``).
 
@@ -640,6 +681,7 @@ class BackendRegistry:
         )
         return entries
 
+    @_kept
     def magic_prefix_walks(self) -> list[tuple[ArchiveFormat, Callable[[bytes], bool]]]:
         """(format, walk) pairs for magic that may sit behind a format's own prefix frames.
 
@@ -654,6 +696,7 @@ class BackendRegistry:
             if codec.walks_magic_prefix and codec.single_file_format is not None
         ]
 
+    @_kept
     def header_checks(self) -> list[tuple[ArchiveFormat, Callable[[bytes], bool]]]:
         """(format, check) pairs for formats whose first block checks itself.
 
@@ -738,6 +781,7 @@ class BackendRegistry:
             for sig in cls.SFX_MAGIC
         )
 
+    @_kept
     def magic_refinements(
         self,
     ) -> dict[ArchiveFormat, list[tuple[ArchiveFormat, RefinementCheck | None]]]:
@@ -751,6 +795,7 @@ class BackendRegistry:
                 refinements.setdefault(base, []).append((cls.FORMATS[0], check))
         return refinements
 
+    @_kept
     def trailer_entries(self) -> list[TrailerSignature]:
         """Trailer magic declared by registered backends.
 
@@ -763,6 +808,7 @@ class BackendRegistry:
             entries.extend(cls.TRAILER)
         return entries
 
+    @_kept
     def content_probes(
         self,
     ) -> list[tuple[ArchiveFormat, ContentProbe]]:
@@ -787,17 +833,9 @@ class BackendRegistry:
             probes.extend(cls.CONTENT_PROBES)
         return probes
 
+    @_kept
     def extension_map(self) -> dict[str, ArchiveFormat]:
-        """The merged ``extension -> format`` map across backends and the stream codecs.
-
-        Cached after first build: registration is import-time (and rare in tests), while
-        detection (``_detect_format_body``) looks the map up on every ``detect_format``
-        call, so once per ``open_archive``. Every registration of a backend or a codec
-        invalidates it.
-        """
-        cached = self._extension_map_cache
-        if cached is not None:
-            return cached
+        """The merged ``extension -> format`` map across backends and the stream codecs."""
         merged: dict[str, ArchiveFormat] = {}
         codecs = single_file_codecs()
         for cls in self._reader_classes:
@@ -810,7 +848,6 @@ class BackendRegistry:
             # Registration refuses an extension already in the map, so a plugin
             # never overwrites a built-in entry here.
             merged.update(self._extensions_of(cls, codecs))
-        self._extension_map_cache = merged
         return merged
 
     @staticmethod
@@ -922,33 +959,16 @@ class BackendRegistry:
             config=config,
         )
 
-    def _backend_availability(
-        self,
-        fmt: ArchiveFormat,
-        backend_cls: type[ReadBackend],
-        *,
-        check_programs: bool,
-        member_codecs: bool,
-        excluded: LibrariesOff,
-        config: ArchiveyConfig,
-    ) -> FormatAvailability:
-        """The support of ``fmt`` when ``backend_cls`` reads it.
-
-        ``member_codecs`` folds in the optional member codecs the built-in reader of
-        the container can use; a replacement plugin decodes its members its own way,
-        so only its own ``requires`` count. A package in ``excluded`` counts as
-        absent, with the policy as its ``reason``.
-        """
-
+    def _unavailable(
+        self, fmt: ArchiveFormat, backend_cls: type[ReadBackend], excluded: LibrariesOff
+    ) -> FormatAvailability | None:
+        """The ``NONE`` answer when ``backend_cls`` cannot read ``fmt`` here at all, else
+        ``None``. The part of :meth:`_backend_availability` that an open needs."""
         # Derived from the flag open_archive() itself enforces, so the queryable answer
         # cannot drift from the enforced one. Reported on every path below, including the
         # unavailable ones — whether a format needs to seek does not depend on whether
         # its dependency happens to be installed.
-        required_source = (
-            StreamCapability.FORWARD_ONLY
-            if backend_cls.SUPPORTS_STREAMING_NON_SEEKABLE
-            else StreamCapability.SEEKABLE
-        )
+        required_source = _required_source(backend_cls)
 
         if not backend_cls.READ_IMPLEMENTED:
             # Recognised, not readable. An empty ``missing`` is the answer: there
@@ -989,6 +1009,30 @@ class BackendRegistry:
                 return FormatAvailability(
                     fmt, FormatSupport.NONE, (requirement,), required_source
                 )
+        return None
+
+    def _backend_availability(
+        self,
+        fmt: ArchiveFormat,
+        backend_cls: type[ReadBackend],
+        *,
+        check_programs: bool,
+        member_codecs: bool,
+        excluded: LibrariesOff,
+        config: ArchiveyConfig,
+    ) -> FormatAvailability:
+        """The support of ``fmt`` when ``backend_cls`` reads it.
+
+        ``member_codecs`` folds in the optional member codecs the built-in reader of
+        the container can use; a replacement plugin decodes its members its own way,
+        so only its own ``requires`` count. A package in ``excluded`` counts as
+        absent, with the policy as its ``reason``.
+        """
+
+        unavailable = self._unavailable(fmt, backend_cls, excluded)
+        if unavailable is not None:
+            return unavailable
+        required_source = _required_source(backend_cls)
 
         # Backend + stream codec usable; fold in the optional *member* codecs the
         # container can use. A multi-codec container missing some still opens -> PARTIAL.
@@ -1058,13 +1102,12 @@ class BackendRegistry:
         install a package it still could not be read with. ``False`` for a format with
         no backend: ``reader_for_format`` names that absence instead.
         """
-        if self._backend_for(fmt) is None:
+        backend = self._backend_for(fmt)
+        if backend is None:
             return False
         # One derivation of the flag, shared with ``format_availability``, so the
         # refusal and the queryable ``required_source`` cannot drift apart.
-        return (
-            self.format_availability(fmt).required_source is StreamCapability.SEEKABLE
-        )
+        return _required_source(backend) is StreamCapability.SEEKABLE
 
     def needs_excluded_package(
         self, fmt: ArchiveFormat, excluded: LibrariesOff
@@ -1124,10 +1167,15 @@ class BackendRegistry:
                     source_format=fmt,
                 )
             return replacement_backend(replacement)
-        availability = self.format_availability(fmt, excluded=excluded)
-        if availability.support is FormatSupport.NONE:
-            backend_cls = self._backend_for(fmt)
-            if backend_cls is None and not availability.missing:
+        backend = self._backend_for(fmt)
+        if backend is not None:
+            # What :meth:`format_availability` answers beside this (the missing member
+            # codecs and speed-ups) refuses no open.
+            availability = self._unavailable(fmt, backend, excluded)
+        else:
+            availability = self.format_availability(fmt, excluded=excluded)
+        if availability is not None:
+            if backend is None and not availability.missing:
                 raise UnsupportedFeatureError(
                     f"No read backend registered for format {fmt.display_name}",
                     source_format=fmt,
@@ -1141,8 +1189,7 @@ class BackendRegistry:
                 missing=availability.missing,
                 source_format=fmt,
             )
-        backend = self._backend_for(fmt)
-        assert backend is not None  # support NONE otherwise
+        assert backend is not None  # ``format_availability`` answers NONE otherwise
         return backend
 
     # --- queries -------------------------------------------------------------------------
