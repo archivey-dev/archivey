@@ -349,7 +349,7 @@ class _ArrivedView(ReadOnlyIOStream):
 
 
 class PipeView(ReadOnlyIOStream):
-    """A forward-only view of a stream, for ``open_archive(pipe=True)``:
+    """A forward-only view of a stream, for ``open_pipe()``:
     ``seekable()`` is ``False``, ``seek`` and ``tell`` raise (``RawIOBase``'s
     defaults, which :class:`ReadOnlyIOStream` keeps), and reads start where ``inner``
     is.
@@ -413,7 +413,7 @@ class PipeView(ReadOnlyIOStream):
 
 def _read_directly(reader: BinaryIO) -> BinaryIO | None:
     """The stream an :class:`ArchiveSource` over ``reader`` reads, under the view that
-    ``open_archive(pipe=True)`` puts on it."""
+    ``open_pipe()`` puts on it."""
     return reader._inner if isinstance(reader, PipeView) else reader
 
 
@@ -484,8 +484,8 @@ class ArchiveSource(ReadOnlyIOStream):
     # detection would read, yet the file it reads has a size worth showing.
     _report_size: int | None = None
     # Whether this source reads, as a pipe, an object that could seek
-    # (``open_archive(pipe=True)`` over a file or a seekable stream). A refusal then
-    # says to open it without ``pipe=True``; from a real pipe that would not help.
+    # (``open_pipe()`` over a file or a seekable stream). A refusal then
+    # says to open it with ``open_archive()``; from a real pipe that would not help.
     piped_from_seekable: bool = False
     # Where the reader's first byte sits in the file: the offset of a compressed stream
     # behind a ``#!`` script (``open_at_script_payload``), else 0. A codec adds it to
@@ -819,7 +819,7 @@ class ArchiveSource(ReadOnlyIOStream):
     def read_as_pipe(cls, source: ArchiveSource) -> ArchiveSource:
         """Own ``source`` and read it as a pipe: once, front to back, from where it is.
 
-        For ``open_archive(pipe=True)`` over a source archivey opened that can seek: a
+        For ``open_pipe()`` over a source archivey opened that can seek: a
         path or an fsspec ``OpenFile`` read by range. (A caller's stream is wrapped in a
         :class:`PipeView` before it is measured, so that nothing seeks it.) The result
         is the non-seekable raw shape, so it has no path, no volume paths and no size,

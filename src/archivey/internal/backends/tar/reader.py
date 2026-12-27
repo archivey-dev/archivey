@@ -15,7 +15,7 @@ same layout in a stream codec and behave as **solid** for random member opens.
 
 Random-access reading (``streaming=False``) needs a seekable source (decompressing
 first for a compressed tar) and opens any member on demand: a member's stream is a
-view over its data area. Forward-only (``streaming=True``, or ``pipe=True`` for a
+view over its data area. Forward-only (``streaming=True``, or ``open_pipe()`` for a
 non-seekable source) walks one progressive pass, via ``_iter_with_data()`` /
 ``stream_members()``; a member's data is read through the walker, which skips what the
 consumer left.
@@ -160,6 +160,7 @@ from archivey.internal.streams.readahead import ReadAheadStream
 from archivey.internal.streams.resume import (
     ask_resume_offset,
     restarts_follow_decoding,
+    tell_expected_seek,
 )
 from archivey.internal.streams.streamtools import (
     HandleLock,
@@ -560,8 +561,9 @@ def _ambiguity_description(ambiguity: Ambiguity, key: bytes) -> str:
         )
     if ambiguity is Ambiguity.NEWLINE_IN_VALUE:
         return (
-            f"a PAX {field} value holding a newline; records are framed by "
-            "their length, so it is part of the value"
+            f"a PAX {field} value holding a newline and then what looks like "
+            "another record; records are framed by their length, so it is part of "
+            "the value"
         )
     if ambiguity is Ambiguity.GLOBAL_REPLACED:
         return (
@@ -1218,6 +1220,15 @@ class TarReader(BaseArchiveReader):
     def _io_guard(self) -> AbstractContextManager[object]:
         return self._handle_lock if self._handle_lock is not None else nullcontext()
 
+    def _expect_member_at(self, offset: int) -> None:
+        """Tell a compressed tar's codec stream that the next member starts at
+        ``offset``, before the walk decodes to it: a read of that member after the
+        listing seeks there (``DecompressorStream.expect_seek_to``). A streaming walk
+        never seeks back, and a plain tar has no decoder."""
+        if self._compressed and not self._streaming:
+            with self._io_guard():
+                tell_expected_seek(self._stream, offset)
+
     def _walk_guard(self) -> AbstractContextManager[object]:
         """Held around the walker's own reads. A streaming walker reads the shared
         stream directly; a random-access one reads through a locked view."""
@@ -1476,6 +1487,7 @@ class TarReader(BaseArchiveReader):
             # archive order.
             try:
                 if isinstance(entry, TarEntry):
+                    self._expect_member_at(entry.data_end)
                     if salvage.trusted is not None:
                         # The block after a trusted member's data made this entry, and
                         # passed the checks a confirmation makes
@@ -3905,7 +3917,7 @@ class TarReadBackend(ReadBackend):
     HEADER_CHECKS: tuple[tuple[ArchiveFormat, Callable[[bytes], bool]], ...] = (
         (ArchiveFormat.TAR, starts_with_header),
     )
-    # TAR is walkable front-to-back, so pipe=True works on a non-seekable source
+    # TAR is walkable front-to-back, so open_pipe() works on a non-seekable source
     # (random access always needs a seekable one — that side is format-independent).
     SUPPORTS_STREAMING_NON_SEEKABLE = True
     # Salvage mode searches past damage for the next header (TarWalker.salvage_search).
