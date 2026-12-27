@@ -8,11 +8,13 @@ import tarfile
 import textwrap
 import zipfile
 from pathlib import Path
+from typing import Any
 
 import pytest
 
 import archivey
 from archivey import ArchiveyUsageError
+from archivey.diagnostics import DiagnosticCode, DiagnosticSummary
 from archivey.types import ExtractionResult, ExtractionStatus
 
 
@@ -154,3 +156,13 @@ def test_a_call_inside_a_streaming_loop_says_what_to_do(
                     next(iter(reader.stream_members()))
                 else:
                     getattr(reader, call)(member)
+
+
+def test_a_summary_with_odd_counts_prints_what_it_holds() -> None:
+    """The constructor checks only the total, so a caller can pass such counts."""
+    first, second = list(DiagnosticCode)[:2]
+    summary = DiagnosticSummary(total_count=0, counts={first: 2, second: -2})
+    assert repr(summary) == f"<DiagnosticSummary {first} x2, {second} x-2>"
+    odd: Any = {"bogus": 1}
+    summary = DiagnosticSummary(total_count=1, counts=odd)
+    assert repr(summary) == "<DiagnosticSummary bogus>"

@@ -2327,7 +2327,7 @@ class DiagnosticSummary:
     def __repr__(self) -> str:
         """The count for each code. ``retained`` has the messages."""
         codes = ", ".join(
-            f"{code.value} x{count}" if count > 1 else code.value
+            str(code) if count == 1 else f"{code} x{count}"
             for code, count in self.counts.items()
         )
         return f"<DiagnosticSummary {codes or 'empty'}>"
