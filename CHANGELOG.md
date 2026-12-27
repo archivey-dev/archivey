@@ -19,6 +19,13 @@ line. How to write the entry: see
   `docs`, now matches in every folder. It used to match only at the top of the archive.
   Write `/docs` for only the top one. The patterns that choose members, and
   `match_glob()`, did not change.
+- `DiagnosticContext` is a class now, no longer a union of the 40. A type checker sees
+  only the fields that every context has. `archive_name`, `member_name` and `member_id`
+  read as `None` on a context without the field, where they raised `AttributeError`.
+  For a wrong extension (`format_conflict`), `archive_name` gives its `source_name`.
+  `to_dict()` still leaves them out.
+- `from archivey.diagnostics import *` binds only the 12 names that the module keeps
+  (see Deprecated).
 
 ### Added
 
@@ -51,14 +58,6 @@ line. How to write the entry: see
   replacement.
 - `open_archive(pipe=)` still works, with a `DeprecationWarning`, and 0.9.0 removes it.
   Use `open_pipe()` in place of `pipe=True`, and leave `pipe=False` out.
-
-### Changed
-
-- `DiagnosticContext` is a class now, no longer a union of the 40. A type checker sees
-  only the fields that every context has. `archive_name`, `member_name` and `member_id`
-  read as `None` on a context without the field, where they raised `AttributeError`.
-  For a wrong extension (`format_conflict`), `archive_name` gives its `source_name`.
-  `to_dict()` still leaves them out.
 
 ### Performance
 

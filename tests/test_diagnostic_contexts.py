@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import ast
 import copy
 import dataclasses
 import importlib.util
@@ -79,6 +80,30 @@ def test_the_old_names_warn_at_the_callers_line_and_still_work() -> None:
         assert caught[0].filename == __file__
         moved = getattr(diagnostic_contexts, name, None)
         assert callable(value) if moved is None else value is moved
+
+
+def test_a_star_import_binds_only_the_names_that_stay() -> None:
+    """As at the package root in 0.6.0 (CHANGELOG, Breaking changes). With the old names
+    in ``__all__``, every star import would warn 43 times, used or not."""
+    namespace: dict[str, object] = {}
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        exec("from archivey.diagnostics import *", namespace)  # noqa: S102
+    assert namespace.keys() - {"__builtins__"} == set(archivey.diagnostics.__all__)
+
+
+def test_a_type_checker_sees_every_old_name() -> None:
+    """It does not run ``__getattr__``, whose ``object`` could not be called."""
+    tree = ast.parse(Path(archivey.diagnostics.__file__).read_text(encoding="utf-8"))
+    declared: set[str] = set()
+    for block in tree.body:
+        if isinstance(block, ast.If) and ast.unparse(block.test) == "TYPE_CHECKING":
+            for node in block.body:
+                if isinstance(node, ast.ImportFrom):
+                    declared |= {alias.asname or alias.name for alias in node.names}
+                elif isinstance(node, ast.Assign):
+                    declared |= {ast.unparse(target) for target in node.targets}
+    assert archivey.diagnostics._LEFT_IN_0_8.keys() <= declared
 
 
 def test_the_warning_names_the_new_place_of_a_plugin_name() -> None:

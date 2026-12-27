@@ -1609,6 +1609,12 @@ def _format_path_name(path: str | Path | None) -> str | None:
     return None if path is None else str(path)
 
 
+if TYPE_CHECKING:
+    # The two functions among the old names, with their signatures.
+    format_path_name = _format_path_name
+    validate_code_context = _validate_code_context
+
+
 def __getattr__(name: str) -> object:
     """Serve the names in ``_LEFT_IN_0_8``, with a warning at the caller's line
     (PEP 562)."""
