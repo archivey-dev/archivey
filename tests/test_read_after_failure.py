@@ -1884,6 +1884,195 @@ def test_an_interrupt_after_the_steps_of_a_capped_whole_read_keeps_the_declared_
     assert read_on > 10, read_on
 
 
+class _InterruptsOnSchedule(io.BytesIO):
+    """A source that is interrupted on the reads named in ``plan``, by number:
+    ``"before"`` the read takes anything, or ``"after"`` it took its bytes (inside
+    the read, or as it returns, after the source moved)."""
+
+    def __init__(self, data: bytes, plan: dict[int, str]) -> None:
+        super().__init__(data)
+        self._plan = plan
+        self._reads = 0
+
+    def read(self, n: int | None = -1, /) -> bytes:
+        self._reads += 1
+        when = self._plan.get(self._reads)
+        if when == "before":
+            raise _Interrupt
+        data = super().read(n)
+        if when == "after":
+            raise _Interrupt
+        return data
+
+
+class _ScheduleWithoutTell(_InterruptsOnSchedule):
+    def tell(self) -> int:
+        raise io.UnsupportedOperation("tell")
+
+    def seekable(self) -> bool:
+        return False
+
+
+def _reads_on_or_refuses(stream: BinaryIO, data: bytes, what: str) -> list[str]:
+    """What is wrong with the next reads of ``stream``, a verifier over ``data``
+    plus bytes past its declared size, after an interrupt: each returns the
+    member's bytes at ``tell()``, or raises ``ArchiveyUsageError`` or the kept
+    over-run verdict. Never sound data called short, and no byte past the size."""
+    wrong: list[str] = []
+    for _ in range(4):
+        try:
+            at = stream.tell()
+        except (OSError, ValueError):
+            at = None
+        try:
+            rest = stream.read(4)
+        except ArchiveyUsageError:
+            return wrong
+        except CorruptionError as e:
+            if "declared size" not in str(e):
+                wrong.append(f"{what}: {type(e).__name__}: {e}")
+            return wrong
+        except ArchiveyError as e:
+            wrong.append(f"{what}: {type(e).__name__}: {e}")
+            return wrong
+        if at is not None and rest != data[at : at + 4]:
+            wrong.append(f"{what}: {rest!r} is not the member's bytes at {at}")
+            return wrong
+    return wrong
+
+
+@pytest.mark.parametrize("source", [_InterruptsOnSchedule, _ScheduleWithoutTell])
+def test_an_interrupt_inside_a_bounded_read_after_bytes_are_held_is_not_replayed_short(
+    source: type, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A whole ``read()`` stopped by an interrupt holds the pieces it has. A bounded
+    read then returns them and asks the stream below for more. An interrupt inside
+    that read, after the stream below moved, costs bytes that are in neither the
+    hold nor the count: the next read returns the bytes at ``tell()`` or raises
+    ``ArchiveyUsageError``. It never calls sound data short."""
+    monkeypatch.setattr(verify, "_SIZED_DRAIN_CHUNK", _WHOLE_READ_STEP)
+    data = _WHOLE_READ_DATA
+    # Read 2 stops the whole read with one step held; read 3 is the bounded one's.
+    raw = source(data, {2: "before", 3: "after"})
+    stream = verify.VerifyingStream(cast("BinaryIO", raw), {}, expected_size=len(data))
+    with pytest.raises(_Interrupt):
+        stream.read()
+    try:
+        stream.read(_WHOLE_READ_STEP + 900)
+    except _Interrupt:
+        pass
+    except ArchiveyUsageError:
+        return  # over a stream that cannot tell, the first interrupt already refuses
+    else:
+        pytest.fail("the bounded read was not interrupted")
+    try:
+        at = stream.tell()
+    except (OSError, ValueError):
+        at = None
+    try:
+        rest = stream.read()
+    except ArchiveyUsageError:
+        return
+    assert at is not None
+    assert rest == data[at:]
+
+
+def test_an_interrupt_inside_a_bounded_read_after_an_over_run_keeps_the_declared_end() -> (
+    None
+):
+    """After an over-run verdict and a seek, a bounded read is capped at the
+    declared size by the verifier's own count. An interrupt inside that read, after
+    the stream below moved, must not leave the count behind: the reads that follow
+    would hand over the bytes past the declared size before the kept verdict."""
+    data = b"abcdefghijklmn"
+    # Reads 1 and 2 are the whole read and its probe past the size.
+    raw = _InterruptsOnSchedule(data + b"extra", {3: "after"})
+    stream = verify.VerifyingStream(cast("BinaryIO", raw), {}, expected_size=len(data))
+    with pytest.raises(CorruptionError):
+        stream.read()
+    stream.seek(1)
+    with pytest.raises(_Interrupt):
+        stream.read(4)
+    assert not _reads_on_or_refuses(stream, data, "after the interrupt")
+
+
+@pytest.mark.parametrize("source", [_InterruptsOnSchedule, _ScheduleWithoutTell])
+def test_an_interrupt_inside_a_whole_read_after_an_unsized_end_reads_on_or_refuses(
+    source: type,
+) -> None:
+    """With no declared size, a whole ``read()`` after the end was seen and a seek
+    back is one read of the stream below. An interrupt inside it, after that stream
+    moved, leaves a stream that reads on from ``tell()`` or refuses."""
+    data = _WHOLE_READ_DATA
+    digest = {"sha256": hashlib.sha256(data).digest()}
+    seeks = source is _InterruptsOnSchedule
+    raw = source(data, {2: "after"})
+    stream = verify.VerifyingStream(cast("BinaryIO", raw), digest, expected_size=None)
+    if seeks:
+        assert stream.read() == data
+        stream.seek(10)
+    else:
+        assert stream.read(100) == data[:100]
+    with pytest.raises(_Interrupt):
+        stream.read()
+    try:
+        at = stream.tell()
+    except (OSError, ValueError):
+        at = None
+    try:
+        rest = stream.read()
+    except ArchiveyUsageError:
+        return
+    assert at is not None
+    assert rest == data[at:]
+
+
+@_in_its_own_thread
+@pytest.mark.parametrize("state", ["held", "after an over-run"])
+def test_an_interrupt_on_any_line_of_a_bounded_read_with_something_owed(
+    state: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The same two states, with the interrupt on each line of the verifier in
+    turn: it can land as the read of the stream below returns, or after the bytes
+    are stored and before they are counted. The reads that follow return the
+    member's bytes at ``tell()``, or raise ``ArchiveyUsageError`` or the kept
+    verdict."""
+    monkeypatch.setattr(verify, "_SIZED_DRAIN_CHUNK", _WHOLE_READ_STEP)
+    held = state == "held"
+    data = _WHOLE_READ_DATA if held else b"abcdefghijklmn"
+    wrong: list[str] = []
+    read_on = 0
+    for line in range(1, 100_000):
+        raw = _InterruptsOnSchedule(data + b"extra", {2: "before"} if held else {})
+        stream = verify.VerifyingStream(
+            cast("BinaryIO", raw), {}, expected_size=len(data)
+        )
+        if held:
+            with pytest.raises(_Interrupt):
+                stream.read()
+            n = _WHOLE_READ_STEP + 900
+        else:
+            with pytest.raises(CorruptionError):
+                stream.read()
+            stream.seek(1)
+            n = 4
+        interrupted = False
+        with _interrupt_in(verify, line) as ran:
+            try:
+                stream.read(n)
+            except _Interrupt:
+                interrupted = True
+        if ran[0] < line:
+            break
+        if not interrupted:
+            continue
+        found = _reads_on_or_refuses(stream, data, f"line {line}")
+        wrong += found
+        read_on += not found
+    assert not wrong, wrong
+    assert read_on > 5, read_on
+
+
 @_in_its_own_thread
 @pytest.mark.parametrize(
     "opened",
