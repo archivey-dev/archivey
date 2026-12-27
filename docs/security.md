@@ -82,11 +82,13 @@ to be malicious. It doesn't count on them to handle every input: when one fails,
     except subprocess.CalledProcessError:
         ...  # archivey refused the archive or stopped part-way; it said why on stderr
     ```
-- **Reading a member has no byte cap.** `read()` returns the whole decompressed member as bytes in
-  memory. A stream from `open()` decodes only as much as you ask for, so `stream.read(n)` holds
-  about `n` bytes however large the member is, but a `stream.read()` with no size returns the rest
-  of the member. When the archive records a member's size in `member.size`, archivey never decodes
-  more than that, and a member holding more raises `CorruptionError`.
+- **Reading a member has no byte cap by default.** `read()` returns the whole decompressed member as
+  bytes in memory. `archive.read(name, max_bytes=...)` raises `ResourceLimitError` instead for a
+  member that holds more, and never returns part of one. A stream from `open()` decodes only as much
+  as you ask for, so `stream.read(n)` holds about `n` bytes however large the member is, but a
+  `stream.read()` with no size returns the rest of the member. When the archive records a member's
+  size in `member.size`, archivey never decodes more than that, and a member holding more raises
+  `CorruptionError`.
 
   The byte and entry caps in `ExtractionLimits` cover only what `extract_all` writes to disk. A read
   is held by `DecoderLimits`, which caps the decoder's own memory, so the data you read takes
