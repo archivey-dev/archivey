@@ -895,10 +895,12 @@ class DiagnosticCollector:
             return diagnostic, False
         if code.group is DiagnosticGroup.DAMAGE and not (
             # A link the archive records no target for, as 7-Zip writes some Windows
-            # links: nothing is missing that the archive had.
+            # links: nothing is missing that the archive had. Not
+            # ``link_target_unrecorded``, which is false for a member that turned out
+            # to be a plain file flagged as a link and is listed as that file.
             code is DiagnosticCode.SYMLINK_TARGET_UNAVAILABLE
             and member is not None
-            and member.link_target_unrecorded
+            and member._link_target_absent
         ):
             self._first_damage.setdefault(code, diagnostic)
         if self._slots_used >= self._max_retained:
