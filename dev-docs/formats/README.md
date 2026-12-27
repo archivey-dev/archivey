@@ -93,6 +93,8 @@ Topics, on safety and damage:
   searched, and how a found member is marked.
 - [`salvage-segments.md`](../topics/salvage-segments.md) — how salvage mode goes on past
   damage inside a compressed stream.
+- [`writing.md`](../topics/writing.md) — writing TAR and compressed files, and what is
+  promised when a write fails.
 - [`process-isolation.md`](../topics/process-isolation.md) — which native decoders run
   in a child process, how the children are reused, and what a caller sees when one dies.
 
