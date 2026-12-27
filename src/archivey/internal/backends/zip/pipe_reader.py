@@ -22,9 +22,21 @@ one twice or contradicts a name, CRC-32 or size, the pass ends with
 ``CorruptionError``, and the listing keeps the fields unknown. The seekable reader
 reads such archives by the index and reports the difference.
 
-**Where a member's data ends** is known from its local header, or found by
-:class:`~archivey.internal.backends.zip.local_walk.DescriptorScan`, whatever its codec.
-So a member that fails to decode, or that nobody reads, does not lose the next one.
+**Where a member's data ends** is known from its local header, or the header leaves its
+size to a record after the data (bit 3), which
+:class:`~archivey.internal.backends.zip.local_walk.DescriptorScan` looks for. The data
+can hold a false one: content that DEFLATE stores as it is, with such a record and a
+local header planted in it, would add a member to an honest archive. So:
+
+- The scan's end counts once the member's decoder has reached its own end there, for
+  which a member nobody reads is decoded too. When it has not, the pass ends with
+  ``CorruptionError`` in front of the next header (:meth:`ZipPipeReader._reach_end`).
+- Encrypted data passes on the scan alone: who chose the content does not know the
+  stored bytes.
+- A STORED member has no decoder, and its CRC-32 can be planted with the rest. Nothing
+  tells a false end from a real one before the index does, and Python's ``zipfile``
+  writes such members to a pipe, so they are read. The pass then ends with
+  ``CorruptionError``, after the planted member was handed out.
 
 What the seekable reader does with a second look at the data has no equivalent here: of
 several passwords, the first that passes the member's quick check is used; a link's
@@ -37,7 +49,7 @@ from __future__ import annotations
 import dataclasses
 import re
 import zlib
-from collections.abc import Generator, Iterator
+from collections.abc import Callable, Generator, Iterator
 from contextlib import closing
 from dataclasses import replace
 from typing import TYPE_CHECKING, Any, BinaryIO, NoReturn, cast
@@ -52,6 +64,11 @@ from archivey.exceptions import (
     TruncatedError,
     UnsupportedFeatureError,
 )
+from archivey.internal.backends.zip.extras import (
+    _UNICODE_PATH_TAG,
+    _unicode_path_name,
+    split_extra_fields,
+)
 from archivey.internal.backends.zip.local_headers import _local_crc_stands_in
 from archivey.internal.backends.zip.local_walk import (
     DescriptorScan,
@@ -59,7 +76,13 @@ from archivey.internal.backends.zip.local_walk import (
     LocalHeaderWalk,
     missing_end_record_error,
 )
-from archivey.internal.backends.zip.methods import _WINZIP_AES_METHOD
+from archivey.internal.backends.zip.methods import (
+    _METHOD_STORED,
+    _WINZIP_AES_METHOD,
+    _ZIP_MASK_ENCRYPTED,
+    _ZIP_MASK_LZMA_EOS_MARKER,
+    _ZIP_MASK_UTF8,
+)
 from archivey.internal.backends.zip.parser import (
     CENTRAL_HEADER_SIZE,
     EOCD_SEARCH_WINDOW,
@@ -105,6 +128,7 @@ _UNKNOWN_LENGTH = 1 << 62
 # Methods with no end marker of their own that archivey relies on (Shrink, Reduce,
 # Implode, PPMd): only the member's size ends the decode.
 _NEEDS_SIZE = frozenset({1, 2, 3, 4, 5, 6, 98})
+_METHOD_LZMA = 14
 _COPY_HINT = (
     "archivey.open_pipe(allow_temp_copy=True) copies the archive to a temporary file "
     "and reads it from there"
@@ -239,6 +263,15 @@ class _EntryData:
         self._start: bytearray | None = bytearray()
         #: The source ended inside the data.
         self.cut = False
+        #: The scan's end is unproven until the member's decoder has reached its own.
+        self.unproven = entry.deferred and not (
+            entry.header.method == _METHOD_STORED
+            or entry.header.flags & _ZIP_MASK_ENCRYPTED
+        )
+        #: The decoder opened last, and whether it has failed.
+        self.decoder: _LateCheck | None = None
+        self.failed = False
+        self._passed = 0
 
     def open(self) -> BinaryIO:
         if self._start is None:
@@ -267,7 +300,9 @@ class _EntryData:
     def _next(self, n: int) -> bytes:
         try:
             if self._scan is not None:
-                return self._scan.next_piece()
+                piece = self._scan.next_piece()
+                self._passed += len(piece)
+                return piece
             piece = self._source.read(min(n, self._left))
             self._left -= len(piece)
             if not piece and self._left:
@@ -279,6 +314,15 @@ class _EntryData:
         except TruncatedError:
             self.cut = True
             raise
+
+    def stored_size(self) -> tuple[int, bool]:
+        """The stored bytes read so far, and whether they are all of them."""
+        return self._passed, self._scan is None or self._scan.descriptor is not None
+
+    def release(self) -> None:
+        """Close the decoder kept to prove the end, if there is one."""
+        if self.decoder is not None:
+            self.decoder.close()
 
     def finish(self) -> LocalHeader:
         """Move past the rest of the data. Returns the member's header, with the CRC-32
@@ -325,10 +369,12 @@ class _LateCheck(ReadOnlyIOStream):
     def __init__(self, decoded: BinaryIO, data: _EntryData) -> None:
         # Before anything that can raise, so close() can read it.
         self._decoded = decoded
-        super().__init__()
         self._data = data
+        super().__init__()
+        data.decoder = self
         self._crc = 0
-        self._size = 0
+        #: The decoded bytes read so far.
+        self.size = 0
         self._failed: CorruptionError | None = None
 
     @override
@@ -338,19 +384,24 @@ class _LateCheck(ReadOnlyIOStream):
             raise CorruptionError(str(self._failed))
         if n is None:
             n = -1
-        data = self._decoded.read(n)
+        try:
+            data = self._decoded.read(n)
+        except Exception:
+            self._data.failed = True
+            raise
         self._crc = zlib.crc32(data, self._crc)
-        self._size += len(data)
+        self.size += len(data)
         if n < 0 or (n and not data):
+            self._data.unproven = False
             self._check()
         return data
 
     def _check(self) -> None:
         header = self._data.finish()
-        if header.crc == self._crc and not (header.file_size ^ self._size) & 0xFFFFFFFF:
+        if header.crc == self._crc and not (header.file_size ^ self.size) & 0xFFFFFFFF:
             return
         self._failed = CorruptionError(
-            f"ZIP member's data has CRC-32 {self._crc:08x} and {self._size} bytes, and "
+            f"ZIP member's data has CRC-32 {self._crc:08x} and {self.size} bytes, and "
             f"the data descriptor after it says {header.crc:08x} and {header.file_size}"
         )
         raise self._failed
@@ -362,6 +413,21 @@ class _LateCheck(ReadOnlyIOStream):
                 self._decoded.close()
             finally:
                 super().close()
+
+
+class _Lent(ReadOnlyIOStream):
+    """A member's :class:`_LateCheck` as the caller's stream reads it. Closing it leaves
+    the decoder to the pass, which reads on to prove the end
+    (:meth:`ZipPipeReader._reach_end`) and closes it (:meth:`_EntryData.release`)."""
+
+    def __init__(self, decoder: _LateCheck) -> None:
+        super().__init__()
+        self._decoder = decoder
+
+    @override
+    def read(self, n: int = -1, /) -> bytes:
+        self._checkClosed()
+        return self._decoder.read(n)
 
 
 # --- The reader -----------------------------------------------------------------------------
@@ -412,9 +478,14 @@ class ZipPipeReader(ZipReader):
         while entry is not None:
             member = self._local_member(entry, entry.index)
             data = self._current = _EntryData(self._walker, entry)
-            yield member
-            with self._translated_errors(member.name):
-                header = data.finish()
+            try:
+                yield member
+                with self._translated_errors(member.name):
+                    if data.unproven:
+                        self._reach_end(member, data)
+                    header = data.finish()
+            finally:
+                data.release()
             self._current = None
             self._headers[entry.offset] = member, header
             if entry.deferred:
@@ -433,6 +504,38 @@ class ZipPipeReader(ZipReader):
                 handed.hashes = member.hashes
             entry = self._walker.next_entry()
         self._read_index()
+
+    def _reach_end(self, member: ArchiveMember, data: _EntryData) -> None:
+        """Decode the rest of ``member``, so that where the scan ended its data is where
+        its decoder ends too. Raises when it is not, or when that cannot be told: the
+        next header may then be part of this member's data."""
+        try:
+            if data.decoder is None:
+                self._check_member_method(member)
+                super()._open_member(member)
+            decoder = data.decoder
+            assert decoder is not None
+            if not data.failed:
+                # Held to the limits as a caller's read is, from where that one stopped.
+                rest = self._track_decompressed(cast("BinaryIO", decoder))
+                check = self._member_ratio_check(member, counted_as=member)
+                if check is not None:
+                    check.attach(rest, at=decoder.size)
+                    rest = cast("BinaryIO", check)
+                while rest.read(_READ_CHUNK):
+                    pass
+        except CorruptionError:
+            pass  # at open, or the check of a member that ended where it should
+        except Exception:
+            if data.unproven and not data.failed:
+                raise  # a limit, or a method that does not decode here
+        if data.unproven:
+            data.finish()  # a stream that ends inside the data is truncated instead
+            raise CorruptionError(
+                f"The data of ZIP member {quoted(member.name)} does not decode to an end, "
+                "and its size comes after it, so where the next member starts is not "
+                f"known. {_COPY_HINT}, by its index"
+            )
 
     # -- the index ---------------------------------------------------------------------
 
@@ -564,10 +667,16 @@ class ZipPipeReader(ZipReader):
                 "index"
             )
         member, local = found
+        # The bytes the listing takes the name from. A Unicode Path field in the index
+        # alone would rename a member the caller has had.
+        name = entry.name
+        if _UNICODE_PATH_TAG in entry.extra and not entry.flags & _ZIP_MASK_UTF8:
+            fields = split_extra_fields(entry.extra)
+            name = _unicode_path_name(fields, name).name or name
         differ = [
             what
             for what, same in (
-                ("name", local.name == entry.name),
+                ("name", local.name == entry.name and member.raw_name == name),
                 ("method", local.method == entry.method),
                 (
                     "CRC-32",
@@ -719,7 +828,11 @@ class ZipPipeReader(ZipReader):
         if not self._is_late(loc):
             return loc
         method = loc.method if loc.aes is None else loc.aes.actual_method
-        if method in _NEEDS_SIZE or loc.method == _WINZIP_AES_METHOD:
+        if (
+            method in _NEEDS_SIZE
+            or loc.method == _WINZIP_AES_METHOD
+            or (method == _METHOD_LZMA and not loc.flags & _ZIP_MASK_LZMA_EOS_MARKER)
+        ):
             what = "WinZip AES" if loc.aes is not None else f"method {method}"
             raise UnsupportedFeatureError(
                 f"This ZIP member uses {what} and records its size after its data, "
@@ -729,6 +842,13 @@ class ZipPipeReader(ZipReader):
                 source_format=ArchiveFormat.ZIP,
             )
         return replace(loc, compressed_size=_UNKNOWN_LENGTH)
+
+    @override
+    def _stored_size_so_far(
+        self, member: ArchiveMember
+    ) -> Callable[[], tuple[int, bool]] | None:
+        data = self._current
+        return data.stored_size if data is not None and data.entry.deferred else None
 
     def _is_late(self, loc: _ZipLocator) -> bool:
         data = self._current
@@ -761,8 +881,9 @@ class ZipPipeReader(ZipReader):
         data = self._current
         if data is None or not data.entry.deferred:
             return super()._verified_member_parts(decoded, member, **kwargs)
+        check = _LateCheck(decoded, data)
         return self._member_parts(
-            cast("BinaryIO", _LateCheck(decoded, data)),
+            cast("BinaryIO", _Lent(check) if data.unproven else check),
             member.name,
             verify_member=member,
             checks_content=True,

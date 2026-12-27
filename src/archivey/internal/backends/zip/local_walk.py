@@ -530,7 +530,8 @@ class DescriptorScan:
         would place a descriptor on a single 32-bit coincidence. Without the CRC,
         a false match takes a signature and a size that happen to fit, planted or by
         accident: the member then ends early, and the walk reads on from inside its
-        data.
+        data, unless the caller has the member's decoder confirm the end first
+        (``ZipPipeReader._reach_end``).
 
         The CRC runs on from one candidate to the next, so a buffer full of planted
         signatures costs one pass, and it is computed only for a candidate whose

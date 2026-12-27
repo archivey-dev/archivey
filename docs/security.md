@@ -94,8 +94,9 @@ to be malicious. It doesn't count on them to handle every input: when one fails,
   to more than 800 times its compressed size raises `ResourceLimitError` from the read that crosses
   the limit, and so do the reads of one reader together past 800 times the archive's size. When
   archivey doesn't know the archive's size (a pipe, or a seekable stream that doesn't report one),
-  that second check divides by the bytes read from it so far. A `read()` stops there rather than
-  first holding the whole member in memory.
+  that second check divides by the bytes read from it so far. So does the first, for a member of a
+  piped ZIP that records its size after its data, until all of that data has arrived. A `read()`
+  stops there rather than first holding the whole member in memory.
 
   A container inside a compression stream (a `.tar.gz`, a format handler's
   `.cpio.xz`) is held to it whenever it's decoded, listing included, since listing one decodes all

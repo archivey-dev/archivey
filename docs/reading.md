@@ -208,9 +208,14 @@ save it as a file.
 If you need to know more in the loop, or want `extract_all`, pass `allow_temp_copy=True`. A ZIP is
 then read from [a temporary copy](#a-temporary-copy), and its members are complete.
 
-The index can also contradict what the loop gave you, by leaving a member out or naming it
-differently. From a pipe that's `CorruptionError` at the end of the loop. [Reading from a
-pipe](formats.md#reading-from-a-pipe) lists the few ZIPs that need a copy.
+**Nothing the loop gives you is confirmed until it ends without an error.** The index can contradict
+the loop, by leaving a member out or naming it differently, and then the loop ends with
+`CorruptionError`. That matters most when a ZIP written to a pipe stores a member uncompressed, as
+Python's `zipfile` does by default. The content of such a member can be made to look like its own
+end with another member after it. The loop then gives you that false member, and fails only at the
+end. So don't act on a member inside the loop if other people choose the content of the files. Wait
+for the end, as the example does, or pass `allow_temp_copy=True`. [Reading from a
+pipe](formats.md#reading-from-a-pipe) lists what else a copy avoids.
 
 #### A temporary copy
 

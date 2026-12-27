@@ -753,8 +753,10 @@ Some formats behave differently from a pipe:
   agree with what was read: one that leaves out, renames or contradicts a member raises
   `CorruptionError` at the end of the loop, where a file is read by its index. Of several passwords,
   the first that passes the member's quick check is used. A member whose size comes after its data
-  can't be read when it uses WinZip AES, PPMd, Shrink, Reduce or Implode. `allow_temp_copy=True` has
-  none of these limits.
+  can't be read when it uses WinZip AES, PPMd, Shrink, Reduce or Implode, or LZMA with no end
+  marker. A compressed member of that kind is decompressed even when you skip it, because only that
+  shows where it really ends. When it's damaged, goes over a limit or uses a method archivey can't
+  read, the loop ends there with that error. `allow_temp_copy=True` has none of these limits.
 - **Compressed files** are decoded from what has arrived. bzip2 and bzip3 decode only whole blocks
   (about 900 kB, and 16 MiB by default), mozlz4 decodes only once the whole file has arrived, and
   `open_pipe` on a file of a few KiB waits for the pipe to close. Close the sending side when

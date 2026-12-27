@@ -109,7 +109,11 @@ from archivey.internal.pe_resources import ProgramResources
 if TYPE_CHECKING:
     from archivey.config import PasswordInput
     from archivey.diagnostics import OnDiagnostic
-    from archivey.internal.bomb_tracker import DecodeRatioGuard, ReadRatioTally
+    from archivey.internal.bomb_tracker import (
+        DecodeRatioGuard,
+        MemberRatioCheck,
+        ReadRatioTally,
+    )
     from archivey.internal.config import StreamConfig
     from archivey.internal.password import _PasswordCandidates
     from archivey.internal.registry import ContentProbe
@@ -2255,21 +2259,42 @@ class BaseArchiveReader(ArchiveReader):
                 )
             self._nest.report_pass(total)
             return
+        check = self._member_ratio_check(member, counted_as=counted_as)
+        assert check is not None
+        stream._hold_ratio(check)
+
+    def _member_ratio_check(
+        self, member: ArchiveMember, *, counted_as: ArchiveMember
+    ) -> MemberRatioCheck | None:
+        """The guard :meth:`_hold_to_ratio` puts on a read of ``member``'s data, or
+        ``None`` with no ratio set."""
+        limits = self._ratio_limits()
+        if limits.max_ratio is None:
+            return None
         # Imported here, as in ``_open_outer_codec_stream``.
         from archivey.internal.bomb_tracker import MemberRatioCheck
 
-        stream._hold_ratio(
-            MemberRatioCheck(
-                limits=limits,
-                member=member,
-                tally_key=key,
-                member_name=counted_as.name,
-                tally=tally,
-                static_size=self._trusted_source_size(),
-                consumed=self._live_consumed(),
-                nest=self._nest,
-            )
+        key = counted_as._member_id
+        assert key is not None, counted_as.name
+        return MemberRatioCheck(
+            limits=limits,
+            member=member,
+            tally_key=key,
+            member_name=counted_as.name,
+            tally=self._read_ratio_tally,
+            static_size=self._trusted_source_size(),
+            consumed=self._live_consumed(),
+            nest=self._nest,
+            stored_size=self._stored_size_so_far(member),
         )
+
+    def _stored_size_so_far(
+        self, member: ArchiveMember
+    ) -> Callable[[], tuple[int, bool]] | None:
+        """For a member whose compressed size comes after its data: a call that gives
+        the stored bytes its decoder has been given, and whether they are all of them.
+        ``None`` for a member that records its size, or has none to find."""
+        return None
 
     def _member_data_is_stream_bytes(self, member: ArchiveMember) -> bool:
         """Whether ``member``'s data is a run of the archive stream's own bytes, as a

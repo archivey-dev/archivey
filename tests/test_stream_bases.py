@@ -548,6 +548,7 @@ def test_readonly_stream_resume_offset_inventory() -> None:
         # data against sizes that come after it. Both only read forward.
         zip_pipe_reader._EntryStream,
         zip_pipe_reader._LateCheck,
+        zip_pipe_reader._Lent,
         # Translates errors between the reader's unverified-read watch and the
         # member's verifier; like the watch, nothing above it asks it for a resume
         # offset.
