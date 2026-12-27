@@ -322,6 +322,7 @@ value archivey.OnProblem.STOP = 'stop'
 value archivey.OnProblem.FINISH = 'finish'
 value archivey.OnProblem.CONTINUE = 'continue'
 value archivey.OnProblem.KEEP_PARTIAL = 'keep_partial'
+value archivey.OnProblem.DISCARD = 'discard'
 class archivey.PackageNotInstalledError(ArchiveyError)
 init archivey.PackageNotInstalledError(message: str, *, missing: tuple[MissingComponent, ...] = (), source_format: ArchiveFormat | None = None, archive_name: str | None = None, member_name: str | None = None, link_target: str | None = None, format_unconfirmed: bool = False) -> None
 field archivey.PackageNotInstalledError.missing: tuple[MissingComponent, ...]

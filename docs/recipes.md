@@ -417,7 +417,10 @@ shows it.
 ### Extract an upload
 
 Extract into a private staging folder next to the destination, and move it into place only when
-the whole extraction succeeded. Whatever goes wrong, the destination never holds part of an upload:
+the whole extraction succeeded. Whatever goes wrong, the destination never holds part of an upload.
+`extract_all(dest, on_problem="discard")` does this in one call, with your system's usual
+permissions on the new folder ([Extracting](extracting.md)). This version keeps the folder readable
+by its owner only:
 
 ```python
 import os
