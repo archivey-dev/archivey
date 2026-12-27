@@ -2052,7 +2052,8 @@ raises the major version, so a package that works keeps working until then.
 Ask for the lowest version that has what you use. `"1.0"` is archivey 0.7.0. `"1.1"` is
 archivey 0.8.0, and is for a package that uses one of these: a `refines` check's `inflate`,
 `ReaderContext.inflate()`, `ReaderSource.file_offset()`, `first_nonzero(archive_end=)`,
-`ForwardStream.take_watched()`, or `CodecHandler.checks_before_output`.
+`ForwardStream.take_watched()`, `CodecHandler.checks_before_output`, or, imported from
+`archivey.formats`, a diagnostic's context class or `raw_name_to_base64`.
 
 The other keys of a format are optional:
 

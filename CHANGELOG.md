@@ -45,7 +45,8 @@ line. How to write the entry: see
 - New for formats that a package or a program adds: `ReaderContext.inflate()`,
   `ReaderSource.file_offset()`, `first_nonzero(archive_end=)`,
   `ForwardStream.take_watched()`, `CodecHandler.checks_before_output`, and an `inflate`
-  argument for a `refines` check. `archivey.formats.API_VERSION` is now `(1, 1)`.
+  argument for a `refines` check. Also the context classes a format reports with (see
+  Deprecated). `archivey.formats.API_VERSION` is now `(1, 1)`.
 
 ### Deprecated
 
