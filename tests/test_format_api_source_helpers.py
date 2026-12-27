@@ -11,6 +11,7 @@ import pytest
 
 from archivey.exceptions import TruncatedError
 from archivey.formats import DEFAULT_TRAILING_SCAN, ReaderSource
+from archivey.internal.sfx import rebased_source
 from archivey.internal.streams.streamtools.shared import SharedSource
 from tests.streams_util import ShortReadBytesIO
 
@@ -82,6 +83,22 @@ def test_first_nonzero_looks_one_mib_by_default() -> None:
     source, _ = _source(data)
     assert source.first_nonzero(0) is None
     assert source.first_nonzero(1) == DEFAULT_TRAILING_SCAN
+
+
+def test_first_nonzero_takes_where_the_archive_ends() -> None:
+    """Which changes nothing for an archive that is not a resource of a program."""
+    source, _ = _source(b"head" + bytes(10) + b"x")
+    assert source.first_nonzero(4, archive_end=4) == 14
+    assert source.first_nonzero(4, 10, archive_end=4) is None
+
+
+def test_file_offset_counts_from_the_file_s_first_byte() -> None:
+    source, _ = _source()
+    assert source.file_offset(10) == 10
+    # Behind a self-extracting stub the source starts at the archive.
+    behind = rebased_source(rebased_source(source, 100), 20)
+    assert behind.read_at(0, 4) == _DATA[120:124]
+    assert behind.file_offset(10) == 130
 
 
 def test_a_local_source_takes_no_read_hints() -> None:
