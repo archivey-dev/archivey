@@ -3232,7 +3232,7 @@ class ZipReader(BaseArchiveReader):
         if member.type is MemberType.DIRECTORY and _zip_directory_stores_data(entry):
             # APPNOTE 4.3.8 gives a directory no data; unzip, 7-Zip and bsdtar create
             # the directory and drop the bytes silently. Say so; a read delivers them.
-            self._emit_directory_data_ignored(member, index)
+            self._reports.directory_data_ignored(member, index)
             if directory_without_anchor:
                 self._report_directory_data_unchecked(member, index, entry.file_size)
         if special is not None and member.type is MemberType.FILE:
@@ -3242,10 +3242,10 @@ class ZipReader(BaseArchiveReader):
             # creator and the reparse bit only from a DOS/Windows one, so a member
             # with `special` set is never a reparse point and `member.type` is
             # `member_type` here.
-            self._emit_special_file_has_data(member, index)
+            self._reports.special_file_has_data(member, index)
         for issue in ts_issues:
             field = _zip_timestamp_field(create_system, issue.field)
-            self._emit_timestamp_invalid(member, index, replace(issue, field=field))
+            self._reports.timestamp_invalid(member, index, replace(issue, field=field))
         if local_crc is not None:
             self._emit_local_header_differs(
                 member,
@@ -3268,7 +3268,7 @@ class ZipReader(BaseArchiveReader):
         codec = decoded_name.fallback_encoding
         assert codec is not None
         flagged = decoded_name.declared_encoding == "utf-8"
-        self._emit_name_fallback_encoding(
+        self._reports.name_fallback_encoding(
             member,
             index,
             codec=codec,
@@ -3280,7 +3280,7 @@ class ZipReader(BaseArchiveReader):
             ),
         )
         if flagged:
-            self._emit_name_encoding_mismatch(member, index, codec=codec)
+            self._reports.name_encoding_mismatch(member, index, codec=codec)
 
     def _report_dropped_extra_fields(
         self,

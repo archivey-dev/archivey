@@ -3381,9 +3381,9 @@ class TarReader(BaseArchiveReader):
                 member_id=index,
             )
         for issue in timestamp_issues:
-            self._emit_timestamp_invalid(member, index, issue)
+            self._reports.timestamp_invalid(member, index, issue)
         if fallback is not None:
-            self._emit_name_fallback_encoding(
+            self._reports.name_fallback_encoding(
                 member, index, codec=fallback, format_label="TAR"
             )
         if entry.header.device_number_fault is not None:
@@ -3411,7 +3411,7 @@ class TarReader(BaseArchiveReader):
             # An old-style directory, or a DIRTYPE one a PAX size gave a data area:
             # GNU tar creates the directory and skips the bytes without a word (7-Zip
             # too, for NUL and 0). Say so; read() delivers them.
-            self._emit_directory_data_ignored(member, index)
+            self._reports.directory_data_ignored(member, index)
         if entry.link_data is not None:
             self._emit_link_data_ignored(member, index, entry)
         # One report per shape, however many fields it holds for: a PAX header of

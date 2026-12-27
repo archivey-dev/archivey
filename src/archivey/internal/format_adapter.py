@@ -1703,13 +1703,13 @@ class _PluginAdapter(BaseArchiveReader):
             None if self._plugin._reports_own_name_fallback else member.name_encoding
         )
         if codec is not None and not member._name_fallback_reported:
-            self._emit_name_fallback_encoding(
+            self._reports.name_fallback_encoding(
                 member, index, codec=codec, format_label=self._format.display_name
             )
         if member.type is MemberType.DIRECTORY and member.size:
             # No format gives a directory content: the bytes are delivered by a read and
             # dropped by extraction, as for a built-in format (data model, DR-3).
-            self._emit_directory_data_ignored(member, index)
+            self._reports.directory_data_ignored(member, index)
 
     @override
     def _close_archive(self) -> None:

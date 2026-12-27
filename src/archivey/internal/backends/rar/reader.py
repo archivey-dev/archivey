@@ -3310,15 +3310,15 @@ class RarReader(BaseArchiveReader):
         if info.is_directory and (member.size or member.compressed_size):
             # rar writes directories with no data and unrar skips any it finds (its
             # directory branch returns before the data). Say so; a read delivers it.
-            self._emit_directory_data_ignored(member, index)
+            self._reports.directory_data_ignored(member, index)
         if EXTRA_SPECIAL_FILE_TYPE in member.extra and member.type is MemberType.FILE:
-            self._emit_special_file_has_data(member, index)
+            self._reports.special_file_has_data(member, index)
         if info.has_unknown_redirect():
             emit_unknown_redirect(
                 self._diagnostics_collector, self._archive_name, info, member, index
             )
         if info.rar3_fallback_encoding is not None:
-            self._emit_name_fallback_encoding(
+            self._reports.name_fallback_encoding(
                 member, index, codec=info.rar3_fallback_encoding, format_label="RAR"
             )
         elif info.rar5_algorithm_version is not None and not _is_strict_utf8(
@@ -3335,7 +3335,7 @@ class RarReader(BaseArchiveReader):
                 # RAR5 declares every name UTF-8 and no RARLAB writer stores other
                 # bytes (dev-docs/investigations/name-encoding-mismatch-writers.md),
                 # so there is no code page to try: the name keeps its escapes.
-                self._emit_name_encoding_mismatch(
+                self._reports.name_encoding_mismatch(
                     member,
                     index,
                     codec="surrogateescape",
@@ -3344,7 +3344,7 @@ class RarReader(BaseArchiveReader):
                 )
         for issue in info.timestamp_issues:
             field = _timestamp_field_name(info, issue.field)
-            self._emit_timestamp_invalid(member, index, replace(issue, field=field))
+            self._reports.timestamp_invalid(member, index, replace(issue, field=field))
         # Pure; same predicate ``_rar_member_extra_and_link`` uses for extra keys.
         if not _crc_is_tweaked(info) or self._passwords.candidates.has_passwords():
             return
