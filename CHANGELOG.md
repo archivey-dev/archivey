@@ -47,6 +47,10 @@ line. How to write the entry: see
 
 ### Performance
 
+- Reading a file line by line (`for line in stream`, `readline()`) no longer reads one
+  byte at a time: a 1 MB text file in a ZIP takes about 0.1 seconds, not several. The
+  lines are read in steps of 8 KiB, so in a file whose checksum fails, the lines of the
+  last step are not returned, as with `read(8192)`.
 - Files of a `.tar.gz` opened out of order after a listing open faster without the
   `seekable` extra: a file of 256 KiB or less in about 1.5 ms instead of 2.5 to 4.5 ms.
   archivey now keeps its restart points at the starts of files. They take up to four

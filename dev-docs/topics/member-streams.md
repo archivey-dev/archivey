@@ -84,6 +84,10 @@ describes how it is done today and may change.
   rule](../guide/06-streams-and-codecs.md#the-full-count-rule)). [ADR
   0014](../decisions/0014-integrity-verdicts-from-reads-not-close.md) has the reasons
   and what was rejected.
+- **`readline()` and iteration read in steps of 8 KiB** and keep what comes past the
+  line (`_ahead`). `read()`, `tell()` and `seek()` count from the last byte the caller
+  got. A failed check withholds the last step, as for a caller who reads in chunks, and
+  a line from a live pipe waits until its step is full.
 - **A `read()` to the end of a member with a declared size loops in capped steps**, and
   does not pass `-1` down. The cap is what stops an over-long member from filling
   memory.

@@ -164,6 +164,10 @@ _ARCHIVE_SOURCE_CLOSED = "Cannot read this stream: its source has been closed."
 # The step a ``read()`` under ``ArchiveStreamImpl.return_failed_chunks`` reads in.
 _KEEPING_STEP = 1 << 20
 
+# The step ``readline`` reads in. A check that fails withholds the step it fails in, and
+# a line from a pipe waits for its step to fill, so it is small.
+_LINE_STEP = 8192
+
 
 def closed_source_error(member_name: str | None = None) -> ArchiveyUsageError:
     """The error for a read that found the source under it closed.
@@ -419,6 +423,10 @@ class ArchiveStreamImpl(ArchiveStream):
     # the bytes ``read`` / ``read_ahead`` returned since. Like
     # ``StreamLevel.uninterrupted``, it assumes the inner starts at 0.
     _delivered: int = 0
+    # Bytes ``readline`` read from the inner past the line it returned: the caller gets
+    # those from ``_ahead_at`` on first, so the inner stands that much past the caller.
+    _ahead: bytes = b""
+    _ahead_at: int = 0
     # The caller's position while a raised content verdict stands, until a seek: the
     # bytes the caller received (``_delivered``). The read that raised may have taken
     # bytes from the inner and withheld them, which moved the inner past the caller.
@@ -1168,6 +1176,8 @@ class ArchiveStreamImpl(ArchiveStream):
             if self._consumed_by_verify:
                 raise _consumed_by_verify_error()
             return b""
+        if self._ahead:
+            return self._read_from_ahead(n)
         if self._returns_failed_chunks and not self._inner_closed():
             pending = self._pending_failure
             if pending is not None:
@@ -1277,6 +1287,104 @@ class ArchiveStreamImpl(ArchiveStream):
         return data
 
     @override
+    def readline(self, size: int | None = -1, /) -> bytes:
+        # Not the base class's, which reads one byte a call. Iteration and
+        # ``readlines()`` come here too.
+        return self._counted("readline()", self._in_scope, self._readline, size)
+
+    def _readline(self, size: int | None) -> bytes:
+        """The next line, or its first ``size`` bytes, read in steps of
+        ``_LINE_STEP``. What a step brings past the line waits in ``_ahead``."""
+        size = check_read_size(size)
+        if size == 0:
+            return self._read(0)
+        line = self._line_in_ahead(size)
+        if line is None:
+            # What waited is the start of the line.
+            start, self._ahead = self._ahead[self._ahead_at :], b""
+            taken = [start] if start else []
+            have = len(start)
+            while True:
+                try:
+                    step = self._read(_LINE_STEP)
+                except BaseException as e:
+                    kept = b"".join(taken)
+                    if self._return_before_failure(kept, e):
+                        line = kept
+                        break
+                    raise
+                end = step.find(b"\n") + 1 or len(step)
+                if size > 0:
+                    end = min(end, size - have)
+                have += end
+                if end < len(step):
+                    self._ahead, self._ahead_at = step, end
+                    step = step[:end]
+                taken.append(step)
+                if not step or step.endswith(b"\n") or have == size:
+                    line = b"".join(taken)
+                    break
+        self._delivered += len(line)
+        return line
+
+    def _line_in_ahead(self, size: int) -> bytes | None:
+        """The next line, or its first ``size`` bytes, when ``_ahead`` holds all of
+        it."""
+        ahead, at = self._ahead, self._ahead_at
+        end = ahead.find(b"\n", at) + 1
+        if size > 0 and (end or len(ahead)) >= at + size:
+            end = at + size
+        if not end:
+            return None
+        self._move_in_ahead(end)
+        return ahead[at:end]
+
+    def _move_in_ahead(self, to: int) -> None:
+        if to == len(self._ahead):
+            self._ahead = b""
+        else:
+            self._ahead_at = to
+
+    def _read_from_ahead(self, n: int) -> bytes:
+        """``_read`` while ``_ahead`` holds bytes: those first, then the inner's."""
+        ahead, at = self._ahead, self._ahead_at
+        if 0 < n <= len(ahead) - at:
+            self._move_in_ahead(at + n)
+            return ahead[at : at + n]
+        start, self._ahead = ahead[at:], b""
+        try:
+            rest = self._read(n if n < 0 else n - len(start))
+        except BaseException as e:
+            if self._return_before_failure(start, e):
+                return start
+            raise
+        if self._tell_after_verdict is not None:
+            # A verdict left for the next read (``_read_to_end_keeping``).
+            self._tell_after_verdict += len(start)
+        return start + rest
+
+    def _return_before_failure(self, taken: bytes, e: BaseException) -> bool:
+        """A read raised ``e`` after its call took ``taken``. Whether the call returns
+        those bytes, with ``e`` left for the next read (``return_failed_chunks``).
+
+        If not, they are withheld with the rest of the chunk when every later read
+        raises too. After another error (the source's own), a later read may succeed:
+        then they wait for it."""
+        if (
+            taken
+            and self._returns_failed_chunks
+            and isinstance(e, ArchiveyError)
+            and deferrable_failure(e)
+        ):
+            self._pending_failure = e.with_traceback(None)
+            if self._tell_after_verdict is not None:
+                self._tell_after_verdict += len(taken)
+            return True
+        if self._verdict is None and self._caller_stop is None and not self._over_read:
+            self._ahead, self._ahead_at = taken, 0
+        return False
+
+    @override
     def read_ahead(self, need: int, n: int, /) -> bytes:
         out = self._counted("read_ahead()", self._in_scope, self._read_ahead, need, n)
         self._delivered += len(out)
@@ -1295,6 +1403,7 @@ class ArchiveStreamImpl(ArchiveStream):
             or self._verdict is not None
             or self._caller_stop is not None
             or self._over_read is not None
+            or self._ahead
         ):
             return self._read(n)
         try:
@@ -1396,6 +1505,22 @@ class ArchiveStreamImpl(ArchiveStream):
         if after_verdict is not None and whence == io.SEEK_CUR:
             # Relative to the caller's position, not to the inner's past withheld bytes.
             offset, whence = max(after_verdict + offset, 0), io.SEEK_SET
+        if self._ahead:
+            # The same for the bytes ``readline`` read ahead. A seek to one of them,
+            # or back into the step they came in, needs no decoding.
+            here = self._tell()
+            if whence == io.SEEK_CUR:
+                offset, whence = max(here + offset, 0), io.SEEK_SET
+            to = self._ahead_at + offset - here
+            if (
+                whence == io.SEEK_SET
+                and 0 <= to <= len(self._ahead)
+                and not self._failed_since_seek
+            ):
+                self._move_in_ahead(to)
+                self._delivered = offset
+                return offset
+            self._ahead = b""
         inner = self._data(self._ensure_open())  # outside the try, same as read()
         before: int | None = None
         verifier = self._verifier
@@ -1773,6 +1898,8 @@ class ArchiveStreamImpl(ArchiveStream):
         inner = self._data(inner)
         # Asked even while a verdict stands: a given-up stream's tell() raises.
         here = inner.tell() if self._verifier is None else self._verifier.tell(inner)
+        if self._ahead:
+            here -= len(self._ahead) - self._ahead_at
         after_verdict = self._tell_after_verdict
         return here if after_verdict is None else after_verdict
 
@@ -2325,6 +2452,7 @@ class ArchiveStreamImpl(ArchiveStream):
             leave_scope(stack, scope)
 
     def _close(self) -> None:
+        self._ahead = b""
         try:
             level = self._level
         except AttributeError:
