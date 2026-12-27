@@ -315,7 +315,9 @@ def test_a_moved_constants_name_is_still_a_spelling() -> None:
             assert coerce_archive_format(name, call="t()") == fmt, name
     with pytest.warns(DeprecationWarning, match=r"ArchiveFormat\.BROTLI") as caught:
         format_availability("brotli")
-    assert [w.filename for w in caught] == [__file__]
+    # A file an earlier test left open can add its ResourceWarning here.
+    ours = [w for w in caught if w.category is DeprecationWarning]
+    assert [w.filename for w in ours] == [__file__]
     with pytest.warns(DeprecationWarning, match=r"StreamFormat\.UNIX_COMPRESS"):
         found = coerce_stream_or_archive_format("unix-compress", call="t()")
     assert found == StreamFormat("Z")
