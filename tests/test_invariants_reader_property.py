@@ -56,6 +56,7 @@ from archivey.exceptions import (
     CorruptionError,
     EncryptionError,
 )
+from tests.memory_util import heap_frozen
 from tests.streams_util import NonSeekableBytesIO
 
 # ---------------------------------------------------------------------------
@@ -740,7 +741,15 @@ ReaderLifecycle.TestCase.settings = settings(
         else min(settings.default.max_examples, _LIFECYCLE_CI_EXAMPLES)
     ),
 )
-TestReaderLifecycle = _DEEP(ReaderLifecycle.TestCase)
+
+
+@_DEEP
+class TestReaderLifecycle(ReaderLifecycle.TestCase):
+    @pytest.fixture(autouse=True)
+    def _cheap_collections(self) -> Iterator[None]:
+        """Every refused open or pass collects, and a run has dozens of them."""
+        with heap_frozen():
+            yield
 
 
 def test_lifecycle_ci_budget() -> None:

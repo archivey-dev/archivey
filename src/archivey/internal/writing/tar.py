@@ -95,6 +95,7 @@ def _split(name: bytes) -> tuple[bytes, bytes] | None:
 def _block(fields: Mapping[tuple[int, int], bytes]) -> bytes:
     """A header block from ``{(offset, width): value}``, with its checksum."""
     block = bytearray(_BLOCK)
+    block[136:148] = b"%011o\0" % 0  # The time: p7zip 16.02 refuses a blank one.
     for (offset, width), value in fields.items():
         assert len(value) <= width
         block[offset : offset + len(value)] = value
@@ -163,14 +164,16 @@ class TarWriteBackend(WriteBackend):
     def _stored(self, field: str, value: Any) -> Any:
         """What the header of a file says for ``value`` of a ``_FILE_FIELDS`` field.
 
-        TAR has no "unknown owner"; 0 is what bsdtar writes for one."""
+        TAR has no "unknown owner"; 0 is what bsdtar writes for one. An unknown time
+        is 0 too, because p7zip 16.02 takes a header with a blank time for damage."""
         if field == "mode":
             return (0o644 if value is None else value) & 0o7777
         if field in ("uid", "gid"):
             return value or 0
         if field in ("uname", "gname"):
             return value or ""
-        return self.microseconds(value)
+        micros = self.microseconds(value)
+        return 0 if micros is None and field == "modified" else micros
 
     def _file_of(self, link: ArchiveMember) -> tuple[Any, ...]:
         """The ``_FILE_FIELDS`` of the file that the hard link ``link`` names."""
@@ -294,15 +297,13 @@ class TarWriteBackend(WriteBackend):
         records: dict[str, bytes],
         fields: dict[tuple[int, int], bytes],
     ) -> None:
-        modified = self.microseconds(member.modified)
-        # An unknown time leaves the field blank, which archivey reads as unknown and
-        # every other tool as 1970.
-        if modified is not None:
-            seconds, fraction = divmod(modified, 1_000_000)
-            field = _octal(seconds, 12)
-            if fraction or field is None:
-                records["mtime"] = _decimal_time(modified)
-            fields[136, 12] = field or _octal(0, 12) or b""
+        modified = self._stored("modified", member.modified)
+        seconds, fraction = divmod(modified, 1_000_000)
+        field = _octal(seconds, 12)
+        if fraction or field is None:
+            records["mtime"] = _decimal_time(modified)
+        if field is not None:
+            fields[136, 12] = field
         for key, moment in (
             ("atime", member.accessed),
             ("ctime", member.ctime),
