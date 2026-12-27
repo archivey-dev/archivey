@@ -149,7 +149,9 @@ _DIR_FLAGS = (
 
 
 def remove_scratch(root: Path) -> None:
-    """Remove a dry run's scratch directory, whatever modes the archive gave its entries.
+    """Remove a private directory a run extracted into (a dry run's scratch directory,
+    or the staging folder of ``OnProblem.DISCARD``), whatever modes the archive gave its
+    entries.
 
     A stored mode can leave a directory unwritable (or unreadable), and a file read-only,
     which Windows refuses to unlink. Each real entry is opened up first; symlinks are
@@ -171,9 +173,7 @@ def remove_scratch(root: Path) -> None:
             _remove_tree_by_path(top)
     except OSError as exc:
         plain_os_error(exc)
-        logger.warning(
-            "Could not remove dry-run scratch directory %r: %s", str(root), exc
-        )
+        logger.warning("Could not remove temporary directory %r: %s", str(root), exc)
 
 
 def _remove_tree_by_descriptor(top: str) -> None:

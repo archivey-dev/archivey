@@ -1,12 +1,13 @@
-"""The stream a pass hands out for a small member that can be read in one step.
+"""The stream a pass hands out, which reads a small member in one step when it can.
 
 A member stream carries a lot of state: locks, limits, a verifier, error records. For a
 file of a few hundred bytes, building it costs several times the decode. This stream
 starts with none of it. A first read that asks for the whole member decodes and checks
 it in one step (``BaseArchiveReader._whole_small_member``) and returns the bytes. For
-anything else (a smaller read, another call, a member that step does not vouch for) it
-becomes the ordinary stream first (:meth:`SmallMemberStream._become_ordinary`), class
-included, so ``ArchiveStreamImpl`` gives every other result and every error.
+anything else (a smaller read, another call, a larger member, one that step does not
+vouch for) it becomes the ordinary stream first
+(:meth:`SmallMemberStream._become_ordinary`), class included, so ``ArchiveStreamImpl``
+gives every other result and every error.
 """
 
 from __future__ import annotations
@@ -57,7 +58,7 @@ class SmallMemberOpenError(Exception):
 
 
 class SmallMemberStream(ArchiveStreamImpl):
-    """See the module docstring. Built by ``BaseArchiveReader._small_member_stream``.
+    """See the module docstring. Built by ``BaseArchiveReader._pass_member_stream``.
 
     ``ordinary`` builds the stream it becomes, unopened. The constructor does not call
     ``super().__init__``: what that one sets is an ``_OrdinaryState`` here.
@@ -94,7 +95,9 @@ class SmallMemberStream(ArchiveStreamImpl):
             if self._served:
                 _stand_at_end(stream, reader, member)
             elif self._hold_to_ratio:
-                reader._hold_to_ratio(stream, member, counted_as=member)
+                from archivey.internal.base_reader import _data_owner
+
+                reader._hold_to_ratio(stream, _data_owner(member), counted_as=member)
             for name, value in stream.__dict__.items():
                 # What this stream already has stands: its claim, its close.
                 self.__dict__.setdefault(name, value)
@@ -138,10 +141,11 @@ class SmallMemberStream(ArchiveStreamImpl):
         if type(n) is not int:
             return False
         size = self._small_member.size
-        assert size is not None
         # A size past ``Py_ssize_t`` is refused by the ordinary read
         # (``check_read_size``).
-        return -sys.maxsize - 1 <= n < 0 or sys.maxsize >= n >= size > 0
+        return -sys.maxsize - 1 <= n < 0 or (
+            size is not None and sys.maxsize >= n >= size > 0
+        )
 
     def _read_whole(self) -> bytes | None:
         """The member's bytes on the first read, then the end of the data; ``None``

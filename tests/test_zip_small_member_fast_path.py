@@ -24,6 +24,7 @@ from archivey import ArchiveyConfig, open_archive
 from archivey.config import AcceleratorMode
 from archivey.exceptions import PackageNotInstalledError, SourceChangedError
 from archivey.internal.backends.zip import reader as zip_reader
+from archivey.internal.base_reader import BaseArchiveReader
 from archivey.internal.streams.codecs import deflate_family_codec
 
 
@@ -86,6 +87,7 @@ def _read_in_chunks(ar: object, member: object) -> bytes:
 
 
 def _general_path(m: pytest.MonkeyPatch) -> None:
+    m.setattr(BaseArchiveReader, "_SMALL_MEMBER_SIZE", -1)
     m.setattr(zip_reader, "SMALL_MEMBER_MAX", -1)
 
 

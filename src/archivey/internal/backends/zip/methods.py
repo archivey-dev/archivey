@@ -111,10 +111,14 @@ _METHOD_STORED = 0
 _METHOD_DEFLATE = 8
 
 
-# The largest member (stored and decoded size) a reader decodes whole, in one call, in
-# place of opening the codec layer for it (``inflate_whole``). Bounds the memory one
-# open member stream holds, and what a member that falls back reads twice.
+# The largest member, in decoded bytes, that ``open()`` decodes whole, in one call, in
+# place of opening the codec layer for it (``inflate_whole``). Its stored size may be
+# ``DEFLATE_GROWTH`` more. Bounds the memory one open member stream holds, and what a
+# member that falls back reads twice. A read that asks for the whole member goes up to
+# ``BaseArchiveReader._SMALL_MEMBER_SIZE``.
 SMALL_MEMBER_MAX = 64 * 1024
+#: How much longer than its content the DEFLATE data of a member read whole may be.
+DEFLATE_GROWTH = 1024
 
 
 def inflate_whole(raw: bytes, method: int, file_size: int) -> bytes | None:

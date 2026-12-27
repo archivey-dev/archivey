@@ -17,7 +17,6 @@ import os
 import subprocess
 import sys
 import threading
-import time
 from pathlib import Path
 
 import pytest
@@ -174,14 +173,13 @@ def test_output_past_the_member_is_not_read_to_the_end(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
     """A program that writes without end is stopped once it passes the member's length;
-    the check does not wait for the timeout, and the leak oracle sees it reaped."""
+    the check does not wait for the timeout (an hour here), and the leak oracle sees it
+    reaped."""
     _stand_in(tmp_path, "while :; do printf 'xxxxxxxxxxxxxxxx'; done\n")
     monkeypatch.setenv("PATH", str(tmp_path))
-    monkeypatch.setattr(cli, "PROBE_TIMEOUT_SECONDS", 60)
-    start = time.monotonic()
+    monkeypatch.setattr(cli, "PROBE_TIMEOUT_SECONDS", 3600)
     with pytest.raises(PackageNotInstalledError, match="wrote more than 14 bytes"):
         unar.find_unar(purpose="for a test")
-    assert time.monotonic() - start < 30
 
 
 def test_a_check_that_cannot_run_is_reported_and_not_remembered(
