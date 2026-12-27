@@ -441,7 +441,9 @@ def test_extending_common_with_a_packages_format_names_the_package() -> None:
 def test_plugins_is_a_deprecated_spelling_of_providers() -> None:
     with pytest.warns(DeprecationWarning, match="providers=") as caught:
         off = FormatPolicy(plugins=False)
-    assert caught[0].filename == __file__
+    # A file an earlier test left open can add its ResourceWarning here.
+    ours = [w for w in caught if w.category is DeprecationWarning]
+    assert ours[0].filename == __file__
     assert off == FormatPolicy(providers={"archivey"})
     with pytest.warns(DeprecationWarning, match="providers="):
         assert FormatPolicy(plugins=True) == FormatPolicy()
