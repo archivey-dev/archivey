@@ -9130,7 +9130,9 @@ def test_anti_item_is_exact_under_trusted(tmp_path: Path) -> None:
         written_paths=written_paths,
         placements=Placements(by_key=collision_map),
     )
-    coordinator._apply_anti_item(anti, coordinator._settle_spelling(dest / "readme"))
+    coordinator._apply_anti_item(
+        anti, coordinator._state.paths.settle_spelling(dest / "readme")
+    )
 
     assert written.read_bytes() == b"A"
     assert written_paths == {written}
@@ -9166,8 +9168,8 @@ def test_anti_item_under_trusted_releases_the_claim_of_the_first_spelling(
         placements=placements,
     )
     # As a run does: each member's path is settled before anything looks it up.
-    assert coordinator._settle_spelling(written) == written
-    settled = coordinator._settle_spelling(dest / "readme")
+    assert coordinator._state.paths.settle_spelling(written) == written
+    settled = coordinator._state.paths.settle_spelling(dest / "readme")
     coordinator._apply_anti_item(anti, settled)
 
     assert not written.exists()
