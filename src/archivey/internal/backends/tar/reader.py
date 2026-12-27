@@ -560,8 +560,9 @@ def _ambiguity_description(ambiguity: Ambiguity, key: bytes) -> str:
         )
     if ambiguity is Ambiguity.NEWLINE_IN_VALUE:
         return (
-            f"a PAX {field} value holding a newline; records are framed by "
-            "their length, so it is part of the value"
+            f"a PAX {field} value holding a newline and then what looks like "
+            "another record; records are framed by their length, so it is part of "
+            "the value"
         )
     if ambiguity is Ambiguity.GLOBAL_REPLACED:
         return (

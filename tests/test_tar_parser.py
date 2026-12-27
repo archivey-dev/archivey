@@ -2528,9 +2528,9 @@ def test_pax_records_list_repeated_keys_once() -> None:
 
 
 def test_a_shape_held_by_many_keys_is_reported_once() -> None:
-    """A PAX header of many keys, each value with a newline, makes one report on the
-    member, not one per key: the count does not grow with the archive's input."""
-    body = b"".join(_rec(b"k%d" % i, b"a\nb") for i in range(50))
+    """A PAX header of many keys, each value with a record after a newline, makes one
+    report on the member, not one per key: the count does not grow with the archive's input."""
+    body = b"".join(_rec(b"k%d" % i, b"a\n5 b=c") for i in range(50))
     data = _pax_body(body) + _file(b"foo") + _END
     with open_archive(io.BytesIO(data), format=ArchiveFormat.TAR) as ar:
         (member,) = ar.members()
@@ -2565,6 +2565,37 @@ def test_a_shape_in_a_value_and_a_keyword_claims_only_the_shape() -> None:
     assert "same" not in found.message
 
 
+@pytest.mark.parametrize(
+    ("key", "value"),
+    [
+        (b"path", "caf\u00e9\nline".encode()),  # GNU tar --format=pax, tarfile
+        (b"path", b"a\n12\n"),
+        (b"path", b"a\n12 b\nc=d"),
+        (b"comment", b"first line\nkey = value\n"),
+    ],
+)
+def test_a_newline_that_starts_no_record_is_not_reported(
+    key: bytes, value: bytes
+) -> None:
+    """Writers store a file name or a comment with a newline as it is. No reader takes
+    the line after it for another record, so the archive reads under STRICT too."""
+    data = _pax_body(_rec(key, value)) + _file(b"foo") + _END
+    config = ArchiveyConfig(diagnostic_policy=DiagnosticPolicy.STRICT)
+    with open_archive(
+        io.BytesIO(data), format=ArchiveFormat.TAR, config=config
+    ) as archive:
+        (member,) = archive.members()
+    assert member.name == (value.decode() if key == b"path" else "foo")
+
+
+def test_a_blank_before_the_record_after_a_newline_is_reported() -> None:
+    """A reader that takes the length with ``int()`` or ``strtol`` skips the blanks."""
+    body = _rec(b"comment", b"x\n \t12 size=512")
+    assert _shapes(_pax_body(body) + _file(b"foo")) == {
+        "foo": [("newline_in_value", "comment")]
+    }
+
+
 def _ambiguous_message(data: bytes) -> str:
     with open_archive(io.BytesIO(data + _END), format=ArchiveFormat.TAR) as ar:
         (member,) = ar.members()
@@ -2577,7 +2608,7 @@ def _ambiguous_message(data: bytes) -> str:
 
 
 def test_a_newline_in_a_keyword_and_in_a_value_are_one_report() -> None:
-    body = _rec(b"a\nb", b"v") + _rec(b"c", b"x\ny")
+    body = _rec(b"a\nb", b"v") + _rec(b"c", b"x\n5 y=z")
     message = _ambiguous_message(_pax_body(body) + _file(b"foo"))
     assert "keyword a\\nb holds a newline" in message
     assert "Also on 1 more field: 'c'." in message
@@ -2605,7 +2636,7 @@ def test_a_long_name_and_a_long_link_both_overridden_are_one_report() -> None:
     ],
 )
 def test_the_other_fields_are_listed_with_and(count: int, listed: str) -> None:
-    body = b"".join(_rec(b"k%d" % i, b"a\nb") for i in range(count + 1))
+    body = b"".join(_rec(b"k%d" % i, b"a\n5 b=c") for i in range(count + 1))
     assert listed in _ambiguous_message(_pax_body(body) + _file(b"foo"))
 
 
@@ -2615,7 +2646,7 @@ def test_shapes_of_one_member_are_each_reported_once() -> None:
         + _rec(b"a", b"2")
         + _rec(b"b", b"1")
         + _rec(b"b", b"2")
-        + _rec(b"c", b"x\ny")
+        + _rec(b"c", b"x\n5 y=z")
     )
     shapes = _shapes(_pax_body(body) + _file(b"foo"))
     assert shapes == {"foo": [("repeated", "a"), ("newline_in_value", "c")]}

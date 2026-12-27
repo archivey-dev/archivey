@@ -667,14 +667,19 @@ class PaxRecords:
     # Keys of _EMPTY_VALUE_REPORTED whose empty value was skipped and is the
     # block's last record of that key, each once.
     emptied: dict[bytes, None]
-    # Keys whose value holds a newline, outside _NEWLINE_ALLOWED_PREFIXES, or that
-    # hold one themselves, each once.
+    # Keys whose value holds a record after a newline (_RECORD_AFTER_NEWLINE), outside
+    # _NEWLINE_ALLOWED_PREFIXES, or that hold a newline themselves, each once.
     newlines: dict[bytes, None]
 
 
 # The keywords whose values real writers fill with newlines: extended attributes and
 # ACLs hold arbitrary bytes or lines (GNU tar --xattrs, star, libarchive).
 _NEWLINE_ALLOWED_PREFIXES = (b"SCHILY.xattr.", b"LIBARCHIVE.xattr.", b"SCHILY.acl.")
+# A line inside a value that reads as a record of its own, "12 size=512", to a reader
+# that splits the records on lines. A newline with no such line after it is ordinary:
+# GNU tar writes one for a file whose name holds it, and a comment can have several
+# lines.
+_RECORD_AFTER_NEWLINE = re.compile(rb"\n[ \t]*[0-9]+[ \t][^=\n]*=")
 # The PAX sparse 0.0 map repeats these two keys by design.
 _SPARSE_MAP_KEYS = frozenset((b"GNU.sparse.offset", b"GNU.sparse.numbytes"))
 # The PAX numbers LEADING_ZERO reports: the ones that frame a member or give its listed
@@ -746,10 +751,11 @@ class Ambiguity(Enum):
     # tar reads it as ustar and joins the prefix; a reader that takes it as v7 drops
     # the prefix and names the member differently (tar-minefield F11).
     MAGIC_VERSION = "magic_version"
-    # A newline inside a PAX value other than an extended attribute's or an ACL's
-    # (_NEWLINE_ALLOWED_PREFIXES). Records are framed by their length, so it is a
-    # byte of the value; a reader that splits records on lines reads another record,
-    # a path or a size (tar-minefield F13, F28).
+    # A PAX value other than an extended attribute's or an ACL's
+    # (_NEWLINE_ALLOWED_PREFIXES) with a line that looks like a record after a newline
+    # (_RECORD_AFTER_NEWLINE). Records are framed by their length, so it is part of the
+    # value; a reader that splits records on lines reads another record, a path or a
+    # size (tar-minefield F13, F28). Any newline inside a keyword is this shape too.
     NEWLINE_IN_VALUE = "newline_in_value"
 
 
@@ -849,7 +855,9 @@ def parse_pax_records(
         # reader that splits on lines reads what follows it as another record. The
         # allow-list is for values only; no keyword holds one.
         if 0x0A in key or (
-            0x0A in value and not key.startswith(_NEWLINE_ALLOWED_PREFIXES)
+            0x0A in value
+            and not key.startswith(_NEWLINE_ALLOWED_PREFIXES)
+            and _RECORD_AFTER_NEWLINE.search(value)
         ):
             newlines[key] = None
         # A NUL in the keyword: a reader that cuts the keyword there reads another
