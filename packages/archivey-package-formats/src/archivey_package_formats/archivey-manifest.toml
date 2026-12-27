@@ -1,7 +1,7 @@
 # What archivey reads to find this package's formats, before it runs any of its code.
 # archivey itself holds the same data for each of these formats, to recognise one where
 # this package is missing; tests/test_format_packages.py keeps the two equal.
-api = "1.1"
+api = "1.2"
 
 [[format]]
 name = "rpm"

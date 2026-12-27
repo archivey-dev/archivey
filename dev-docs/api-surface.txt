@@ -1370,7 +1370,7 @@ function archivey.paths.sanitize_names(member: ArchiveMember) -> ArchiveMember
 module archivey.formats
 constant archivey.formats.API_VERSION: tuple
 item archivey.formats.API_VERSION 1
-item archivey.formats.API_VERSION 1
+item archivey.formats.API_VERSION 2
 class archivey.formats.BlockStart()
 init archivey.formats.BlockStart(input_offset: int, output_offset: int, state: Hashable = None) -> None
 field archivey.formats.BlockStart.input_offset: int
@@ -1536,6 +1536,15 @@ value archivey.formats.ProviderStatus.INCOMPATIBLE = 'incompatible'
 class archivey.formats.ReadProgress(Protocol)
 init archivey.formats.ReadProgress(*args, **kwargs)
 method archivey.formats.ReadProgress.report(self, position: int, n: int, *, at_end: bool = False) -> None
+class archivey.formats.ReadStream(ReadOnlyIOStream)
+property archivey.formats.ReadStream.mode: str
+property archivey.formats.ReadStream.name: Never
+method archivey.formats.ReadStream.read(self, n: int = -1, /) -> bytes
+method archivey.formats.ReadStream.readable(self) -> bool
+method archivey.formats.ReadStream.readall(self) -> bytes
+method archivey.formats.ReadStream.readinto(self, b: WriteableBuffer, /) -> int
+method archivey.formats.ReadStream.writable(self) -> bool
+method archivey.formats.ReadStream.write(self, b: object, /) -> int
 class archivey.formats.ReaderArchiveInfo(tuple)
 field archivey.formats.ReaderArchiveInfo.comment: str | None
 field archivey.formats.ReaderArchiveInfo.extra: Mapping[str, object]
@@ -1637,16 +1646,35 @@ init archivey.formats.WatchedTake(stream: BinaryIO, finish: Callable[[], None]) 
 field archivey.formats.WatchedTake.stream: BinaryIO
 method archivey.formats.WatchedTake.finish(self) -> None
 method archivey.formats.WatchedTake.over(self, data: BinaryIO, damage: Callable[[], CorruptionError | None]) -> BinaryIO
+class archivey.formats.WrapperStream(ReadStream)
+init archivey.formats.WrapperStream(inner: BinaryIO | io.RawIOBase) -> None
+field archivey.formats.WrapperStream.inner: BinaryIO | io.RawIOBase
+method archivey.formats.WrapperStream.close(self) -> None
+property archivey.formats.WrapperStream.mode: str
+property archivey.formats.WrapperStream.name: Never
+method archivey.formats.WrapperStream.read(self, n: int = -1, /) -> bytes
+method archivey.formats.WrapperStream.readable(self) -> bool
+method archivey.formats.WrapperStream.readall(self) -> bytes
+method archivey.formats.WrapperStream.readinto(self, b: Any, /) -> int
+method archivey.formats.WrapperStream.seek(self, offset: int, whence: int = 0, /) -> int
+method archivey.formats.WrapperStream.seekable(self) -> bool
+method archivey.formats.WrapperStream.tell(self) -> int
+method archivey.formats.WrapperStream.writable(self) -> bool
+method archivey.formats.WrapperStream.write(self, b: object, /) -> int
 function archivey.formats.block_stream(size: int, block_size: int, read_block: Callable[[int], bytes | BinaryIO]) -> BinaryIO
 function archivey.formats.buffered_stream(stream: BinaryIO | io.RawIOBase) -> BinaryIO
 function archivey.formats.collision_key(name: str, policy: ExtractionPolicy) -> str
+function archivey.formats.decoder_stream(data: BinaryIO | io.RawIOBase, decompressor: Decompressor) -> BinaryIO
 function archivey.formats.disable_autoload() -> None
 function archivey.formats.extracted_segments(name: str) -> list[str]
 function archivey.formats.is_callback_error(exc: BaseException) -> bool
 function archivey.formats.list_providers() -> list[ProviderInfo]
 function archivey.formats.load_provider(name: str) -> None
+function archivey.formats.prefixed_stream(head: bytes, stream: BinaryIO | io.RawIOBase | ForwardStream, *, close_stream: bool = False) -> BinaryIO
+function archivey.formats.read_at_stream(read_at: Callable[[int, int], bytes], size: int) -> BinaryIO
 function archivey.formats.register_codec(handler: type[CodecHandler], *, provider: str | None = None) -> None
 function archivey.formats.register_format(handler: type[IndexedFormatHandler | SequentialFormatHandler], *, provider: str | None = None) -> None
+function archivey.formats.resolve_seek(offset: int, whence: int, *, pos: int, end: Callable[[], int]) -> int
 function archivey.formats.str_retained_bytes(value: str) -> int
 function archivey.formats.unix_member_type(mode: int, *, has_data: bool) -> tuple[MemberType, SpecialFileType | None]
 module archivey.writing

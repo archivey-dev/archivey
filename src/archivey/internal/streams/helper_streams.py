@@ -1,0 +1,243 @@
+"""The small streams behind ``archivey.formats``' stream helpers.
+
+``prefixed_stream``, ``read_at_stream`` and ``decoder_stream`` return these. Core uses
+the first two as well (a nested archive whose first bytes were read to detect it, the
+xz index walk), so a plugin and core share one implementation of each.
+
+:class:`ReadAtStream` and :class:`DecoderStream` keep the full-count rule of archivey's
+streams: ``read(n)`` returns ``n`` bytes unless the stream ends.
+:class:`PrefixedStream` does not, on purpose, and the plugin adapter knows
+(``format_adapter._type_reads_full``).
+"""
+
+from __future__ import annotations
+
+import io
+from collections.abc import Callable
+from typing import Any, Protocol
+
+from archivey.exceptions import PluginError, TruncatedError
+from archivey.internal.overrides import override
+from archivey.internal.streams.streamtools import ReadOnlyIOStream, resolve_seek
+from archivey.internal.streams.streamtools.binaryio import read_blocking
+from archivey.internal.streams.streamtools.kept import KeptBytes, read_keeping
+
+# The most one step of a read to the end asks for.
+_READ_STEP = 1 << 20
+# The stored bytes a decoder is fed at a time.
+_INPUT_CHUNK = 1 << 16
+_ENDS_INSIDE = "the data ends inside its compressed stream"
+
+
+class _Reads(Protocol):
+    def read(self, n: int = -1, /) -> bytes: ...
+
+
+class _Closes(_Reads, Protocol):
+    def close(self) -> object: ...
+
+
+class PrefixedStream(ReadOnlyIOStream):
+    """``head``, then what is left of ``data``, whose first bytes ``head`` was.
+
+    Forward only. A read returns what one read of ``data`` gave, so it may be short
+    before the end, as a raw stream's may. Closing it closes ``data`` only when it
+    is given ``close``, the call that closes it.
+    """
+
+    # close() reads it, even after a failed __init__.
+    _close_data: Callable[[], object] | None = None
+
+    def __init__(
+        self,
+        head: bytes,
+        # A ``BinaryIO`` or a ``ForwardStream``: anything with a ``read(n)``.
+        data: Any,
+        *,
+        close: Callable[[], object] | None = None,
+    ) -> None:
+        super().__init__()
+        self._head = head
+        self._close_data = close
+        # What a read to the end took before a read of ``data`` raised.
+        self._kept = KeptBytes()
+        # One read of the source's own, as a raw stream does it. A buffered
+        # ``read(n)`` loops until ``n`` bytes or the end. It would reach a cut
+        # payload's missing end before the bytes ahead of it were handed on.
+        self._read_rest: Callable[[int], bytes | None] = getattr(
+            data, "read1", data.read
+        )
+
+    @override
+    def read(self, n: int = -1, /) -> bytes:
+        self._checkClosed()
+        if n is None or n < 0 or self._kept.owed:
+            return read_keeping(self._kept, n, self._read_one, _READ_STEP)
+        return self._read_one(n)
+
+    def _read_one(self, n: int) -> bytes:
+        head = self._head
+        if head:
+            self._head = head[n:]
+            return head[:n]
+        if n == 0:
+            return b""
+        return self._read_rest(n) or b""
+
+    @override
+    def close(self) -> None:
+        if self.closed:
+            return
+        try:
+            if self._close_data is not None:
+                self._close_data()
+        finally:
+            super().close()
+
+
+class ReadAtStream(ReadOnlyIOStream):
+    """A seekable stream over ``read_at(offset, n)``, which is ``size`` bytes long.
+
+    ``read_at`` may return fewer bytes than asked; it is asked again for the rest, and
+    ``b""`` from it ends the read. Nothing is read past ``size``. The stream owns
+    nothing, so closing it closes nothing else.
+    """
+
+    def __init__(self, read_at: Callable[[int, int], bytes], size: int) -> None:
+        super().__init__()
+        self._read_at = read_at
+        self._size = size
+        self._pos = 0
+
+    @override
+    def read(self, n: int = -1, /) -> bytes:
+        self._checkClosed()
+        left = max(0, self._size - self._pos)
+        want = left if n is None or n < 0 else min(n, left)
+        parts = []
+        while want:
+            data = self._read_at(self._pos, want)
+            if not data:
+                break
+            parts.append(data)
+            self._pos += len(data)
+            want -= len(data)
+        return parts[0] if len(parts) == 1 else b"".join(parts)
+
+    @override
+    def seekable(self) -> bool:
+        return True
+
+    @override
+    def seek(self, offset: int, whence: int = io.SEEK_SET, /) -> int:
+        self._checkClosed()
+        self._pos = resolve_seek(offset, whence, pos=self._pos, end=lambda: self._size)
+        return self._pos
+
+    @override
+    def tell(self) -> int:
+        self._checkClosed()
+        return self._pos
+
+
+class DecoderStream(ReadOnlyIOStream):
+    """The output of ``decompressor`` (``archivey.formats.Decompressor``) fed from
+    ``data``, read forward. It owns both.
+
+    A read decodes no more output than it returns, so nothing is decoded for a caller
+    that stops early.
+    """
+
+    # close() reads these, even after a failed __init__.
+    _data: _Closes | None = None
+    _decompressor: Any = None
+
+    def __init__(self, data: _Closes, decompressor: Any) -> None:
+        super().__init__()
+        self._data = data
+        self._decompressor = decompressor
+        # Set once ``data`` returned nothing and the decompressor was told so.
+        self._input_ended = False
+        # Output a read decoded before it raised: the next read returns it first.
+        self._kept = b""
+
+    @override
+    def read(self, n: int = -1, /) -> bytes:
+        self._checkClosed()
+        if n is None:
+            n = -1
+        kept, self._kept = self._kept, b""
+        parts = [kept] if kept else []
+        got = len(kept)
+        try:
+            while n < 0 or got < n:
+                data = self._decode(_READ_STEP if n < 0 else n - got)
+                if not data:
+                    break
+                parts.append(data)
+                got += len(data)
+        except BaseException:
+            self._kept = b"".join(parts)
+            raise
+        out = parts[0] if len(parts) == 1 else b"".join(parts)
+        if 0 <= n < len(out):
+            # More was kept than this read asks for.
+            out, self._kept = out[:n], out[n:]
+        return out
+
+    def _decode(self, want: int) -> bytes:
+        """Between 1 and ``want`` bytes of output, or ``b""`` at the stream's end."""
+        decompressor = self._decompressor
+        while not decompressor.eof:
+            if not decompressor.needs_input:
+                out = decompressor.decompress(b"", want)
+                if not out and not decompressor.eof:
+                    if self._input_ended:
+                        raise TruncatedError(_ENDS_INSIDE)
+                    if not decompressor.needs_input:
+                        # It would be asked the same again, without end.
+                        raise PluginError(
+                            f"{type(decompressor).__name__} returned no output and "
+                            "neither ended nor asked for input"
+                        )
+            elif self._input_ended:
+                raise TruncatedError(_ENDS_INSIDE)
+            else:
+                assert self._data is not None
+                chunk = read_blocking(self._data, _INPUT_CHUNK)
+                if chunk:
+                    out = decompressor.decompress(chunk, want)
+                else:
+                    out = self._end_input(want)
+            if out:
+                return out
+        return b""
+
+    def _end_input(self, want: int) -> bytes:
+        """Tell the decompressor that the input ended, and return what it then has."""
+        self._input_ended = True
+        end_input = getattr(self._decompressor, "end_input", None)
+        if end_input is None:
+            # Only a format with no end mark can end where its input does, and its
+            # decompressor has an ``end_input()`` to say so.
+            raise TruncatedError(_ENDS_INSIDE)
+        end_input()
+        out = self._decompressor.decompress(b"", want)
+        if not out and not self._decompressor.eof:
+            raise TruncatedError(_ENDS_INSIDE)
+        return out
+
+    @override
+    def close(self) -> None:
+        if self.closed:
+            return
+        try:
+            close = getattr(self._decompressor, "close", None)
+            if close is not None:
+                close()
+        finally:
+            try:
+                if self._data is not None:
+                    self._data.close()
+            finally:
+                super().close()

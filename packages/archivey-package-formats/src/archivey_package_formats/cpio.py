@@ -58,7 +58,7 @@ import typing
 from collections.abc import Iterator
 from dataclasses import dataclass, field, replace
 from enum import Enum
-from typing import TYPE_CHECKING, Any, BinaryIO, cast
+from typing import TYPE_CHECKING, BinaryIO, cast
 
 from archivey.diagnostics import (
     ArchiveEofContext,
@@ -83,6 +83,7 @@ from archivey.formats import (
     SequentialFormatHandler,
     SequentialReader,
     is_callback_error,
+    prefixed_stream,
     unix_member_type,
 )
 from archivey.internal.salvage import HeaderSearch, WalkSalvage, walk_salvage
@@ -1023,7 +1024,13 @@ class CpioReader(SequentialReader):
         # Known only now where the end was not read, or when a plain archive ends the
         # file after this one.
         self._is_solid = True
-        rest = cast(BinaryIO, io.BufferedReader(_Rest(head, stream), _READ_SIZE))
+        # ``stream`` stays open: it is archivey's, not this reader's to close.
+        rest = cast(
+            BinaryIO,
+            io.BufferedReader(
+                cast(io.RawIOBase, prefixed_stream(head, stream)), _READ_SIZE
+            ),
+        )
         try:
             yield from self._context.open_nested(
                 rest, ArchiveFormat(CPIO.container, compressor)
@@ -1037,26 +1044,6 @@ class CpioReader(SequentialReader):
                 f"decoded data"
             )
             raise
-
-
-class _Rest(io.RawIOBase):
-    """``head``, then what is left of ``stream``."""
-
-    def __init__(self, head: bytes, stream: ForwardStream) -> None:
-        self._head = head
-        self._stream = stream
-
-    @override
-    def readable(self) -> bool:
-        return True
-
-    @override
-    def readinto(self, buffer: Any) -> int:
-        data = self._head[: len(buffer)]
-        self._head = self._head[len(data) :]
-        data = data or self._stream.read1(len(buffer))
-        buffer[: len(data)] = data
-        return len(data)
 
 
 def _ends_in_trailer(tail: bytes) -> bool:
