@@ -11,8 +11,16 @@ The same object keeps the symlinks the run itself created. A member whose path g
 through one is refused (``goes_through_run_link``): its place on disk would be chosen by
 a link the archive made, not by its name and the caller's destination.
 
-The two belong together because they share one rule: a symlink created, replaced or
-removed makes every cached answer of both stale, and one call drops them all.
+The two belong together because a change of symlink makes the cached answers of both
+stale, and the coordinator reports each change in one place (``resolutions_changed``):
+
+- A symlink replaced or removed drops every cached answer: the parent resolutions,
+  the spellings' folders, the through-a-run-link answers and the caller symlink walks.
+- A symlink created at a free name drops the parent resolutions only
+  (``created=True``). The through-a-run-link answers are cached for names that were on
+  disk, which a new name does not change. Recording the new link
+  (``record_run_symlink``) then drops them, and the caller symlink walks, only when a
+  caller's symlink had looked that name up.
 """
 
 from __future__ import annotations
