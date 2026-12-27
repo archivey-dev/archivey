@@ -35,39 +35,16 @@ def _imported_names(path: Path) -> Iterator[tuple[str, str]]:
             yield from ((node.module, alias.name) for alias in node.names)
 
 
-# What archivey's own packages import that is not public, by module file. For 0.7 alone:
-# in 0.8 these get public names, and this goes (plugin-platform task 5.1b; maintainer
-# ruling, 2026-12-23). Within 0.7, a package installed beside a later archivey needs
-# these names to stay as they are; ``scripts/ci/check_format_packages.py`` tries the
-# oldest one.
+# What archivey's own packages import that is not public, by module file: the salvage
+# search alone. It stays private in 0.8 (maintainer ruling, 2026-12-26), so within one
+# minor version these names have to stay as they are for a package installed beside a
+# later archivey; ``scripts/ci/check_format_packages.py`` tries the oldest one.
 _SALVAGE = "archivey.internal.salvage"
 _WALK = ((_SALVAGE, "WalkSalvage"), (_SALVAGE, "walk_salvage"))
-_WORKSPACE = "archivey.internal.detection_workspace"
-_INFLATE = "archivey.internal.block_inflate"
 OUR_PACKAGES_USE = {
-    # A deflate block they decode themselves, where ``process_isolation`` says.
-    "pkg.py": (
-        (_INFLATE, "inflate_block"),
-        (_WORKSPACE, "peek_isolation"),
-    ),
-    "xar.py": ((_INFLATE, "inflate_block"),),
     "ar.py": ((_SALVAGE, "HeaderSearch"), *_WALK),
     "cpio.py": ((_SALVAGE, "HeaderSearch"), *_WALK),
     "deb.py": _WALK,
-    # Its digests over a payload's stored bytes, which the TAR reader reads.
-    "makeself.py": (
-        ("archivey.internal.watched_take", "over_taken"),
-        ("archivey.internal.watched_take", "take_watched"),
-    ),
-    # A message's offset in the file, for a reader that got the archive alone, and
-    # whether a byte after a cabinet is the program's.
-    "cab.py": (
-        (_INFLATE, "inflate_block"),
-        ("archivey.internal.sfx", "data_after_program"),
-        ("archivey.internal.sfx", "file_offset"),
-    ),
-    "lha.py": (("archivey.internal.sfx", "file_offset"),),
-    "arj.py": (("archivey.internal.sfx", "file_offset"),),
 }
 
 

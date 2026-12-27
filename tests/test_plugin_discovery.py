@@ -15,6 +15,7 @@ from pathlib import Path
 
 import pytest
 
+from archivey.formats import API_VERSION
 from archivey.internal import discovery
 from archivey.internal.discovery import FoundPlugin, PluginRefusedError, find_plugins
 from tests.plugin_packages import RAN, RECORD_RUN, install
@@ -510,7 +511,7 @@ def test_an_incompatible_plugin_names_both_versions_and_its_formats(
     found = _found("zoo-alpha")
     assert found.status == "incompatible"
     assert "9.3" in (found.reason or "")
-    assert "1.0" in (found.reason or "")
+    assert ".".join(map(str, API_VERSION)) in (found.reason or "")
     assert found.manifest is not None
     assert found.manifest.names == ("zoo",)
     assert found.package is None
