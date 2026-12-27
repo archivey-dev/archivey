@@ -130,8 +130,7 @@ class RarSpool:
         self._archive_name = archive_name
         self._decompressor = decompressor
         self._usage = usage
-        # The source this reader parses, made by :meth:`open_shared`; ``None`` for a
-        # reader that never calls it (``rar.forward_reader``).
+        # The source this reader parses, made by :meth:`open_shared`.
         self.shared: SharedSource | None = None
         # Where the RAR starts in the copy a program reads: detection's payload offset
         # for a lone self-extracting file, 0 for a volume set (see

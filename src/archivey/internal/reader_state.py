@@ -1047,10 +1047,18 @@ class ReaderState:
         self._refuse_second_stream_locked()
         self._lease_count += 1
 
-    def _refuse_second_stream_locked(self) -> None:
-        if not (self.concurrent or self._internal_opens_active_locked()) and (
+    def live_stream_blocks_open(self) -> bool:
+        """Whether an ``open()`` now would be refused for a member stream still open."""
+        with self._lock:
+            return self._second_stream_refused_locked()
+
+    def _second_stream_refused_locked(self) -> bool:
+        return not (self.concurrent or self._internal_opens_active_locked()) and bool(
             self._live_streams or self._reservations
-        ):
+        )
+
+    def _refuse_second_stream_locked(self) -> None:
+        if self._second_stream_refused_locked():
             site = self.open_site
             loc = site.location if site is not None else "<unknown>"
             raise _overlap_refused(

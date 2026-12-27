@@ -409,7 +409,6 @@ _CALL_FIELDS = {
     "restart",
     "method_id",
     "method_flags",
-    "input_runs_on",
 }
 
 

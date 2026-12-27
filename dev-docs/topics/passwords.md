@@ -93,5 +93,5 @@ What it costs a server when a crafted archive forces the slow way is in
 ```bash
 ./scripts/test.sh tests/test_password.py tests/test_password_confirm.py \
     tests/test_zip_multipassword.py tests/test_sevenzip_password_confirm.py \
-    tests/test_zip_pipe_encrypted.py tests/test_key_derivation_budget.py
+    tests/test_key_derivation_budget.py
 ```

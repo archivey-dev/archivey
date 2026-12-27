@@ -248,11 +248,12 @@ def test_a_limit_the_reader_hides_is_found() -> None:
 @pytest.mark.parametrize("check", ["reads", "short_reads", "pipe"])
 def test_a_file_listed_twice_is_found(check: str) -> None:
     out = io.BytesIO()
-    with zipfile.ZipFile(out, "w") as archive:
-        archive.writestr("note.txt", b"hello")
-        with pytest.warns(UserWarning, match="Duplicate name"):
-            archive.writestr("note.txt", b"hello")
-    sample = FormatSample(out.getvalue(), "zip", {"note.txt": b"hello"})
+    with tarfile.open(fileobj=out, mode="w") as archive:
+        for _ in range(2):
+            info = tarfile.TarInfo("note.txt")
+            info.size = 5
+            archive.addfile(info, io.BytesIO(b"hello"))
+    sample = FormatSample(out.getvalue(), "tar", {"note.txt": b"hello"})
     with pytest.raises(AssertionError, match=r"\['note.txt', 'note.txt'\]"):
         SAMPLE_CHECKS[check](sample)
 

@@ -30,7 +30,6 @@ from archivey.internal.backends.zip.parser import (
     EOCD_SEARCH_WINDOW,
     locate_classic_record,
 )
-from tests.streams_util import NonSeekableBytesIO
 
 _STRICT = ArchiveyConfig(diagnostic_policy=DiagnosticPolicy.STRICT)
 _EOCD = b"PK\x05\x06"
@@ -218,11 +217,9 @@ def test_central_directory_field_past_the_directory_is_damage(
     assert f"'s {field} runs" in str(report.error)
 
 
-def _names_and_reports(
-    data: bytes, *, pipe: bool = False
-) -> tuple[list[str], list[tuple[str, int]]]:
-    source = NonSeekableBytesIO(data) if pipe else io.BytesIO(data)
-    with open_archive(source, pipe=pipe, format=ArchiveFormat.ZIP) as reader:
+def _names_and_reports(data: bytes) -> tuple[list[str], list[tuple[str, int]]]:
+    source = io.BytesIO(data)
+    with open_archive(source, format=ArchiveFormat.ZIP) as reader:
         names = [member.name for member, _ in reader.stream_members()]
         assert [m.name for m in reader.members_report().members] == names
         reports = []
@@ -240,7 +237,6 @@ def _other_zip() -> bytes:
     return buffer.getvalue()
 
 
-@pytest.mark.parametrize("pipe", [False, True], ids=["file", "pipe"])
 @pytest.mark.parametrize(
     "comment",
     [
@@ -251,33 +247,30 @@ def _other_zip() -> bytes:
     ],
     ids=["empty-record", "empty-record-inside", "archive", "archive-inside"],
 )
-def test_an_end_record_in_the_comment_does_not_hide_the_members(
-    comment: bytes, pipe: bool
-) -> None:
+def test_an_end_record_in_the_comment_does_not_hide_the_members(comment: bytes) -> None:
     """The bytes a record's comment covers are the comment, an end record included
     (7-Zip reads it so; Info-ZIP unzip and stdlib take the last record). The second
     reading is reported, and ``STRICT`` refuses it."""
     data = bytes(_zip(comment=comment))
-    names, reports = _names_and_reports(data, pipe=pipe)
+    names, reports = _names_and_reports(data)
     assert names == ["a.txt", "b.txt", "c.txt"]
     assert reports == [("end_record", data.rindex(_EOCD))]
     with pytest.raises(DiagnosticRaisedError):
         open_archive(io.BytesIO(data), config=_STRICT)
 
 
-@pytest.mark.parametrize("pipe", [False, True], ids=["file", "pipe"])
 @pytest.mark.parametrize(
     "comment", [_EOCD + bytes(18), _other_zip()], ids=["empty-record", "archive"]
 )
 @pytest.mark.parametrize("past", [1, 8, 60000])
 def test_an_end_record_in_a_comment_longer_than_the_file(
-    comment: bytes, past: int, pipe: bool
+    comment: bytes, past: int
 ) -> None:
     """A comment that runs past the end of the file is still the comment."""
     data = _zip(comment=comment)
     struct.pack_into("<H", data, data.index(_EOCD) + 20, len(comment) + past)
-    source = NonSeekableBytesIO(bytes(data)) if pipe else io.BytesIO(data)
-    with open_archive(source, pipe=pipe, format=ArchiveFormat.ZIP) as reader:
+    source = io.BytesIO(data)
+    with open_archive(source, format=ArchiveFormat.ZIP) as reader:
         names = [member.name for member, _ in reader.stream_members()]
         counts = reader.diagnostics.counts
         (offset,) = [
@@ -292,10 +285,9 @@ def test_an_end_record_in_a_comment_longer_than_the_file(
         open_archive(io.BytesIO(data), config=_STRICT, format=ArchiveFormat.ZIP)
 
 
-@pytest.mark.parametrize("pipe", [False, True], ids=["file", "pipe"])
-def test_a_signature_in_the_comment_that_is_no_record_is_silent(pipe: bool) -> None:
+def test_a_signature_in_the_comment_that_is_no_record_is_silent() -> None:
     text = b"a PK\x05\x06 in a text that is longer than an end record is"
-    assert _names_and_reports(bytes(_zip(comment=text)), pipe=pipe) == (
+    assert _names_and_reports(bytes(_zip(comment=text))) == (
         ["a.txt", "b.txt", "c.txt"],
         [],
     )
@@ -329,7 +321,6 @@ def _zip_with_records_in_a_member(records: list[bytes], comment: bytes) -> bytes
 _NO_DIRECTORY = struct.pack("<4s4H2LH", _EOCD, 0, 0, 1, 1, 5, 0, 0)
 
 
-@pytest.mark.parametrize("pipe", [False, True], ids=["file", "pipe"])
 @pytest.mark.parametrize(
     "records",
     [
@@ -342,34 +333,33 @@ _NO_DIRECTORY = struct.pack("<4s4H2LH", _EOCD, 0, 0, 1, 1, 5, 0, 0)
     ids=["empty", "archive", "many-empty", "no-directory", "many-no-directory"],
 )
 def test_end_records_in_a_members_data_never_decide_the_listing(
-    records: list[bytes], pipe: bool
+    records: list[bytes],
 ) -> None:
     """The archive that spans them keeps its record. One that names a directory is
     reported from a file, unless the archive's own record is an ordinary one that ends
-    the file, which is taken with no search. A pipe is past the members by then. A
+    the file, which is taken with no search. A
     record in the comment is still the comment's."""
     data = _zip_with_records_in_a_member(records, b"")
-    assert _names_and_reports(data, pipe=pipe) == (["a.txt", "inner.bin"], [])
+    assert _names_and_reports(data) == (["a.txt", "inner.bin"], [])
     data = _zip_with_records_in_a_member(records, b"note")
-    names, reports = _names_and_reports(data, pipe=pipe)
+    names, reports = _names_and_reports(data)
     assert names == ["a.txt", "inner.bin"]
     inside = data.rindex(_EOCD, 0, data.rindex(_EOCD))
-    silent = pipe or _NO_DIRECTORY in records
+    silent = _NO_DIRECTORY in records
     assert reports == ([] if silent else [("end_record", inside)])
     decoy = _EOCD + bytes(18)
     data = _zip_with_records_in_a_member(records, decoy)
-    names, reports = _names_and_reports(data, pipe=pipe)
+    names, reports = _names_and_reports(data)
     assert names == ["a.txt", "inner.bin"]
     assert reports == [("end_record", data.rindex(_EOCD))]
 
 
-@pytest.mark.parametrize("pipe", [False, True], ids=["file", "pipe"])
 @pytest.mark.parametrize("count", [1, 20, 500])
 @pytest.mark.parametrize(
     "record", [_EOCD + bytes(18), _NO_DIRECTORY], ids=["empty", "no"]
 )
 def test_a_comment_full_of_end_records_does_not_hide_the_members(
-    record: bytes, count: int, pipe: bool
+    record: bytes, count: int
 ) -> None:
     """Past the bound on checks the end record is found from the members instead."""
     size = 22 * (count + 1)
@@ -377,49 +367,44 @@ def test_a_comment_full_of_end_records_does_not_hide_the_members(
         record[:-2] + struct.pack("<H", size - 22 * (n + 1)) for n in range(count)
     )
     data = bytes(_zip(comment=comment + _EOCD + bytes(18)))
-    names, reports = _names_and_reports(data, pipe=pipe)
+    names, reports = _names_and_reports(data)
     assert names == ["a.txt", "b.txt", "c.txt"]
     assert reports == [("end_record", data.rindex(_EOCD))]
 
 
-@pytest.mark.parametrize("pipe", [False, True], ids=["file", "pipe"])
 @pytest.mark.parametrize("tail", [b"", b"see PK\x05\x06 here"], ids=["", "text"])
-def test_a_record_before_many_others_in_a_comment_is_reported(
-    tail: bytes, pipe: bool
-) -> None:
+def test_a_record_before_many_others_in_a_comment_is_reported(tail: bytes) -> None:
     """Records that name no directory use up the checks, and do not hide it."""
     record = struct.pack("<4s4H2L", _EOCD, 0, 0, 1, 1, 1, 0)
     comment = _EOCD + bytes(18)
     for left in range(39, -1, -1):
         comment += record + struct.pack("<H", 22 * left + len(tail))
     data = bytes(_zip(comment=comment + tail))
-    names, reports = _names_and_reports(data, pipe=pipe)
+    names, reports = _names_and_reports(data)
     assert names == ["a.txt", "b.txt", "c.txt"]
     assert [structure for structure, _ in reports] == ["end_record"]
     with pytest.raises(DiagnosticRaisedError):
         open_archive(io.BytesIO(data), config=_STRICT)
 
 
-@pytest.mark.parametrize("pipe", [False, True], ids=["file", "pipe"])
 @pytest.mark.parametrize("record_offset", [0, 200, 1 << 40])
 def test_a_zip64_locator_in_the_comment_does_not_hide_the_members(
-    record_offset: int, pipe: bool
+    record_offset: int,
 ) -> None:
     """No ZIP64 record is where it points, so it spans nothing."""
     locator = b"PK\x06\x07" + struct.pack("<LQL", 0, record_offset, 1)
     data = bytes(_zip(comment=locator + _EOCD + bytes(16) + b"\x01\x00Q"))
-    names, reports = _names_and_reports(data, pipe=pipe)
+    names, reports = _names_and_reports(data)
     assert names == ["a.txt", "b.txt", "c.txt"]
     assert reports == [("end_record", data.rindex(_EOCD))]
 
 
-@pytest.mark.parametrize("pipe", [False, True], ids=["file", "pipe"])
 @pytest.mark.parametrize(
     "comment", [b"note", _EOCD + bytes(18)], ids=["text", "record"]
 )
 @pytest.mark.parametrize("fields", [(4, 6), (8, 10)], ids=["disks", "counts"])
 def test_an_end_record_with_zip64_placeholders_keeps_its_members(
-    fields: tuple[int, int], comment: bytes, pipe: bool
+    fields: tuple[int, int], comment: bytes
 ) -> None:
     """A classic record whose disk or count fields hold 0xFFFF with no ZIP64 record is
     read as it is, so a record in a member or in the comment does not replace it."""
@@ -427,11 +412,11 @@ def test_an_end_record_with_zip64_placeholders_keeps_its_members(
     end = len(data) - len(comment) - 22
     for field in fields:
         struct.pack_into("<H", data, end + field, 0xFFFF)
-    source = NonSeekableBytesIO(bytes(data)) if pipe else io.BytesIO(data)
-    with open_archive(source, pipe=pipe, format=ArchiveFormat.ZIP) as reader:
+    source = io.BytesIO(data)
+    with open_archive(source, format=ArchiveFormat.ZIP) as reader:
         assert [m.name for m, _ in reader.stream_members()] == ["a.txt", "inner.bin"]
         codes = set(reader.diagnostics.counts)
-    second = not pipe or comment != b"note"
+    second = not False or comment != b"note"
     assert (DiagnosticCode.ARCHIVE_STRUCTURE_INCONSISTENT in codes) == second
     assert (DiagnosticCode.ARCHIVE_EOF_MARKER_MISSING in codes) == (fields == (8, 10))
     with pytest.raises(DiagnosticRaisedError):
@@ -529,10 +514,9 @@ def test_a_signature_in_the_comment_of_an_archive_behind_a_stub(streamed: bool) 
     assert not summary.retained
 
 
-@pytest.mark.parametrize("pipe", [False, True], ids=["file", "pipe"])
-def test_a_damaged_record_that_ends_the_comment_is_reported(pipe: bool) -> None:
+def test_a_damaged_record_that_ends_the_comment_is_reported() -> None:
     data = bytes(_zip(comment=b"text " + _NO_DIRECTORY))
-    assert _names_and_reports(data, pipe=pipe) == (
+    assert _names_and_reports(data) == (
         ["a.txt", "b.txt", "c.txt"],
         [("end_record", data.rindex(_EOCD))],
     )
@@ -633,10 +617,7 @@ def test_a_digital_signature_record_is_passed_over(counted: bool, behind: str) -
     assert reports == []
 
 
-@pytest.mark.parametrize("pipe", [False, True], ids=["file", "pipe"])
-def test_a_counted_signature_record_before_zip64_records_is_passed_over(
-    pipe: bool,
-) -> None:
+def test_a_counted_signature_record_before_zip64_records_is_passed_over() -> None:
     data = _with_zip64_count(3)
     record_at = data.index(b"PK\x06\x06")
     signature = b"PK\x05\x05" + struct.pack("<H", 3) + b"sig"
@@ -645,11 +626,10 @@ def test_a_counted_signature_record_before_zip64_records_is_passed_over(
     (cd_size,) = struct.unpack_from("<Q", body, zip64 + 40)
     struct.pack_into("<Q", body, zip64 + 40, cd_size + len(signature))
     struct.pack_into("<Q", body, zip64 + 56 + 8, zip64)
-    names, reports = _names_and_reports(bytes(body), pipe=pipe)
+    names, reports = _names_and_reports(bytes(body))
     assert (names, reports) == (["a.txt", "b.txt", "c.txt"], [])
 
 
-@pytest.mark.parametrize("pipe", [False, True], ids=["file", "pipe"])
 @pytest.mark.parametrize("stub", [0, 100], ids=["", "stub"])
 @pytest.mark.parametrize(
     ("counted", "zip64"),
@@ -657,7 +637,7 @@ def test_a_counted_signature_record_before_zip64_records_is_passed_over(
     ids=["not-counted", "counted", "counted-zip64"],
 )
 def test_a_signature_record_in_an_archive_with_no_members_is_passed_over(
-    counted: bool, zip64: bool, stub: int, pipe: bool
+    counted: bool, zip64: bool, stub: int
 ) -> None:
     """The record is then all that the directory's size counts."""
     signature = b"PK\x05\x05" + struct.pack("<H", 3) + b"sig"
@@ -672,9 +652,7 @@ def test_a_signature_record_in_an_archive_with_no_members_is_passed_over(
         data += _EOCD + struct.pack("<4H2LH", 0, 0, *[0xFFFF] * 2, *[0xFFFFFFFF] * 2, 0)
     else:
         data += _EOCD + struct.pack("<4H2LH", 0, 0, 0, 0, cd_size, stub, 0)
-    with open_archive(
-        io.BytesIO(data), format=ArchiveFormat.ZIP, streaming=pipe, pipe=pipe
-    ) as reader:
+    with open_archive(io.BytesIO(data), format=ArchiveFormat.ZIP) as reader:
         assert [m.name for m in reader] == []
         codes = {d.code for d in reader.diagnostics.retained}
     assert codes == {DiagnosticCode.EMPTY_ARCHIVE}

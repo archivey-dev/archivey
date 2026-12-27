@@ -701,10 +701,9 @@ decoding apart from zisofs, no password and nothing to verify. Seeking is suppor
   that followed a file or a directory of the same identifier, and hid the records it
   linked into a chain, so archivey used to re-read such directories to work the entries
   out; the parser keeps every record, so nothing is re-read.
-- **Streaming passes.** A member reads `member_state_final=False` until the pass ends
-  (and for good if the pass is left early or fails):
-  the shared rule above stamps `is_current` then, and links get `link_target_member`
-  then. A Rock Ridge link target is in the directory record, so no link waits on a
+- **Streaming passes.** The shared rule above stamps `is_current` when the pass ends
+  (not when it is left early or fails), and links get `link_target_member` then. A Rock
+  Ridge link target is in the directory record, so no link waits on a
   data read.
 - **The boot catalog** is an ordinary record and reads from its extent like any other
   file, as far as the image goes (§4).
