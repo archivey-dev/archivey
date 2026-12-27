@@ -1888,7 +1888,7 @@ def test_numbered_volume_repeat_detection_does_not_rescan_per_part() -> None:
         message = volumes_mod._byte_slice_sequence_error("x.7z", parts)
         assert "part 1 given more than once" in message
 
-    assert_linear(lambda n: [*range(1, n + 1), 1], refused, small=2_500)
+    assert_linear(lambda n: [*range(1, n + 1), 1], refused, small=30_000)
 
 
 def test_open_archive_survives_a_huge_numbered_sibling(tmp_path: Path) -> None:

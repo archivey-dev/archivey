@@ -894,7 +894,7 @@ def test_volume_names_match_the_probing_rule() -> None:
 def test_volume_names_that_differ_only_in_case_are_named_in_linear_time() -> None:
     """Each suffix probe rebuilt the casefolded set of the names taken, so labels
     that differ only in case took cubic time (800 of them took seconds)."""
-    assert_linear(lambda n: ["a", "A"] * n, volume_names, small=1000)
+    assert_linear(lambda n: ["a", "A"] * n, volume_names, small=2_000)
     labels = ["a", "A"] * 1000
     names = volume_names(labels)
     assert names[:4] == ["a", "A 1", "a 2", "A 3"]

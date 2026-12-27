@@ -188,7 +188,7 @@ def test_a_long_run_of_dot_slashes_is_stripped_in_linear_time() -> None:
     def stripped(name: str) -> None:
         assert _without_dot_prefix(name) == "a"
 
-    assert_linear(lambda n: "./" * n + "a", stripped, small=20_000)
+    assert_linear(lambda n: "./" * n + "a", stripped, small=30_000)
 
 
 def test_link_target_backslash_is_literal() -> None:

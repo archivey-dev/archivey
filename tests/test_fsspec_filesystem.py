@@ -41,7 +41,7 @@ from archivey.exceptions import DiagnosticRaisedError  # noqa: E402
 from archivey.fsspec import ArchiveyFileSystem  # noqa: E402
 from archivey.internal.reader_state import LifecycleState  # noqa: E402
 from tests.conftest import case_sensitive  # noqa: E402
-from tests.memory_util import assert_costs_at_most, traced_peak  # noqa: E402
+from tests.memory_util import assert_costs_at_most, assert_linear, traced_peak  # noqa: E402
 
 T = TypeVar("T")
 
@@ -761,6 +761,19 @@ def test_the_tree_grows_with_the_names_not_with_their_depth() -> None:
         assert fs.find("") == ["a/" * 8000 + "f"]
     # Measured: under 6 MB.
     assert peak < 32 * 2**20
+
+
+def test_finding_a_deep_name_walks_each_directory_once() -> None:
+    """``find`` lists each directory from its node, not from its path, so its time grows
+    with a name's depth, not with the square of it."""
+
+    def listed(depth: int) -> ArchiveyFileSystem:
+        data = _tar_entries([("file", "a/" * depth + "f", b"deep")])
+        fs = ArchiveyFileSystem(io.BytesIO(data))
+        fs.ls("")  # builds the tree
+        return fs
+
+    assert_linear(listed, lambda fs: fs.find(""), small=1000)
 
 
 def test_a_target_longer_than_a_symlink_can_hold_is_refused_unwalked() -> None:

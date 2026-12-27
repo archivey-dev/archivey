@@ -86,10 +86,12 @@ def assert_costs_at_most(
     fail the test, as it does a bound in seconds: a loaded macOS runner took 10.3 s for
     a listing that takes 0.8 s elsewhere. The garbage collector is off meanwhile, since
     its passes cost more the more objects the whole test process holds. The fastest of
-    up to five runs of each counts, since noise only ever adds time. Time in a child
-    process is not counted.
+    up to five runs of each counts, since noise only ever adds time. ``reference``
+    runs once untimed first, since one-time costs in its first run would loosen the
+    bound. Time in a child process is not counted.
     """
     fastest = {action: float("inf"), reference: float("inf")}
+    reference()  # imports, the first open of a format, caches: not in a timed run
     with collector_paused():
         for _ in range(5):
             for run in (reference, action):
