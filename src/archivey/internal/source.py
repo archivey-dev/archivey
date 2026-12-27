@@ -98,8 +98,14 @@ from archivey.internal.read_progress import LocalPartsReporter, SourceReadReport
 # ``archive_stream`` imports nothing back from the source boundary (this module, the
 # detection workspace, ``volumes``), so :func:`seek_is_expensive` can type-test it here
 # without a lazy import.
-from archivey.internal.streams.archive_stream import ArchiveStreamImpl
-from archivey.internal.streams.callers_source import from_source_callback
+from archivey.internal.streams.archive_stream import (
+    ArchiveStreamImpl,
+    raise_if_closed_source,
+)
+from archivey.internal.streams.callers_source import (
+    from_source_callback,
+    mark_source_read,
+)
 from archivey.internal.streams.kept_errors import KeptError
 from archivey.internal.streams.streamtools import (
     DEFAULT_UNKNOWN_LENGTH_READ_STEP,
@@ -343,7 +349,7 @@ class _ArrivedView(ReadOnlyIOStream):
 
 
 class PipeView(ReadOnlyIOStream):
-    """A forward-only view of a stream, for ``open_archive(pipe=True)``:
+    """A forward-only view of a stream, for ``open_pipe()``:
     ``seekable()`` is ``False``, ``seek`` and ``tell`` raise (``RawIOBase``'s
     defaults, which :class:`ReadOnlyIOStream` keeps), and reads start where ``inner``
     is.
@@ -407,7 +413,7 @@ class PipeView(ReadOnlyIOStream):
 
 def _read_directly(reader: BinaryIO) -> BinaryIO | None:
     """The stream an :class:`ArchiveSource` over ``reader`` reads, under the view that
-    ``open_archive(pipe=True)`` puts on it."""
+    ``open_pipe()`` puts on it."""
     return reader._inner if isinstance(reader, PipeView) else reader
 
 
@@ -478,8 +484,8 @@ class ArchiveSource(ReadOnlyIOStream):
     # detection would read, yet the file it reads has a size worth showing.
     _report_size: int | None = None
     # Whether this source reads, as a pipe, an object that could seek
-    # (``open_archive(pipe=True)`` over a file or a seekable stream). A refusal then
-    # says to open it without ``pipe=True``; from a real pipe that would not help.
+    # (``open_pipe()`` over a file or a seekable stream). A refusal then
+    # says to open it with ``open_archive()``; from a real pipe that would not help.
     piped_from_seekable: bool = False
     # Where the reader's first byte sits in the file: the offset of a compressed stream
     # behind a ``#!`` script (``open_at_script_payload``), else 0. A codec adds it to
@@ -645,6 +651,16 @@ class ArchiveSource(ReadOnlyIOStream):
         object stays open when the archive closes. Without ``pipe`` an
         :class:`ArchiveSource` is returned as it is.
         """
+        # A file object closed before the open is the caller's mistake: the caller
+        # gets the usage error that a read of a closed source gives, not what
+        # measuring the object would raise.
+        raise_if_closed_source(stream)
+        return cls._for_stream(stream, pipe=pipe, length=length)
+
+    @classmethod
+    def _for_stream(
+        cls, stream: BinaryIO, *, pipe: bool, length: int | None
+    ) -> ArchiveSource:
         raise_if_text_stream(stream)
         if pipe and is_seekable(stream):
             view = PipeView(stream, owns=False, name=source_name(stream))
@@ -803,7 +819,7 @@ class ArchiveSource(ReadOnlyIOStream):
     def read_as_pipe(cls, source: ArchiveSource) -> ArchiveSource:
         """Own ``source`` and read it as a pipe: once, front to back, from where it is.
 
-        For ``open_archive(pipe=True)`` over a source archivey opened that can seek: a
+        For ``open_pipe()`` over a source archivey opened that can seek: a
         path or an fsspec ``OpenFile`` read by range. (A caller's stream is wrapped in a
         :class:`PipeView` before it is measured, so that nothing seeks it.) The result
         is the non-seekable raw shape, so it has no path, no volume paths and no size,
@@ -1315,7 +1331,15 @@ class ArchiveSource(ReadOnlyIOStream):
     def _raise_failed(self, exc: BaseException) -> None:
         """Settle the source after a read or seek that raised ``exc``, and raise what it
         becomes: a caller's stop in a new carrier, an ``EOFError`` as
-        ``TruncatedError``. Returns for anything else, for the caller to re-raise."""
+        ``TruncatedError``. Returns for anything else, for the caller to re-raise.
+
+        It is marked first (:func:`~.streams.callers_source.from_source_read`), so the
+        error boundaries raise it as itself. That includes what the source raises for a
+        seek to an offset read from the archive, which the readers guard. Two kinds are
+        not marked, because the readers may translate them: an ``ArchiveyError``, which
+        is the verdict of an archivey stream under this one, and
+        ``io.UnsupportedOperation``, which becomes
+        ``StreamNotSeekableError``."""
         try:
             raise_if_source_ended_early(exc)
         except TruncatedError as ended:
@@ -1324,6 +1348,8 @@ class ArchiveSource(ReadOnlyIOStream):
         self._resync(exc)
         if isinstance(exc, Exception):
             raise_recarried(exc)
+            if not isinstance(exc, (ArchiveyError, io.UnsupportedOperation)):
+                mark_source_read(exc)
 
     def _resync(self, exc: BaseException) -> None:
         """After a read that raised ``exc``, have the next read put a seekable source

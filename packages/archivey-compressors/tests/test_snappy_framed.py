@@ -145,13 +145,14 @@ def _use(monkeypatch: pytest.MonkeyPatch, *libraries: str) -> None:
     """archivey reads ``.sz`` with ``libraries`` alone, in this order."""
     # An empty tuple is a handler with no speed-ups, which may not ask for one.
     names = libraries or ("no_such_snappy_package",)
-    monkeypatch.setattr(SnappyHandler, "speedups", names)
     # archivey keeps what it read from the handler class when the package loaded. Only
     # Snappy's entry changes: another codec may load for the first time in this test.
     get_registry()
     codec = stream_codec_for_format(SNAPPY.stream)
     assert isinstance(codec, codec_adapter.PackagedCodec)
+    # Loaded before the patch: loading compares the class with the package's manifest.
     assert isinstance(codec.handler, SnappyHandler)
+    monkeypatch.setattr(SnappyHandler, "speedups", names)
     kept = codec_adapter._native_target(SnappyHandler)
     assert kept is not None
     changed = native_codec.NativeTarget(

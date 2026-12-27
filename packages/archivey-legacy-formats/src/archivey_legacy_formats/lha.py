@@ -71,7 +71,6 @@ from archivey.formats import (
     ReaderSource,
     unix_member_type,
 )
-from archivey.internal.sfx import file_offset
 from archivey.speedups import Crc16, LzhFactory
 from archivey.terminal import quoted
 from archivey.types import (
@@ -356,8 +355,8 @@ class _Headers:
 
     def _at(self, offset: int) -> int:
         """``offset`` as a file offset, for a message: past a self-extracting stub,
-        the source starts at the archive (``sfx.file_offset``)."""
-        return file_offset(self._source, offset)
+        the source starts at the archive (``ReaderSource.file_offset``)."""
+        return self._source.file_offset(offset)
 
     def _read(self, pos: int, length: int, what: str) -> bytes:
         try:
@@ -483,7 +482,11 @@ class _Headers:
             chain += record
             pos += following
             (following,) = struct.unpack_from("<H", record, len(record) - 2)
-        # Level 1 counts the extended headers in the stored size.
+        header.end = pos
+        common = self._walk_extended(header, bytes(chain), 0, 2, first)
+        # Level 1 counts the extended headers in the stored size. Taken off after
+        # the walk, as LHa for UNIX does (``get_header_level1``), so that a 64-bit
+        # sizes record, which replaces the stored size, has them taken off too.
         if len(chain) > header.stored:
             raise CorruptionError(
                 "the extended headers of the member at offset "
@@ -491,8 +494,6 @@ class _Headers:
                 "than its stored size"
             )
         header.stored -= len(chain)
-        header.end = pos
-        common = self._walk_extended(header, bytes(chain), 0, 2, first)
         if common is not None:
             self._check_header_crc(header, raw + chain, length + 2 + common)
         return header

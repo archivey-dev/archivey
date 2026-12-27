@@ -17,7 +17,7 @@ package an RPM is still recognised, and refused with what to install.
 | --- | --- |
 | Read | Yes. `archivey_package_formats/rpm.py`, an `RpmHandler` (`SequentialFormatHandler`) and an `RpmReader` (`SequentialReader` with `data_on_demand`), named by the package's `archivey-manifest.toml` |
 | Write | **Not shipped**, for any format ([writing design](../investigations/archive-writing-design.md)) |
-| Source | A file, a stream that can seek, or a pipe (`pipe=True`) |
+| Source | A file, a stream that can seek, or a pipe (`open_pipe()`) |
 | Listing cost | `INDEXED`: the file list is the header's, and listing decodes none of the payload |
 | Access cost | `SOLID`: one compression stream holds every file (`DIRECT` for an uncompressed payload) |
 | Dependencies | archivey. The payload is decoded by archivey's codecs (gzip, bzip2, xz, LZMA Alone, Zstandard) |
@@ -55,7 +55,7 @@ cases.
 | A member is named as the payload stores it, relative (`usr/bin/x` for `/usr/bin/x`), and `raw_name` is the header's name. Its type, mode, size, modification time, owner names (`uname`, `gname`; `uid` and `gid` are `None`) and link target come from the header | This is what `rpm2cpio \| cpio -i` extracts, so extraction's default policy does not block every name (§6). The header carries no numeric owners |
 | Members come in the order rpm writes the payload (§1), so `stream_members()` and `extract_all()` decode it once, front to back. `cost.access_cost` is `SOLID` for a compressed payload and `DIRECT` for one with no compressor | A pass over a solid payload must not decode it more than once. The cost receipt tells a caller which access pattern is cheap (DR-10) |
 | In a hard-link set (regular files sharing `FILEDEVICES` and `FILEINODES`), the last file in header order is the `FILE` and the others are `HARDLINK` members to it, listed after it | rpm stores the set's data with its last file (§1), and a hard link points back to a member already listed, as in every format |
-| A package can be read forward-only: from a file, a seekable stream or a pipe (`pipe=True`). This promises the capability, not that every operation makes exactly one pass | Packages come from mirrors and build steps as streams. The header lists every file before the payload, so nothing later is needed to list a member |
+| A package can be read forward-only: from a file, a seekable stream or a pipe (`open_pipe()`). This promises the capability, not that every operation makes exactly one pass | Packages come from mirrors and build steps as streams. The header lists every file before the payload, so nothing later is needed to list a member |
 | `ArchiveInfo.format_version` is `"6"` when the header stores `RPMFORMAT`, else `"4"` for a header with an immutable region (tag 63), else `"3"` | This is rpm's own rule, so a caller can tell an RPM 6 package, which older tools refuse (§3), without parsing the header |
 | `ArchiveInfo.extra` has `rpm.name`, `rpm.version`, `rpm.release`, `rpm.arch`, `rpm.source` (no `SOURCERPM` tag), `rpm.signed` (the signature header holds a signature, §2.2), `rpm.payload_compressor` (`"none"` when the tag is absent) and `rpm.epoch` when the header sets one, from the open | A caller can name the package and see how it was built without parsing the header. The open reads the header anyway, so the keys cost nothing (DR-15b) |
 
@@ -72,7 +72,7 @@ cases.
 | --- | --- |
 | A lead version other than 3 or 4 and a payload format other than CPIO (`drpm` is a delta RPM) raise `UnsupportedFeatureError` at the open | Each is something archivey does not read, not damage (DR-4). RPM 6 packages carry lead version 4 |
 | A package whose payload compressor archivey has no codec for opens and lists. Reading a file's data raises `UnsupportedFeatureError` naming the compressor | The header names every file and is not compressed, so the caller sees the whole package and can tell "needs another tool" from damage (DR-2, DR-4; maintainer, 2026-12-23). An unknown method in a ZIP, 7z or ARJ archive does the same |
-| A main or signature header with bad magic, a repeated tag, an entry that starts outside the data store, a per-file array of the wrong length, or more entries or data than rpm's own bounds of 65 535 and 256 MiB raises `CorruptionError` at the open, before any member is listed. So does a tag the reader reads whose value runs past the data store or holds a string with no NUL; a tag it does not read is not checked | rpm refuses these headers too (DR-6). The listing comes from the header, so a value the reader reads must be whole before it is trusted |
+| A main or signature header with bad magic, a repeated tag (but see §1, "Signed again"), an entry that starts outside the data store, a per-file array of the wrong length, or more entries or data than rpm's own bounds of 65 535 and 256 MiB raises `CorruptionError` at the open, before any member is listed. So does a tag the reader reads whose value runs past the data store or holds a string with no NUL; a tag it does not read is not checked | rpm refuses these headers too (DR-6). The listing comes from the header, so a value the reader reads must be whole before it is trusted |
 | Damage to the payload is found only when a member's data is read: the listing is unaffected. A file the payload lacks where rpm's order puts it raises `CorruptionError` for that file alone, and the later files read. [Payload rules](#payload-rules) has the exact conditions | Listing never reads the payload (accepted in §6). A missing file says nothing about the files after it, so they stay readable (DR-2) |
 | A symlink whose payload entry stores another target than `FILELINKTOS` keeps the header's target, and is reported as `MEMBER_HEADER_AMBIGUOUS` (`ambiguity="copies_differ"`, `field="FILELINKTOS"`) once per reader, when a read of a later file passes the entry. `STRICT` raises it in that read | rpm installs the header's target, which the header digests cover; `rpm2cpio \| cpio -i` makes the payload's. No writer makes the two differ, and tools resolve it differently, so the caller is told (§6) |
 
@@ -90,6 +90,12 @@ cases.
   bytes, the entry count and the data size, then 16-byte entries (tag, type, offset,
   count) and the data store. The signature header is padded to 8 bytes; the main header
   is not. The payload runs to the end of the file.
+- **Signed again.** A signature header can hold a region: its first entry, tag 62, says
+  how many entries it covers. A package signed a second time can keep its first
+  signatures there and hold the new ones after them, under the same tags; half of Red
+  Hat Linux 7.3's packages do. rpm takes the later one (`headerLoad`, `lib/header.c`),
+  and so does the reader, once per tag. A tag repeated inside the region, after it, or
+  in the main header is still refused.
 - **The header is the file list.** Names (`DIRNAMES` + `BASENAMES` + `DIRINDEXES`, or
   `OLDFILENAMES` in old packages), modes, sizes (`FILESIZES`, or `LONGFILESIZES` when a
   file is 4 GiB or more), times, owner names, link targets, flags and digests, one array

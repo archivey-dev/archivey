@@ -50,7 +50,7 @@ cases.
 | Guarantee | Why |
 | --- | --- |
 | Each `<file>` element is one member, named by its enclosing directories' names and its own joined with `/`, a directory listed before the files inside it | The table of contents nests files in their directories; joining the names gives the path every other format gives, and a caller walking the listing meets a folder before its contents |
-| A file may be read from a file or a stream that can seek. A pipe (`pipe=True`) raises `StreamNotSeekableError` | The table of contents points at data anywhere in the heap after it, so a forward-only read cannot serve it. Refusing at open says so before any work |
+| A file may be read from a file or a stream that can seek. A pipe (`open_pipe()`) raises `StreamNotSeekableError` | The table of contents points at data anywhere in the heap after it, so a forward-only read cannot serve it. Refusing at open says so before any work |
 | The listing comes from the table of contents, read whole at open, and each file's data is its own stream (`DIRECT` access) | A caller can read one file without decoding the others, which is the reason to pick XAR's layout. The cost receipt is a declaration callers plan around (DR-10) |
 | Data stored, or encoded as zlib (`application/x-gzip`), bzip2, LZMA Alone (`application/x-lzma`) or xz, reads with no optional dependency. Any other encoding lists, with `CompressionAlgorithm.UNKNOWN`, and raises `UnsupportedFeatureError` when read | These are the encodings Apple's `xar` and bsdtar write. A file archivey cannot decode is something it does not read, not damage, and the rest of the archive stays readable (DR-4) |
 | A name stored as base64 (`enctype="base64"`) is decoded from base64 and then as any stored name: UTF-8 first, then `fallback_encoding`. `raw_name` holds the decoded bytes | Writers store names that are not UTF-8 this way, so the caller's `fallback_encoding` must reach them as it reaches every other format's byte names |
@@ -161,6 +161,13 @@ package:
   Miniconda installers), and bsdtar 3.7 joins the two into `DistributionDistribution`. A second
   name that differs raises `CorruptionError`. `max_members` is checked as each `<file>` opens. The TOC
   digest is then checked over the compressed TOC bytes, as Apple's `xar` computes it.
+- **Numbers.** An offset, length, size, mode, uid or gid is ASCII digits (octal ones for
+  a mode), with any white space around them dropped. Python's `int()` would also read a
+  sign, underscores (`1_0`), a base prefix and the digits of other scripts, where xar's
+  `strtoull` stops at the first such character: one file would then give different bytes
+  in the two tools (DR-6). A data or checksum number that is anything else raises
+  `CorruptionError` at open, and a mode, uid or gid that is anything else is left
+  `None`.
 - **Name codec report.** A base64 name is decoded one component at a time, and
   `raw_name` is the joined path, so `name_encoding` (and `MEMBER_NAME_FALLBACK_ENCODING`)
   is the codec of the deepest component of the member's name that went through the

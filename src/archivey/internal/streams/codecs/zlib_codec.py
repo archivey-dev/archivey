@@ -107,8 +107,10 @@ def _zlib_adler_trailer(source: CodecSource) -> int | None:
     """The last four bytes of a zlib ``source`` as its Adler-32 trailer, or ``None``.
 
     ``None`` when the source is shorter than a complete zlib stream (a two-byte header and
-    the four-byte trailer) or cannot be read; :class:`_ZlibAdlerCheckStream` then goes
-    straight to its standard-library confirmation. Restores a stream source's position.
+    the four-byte trailer), cannot seek, or fails its seek to the end;
+    :class:`_ZlibAdlerCheckStream` then goes straight to its standard-library
+    confirmation. A read of the trailer that fails raises. Restores a stream source's
+    position.
     """
     trailer = _source_tail(source, size=4, min_length=6)[1]
     if trailer is None:
@@ -165,16 +167,16 @@ class _ZlibAdlerCheckStream(_EndCheckStream):
     the end of the first stream (:class:`_ZlibFirstStreamEnds`): a completing
     ``read()`` returns only the bytes before it, and a seek to the end lands there, as
     with the accelerator off. The cases that reach the end that way are a completing
-    ``read()``, which the readers' ``read`` of a whole member uses, and a seek past the
-    frontier. A reader that took the rest in bounded reads already has bytes from past
-    the first stream when the end shows up, which cannot be taken back; there the decode
-    goes on, one zlib stream after another, until it has as many bytes as rapidgzip
-    delivered, and that output is accepted. Every decode must succeed and reproduce the
-    delivered length and Adler-32; otherwise the read or seek that reached the end raises
-    :class:`StreamChecksumError`. The second decode runs only on a mismatch, so a last
-    trailer that matches the Adler-32 of several streams (forged, or after empty ones)
-    is accepted, and every stream is content (an accepted difference, handbook
-    ``gzip.md`` §5).
+    ``read()``, which the readers' ``read`` without ``max_bytes`` uses, and a seek past
+    the frontier. A reader that took the rest in bounded reads already has bytes from
+    past the first stream when the end shows up, which cannot be taken back; there the
+    decode goes on, one zlib stream after another, until it has as many bytes as
+    rapidgzip delivered, and that output is accepted. Every decode must succeed and
+    reproduce the delivered length and Adler-32; otherwise the read or seek that reached
+    the end raises :class:`StreamChecksumError`. The second decode runs only on a
+    mismatch, so a last trailer that matches the Adler-32 of several streams (forged, or
+    after empty ones) is accepted, and every stream is content (an accepted difference,
+    handbook ``gzip.md`` §5).
 
     A stream opened with ``refuse_input_after_end`` (``refuse_after_end``: a container
     coder's data, such as a XAR member) takes no second stream at all. When the

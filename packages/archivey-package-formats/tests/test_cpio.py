@@ -49,6 +49,7 @@ from tests.cpio_samples import (
     afio_large_member as _afio_large_member,
     newc as _newc,
     newc_member,
+    odc_member,
 )
 from tests.lzop_build import make_lzop
 from tests.salvage_util import SALVAGE
@@ -805,6 +806,36 @@ def test_not_a_cpio_archive(tmp_path: Path) -> None:
     bad[6:14] = b"xxxxxxxx"
     with pytest.raises(CorruptionError, match="not a number"):
         open_archive(_archive(tmp_path, bytes(bad)), format="cpio")
+
+
+@pytest.mark.parametrize(
+    ("variant", "field"),
+    [
+        ("newc", b"0x000005"),
+        ("newc", b"0X000005"),
+        ("odc", b"0o000000005"),
+        ("odc", b"0O000000005"),
+    ],
+)
+def test_a_number_takes_no_base_prefix(
+    tmp_path: Path, variant: str, field: bytes
+) -> None:
+    """``int()`` reads ``0x000005`` in base 16 as 5. GNU cpio calls such a field
+    malformed, and 7-Zip reports a headers error."""
+    if variant == "newc":
+        member = newc_member("a", b"hello", 1)
+        at = 6 + 6 * 8
+    else:
+        member = odc_member("a", b"hello", 1)
+        at = 6 + 7 * 6 + 11 + 6
+    assert int(member[at : at + len(field)], 16 if variant == "newc" else 8) == 5
+    member = member[:at] + field + member[at + len(field) :]
+    trailer = (newc_member if variant == "newc" else odc_member)("TRAILER!!!", b"", 0)
+    with (
+        pytest.raises(CorruptionError, match="not a number"),
+        open_archive(_archive(tmp_path, member + trailer), format="cpio") as reader,
+    ):
+        reader.members()
 
 
 def test_each_newc_name_in_one_inode_reads_the_bytes_stored_with_it(

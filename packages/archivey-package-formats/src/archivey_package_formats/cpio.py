@@ -40,8 +40,8 @@ compressed one, read to the end of the file through :meth:`ReaderContext.open_ne
 (``_next_archive``). Anything else is reported as trailing data.
 
 The reader is written against ``archivey.formats`` and archivey's public names, apart
-from the salvage search's (``archivey.internal.salvage``), which has no public name yet
-(``tests/test_plugin_modules_use_public_api.py`` lists what it may use). The binary
+from the salvage search (``archivey.internal.salvage``), which is not public
+(``tests/public_names.py`` lists what it may use). The binary
 variant's check for detection is archivey's own (``internal/hint_checks.py``), so that a
 binary CPIO is recognised without this package too. With
 ``ArchiveyConfig(salvage=...)`` the walk searches past damage for the next header
@@ -82,6 +82,7 @@ from archivey.formats import (
     ReaderContext,
     SequentialFormatHandler,
     SequentialReader,
+    is_callback_error,
     unix_member_type,
 )
 from archivey.internal.salvage import HeaderSearch, WalkSalvage, walk_salvage
@@ -403,11 +404,14 @@ def _pad(n: int, align: int) -> int:
     return -n % align
 
 
+_BASE_DIGITS = {8: re.compile("[0-7]+"), 16: re.compile("[0-9A-Fa-f]+")}
+
+
 def _number(raw: bytes, base: int, what: str, offset: int) -> int:
     try:
         text = raw.decode("ascii")
-        # int() would also take spaces, a sign and underscores.
-        if not text.isalnum():
+        # int() would also take spaces, a sign, underscores and a base prefix (0x, 0o).
+        if not _BASE_DIGITS[base].fullmatch(text):
             raise ValueError(text)
         return int(text, base)
     except ValueError:
@@ -482,7 +486,7 @@ class CpioReader(SequentialReader):
                     # The pass ends in the damage error, with no trailer: the links
                     # still held for data are listed as at a trailer (recall first).
                     yield from self._flush(groups, salvage, past_damage=True)
-                    raise salvage.ending(damage)
+                    raise damage
                 header, raw = hit
             else:
                 offset = stream.offset - len(head)
@@ -493,7 +497,7 @@ class CpioReader(SequentialReader):
                 except CorruptionError as err:
                     if (
                         salvage is None
-                        or not salvage.is_damage(err)
+                        or is_callback_error(err)
                         or self._search_magics(salvage, variant) is None
                     ):
                         raise
@@ -535,13 +539,11 @@ class CpioReader(SequentialReader):
                         # The pass ends in the first damage, here too.
                         if damage is None or salvage is None:
                             raise
-                        if not salvage.is_damage(err):
+                        if is_callback_error(err):
                             raise
-                        raise salvage.ending(damage) from err
-                if salvage is not None:
-                    if damage is not None:
-                        raise salvage.ending(damage)
-                    salvage.state.finish()
+                        raise damage from err
+                if damage is not None:
+                    raise damage
                 return
             scan: _Scan | None = None
             if damage is not None:
@@ -552,7 +554,7 @@ class CpioReader(SequentialReader):
                     # Data that runs past the layer's end, as ``_search`` refuses for
                     # a found header: not listed, since reading it would end the pass
                     # in TruncatedError. The search goes on past this header.
-                    search_from = salvage.after(header.offset)
+                    search_from = header.offset + 1
                     continue
                 confirmed = self._confirmed(salvage, header, stream.offset)
                 # Recorded when the member is listed: a link held for its data
@@ -561,7 +563,7 @@ class CpioReader(SequentialReader):
                 if not confirmed:
                     # No claim on its data: the search goes on inside it, past this
                     # header, which it must not find again.
-                    search_from = salvage.after(header.offset)
+                    search_from = header.offset + 1
             # The one place a header's effects on the rest of the walk are decided.
             # A header nothing confirms (``unconfirmed``) is listed, and changes
             # nothing else: not the variant or the alignment of later searches, and
@@ -697,22 +699,21 @@ class CpioReader(SequentialReader):
         assert magics is not None
         step = 1 if _ODC in magics else 4
         while True:
-            result = salvage.search(
+            at = salvage.search(
                 _header_search(magics, step), start=start, base=base % step
             )
-            if result.found is None:
+            if at is None:
                 return None
-            at = result.found
             salvage.seek(at)
             try:
                 header, raw = self._read_entry(stream, variant)
             except CorruptionError as exc:
-                if not salvage.is_damage(exc):
+                if is_callback_error(exc):
                     raise
-                start = salvage.rejected(at)
+                start = at
                 continue
             if not salvage.holds(stream.offset + header.file_size):
-                start = salvage.rejected(at)
+                start = at
                 continue
             return header, raw
 

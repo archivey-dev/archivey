@@ -13,7 +13,7 @@ keep the status; this page states the behaviour and links the row.
 | --- | --- |
 | Read | Yes, with archivey's own header parser and walker (`internal/backends/tar/parser.py`), in random access and with `streaming=True`. It reads the source for a plain tar and archivey's own decompressor for a compressed one |
 | Write | **Not shipped**, for any format ([writing design](../investigations/archive-writing-design.md)) |
-| Source | Seekable for random access. Any source, a pipe included, with `pipe=True` |
+| Source | Seekable for random access. Any source, a pipe included, with `open_pipe()` |
 | Listing cost | `REQUIRES_SCANNING` for a plain tar, `REQUIRES_DECOMPRESSION` for a compressed one |
 | Access cost | `DIRECT` for a plain tar. `SOLID` for a compressed one, with `is_solid=True` and `solid_block_count=1` |
 | Stream capability | `SEEKABLE` or `FORWARD_ONLY`, taken from the source |
@@ -115,8 +115,8 @@ the first header to the end, and each header's `size` field is the only way to f
 next one. Everything about cost follows. Nobody knows how many members there are until the
 walk ends, so `member_count` is `None` and `members_report_if_available()` returns `None`
 before a pass. A plain tar's member data sits at a fixed offset once the walk has found
-it, so random opens are `DIRECT`. The walk works forward-only, so `pipe=True` works on a
-pipe and hands out each member as its header goes past. A hardlink names an earlier
+it, so random opens are `DIRECT`. The walk works forward-only, so `open_pipe()` works on
+a pipe and hands out each member as its header goes past. A hardlink names an earlier
 member, so unfiltered extraction resolves every hardlink in one pass. Appending
 (`tar -r`, `tar -u`) adds a later member with the same name rather than editing the old
 one, so duplicate names are ordinary and the last one is current.
@@ -309,6 +309,29 @@ is a promise.
    and it cannot be told whether the bytes that failed belong to the members' stream).
    bzip2 and xz give a failed check and junk the same error, so on them a failed check
    that is met after the trailer is the last of these.
+   When the listing itself ends on damage before the stream's end, the members before
+   it came out of a stream whose check was never reached, and a damaged compressed byte
+   can decode to wrong bytes for a while before anything notices. `members()` and a pass
+   raise the listing's error. A call that finds its member by name returns it (DR-2:
+   what is recoverable is delivered), so the first such call reports
+   `DIGEST_UNVERIFIABLE` with `listing_ended_early`, once (DR-1: bytes that nothing
+   vouches for are not handed out in silence). Where the policy or the caller's
+   callback refuses that report, every later by-name lookup is refused too.
+   The report is only for a stream the walk had not read to its end when it stopped,
+   which the codec stream is asked at that moment: a TAR that was cut and then
+   compressed whole ends its listing at the stream's end, where the stream's check ran
+   and passed, so nothing is reported. The listing error's type does not tell the two
+   apart, since both can be `TruncatedError`. A sequential plugin format inside a
+   compressed stream (`.cpio.xz`) reports the same way, and so does a stream that a
+   plugin's walk starts part-way with `ForwardStream.decompress`. That stream's report
+   is for the members read from it only: a member stored before the switch never passed
+   through it, so a lookup of that member reports nothing and `STRICT` reads it. A
+   link counts by every member its chain passes through, not only the one it ends at:
+   a link inside the stream chooses which file a read returns, so a stored link that
+   goes through it is reported too (DR-1). A
+   whole stream is still reported where the listing stopped before its end: an early
+   header error in the archive inside it leaves the stream's check unreached. An RPM is
+   not such a case: its listing comes from its header, not from a walk of the payload.
 6. A check that the compressor reaches while the last member is read raises
    `CorruptionError` from that read. When the scan stops at a byte that is not zero,
    nothing is said about the checksum: the bytes can belong to a second compressed file
@@ -708,8 +731,10 @@ with every case's result under each policy.
   the byte that ends it. For a size that is bytes other than NULs and blanks after the
   digits; for a name field (`prefix` only under the ustar magic, the one that joins
   it) it is any byte after the first NUL, the NUL padding aside, a blank included,
-  since a blank is a byte of a name. They are ignored, as GNU tar ignores them. A size
-  field of `000000 1000` is 0 to GNU tar and 512 to a reader that skips the blank,
+  since a blank is a byte of a name. They are ignored, as GNU tar ignores them. Two
+  times in the last 24 bytes of `prefix` are not a tail (`_STAR_TIMES`): star stores the
+  access and change times there, and so does node-tar, which packs npm's packages. A
+  size field of `000000 1000` is 0 to GNU tar and 512 to a reader that skips the blank,
   which then reads the next header as data (tar-minefield F12, N14); in an extended
   header that reader also reads other records or another long name. The walk checks
   the member fields inline for every member and calls `_field_tails` only when that
@@ -729,13 +754,16 @@ with every case's result under each policy.
   than `00` or NULs (`_USTAR_VERSIONS`; some Java archivers write NULs). GNU tar reads
   it as ustar and joins the prefix; a reader that takes it as v7 drops the prefix
   (tar-minefield F11).
-- `newline_in_value` (field: the PAX keyword): a value holding a newline, outside
+- `newline_in_value` (field: the PAX keyword): a value holding a newline and then text
+  that looks like a record, `12 size=512` (`_RECORD_AFTER_NEWLINE`), outside
   `_NEWLINE_ALLOWED_PREFIXES` (`SCHILY.xattr.`, `LIBARCHIVE.xattr.`, `SCHILY.acl.`,
-  whose values are arbitrary bytes or lines). Records are framed by their length, so
-  the newline is a byte of the value, as POSIX and GNU tar read it; a reader that
-  splits records on lines reads another record, a `path` or a `size`, even from a
-  `comment` (tar-minefield F13, F28). A newline in the keyword is reported too, whatever
-  the keyword: it is the same smuggled record one byte earlier (`k\n12 size=512`).
+  whose values are arbitrary bytes or lines). A newline with no such text after it is
+  not reported: GNU tar 1.35 `--format=pax` and `tarfile` write one for a file whose
+  name holds it (measured 2026-12-27). Records are framed by their length, so the
+  newline is a byte of the value, as POSIX and GNU tar read it; a reader that splits
+  records on lines reads another record, a `path` or a `size`, even from a `comment`
+  (tar-minefield F13, F28). A newline in the keyword is reported too, whatever the
+  keyword: it is the same smuggled record one byte earlier (`k\n12 size=512`).
 
 An empty value is not reported for `uname`, `gname` or `linkpath`, where
 it is stored: an empty `uname` or `linkpath` is how a writer clears a global value
@@ -875,27 +903,30 @@ table, a BGZF, mgzip or bzip3 walk) is read on declared seek demand only (mainta
 ruling 2026-11-10, after a crafted xz index made a default read return another member's
 bytes). xz finds its blocks from the block and LZMA2 chunk headers as it decodes, and
 keeps them once liblzma has decoded the stream to its end and the stream's index lists
-the same blocks (`_XzBlockWalker`). The gzip snapshots cost about 40 KiB of memory per
-MiB of output, capped at `MAX_SNAPSHOT_BYTES` (32 MiB). In return a member read after
-the listing resumes near the member instead of decoding the archive again from its first
-byte. Accelerator `AUTO` still resolves as for a stream read once, since only
-`seekable_members=True` declares seek demand. Plain bzip2 has no restart point but the
-start, unless the `rapidgzip` accelerator is engaged and brings its own index. A
-streaming reader keeps none: its walk never seeks back. Each backward seek that discards
-1 MiB or more reports `STREAM_REWIND_REDECOMPRESSES` with the byte count; the first on a
-stream logs, later ones only escalate, and a caller who wants a rewind to fail sets that
-code to `RAISE`. A listing ends at the far end of the stream, so the first `open()`
-after `members()` is already a backward seek. `stream_members()` decodes the stream once
-and is the path `docs/formats.md` tells callers to use. On a random-access reader whose
-walk has not ended it is one pass through the walk (`_iter_with_data`): the walk parses
-one header at a time, registers the member as it arrives (so `members()` afterwards
-serves the same list), and the member's data is read from where its header left the
-stream, before the next header. On a plain tar that read is clamped to the file's length
-and issued once, and a read larger than the 8 KiB buffer rewinds the prefetched tail so
-the file's own buffer is what comes back. A compressed tar keeps stepped reads:
-rewinding a codec would decode the tail again. After a full listing it reads the
-members' data in archive order, one forward sweep after a single seek back to the first
-member. `extract_all()` takes the one-pass path too (§2.4).
+the same blocks (`_XzBlockWalker`). The gzip snapshots are capped at
+`MAX_SNAPSHOT_BYTES` (32 MiB). The walk tells the codec stream where each member's
+header starts, one member ahead (`TarReader._expect_member_at`), and gzip and zlib then
+take snapshots at member headers; [`gzip.md`](gzip.md) §2.3 has the spacing, the
+snapshots a large member still gets inside it, and the measured memory. In return a
+member read after the listing resumes near the member instead of decoding the archive
+again from its first byte. Accelerator `AUTO` still resolves as for a stream read once,
+since only `seekable_members=True` declares seek demand. Plain bzip2 has no restart
+point but the start, unless the `rapidgzip` accelerator is engaged and brings its own
+index. A streaming reader keeps none: its walk never seeks back. Each backward seek that
+discards 1 MiB or more reports `STREAM_REWIND_REDECOMPRESSES` with the byte count; the
+first on a stream logs, later ones only escalate, and a caller who wants a rewind to
+fail sets that code to `RAISE`. A listing ends at the far end of the stream, so the
+first `open()` after `members()` is already a backward seek. `stream_members()` decodes
+the stream once and is the path `docs/formats.md` tells callers to use. On a
+random-access reader whose walk has not ended it is one pass through the walk
+(`_iter_with_data`): the walk parses one header at a time, registers the member as it
+arrives (so `members()` afterwards serves the same list), and the member's data is read
+from where its header left the stream, before the next header. On a plain tar that read
+is clamped to the file's length and issued once, and a read larger than the 8 KiB buffer
+rewinds the prefetched tail so the file's own buffer is what comes back. A compressed
+tar keeps stepped reads: rewinding a codec would decode the tail again. After a full
+listing it reads the members' data in archive order, one forward sweep after a single
+seek back to the first member. `extract_all()` takes the one-pass path too (§2.4).
 
 **`streaming=True` hands each member out as the pass reaches it.** A member's stream is
 good only until the pass moves on, because the walk reads through whatever the consumer
@@ -970,7 +1001,13 @@ the limit, so padding does not change the verdict. A plain tar has nothing to de
 and is checked against the archive size. A member read through `open()` or
 `stream_members()` gets a ratio guard of its own only when it is sparse; every other
 member's data is its own bytes of the stream, and is counted toward the archive-wide
-total at its size (§6).
+total at its size (§6). The exception is the last member of a listing that ended on
+damage: the archive can end, or stop decoding, inside its data, so its recorded size can
+pass the bytes it has. It is left out of the total, a size counted for it before the
+walk ended is dropped (`BaseArchiveReader._end_walk`), and a link to it gets a guard
+that counts what is read, so a later read of another member is not refused as a bomb for
+bytes the archive never held. A guard on the member itself would judge it against the
+sizes counted for the others, which a well compressed archive alone puts past the ratio.
 
 **`extract_all` is one forward pass in both modes.** Random access does not list the
 archive first: `TarReader._list_before_extraction` leaves the listing to the pass,

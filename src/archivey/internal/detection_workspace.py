@@ -90,29 +90,6 @@ class CandidateView(Protocol):
     def __call__(self, end: int, start: int = 0, /) -> bytes: ...
 
 
-class RefinementPeek:
-    """The ``peek`` detection gives a ``refines`` check: ``peek(end)``, and where the
-    check has to decode what it reads (:func:`peek_isolation`, for archivey's own
-    packages: the plugin guide documents ``peek(end)`` alone)."""
-
-    __slots__ = ("_view", "isolation")
-
-    def __init__(self, view: Callable[..., bytes], isolation: ProcessIsolation) -> None:
-        self._view = view
-        self.isolation = isolation
-
-    def __call__(self, end: int, start: int = 0, /) -> bytes:
-        return self._view(end, start)
-
-
-def peek_isolation(peek: object) -> ProcessIsolation:
-    """The caller's ``process_isolation`` for a ``refines`` check that decodes what
-    ``peek`` gives it; the default for a ``peek`` detection did not make."""
-    if isinstance(peek, RefinementPeek):
-        return peek.isolation
-    return ProcessIsolation.KNOWN_CRASHES
-
-
 #: What :meth:`PrefixWorkspace.seek_view` reads on its first peek: more than a 7z
 #: start header (32 bytes), a ZIP local header with a name of normal length, or a RAR 5
 #: main header of normal size (about 220 bytes), so one seek judges the candidate.
@@ -168,6 +145,8 @@ class PrefixWorkspace:
         self._receipt = (
             receipt if receipt is not None else MutableDetectionCostReceipt()
         )
+        # How much of this source's far window ``charge_far`` has charged.
+        self._far_charged = 0
         self._buf = bytearray()
         self._closed = False
         # A random-access handle: a path's own (owned, closed on exit) or a seekable
@@ -701,8 +680,14 @@ class PrefixWorkspace:
         self.record_skip(tier, TierSkipReason.CAPABILITY_UNAVAILABLE)
         return None
 
-    def charge_far(self, nbytes: int) -> None:
-        self._receipt.far_bytes += nbytes
+    def charge_far(self, end: int) -> None:
+        """Charge the far window from the source's start up to ``end``. The built-in
+        far signatures and the plugins' are matched against one window at two steps:
+        what an earlier step of this pass charged is not charged again. The mark is the
+        workspace's, as a receipt can sum the passes over two sources."""
+        if end > self._far_charged:
+            self._receipt.far_bytes += end - self._far_charged
+            self._far_charged = end
 
     def charge_scanned(self, nbytes: int) -> None:
         self._receipt.scanned_bytes += nbytes

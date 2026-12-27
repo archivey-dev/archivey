@@ -9,10 +9,9 @@ same rules for padding, further streams and trailing data as those codecs have.
 from __future__ import annotations
 
 import functools
-import inspect
 import logging
 import weakref
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterable, Iterator
 from dataclasses import replace
 from typing import TYPE_CHECKING, Any, BinaryIO, ClassVar, cast, overload
 
@@ -47,21 +46,23 @@ from archivey.internal.format_adapter import (
     prefix_probe,
     source_errors_out,
     source_read,
+    takes_keyword,
+    unreached_signatures,
 )
 from archivey.internal.format_args import (
-    PAIR_SPELLED_CONTAINERS,
     add_plugin_spellings,
+    pair_takes_spelling,
     plugin_spelling_clash,
 )
 from archivey.internal.kernels import CallSpeedups, KernelLease, speedups_of
 from archivey.internal.native_codec import NativeTarget, module_installed
-from archivey.internal.open_names import is_plugin_name
 from archivey.internal.overrides import override
 from archivey.internal.plugin_errors import codec_plugin_error, name_plugin_error
 from archivey.internal.providers import CORE_PROVIDER, check_new_provider
 from archivey.internal.registry import _optional, get_registry
 from archivey.internal.resource_usage import handler_name
 from archivey.internal.streams import decompressor_stream
+from archivey.internal.streams.callers_source import from_source_read
 from archivey.internal.streams.codecs.base import (
     Codec,
     CodecId,
@@ -309,15 +310,16 @@ def handler_stream_start(
 ) -> StreamStart:
     """How a further stream starts for a handler's codec: never for a coder that is one
     stream or a codec that is not ``concatenated``; else one of the handler's
-    ``further_stream_magic``, or of its offset-0 magics when it gives none. Made once
-    per codec entry (``owner``), as :func:`handler_frame_check`."""
+    ``further_stream_magic``, or of the codec's offset-0 magics when it gives none.
+    Those are ``owner``'s, since an installed package may give them in its manifest
+    alone. Made once per codec entry (``owner``), as :func:`handler_frame_check`."""
     if params.single_stream or not handler.concatenated:
         return never_starts
     start: StreamStart | None = vars(owner).get("_made_stream_start")
     if start is None:
         further = handler.further_stream_magic
         if further is None:
-            start = offset0_start(((m.offset, m.data) for m in handler.magic), True)
+            start = offset0_start(((m.offset, m.magic) for m in owner.magic), True)
         else:
             start = offset0_start(((0, magic) for magic in further), True)
         vars(owner)["_made_stream_start"] = start
@@ -476,7 +478,7 @@ def _call_index_hook(
     """``handler.seek_index(inner)`` when ``blocks`` is ``None``, else its next block
     or an :class:`_IndexEnd`. ``_INDEX_FAILED`` when the hook raised an ``ArchiveyError`` or an
     error its handler maps, reported as ``SEEK_INDEX_DEGRADED``: the index is dropped.
-    Any other error propagates, as a bug in the hook."""
+    Any other error propagates: one the caller's source raised, or a bug in the hook."""
     try:
         if blocks is None:
             return handler.seek_index(inner)
@@ -488,6 +490,8 @@ def _call_index_hook(
         _name_codec_error(exc, handler)
         raise
     except Exception as exc:
+        if from_source_read(exc):
+            raise  # says nothing about the index
         error = (
             exc if isinstance(exc, ArchiveyError) else handler.translate_exception(exc)
         )
@@ -890,15 +894,7 @@ def takes_context(probe: Callable[..., object]) -> bool:
     """Whether a handler's ``probe`` opts into a
     :class:`~archivey.formats.ProbeContext`: it has a parameter named ``context``
     that can be passed by keyword. Any other probe gets the bytes alone."""
-    try:
-        signature = inspect.signature(probe)
-    except (TypeError, ValueError):
-        return False
-    parameter = signature.parameters.get("context")
-    return parameter is not None and parameter.kind in (
-        inspect.Parameter.KEYWORD_ONLY,
-        inspect.Parameter.POSITIONAL_OR_KEYWORD,
-    )
+    return takes_keyword(probe, "context")
 
 
 def _bytes_at(
@@ -1121,6 +1117,7 @@ def plugin_codec_class(handler: type[CodecHandler]) -> type[PluginCodec]:
         "concatenated": bool(handler.concatenated),
         "restart_points": bool(handler.restart_points),
         "holds_back_errors": bool(handler.holds_back_errors),
+        "checks_before_output": bool(handler.checks_before_output),
         "checks_frames": handler.frame_check is not None,
     }
     if handler.probe is not None:
@@ -1165,7 +1162,7 @@ def _check_new_stream(who: str, stream: StreamFormat) -> None:
     pairs = [
         ArchiveFormat(base.container, stream) for base in registry.stream_pair_bases()
     ]
-    for each in (raw, *(p for p in pairs if _spelled(p))):
+    for each in (raw, *(p for p in pairs if pair_takes_spelling(p.container))):
         clash = plugin_spelling_clash(each)
         if clash is not None:
             spelling, owner = clash
@@ -1223,9 +1220,13 @@ def _check_declaration(handler: type[CodecHandler]) -> None:
             f"{name}: {', '.join(sorted(both))} is in both requires and speedups; a "
             "module is needed or only speeds the codec up, not both"
         )
-    for flag in ("restart_points", "holds_back_errors"):
+    for flag in ("restart_points", "holds_back_errors", "checks_before_output"):
         if not isinstance(getattr(handler, flag), bool):
             raise ArchiveyUsageError(f"{name}.{flag} must be True or False")
+    if handler.checks_before_output and not handler.checks_content:
+        raise ArchiveyUsageError(
+            f"{name}.checks_before_output needs checks_content = True"
+        )
     further = handler.further_stream_magic
     if further is not None and not (
         isinstance(further, tuple)
@@ -1249,11 +1250,8 @@ def _check_declaration(handler: type[CodecHandler]) -> None:
             if further is not None
             else tuple(m.data for m in handler.magic if m.offset == 0)
         )
-        if any(m.startswith(b"\x00") for m in starts):
-            raise ArchiveyUsageError(
-                f"{name}: a magic that starts a further stream cannot start with a "
-                "zero byte: zeros after a stream are read as padding"
-            )
+        if _starts_with_zero(starts):
+            raise ArchiveyUsageError(f"{name}: {_ZERO_START}")
     check = handler.frame_check
     if check is not None and not (
         isinstance(check, PublicFrameCheck)
@@ -1325,7 +1323,7 @@ class PackagedCodec(PluginCodec):
                     handler.native,
                     handler.native_isolation,
                     frozenset(handler.native_errors),
-                    tuple(handler.speedups),
+                    entry.speedups,
                     own,
                     None if own is None else files.load,
                 )
@@ -1539,6 +1537,7 @@ def packaged_codec(
             "concatenated",
             "restart_points",
             "holds_back_errors",
+            "checks_before_output",
         ):
             attrs[flag] = _of_handler(flag)
         attrs["checks_frames"] = property(
@@ -1603,6 +1602,16 @@ def _lazy_content_probe(
     return content_probe
 
 
+_ZERO_START = (
+    "a magic that starts a further stream cannot start with a zero byte: zeros after "
+    "a stream are read as padding"
+)
+
+
+def _starts_with_zero(starts: Iterable[bytes]) -> bool:
+    return any(magic.startswith(b"\x00") for magic in starts)
+
+
 def _check_loaded_codec(
     entry: HandlerCodecEntry, package: str, handler: object
 ) -> None:
@@ -1623,6 +1632,13 @@ def _check_loaded_codec(
                 )
             elif differ := _unsaid_by_codec(entry, handler):
                 problem = f"says something else for {', '.join(differ)}"
+            elif (
+                handler.concatenated
+                and handler.further_stream_magic is None
+                and _starts_with_zero(data for at, data in entry.magic if at == 0)
+            ):
+                # ``_check_declaration`` sees only the handler's own ``magic``.
+                problem = f"cannot be used: {_ZERO_START}"
             else:
                 _check_declaration(handler)
                 return
@@ -1754,8 +1770,11 @@ def register_found_codec(
     registry.codecs_changed()
     _add_spellings(registry, name)
     return [
-        f"{who}: its extension {ext!r} is {owner.display_name}'s, so it is not used"
-        for ext, owner in left_out.items()
+        *(
+            f"{who}: its extension {ext!r} is {owner.display_name}'s, so it is not used"
+            for ext, owner in left_out.items()
+        ),
+        *unreached_signatures(who, entry.magic),
     ]
 
 
@@ -1812,15 +1831,8 @@ def _add_spellings(registry: BackendRegistry, stream: StreamFormat) -> None:
     add_plugin_spellings(ArchiveFormat(ContainerFormat.RAW_STREAM, stream))
     for base in registry.stream_pair_bases():
         pair = ArchiveFormat(base.container, stream)
-        if _spelled(pair):
+        if pair_takes_spelling(pair.container):
             add_plugin_spellings(pair)
-
-
-def _spelled(pair: ArchiveFormat) -> bool:
-    """Whether a codec's pair with ``pair.container`` takes a spelling (``zoo.toy``,
-    ``ar.toy``): a plugin container's does, and a built-in's only when its pairs are
-    spelled that way already (``PAIR_SPELLED_CONTAINERS``), which TAR's are not."""
-    return is_plugin_name(pair.container) or pair.container in PAIR_SPELLED_CONTAINERS
 
 
 def register_plugin_codec(

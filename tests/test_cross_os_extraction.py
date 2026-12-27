@@ -307,9 +307,13 @@ def test_windows_invalid_characters_are_escaped_on_disk(
 
 
 def test_plain_names_and_percent_are_not_escaped() -> None:
-    for name in ["50%.txt", "café", "a b", "x\x7fy", "#&;'"]:
+    for name in ["50%.txt", "café", "a b", "#&;'"]:
         member = _member(name)
         assert apply_name_policy(member, ExtractionPolicy.STRICT) is member
+    # DEL is legal on every file system, so STANDARD has no escape for it; STRICT
+    # refuses it (test_strict_blocks_a_name_with_del_or_a_c1_control).
+    member = _member("x\x7fy")
+    assert apply_name_policy(member, ExtractionPolicy.STANDARD) is member
 
 
 @pytest.mark.skipif(os.name == "nt", reason="Windows refuses these names")

@@ -101,7 +101,8 @@ class HandlerEntry:
     ``(method, methods its data may hold too)`` pairs. ``methods`` names every such
     method of a package's reader, so that ``FormatPolicy(exclude=)`` takes the name on
     every install (:func:`packaged_methods`). ``options`` is as on
-    :class:`ModuleEntry`.
+    :class:`ModuleEntry`. ``api`` is the plugin API version a package's manifest asks
+    for, and ``None`` for an entry with no manifest.
     """
 
     handler: str | type[FormatHandler]
@@ -130,6 +131,7 @@ class HandlerEntry:
     ] = ()
     methods: tuple[CompressionAlgorithm, ...] = ()
     options: tuple[str, str] | None = None
+    api: tuple[int, int] | None = None
 
 
 @dataclass(frozen=True)

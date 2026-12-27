@@ -15,7 +15,7 @@ same layout in a stream codec and behave as **solid** for random member opens.
 
 Random-access reading (``streaming=False``) needs a seekable source (decompressing
 first for a compressed tar) and opens any member on demand: a member's stream is a
-view over its data area. Forward-only (``streaming=True``, or ``pipe=True`` for a
+view over its data area. Forward-only (``streaming=True``, or ``open_pipe()`` for a
 non-seekable source) walks one progressive pass, via ``_iter_with_data()`` /
 ``stream_members()``; a member's data is read through the walker, which skips what the
 consumer left.
@@ -63,7 +63,7 @@ import io
 import math
 import re
 import threading
-from collections.abc import Callable, Iterator, Mapping
+from collections.abc import Callable, Iterable, Iterator, Mapping
 from contextlib import AbstractContextManager, nullcontext
 from dataclasses import dataclass, field
 from datetime import datetime
@@ -119,6 +119,7 @@ from archivey.internal.backends.tar.parser import (
     validate_sparse_map,
 )
 from archivey.internal.base_reader import (
+    STREAMS_WITH_CHECKSUM,
     BaseArchiveReader,
     ReadBackend,
     open_at_script_payload,
@@ -159,6 +160,7 @@ from archivey.internal.streams.readahead import ReadAheadStream
 from archivey.internal.streams.resume import (
     ask_resume_offset,
     restarts_follow_decoding,
+    tell_expected_seek,
 )
 from archivey.internal.streams.streamtools import (
     HandleLock,
@@ -220,22 +222,6 @@ _MAX_TRAILING_SCAN = MAX_TRAILING_SCAN
 # (``DecodeRatioGuard.leave_out_padding``), so this bound is also the most output a
 # crafted archive gets past that check.
 _MAX_CHECKSUM_SCAN = 4 * MAX_TRAILING_SCAN
-
-# Stream formats that carry, or can carry, a checksum over the whole decoded stream
-# or its last block, which is checked only when the stream's end is read. For these a
-# trailing scan that stops at ``_MAX_CHECKSUM_SCAN`` leaves that checksum unchecked, and
-# says so.
-_STREAMS_WITH_CHECKSUM = frozenset(
-    (
-        StreamFormat.GZIP,
-        StreamFormat.BZIP2,
-        StreamFormat.XZ,
-        StreamFormat.ZSTD,
-        StreamFormat("lz4"),
-        StreamFormat.LZIP,
-        StreamFormat.ZLIB,
-    )
-)
 
 # The subset whose failed check reads, to archivey, like any other decode failure: the
 # bzip2 block CRC and the xz block check. For these, a tail that fails to decode in the
@@ -575,8 +561,9 @@ def _ambiguity_description(ambiguity: Ambiguity, key: bytes) -> str:
         )
     if ambiguity is Ambiguity.NEWLINE_IN_VALUE:
         return (
-            f"a PAX {field} value holding a newline; records are framed by "
-            "their length, so it is part of the value"
+            f"a PAX {field} value holding a newline and then what looks like "
+            "another record; records are framed by their length, so it is part of "
+            "the value"
         )
     if ambiguity is Ambiguity.GLOBAL_REPLACED:
         return (
@@ -1233,6 +1220,15 @@ class TarReader(BaseArchiveReader):
     def _io_guard(self) -> AbstractContextManager[object]:
         return self._handle_lock if self._handle_lock is not None else nullcontext()
 
+    def _expect_member_at(self, offset: int) -> None:
+        """Tell a compressed tar's codec stream that the next member starts at
+        ``offset``, before the walk decodes to it: a read of that member after the
+        listing seeks there (``DecompressorStream.expect_seek_to``). A streaming walk
+        never seeks back, and a plain tar has no decoder."""
+        if self._compressed and not self._streaming:
+            with self._io_guard():
+                tell_expected_seek(self._stream, offset)
+
     def _walk_guard(self) -> AbstractContextManager[object]:
         """Held around the walker's own reads. A streaming walker reads the shared
         stream directly; a random-access one reads through a locked view."""
@@ -1491,6 +1487,7 @@ class TarReader(BaseArchiveReader):
             # archive order.
             try:
                 if isinstance(entry, TarEntry):
+                    self._expect_member_at(entry.data_end)
                     if salvage.trusted is not None:
                         # The block after a trusted member's data made this entry, and
                         # passed the checks a confirmation makes
@@ -2940,7 +2937,7 @@ class TarReader(BaseArchiveReader):
         offset = 0
         limit = (
             _MAX_CHECKSUM_SCAN
-            if self._format.stream in _STREAMS_WITH_CHECKSUM
+            if self._format.stream in STREAMS_WITH_CHECKSUM
             else _MAX_TRAILING_SCAN
         )
         guard = None if self._codec_guard is None else self._codec_guard()
@@ -2992,6 +2989,16 @@ class TarReader(BaseArchiveReader):
                 return
             offset += len(chunk)
 
+    _STREAM_HOLDS = "TAR archive"
+
+    @override
+    def _streams_members_sit_in(
+        self,
+    ) -> Iterable[tuple[StreamFormat, BinaryIO | None]]:
+        if self._format.stream is StreamFormat.UNCOMPRESSED:
+            return ()
+        return ((self._format.stream, self._owned_codec_stream),)
+
     def _emit_stream_checksum_unverified(self, *, reason: str) -> None:
         """Report a compressed stream whose checksum the trailing scan could not check.
 
@@ -3004,7 +3011,7 @@ class TarReader(BaseArchiveReader):
         "if it carries one".
         """
         stream = self._format.stream
-        if stream not in _STREAMS_WITH_CHECKSUM:
+        if stream not in STREAMS_WITH_CHECKSUM:
             return
         if reason == "trailing_scan_limit":
             what = (
@@ -3910,7 +3917,7 @@ class TarReadBackend(ReadBackend):
     HEADER_CHECKS: tuple[tuple[ArchiveFormat, Callable[[bytes], bool]], ...] = (
         (ArchiveFormat.TAR, starts_with_header),
     )
-    # TAR is walkable front-to-back, so pipe=True works on a non-seekable source
+    # TAR is walkable front-to-back, so open_pipe() works on a non-seekable source
     # (random access always needs a seekable one — that side is format-independent).
     SUPPORTS_STREAMING_NON_SEEKABLE = True
     # Salvage mode searches past damage for the next header (TarWalker.salvage_search).

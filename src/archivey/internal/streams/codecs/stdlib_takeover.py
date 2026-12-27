@@ -23,7 +23,10 @@ from typing import BinaryIO, Literal, TypeVar
 
 from archivey.exceptions import ArchiveyError
 from archivey.internal.overrides import override
-from archivey.internal.streams.callers_source import from_callers_source
+from archivey.internal.streams.callers_source import (
+    from_callers_source,
+    from_source_read,
+)
 from archivey.internal.streams.codecs.base import CodecSource
 from archivey.internal.streams.codecs.rapidgzip_child import (
     RapidgzipChildStream,
@@ -531,6 +534,7 @@ class _TypedAfterSwitch:
             or not stream.switched
             or stream._translate is None
             or from_callers_source(exc)
+            or from_source_read(exc)
             # A stream broke the read contract, never damage in the data
             # (``archive_stream._translation``).
             or isinstance(exc, OverReadError)

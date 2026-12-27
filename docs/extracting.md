@@ -11,7 +11,7 @@ with archivey.open_archive("download.zip") as archive:
 outside `out/`, and an archive that expands far beyond its size is stopped. [What each policy does
 with unusual members](#what-each-policy-does-with-unusual-members) has the details.
 
-To extract from a pipe, open it with `pipe=True`. Extraction reads each member once, in order,
+To extract from a pipe, open it with `open_pipe`. Extraction reads each member once, in order,
 so it needs no other option. A ZIP keeps its index at the end, so from a pipe archivey first
 writes each member's data into one `.archivey-tmp-` folder inside the destination, and puts the
 members in place only once it has read the index, the same way it does from a file. If the run
@@ -77,7 +77,7 @@ permissions gets written as it is:
 
 | `policy` | Names | Permissions |
 |---|---|---|
-| `"strict"` (default) | Rewritten to a portable spelling, or refused when that isn't possible or another system would read the name differently | Files keep their stored permissions without setuid, setgid, sticky or group and other write, so at most `rwxr-xr-x`; a file the owner can't execute is executable by nobody; folders always `rwxr-xr-x` |
+| `"strict"` (default) | Rewritten to a portable spelling, or refused when that isn't possible or another system would read the name differently | Files keep their stored permissions without setuid, setgid, sticky or group and other write, so at most `rwxr-xr-x`; a file the owner can't execute is executable by nobody. Folders keep theirs for group and others under the same limits, and you always get `rwx` on them yourself; they are `rwxr-xr-x` when the archive stores none |
 | `"standard"` | As in `"strict"`, but trailing dots and spaces are kept, absolute paths are placed inside the destination, and a backslash, a control character or bytes that aren't UTF-8 are rewritten instead of refused | As stored, without setuid, setgid and sticky bits. Files are `rw-r--r--` and folders `rwxr-xr-x` when the archive stores no permissions |
 | `"trusted"` | As stored, but absolute paths are placed inside the destination. A link whose target starts at `/` is written as stored, wherever it points | As stored, and the owner too when running as root. When the archive stores no permissions, whatever your system gives a new file |
 
@@ -159,8 +159,11 @@ listing of each folder of `out/` the extraction goes into, not a copy of everyth
 report shows what extracting into `out/` as it is now would do, with the path each member would be
 written to. It can't tell what only a write to `out/` would show, such as a full disk, or an exFAT
 drive or network share that doesn't take links: there the real run can still fail a member.
-A member that would clash with a file already in `out/` fails under the default `overwrite="error"`,
-as it would for real, and is skipped, replaced or renamed under the other policies.
+And it refuses one link that the real run creates: when `out/` is itself a symlink to a folder, a
+link whose relative target leaves the destination and comes back through that symlink's name, such
+as `../out/x`. A member that would clash with a file already in `out/` fails under the default
+`overwrite="error"`, as it would for real, and is skipped, replaced or renamed under the other
+policies.
 
 ## What each policy does with unusual members
 
@@ -207,6 +210,8 @@ The rest depend on the policy:
   writes it as `hi%ED%A0%80`. `"trusted"` writes it as 7-Zip does, which some filesystems refuse.
 - **`line\nbreak`, with a control character such as a newline:** `"strict"` refuses it.
   `"standard"` writes it as `line%0Abreak`. `"trusted"` writes it as is.
+- **`del\x7f`, with DEL or one of the controls U+0080 to U+009F:** `"strict"` refuses it.
+  `"standard"` and `"trusted"` write it as is, since every filesystem takes these characters.
 - **`what?.txt`, with a character Windows doesn't allow:** `"strict"` and `"standard"` write it as
   `what%3F.txt`. `"trusted"` writes it as is.
 - **`back\slash` in a TAR:** `"strict"` refuses it. `"standard"` writes it as `slash` in a folder
@@ -220,6 +225,16 @@ The rest depend on the policy:
   `overwrite="replace"` it takes that file's place, and the first result says `overwritten`.
 - **A file with mode `rwsr-xr-x`:** `"strict"` and `"standard"` write it as `rwxr-xr-x`. `"trusted"`
   writes it as is.
+- **A folder with mode `rwx------`, on Linux or macOS:** every policy writes it as is. A folder
+  with mode `rwxrwsrwx` is written as `rwxr-xr-x` under `"strict"`, as `rwxrwxrwx` under
+  `"standard"`, and as is under `"trusted"`. This holds for a folder the extraction creates: a
+  folder that is already there keeps the mode it has. A folder that no member names, made because
+  a member sits under it, gets whatever your system gives a new folder. Windows has no such
+  modes: there, only a missing owner write permission carries over, as the read-only attribute.
+- **A folder with mode `r-xr-xr-x`:** `"strict"` writes it as `rwxr-xr-x`, because it always gives
+  you full access to a folder you extract. `"standard"` and `"trusted"` write it as is, so nothing
+  can be added to that folder or removed from it, by a later extraction or by hand, until you add
+  write permission.
 - **A file with mode `rw-rw-rw-`:** `"strict"` writes it as `rw-r--r--`. `"standard"` and
   `"trusted"` write it as is.
 
@@ -238,6 +253,8 @@ policy.
     because each one means a different name somewhere else: a backslash is a folder on Windows
     and a character on Linux, a newline splits the name across two lines of a listing, and bytes
     that aren't UTF-8 have no spelling every system shares. Archive tools disagree on them too.
+    It also refuses DEL and the controls U+0080 to U+009F: no listing shows them, and some
+    terminals run U+009B as the start of a command.
 
     Under `"standard"` a name that isn't valid UTF-8 is percent-escaped instead: Linux writes it as
     is, but macOS refuses it. `%E9` is the byte's value, as in URLs, and a `%` in a rewritten name is
@@ -368,6 +385,13 @@ off. The expansion limit is `DecoderLimits.max_ratio`, set when you open the arc
 holds reads too:
 `config=archivey.ArchiveyConfig(decoder_limits=archivey.config.DecoderLimits(max_ratio=None))`
 turns it off.
+
+When a ZIP is read from a pipe, the contents of each file are first held in a temporary folder
+inside the destination, because only the end of a ZIP says which members to keep. Those held files
+count toward `max_entries` and `max_extracted_bytes` while they are held, also for a member that is
+then not written, such as one your `filter` drops. Close to a limit, a ZIP from a pipe can stop
+where the same file opened by path extracts. Files that `overwrite="skip"` or `"error"` keeps out
+because they already exist don't use up `max_entries`, up to that many of them.
 
 ??? note "Why ignore small outputs?"
     Small files compress very well without being dangerous. 1 MiB of zeros compresses about 1,000

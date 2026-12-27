@@ -234,6 +234,29 @@ _DEFAULT_PARAMS = CodecParams()
 _REPLACED_BY_SPEEDUPS = (OptionalLibrary.PYPPMD, OptionalLibrary.BROTLI)
 
 
+def put_back(source: BinaryIO, position: int) -> None:
+    """Seek ``source`` back to ``position`` after a look elsewhere.
+
+    A seek that fails raises, since the next read would start where the look ended: at
+    the source's end, an intact file reads as a cut one. So call this outside any
+    handler that takes an error for "unknown". Where the look itself failed and
+    ``source`` still answers ``position``, a failure here is dropped: the source goes
+    back by itself before its next read (``ArchiveSource._resync``), and that read
+    raises what it meets.
+    """
+    moved = source.tell() != position
+    try:
+        source.seek(position)
+    except _LOOK_ERRORS as exc:
+        if moved or from_source_callback(exc):
+            raise
+
+
+# What a look elsewhere in a source answers "unknown" to: a seek it refuses or fails.
+# Never a ``MemoryError``.
+_LOOK_ERRORS = (OSError, ValueError, TypeError, TruncatedError)
+
+
 @contextmanager
 def _restoring_position(source: CodecSource) -> Generator[None, None, None]:
     """Put a stream source back at its position on exit. A path has no position."""
@@ -266,33 +289,48 @@ def _source_tail(
 
     ``(length, None)`` when the source is shorter than ``min_length``, and
     ``(None, None)`` when it cannot be read: a stream without ``seek``, ``tell`` or
-    ``read``, one that says it cannot seek, or a read that fails.
+    ``read``, one that says it cannot seek, or one whose seek to the end fails. A read
+    that fails raises, as any read of the source does. So does a seek back that fails:
+    the next read would start at the end and take an intact file for a cut one.
     """
+    if isinstance(source, (str, os.PathLike)):
+        try:
+            opened = open(os.fspath(source), "rb")  # noqa: SIM115 - closed below
+        except OSError:
+            return None, None
+        with opened as f:
+            return _read_tail(f, size=size, min_length=min_length)
+    if any(getattr(source, name, None) is None for name in ("seek", "tell", "read")):
+        return None, None
     try:
-        if not isinstance(source, (str, os.PathLike)):
-            seekable = getattr(source, "seekable", None)
-            if any(
-                getattr(source, name, None) is None for name in ("seek", "tell", "read")
-            ):
-                return None, None
-            if seekable is not None and not seekable():
-                return None, None
-        with _peeking(source) as f:
-            length = f.seek(0, io.SEEK_END)
-            if length < min_length:
-                return length, None
-            f.seek(-size, io.SEEK_END)
-            return length, f.read(size)
-    except (
-        OSError,
-        io.UnsupportedOperation,
-        ValueError,
-        TypeError,
-        TruncatedError,
-    ) as exc:
+        seekable = getattr(source, "seekable", None)
+        if seekable is not None and not seekable():
+            return None, None
+        start = source.tell()
+    except _LOOK_ERRORS as exc:
         if from_source_callback(exc):
             raise
         return None, None
+    try:
+        return _read_tail(source, size=size, min_length=min_length)
+    finally:
+        put_back(source, start)
+
+
+def _read_tail(
+    f: BinaryIO, *, size: int, min_length: int
+) -> tuple[int | None, bytes | None]:
+    """:func:`_source_tail` of an open stream, which this leaves moved."""
+    try:
+        length = f.seek(0, io.SEEK_END)
+        if length < min_length:
+            return length, None
+        f.seek(-size, io.SEEK_END)
+    except _LOOK_ERRORS as exc:
+        if from_source_callback(exc):
+            raise
+        return None, None
+    return length, f.read(size)
 
 
 def _stream_prefix(source: CodecSource, size: int) -> bytes:
@@ -563,6 +601,10 @@ class StreamCodec:
     # decompressor may not hold back errors (bzip2's): a probe stream never decodes
     # again to find the bytes before an error.
     holds_back_errors: ClassVar[bool] = False
+    # Whether every byte a decompressor hands out has passed a check already
+    # (``CodecHandler.checks_before_output``). A decompressor of core's own that only
+    # does so at times says it itself (``checks_output``: bzip2 one block at a time).
+    checks_before_output: ClassVar[bool] = False
     # A plugin's codec (``codec_adapter.PluginCodec``): its block states are checked
     # to be small plain values (``framed_decoder.weigh_plugin_block_state``). Core's
     # own codecs report their internal records.
@@ -641,6 +683,7 @@ class StreamCodec:
             frame_check=self.frame_check(),
             restart_points=self.restart_points,
             holds_back_errors=self.holds_back_errors,
+            checks_before_output=self.checks_before_output,
             plugin_states=self.plugin_block_states,
             # The file's own index (a zstd seek table, a bzip3 header walk) only on
             # declared seek demand; restart points alone keep the points a decode finds.

@@ -53,7 +53,7 @@ cases.
 | Header levels 0 to 3 are read. The listing has one member per header, in the order the headers sit in the file, up to the end byte or the end of the file | These are the levels LHA writers produce, level 3 last (LHA for OS/2). The format has no index, so the file's order is the only order a member has (§1) |
 | Stored members (`-lh0-`, `-lz4-`, `-pm0-`) are read, and `-lh1-`, `-lh4-` to `-lh7-`, `-lhx-`, `-lk7-`, `-lzs-` and `-lz5-` are decoded, with no optional dependency | No Python library archivey could rely on reads LHA (`lhafile` decodes only `-lh0-` and `-lh5-` to `-lh7-`, and a 64-bit size record makes it allocate gigabytes), so archivey has its own decoders (§2.3) and needs none. These methods cover every member of lhasa's and libarchive's LHA test archives except PMarc's |
 | A member of any other method (`-lh2-`, `-lh3-`, `-pm1-`, `-pm2-`, or an id archivey does not know) is listed like any other member, and reading it raises `UnsupportedFeatureError` | Why these are left out: `-lh2-` and `-lh3-` are experimental methods from LHA 2's development, which lhasa does not decode and no archive in the test corpora uses; PMarc's `-pm1-` and `-pm2-` are CP/M-era methods, rare in the corpora (7 of the 224 archives lhasa reads) and about 1 300 lines of decoder in lhasa, so they wait until someone asks. Listing such a member and refusing its read lets the caller see the whole archive and tell "needs another tool" from damage (DR-4) |
-| Opening with `pipe=True` raises `StreamNotSeekableError` at the open | Not a limit of the format: each header gives its member's stored size, as a TAR header does, so a forward reader could work. The reader was written against the indexed reader API, whose listing seeks past each member's data, and a forward reader (the sequential API that deb uses) was left until someone asks for it. Until then the error is the documented one, and the public docs tell callers to copy the source to a file or `io.BytesIO`. Reading from a pipe later would relax this row, not break a caller |
+| Opening with `open_pipe()` raises `StreamNotSeekableError` at the open | Not a limit of the format: each header gives its member's stored size, as a TAR header does, so a forward reader could work. The reader was written against the indexed reader API, whose listing seeks past each member's data, and a forward reader (the sequential API that deb uses) was left until someone asks for it. Until then the error is the documented one, and the public docs tell callers to copy the source to a file or `io.BytesIO`. Reading from a pipe later would relax this row, not break a caller |
 | The reported costs follow the shared cost model. Today: `REQUIRES_SCANNING` listing (one header at a time) and `DIRECT` access (each member is its own stream, opened in any order) | Callers choose between a pass and lookups by these values. Each member is compressed on its own (§1), so reaching one never decodes another |
 
 **Names and metadata**
@@ -114,6 +114,8 @@ header notes in jca02266's LHa for UNIX:
   bytes. OS-9's own LHA appends a 22-byte area with its permissions.
 - **Level 1**: level 0, then an OS id and the size of the first extended header. The
   extended headers follow the base header, outside its sum, and count in the stored size.
+  They count in the stored size of a `0x42` record too, as LHa for UNIX reads it
+  (`get_header_level1` takes them off after it has read the records).
 - **Level 2**: a 2-byte size of the whole header, a Unix mtime in place of the DOS time,
   the CRC-16, the OS id and the extended headers, all inside the header. OS-9/68k LHA
   writes two bytes more than its size counts. A writer pads a header whose size has a
@@ -176,9 +178,9 @@ The scan is archivey's, not the package's: the row for LHA in core's hint table
 (`internal/format_table.py`, `behind_stub` and `stub_validator`) turns it on, so a
 self-extractor is recognised the same with the package and without it. The format API
 gives a reader no start offset: `IndexedReaderAdapter` hands it the archive as its whole
-source (`ReadBackend.open_read`'s promise), and the reader asks `sfx.file_offset` where
-that starts for the offsets in its messages. A manifest cannot declare a stub scan, and
-an outside plugin's format still refuses an offset.
+source (`ReadBackend.open_read`'s promise), and the reader asks
+`ReaderSource.file_offset` where that starts for the offsets in its messages. A manifest
+cannot declare a stub scan, and an outside plugin's format still refuses an offset.
 
 ### 2.2 Open and list
 

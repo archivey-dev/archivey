@@ -208,9 +208,10 @@ def test_dry_run_changes_nothing(capsys: pytest.CaptureFixture[str]) -> None:
 
 
 def test_the_pull_requests_have_titles_the_title_check_accepts(
-    capsys: pytest.CaptureFixture[str],
+    fake_root: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    """The commit subject too, so that it reads like its pull request."""
+    """The commit subject too, so that it reads like its pull request. ``fake_root``: the
+    release pull request leaves the real ``[Unreleased]`` empty, which ``start`` refuses."""
     title_check = ROOT / "scripts" / "review" / "pr_title.py"
     for args in (["start", "0.9.9"], ["finish", "0.9.9.dev0"]):
         capsys.readouterr()

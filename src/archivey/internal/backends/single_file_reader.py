@@ -891,11 +891,14 @@ class SingleFileReader(BaseArchiveReader):
     @override
     def _open_member(self, member: ArchiveMember) -> MemberStreamParts:
         if self._segments is not None:
-            return self._open_salvaged(member, watched=False)
+            with self._translated_errors(member.name):
+                return self._open_salvaged(member, watched=False)
         if self._seekable:
             # Reentrant: every open builds a fresh codec (path → independent FD; stream →
-            # SharedSource view). No per-open scratch on self.
-            return self._open_codec_parts()
+            # SharedSource view). No per-open scratch on self. A codec can read the source
+            # as it opens (gzip's length field), so a closed source can show here.
+            with self._translated_errors(member.name):
+                return self._open_codec_parts()
 
         # Non-seekable: serve the one-shot stream opened at init; a second open fails loudly.
         if self._pending_parts is not None:
@@ -967,7 +970,7 @@ class SingleFileBackend(ReadBackend):
 
     FORMATS: tuple[ArchiveFormat, ...] = ()
     RAW_STREAMS = True
-    # A compressed stream decodes front-to-back, so pipe=True works on a
+    # A compressed stream decodes front-to-back, so open_pipe() works on a
     # non-seekable source. Random access always needs a seekable source.
     SUPPORTS_STREAMING_NON_SEEKABLE = True
     # For the codecs with a segment search; the reader reports the others itself.

@@ -82,7 +82,7 @@ works on any file. You get one pass, through `stream_members()`, `for member in 
 `extract_all`, and it is used up even if you leave the loop with `break`. [Reading
 once](reading.md#reading-once)
 
-**Pass `pipe=True` for a pipe, a socket or an HTTP response.** `streaming=True` alone raises
+**Use `open_pipe` for a pipe, a socket or an HTTP response.** `open_archive` raises
 `StreamNotSeekableError` for a source that can't seek, because a pipe gives different results from
 a file for some formats: a ZIP's symlinks and permissions, for example, arrive only at its end.
 [Reading from a pipe](formats.md#reading-from-a-pipe)
@@ -142,8 +142,10 @@ as warnings. `DiagnosticPolicy.STRICT` makes them raise.
 
 **Read members of an untrusted archive in pieces.** `stream.read(n)` holds about `n` bytes
 however large the member is. `read()` with no size returns the whole member as bytes in memory.
-archivey refuses a member that decodes to more than 800 times its compressed size, but a large
-member below that ratio is still read whole. `member.size` gives the size in advance, though some
+If you do want the whole member, say how large it may be: `archive.read(name, max_bytes=10_000_000)`
+raises `ResourceLimitError` for a larger one, and never returns part of it. Every read refuses a
+member that decodes to more than 800 times its compressed size, but without `max_bytes` a large
+member below that ratio is read whole. `member.size` gives the size in advance, though some
 formats leave it unset. [Where the guarantees stop](security.md#where-the-guarantees-stop)
 
 **Open an archive found inside another with `open_nested` or `parent=`.**

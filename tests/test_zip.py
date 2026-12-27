@@ -1191,7 +1191,7 @@ def test_non_seekable_zip_fails_fast_via_detection(simple_zip: Path) -> None:
     data = simple_zip.read_bytes()
     with pytest.raises(StreamNotSeekableError) as excinfo:
         open_archive(NonSeekableBytesIO(data))
-    assert "pipe=True" in str(excinfo.value)
+    assert "archivey.open_pipe()" in str(excinfo.value)
 
 
 def test_non_seekable_zip_opens_via_detection_when_streaming(simple_zip: Path) -> None:
@@ -2744,6 +2744,48 @@ def test_extended_timestamp_pre_epoch(tmp_path: Path) -> None:
         member = ar.get("t.txt")
         assert member is not None
         assert member.modified == datetime(1969, 12, 31, 23, 59, 59, tzinfo=UTC)
+
+
+_UNIX_TIME_FIELDS = {
+    "extended-timestamp": lambda seconds: struct.pack(
+        "<HHBI", 0x5455, 5, 0x01, seconds
+    ),
+    "info-zip-old-unix": lambda seconds: struct.pack(
+        "<HHII", 0x5855, 8, seconds, seconds
+    ),
+    "pkware-unix": lambda seconds: struct.pack("<HHII", 0x000D, 8, seconds, seconds),
+}
+
+
+@pytest.mark.parametrize("field", list(_UNIX_TIME_FIELDS))
+@pytest.mark.parametrize(
+    ("dos_date", "after_2038"),
+    [
+        ((2040, 6, 2, 12, 0, 0), True),
+        # The DOS stamp is local time, so unzip's line is a day before 2038-01-19.
+        ((2038, 1, 18, 0, 0, 0), True),
+        ((2038, 1, 17, 23, 59, 58), False),
+        ((1990, 1, 1, 0, 0, 0), False),
+    ],
+    ids=["2040", "2038-01-18", "2038-01-17", "1990"],
+)
+def test_a_unix_time_with_its_top_bit_set_is_read_by_the_dos_date(
+    field: str, dos_date: tuple[int, int, int, int, int, int], after_2038: bool
+) -> None:
+    """A 32-bit Unix time past 2**31 is after 2038 when the DOS date is, as unzip 6.00
+    reads it (its extracted file's mtime, measured), and before 1970 otherwise."""
+    seconds = 2222251200
+    info = zipfile.ZipInfo("f.txt", date_time=dos_date)
+    info.extra = _UNIX_TIME_FIELDS[field](seconds)
+    buffer = io.BytesIO()
+    with zipfile.ZipFile(buffer, "w") as z:
+        z.writestr(info, b"hi\n")
+    with open_archive(io.BytesIO(buffer.getvalue())) as ar:
+        (member,) = ar.members()
+    if after_2038:
+        assert member.modified == datetime(2040, 6, 2, 12, 0, 0, tzinfo=UTC)
+    else:
+        assert member.modified == datetime(1904, 4, 27, 5, 31, 44, tzinfo=UTC)
 
 
 def test_extended_timestamp_pre_epoch_does_not_depend_on_gmtime(
