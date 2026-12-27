@@ -2588,9 +2588,10 @@ def test_a_newline_that_starts_no_record_is_not_reported(
     assert member.name == (value.decode() if key == b"path" else "foo")
 
 
-def test_a_blank_before_the_record_after_a_newline_is_reported() -> None:
-    """A reader that takes the length with ``int()`` or ``strtol`` skips the blanks."""
-    body = _rec(b"comment", b"x\n \t12 size=512")
+@pytest.mark.parametrize("before", [b" \t", b"\r", b"\v\f", b"+", b" +"])
+def test_what_a_length_parser_skips_after_a_newline_is_reported(before: bytes) -> None:
+    """``int()`` and ``strtol`` skip whitespace and take a sign before the length."""
+    body = _rec(b"comment", b"x\n" + before + b"12 size=512")
     assert _shapes(_pax_body(body) + _file(b"foo")) == {
         "foo": [("newline_in_value", "comment")]
     }

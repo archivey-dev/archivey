@@ -676,10 +676,11 @@ class PaxRecords:
 # ACLs hold arbitrary bytes or lines (GNU tar --xattrs, star, libarchive).
 _NEWLINE_ALLOWED_PREFIXES = (b"SCHILY.xattr.", b"LIBARCHIVE.xattr.", b"SCHILY.acl.")
 # A line inside a value that reads as a record of its own, "12 size=512", to a reader
-# that splits the records on lines. A newline with no such line after it is ordinary:
+# that splits the records on lines. The whitespace and the sign are what int() and
+# strtol() accept before the length. A newline with no such line after it is ordinary:
 # GNU tar writes one for a file whose name holds it, and a comment can have several
 # lines.
-_RECORD_AFTER_NEWLINE = re.compile(rb"\n[ \t]*[0-9]+[ \t][^=\n]*=")
+_RECORD_AFTER_NEWLINE = re.compile(rb"\n[ \t\r\v\f]*\+?[0-9]+[ \t][^=\n]*=")
 # The PAX sparse 0.0 map repeats these two keys by design.
 _SPARSE_MAP_KEYS = frozenset((b"GNU.sparse.offset", b"GNU.sparse.numbytes"))
 # The PAX numbers LEADING_ZERO reports: the ones that frame a member or give its listed

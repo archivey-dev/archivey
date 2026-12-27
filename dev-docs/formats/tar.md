@@ -757,12 +757,11 @@ with every case's result under each policy.
   `_NEWLINE_ALLOWED_PREFIXES` (`SCHILY.xattr.`, `LIBARCHIVE.xattr.`, `SCHILY.acl.`,
   whose values are arbitrary bytes or lines). A newline with no such text after it is
   not reported: GNU tar 1.35 `--format=pax` and `tarfile` write one for a file whose
-  name holds it (2026-12-27), and until then `STRICT` refused those archives. Records
-  are framed by their length, so the newline is a byte of the value, as POSIX and GNU
-  tar read it; a reader that splits records on lines reads another record, a `path` or a
-  `size`, even from a `comment` (tar-minefield F13, F28). A newline in the keyword is
-  reported too, whatever the keyword: it is the same smuggled record one byte earlier
-  (`k\n12 size=512`).
+  name holds it (measured 2026-12-27). Records are framed by their length, so the
+  newline is a byte of the value, as POSIX and GNU tar read it; a reader that splits
+  records on lines reads another record, a `path` or a `size`, even from a `comment`
+  (tar-minefield F13, F28). A newline in the keyword is reported too, whatever the
+  keyword: it is the same smuggled record one byte earlier (`k\n12 size=512`).
 
 An empty value is not reported for `uname`, `gname` or `linkpath`, where
 it is stored: an empty `uname` or `linkpath` is how a writer clears a global value
