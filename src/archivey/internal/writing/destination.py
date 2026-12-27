@@ -20,6 +20,7 @@ from archivey.exceptions import _UsageTypeError, _UsageValueError
 from archivey.internal.arg_checks import check_path_not_empty, describe_value
 from archivey.internal.enum_args import coerce_enum
 from archivey.internal.overrides import override
+from archivey.internal.writing.exclusive_rename import rename_exclusive
 from archivey.terminal import quoted
 from archivey.types import OverwritePolicy
 
@@ -177,37 +178,55 @@ class PathDestination(Destination):
             return
         # A file that appeared meanwhile must survive. A hard link refuses a taken name
         # in one step; so does a rename on Windows.
-        if os.name != "nt":
-            try:
-                os.link(self._tmp, self._path)
-            except FileExistsError:
-                raise _exists_error(self._path) from None
-            except OSError:  # A file system without hard links.
-                self._claim_and_move()
-            else:
-                os.unlink(self._tmp)
+        if os.name == "nt":
+            os.rename(self._tmp, self._path)
             return
-        os.rename(self._tmp, self._path)
+        try:
+            os.link(self._tmp, self._path)
+        except FileExistsError:
+            raise _exists_error(self._path) from None
+        except OSError:  # A file system without hard links, such as FAT.
+            self._move_without_links()
+        else:
+            os.unlink(self._tmp)
+
+    def _move_without_links(self) -> None:
+        try:
+            rename_exclusive(self._tmp, self._path)
+        except FileExistsError:
+            raise _exists_error(self._path) from None
+        except OSError:  # No such call here, or not on this file system.
+            self._claim_and_move()
 
     def _claim_and_move(self) -> None:
         """Take the final name with an empty file, then rename onto that file.
 
-        A rename alone replaces whatever has the name, and a look beforehand can't see a
-        file that appears just after it. Creating the name refuses a taken one in one
-        step."""
+        Creating the name refuses a taken one in one step. What is left open is a
+        program that replaces the empty file between the check below and the rename:
+        its file is lost."""
         try:
             fd = os.open(self._path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
         except FileExistsError:
             raise _exists_error(self._path) from None
-        claimed = os.fstat(fd)
-        os.close(fd)
         try:
+            if not self._is_at_path(fd):
+                raise _exists_error(self._path)
             os.replace(self._tmp, self._path)
         except BaseException:
             with contextlib.suppress(OSError):
-                if os.path.samestat(claimed, os.lstat(self._path)):
+                if self._is_at_path(fd):
                     os.unlink(self._path)
             raise
+        finally:
+            # Open until here: FAT numbers a file anew once nobody has it open.
+            os.close(fd)
+
+    def _is_at_path(self, fd: int) -> bool:
+        """Whether the final name is still the file that ``fd`` has open."""
+        try:
+            return os.path.samestat(os.fstat(fd), os.lstat(self._path))
+        except FileNotFoundError:
+            return False
 
     @override
     def discard(self) -> None:
