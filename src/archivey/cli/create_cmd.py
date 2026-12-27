@@ -303,6 +303,8 @@ def run_convert(
             "names. Name a .tar inside it, such as .tar.gz",
             code=EXIT_USAGE,
         )
+    # Before the patterns are judged, whose answer depends on the archive.
+    _destination(output, options, sink)
     err = err if err is not None else sys.stderr
     selection = MemberSelection(patterns, exclude, exact=exact)
     limits = None
@@ -362,14 +364,15 @@ def run_convert(
                     raise
                 # Smaller members are left out. This one was already half written.
                 result = (
-                    "Nothing was written"
+                    "No archive was written"
                     if _is_undone(output)
                     else "Throw away what was written, which is only part of an archive"
                 )
                 raise CliError(
                     f"{format_error_detail(exc)}. "
-                    f"{result}, because the damage showed only after part of that "
-                    f"member was. Pass --exclude to leave the member out.",
+                    f"The damage showed only after part of that member was written, so "
+                    f"it could not be left out. {result}. Pass --exclude to leave the "
+                    f"member out.",
                     code=EXIT_FAIL,
                 ) from exc
             if not selection.settled and selection.report(err=err):

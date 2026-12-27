@@ -125,7 +125,7 @@ def test_convert_names_the_damaged_member(
     assert main(["convert", "in.zip", "out.tar"]) == EXIT_FAIL
     err = capsys.readouterr().err
     assert "'bad'" in err
-    assert "Pass --exclude" in err
+    assert "could not be left out. No archive was written. Pass --exclude" in err
     assert not Path("out.tar").exists()
     argv = ["convert", "in.zip", "out.tar", "--exclude", "bad"]
     assert main(argv) == EXIT_OK
@@ -224,6 +224,7 @@ def test_create_usage_errors(
         ),
         (["y.gz"], "holds one file"),
         (["y", "--format", "gz"], "holds one file"),
+        (["-", "missing"], "needs --format"),
     ],
 )
 def test_convert_usage_errors(
@@ -421,4 +422,4 @@ def test_convert_says_what_is_left_on_stdout(cwd: Path) -> None:
     assert done.returncode == EXIT_FAIL
     assert done.stdout
     assert b"Throw away what was written" in done.stderr
-    assert b"Nothing was written" not in done.stderr
+    assert b"No archive was written" not in done.stderr

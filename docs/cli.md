@@ -209,8 +209,8 @@ archive that archivey can read into a new one, and takes the same patterns as `e
 - `--exclude` works as it does [below](#choosing-members). `create` warns about one that matches
   nothing.
 - A file that can't be read is left out with a warning, and the exit code is `1`. With
-  `--stop-on-error` nothing is written instead. If the error comes in the middle of a large file,
-  such as a damaged member over 1 MB, nothing is written either way. In a ZIP, and
+  `--stop-on-error` no file is written instead. If the error comes in the middle of a large file,
+  such as a damaged member over 1 MB, no file is written either way. In a ZIP, and
   wherever each file is compressed on its own, `--exclude` that file to convert the rest. That
   doesn't help with a `.tar.gz` or another archive compressed as a whole, or with one that is cut
   short: the damage stops the files after it too.
