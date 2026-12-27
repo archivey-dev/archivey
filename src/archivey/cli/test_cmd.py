@@ -219,9 +219,8 @@ def _run_pass(
     # count as FAIL and still reach the summary. A member's data error is
     # raised from its own stream read and the pass goes on, solid archives
     # included. Of the damage cases, only damage to the archive's structure (a
-    # cut TAR, a failed compressed TAR stream, a pipe ZIP whose local-header
-    # walk loses its place) makes the pass raise; so can non-damage errors such
-    # as a ListingLimits bound. Further next() then yields StopIteration and
+    # cut TAR, a failed compressed TAR stream) makes the pass raise; so can non-damage
+    # errors such as a ListingLimits bound. Further next() then yields StopIteration and
     # the remaining members are reported "not tested".
     # The ``with`` ends the pass here, deterministically, whatever leaves the
     # loop (Ctrl-C, a broken stderr pipe), rather than leaving a suspended

@@ -829,15 +829,6 @@ def _zip_with_extra(extra: bytes) -> bytes:
     return buf.getvalue()
 
 
-def _owner_seen(data: bytes) -> tuple[tuple[int | None, int | None], ...]:
-    """The owner a file read lists, then the one the pipe pass gives after its end."""
-    with open_archive(io.BytesIO(data)) as ar:
-        listed = ar.get("owned.txt")
-    with open_archive(NonSeekableBytesIO(data), pipe=True) as ar:
-        streamed = [member for member, _ in ar.stream_members()]
-    return (listed.uid, listed.gid), (streamed[0].uid, streamed[0].gid)
-
-
 _NEW_UNIX_4 = struct.pack("<HHBBIBI", 0x7875, 11, 1, 4, 1234, 4, 5678)
 _UNIX2 = struct.pack("<HHHH", 0x7855, 4, 1234, 5678)
 
@@ -934,9 +925,9 @@ def test_unix_owner_extra_fields(
     # Info-ZIP's zip writes 0x7875 on Unix by default; 0x000d comes from PKWARE. No
     # ZIP field records owner names.
     data = _zip_with_extra(extra)
-    assert _owner_seen(data) == (owner, owner)
     with open_archive(io.BytesIO(data)) as ar:
         member = ar.get("owned.txt")
+        assert (member.uid, member.gid) == owner
         assert member.uname is None
         assert member.gname is None
         assert member.diagnostics == ()
@@ -967,13 +958,10 @@ def test_local_only_owner_fields_are_read_from_a_writer_that_copies_them(
     extra: bytes, owner: tuple[int, int]
 ) -> None:
     # A writer that copies the 16-bit Info-ZIP fields into the directory too gets them
-    # read there; a file read and the end of a pipe pass give the same owner.
+    # read there.
     data = _zip_with_extra(extra)
     with open_archive(io.BytesIO(data)) as ar:
         assert (ar.get("owned.txt").uid, ar.get("owned.txt").gid) == owner
-    with open_archive(NonSeekableBytesIO(data), pipe=True) as ar:
-        (final,) = [member for member, _ in ar.stream_members()]
-    assert (final.uid, final.gid) == owner
 
 
 @pytest.mark.parametrize(
@@ -1081,30 +1069,14 @@ _LOCAL_ONLY_OWNERS = [
 
 
 @pytest.mark.parametrize(("data", "owner"), _LOCAL_ONLY_OWNERS)
-def test_pass_yields_no_owner_until_the_directory(
-    data: bytes, owner: tuple[int | None, int | None]
-) -> None:
-    # Extraction applies an owner as it writes a member, and a chown cannot be taken
-    # back if the directory gives another owner or none. So the pass yields none, and
-    # the member gets the directory's at the end of the pass, as a file read lists it.
-    with open_archive(NonSeekableBytesIO(data), pipe=True) as ar:
-        during = [(m.uid, m.gid) for m, _ in ar.stream_members()]
-    assert during == [(None, None)]
-    assert _owner_seen(data) == (owner, owner)
-
-
-@pytest.mark.parametrize("piped", [False, True], ids=["file", "pipe"])
-@pytest.mark.parametrize(("data", "owner"), _LOCAL_ONLY_OWNERS)
-def test_trusted_applies_the_directory_owner_from_a_pipe(
+def test_trusted_applies_the_directory_owner(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
     data: bytes,
     owner: tuple[int | None, int | None],
-    piped: bool,
 ) -> None:
     # Runs without root: it records what extraction hands to the metadata step, the
-    # one that chowns as root. From a pipe the member is placed once the directory
-    # is read, so the only owner applied is the directory's, as from a file.
+    # one that chowns as root.
     from archivey.internal.extraction import ExtractionCoordinator
 
     applied: list[tuple[int | None, int | None]] = []
@@ -1117,8 +1089,7 @@ def test_trusted_applies_the_directory_owner_from_a_pipe(
         original(self, path, member)
 
     monkeypatch.setattr(ExtractionCoordinator, "_apply_metadata", record)
-    source = NonSeekableBytesIO(data) if piped else io.BytesIO(data)
-    with open_archive(source, pipe=piped) as ar:
+    with open_archive(io.BytesIO(data)) as ar:
         ar.extract_all(
             tmp_path / "out", policy=ExtractionPolicy.TRUSTED, on_problem="continue"
         )
@@ -1129,14 +1100,12 @@ def test_trusted_applies_the_directory_owner_from_a_pipe(
     not hasattr(os, "geteuid") or os.geteuid() != 0,
     reason="chown to another uid needs root",
 )
-@pytest.mark.parametrize("piped", [False, True], ids=["file", "pipe"])
 @pytest.mark.parametrize(("data", "owner"), _LOCAL_ONLY_OWNERS)
-def test_trusted_as_root_owner_matches_from_a_pipe(
-    tmp_path: Path, data: bytes, owner: tuple[int | None, int | None], piped: bool
+def test_trusted_as_root_sets_the_directory_owner(
+    tmp_path: Path, data: bytes, owner: tuple[int | None, int | None]
 ) -> None:
-    source = NonSeekableBytesIO(data) if piped else io.BytesIO(data)
     dest = tmp_path / "out"
-    with open_archive(source, pipe=piped) as ar:
+    with open_archive(io.BytesIO(data)) as ar:
         ar.extract_all(dest, policy=ExtractionPolicy.TRUSTED, on_problem="continue")
     st = (dest / "owned.txt").stat()
     expected = (os.geteuid(), os.getegid()) if owner == (None, None) else owner
@@ -1178,27 +1147,6 @@ def test_non_seekable_zip_fails_fast(simple_zip: Path) -> None:
     data = simple_zip.read_bytes()
     with pytest.raises(StreamNotSeekableError):
         open_archive(NonSeekableBytesIO(data), format=ArchiveFormat.ZIP)
-
-
-def test_non_seekable_zip_fails_fast_via_detection(simple_zip: Path) -> None:
-    # Even without an explicit format, a non-seekable ZIP opened for random access is
-    # rejected at open time (the source's replay prefix serves detection, then the opener
-    # enforces the source rule), and the message names the mode that works. The message
-    # is asserted here as well as in tests/test_non_seekable_refusal.py, which reaches the
-    # same branch with an explicit format= and no archive bytes: if a refactor ever moved
-    # the check after detection I/O, the two entry points could diverge and a type-only
-    # assertion would not notice.
-    data = simple_zip.read_bytes()
-    with pytest.raises(StreamNotSeekableError) as excinfo:
-        open_archive(NonSeekableBytesIO(data))
-    assert "archivey.open_pipe()" in str(excinfo.value)
-
-
-def test_non_seekable_zip_opens_via_detection_when_streaming(simple_zip: Path) -> None:
-    data = simple_zip.read_bytes()
-    with open_archive(NonSeekableBytesIO(data), pipe=True) as reader:
-        assert reader.format is ArchiveFormat.ZIP
-        assert sum(1 for _ in reader.stream_members()) > 0
 
 
 # ---------------------------------------------------------------------------
@@ -2448,19 +2396,16 @@ def test_explicit_encoding_does_not_decode_valid_utf8() -> None:
         pytest.param("cp1252", "café.txt", "cp1252", id="caller-encoding"),
     ],
 )
-@pytest.mark.parametrize("streaming", [False, True], ids=["file", "pipe"])
 def test_name_flagged_utf8_that_is_not_decodes_as_unflagged(
-    tmp_path: Path, encoding: str | None, name: str, codec: str, streaming: bool
+    tmp_path: Path, encoding: str | None, name: str, codec: str
 ) -> None:
     # e9 alone is not UTF-8. The flag is read as a mistake: the name decodes the way an
     # unflagged one that is not UTF-8 does, and the report names the codec used and
     # the UTF-8 the flag declared. The comment under the same flag follows the name.
     raw = b"caf\xe9.txt"
     data = _stored_zip(raw, utf8_flag=True, comment=b"caf\xe9ine")
-    source = NonSeekableBytesIO(data) if streaming else io.BytesIO(data)
-    with open_archive(
-        source, config=ArchiveyConfig(fallback_encoding=encoding), pipe=streaming
-    ) as ar:
+    config = ArchiveyConfig(fallback_encoding=encoding)
+    with open_archive(io.BytesIO(data), config=config) as ar:
         ar.extract_all(tmp_path, on_problem="continue")
         report = ar.members_report_if_available()
         assert report is not None
@@ -3523,43 +3468,3 @@ def test_a_callers_source_that_over_reads_is_not_reported_as_corruption() -> Non
         source.broken = True
         with pytest.raises(OverReadError):
             archive.read("a.txt")
-
-
-class _OverReadsOncePipe(io.RawIOBase):
-    """A caller's pipe that over-reads once, by one real byte, past ``after`` bytes."""
-
-    def __init__(self, data: bytes, after: int) -> None:
-        self._inner = io.BytesIO(data)
-        self._after = after
-        self._done = False
-
-    def readable(self) -> bool:
-        return True
-
-    def read(self, n: int = -1, /) -> bytes:
-        if n > 0 and not self._done and self._inner.tell() >= self._after:
-            self._done = True
-            return self._inner.read(n + 1)
-        return self._inner.read(n)
-
-
-def test_a_pipe_that_over_read_once_serves_no_shifted_bytes() -> None:
-    """After a caller's pipe over-reads, the member stream raises the over-read on
-    every later read rather than serve bytes shifted by the lost one."""
-    from archivey.internal.streams.streamtools import OverReadError
-
-    buffer = io.BytesIO()
-    with zipfile.ZipFile(buffer, "w") as zf:
-        zf.writestr("a.bin", os.urandom(1_000_000))
-        zf.writestr("b.bin", b"b")
-    source = _OverReadsOncePipe(buffer.getvalue(), after=200_000)
-    with open_archive(source, pipe=True) as archive:
-        for _, stream in archive.stream_members():
-            assert stream is not None
-            with pytest.raises(OverReadError):
-                while stream.read(200_000):
-                    pass
-            for _ in range(2):
-                with pytest.raises(OverReadError):
-                    stream.read(200_000)
-            break

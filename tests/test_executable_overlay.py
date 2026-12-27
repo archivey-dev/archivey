@@ -19,7 +19,6 @@ from archivey import detect_format, open_archive
 from archivey.internal.sfx import LAYOUT_PREFIX, ExecutableLayout, executable_layout
 from archivey.types import ArchiveFormat
 from tests.pe_build import elf_file, fat_macho_file, macho_file
-from tests.streams_util import NonSeekableBytesIO
 from tests.test_sevenzip_trailing_data import _stored_7z
 
 _RAR = (
@@ -35,13 +34,9 @@ def _zip(name: str) -> bytes:
     return buffer.getvalue()
 
 
-def _names(
-    data: bytes, fmt: ArchiveFormat | None = None, *, pipe: bool = False
-) -> list[str]:
-    source = NonSeekableBytesIO(data) if pipe else io.BytesIO(data)
-    with open_archive(source, format=fmt, pipe=pipe) as reader:
-        if pipe:
-            return [member.name for member, _ in reader.stream_members()]
+def _names(data: bytes, fmt: ArchiveFormat | None = None) -> list[str]:
+    source = io.BytesIO(data)
+    with open_archive(source, format=fmt) as reader:
         return [member.name for member in reader.members()]
 
 
@@ -167,14 +162,6 @@ def test_short_7z_at_the_overlay_start_beats_a_later_exact_one(stub: str) -> Non
     assert detect_format(io.BytesIO(data)).payload_offset == _overlay(stub)
     assert _names(data) == ["first.txt"]
     assert _names(data, ArchiveFormat.SEVEN_Z) == ["first.txt"]
-
-
-@pytest.mark.parametrize("stub", sorted(_STUBS))
-def test_forward_zip_walk_takes_the_zip_at_the_overlay_start(stub: str) -> None:
-    data = _with_decoy(_STUBS[stub](_zip("real.txt")), _zip("decoy.txt"))
-    assert detect_format(io.BytesIO(data)).payload_offset == _overlay(stub)
-    assert _names(data, ArchiveFormat.ZIP, pipe=True) == ["real.txt"]
-    assert _names(data, pipe=True) == ["real.txt"]
 
 
 def test_fat_macho_7z_at_the_overlay_start_is_found() -> None:

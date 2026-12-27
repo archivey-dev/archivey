@@ -59,9 +59,9 @@ class ZipReadBackend(ReadBackend):
         MagicSignature(0, b"\x50\x4b\x03\x04", ArchiveFormat.ZIP),
     )
     SFX_HIT_VALIDATOR = staticmethod(validate_zip_local_header)
-    # A pipe is read forward over the local headers (`ZipForwardReader`), and the
-    # members are updated from the central directory at the end of the pass.
-    SUPPORTS_STREAMING_NON_SEEKABLE = True
+    # The directory, which gives the members' names and sizes, comes last.
+    SUPPORTS_STREAMING_NON_SEEKABLE = False
+    NON_SEEKABLE_REASON = "its index is at the end of the file"
     # Searches the bytes nothing listed accounts for (``zip.salvage``).
     SUPPORTS_SALVAGE = True
     SUPPORTS_PASSWORD = True  # per-member ZipCrypto/AES encryption
@@ -88,17 +88,7 @@ class ZipReadBackend(ReadBackend):
 
         # `format` is always ZIP here (single-format backend); accepted for the uniform
         # ReadBackend signature.
-        reader_cls: type[ZipReader] = ZipReader
-        if not source.seekable():
-            # Only open_pipe() gets here with such a source (open_archive refuses
-            # one in every other mode). Imported here, as the reader is above: only a
-            # pipe needs it.
-            from archivey.internal.backends.zip.forward_reader import (
-                ZipForwardReader,
-            )
-
-            reader_cls = ZipForwardReader
-        return reader_cls(
+        return ZipReader(
             source,
             streaming,
             passwords,

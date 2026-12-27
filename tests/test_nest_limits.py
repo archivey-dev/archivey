@@ -9,6 +9,7 @@ pass.
 
 from __future__ import annotations
 
+import bz2
 import gzip
 import io
 import random
@@ -268,12 +269,12 @@ def test_a_nested_crossing_read_passes_the_cap_by_its_own_bytes() -> None:
     one byte an outer read may take, not by one byte."""
     buf = io.BytesIO()
     with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as zf:
-        zf.writestr("inner.zip", _stored_zip({"payload.bin": bytes(4_000_000)}))
+        zf.writestr("inner.tar", _tar_of({"payload.bin": bytes(4_000_000)}))
     cap, step = 500_000, 65_536
     budget = _Nest(max_decoded_bytes=cap)
     with (
         _open(buf.getvalue(), budget) as outer,
-        outer.open("inner.zip") as member,
+        outer.open("inner.tar") as member,
         budget.open(member, pipe=True) as inner,
         pytest.raises(ResourceLimitError, match="max_nest_decoded_bytes=500000"),
     ):
@@ -289,15 +290,15 @@ def test_a_nest_three_levels_deep_passes_its_cap_by_one_step(count: int) -> None
     """A read goes in steps, and the first draw past the cap raises, so however much
     one read at the bottom of three levels asks for, the nest passes its cap by at most
     one step: a level does not add its own overshoot."""
-    middle = _stored_zip({"bottom.zip": _stored_zip({"p.bin": bytes(8_000_000)})})
+    middle = _tar_of({"bottom.tar": _tar_of({"p.bin": bytes(8_000_000)})})
     buf = io.BytesIO()
     with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as zf:
-        zf.writestr("middle.zip", middle)
+        zf.writestr("middle.tar", middle)
     cap = 500_000
     budget = _Nest(max_decoded_bytes=cap)
     with (
         _open(buf.getvalue(), budget) as top,
-        top.open("middle.zip") as middle_stream,
+        top.open("middle.tar") as middle_stream,
         budget.open(middle_stream, pipe=True) as middle_reader,
         pytest.raises(ResourceLimitError, match="max_nest_decoded_bytes=500000"),
     ):
@@ -615,37 +616,6 @@ def test_sparse_holes_draw_in_a_compressed_tar_too(compress: bool) -> None:
     ):
         reader.read("holes.bin")
     assert budget.decoded_bytes <= _MEMBER + 1 + len(data) + 2048
-
-
-def test_a_streaming_zip_draws_the_members_it_drains() -> None:
-    """A bit-3 member nobody reads is decoded as far as the pass needs (the start a
-    link target could be), and the scan finds the rest: that decode is drawn."""
-    data = _zip_bit3()
-    budget = _Nest()
-    with _open_pipe(data, budget) as reader:
-        assert _read_last(reader, "m3.bin") == b"\3" * _MEMBER
-    drained = budget.decoded_bytes - _MEMBER
-    assert drained > 0
-    budget = _Nest(max_decoded_bytes=_MEMBER + drained - 1)
-    with (
-        _open_pipe(data, budget) as reader,
-        pytest.raises(ResourceLimitError, match="Nest limit reached"),
-    ):
-        _read_last(reader, "m3.bin")
-
-
-def test_a_streaming_zip_member_read_is_drawn_once() -> None:
-    budget = _Nest()
-    with _open_pipe(_zip_bit3(), budget) as reader:
-        for _member, stream in reader.stream_members():
-            assert stream is not None
-            assert len(stream.read()) == _MEMBER
-    assert budget.decoded_bytes == 4 * _MEMBER
-
-
-def _open_pipe(data: bytes, budget: _Nest) -> archivey.ArchiveReader:
-
-    return budget.open(NonSeekableBytesIO(data), pipe=True)
 
 
 @requires("archivey_package_formats")
@@ -1545,11 +1515,18 @@ def _random_members(rng: random.Random) -> dict[str, bytes]:
     return data | {"zeros.bin": _payload(sizes[2], 50)}
 
 
+_PACKED_KINDS = ("tar", "tar.gz", "tar.bz2", "deflate-zip", "bzip2-zip", "stored-zip")
+
+
 def _packed(kind: str, files: dict[str, bytes]) -> bytes:
     if kind == "stored-zip":
         return _stored_zip(files)
+    if kind == "tar":
+        return _tar_of(files)
     if kind == "tar.gz":
         return gzip.compress(_tar_of(files), mtime=0)
+    if kind == "tar.bz2":
+        return bz2.compress(_tar_of(files))
     buf = io.BytesIO()
     method = {"deflate-zip": zipfile.ZIP_DEFLATED, "bzip2-zip": zipfile.ZIP_BZIP2}
     with zipfile.ZipFile(buf, "w", method[kind]) as zf:
@@ -1575,9 +1552,22 @@ def _read_in_parts(
     assert seen == list(files)
 
 
-@pytest.mark.parametrize("kind", ["tar.gz", "deflate-zip", "bzip2-zip", "stored-zip"])
-@pytest.mark.parametrize("pipe", [False, True], ids=["seekable", "pipe"])
-@pytest.mark.parametrize("nested", [False, True], ids=["alone", "nested"])
+@pytest.mark.parametrize(
+    ("kind", "pipe", "nested"),
+    [
+        pytest.param(
+            kind,
+            pipe,
+            nested,
+            id=f"{'nested' if nested else 'alone'}-{'pipe' if pipe else 'seekable'}-{kind}",
+        )
+        for nested in (False, True)
+        for pipe in (False, True)
+        for kind in _PACKED_KINDS
+        # A nested archive is read from its member's stream, which cannot seek.
+        if not kind.endswith("zip") or not (pipe or nested)
+    ],
+)
 def test_a_cap_changes_no_read_that_stays_under_it(
     kind: str, pipe: bool, nested: bool
 ) -> None:
@@ -1602,7 +1592,7 @@ def test_a_cap_changes_no_read_that_stays_under_it(
                     _read_in_parts(inner, files, rng)
 
 
-@pytest.mark.parametrize("kind", ["tar.gz", "deflate-zip"])
+@pytest.mark.parametrize("kind", ["tar.gz", "tar.bz2"])
 def test_a_nest_on_a_pipe_passes_its_cap_by_at_most_one_step(kind: str) -> None:
 
     blob = _packed(kind, {"big.bin": random.Random(5).randbytes(3_000_000)})

@@ -46,7 +46,6 @@ from tests.conftest import (
     requires,
     requires_for,
     requires_zstd,
-    unrar_reads_from_pipes,
 )
 from tests.corruption_util import raises_corruption_not_truncation
 from tests.sample_archives import (
@@ -1029,13 +1028,9 @@ def _nested_params() -> list:
     return params
 
 
-# Formats open_archive() reads from a non-seekable source (streaming=True only); RAR
-# with RARLAB unrar 7.00 or later.
-_STREAMS_FROM_PIPE = (
-    frozenset(k for k in FORMAT_KEYS if k.startswith("tar"))
-    | {"zip"}
-    | set(_BY_ID["single-file"].formats)
-    | ({"rar"} if unrar_reads_from_pipes() else set())
+# Formats open_archive() reads from a non-seekable source (streaming=True only).
+_STREAMS_FROM_PIPE = frozenset(k for k in FORMAT_KEYS if k.startswith("tar")) | set(
+    _BY_ID["single-file"].formats
 )
 
 

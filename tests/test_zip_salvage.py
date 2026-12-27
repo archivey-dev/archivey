@@ -3,14 +3,13 @@ directory leaves out, and the ones past damage the default's walk stops at."""
 
 from __future__ import annotations
 
-import gzip
 import io
 import random
 import struct
 import warnings
 import zipfile
 import zlib
-from collections.abc import Iterable, Iterator
+from collections.abc import Iterable
 from dataclasses import replace
 
 import pytest
@@ -19,8 +18,6 @@ from archivey import (
     ArchiveFormat,
     ArchiveMember,
     ArchiveyConfig,
-    ContainerFormat,
-    StreamFormat,
     open_archive,
 )
 from archivey.config import ListingLimits, SalvageLimits
@@ -29,22 +26,12 @@ from archivey.diagnostics import (
     DiagnosticCode,
     RegionSkippedContext,
     SalvageScanContext,
-    SalvageUnavailableContext,
 )
 from archivey.exceptions import (
     ArchiveyError,
     CorruptionError,
     ResourceLimitError,
     TruncatedError,
-)
-from archivey.formats import (
-    ForwardStream,
-    Magic,
-    MemberSpan,
-    ReaderContext,
-    SequentialFormatHandler,
-    SequentialReader,
-    register_format,
 )
 from archivey.internal.backends.zip.local_walk import LocalEntry
 from archivey.internal.backends.zip.reader import ZipReader
@@ -53,11 +40,9 @@ from archivey.internal.backends.zip.salvage import (
     _PaidRanges,
     unclaimed,
 )
-from archivey.internal.format_adapter import registration_scope
 from archivey.internal.salvage import QuietSalvageState, requesting_salvage
 from archivey.internal.source import ArchiveSource
 from tests.salvage_util import SALVAGE
-from tests.test_format_api_nested import BoxesHandler, _boxes
 
 HIDDEN = DiagnosticCode.MEMBER_HIDDEN
 SCAN = DiagnosticCode.MEMBER_FOUND_BY_SCAN
@@ -624,67 +609,6 @@ def test_damage_anywhere_only_adds_members(method: int, descriptors: bool) -> No
                 assert got in contents
                 more += 1
     assert more
-
-
-def test_a_zip_archivey_opens_inside_another_archive_salvages() -> None:
-    inner = _without_entry(_make(_FILES), "c.txt")
-    seen: list[Diagnostic] = []
-    with registration_scope():
-        register_format(BoxesHandler)
-        with open_archive(
-            io.BytesIO(_boxes((b"Z", inner))),
-            config=SALVAGE,
-            on_diagnostic=seen.append,
-        ) as reader:
-            members = reader.members()
-            assert [m.name for m in members] == [f"0/{name}" for name in _FILES]
-            assert [reader.read(m) for m in members] == list(_FILES.values())
-    assert [d.code for d in seen if d.code.group.name == "SALVAGE"].count(HIDDEN) == 1
-
-
-class _GzBoxReader(SequentialReader):
-    """``GZBOX``, then a gzip stream that holds an 8-digit length and a ZIP."""
-
-    def __init__(self, context: ReaderContext) -> None:
-        self._context = context
-
-    def walk(self, stream: ForwardStream) -> Iterator[MemberSpan]:
-        stream.skip(5)
-        decoded = stream.decompress(StreamFormat.GZIP)
-        inner = decoded.take(int(decoded.read_exact(8)))
-        yield from self._context.open_nested(inner, ArchiveFormat.ZIP)
-
-
-class _GzBoxHandler(SequentialFormatHandler):
-    format = ArchiveFormat(ContainerFormat("gzbox"), StreamFormat.UNCOMPRESSED)
-    extensions = (".gzbox",)
-    magic = (Magic(0, b"GZBOX"),)
-
-    def open_sequential(self, context: ReaderContext) -> _GzBoxReader:
-        return _GzBoxReader(context)
-
-
-def test_a_zip_read_forward_only_records_that_salvage_cannot_run() -> None:
-    """An inner ZIP in a decoded stream is read forward only (``ZipForwardReader``),
-    where the search cannot run: ``SALVAGE_UNAVAILABLE``, recorded once however often
-    the inner archive is built again to reach a member's data."""
-    inner = _without_entry(_make(_FILES), "c.txt")
-    data = b"GZBOX" + gzip.compress(b"%08d" % len(inner) + inner)
-    seen: list[Diagnostic] = []
-    with registration_scope():
-        register_format(_GzBoxHandler)
-        with open_archive(
-            io.BytesIO(data), config=SALVAGE, on_diagnostic=seen.append
-        ) as reader:
-            [member] = [m for m in reader.members() if m.name == "a.txt"]
-            assert reader.read(member) == _FILES["a.txt"]
-    reasons = [
-        d.context.reason
-        for d in seen
-        if isinstance(d.context, SalvageUnavailableContext)
-        and d.context.format == "ZIP"
-    ]
-    assert reasons == ["forward_only_reader"]
 
 
 def test_unclaimed() -> None:

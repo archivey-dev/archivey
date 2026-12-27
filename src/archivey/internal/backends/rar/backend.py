@@ -62,12 +62,12 @@ class RarReadBackend(ReadBackend):
     SFX_PARSER_SCANS = True
     SUPPORTS_PASSWORD = True
     USES_ENCODING = True  # for RAR 1.5-4 names stored as 8-bit bytes
-    # Salvage mode searches past damage for the next header (``rar.search``). It
-    # needs a seekable source: ``RarForwardReader`` (an archive inside another one)
-    # records SALVAGE_UNAVAILABLE instead.
+    # Salvage mode searches past damage for the next header (``rar.search``).
     SUPPORTS_SALVAGE = True
-    # Read front to back by ``RarForwardReader``, with RARLAB unrar 7.00 or later.
-    SUPPORTS_STREAMING_NON_SEEKABLE = True
+    SUPPORTS_STREAMING_NON_SEEKABLE = False
+    NON_SEEKABLE_REASON = (
+        "archivey reads its headers first and then goes back for the data"
+    )
     OPTIONAL_DEPENDENCY = None
 
     @classmethod
@@ -105,17 +105,7 @@ class RarReadBackend(ReadBackend):
         from archivey.internal.backends.rar.reader import RarReader
 
         del format
-        reader_cls: type[RarReader] = RarReader
-        if not source.seekable():
-            # Only open_pipe() gets here with such a source (open_archive refuses
-            # one in every other mode). Imported here, as the reader is above: only a
-            # pipe needs it.
-            from archivey.internal.backends.rar.forward_reader import (
-                RarForwardReader,
-            )
-
-            reader_cls = RarForwardReader
-        return reader_cls(
+        return RarReader(
             source,
             streaming,
             passwords,

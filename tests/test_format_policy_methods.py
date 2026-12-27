@@ -154,16 +154,14 @@ def test_an_excluded_member_lists_but_does_not_open() -> None:
 
 @pytest.mark.usefixtures("no_legacy_decoders")
 @pytest.mark.parametrize("descriptor", [False, True], ids=["sizes", "descriptor"])
-@pytest.mark.parametrize("pipe", [False, True], ids=["file", "pipe"])
 def test_a_data_pass_refuses_an_excluded_member_without_decoding_it(
-    pipe: bool, descriptor: bool
+    descriptor: bool,
 ) -> None:
-    """A pass hands out a stream that raises the refusal; from a pipe, the walk skips
-    the member's data undecoded, data descriptor or not."""
+    """A pass hands out a stream that raises the refusal, data descriptor or not."""
     data = _legacy_zip(descriptor=descriptor)
-    source = NonSeekableBytesIO(data) if pipe else io.BytesIO(data)
+    source = io.BytesIO(data)
     seen: dict[str, bytes | str] = {}
-    with open_archive(source, config=_NO_LEGACY, pipe=pipe) as reader:
+    with open_archive(source, config=_NO_LEGACY) as reader:
         for member, stream in reader.stream_members():
             assert stream is not None
             try:

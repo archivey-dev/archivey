@@ -2,7 +2,8 @@
 
 A seed that raises outside ``ArchiveyError`` would fail every fuzz run on its
 first iteration. These tests are that check, plus the paths the new targets
-exist to reach: an SFX payload, a ZIP pipe, a UDIF refusal, a filter decode.
+exist to reach: an SFX payload, a ZIP with no directory, a UDIF refusal, a filter
+decode.
 """
 
 from __future__ import annotations
