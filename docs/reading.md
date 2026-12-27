@@ -232,6 +232,10 @@ goes to the system's temporary directory, which can be in memory on some systems
 when you close the reader. An archive that archivey doesn't recognise from its start is copied as
 well, because a DMG, for example, has its marker at the end.
 
+A DMG can also start like a `.bz2` or `.xz` file. So when `archivey-dmg` is installed, a single file
+compressed with bzip2 or xz is copied too, but a `.tar.bz2` or `.tar.xz` is not. To read such a file
+as it arrives, name its format: `format=ArchiveFormat.XZ`.
+
 [`on_source_read`](#showing-progress) reports the reads of the pipe, so with a copy it runs only
 while `open_pipe` makes it. The reads of the copy aren't reported. To stop an extraction after that,
 raise an exception from `on_progress`, and to stop a loop, leave it.

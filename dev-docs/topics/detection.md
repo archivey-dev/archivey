@@ -661,8 +661,9 @@ the source.
 Detection never spools a pipe to a temporary file. The library makes a temporary copy in
 two cases, both bounded by `SpoolLimits.max_bytes` and made after detection: RAR's, for
 `unrar` and `unar`, and the whole archive under `open_pipe(allow_temp_copy=True)`. The
-second is also made when detection over the pipe names no format, and the open then
-detects again over the whole file, because a DMG's marker is at its end.
+second is also made when detection over the pipe names no format, or one in a trailer's
+`preempts` (bzip2, xz), and the open then detects again over the whole file, because a
+DMG's marker is at its end.
 
 ## 5. Sharp edges
 
