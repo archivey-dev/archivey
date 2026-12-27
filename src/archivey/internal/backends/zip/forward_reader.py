@@ -759,9 +759,9 @@ class _PassData:
         note_limit: bool = True,
     ) -> BinaryIO:
         """``source`` (the member's data, decrypted) through its codec. A sized,
-        unencrypted deflate member of at most ``SMALL_MEMBER_MAX`` bytes is inflated
-        whole by ``inflate_whole`` instead, and anything it doubts is replayed into
-        the codec.
+        unencrypted deflate member of at most ``SMALL_MEMBER_MAX`` bytes (and at most
+        ``DEFLATE_GROWTH`` more of stored data) is inflated whole by ``inflate_whole``
+        instead, and anything it doubts is replayed into the codec.
 
         ``keyed``: ZipCrypto decrypted the codec's settings, so settings a wrong key
         could produce read as corruption, and a decoder limit they trip may be a

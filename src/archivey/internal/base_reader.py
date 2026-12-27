@@ -6475,7 +6475,8 @@ class BaseArchiveReader(ArchiveReader):
         whose member streams carry a layer the step has no place for: seekable
         streams, measurement counters, a cap on decoded bytes, archives in archives,
         an excluded method or package, and partial data on every error. So is a
-        remote source, which plans its requests from the ordinary open's hints.
+        remote source, which plans its requests from the ordinary open's hints (a ZIP
+        gives the same hint when its open reads a member whole).
         """
         config = self._config
         return (

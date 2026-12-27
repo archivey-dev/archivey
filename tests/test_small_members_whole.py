@@ -587,6 +587,10 @@ def test_a_stream_of_a_closed_reader_or_a_past_member_refuses(
 def test_the_stream_does_what_the_ordinary_one_does_after_a_whole_read(
     kind: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    # Reading a stream by lines is slow, so "large" is small, and over a lower limit.
+    data = _archive(kind, {**_FILES, "large": random.Random(8).randbytes(5_000)})
+    monkeypatch.setattr(BaseArchiveReader, "_SMALL_MEMBER_SIZE", 4096)
+
     def outcome() -> list[object]:
         seen: list[object] = []
         calls: list[Callable[[ArchiveStreamImpl], object]] = [
@@ -604,7 +608,7 @@ def test_the_stream_does_what_the_ordinary_one_does_after_a_whole_read(
         ]
         for before in (False, True):
             for call in calls:
-                with open_archive(io.BytesIO(_archive(kind))) as ar:
+                with open_archive(io.BytesIO(data)) as ar:
                     for _, stream in ar.stream_members():
                         assert isinstance(stream, ArchiveStreamImpl)
                         if before:
@@ -614,7 +618,9 @@ def test_the_stream_does_what_the_ordinary_one_does_after_a_whole_read(
                         seen.append(_attempt(stream.read))
         return seen
 
+    served = _served(monkeypatch)
     fast = [str(seen).replace("StreamImpl", "Stream") for seen in outcome()]
+    assert served and "large" not in served
     with monkeypatch.context() as m:
         _without(m)
         general = [str(seen).replace("StreamImpl", "Stream") for seen in outcome()]

@@ -5293,6 +5293,17 @@ class ZipReader(BaseArchiveReader):
 
     @functools.cached_property
     def _opens_small_members_whole(self) -> bool:
+        """Whether ``_open_member`` may read a small member in one step.
+
+        Only the backend's part of what :attr:`_reads_small_members_whole` asks. The
+        rest of that is about reads that build no stream, and here the bytes go into an
+        ordinary member stream: its verifier, ratio guard, counters and limits apply.
+        ``_open_member`` checks the seek demand itself, and
+        :meth:`_unverified_small_member` announces its span to a remote source.
+
+        Decided once: it depends on what the listing found, and every member opens
+        after that (:meth:`_data_bounds`).
+        """
         return self._small_members_supported()
 
     @override
