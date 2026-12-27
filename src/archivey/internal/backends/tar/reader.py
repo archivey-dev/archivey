@@ -3687,21 +3687,17 @@ class TarReader(BaseArchiveReader):
             or span.data_offset + size > self._plain_source_size
         ):
             return None
-        try:
-            if self._walk_done:
-                with self._io_guard():
-                    self._stream.seek(span.data_offset)
-                    data = self._stream.read(size)
-            else:
-                # A pass that reads through the walk, which stands at the data.
-                with self._walk_lock:
-                    at_data = self._walker.open_data(span)
-                    if not at_data.in_place():
-                        return None
-                    data = at_data.read(size)
-        except (ArchiveyError, EOFError, ValueError):
-            # A closed or changed source: the ordinary read words the error.
-            return None
+        if self._walk_done:
+            with self._io_guard():
+                self._stream.seek(span.data_offset)
+                data = self._stream.read(size)
+        else:
+            # A pass that reads through the walk, which stands at the data.
+            with self._walk_lock:
+                at_data = self._walker.open_data(span)
+                if not at_data.in_place():
+                    return None
+                data = at_data.read(size)
         return data if len(data) == size else None
 
     def _track_member_level(self, member: ArchiveMember) -> None:

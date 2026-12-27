@@ -6450,6 +6450,9 @@ class BaseArchiveReader(ArchiveReader):
         make, and returns the bytes only when all of them pass and the ordinary path
         would report nothing. On any doubt it returns ``None``, so results, errors and
         diagnostics are always the ordinary path's. It emits nothing itself.
+
+        An error a read of the source raises is no doubt: it is raised as it is, and
+        the caller translates it (:meth:`_whole_small_member`).
         """
         return None
 
@@ -6521,10 +6524,18 @@ class BaseArchiveReader(ArchiveReader):
         scope = self._small_member_scope
         stack = self._diagnostics_collector.scope_stack()
         stack.append(scope)
+        data: bytes | None = None
+        failed: Exception | None = None
         try:
             data = self._small_member_data(member)
+        except Exception as exc:  # noqa: BLE001 - re-raised below, translated
+            failed = exc
         finally:
             leave_scope(stack, scope)
+        if failed is not None and self._state.lifecycle is LifecycleState.OPEN:
+            # The source failed, which is no doubt about the data: reading again could
+            # hide it. A pass's stream stays as it was, so its next read tries again.
+            self._raise_translated(failed, member.name)
         if data is None:
             return None
         if hold_to_ratio:
@@ -6566,8 +6577,7 @@ class BaseArchiveReader(ArchiveReader):
     ) -> bytes | None:
         """:meth:`read` in one step, or ``None`` for ``read`` to open the member: it is
         not a small file or is over ``max_bytes``, the listing has not run or ended on
-        damage, another call or
-        stream is in the way, or the data is in doubt."""
+        damage, another call or stream is in the way, or the data is in doubt."""
         if (
             self._materialized is None
             or self._walk_error is not None
