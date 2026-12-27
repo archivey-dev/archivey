@@ -1354,6 +1354,10 @@ def test_a_directory_reparse_point_with_no_data_stays_a_link(tmp_path: Path) -> 
         assert member.type is MemberType.SYMLINK
         assert member.link_target is None
         assert _unavailable_reasons(opened) == ["reparse_data_absent"]
+        report = opened.verify_all()
+        # Nothing is missing that the archive had, so the link is no sign of damage.
+        assert report.ok
+        assert report.damage == ()
 
 
 def test_the_reparse_bit_is_read_only_from_a_dos_creator(tmp_path: Path) -> None:
