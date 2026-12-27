@@ -53,3 +53,14 @@ format: `open_pipe(allow_temp_copy=True)` copies an archive whose format needs t
 to a temporary file, within `SpoolLimits.max_bytes`, and reads that. It is off by
 default, so the decision still holds: archivey makes no copy that the caller did not
 allow.
+
+## Update (2026-12-27)
+
+The maintainer took back the part about ZIP before 0.8.0 shipped. Tools that write a ZIP
+to a network stream are common, and the other Python library that reads one that way is
+no better, so users would have had nowhere to go. `open_pipe()` reads a ZIP as it
+arrives, and what only the index decides raises in the loop instead of holding a
+provisional value. One function serves every format that can be read from a pipe, so a
+caller has one path. A separate function for ZIP, an `UNKNOWN` member type (`is_file`
+would then be `False` for every file) and provisional names were considered and not
+taken. RAR stays refused.

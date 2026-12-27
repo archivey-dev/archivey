@@ -10,6 +10,7 @@ from archivey import ForwardArchiveReader, detect_format, open_archive, open_pip
 from archivey.cli.common import (
     is_read_once,
     read_once_refusal,
+    refuse_incomplete_members,
     require_archive,
     source_read,
     stdin_can_seek,
@@ -144,11 +145,13 @@ def run_info(
         try:
             opened: ForwardArchiveReader
             if pipe:
-                opened = open_pipe(
-                    source,
-                    password=pwd,
-                    config=config,
-                    on_source_read=source_read(progress),
+                opened = refuse_incomplete_members(
+                    open_pipe(
+                        source,
+                        password=pwd,
+                        config=config,
+                        on_source_read=source_read(progress),
+                    )
                 )
             else:
                 opened = open_archive(

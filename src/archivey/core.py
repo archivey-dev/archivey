@@ -646,6 +646,21 @@ def open_pipe(
 
     For a ``socket.socket``, pass its file object: ``makefile("rb")``.
 
+    **Test your code on a ZIP.** A ZIP says only at its end what its members are. So in
+    the loop over a ZIP, ``member.type``, ``is_file``, ``is_dir``, ``is_link``,
+    ``mode``, ``comment`` and the other fields its index decides raise
+    ``ArchiveyUsageError``, and ``extract_all()`` raises ``StreamNotSeekableError``.
+    Code that passes on a TAR can fail on a ZIP, and it then fails on every ZIP that has
+    a member, so one test shows it.
+
+    One mistake raises nothing: code that uses only a member's name and data gets a
+    symlink as a small file that holds the link's target. When the loop ends, the
+    members it gave are filled in, and ``member.is_link`` says which those were. And a
+    member is confirmed only when the loop ends without an error: the content of an
+    uncompressed member can be made to look like a further member, which the ZIP's index
+    then contradicts. ``allow_temp_copy=True`` avoids all of this: a ZIP is then copied,
+    and its members are complete in the loop.
+
     The source is read once, front to back, from its current position to its end, and
     never seeks. Archivey does not copy the whole of it to disk or memory to make up for
     that. A source that could seek (a path, an open file, a ``BytesIO``) is read the
@@ -656,18 +671,18 @@ def open_pipe(
     The reader makes one pass over the members, like ``open_archive(streaming=True)``:
     use ``stream_members()``, iteration or ``extract_all()``.
 
-    **Formats that need to seek.** A TAR and some others can be read this way as they
-    are (user docs, "Reading from a pipe"). A ZIP, RAR, 7z or ISO cannot, and raises
+    **Formats that need to seek.** A TAR, a ZIP and some others can be read this way as
+    they are (user docs, "Reading from a pipe"). A RAR, 7z or ISO cannot, and raises
     ``StreamNotSeekableError``. ``allow_temp_copy=True`` reads those too: archivey
     copies the archive to a temporary file and reads that, so one call reads every
-    format. Then nothing is read from the archive until all of it has arrived. A format
-    that needs no copy is still read as it arrives. An archive archivey does not
-    recognise from its start is copied as well, because some formats, such as DMG, are
-    recognised only at their end. So are ``.bz2`` and ``.xz`` files (not ``.tar.bz2`` or
-    ``.tar.xz``), since a disk image can start like one: pass ``format=`` to read such a
-    file as it arrives. ``on_source_read`` reports the reads of the source, so with a
-    copy it runs only while the copy is made: raising there cannot stop a read of the
-    members.
+    format. Then nothing is read from the archive until all of it has arrived. A ZIP is
+    copied as well. A format that needs no copy is still read as it arrives. An archive
+    archivey does not recognise from its start is copied as well, because some formats,
+    such as DMG, are recognised only at their end. So are ``.bz2`` and ``.xz`` files
+    (not ``.tar.bz2`` or ``.tar.xz``), since a disk image can start like one: pass
+    ``format=`` to read such a file as it arrives. ``on_source_read`` reports the reads
+    of the source, so with a copy it runs only while the copy is made: raising there
+    cannot stop a read of the members.
 
     The copy goes to the platform's temporary directory (``tempfile.gettempdir()``) and
     is removed when the reader closes. An archive larger than
@@ -679,8 +694,8 @@ def open_pipe(
     Raises what :func:`~archivey.open_archive` raises, except:
 
         StreamNotSeekableError: The format cannot be read as a pipe: one whose
-            ``format_availability(format).required_source`` is ``SEEKABLE``, such as ZIP,
-            RAR, 7z or ISO. ``allow_temp_copy=True`` reads it from a copy instead.
+            ``format_availability(format).required_source`` is ``SEEKABLE``, such as RAR,
+            7z or ISO. ``allow_temp_copy=True`` reads it from a copy instead.
         ResourceLimitError: Also when ``allow_temp_copy=True`` and the archive is larger
             than ``SpoolLimits.max_bytes``.
         ArchiveyUsageError: Also for a directory, for a volume set (one stream cannot
@@ -937,7 +952,8 @@ def _copy_if_it_must_seek(
     config: ArchiveyConfig,
 ) -> ResolvedSource:
     """For ``open_pipe(allow_temp_copy=True)``: when the format cannot be read from the
-    pipe, copy it to a temporary file, put that in ``slot`` and return it.
+    pipe, or is a ZIP, whose members would be incomplete, copy it to a temporary file,
+    put that in ``slot`` and return it.
 
     The format is found here only to decide that: what this detection reports goes
     nowhere, and the open detects again, over the pipe (which replays what detection
@@ -969,7 +985,9 @@ def _copy_if_it_must_seek(
         if not may_be_another:
             replacement = config.formats._replacement_for(found)
             _refuse_unopenable_format(config, decision, slot.current, replacement)
-            if not _needs_seek(found, replacement):
+            if not _needs_seek(found, replacement) and _pipe_members_complete(
+                found, replacement
+            ):
                 return resolved
             # Raises when the package that reads the format is missing.
             get_registry().reader_for_format(
@@ -990,6 +1008,18 @@ def _needs_seek(format: ArchiveFormat, replacement: type[FormatHandler] | None) 
     if replacement is not None:
         return not replacement_backend(replacement).SUPPORTS_STREAMING_NON_SEEKABLE
     return get_registry().needs_seekable_source(format)
+
+
+def _pipe_members_complete(
+    format: ArchiveFormat, replacement: type[FormatHandler] | None
+) -> bool:
+    """Whether a pass over a pipe hands out members of ``format`` with every field."""
+    backend_cls = (
+        replacement_backend(replacement)
+        if replacement is not None
+        else get_registry().registered_reader(format)
+    )
+    return backend_cls is None or backend_cls.PIPE_MEMBERS_COMPLETE
 
 
 def _check_open_arguments(
