@@ -436,7 +436,7 @@ need `[recommended]`. Where a call takes a format, use `archivey_package_formats
 - **Listing** comes from the header alone, so nothing is decompressed until you read a member.
   Members are named as `rpm2cpio | cpio -i` extracts them: `usr/bin/tool` for `/usr/bin/tool`.
   The exception is a package built before rpm 4.12 (CentOS 7 and older): its header doesn't say
-  how the payload is ordered, so listing it decompresses it.
+  how the payload is ordered, so listing it reads the whole payload.
 - **Reading:** one compression stream holds every file. Members are listed in the order the
   payload stores them, so `stream_members()` and `extract_all()` read it once, front to back;
   opening members out of order decodes the files before them again.

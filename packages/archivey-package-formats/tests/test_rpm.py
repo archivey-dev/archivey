@@ -1879,6 +1879,86 @@ def test_a_set_that_only_the_cpio_inodes_tell() -> None:
         assert reader.verify_all().ok
 
 
+@pytest.mark.parametrize("version", [b"4.4.2", b"4.16.1"])
+@pytest.mark.parametrize("other", [b"alpha!!!", b"alpha"], ids=["size", "digest"])
+def test_a_link_the_header_describes_as_another_file_is_damage(
+    version: bytes, other: bytes
+) -> None:
+    """Nothing checks a link's own size and digest, so its set must agree on both."""
+    files = [_F(b"/a", data=other, inode=7), _F(b"/b", data=b"bravo", inode=7)]
+    data = _build(_Package(files, extra_tags={1064: (_STRING, version)}))
+    match = "hard link '/a' has another"
+    with _open(data) as reader, pytest.raises(CorruptionError, match=match):
+        reader.members()
+
+
+def test_a_set_that_only_the_cpio_inodes_tell_must_agree_too() -> None:
+    files = [
+        _F(b"/a", data=b"alpha!!!", entry_inode=9),
+        _F(b"/b", data=b"bravo", entry_inode=9),
+    ]
+    data = _build(_Package(files, drop_tags=(1095, 1096, 1124, 1125)))
+    match = "hard link '/a' has another"
+    with _open(data) as reader, pytest.raises(CorruptionError, match=match):
+        reader.members()
+
+
+def test_the_cpio_inodes_tell_no_set_when_the_header_has_its_own() -> None:
+    """The header lists two files; the payload alone cannot make one a link."""
+    files = [
+        _F(b"/a", data=b"bravo", entry_inode=9),
+        _F(b"/b", data=b"bravo", entry_inode=9),
+    ]
+    data = _build(_Package(files, extra_tags={1064: (_STRING, b"4.4.2")}))
+    with (
+        pytest.raises(CorruptionError, match="'/a' gives 0 bytes"),
+        _open(data) as reader,
+    ):
+        reader.members()
+
+
+@pytest.mark.parametrize(
+    ("version", "listed", "read"), [(b"4.4.2", 3, 3), (b"4.16.1", 0, 1)]
+)
+def test_when_an_unknown_digest_algorithm_is_reported(
+    version: bytes, listed: int, read: int
+) -> None:
+    """At the read of the bytes, which in an old package is the listing."""
+    files = [_F(b"/a", data=b"alpha"), _F(b"/b", data=b"bravo"), _F(b"/c", data=b"c")]
+    tags: dict[int, tuple[int, object]] = {
+        1064: (_STRING, version),
+        5011: (_INT32, [99]),
+    }
+
+    def reports(reader: archivey.ArchiveReader) -> int:
+        return reader.diagnostics.counts.get(DiagnosticCode.DIGEST_UNVERIFIABLE, 0)
+
+    with _open(_build(_Package(files, extra_tags=tags))) as reader:
+        reader.members()
+        assert reports(reader) == listed
+        assert reader.read("a") == b"alpha"
+        assert reports(reader) == read
+
+
+@pytest.mark.parametrize(
+    ("compressor", "cost"),
+    [
+        (b"gzip", ListingCost.REQUIRES_DECOMPRESSION),
+        (None, ListingCost.REQUIRES_SCANNING),
+    ],
+)
+def test_the_listing_cost_of_an_old_package(
+    compressor: bytes | None, cost: ListingCost
+) -> None:
+    package = _Package(
+        [_F(b"/a", data=b"alpha")],
+        compressor=compressor,
+        extra_tags={1064: (_STRING, b"4.4.2")},
+    )
+    with _open(_build(package)) as reader:
+        assert reader.info.cost.listing_cost is cost
+
+
 def test_a_link_stored_after_its_data_in_an_old_package() -> None:
     package = _Package(_old_tree(), order=[2, 0, 1, 3, 4], **_OLD["rpm-4.11"])
     with _open(_build(package)) as reader:

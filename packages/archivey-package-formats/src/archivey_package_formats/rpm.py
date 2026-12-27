@@ -450,6 +450,8 @@ class _Package:
     users: list[bytes] | None
     groups: list[bytes] | None
     targets: list[bytes] | None
+    # Whether the header stores the inode numbers that tell its hard-link sets.
+    has_inodes: bool
     # The payload offset of the first CPIO entry: CPIO pads to 4 bytes from there.
     base: int = 0
     # The files that are not ghosts, by index, in the order rpm writes their entries.
@@ -505,7 +507,7 @@ class RpmReader(SequentialReader):
         # rpm writes the payload in, so a pass reads it forward. An earlier link of a
         # hard-link set waits for the set's last file, which carries the data: a link
         # names an earlier member.
-        held: dict[int, list[ArchiveMember]] = {}
+        held: dict[int, list[tuple[_File, ArchiveMember]]] = {}
         files = package.files
         for index in package.order:
             file = files[index]
@@ -515,7 +517,7 @@ class RpmReader(SequentialReader):
                 continue
             if file.links and file.links[-1] != file.index:
                 self._context.hold(member, reason=_HELD)
-                held.setdefault(file.links[-1], []).append(member)
+                held.setdefault(file.links[-1], []).append((file, member))
                 continue
             yield MemberSpan(
                 member,
@@ -523,7 +525,7 @@ class RpmReader(SequentialReader):
                 data=_PayloadData(cursor, file, member),
             )
             for link in held.pop(file.index, []):
-                yield self._link(link, member)
+                yield self._link(package, link, (file, member))
 
     def _walk_payload(
         self, payload: ForwardStream, package: _Package, cursor: _Payload
@@ -538,8 +540,8 @@ class RpmReader(SequentialReader):
         """
         seen: set[int] = set()
         # Both by the set: its first file, or the CPIO entries' device and inode.
-        held: dict[int | bytes, list[ArchiveMember]] = {}
-        carriers: dict[int | bytes, ArchiveMember] = {}
+        held: dict[int | bytes, list[tuple[_File, ArchiveMember]]] = {}
+        carriers: dict[int | bytes, tuple[_File, ArchiveMember]] = {}
         while True:
             file, size, linked = self._next_entry(payload, package)
             if file is None:
@@ -557,22 +559,25 @@ class RpmReader(SequentialReader):
                 payload.skip(size)
                 yield MemberSpan(member)
                 continue
-            links = file.links[0] if file.links else linked
+            if package.has_inodes:
+                links = file.links[0] if file.links else None
+            else:
+                links = linked
             if links is not None and size == 0 and file.size:
                 if links in carriers:
-                    yield self._link(member, carriers[links])
+                    yield self._link(package, (file, member), carriers[links])
                 else:
                     self._context.hold(member, reason=_HELD)
-                    held.setdefault(links, []).append(member)
+                    held.setdefault(links, []).append((file, member))
                 continue
             if size != file.size:
                 raise _wrong_size(file, size, file.size)
             self._report_unchecked(package, file, member)
             yield MemberSpan(member, size, digests=self._digests(package, file))
             if links is not None:
-                carriers.setdefault(links, member)
+                carriers.setdefault(links, (file, member))
                 for link in held.pop(links, []):
-                    yield self._link(link, member)
+                    yield self._link(package, link, (file, member))
         for file in package.files:
             if file.index not in seen and not file.flags & RPMFILE_GHOST:
                 raise CorruptionError(
@@ -580,7 +585,7 @@ class RpmReader(SequentialReader):
                 )
         for waiting in held.values():
             raise CorruptionError(
-                f"RPM payload holds no data for {_shown(waiting[0].raw_name or b'')}"
+                f"RPM payload holds no data for {_shown(waiting[0][0].raw_name)}"
             )
 
     def _read_package(self, stream: ForwardStream) -> _Package:
@@ -636,6 +641,7 @@ class RpmReader(SequentialReader):
             _DIGESTS.get(algorithm),
             digests,
             *columns,
+            has_inodes=TAG_FILEINODES in header and TAG_FILEDEVICES in header,
         )
         if unread is not None or _order_is_known(header):
             package.order = _write_order(files)
@@ -913,8 +919,25 @@ class RpmReader(SequentialReader):
         return 0
 
     @staticmethod
-    def _link(member: ArchiveMember, data: ArchiveMember) -> MemberSpan:
-        """Turn ``member`` into a hard link to ``data``, the member with the bytes."""
+    def _link(
+        package: _Package,
+        link: tuple[_File, ArchiveMember],
+        carrier: tuple[_File, ArchiveMember],
+    ) -> MemberSpan:
+        """Turn the member of ``link`` into a hard link to that of ``carrier``, which has
+        the bytes. The header must describe one file in both: nothing checks a link's
+        own size and digest when it is read."""
+        file, member = link
+        data_file, data = carrier
+        digests = package.digests
+        if file.size != data_file.size or (
+            digests is not None
+            and digests[file.index].lower() != digests[data_file.index].lower()
+        ):
+            raise CorruptionError(
+                f"RPM hard link {_shown(file.raw_name)} has another size or digest in "
+                f"the header than {_shown(data_file.raw_name)}, which holds its data"
+            )
         member.type = MemberType.HARDLINK
         member.link_target = data.name
         member.size = None
@@ -926,7 +949,8 @@ class RpmReader(SequentialReader):
         """Report a read of a file whose stored digest is of an algorithm archivey
         does not have, so nothing checks its data. At the read, where XAR and Debian
         packages report at the listing: a package can hold thousands of files, and
-        nothing is unchecked until its bytes are read."""
+        nothing is unchecked until its bytes are read. A walk of the payload
+        (:meth:`_walk_payload`) reads them to list, so there it is at the listing."""
         if (
             package.digest_algorithm is not None
             or package.digests is None
