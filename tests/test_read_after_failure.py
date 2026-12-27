@@ -1728,6 +1728,51 @@ def test_an_interrupt_in_the_end_check_of_a_whole_read_does_not_lose_the_verdict
         assert cleared > 0, (cleared, refused)
 
 
+def test_an_interrupt_in_a_late_digest_check_leaves_it_owed_to_bounded_reads() -> None:
+    """A read that skipped bytes gives the length verdict and leaves the digest
+    waiting. A later bounded read brings the hashing frontier to the end, and an
+    interrupt stops its digest check. The verdict is still owed: a ``read(n)`` at the
+    end raises it, or refuses; none reports a clean end once every byte is hashed."""
+    data = _WHOLE_READ_DATA
+    size = len(data)
+    wrong: list[str] = []
+    judged = 0
+    for line in range(1, 100_000):
+        stream = _verifier_over_damage(io.BytesIO, sized=True, over_run=False)
+        with contextlib.closing(stream):
+            stream.read(10)
+            stream.seek(size - 10)
+            stream.read()
+            stream.seek(10)
+            interrupted = False
+            with _interrupt_in(verify, line) as ran:
+                try:
+                    stream.read(size - 10)
+                except _Interrupt:
+                    interrupted = True
+                except CorruptionError:
+                    pass  # the interrupt landed nowhere: the verdict
+            if ran[0] < line:
+                break
+            if not interrupted:
+                continue
+            try:
+                while stream.read(4096):
+                    pass
+            except CorruptionError:
+                judged += 1
+            except ArchiveyUsageError:
+                pass
+            else:
+                # The window that member-streams.md section 3 leaves open: the
+                # interrupt took the piece before the hashers saw it, so the digest
+                # waits for a seek back, as after any read that skipped bytes.
+                if cast("Any", stream)._verifier._hashed_to == size:
+                    wrong.append(f"line {line}: a clean end, every byte hashed")
+    assert not wrong, wrong
+    assert judged > 5, judged
+
+
 class _FailsOncePastTheEnd(io.BytesIO):
     """A source whose first read at ``fail_at`` raises ``OSError``."""
 

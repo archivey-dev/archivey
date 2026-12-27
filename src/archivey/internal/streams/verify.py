@@ -1475,7 +1475,11 @@ class MemberVerifier:
                 # At or past the declared size after the length verdict: the end, as
                 # read(-1) would find it. Reading the inner again would hand over the
                 # bytes of a broken ``bounded`` promise, or ask once more for an end
-                # the verdict already saw.
+                # the verdict already saw. A verdict the frontier still owes (a digest
+                # check an interrupt stopped) is given here, as ``_read_capped_all``
+                # gives it: no read reports the end before it.
+                if self._frontier_pending:
+                    return self._after_conclusion(b"", at_eof=True)
                 return b""
             want = n
             if self._expected_size is not None:
