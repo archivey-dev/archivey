@@ -638,6 +638,12 @@ class FileInfo(NamedTuple):
     modified: int | None
     file_type: bytes
     creator: bytes
+    record_flags: int
+
+
+# The catalog record flag of a directory hard link. A Finder alias to a folder has the
+# same type and creator without it, and is an ordinary file.
+_HAS_LINK_CHAIN = 0x0020
 
 
 def file_info(record: bytes) -> FileInfo:
@@ -653,6 +659,7 @@ def file_info(record: bytes) -> FileInfo:
         hfs_time(modified),
         record[48:52],
         record[52:56],
+        struct.unpack_from(">H", record, 2)[0],
     )
 
 
@@ -678,7 +685,11 @@ def file_kind(info: FileInfo) -> tuple[str, str | None]:
     says; then a non-zero BSD mode; with mode 0, the Finder type and creator."""
     if info.file_type == b"hlnk" and info.creator == b"hfs+":
         return FILE_LINK, None
-    if info.file_type == b"fdrp" and info.creator == b"MACS":
+    if (
+        info.file_type == b"fdrp"
+        and info.creator == b"MACS"
+        and info.record_flags & _HAS_LINK_CHAIN
+    ):
         return DIRECTORY_LINK, None
     kind = stat.S_IFMT(info.mode)
     if info.mode:
