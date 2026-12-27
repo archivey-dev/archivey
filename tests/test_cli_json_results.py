@@ -142,30 +142,45 @@ def test_a_dry_run_says_where_the_files_would_go(cwd: Path, two_tops: Path) -> N
     assert list(cwd.iterdir()) == []
 
 
+@pytest.mark.parametrize(
+    ("stored", "mine", "expected"),
+    [
+        pytest.param(
+            ["foo/a (1).txt", "foo/a.txt", "foo/b.txt", "foo/sub/c.txt"],
+            ["foo/a.txt", "foo/sub"],
+            ["foo/a (1).txt", "foo/a (2).txt", "foo/b.txt", "foo/sub (1)/c.txt"],
+            id="taken-names",
+        ),
+        # ``a`` takes the name ``a (1)``, and the archive's own ``a (1)`` then merges
+        # into it.
+        pytest.param(
+            ["foo/a/x.txt", "foo/a (1)/x.txt"],
+            ["foo/a"],
+            ["foo/a (1)/x.txt", "foo/a (1)/x (1).txt"],
+            id="merge-into-a-renamed-folder",
+        ),
+    ],
+)
 def test_a_dry_run_names_the_files_as_the_real_run_does(
-    cwd: Path, tmp_path: Path
+    cwd: Path, tmp_path: Path, stored: list[str], mine: list[str], expected: list[str]
 ) -> None:
-    """The archive's one folder merges into the user's own. The names it finds taken
-    there get a number, also when the archive holds that numbered name itself."""
+    """The archive's one folder merges into the user's own, whose files ``mine`` have
+    names it needs."""
     archive = tmp_path / "foo.tar"
-    names = ["foo/a (1).txt", "foo/a.txt", "foo/b.txt", "foo/sub/c.txt"]
     with tarfile.open(archive, "w") as tar:
-        for name in names:
+        for name in stored:
             info = tarfile.TarInfo(name)
             info.size = 3
             tar.addfile(info, io.BytesIO(b"abc"))
     (cwd / "foo").mkdir()
-    (cwd / "foo" / "a.txt").write_bytes(b"MINE")
-    (cwd / "foo" / "sub").write_bytes(b"MINE")
+    for name in mine:
+        (cwd / name).write_bytes(b"MINE")
 
     _, dry, dry_summary = _run("extract", "--json", "--dry-run", str(archive))
     _, real, real_summary = _run("extract", "--json", str(archive))
     paths = [member["path"] for member in real]
     assert [member["path"] for member in dry] == paths
-    assert paths == [
-        str(Path(p))
-        for p in ("foo/a (1).txt", "foo/a (2).txt", "foo/b.txt", "foo/sub (1)/c.txt")
-    ]
+    assert paths == [str(Path(p)) for p in expected]
     assert dry_summary is not None and real_summary is not None
     assert dry_summary["renamed"] == real_summary["renamed"] == 2
 

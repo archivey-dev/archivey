@@ -267,28 +267,46 @@ def _predict_merge(
     dest: Path,
     listing: Callable[[str], list[tuple[str, bool]]],
     moved: dict[str, Path],
+    landed: dict[Path, bool],
 ) -> int:
     """Record in ``moved`` where :func:`_merge_move` would put the entry ``name``, and
     return how many entries it would rename. For a merge that :func:`_first_clash`
     let through, so every collision is one ``rename`` resolves.
 
-    The same walk, in the same order, with nothing moved. A name that an earlier entry
-    would take is known only from ``moved``, not from the disk, and by its spelling: on
-    a case-insensitive filesystem another spelling of it counts as free."""
-    landed = moved.values()
-    if not os.path.lexists(dest) and dest not in landed:
-        moved[name] = dest
-        return 0
-    if is_dir and is_real_dir(dest):
-        moved[name] = dest
-        return sum(
-            _predict_merge(
-                f"{name}/{entry}", entry_is_dir, dest / entry, listing, moved
+    The same walk, in the same order, with nothing moved. ``landed`` stands for what
+    the disk would hold by then: each path an earlier entry took, and whether it is a
+    directory. It goes by spelling, so on a case-insensitive filesystem another
+    spelling of such a path counts as free."""
+    if dest in landed or os.path.lexists(dest):
+        if is_dir and landed.get(dest, is_real_dir(dest)):
+            moved[name] = dest
+            return sum(
+                _predict_merge(
+                    f"{name}/{entry}",
+                    entry_is_dir,
+                    dest / entry,
+                    listing,
+                    moved,
+                    landed,
+                )
+                for entry, entry_is_dir in listing(name)
             )
-            for entry, entry_is_dir in listing(name)
-        )
-    moved[name] = free_name(dest, is_dir=is_dir, taken=landed)
-    return 1
+        dest = free_name(dest, is_dir=is_dir, taken=landed)
+        renamed = 1
+    else:
+        renamed = 0
+    # The entry moves whole, so everything under it lands with it.
+    moved[name] = dest
+    pending = [(name, is_dir, dest)]
+    while pending:
+        inside, inside_is_dir, path = pending.pop()
+        landed[path] = inside_is_dir
+        if inside_is_dir:
+            pending.extend(
+                (f"{inside}/{entry}", entry_is_dir, path / entry)
+                for entry, entry_is_dir in listing(inside)
+            )
+    return renamed
 
 
 def _policy_resolves(overwrite: OverwritePolicy) -> bool:
@@ -795,7 +813,7 @@ def predict_hoist(
         # name is taken to the first free one. Such a rename gets no line of its own.
         moved = {}
         renamed = _predict_merge(
-            name, is_dir, dest, _recorded_listing(entries or ()), moved
+            name, is_dir, dest, _recorded_listing(entries or ()), moved, {}
         )
         dest = moved[name]
     label = f"{escape_path(dest)}{'/' if is_dir else ''}"
