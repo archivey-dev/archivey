@@ -7,6 +7,7 @@ import io
 import os
 import shutil
 import subprocess
+import sys
 import zipfile
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -446,3 +447,25 @@ def test_a_missing_compressor_costs_only_its_member(
                 archive.add_bytes("a", b"x", compression="zstd")
         archive.add_bytes("b", b"x")
     assert zipfile.ZipFile(io.BytesIO(out.getvalue())).namelist() == ["b"]
+
+
+@pytest.mark.skipif(
+    not sys.platform.startswith("linux"), reason="RLIMIT_AS is enforced on Linux"
+)
+def test_one_compressor_at_a_time() -> None:
+    """Each of LZMA's at level 9 takes 674 MB, so two don't fit under this limit."""
+    code = """
+import io, resource
+from archivey.writing import create_archive
+with open("/proc/self/statm") as f:
+    now = int(f.read().split()[0]) * resource.getpagesize()
+limit = now + (900 << 20)
+resource.setrlimit(resource.RLIMIT_AS, (limit, limit))
+with create_archive(io.BytesIO(), "zip", compression="lzma", level=9) as archive:
+    for name in "abc":
+        archive.add_bytes(name, b"data")
+"""
+    done = subprocess.run(
+        [sys.executable, "-c", code], capture_output=True, text=True, check=False
+    )
+    assert done.returncode == 0, done.stderr
