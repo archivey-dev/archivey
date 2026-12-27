@@ -11,6 +11,7 @@ from __future__ import annotations
 import gzip
 import io
 import random
+import shutil
 import struct
 import sys
 import tarfile
@@ -650,7 +651,12 @@ def test_a_folder_stream_whose_open_failed_stays_failed(
 def test_a_folder_reads_the_same_when_a_file_changes_after_the_listing(
     tmp_path: Path, change: Callable[[Path], object], monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    def outcome(root: Path) -> list[object]:
+    # One path for both runs, because the errors name it.
+    root = tmp_path / "folder"
+
+    def outcome() -> list[object]:
+        if root.exists():
+            shutil.rmtree(root)
         for name, data in _FILES.items():
             (root / name).parent.mkdir(parents=True, exist_ok=True)
             (root / name).write_bytes(data)
@@ -669,13 +675,13 @@ def test_a_folder_reads_the_same_when_a_file_changes_after_the_listing(
             for _, stream in ar.stream_members():
                 if stream is not None:
                     seen.append(_attempt(stream.read))
-        return [str(s).replace(str(root), "ROOT") for s in seen]
+        return seen
 
     served = _served(monkeypatch)
-    fast = outcome(tmp_path / "fast")
+    fast = outcome()
     assert "last" in served and "large" not in served
     _without(monkeypatch)
-    assert fast == outcome(tmp_path / "slow")
+    assert fast == outcome()
 
 
 def test_a_compressed_tar_is_left_to_the_ordinary_stream(
