@@ -134,8 +134,8 @@ raises `MemoryError`. [Exceptions](errors-and-diagnostics.md#exceptions)
 
 **Look at `archive.diagnostics`, or make diagnostics raise.** Some problems don't raise. A TAR cut
 off exactly between two members, for example, still lists the members before the cut and records
-`ARCHIVE_EOF_MARKER_MISSING`. Diagnostics are kept in `archive.diagnostics`, and most are logged
-as warnings. `DiagnosticPolicy.STRICT` makes them raise.
+`ARCHIVE_EOF_MARKER_MISSING`, which makes `verify_all().ok` false. Diagnostics are kept in
+`archive.diagnostics`, and most are logged as warnings. `DiagnosticPolicy.STRICT` makes them raise.
 [Diagnostics](errors-and-diagnostics.md#diagnostics)
 
 ## Limits

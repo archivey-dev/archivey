@@ -38,6 +38,7 @@ from archivey.diagnostics import (
     Diagnostic,
     DiagnosticCode,
     DiagnosticContext,
+    DiagnosticGroup,
     DiagnosticPolicy,
     DiagnosticSummary,
     OnDiagnostic,
@@ -406,6 +407,9 @@ class DiagnosticCollector:
         self._sequence = 0
         self._total_count = 0
         self._counts: Counter[DiagnosticCode] = Counter()
+        # The first diagnostic of each ``DAMAGE`` code the policy does not ignore. Kept
+        # apart from the retained ones, whose budget can run out (``first_damage``).
+        self._first_damage: dict[DiagnosticCode, Diagnostic] = {}
         self._retained: list[_RetainedEntry] = []
         self._slots_used = 0
         # Per thread: scopes, member-id offset, muted, replay, deferred raises, and
@@ -582,6 +586,13 @@ class DiagnosticCollector:
     @property
     def max_retained(self) -> int:
         return self._max_retained
+
+    def first_damage(self) -> tuple[Diagnostic, ...]:
+        """The first diagnostic of each ``DAMAGE`` code emitted so far, in the order
+        they came. Codes the policy ignores are left out; the retention budget is not
+        applied, so none is missing."""
+        with self._lock:
+            return tuple(self._first_damage.values())
 
     def watermark(self) -> DiagnosticWatermark:
         with self._lock:
@@ -880,7 +891,19 @@ class DiagnosticCollector:
                 scope._total += 1
                 scope._counts[code] = scope._counts.get(code, 0) + 1
 
-        if ignored or self._slots_used >= self._max_retained:
+        if ignored:
+            return diagnostic, False
+        if code.group is DiagnosticGroup.DAMAGE and not (
+            # A link the archive records no target for, as 7-Zip writes some Windows
+            # links: nothing is missing that the archive had. Not
+            # ``link_target_unrecorded``, which is false for a member that turned out
+            # to be a plain file flagged as a link and is listed as that file.
+            code is DiagnosticCode.SYMLINK_TARGET_UNAVAILABLE
+            and member is not None
+            and member._link_target_absent
+        ):
+            self._first_damage.setdefault(code, diagnostic)
+        if self._slots_used >= self._max_retained:
             return diagnostic, False
         self._retained.append(
             _RetainedEntry(sequence=sequence, diagnostic=diagnostic, scopes=scopes)

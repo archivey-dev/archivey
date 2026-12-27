@@ -6695,6 +6695,7 @@ class BaseArchiveReader(ArchiveReader):
         return VerifyReport(
             failures=failures,
             structure_error=self._listing_error(),
+            damage=self._diagnostics_collector.first_damage(),
             diagnostics=joined_summaries(listed_before, scope.summary()),
         )
 

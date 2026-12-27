@@ -64,6 +64,14 @@ line. How to write the entry: see
 - `open_archive(pipe=)` still works, with a `DeprecationWarning`, and 0.9.0 removes it.
   Use `open_pipe()` in place of `pipe=True`, and leave `pipe=False` out.
 
+### Changed
+
+- **Breaking:** `verify_all().ok` is `False`, and `archivey test` exits with 1, when the
+  archive shows signs of damage that failed no check, such as a TAR cut between two
+  members or bytes after the end of the archive. The new `report.damage` lists them. An
+  intact TAR from a program that leaves out the end marker fails too: from Python,
+  ignore `ARCHIVE_EOF_MARKER_MISSING` in the `DiagnosticPolicy` to accept those.
+
 ### Performance
 
 - Small files (64 KiB or less) of a ZIP or an uncompressed TAR are read in one step,
