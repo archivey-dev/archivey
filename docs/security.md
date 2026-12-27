@@ -82,11 +82,13 @@ to be malicious. It doesn't count on them to handle every input: when one fails,
     except subprocess.CalledProcessError:
         ...  # archivey refused the archive or stopped part-way; it said why on stderr
     ```
-- **Reading a member has no byte cap.** `read()` returns the whole decompressed member as bytes in
-  memory. A stream from `open()` decodes only as much as you ask for, so `stream.read(n)` holds
-  about `n` bytes however large the member is, but a `stream.read()` with no size returns the rest
-  of the member. When the archive records a member's size in `member.size`, archivey never decodes
-  more than that, and a member holding more raises `CorruptionError`.
+- **Reading a member has no byte cap by default.** `read()` returns the whole decompressed member as
+  bytes in memory. `archive.read(name, max_bytes=...)` raises `ResourceLimitError` instead for a
+  member that holds more, and never returns part of one. A stream from `open()` decodes only as much
+  as you ask for, so `stream.read(n)` holds about `n` bytes however large the member is, but a
+  `stream.read()` with no size returns the rest of the member. When the archive records a member's
+  size in `member.size`, archivey never decodes more than that, and a member holding more raises
+  `CorruptionError`.
 
   The byte and entry caps in `ExtractionLimits` cover only what `extract_all` writes to disk. A read
   is held by `DecoderLimits`, which caps the decoder's own memory, so the data you read takes
@@ -296,8 +298,9 @@ in the repository measures what each limit costs in time and memory on your mach
 
 - **`extraction_limits.max_extracted_bytes`**, default 2 GiB, caps the bytes one extraction writes.
   It costs disk space, plus 5-10 ms per MiB written, 10-20 s at the default.
-- **`extraction_limits.max_entries`**, default 262,144, caps the members one extraction writes. It
-  costs about 0.6 ms per file written, under 3 minutes at the default.
+- **`extraction_limits.max_entries`**, default 262,144, caps the files, folders and links one
+  extraction creates, the folders it makes for a file's path included. It costs about 0.6 ms per
+  file written, under 3 minutes at the default.
 - **`decoder_limits.max_ratio`**, default 800, caps how much a member, or the whole archive,
   expands. It's checked as data is written or read, and for a member whose size and compressed size
   the archive records, before any of it is written. Outputs under 5 MiB, or 256 MiB for a whole

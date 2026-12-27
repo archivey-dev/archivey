@@ -558,6 +558,153 @@ def test_file_identifiers_naming_one_indirect_chain_read_it_once() -> None:
         assert [member.size for member in reader.members()] == [10] * 200
 
 
+@pytest.mark.parametrize("file_type", [249, 248], ids=["real-time", "vat"])
+def test_a_real_time_file_is_a_file_with_or_without_data(file_type: int) -> None:
+    """ICB file type 249 is a recorder's stream (UDF 2.01 2.3.5.2). Linux reads it,
+    type 248 and type 0 as regular files."""
+    root = directory(
+        "",
+        Node("full.m2ts", b"stream", file_type=file_type),
+        Node("empty.m2ts", b"", file_type=file_type),
+    )
+    with open_archive(io.BytesIO(build_udf(root))) as reader:
+        members = {m.name: m for m in reader.members()}
+        for member in members.values():
+            assert member.type is MemberType.FILE
+            assert "special_file_type" not in member.extra
+        assert members["empty.m2ts"].size == 0
+        assert reader.read(members["full.m2ts"]) == b"stream"
+
+
+_COMPONENT = struct.Struct("<BBH")
+
+
+def _named(name: str) -> bytes:
+    return _COMPONENT.pack(5, len(name) + 1, 0) + b"\x08" + name.encode()
+
+
+def _with_symlink(
+    monkeypatch: pytest.MonkeyPatch, components: bytes
+) -> tuple[dict[str, object], list[DiagnosticCode]]:
+    """The members of an image with a file ``ok`` and a symlink ``l`` holding these
+    path components, and the diagnostics of its listing."""
+    monkeypatch.setattr(udf_builder, "symlink_data", lambda target: components)
+    root = directory("", Node("ok", b"y"), Node("l", file_type=12, target="x"))
+    with open_archive(io.BytesIO(build_udf(root))) as reader:
+        members = {m.name: m for m in reader.members()}
+        assert reader.read("ok") == b"y"
+        return members, [d.code for d in reader.diagnostics.retained]
+
+
+@pytest.mark.parametrize("root", [1, 2])
+def test_a_root_component_after_a_name_restarts_the_symlink_target(
+    monkeypatch: pytest.MonkeyPatch, root: int
+) -> None:
+    """As Linux reads it (``udf_pc_to_char``): what came before the root is dropped."""
+    components = _named("a") + _COMPONENT.pack(root, 0, 0) + _named("b")
+    members, codes = _with_symlink(monkeypatch, components)
+    assert members["l"].type is MemberType.SYMLINK
+    assert members["l"].link_target == "/b"
+    assert DiagnosticCode.SYMLINK_TARGET_UNAVAILABLE not in codes
+
+
+def test_a_root_the_writer_names_is_stepped_over_in_a_symlink_target(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A type-1 component with an identifier names a root that writer and reader
+    agreed on (ECMA-167 4/14.16.1.1). Linux skips it, and so the target keeps what
+    came before."""
+    ident = b"vendor-root"
+    components = _named("a") + _COMPONENT.pack(1, len(ident), 0) + ident + _named("b")
+    members, codes = _with_symlink(monkeypatch, components)
+    assert members["l"].link_target == "a/b"
+    assert DiagnosticCode.SYMLINK_TARGET_UNAVAILABLE not in codes
+
+
+@pytest.mark.parametrize(
+    "components",
+    [
+        _named("a") + _COMPONENT.pack(9, 0, 0) + _named("b"),
+        _named("a") + _COMPONENT.pack(5, 40, 0) + b"\x08b",
+    ],
+    ids=["unknown-type", "cut-short"],
+)
+def test_a_symlink_whose_components_do_not_parse_lists_with_no_target(
+    monkeypatch: pytest.MonkeyPatch, components: bytes
+) -> None:
+    """One odd symlink does not cost the image: the member lists, its target is
+    withheld and reported, as for a Rock Ridge target that cannot be trusted."""
+    members, codes = _with_symlink(monkeypatch, components)
+    assert members["l"].type is MemberType.SYMLINK
+    assert members["l"].link_target is None
+    assert codes.count(DiagnosticCode.SYMLINK_TARGET_UNAVAILABLE) == 1
+
+
+def _superseded(
+    strategy: int = 4096, *, indirect: bool = True
+) -> tuple[bytearray, int]:
+    """An image whose file ``f`` has ``strategy`` in its File Entry, with an Indirect
+    Entry in the block after it that names a newer File Entry (the layout of ICB
+    strategy 4096, ECMA-167 4/A.5), and where that File Entry sits."""
+    old = b"old version of the file\n"
+    # ``h`` is written as Indirect Entry, then File Entry: its Indirect Entry is the
+    # block after ``f``'s File Entry, and names the File Entry that holds "NEW".
+    root = directory("", Node("f", old), Node("h", b"NEW", indirect=indirect))
+    image = bytearray(build_udf(root))
+    (at,) = [
+        offset
+        for offset in range(0, len(image), BLOCK)
+        if struct.unpack_from("<H", image, offset)[0] in (261, 266)
+        and image[offset + 27] == 5
+        and struct.unpack_from("<Q", image, offset + 56)[0] == len(old)
+    ]
+    assert struct.unpack_from("<H", image, at + BLOCK)[0] == (259 if indirect else 261)
+    entry = bytearray(image[at : at + BLOCK])
+    struct.pack_into("<H", entry, 20, strategy)  # the ICB tag's strategy type
+    image[at : at + BLOCK] = retag(entry).ljust(BLOCK, b"\0")
+    return image, at
+
+
+def test_a_strategy_4096_entry_reads_the_newer_file_entry_after_it() -> None:
+    """As Linux does (``udf_read_inode``): the Indirect Entry in the next block names
+    the ICB of the file's newer version."""
+    image, _at = _superseded()
+    with open_archive(io.BytesIO(bytes(image))) as reader:
+        members = {m.name: m for m in reader.members()}
+        assert reader.read(members["f"]) == b"NEW"
+        assert reader.read(members["h"]) == b"NEW"
+
+
+def test_a_strategy_4096_entry_with_no_indirect_entry_after_it_is_the_file() -> None:
+    # The block after it is the next file's File Entry.
+    image, _at = _superseded(indirect=False)
+    with open_archive(io.BytesIO(bytes(image))) as reader:
+        assert reader.read("f") == b"old version of the file\n"
+        assert reader.read("h") == b"NEW"
+
+
+def test_a_damaged_indirect_entry_after_a_strategy_4096_entry_is_refused() -> None:
+    image, at = _superseded()
+    image[at + BLOCK + 40] ^= 0xFF  # inside what the Indirect Entry's CRC covers
+    with pytest.raises(CorruptionError, match="indirect entry"):
+        _volume(bytes(image))
+
+
+def test_a_strategy_4096_entry_whose_indirect_entry_names_it_is_refused() -> None:
+    image, at = _superseded()
+    back = bytearray(image[at + BLOCK : at + 2 * BLOCK])
+    struct.pack_into("<I", back, 36 + 4, struct.unpack_from("<I", image, at + 12)[0])
+    image[at + BLOCK : at + 2 * BLOCK] = retag(back).ljust(BLOCK, b"\0")
+    with pytest.raises(CorruptionError, match="chain too long"):
+        _volume(bytes(image))
+
+
+def test_an_icb_strategy_other_than_4_and_4096_is_refused() -> None:
+    image, _at = _superseded(strategy=1)
+    with pytest.raises(UnsupportedFeatureError, match="ICB strategy 1"):
+        _volume(bytes(image))
+
+
 def _weight(image: bytes) -> int:
     weigh = _Weigh()
     UdfVolume(

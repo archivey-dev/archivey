@@ -389,9 +389,10 @@ def _escaped_where(result: ExtractionResult, target: Path, moves: Moves | None) 
 
     ``requested_path`` is built from the member's own name. STRICT refuses the controls
     0x01-0x1F and STANDARD writes them as ``%XX``, but other non-printable characters
-    (DEL, the C1 controls, U+2028) pass through, and TRUSTED writes every name as
-    stored. Printing it raw is the line-spoofing vector ``escape_member_name`` exists
-    to close, so both the path and the name fallback go through it.
+    (DEL and the C1 controls under STANDARD, U+2028) pass through, and TRUSTED writes
+    every name as stored. Printing it raw is the line-spoofing vector
+    ``escape_member_name`` exists to close, so both the path and the name fallback go
+    through it.
 
     Rendered relative to the extraction root first, matching ``name rewritten:``. That
     is not only for brevity: ``escape_member_name`` escapes backslashes, so handing it a

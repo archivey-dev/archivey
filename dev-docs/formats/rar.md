@@ -11,7 +11,7 @@ Registers keep the status — this page states the behaviour and links the row.
 | --- | --- |
 | Read | Yes — metadata natively, member data through RARLAB `unrar` or `rar` |
 | Write | **Not shipped**, for any format — no `archivey.create`, no writer module ([writing design](../investigations/archive-writing-design.md)) |
-| Source | Seekable in both access modes; non-seekable with `pipe=True` and RARLAB `unrar` 7.00 or later, one volume only (§2.6) |
+| Source | Seekable in both access modes; non-seekable with `open_pipe()` and RARLAB `unrar` 7.00 or later, one volume only (§2.6) |
 | Listing cost | `REQUIRES_SCANNING` — a header-to-header walk cached at open (§1). RAR5 with QO: read the copies, skip matching FILE headers on the walk (§1.1) |
 | Access cost | `SOLID` for a solid archive, `DIRECT` otherwise. `solid_block_count` is always `None` (§1) |
 | Stream capability | `FORWARD_ONLY` — of the source, which a pass reads front to back (§2.6). Member streams are a separate question (§5) |
@@ -580,6 +580,9 @@ Unix-owner block (0x77 with sub type `UO_HEAD`, 0x101, from RAR 2.x) is not chec
 because its CRC16 also covers the owner and group names, which follow the header outside
 its size; and a standalone old comment's CRC16 covers its 13 fixed bytes. A FILE header
 whose type byte turned into 0x76 is therefore still stepped over, as in `unrar`.
+The data of an old sub block (0x77) or recovery record (0x78) is stepped over by the
+size its header declares even with `LONG_BLOCK` clear, since `unrar` reads that size
+without looking at the flag.
 
 *A header size that cannot be one* (RAR 1.5-4: under 7 bytes, or too small for the
 packed size its flags declare; RAR5: a size vint over 3 bytes) is read before the CRC

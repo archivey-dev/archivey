@@ -117,6 +117,7 @@ _STRING, _BIN, _STRING_ARRAY, _I18NSTRING = 6, 7, 8, 9
 _INT_SIZES = {_CHAR: 1, _INT8: 1, _INT16: 2, _INT32: 4, _INT64: 8, _BIN: 1}
 
 # Tags (rpm.org "RPM Tags").
+TAG_HEADERSIGNATURES = 62
 TAG_HEADERIMMUTABLE = 63
 TAG_NAME = 1000
 TAG_VERSION = 1001
@@ -321,15 +322,40 @@ def _payload_name(context: ReaderContext, raw: bytes) -> tuple[str, str | None]:
     return context.decode_name_and_encoding(b"." + raw if raw.startswith(b"/") else raw)
 
 
+def _signature_region(index: bytes, data: bytes) -> int:
+    """How many entries, from the first, are a signature header's region; 0 for a
+    header with none.
+
+    A package signed again can keep its first signatures as the region and hold the new
+    ones after them under the same tags, as Red Hat Linux 7.3's do. rpm takes the later
+    ones (``headerLoad``: "Dribble entries replace duplicate region entries"). The
+    region's own entry is the first, and its data is a copy of it whose offset is the
+    region's length in the index, negated.
+    """
+    mark = (TAG_HEADERSIGNATURES, _BIN, 16)
+    if len(index) < 16:
+        return 0
+    tag, kind, at, count = struct.unpack_from(">IIiI", index)
+    if (tag, kind, count) != mark or not 0 <= at <= len(data) - 16:
+        return 0
+    tag, kind, length, count = struct.unpack_from(">IIiI", data, at)
+    if (tag, kind, count) != mark or length % 16 or not 0 < -length <= len(index):
+        return 0
+    return -length // 16
+
+
 def _read_header(
     stream: ForwardStream,
     what: str,
     context: ReaderContext,
     hashers: tuple[Hasher, ...] = (),
+    *,
+    signature: bool = False,
 ) -> tuple[Header, int]:
     """A header at the stream's position, and how many bytes it took. The walk keeps
     it, so its index and data store are charged to ``max_metadata_bytes`` before
-    they are read. Each of ``hashers`` is fed every byte of the header."""
+    they are read. Each of ``hashers`` is fed every byte of the header. Only in the
+    ``signature`` header may a tag repeat (:func:`_signature_region`)."""
     offset = stream.offset
     intro = stream.read_exact(16)
     if intro[:4] != HEADER_MAGIC:
@@ -348,8 +374,15 @@ def _read_header(
         for part in (intro, index, data):
             hasher.update(part)
     entries: dict[int, _Entry] = {}
-    for tag, kind, at, n in struct.iter_unpack(">IIiI", index):
-        if tag in entries:
+    # The tags of the region's entries, which one after the region may replace.
+    region = _signature_region(index, data) if signature else 0
+    replaceable: set[int] = set()
+    for place, (tag, kind, at, n) in enumerate(struct.iter_unpack(">IIiI", index)):
+        if place == region:
+            replaceable.update(entries)
+        if tag in replaceable:
+            replaceable.remove(tag)
+        elif tag in entries:
             raise CorruptionError(f"RPM {what}: tag {tag} appears twice")
         if at < 0 or at > size or n == 0:
             raise CorruptionError(
@@ -489,7 +522,9 @@ class RpmReader(SequentialReader):
         major = lead[4]
         if major not in (3, 4):
             raise UnsupportedFeatureError(f"RPM lead version {major}")
-        signature, used = _read_header(stream, "signature header", self._context)
+        signature, used = _read_header(
+            stream, "signature header", self._context, signature=True
+        )
         stream.skip(-used % 8)
         checks = _header_digests(signature)
         header, _ = _read_header(
@@ -1112,11 +1147,14 @@ def _shown_target(target: bytes | None, size: int) -> str:
     return f"the target {_shown(target)}"
 
 
+_HEX_DIGITS = frozenset("0123456789abcdefABCDEF")
+
+
 def _hex(raw: bytes, what: str, offset: int) -> int:
     try:
         text = raw.decode("ascii")
-        # int() would also take spaces, a sign and underscores.
-        if not text.isalnum():
+        # int() would also take spaces, a sign, underscores and the prefix 0x.
+        if not text or not set(text) <= _HEX_DIGITS:
             raise ValueError(text)
         return int(text, 16)
     except ValueError:

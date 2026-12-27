@@ -114,6 +114,18 @@ with archivey.open_archive("damaged.tar") as archive:
         print("The list stops early:", report.error)
 ```
 
+The members in the report can be opened, and after damage `get()`, `open()` and `read()` still
+find them by name. The exception is a failed checksum over the whole compressed archive, such as
+the gzip trailer of a `.tar.gz`: it covers the files that were listed, so those three calls raise
+it for every name. To take the bytes anyway, open a member from the report.
+
+When the listing of a TAR, CPIO or ar inside a compressed stream (`.tar.xz`, `.cpio.gz`) ends on
+other damage before the end of that stream, a file found by name before the damage still reads,
+but its bytes came out of a stream whose checksum was never reached. The first such lookup reports
+`DIGEST_UNVERIFIABLE`. `STRICT` refuses that report, on every lookup by name. Nothing is reported
+when the listing reached the end of the compressed stream and its checksum passed, as it does for
+a TAR that was cut short and then compressed.
+
 `report.ok` is `True` when the list is complete, and `report.raise_for_failure()` raises the
 error that stopped it. Test `ok`, not the report itself: `if report:` always raises `TypeError`. As
 a sequence, its truth would only say whether it is empty, and a list of members cut short is not.
@@ -467,7 +479,7 @@ as it's recorded, the same record the summaries keep. An exception it raises sto
 and reaches your code. An archive opened from a member with `parent=` reports to the same
 function unless you pass it one of its own.
 
-Seven codes are logged at INFO rather than as a warning, because they don't report a problem with
+Eight codes are logged at INFO rather than as a warning, because they don't report a problem with
 the archive:
 
 - `STREAM_REWIND_REDECOMPRESSES` and `SOLID_OPEN_REDECOMPRESSES` report how your code reads the
@@ -481,6 +493,7 @@ the archive:
   compare archivey with another reader.
 - `SOURCE_CHANGE_UNDETECTABLE` is recorded each time you open a remote archive and archivey can't
   tell whether the file is replaced while it reads.
+- `MEMBER_METADATA_DROPPED` says what the format you write to can't hold.
 - `SALVAGE_UNAVAILABLE` says how archivey took your salvage request, not what the archive holds.
 
 `logging.basicConfig()` and the `archivey` command without `-v` show only warnings, so these print

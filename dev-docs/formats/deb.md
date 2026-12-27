@@ -15,7 +15,7 @@ both tars with archivey's own TAR reader, in the one forward pass.
 | --- | --- |
 | Read | Yes. `archivey_package_formats/deb.py`, a `DebHandler` (`SequentialFormatHandler`) and a `DebReader` (`SequentialReader`), named by the package's `archivey-manifest.toml` |
 | Write | **Not shipped**, for any format ([writing design](../investigations/archive-writing-design.md)) |
-| Source | A file, a stream that can seek, or a pipe (`pipe=True`) |
+| Source | A file, a stream that can seek, or a pipe (`open_pipe()`) |
 | Listing cost | `REQUIRES_DECOMPRESSION`: listing reads both tars (`is_solid=True`) |
 | Access cost | `SOLID`: a member is reached by walking the package, and its tar, from the start |
 | Dependencies | archivey. Nothing more for xz, gzip, bzip2 and LZMA tars; a Zstandard tar needs what a `.zst` file needs |
@@ -50,7 +50,7 @@ row's cases.
 | Guarantee | Why |
 | --- | --- |
 | A package lists as the files it installs: the data tar's members under their own names and the control tar's under `DEBIAN/`. `debian-binary` is not listed | This is the tree `dpkg-deb -R` unpacks, so a caller sees what the package installs and the scripts it runs in one listing, without opening a tar inside an ar by hand |
-| A package can be read forward-only: from a file, a seekable stream or a pipe (`pipe=True`). This promises the capability, not that every operation makes exactly one pass | Packages come from mirrors and build steps as streams. The control tar comes before the data tar (§1), so nothing later in the file is needed to list an earlier member |
+| A package can be read forward-only: from a file, a seekable stream or a pipe (`open_pipe()`). This promises the capability, not that every operation makes exactly one pass | Packages come from mirrors and build steps as streams. The control tar comes before the data tar (§1), so nothing later in the file is needed to list an earlier member |
 | `format="ar"` reads the ar layer instead: every ar member as stored, which is `debian-binary`, the two tars, and any `_` or trailing member | A caller who wants a tar whole, to hand to another tool, can have it. An explicit `format=` is the caller's override of detection |
 | Reading a package needs what its tars' compression needs, and nothing more. For the tar names in §1 that is no optional dependency for xz, gzip, bzip2 and LZMA, and what a `.zst` file needs for Zstandard | The deb reader has no decoder of its own. It reads the ar layer, which ships in the same package as this reader, and opens each tar with the decoders archivey uses for the same tar as a file. So a package cannot need an install that a `.tar.xz` or `.tar.zst` beside it would not |
 | `ArchiveInfo.format_version` is the version in `debian-binary` (`"2.0"` for every package `dpkg-deb` writes today) | It is the format's own version field, so a caller can report it without reading the member that the listing hides |
@@ -67,6 +67,7 @@ row's cases.
 
 | Guarantee | Why |
 | --- | --- |
+| A `debian-binary` whose first line does not end, or is not digits, a dot and digits with nothing around them, raises `CorruptionError` | `dpkg-deb` refuses such a package ("archive has invalid format version", "archive has no newlines in header"), so a package archivey reads is one `dpkg-deb` reads (DR-6) |
 | A format version whose major number is not 2 raises `UnsupportedFeatureError` | `dpkg-deb` reads 2.x and refuses the rest. A later format is something archivey does not read, which is not damage (DR-4) |
 | A package raises `CorruptionError` when the control tar does not follow `debian-binary`, or when a member whose name does not start with `_` sits before the data tar. With `format="deb"`, a file whose first member is not `debian-binary` raises `CorruptionError` too. Without it, such a file is not detected as a package and reads as ar (§2.1) | This is the order `dpkg-deb` requires, so a package archivey reads is one `dpkg-deb` reads (DR-6) |
 | After `debian-binary`, ar members whose names start with `_` are skipped while the reader looks for the control and data tars, and ar members after the data tar are ignored. This is about which members are read as the package, not about where a pipe is left | `dpkg-deb` does the same: signing tools add `_` members (§1), and a listing must not show bytes as installed files that the installer never looks at |
@@ -111,9 +112,11 @@ still reads the ar layer.
 
 `DebReader.walk` checks the ar magic, reads `debian-binary` (its size counted against
 `max_metadata_bytes` before the read, since `dpkg-deb` allocates whatever the header
-gives; the major version must be 2: `dpkg-deb` reads 2.x and refuses others, and the
-digits are compared as bytes, since `int()` refuses more than 4300 of them), skips `_`
-members, and hands each tar to `open_nested` through `stream.take(size)`:
+gives; its first line must end and be digits, a dot and digits with nothing else, or the
+open raises `CorruptionError`, as `dpkg-deb` refuses `2.zz`, `2.0 junk` and a version
+with no line end; the major version must be 2: `dpkg-deb` reads 2.x and refuses others,
+and the digits are compared as bytes, since `int()` refuses more than 4300 of them),
+skips `_` members, and hands each tar to `open_nested` through `stream.take(size)`:
 
 - **Control tar.** Each member is renamed under `DEBIAN/`; the tar's `./` root becomes
   `DEBIAN/` itself. `control` and `md5sums` are read whole as they pass (their size first

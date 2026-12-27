@@ -59,7 +59,7 @@ from archivey.internal.streams.decompressor_stream import (
 )
 from archivey.internal.streams.kept_errors import KeptError
 from archivey.internal.streams.kept_ranges import quiet_seeks, seek_room_ran_out
-from archivey.internal.streams.resume import ask_resume_offset
+from archivey.internal.streams.resume import ask_resume_offset, tell_expected_seek
 from archivey.internal.streams.stream_level import StreamLevel, ceiling_of, level_of
 from archivey.internal.streams.streamtools import (
     check_read_size,
@@ -180,6 +180,19 @@ def closed_source_error(member_name: str | None = None) -> ArchiveyUsageError:
     return ArchiveyUsageError(
         f"Cannot read member {quoted(member_name)}: the archive source has been closed."
     )
+
+
+def raise_if_closed_source(stream: object) -> None:
+    """Refuse a caller's file object that is already closed, before anything probes it.
+
+    Called where a caller's stream comes in (``ArchiveSource.for_stream``, each
+    stream of a volume list, ``detect_format``), so that every way in gives
+    :func:`closed_source_error`. ``closed`` decides, not the error of a probe: a probe
+    of a closed ``io`` stream raises a bare ``ValueError``, and a closed
+    ``gzip.GzipFile`` an ``AttributeError``.
+    """
+    if getattr(stream, "closed", False) is True:
+        raise closed_source_error()
 
 
 def as_closed_source_error(
@@ -1640,6 +1653,11 @@ class ArchiveStreamImpl(ArchiveStream):
         return self._counted(
             "nearest_resume_offset()", ask_resume_offset, self._inner, target
         )
+
+    def expect_seek_to(self, offset: int) -> None:
+        """Pass on where this stream's reader will seek (``tell_expected_seek``)."""
+        if self._inner is not None:
+            tell_expected_seek(self._inner, offset)
 
     def decode_to(self, target: int) -> int:
         """``binaryio.decode_to`` with its own seek back to the end unreported.

@@ -723,6 +723,67 @@ def test_every_header_digest_is_checked() -> None:
         r.members()
 
 
+def _signed_again(after: list[tuple[int, bytes]], region: int = 2) -> bytes:
+    """A package whose signature header has a region of ``region`` entries, its mark and
+    a SHA-1 of the header that is wrong, and the strings of ``after`` past them."""
+    package = _build(_Package(_tree()))
+    start = package.index(b"\x8e\xad\xe8\x01", 97)
+    header_size = (
+        16 + 16 * package[start + 11] + int.from_bytes(package[start + 12 : start + 16])
+    )
+    digest = hashlib.sha1(package[start : start + header_size]).hexdigest().encode()
+    mark = (62, 7, -16 * region, 16)
+    strings = [(269, b"00" * 20), *((t, v or digest) for t, v in after)]
+    store = struct.pack(">IIiI", *mark)
+    index = struct.pack(">IIiI", 62, 7, 0, 16)
+    for tag, value in strings:
+        index += struct.pack(">IIiI", tag, 6, len(store), 1)
+        store += value + b"\0"
+    signature = b"\x8e\xad\xe8\x01" + bytes(4)
+    signature += struct.pack(">II", 1 + len(strings), len(store)) + index + store
+    signature += bytes(-len(signature) % 8)
+    return package[:96] + signature + package[start:]
+
+
+@pytest.mark.parametrize("pipe", [False, True], ids=["file", "pipe"])
+def test_a_signature_added_after_the_region_replaces_the_one_inside(pipe: bool) -> None:
+    """Red Hat Linux 7.3 signed packages again this way: the old signatures stay in the
+    header's region, and the new ones, with the same tags, follow. rpm reads those."""
+    data = _signed_again([(269, b"")])
+    source = NonSeekableBytesIO(data) if pipe else io.BytesIO(data)
+    with open_archive(source, pipe=pipe) as reader:
+        assert reader.verify_all().ok
+
+
+@pytest.mark.parametrize(
+    "data",
+    [
+        pytest.param(_signed_again([(269, b""), (269, b"")]), id="twice-after-it"),
+        pytest.param(_signed_again([(269, b"")], region=3), id="twice-inside-it"),
+        pytest.param(_signed_again([(269, b"")], region=0), id="no-region"),
+        pytest.param(_signed_again([(269, b"")], region=4), id="region-past-the-end"),
+    ],
+)
+def test_any_other_repeated_signature_tag_is_refused(data: bytes) -> None:
+    with (
+        pytest.raises(CorruptionError, match="tag 269 appears twice"),
+        _open(data) as r,
+    ):
+        r.members()
+
+
+def test_a_main_header_has_no_region_that_lets_a_tag_repeat() -> None:
+    """The same bytes as a signature header's region are refused in the main one."""
+    signed = _signed_again([(269, b"")])
+    signature = signed[96 : signed.index(b"\x8e\xad\xe8\x01", 97)]
+    empty = b"\x8e\xad\xe8\x01" + bytes(4) + struct.pack(">II", 0, 0)
+    with (
+        pytest.raises(CorruptionError, match="RPM header: tag 269 appears twice"),
+        _open(signed[:96] + empty + signature) as reader,
+    ):
+        reader.members()
+
+
 def test_a_header_digest_that_is_not_hexadecimal() -> None:
     data = _build(_Package(_tree(), signature={273: (_STRING, b"zz")}))
     with pytest.raises(CorruptionError, match="not hexadecimal"), _open(data) as r:
@@ -1484,6 +1545,19 @@ def test_a_payload_field_that_is_not_hexadecimal_names_it() -> None:
     data = data[:at] + b"0000 006" + data[at + 8 :]
     with pytest.raises(
         CorruptionError, match=r"the filesize field '0000 006' is not a number"
+    ):
+        _read_a(data)
+
+
+def test_a_payload_field_takes_no_base_prefix() -> None:
+    """``int()`` reads ``0x000006`` in base 16 as 6."""
+    data = _build(_Package(_tree(), compressor=None))
+    entry = b"./opt/t/a.txt\0"
+    at = data.index(entry) - 104 + 48
+    size = int(data[at : at + 8], 16)
+    data = data[:at] + b"0x%06x" % size + data[at + 8 :]
+    with pytest.raises(
+        CorruptionError, match=r"the filesize field '0x\w+' is not a number"
     ):
         _read_a(data)
 

@@ -81,6 +81,7 @@ from archivey.internal.source import (
     report_parts,
     seek_is_expensive,
 )
+from archivey.internal.streams.archive_stream import raise_if_closed_source
 from archivey.internal.streams.streamtools import (
     is_seekable,
     is_stream,
@@ -2076,6 +2077,7 @@ def _coerce_path_or_stream(
     raise_if_text_stream(item)
     if not is_stream(item):
         reject_source(item)
+    raise_if_closed_source(item)
     return item
 
 
@@ -2150,7 +2152,7 @@ def resolve_source(
     planner (:mod:`archivey.internal.remote`), whose read-through distance is
     ``max_read_through`` (``ArchiveyConfig.max_read_through``).
 
-    ``pipe`` (``open_archive(pipe=True)``) reads a caller's stream, or fsspec's
+    ``pipe`` (``open_pipe()``) reads a caller's stream, or fsspec's
     decompressing file, through a :class:`~archivey.internal.source.PipeView`, so
     resolving it never seeks it or measures it by decoding. ``open_archive`` refuses a
     list of parts under ``pipe`` before calling this.

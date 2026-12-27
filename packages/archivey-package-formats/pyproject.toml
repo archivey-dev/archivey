@@ -1,7 +1,8 @@
 # Software packages and installers for archivey, as a plugin package of archivey's own.
 # The `archivey.plugins` entry point is how archivey finds it; `archivey-manifest.toml`
-# in the package says which files it reads. It uses archivey's public names only, and in
-# 0.7 the salvage search too (tests/test_plugin_modules_use_public_api.py holds the list).
+# in the package says which files it reads. It uses archivey's public names only, apart
+# from the salvage search, which stays private (`OUR_PACKAGES_USE` in
+# tests/public_names.py holds the list).
 #
 # Released with archivey, at the same version. `~=` on that version keeps it to one minor
 # of archivey: the plugin interface may still change between minors.
@@ -12,7 +13,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "archivey-package-formats"
-version = "0.6.3.dev0"
+version = "0.8.0.dev0"
 description = "Software package formats for archivey: RPM, macOS pkg and XAR, CAB, makeself"
 readme = "README.md"
 license = { text = "MIT" }
@@ -35,7 +36,7 @@ classifiers = [
     "Typing :: Typed",
 ]
 dependencies = [
-    "archivey~=0.6.3.dev0",
+    "archivey~=0.8.0.dev0",
 ]
 
 [project.urls]

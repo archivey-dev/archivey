@@ -528,8 +528,8 @@ Archivey reads the TARs and never runs the script. It finds them by
 the script's first lines, whatever the file is called. The payload needs what its compressor needs
 (as for the same `.tar.gz`, `.tar.zst`, …). Listing decompresses it. The first member opened after a
 listing decompresses what comes before it once more. After that, opening members out of order costs
-what it does in the same compressed TAR, except in a `--base64` or `--ssl-encrypt` payload, where
-each such open decodes the files before it again.
+what it does in the same compressed TAR, plus a little more for a `--base64` payload: going back
+decodes up to about 300 KiB of the base64 again.
 
 - **Supported:** makeself 2.2.0 and later. Several payloads (makeself 2.2.0 to 2.4.0 add a TAR
   at each `--append`), listed in the order makeself extracts them. `--base64` payloads, and
@@ -730,17 +730,17 @@ installers are handled.
 
 ## Reading from a pipe
 
-A pipe, a socket or an HTTP response can be read once, from start to end, with `pipe=True`
-([Reading from a pipe](reading.md#reading-from-a-pipe)). `pipe=True` reads any source that way,
-one that can seek included, so the lists below hold for the flag, not for the object you pass.
+A pipe, a socket or an HTTP response can be read once, from start to end, with
+`open_pipe` ([Reading from a pipe](reading.md#reading-from-a-pipe)). It reads any source that way,
+one that can seek included, so the lists below hold for the function, not for the object you pass.
 Whether a format can be read that way depends on where it keeps what archivey needs.
 
 - **Can be read from a pipe:** ZIP, TAR and compressed TAR, CPIO, ar, Debian packages, RPM,
   makeself, and every single-file compressor. RAR can too, for an archive in one volume, when
   `unrar` 7.00 or later is installed.
 - **Need a source that can seek:** 7z, ISO 9660, SquashFS, DMG, XAR and macOS installer packages,
-  CAB, LHA and ARJ. Opening one with `pipe=True` raises `StreamNotSeekableError`. Copy it to a file
-  or an `io.BytesIO` first, and open that without `pipe=True`.
+  CAB, LHA and ARJ. Opening one with `open_pipe` raises `StreamNotSeekableError`. Copy it to a file
+  or an `io.BytesIO` first, and open that with `open_archive`.
 
 Some formats behave differently from a pipe:
 

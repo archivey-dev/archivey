@@ -11,6 +11,7 @@ that can seek.
 from __future__ import annotations
 
 import io
+import json
 import os
 import sys
 from pathlib import Path
@@ -125,6 +126,21 @@ def test_list_salvage_says_which_names_archivey_made_up(tmp_path: Path) -> None:
     }
 
 
+def test_list_json_salvage_says_how_each_member_was_found(
+    damaged: tuple[Path, list[str], int],
+) -> None:
+    path, _, default_count = damaged
+    code, out, _ = _run(["list", "--json", str(path), "--salvage"])
+    assert code == EXIT_FAIL
+    found = [json.loads(line)["found_by_salvage"] for line in out.splitlines()]
+    assert found[:default_count] == [None] * default_count
+    assert len(found) > default_count
+    assert all(
+        entry == {"method": "header_search", "name_unknown": False}
+        for entry in found[default_count:]
+    )
+
+
 def test_salvage_on_an_intact_archive_changes_nothing(tmp_path: Path) -> None:
     path = tmp_path / "intact.tar"
     path.write_bytes(_build(5).data)
@@ -199,7 +215,7 @@ def test_cat_salvage_reads_a_found_member(
     assert code == EXIT_FAIL
 
 
-@pytest.mark.parametrize("verb", ["list", "test", "extract", "info", "cat"])
+@pytest.mark.parametrize("verb", ["list", "test", "extract", "info", "cat", "hash"])
 def test_salvage_refuses_stdin(verb: str) -> None:
     code, _, err = _run([verb, "-", "--salvage"])
     assert code == EXIT_USAGE
@@ -219,7 +235,7 @@ def test_salvage_refuses_a_named_pipe(tmp_path: Path) -> None:
 def test_a_reserved_verb_with_salvage_stays_reserved(tmp_path: Path) -> None:
     path = tmp_path / "intact.tar"
     path.write_bytes(_build(2).data)
-    code, _, err = _run(["hash", str(path), "--salvage"])
+    code, _, err = _run(["convert", str(path), "--salvage"])
     assert code == EXIT_USAGE
     assert "--salvage" not in err
 

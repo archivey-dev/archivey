@@ -400,6 +400,15 @@ when it decodes a block; when the archive names one method for all its data (a
 SquashFS superblock's compressor), call `context.check_compression_allowed(method)` at
 open, so that the archive is refused when it opens.
 
+**A deflate block it does not take.** `context.inflate(data, max_size)` decodes a zlib
+stream, or raw deflate with `wbits=-15`, and returns `(output, ended)`: at most `max_size`
+bytes, and whether the stream ended there. Use it when bytes follow the stream, when you
+want only its start, or when each block refers back to the last one's output, which you
+pass as `dictionary` (CAB's MSZIP). Call it rather than `zlib` yourself: with
+`ProcessIsolation.NATIVE_DECODERS` the caller is promised that no native decoder, zlib
+included, reads archive data in their own process. It checks no limit, so bound
+`max_size` yourself.
+
 **Your own decoder.** For a method archivey does not decode, wrap the view in your
 library's decoder, or one of your own. archivey holds what the stream returns to
 `DecoderLimits.max_ratio`, as for any member, so your decoder needs no ratio check. Give the
@@ -598,7 +607,7 @@ the walk yielded before it.
 
 What archivey does with the spans:
 
-- **Pipes and passes.** Opened with `streaming=True` (or `pipe=True`, for a pipe), the
+- **Pipes and passes.** Opened with `streaming=True` (or `open_pipe()`, for a pipe), the
   walk is the reader's one forward pass, so `stream_members()`, iteration and
   `extract_all()` each read the archive once. The listing limits count members as they arrive.
 - **Random access on a file.** Opened from a file or a seekable stream without
@@ -710,6 +719,14 @@ def walk(self, stream: ForwardStream) -> Iterator[MemberSpan]:
   `read()`, `skip()`, `take()` or `decompress()` first skips what the inner reader left
   unread, such as padding after a tar's end. A `read(0)` or `skip(0)` moves nothing
   and leaves the stream open.
+  A span with a `data_length` is not such a call: after a take you read yourself,
+  yield one only once the taken bytes were read or skipped, or the read raises
+  `PluginError`. After a take you handed to `context.open_nested` or
+  `context.decompress`, the span's data starts at the take's end. That holds for the
+  take itself, passed as it is, and only once the call took it. A `decompress` that
+  raised opened no decoder, and a take wrapped in a stream of your own (an
+  `io.BufferedReader`, say) is not recognised: in both cases read the take to its
+  end yourself (`taken.read()`) before you yield the span.
 - **`context.open_nested(data, format)`** reads `data` with archivey's reader for
   `format` (`ArchiveFormat.TAR_XZ`, say), in one forward pass, and yields one
   `MemberSpan` per inner member, its decoded data in `MemberSpan.data`. A format that
@@ -749,6 +766,13 @@ def walk(self, stream: ForwardStream) -> Iterator[MemberSpan]:
   and yields the returned span. Its data is served from the bytes read, which count
   once toward `max_decoded_bytes`, not twice. Charge them with `charge_metadata`
   first.
+- **A digest over the inner archive as stored.** Wrapping the take to hash its bytes makes
+  it a stream archivey reads forward only. `stream.take_watched(size, digest.update)` gives
+  you the bytes and leaves the take as it is: hand `.stream` to `open_nested()`, and call
+  `.finish()` once the inner archive is read, which passes on the bytes nothing read. It
+  returns `None` when the source is read once: take the bytes and wrap them then. When you
+  decode the bytes first (decryption, base64), hand `open_nested()` what
+  `.over(data, damage)` returns, where `data` is your decoded stream, able to seek.
 - **Cost.** Inner members are decoded data, so the rules of the next section hold: a
   pass reads them once, and `open()` of one afterwards walks the archive again to it.
   When `data` is what `stream.take()` returned and the source can seek, that walk is
@@ -1024,6 +1048,11 @@ plugin's `translate_exception()` is also asked about anything the reader's retur
 `None` for, so a translation that needs nothing from the open archive is written once,
 on the plugin.
 
+A message that names a place in the file should say `source.file_offset(pos)` rather than `pos`.
+The two differ for an archive behind the program of a self-extracting file: the `ReaderSource`
+starts at the archive, and the person reading the message sees the whole file. archivey finds such
+archives only for the formats of its own packages today, so for yours they are equal.
+
 When a plugin breaks the interface itself, archivey raises
 `archivey.exceptions.PluginError`: a walk that yields something else than a
 `MemberSpan`, say, or a `hold()` outside a walk. Its message names your handler class and
@@ -1281,8 +1310,13 @@ archivey recognises a plugin's format by its `magic`, its `extensions`, and an o
   archivey knows only by weaker evidence, such as its extension or an old TAR header without the
   `ustar` mark, so choose a magic that text and other formats do not start with. Because of the
   signatures further in, detection reads about 32 KiB of a file before it decides that the file is
-  in your format, not the 4 KiB a built-in magic near the start needs.
-- An **extension** that a built-in format uses is refused at registration.
+  in your format, not the 4 KiB a built-in magic near the start needs. That is as far as it reads:
+  a magic has to end within the first 32,774 bytes, where an ISO image's ends. One that ends later
+  finds the format only for a caller whose `DetectionBudget` sets a wider `max_far_bytes`, and for
+  a package archivey finds by itself `list_providers()` says so.
+- An **extension** is a dot and at least one more character, such as `.toya`. It may have more
+  dots, as `.toya.old` does, and a space, but no `/` or `\`: registration refuses the format. An
+  extension that a built-in format uses is refused at registration too.
 - A **probe** is a function that takes the first bytes of the source and returns a verdict:
   `DetectionConfidence.REJECTED` when the bytes are not your format, `DetectionConfidence.GUESS`
   when they might be, and `DetectionConfidence.PROBABLE` when they are. A probe that can only tell
@@ -1577,7 +1611,9 @@ the data follows the rules of archivey's own codecs:
 `eof` must become true only once the decoder has returned all its output: while a
 `max_length` holds output back, it stays false, as in the standard library's
 decoders. A decoder that checks every byte against a checksum the format requires sets
-`checks_content`, which a stream's verification level reads. A format whose check is
+`checks_content`, which a stream's verification level reads. One that also checks each
+block before it returns any of it sets `checks_before_output` too: what it returned before some
+later damage is then verified too. A format whose check is
 optional per frame, as LZ4's content checksum is, sets `frame_check` instead: a
 `FrameCheck(head, judge)`, where `judge` gets each frame's first `head` bytes and answers
 `True` (the frame carries a check its decoder verifies), `False` (it carries none) or
@@ -2011,6 +2047,11 @@ encoding = true
 for the same major version and a minor version no higher than its own. A change that breaks plugins
 raises the major version, so a package that works keeps working until then.
 
+Ask for the lowest version that has what you use. `"1.0"` is archivey 0.7.0. `"1.1"` is
+archivey 0.8.0, and is for a package that uses one of these: a `refines` check's `inflate`,
+`ReaderContext.inflate()`, `ReaderSource.file_offset()`, `first_nonzero(archive_end=)`,
+`ForwardStream.take_watched()`, or `CodecHandler.checks_before_output`.
+
 The other keys of a format are optional:
 
 | Key | Type | The handler's attribute |
@@ -2033,8 +2074,10 @@ has to come before it in the same manifest, and `check` is the path of a functio
 `(peek, name) -> bool`. `peek(end)` returns the first `end` bytes of the file, or fewer if it is
 short or can't seek, and `name` is the file's name or `None`. If both formats are `sequential`,
 the check also runs inside a compressed file (`.zoo.gz`), where `peek` returns at most the first 512
-decompressed bytes. It runs every time the wider format's
-signature matches, so keep what it reads small.
+decompressed bytes. A check that has to decode deflate data takes a third, keyword-only parameter
+named `inflate`, which works as `ReaderContext.inflate()` does. The manifest has to say
+`api = "1.1"` for that. The check runs every time the wider format's signature matches, so keep
+what it reads small.
 
 archivey goes by the manifest. The handler needs only `format`, and may leave the attributes in the
 table above at their defaults. If it does set one, the manifest has to say it too: archivey refuses
@@ -2067,7 +2110,9 @@ archives use, such as ZIP's Shrink. archivey refuses it from any other package.
 
 **If your format isn't found,** ask `archivey.formats.list_providers()`, or run
 `archivey --version -v`. Both list the packages found, with what was refused and why: a manifest
-missing from the wheel, a key with the wrong type, a signature another format has. A package that
+missing from the wheel, a key with the wrong type, a signature another format has, an extension with
+a `/` or `\` in it. They also list what the package keeps but can't use, such as a signature that
+ends past the first 32,774 bytes, which is all detection reads for one by default. A package that
 isn't listed at all has no entry point, or isn't installed in this environment.
 
 archivey reads the file when it first needs its list of formats, and runs none of the package's code

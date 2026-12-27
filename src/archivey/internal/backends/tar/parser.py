@@ -143,6 +143,9 @@ POSIX_MAGIC = b"ustar\x00"
 # with atime and ctime after them.
 _STAR_MARK = b"tar\x00"
 _STAR_PREFIX_LENGTH = 131
+# Those two times, each eleven octal digits and a blank or a NUL, or left out. npm's own
+# tar library (node-tar, ``lib/header.js``) stores them there too, without star's mark.
+_STAR_TIMES = re.compile(rb"(?:[0-7]{11}[ \x00]|\x00{12}){2}")
 GNU_MAGIC = b"ustar  \x00"
 # The version bytes after POSIX_MAGIC that writers use: "00", and NULs, which some Java
 # archivers write. Any other is MAGIC_VERSION.
@@ -669,14 +672,20 @@ class PaxRecords:
     # Keys of _EMPTY_VALUE_REPORTED whose empty value was skipped and is the
     # block's last record of that key, each once.
     emptied: dict[bytes, None]
-    # Keys whose value holds a newline, outside _NEWLINE_ALLOWED_PREFIXES, or that
-    # hold one themselves, each once.
+    # Keys whose value holds a record after a newline (_RECORD_AFTER_NEWLINE), outside
+    # _NEWLINE_ALLOWED_PREFIXES, or that hold a newline themselves, each once.
     newlines: dict[bytes, None]
 
 
 # The keywords whose values real writers fill with newlines: extended attributes and
 # ACLs hold arbitrary bytes or lines (GNU tar --xattrs, star, libarchive).
 _NEWLINE_ALLOWED_PREFIXES = (b"SCHILY.xattr.", b"LIBARCHIVE.xattr.", b"SCHILY.acl.")
+# A line inside a value that reads as a record of its own, "12 size=512", to a reader
+# that splits the records on lines. The whitespace and the sign are what int() and
+# strtol() accept before the length. A newline with no such line after it is ordinary:
+# GNU tar writes one for a file whose name holds it, and a comment can have several
+# lines.
+_RECORD_AFTER_NEWLINE = re.compile(rb"\n[ \t\r\v\f]*\+?[0-9]+[ \t][^=\n]*=")
 # The PAX sparse 0.0 map repeats these two keys by design.
 _SPARSE_MAP_KEYS = frozenset((b"GNU.sparse.offset", b"GNU.sparse.numbytes"))
 # The PAX numbers LEADING_ZERO reports: the ones that frame a member or give its listed
@@ -748,10 +757,11 @@ class Ambiguity(Enum):
     # tar reads it as ustar and joins the prefix; a reader that takes it as v7 drops
     # the prefix and names the member differently (tar-minefield F11).
     MAGIC_VERSION = "magic_version"
-    # A newline inside a PAX value other than an extended attribute's or an ACL's
-    # (_NEWLINE_ALLOWED_PREFIXES). Records are framed by their length, so it is a
-    # byte of the value; a reader that splits records on lines reads another record,
-    # a path or a size (tar-minefield F13, F28).
+    # A PAX value other than an extended attribute's or an ACL's
+    # (_NEWLINE_ALLOWED_PREFIXES) with a line that looks like a record after a newline
+    # (_RECORD_AFTER_NEWLINE). Records are framed by their length, so it is part of the
+    # value; a reader that splits records on lines reads another record, a path or a
+    # size (tar-minefield F13, F28). Any newline inside a keyword is this shape too.
     NEWLINE_IN_VALUE = "newline_in_value"
 
 
@@ -851,7 +861,9 @@ def parse_pax_records(
         # reader that splits on lines reads what follows it as another record. The
         # allow-list is for values only; no keyword holds one.
         if 0x0A in key or (
-            0x0A in value and not key.startswith(_NEWLINE_ALLOWED_PREFIXES)
+            0x0A in value
+            and not key.startswith(_NEWLINE_ALLOWED_PREFIXES)
+            and _RECORD_AFTER_NEWLINE.search(value)
         ):
             newlines[key] = None
         # A NUL in the keyword: a reader that cuts the keyword there reads another
@@ -1257,6 +1269,8 @@ def _field_tails(block: bytes, entry: TarEntry) -> list[tuple[Ambiguity, bytes]]
     A name field (``name``, ``linkname``, and ``prefix`` under the ustar magic, which
     is the only one that joins it) has a tail when it still holds a NUL once its
     trailing NULs go: a blank is a byte of a name, so a blank after the NUL counts.
+    The access and change times star and npm store at the end of ``prefix`` are not a
+    tail (:func:`_prefix_has_tail`).
     """
     found = []
     if _size_has_tail(block) and b"size" not in entry.pax:
@@ -1264,13 +1278,26 @@ def _field_tails(block: bytes, entry: TarEntry) -> list[tuple[Ambiguity, bytes]]
     if entry.name_source is NameSource.HEADER:
         if b"\x00" in block[0:100].rstrip(b"\x00"):
             found.append((Ambiguity.FIELD_TAIL, b"name"))
-        if block[257:263] == POSIX_MAGIC and b"\x00" in block[345:500].rstrip(b"\x00"):
+        if block[257:263] == POSIX_MAGIC and _prefix_has_tail(block):
             found.append((Ambiguity.FIELD_TAIL, b"prefix"))
     if entry.linkname_source is NameSource.HEADER and b"\x00" in block[157:257].rstrip(
         b"\x00"
     ):
         found.append((Ambiguity.FIELD_TAIL, b"linkname"))
     return found
+
+
+def _prefix_has_tail(block: bytes) -> bool:
+    """Whether a ustar header's prefix field has bytes after the NUL that ends it.
+
+    Two times in the field's last 24 bytes, past a prefix that ended before them, are
+    star's layout and no tail: every reader ends the prefix at its NUL.
+    """
+    prefix = block[345:500]
+    kept = prefix[:_STAR_PREFIX_LENGTH]
+    if kept.endswith(b"\x00") and _STAR_TIMES.fullmatch(prefix, _STAR_PREFIX_LENGTH):
+        prefix = kept
+    return b"\x00" in prefix.rstrip(b"\x00")
 
 
 def _size_has_tail(block: bytes) -> bool:
