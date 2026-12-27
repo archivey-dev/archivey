@@ -99,10 +99,8 @@ class Staged:
         if not self.existed:
             try:
                 _move_to_free_name(self.root, self.shown_dest)
-            except OSError as exc:
-                if os.path.lexists(long_path(self.shown_dest)):
-                    raise self._taken() from exc
-                raise
+            except FileExistsError as exc:
+                raise self._taken() from exc
             return
         private = self.root.parent.name
         with os.scandir(long_path(self.shown_dest)) as entries:
@@ -118,10 +116,8 @@ class Staged:
         except BaseException as exc:
             for name in moved:
                 with contextlib.suppress(OSError):
-                    _rename(self.shown_dest / name, self.root / name)
-            if isinstance(exc, OSError) and os.path.lexists(
-                long_path(self.shown_dest / names[len(moved)])
-            ):
+                    _move_back(self.shown_dest / name, self.root / name)
+            if isinstance(exc, FileExistsError):
                 raise self._taken() from exc
             raise
 
@@ -133,52 +129,95 @@ class Staged:
 
 
 def _move_to_free_name(source: Path, target: Path) -> None:
-    """``_rename``, which raises when ``target`` exists.
+    """Rename ``source`` to ``target``, or raise ``FileExistsError`` when ``target`` is
+    taken. After any exception, ``target`` is not this call's.
 
-    ``os.rename`` replaces a file on POSIX, so a file or symlink gets its new name as a
-    hard link, which fails on a taken one, and then loses the old. A directory, and a
-    file where the filesystem has no hard links, are renamed after a look at the name,
-    and a writer can come in between. For a directory, only an empty one of the writer's
-    can be lost then: a rename replaces neither a directory that holds anything nor a
-    file.
+    A directory whose stored mode has no owner write bit gets one for the move, which
+    changes its ``..`` entry, and its own mode back afterwards.
     """
-    if os.name != "nt" and not stat.S_ISDIR(os.lstat(source).st_mode):
+    if (
+        os.name != "nt"
+        and not stat.S_ISDIR(os.lstat(source).st_mode)
+        and _move_by_hard_link(source, target)
+    ):
+        return
+    mode = _unlock(source)
+    _rename_to_free_name(source, target)
+    if mode is None:
+        return
+    try:
+        os.chmod(long_path(target), mode)
+    except BaseException:
+        # The caller knows only of moves that finished, so this one is undone here.
+        with contextlib.suppress(OSError):
+            os.rename(long_path(target), long_path(source))
+        raise
+
+
+def _move_by_hard_link(source: Path, target: Path) -> bool:
+    """Give a file or symlink its new name as a hard link, which fails on a taken one,
+    and then remove the old name. ``False``, with nothing changed, where the filesystem
+    makes no such link."""
+    try:
+        os.link(source, target, follow_symlinks=False)
+    except FileExistsError:
+        raise
+    except (OSError, NotImplementedError):
+        return False
+    try:
+        os.unlink(source)
+    except BaseException:
+        with contextlib.suppress(OSError):
+            os.unlink(target)
+        raise
+    return True
+
+
+def _rename_to_free_name(source: Path, target: Path) -> None:
+    """``os.rename``, which raises ``FileExistsError`` when ``target`` is taken.
+
+    Windows refuses a taken name, and Linux and macOS have a call that does. Elsewhere,
+    and on a filesystem without that call, the name is looked at first, and a writer can
+    come in between: a rename then replaces a file with a file, and an empty directory
+    with a directory, and nothing else.
+    """
+    if os.name != "nt":
+        # Imported here: it loads the C library, which only this value needs.
+        from archivey.internal.writing.exclusive_rename import rename_exclusive
+
         try:
-            os.link(source, target, follow_symlinks=False)
+            rename_exclusive(os.fspath(source), os.fspath(target))
         except FileExistsError:
             raise
-        except (OSError, NotImplementedError):
-            pass
+        except OSError:
+            pass  # Nothing was renamed. The plain rename below gives any real error.
         else:
-            try:
-                os.unlink(source)
-            except BaseException:
-                # The caller knows only of moves that finished, so this one is undone
-                # here.
-                with contextlib.suppress(OSError):
-                    os.unlink(target)
-                raise
             return
-    if os.path.lexists(long_path(target)):
-        raise FileExistsError(errno.EEXIST, os.strerror(errno.EEXIST), str(target))
-    _rename(source, target)
-
-
-def _rename(source: Path, target: Path) -> None:
-    """``os.rename``, also for a directory whose stored mode has no owner write bit:
-    moving one to another parent changes its ``..`` entry, which needs that bit."""
-    mode = os.lstat(long_path(source)).st_mode
-    locked = stat.S_ISDIR(mode) and not mode & stat.S_IWUSR
-    if locked:
-        os.chmod(long_path(source), stat.S_IMODE(mode) | stat.S_IRWXU)
     try:
-        os.rename(long_path(source), long_path(target))
-    except BaseException:
-        if locked:
-            os.chmod(long_path(source), stat.S_IMODE(mode))
-        raise
-    if locked:
-        os.chmod(long_path(target), stat.S_IMODE(mode))
+        if not os.path.lexists(long_path(target)):
+            os.rename(long_path(source), long_path(target))
+            return
+    except OSError:
+        if not os.path.lexists(long_path(target)):
+            raise
+    raise FileExistsError(errno.EEXIST, os.strerror(errno.EEXIST), str(target))
+
+
+def _move_back(source: Path, target: Path) -> None:
+    """Undo a move into the private folder, where a directory's mode no longer matters:
+    it is removed next."""
+    _unlock(source)
+    os.rename(long_path(source), long_path(target))
+
+
+def _unlock(path: Path) -> int | None:
+    """Make a directory without the owner's write bit movable, and return the mode it
+    had. ``None`` when nothing had to change."""
+    mode = os.lstat(long_path(path)).st_mode
+    if not stat.S_ISDIR(mode) or mode & stat.S_IWUSR:
+        return None
+    os.chmod(long_path(path), stat.S_IMODE(mode) | stat.S_IRWXU)
+    return stat.S_IMODE(mode)
 
 
 @contextlib.contextmanager
@@ -189,13 +228,21 @@ def staged_for(dest: Path) -> Generator[Staged, None, None]:
     ``dest`` is missing or an empty directory (``check_empty``). For a missing one the
     parents are created, and removed again if the output did not land.
     """
+    # Absolute, for a callback that changes the current directory, but with each ``..``
+    # kept: the system resolves one after the symlink in front of it.
+    absolute = dest.absolute()
     existed = os.path.isdir(long_path(dest))
-    parent = dest if existed else Path(os.path.abspath(dest)).parent
-    made = [] if existed else make_dirs(parent)
+    made: list[str] = []
     try:
-        private = Path(
-            plain(tempfile.mkdtemp(prefix=TMP_PREFIX, dir=os.fspath(long_path(parent))))
+        parent = absolute if existed else absolute.parent
+        if not existed:
+            make_dirs(parent, made=made)
+        # ``mkdtemp`` returns a path with each ``..`` collapsed, so only its last part
+        # is used.
+        name = os.path.basename(
+            tempfile.mkdtemp(prefix=TMP_PREFIX, dir=os.fspath(long_path(parent)))
         )
+        private = parent / name
         try:
             root = private / (resolve_or_raise_on_loop(dest).name or "dest")
             if existed:

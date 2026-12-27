@@ -2,10 +2,12 @@
 
 from __future__ import annotations
 
+import errno
 import io
 import os
 import shutil
 import stat
+import sys
 import tarfile
 import zipfile
 from collections.abc import Callable
@@ -18,6 +20,7 @@ from archivey import ArchiveyUsageError, CorruptionError, ResourceLimitError
 from archivey.config import ExtractionLimits
 from archivey.exceptions import ExtractionError, FilterRejectionError
 from archivey.internal import discard
+from archivey.internal.writing import exclusive_rename
 from archivey.types import ExtractionProgress, ExtractionStatus, OnProblem
 
 FILES = {"a.txt": b"first", "d/b.txt": b"second", "d/e/c.txt": b"third"}
@@ -356,14 +359,14 @@ def test_a_failed_move_takes_back_what_was_moved(
 ) -> None:
     dest = tmp_path / "out"
     dest.mkdir()
-    real = discard._rename
+    real = discard._rename_to_free_name
 
     def rename(source: Path, target: Path) -> None:
         if target == dest / "d":
             raise PermissionError(13, "Permission denied", str(source))
         real(source, target)
 
-    monkeypatch.setattr(discard, "_rename", rename)
+    monkeypatch.setattr(discard, "_rename_to_free_name", rename)
     with archivey.open_archive(good) as reader, pytest.raises(PermissionError) as e:
         reader.extract_all(dest, on_problem="discard")
     assert e.value.filename == str(dest / "d")
@@ -488,3 +491,132 @@ def test_a_link_through_the_parents_names_is_refused(tmp_path: Path) -> None:
                 with pytest.raises(FilterRejectionError):
                     reader.extract_all(dest, on_problem="discard")
                 assert not dest.exists()
+
+
+def _no_such_call(src: object, dst: object) -> None:
+    raise OSError(errno.EOPNOTSUPP, "not here")
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX modes")
+@pytest.mark.parametrize("exclusive", [True, False])
+@pytest.mark.parametrize("existing", [True, False])
+def test_a_folder_that_cannot_get_its_mode_back_is_taken_back(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    exclusive: bool,
+    existing: bool,
+) -> None:
+    """A folder without the owner's write bit is moved with the bit set, and gets its
+    own mode at its new name. When that fails, the move is undone. In a new destination
+    the folder that moves is the destination itself, with the mode of a ``./`` member."""
+    path = tmp_path / "a.tar"
+    with tarfile.open(path, "w") as tf:
+        for name in ("locked" if existing else "./", "z"):
+            folder = tarfile.TarInfo(name)
+            folder.type = tarfile.DIRTYPE
+            folder.mode = 0o555 if name != "z" else 0o755
+            tf.addfile(folder)
+    dest = tmp_path / "new" / "out"
+    if existing:
+        dest.mkdir(parents=True)
+    if not exclusive:
+        monkeypatch.setattr(exclusive_rename, "rename_exclusive", _no_such_call)
+    real = os.chmod
+    failed: list[Path] = []
+
+    def chmod(path: str | int | Path, mode: int, **kwargs: bool) -> None:
+        if mode == 0o555 and path in (dest, dest / "locked"):
+            failed.append(Path(str(path)))
+            raise PermissionError(1, "Operation not permitted", str(path))
+        real(path, mode, **kwargs)
+
+    monkeypatch.setattr(os, "chmod", chmod)
+    with archivey.open_archive(path) as reader, pytest.raises(PermissionError) as e:
+        reader.extract_all(dest, on_problem="discard", policy="standard")
+    assert failed
+    assert e.value.filename == str(failed[0])
+    if existing:
+        assert _tree(dest) == {}
+    else:
+        assert not (tmp_path / "new").exists()
+
+
+@pytest.mark.skipif(
+    sys.platform not in ("linux", "darwin"), reason="no such call elsewhere"
+)
+@pytest.mark.parametrize("existing", [True, False])
+def test_an_empty_folder_made_at_the_moment_of_the_move_is_kept(
+    good: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, existing: bool
+) -> None:
+    probe = tmp_path / "probe"
+    probe.mkdir()
+    try:
+        exclusive_rename.rename_exclusive(str(probe), str(tmp_path / "probed"))
+    except OSError as error:
+        pytest.skip(f"no exclusive rename here: {error}")
+    dest = tmp_path / "out"
+    if existing:
+        dest.mkdir()
+    taken = dest / "d" if existing else dest
+    real = exclusive_rename.rename_exclusive
+    seen: list[int] = []
+
+    def rename(src: str, dst: str) -> None:
+        taken.mkdir()
+        seen.append(taken.stat().st_ino)
+        real(src, dst)
+
+    monkeypatch.setattr(exclusive_rename, "rename_exclusive", rename)
+    with (
+        archivey.open_archive(good) as reader,
+        pytest.raises(ExtractionError, match="Something else was written"),
+    ):
+        reader.extract_all(dest, on_problem="discard")
+    assert [taken.stat().st_ino] == seen
+    assert _tree(taken) == {}
+
+
+@pytest.mark.skipif(os.name == "nt", reason="Windows resolves ``..`` in the text")
+@pytest.mark.parametrize("existing", [True, False])
+@pytest.mark.parametrize("relative", [True, False])
+def test_a_destination_through_a_symlink_and_its_parent(
+    good: Path,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    existing: bool,
+    relative: bool,
+) -> None:
+    """``alias/..`` is the parent of the folder that ``alias`` points to."""
+    (tmp_path / "real" / "inner").mkdir(parents=True)
+    (tmp_path / "alias").symlink_to("real/inner")
+    if existing:
+        (tmp_path / "real" / "new" / "out").mkdir(parents=True)
+    monkeypatch.chdir(tmp_path)
+    dest = ("" if relative else f"{tmp_path}/") + "alias/../new/out"
+    with archivey.open_archive(good) as reader:
+        report = reader.extract_all(dest, on_problem="discard")
+    assert [r.path for r in report] == [Path(dest) / name for name in FILES]
+    assert _tree(tmp_path / "real" / "new" / "out") == {**FILES, "d": None, "d/e": None}
+    assert {p.name for p in tmp_path.iterdir()} == {"real", "alias", "good.zip"}
+
+
+def test_a_parent_that_cannot_be_made_leaves_nothing(
+    good: Path, tmp_path: Path
+) -> None:
+    dest = tmp_path / "new" / "deeper" / ("n" * 300) / "out"
+    with archivey.open_archive(good) as reader, pytest.raises(OSError):
+        reader.extract_all(dest, on_problem="discard")
+    assert _tree(tmp_path) == {"good.zip": good.read_bytes()}
+
+
+def test_a_missing_folder_and_its_parent(
+    good: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """``new/..`` names the current directory, which is there, so it is checked too."""
+    work = tmp_path / "work"
+    work.mkdir()
+    monkeypatch.chdir(work)
+    (work / "mine.txt").write_bytes(b"mine")
+    with archivey.open_archive(good) as reader, pytest.raises(ExtractionError):
+        reader.extract_all("new/..", on_problem="discard")
+    assert _tree(work) == {"mine.txt": b"mine"}
