@@ -193,8 +193,7 @@ class ZipWriteBackend(WriteBackend):
     def _time_extras(self, member: ArchiveMember) -> bytes:
         """The exact times. A ``modified`` that the DOS field holds in full, with no
         other time, stays there alone, without a zone, as most ZIPs have it. The other
-        fields need one, and a
-        time that has none is this machine's local time."""
+        fields need one, and a time that has none is this machine's local time."""
         times = [
             self.microseconds(t)
             for t in (member.modified, member.accessed, member.created)
