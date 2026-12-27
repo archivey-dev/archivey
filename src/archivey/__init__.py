@@ -31,7 +31,13 @@ as the root's. The root exposes no other public name apart from submodules.
 __version__: str
 
 from archivey.config import ArchiveyConfig
-from archivey.core import detect_format, format_availability, open_archive, open_stream
+from archivey.core import (
+    detect_format,
+    format_availability,
+    open_archive,
+    open_pipe,
+    open_stream,
+)
 from archivey.diagnostics import (
     Diagnostic,
     DiagnosticCode,
@@ -93,6 +99,7 @@ __all__ = [
     "detect_format",
     "format_availability",
     "open_archive",
+    "open_pipe",
     "open_stream",
 ]
 
