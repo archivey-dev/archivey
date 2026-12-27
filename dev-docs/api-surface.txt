@@ -818,33 +818,6 @@ item archivey.diagnostics.ARCHIVE_INTEGRITY_CODES DiagnosticCode.MEMBER_TIMESTAM
 item archivey.diagnostics.ARCHIVE_INTEGRITY_CODES DiagnosticCode.SCAN_ENTRY_VANISHED
 item archivey.diagnostics.ARCHIVE_INTEGRITY_CODES DiagnosticCode.SEEK_INDEX_DEGRADED
 item archivey.diagnostics.ARCHIVE_INTEGRITY_CODES DiagnosticCode.SYMLINK_TARGET_UNAVAILABLE
-class archivey.diagnostics.ArchiveEofContext(_JsonSafeContext)
-init archivey.diagnostics.ArchiveEofContext(kind: Literal['archive_eof'] = 'archive_eof', archive_name: str | None = None, format: str = '', expected_marker: str = '', expected_bytes: int = 0, observed_bytes: int = 0, observed_kind: Literal['absent', 'short', 'nonzero'] = 'absent') -> None
-field archivey.diagnostics.ArchiveEofContext.archive_name: str | None = None
-field archivey.diagnostics.ArchiveEofContext.expected_bytes: int = 0
-field archivey.diagnostics.ArchiveEofContext.expected_marker: str = ''
-field archivey.diagnostics.ArchiveEofContext.format: str = ''
-field archivey.diagnostics.ArchiveEofContext.kind: Literal['archive_eof'] = 'archive_eof'
-field archivey.diagnostics.ArchiveEofContext.observed_bytes: int = 0
-field archivey.diagnostics.ArchiveEofContext.observed_kind: Literal['absent', 'short', 'nonzero'] = 'absent'
-method archivey.diagnostics.ArchiveEofContext.to_dict(self) -> dict[str, object]
-class archivey.diagnostics.ArchiveStructureContext(_JsonSafeContext)
-init archivey.diagnostics.ArchiveStructureContext(kind: Literal['archive_structure'] = 'archive_structure', archive_name: str | None = None, format: str = '', structure: str = '', offset: int = 0) -> None
-field archivey.diagnostics.ArchiveStructureContext.archive_name: str | None = None
-field archivey.diagnostics.ArchiveStructureContext.format: str = ''
-field archivey.diagnostics.ArchiveStructureContext.kind: Literal['archive_structure'] = 'archive_structure'
-field archivey.diagnostics.ArchiveStructureContext.offset: int = 0
-field archivey.diagnostics.ArchiveStructureContext.structure: str = ''
-method archivey.diagnostics.ArchiveStructureContext.to_dict(self) -> dict[str, object]
-class archivey.diagnostics.DetectionDecoderLimitContext(_JsonSafeContext)
-init archivey.diagnostics.DetectionDecoderLimitContext(kind: Literal['detection_decoder_limit'] = 'detection_decoder_limit', archive_name: str | None = None, tier: Literal['inner_tar', 'content_probe', 'probe_completion'] = 'inner_tar', stream_format: str = '', max_decoder_memory: int = 0, needed: int | None = None) -> None
-field archivey.diagnostics.DetectionDecoderLimitContext.archive_name: str | None = None
-field archivey.diagnostics.DetectionDecoderLimitContext.kind: Literal['detection_decoder_limit'] = 'detection_decoder_limit'
-field archivey.diagnostics.DetectionDecoderLimitContext.max_decoder_memory: int = 0
-field archivey.diagnostics.DetectionDecoderLimitContext.needed: int | None = None
-field archivey.diagnostics.DetectionDecoderLimitContext.stream_format: str = ''
-field archivey.diagnostics.DetectionDecoderLimitContext.tier: Literal['inner_tar', 'content_probe', 'probe_completion'] = 'inner_tar'
-method archivey.diagnostics.DetectionDecoderLimitContext.to_dict(self) -> dict[str, object]
 reexport archivey.diagnostics.Diagnostic = archivey.Diagnostic
 reexport archivey.diagnostics.DiagnosticCode = archivey.DiagnosticCode
 code-literal archivey.diagnostics.DiagnosticCodeStr 'member_name_normalized'
@@ -951,7 +924,12 @@ code-literal archivey.diagnostics.DiagnosticCodeStr 'member_name_unknown'
 code-literal archivey.diagnostics.DiagnosticCodeStr 'member-name-unknown'
 code-literal archivey.diagnostics.DiagnosticCodeStr 'member_hidden'
 code-literal archivey.diagnostics.DiagnosticCodeStr 'member-hidden'
-alias archivey.diagnostics.DiagnosticContext = NameNormalizationContext | NameEncodingContext | MemberNameControlsContext | UnusedArgumentContext | EmptyArchiveContext | UnconfirmedFormatContext | FormatConflictContext | DetectionDecoderLimitContext | ScanRaceContext | ArchiveEofContext | ArchiveStructureContext | UnlistedDataContext | UnreadSessionContext | MemberTimestampContext | MemberHeaderDamageContext | MemberHeaderRecordContext | SymlinkTargetContext | DigestContext | DirectoryDataContext | LinkDataContext | HeaderAmbiguityContext | EncryptedVerificationContext | SeekIndexContext | SeekTableThinnedContext | StreamRewindContext | SolidReopenContext | SelectorUnmatchedContext | SpecialFileDataContext | LocalHeaderContext | OffsetWrapContext | SizeWrapContext | UnknownMemberTypeContext | SourceChangeContext | PathRefusedContext | MemberNotWrittenContext | MemberSourceGrewContext | MemberNameUnsafeContext | MemberMetadataDroppedContext | NameDuplicateContext | UnexpectedNameDuplicateContext | ReaderDisagreementContext | SalvageScanContext | RegionSkippedContext | SalvageUnavailableContext
+class archivey.diagnostics.DiagnosticContext()
+property archivey.diagnostics.DiagnosticContext.archive_name: str | None
+property archivey.diagnostics.DiagnosticContext.kind: str
+property archivey.diagnostics.DiagnosticContext.member_id: int | None
+property archivey.diagnostics.DiagnosticContext.member_name: str | None
+method archivey.diagnostics.DiagnosticContext.to_dict(self) -> dict[str, object]
 class archivey.diagnostics.DiagnosticGroup(StrEnum)
 enum archivey.diagnostics.DiagnosticGroup
 value archivey.diagnostics.DiagnosticGroup.DAMAGE = 'damage'
@@ -968,101 +946,7 @@ field archivey.diagnostics.DiagnosticSummary.dropped_count: int = 0
 field archivey.diagnostics.DiagnosticSummary.retained: tuple[Diagnostic, ...] = ()
 field archivey.diagnostics.DiagnosticSummary.total_count: int
 staticmethod archivey.diagnostics.DiagnosticSummary.empty() -> DiagnosticSummary
-class archivey.diagnostics.DigestContext(_JsonSafeContext)
-init archivey.diagnostics.DigestContext(kind: Literal['digest'] = 'digest', archive_name: str | None = None, member_name: str = '', member_id: int | None = None, algorithm: str = '', reason: str = '') -> None
-field archivey.diagnostics.DigestContext.algorithm: str = ''
-field archivey.diagnostics.DigestContext.archive_name: str | None = None
-field archivey.diagnostics.DigestContext.kind: Literal['digest'] = 'digest'
-field archivey.diagnostics.DigestContext.member_id: int | None = None
-field archivey.diagnostics.DigestContext.member_name: str = ''
-field archivey.diagnostics.DigestContext.reason: str = ''
-method archivey.diagnostics.DigestContext.to_dict(self) -> dict[str, object]
-class archivey.diagnostics.DirectoryDataContext(_JsonSafeContext)
-init archivey.diagnostics.DirectoryDataContext(kind: Literal['directory_data'] = 'directory_data', archive_name: str | None = None, member_name: str = '', member_id: int | None = None, size: int = 0, compressed_size: int | None = None) -> None
-field archivey.diagnostics.DirectoryDataContext.archive_name: str | None = None
-field archivey.diagnostics.DirectoryDataContext.compressed_size: int | None = None
-field archivey.diagnostics.DirectoryDataContext.kind: Literal['directory_data'] = 'directory_data'
-field archivey.diagnostics.DirectoryDataContext.member_id: int | None = None
-field archivey.diagnostics.DirectoryDataContext.member_name: str = ''
-field archivey.diagnostics.DirectoryDataContext.size: int = 0
-method archivey.diagnostics.DirectoryDataContext.to_dict(self) -> dict[str, object]
-class archivey.diagnostics.EmptyArchiveContext(_JsonSafeContext)
-init archivey.diagnostics.EmptyArchiveContext(kind: Literal['empty_archive'] = 'empty_archive', archive_name: str | None = None, format: str = '') -> None
-field archivey.diagnostics.EmptyArchiveContext.archive_name: str | None = None
-field archivey.diagnostics.EmptyArchiveContext.format: str = ''
-field archivey.diagnostics.EmptyArchiveContext.kind: Literal['empty_archive'] = 'empty_archive'
-method archivey.diagnostics.EmptyArchiveContext.to_dict(self) -> dict[str, object]
-class archivey.diagnostics.EncryptedVerificationContext(_JsonSafeContext)
-init archivey.diagnostics.EncryptedVerificationContext(kind: Literal['encrypted_verification'] = 'encrypted_verification', archive_name: str | None = None, member_name: str = '', member_id: int | None = None, check: str = '', reason: str = '') -> None
-field archivey.diagnostics.EncryptedVerificationContext.archive_name: str | None = None
-field archivey.diagnostics.EncryptedVerificationContext.check: str = ''
-field archivey.diagnostics.EncryptedVerificationContext.kind: Literal['encrypted_verification'] = 'encrypted_verification'
-field archivey.diagnostics.EncryptedVerificationContext.member_id: int | None = None
-field archivey.diagnostics.EncryptedVerificationContext.member_name: str = ''
-field archivey.diagnostics.EncryptedVerificationContext.reason: str = ''
-method archivey.diagnostics.EncryptedVerificationContext.to_dict(self) -> dict[str, object]
 reexport archivey.diagnostics.ExtractionReport = archivey.ExtractionReport
-class archivey.diagnostics.FormatConflictContext(_JsonSafeContext)
-init archivey.diagnostics.FormatConflictContext(kind: Literal['format_conflict'] = 'format_conflict', source_name: str | None = None, extension: str | None = None, extension_format: str = '', detected_format: str = '') -> None
-field archivey.diagnostics.FormatConflictContext.detected_format: str = ''
-field archivey.diagnostics.FormatConflictContext.extension: str | None = None
-field archivey.diagnostics.FormatConflictContext.extension_format: str = ''
-field archivey.diagnostics.FormatConflictContext.kind: Literal['format_conflict'] = 'format_conflict'
-field archivey.diagnostics.FormatConflictContext.source_name: str | None = None
-method archivey.diagnostics.FormatConflictContext.to_dict(self) -> dict[str, object]
-class archivey.diagnostics.HeaderAmbiguityContext(_JsonSafeContext)
-init archivey.diagnostics.HeaderAmbiguityContext(kind: Literal['header_ambiguity'] = 'header_ambiguity', archive_name: str | None = None, member_name: str = '', member_id: int | None = None, ambiguity: Literal['both_families', 'repeated', 'global_member_field', 'nul_in_value', 'global_replaced', 'mixed_chain', 'global_in_chain', 'empty_value', 'leading_zero', 'field_tail', 'size_on_no_data', 'signed_checksum', 'magic_version', 'newline_in_value', 'copies_differ', 'zip64_unused', 'unicode_path'] = 'repeated', field: str = '', more_fields: int = 0) -> None
-field archivey.diagnostics.HeaderAmbiguityContext.ambiguity: Literal['both_families', 'repeated', 'global_member_field', 'nul_in_value', 'global_replaced', 'mixed_chain', 'global_in_chain', 'empty_value', 'leading_zero', 'field_tail', 'size_on_no_data', 'signed_checksum', 'magic_version', 'newline_in_value', 'copies_differ', 'zip64_unused', 'unicode_path'] = 'repeated'
-field archivey.diagnostics.HeaderAmbiguityContext.archive_name: str | None = None
-field archivey.diagnostics.HeaderAmbiguityContext.field: str = ''
-field archivey.diagnostics.HeaderAmbiguityContext.kind: Literal['header_ambiguity'] = 'header_ambiguity'
-field archivey.diagnostics.HeaderAmbiguityContext.member_id: int | None = None
-field archivey.diagnostics.HeaderAmbiguityContext.member_name: str = ''
-field archivey.diagnostics.HeaderAmbiguityContext.more_fields: int = 0
-method archivey.diagnostics.HeaderAmbiguityContext.to_dict(self) -> dict[str, object]
-class archivey.diagnostics.LinkDataContext(_JsonSafeContext)
-init archivey.diagnostics.LinkDataContext(kind: Literal['link_data'] = 'link_data', archive_name: str | None = None, member_name: str = '', member_id: int | None = None, size: int = 0) -> None
-field archivey.diagnostics.LinkDataContext.archive_name: str | None = None
-field archivey.diagnostics.LinkDataContext.kind: Literal['link_data'] = 'link_data'
-field archivey.diagnostics.LinkDataContext.member_id: int | None = None
-field archivey.diagnostics.LinkDataContext.member_name: str = ''
-field archivey.diagnostics.LinkDataContext.size: int = 0
-method archivey.diagnostics.LinkDataContext.to_dict(self) -> dict[str, object]
-class archivey.diagnostics.LocalHeaderContext(_JsonSafeContext)
-init archivey.diagnostics.LocalHeaderContext(kind: Literal['local_header'] = 'local_header', archive_name: str | None = None, member_name: str = '', member_id: int | None = None, field: Literal['name', 'method', 'crc32', 'offset', 'size'] = 'name', local_raw_name_base64: str | None = None, local_crc32: int | None = None, local_method: int | None = None, central_method: int | None = None, local_offset: int | None = None, central_offset: int | None = None) -> None
-field archivey.diagnostics.LocalHeaderContext.archive_name: str | None = None
-field archivey.diagnostics.LocalHeaderContext.central_method: int | None = None
-field archivey.diagnostics.LocalHeaderContext.central_offset: int | None = None
-field archivey.diagnostics.LocalHeaderContext.field: Literal['name', 'method', 'crc32', 'offset', 'size'] = 'name'
-field archivey.diagnostics.LocalHeaderContext.kind: Literal['local_header'] = 'local_header'
-field archivey.diagnostics.LocalHeaderContext.local_crc32: int | None = None
-field archivey.diagnostics.LocalHeaderContext.local_method: int | None = None
-field archivey.diagnostics.LocalHeaderContext.local_offset: int | None = None
-field archivey.diagnostics.LocalHeaderContext.local_raw_name_base64: str | None = None
-field archivey.diagnostics.LocalHeaderContext.member_id: int | None = None
-field archivey.diagnostics.LocalHeaderContext.member_name: str = ''
-method archivey.diagnostics.LocalHeaderContext.to_dict(self) -> dict[str, object]
-class archivey.diagnostics.MemberHeaderDamageContext(_JsonSafeContext)
-init archivey.diagnostics.MemberHeaderDamageContext(kind: Literal['member_header_damage'] = 'member_header_damage', archive_name: str | None = None, member_name: str = '', member_id: int | None = None, format: str = '', volume_index: int | None = None, header_offset: int = 0) -> None
-field archivey.diagnostics.MemberHeaderDamageContext.archive_name: str | None = None
-field archivey.diagnostics.MemberHeaderDamageContext.format: str = ''
-field archivey.diagnostics.MemberHeaderDamageContext.header_offset: int = 0
-field archivey.diagnostics.MemberHeaderDamageContext.kind: Literal['member_header_damage'] = 'member_header_damage'
-field archivey.diagnostics.MemberHeaderDamageContext.member_id: int | None = None
-field archivey.diagnostics.MemberHeaderDamageContext.member_name: str = ''
-field archivey.diagnostics.MemberHeaderDamageContext.volume_index: int | None = None
-method archivey.diagnostics.MemberHeaderDamageContext.to_dict(self) -> dict[str, object]
-class archivey.diagnostics.MemberHeaderRecordContext(_JsonSafeContext)
-init archivey.diagnostics.MemberHeaderRecordContext(kind: Literal['member_header_record'] = 'member_header_record', archive_name: str | None = None, member_name: str = '', member_id: int | None = None, record: str = '', record_id: int | None = None, reason: str = '', list_truncated: bool = False) -> None
-field archivey.diagnostics.MemberHeaderRecordContext.archive_name: str | None = None
-field archivey.diagnostics.MemberHeaderRecordContext.kind: Literal['member_header_record'] = 'member_header_record'
-field archivey.diagnostics.MemberHeaderRecordContext.list_truncated: bool = False
-field archivey.diagnostics.MemberHeaderRecordContext.member_id: int | None = None
-field archivey.diagnostics.MemberHeaderRecordContext.member_name: str = ''
-field archivey.diagnostics.MemberHeaderRecordContext.reason: str = ''
-field archivey.diagnostics.MemberHeaderRecordContext.record: str = ''
-field archivey.diagnostics.MemberHeaderRecordContext.record_id: int | None = None
-method archivey.diagnostics.MemberHeaderRecordContext.to_dict(self) -> dict[str, object]
 class archivey.diagnostics.MemberListReport()
 init archivey.diagnostics.MemberListReport(members: tuple[ArchiveMember, ...], error: ArchiveyError | None, diagnostics: DiagnosticSummary) -> None
 field archivey.diagnostics.MemberListReport.diagnostics: DiagnosticSummary
@@ -1070,288 +954,7 @@ field archivey.diagnostics.MemberListReport.error: ArchiveyError | None
 field archivey.diagnostics.MemberListReport.members: tuple[ArchiveMember, ...]
 property archivey.diagnostics.MemberListReport.ok: bool
 method archivey.diagnostics.MemberListReport.raise_for_failure(self) -> None
-class archivey.diagnostics.MemberMetadataDroppedContext(_JsonSafeContext)
-init archivey.diagnostics.MemberMetadataDroppedContext(kind: Literal['member_metadata_dropped'] = 'member_metadata_dropped', archive_name: str | None = None, member_name: str = '', fields: tuple[str, ...] = ()) -> None
-field archivey.diagnostics.MemberMetadataDroppedContext.archive_name: str | None = None
-field archivey.diagnostics.MemberMetadataDroppedContext.fields: tuple[str, ...] = ()
-field archivey.diagnostics.MemberMetadataDroppedContext.kind: Literal['member_metadata_dropped'] = 'member_metadata_dropped'
-field archivey.diagnostics.MemberMetadataDroppedContext.member_name: str = ''
-method archivey.diagnostics.MemberMetadataDroppedContext.to_dict(self) -> dict[str, object]
-class archivey.diagnostics.MemberNameControlsContext(_JsonSafeContext)
-init archivey.diagnostics.MemberNameControlsContext(kind: Literal['member_name_controls'] = 'member_name_controls', archive_name: str | None = None, member_name: str = '', member_id: int | None = None, raw_name_base64: str | None = None, controls: str = '', field: Literal['name', 'link_target'] = 'name', category: Literal['bidi', 'zero_width', 'invisible'] = 'bidi') -> None
-field archivey.diagnostics.MemberNameControlsContext.archive_name: str | None = None
-field archivey.diagnostics.MemberNameControlsContext.category: Literal['bidi', 'zero_width', 'invisible'] = 'bidi'
-field archivey.diagnostics.MemberNameControlsContext.controls: str = ''
-field archivey.diagnostics.MemberNameControlsContext.field: Literal['name', 'link_target'] = 'name'
-field archivey.diagnostics.MemberNameControlsContext.kind: Literal['member_name_controls'] = 'member_name_controls'
-field archivey.diagnostics.MemberNameControlsContext.member_id: int | None = None
-field archivey.diagnostics.MemberNameControlsContext.member_name: str = ''
-field archivey.diagnostics.MemberNameControlsContext.raw_name_base64: str | None = None
-method archivey.diagnostics.MemberNameControlsContext.to_dict(self) -> dict[str, object]
-class archivey.diagnostics.MemberNameUnsafeContext(_JsonSafeContext)
-init archivey.diagnostics.MemberNameUnsafeContext(kind: Literal['member_name_unsafe'] = 'member_name_unsafe', archive_name: str | None = None, member_name: str = '', reason: str = '') -> None
-field archivey.diagnostics.MemberNameUnsafeContext.archive_name: str | None = None
-field archivey.diagnostics.MemberNameUnsafeContext.kind: Literal['member_name_unsafe'] = 'member_name_unsafe'
-field archivey.diagnostics.MemberNameUnsafeContext.member_name: str = ''
-field archivey.diagnostics.MemberNameUnsafeContext.reason: str = ''
-method archivey.diagnostics.MemberNameUnsafeContext.to_dict(self) -> dict[str, object]
-class archivey.diagnostics.MemberNotWrittenContext(_JsonSafeContext)
-init archivey.diagnostics.MemberNotWrittenContext(kind: Literal['member_not_written'] = 'member_not_written', archive_name: str | None = None, member_name: str = '', reason: str = '', failed: bool = True) -> None
-field archivey.diagnostics.MemberNotWrittenContext.archive_name: str | None = None
-field archivey.diagnostics.MemberNotWrittenContext.failed: bool = True
-field archivey.diagnostics.MemberNotWrittenContext.kind: Literal['member_not_written'] = 'member_not_written'
-field archivey.diagnostics.MemberNotWrittenContext.member_name: str = ''
-field archivey.diagnostics.MemberNotWrittenContext.reason: str = ''
-method archivey.diagnostics.MemberNotWrittenContext.to_dict(self) -> dict[str, object]
-class archivey.diagnostics.MemberSourceGrewContext(_JsonSafeContext)
-init archivey.diagnostics.MemberSourceGrewContext(kind: Literal['member_source_grew'] = 'member_source_grew', archive_name: str | None = None, member_name: str = '', stored_size: int = 0) -> None
-field archivey.diagnostics.MemberSourceGrewContext.archive_name: str | None = None
-field archivey.diagnostics.MemberSourceGrewContext.kind: Literal['member_source_grew'] = 'member_source_grew'
-field archivey.diagnostics.MemberSourceGrewContext.member_name: str = ''
-field archivey.diagnostics.MemberSourceGrewContext.stored_size: int = 0
-method archivey.diagnostics.MemberSourceGrewContext.to_dict(self) -> dict[str, object]
-class archivey.diagnostics.MemberTimestampContext(_JsonSafeContext)
-init archivey.diagnostics.MemberTimestampContext(kind: Literal['member_timestamp'] = 'member_timestamp', archive_name: str | None = None, member_name: str = '', member_id: int | None = None, field: str = '', source: str = '', value_repr: str = '') -> None
-field archivey.diagnostics.MemberTimestampContext.archive_name: str | None = None
-field archivey.diagnostics.MemberTimestampContext.field: str = ''
-field archivey.diagnostics.MemberTimestampContext.kind: Literal['member_timestamp'] = 'member_timestamp'
-field archivey.diagnostics.MemberTimestampContext.member_id: int | None = None
-field archivey.diagnostics.MemberTimestampContext.member_name: str = ''
-field archivey.diagnostics.MemberTimestampContext.source: str = ''
-field archivey.diagnostics.MemberTimestampContext.value_repr: str = ''
-method archivey.diagnostics.MemberTimestampContext.to_dict(self) -> dict[str, object]
-class archivey.diagnostics.NameDuplicateContext(_JsonSafeContext)
-init archivey.diagnostics.NameDuplicateContext(kind: Literal['name_duplicate'] = 'name_duplicate', archive_name: str | None = None, member_name: str = '', member_id: int | None = None, earlier_member_id: int | None = None, earlier_type: str = '', member_type: str = '') -> None
-field archivey.diagnostics.NameDuplicateContext.archive_name: str | None = None
-field archivey.diagnostics.NameDuplicateContext.earlier_member_id: int | None = None
-field archivey.diagnostics.NameDuplicateContext.earlier_type: str = ''
-field archivey.diagnostics.NameDuplicateContext.kind: Literal['name_duplicate'] = 'name_duplicate'
-field archivey.diagnostics.NameDuplicateContext.member_id: int | None = None
-field archivey.diagnostics.NameDuplicateContext.member_name: str = ''
-field archivey.diagnostics.NameDuplicateContext.member_type: str = ''
-method archivey.diagnostics.NameDuplicateContext.to_dict(self) -> dict[str, object]
-class archivey.diagnostics.NameEncodingContext(_JsonSafeContext)
-init archivey.diagnostics.NameEncodingContext(kind: Literal['name_encoding'] = 'name_encoding', archive_name: str | None = None, member_name: str = '', member_id: int | None = None, raw_name_base64: str | None = None, fallback_encoding: str = '', declared_encoding: str = '') -> None
-field archivey.diagnostics.NameEncodingContext.archive_name: str | None = None
-field archivey.diagnostics.NameEncodingContext.declared_encoding: str = ''
-field archivey.diagnostics.NameEncodingContext.fallback_encoding: str = ''
-field archivey.diagnostics.NameEncodingContext.kind: Literal['name_encoding'] = 'name_encoding'
-field archivey.diagnostics.NameEncodingContext.member_id: int | None = None
-field archivey.diagnostics.NameEncodingContext.member_name: str = ''
-field archivey.diagnostics.NameEncodingContext.raw_name_base64: str | None = None
-method archivey.diagnostics.NameEncodingContext.to_dict(self) -> dict[str, object]
-class archivey.diagnostics.NameNormalizationContext(_JsonSafeContext)
-init archivey.diagnostics.NameNormalizationContext(kind: Literal['name_normalization'] = 'name_normalization', archive_name: str | None = None, member_name: str = '', member_id: int | None = None, raw_name_base64: str | None = None, presented_name: str = '', normalized_name: str = '') -> None
-field archivey.diagnostics.NameNormalizationContext.archive_name: str | None = None
-field archivey.diagnostics.NameNormalizationContext.kind: Literal['name_normalization'] = 'name_normalization'
-field archivey.diagnostics.NameNormalizationContext.member_id: int | None = None
-field archivey.diagnostics.NameNormalizationContext.member_name: str = ''
-field archivey.diagnostics.NameNormalizationContext.normalized_name: str = ''
-field archivey.diagnostics.NameNormalizationContext.presented_name: str = ''
-field archivey.diagnostics.NameNormalizationContext.raw_name_base64: str | None = None
-method archivey.diagnostics.NameNormalizationContext.to_dict(self) -> dict[str, object]
-class archivey.diagnostics.OffsetWrapContext(_JsonSafeContext)
-init archivey.diagnostics.OffsetWrapContext(kind: Literal['offset_wrap'] = 'offset_wrap', archive_name: str | None = None, format: str = '', member_name: str = '', member_id: int | None = None, record: Literal['local_header', 'central_directory'] = 'local_header', stored_offset: int = 0, corrected_offset: int = 0) -> None
-field archivey.diagnostics.OffsetWrapContext.archive_name: str | None = None
-field archivey.diagnostics.OffsetWrapContext.corrected_offset: int = 0
-field archivey.diagnostics.OffsetWrapContext.format: str = ''
-field archivey.diagnostics.OffsetWrapContext.kind: Literal['offset_wrap'] = 'offset_wrap'
-field archivey.diagnostics.OffsetWrapContext.member_id: int | None = None
-field archivey.diagnostics.OffsetWrapContext.member_name: str = ''
-field archivey.diagnostics.OffsetWrapContext.record: Literal['local_header', 'central_directory'] = 'local_header'
-field archivey.diagnostics.OffsetWrapContext.stored_offset: int = 0
-method archivey.diagnostics.OffsetWrapContext.to_dict(self) -> dict[str, object]
 alias archivey.diagnostics.OnDiagnostic = Callable[[Diagnostic], None]
-class archivey.diagnostics.PathRefusedContext(_JsonSafeContext)
-init archivey.diagnostics.PathRefusedContext(kind: Literal['path_refused'] = 'path_refused', archive_name: str | None = None, member_name: str = '', member_id: int | None = None, policy: str = '', reason: str = '') -> None
-field archivey.diagnostics.PathRefusedContext.archive_name: str | None = None
-field archivey.diagnostics.PathRefusedContext.kind: Literal['path_refused'] = 'path_refused'
-field archivey.diagnostics.PathRefusedContext.member_id: int | None = None
-field archivey.diagnostics.PathRefusedContext.member_name: str = ''
-field archivey.diagnostics.PathRefusedContext.policy: str = ''
-field archivey.diagnostics.PathRefusedContext.reason: str = ''
-method archivey.diagnostics.PathRefusedContext.to_dict(self) -> dict[str, object]
-class archivey.diagnostics.ReaderDisagreementContext(_JsonSafeContext)
-init archivey.diagnostics.ReaderDisagreementContext(kind: Literal['reader_disagreement'] = 'reader_disagreement', archive_name: str | None = None, member_name: str = '', member_id: int | None = None, shape: Literal['file_named_as_directory', 'link_name_on_file', 'star_prefix', 'gnu_prefix_bytes', 'hardlink_to_symlink', 'nul_in_name', 'directory_attribute_without_slash', 'file_only_in_joliet', 'file_only_in_iso9660', 'file_only_in_udf'] = 'file_named_as_directory') -> None
-field archivey.diagnostics.ReaderDisagreementContext.archive_name: str | None = None
-field archivey.diagnostics.ReaderDisagreementContext.kind: Literal['reader_disagreement'] = 'reader_disagreement'
-field archivey.diagnostics.ReaderDisagreementContext.member_id: int | None = None
-field archivey.diagnostics.ReaderDisagreementContext.member_name: str = ''
-field archivey.diagnostics.ReaderDisagreementContext.shape: Literal['file_named_as_directory', 'link_name_on_file', 'star_prefix', 'gnu_prefix_bytes', 'hardlink_to_symlink', 'nul_in_name', 'directory_attribute_without_slash', 'file_only_in_joliet', 'file_only_in_iso9660', 'file_only_in_udf'] = 'file_named_as_directory'
-method archivey.diagnostics.ReaderDisagreementContext.to_dict(self) -> dict[str, object]
-class archivey.diagnostics.RegionSkippedContext(_JsonSafeContext)
-init archivey.diagnostics.RegionSkippedContext(kind: Literal['region_skipped'] = 'region_skipped', archive_name: str | None = None, format: str = '', layer: str = 'archive', offset: int = 0, length: int | None = None, reason: Literal['no_header', 'undecodable', 'search_limit', 'report_limit'] = 'no_header', volume_index: int | None = None, segment: int | None = None, decoded_offset_known: bool = True) -> None
-field archivey.diagnostics.RegionSkippedContext.archive_name: str | None = None
-field archivey.diagnostics.RegionSkippedContext.decoded_offset_known: bool = True
-field archivey.diagnostics.RegionSkippedContext.format: str = ''
-field archivey.diagnostics.RegionSkippedContext.kind: Literal['region_skipped'] = 'region_skipped'
-field archivey.diagnostics.RegionSkippedContext.layer: str = 'archive'
-field archivey.diagnostics.RegionSkippedContext.length: int | None = None
-field archivey.diagnostics.RegionSkippedContext.offset: int = 0
-field archivey.diagnostics.RegionSkippedContext.reason: Literal['no_header', 'undecodable', 'search_limit', 'report_limit'] = 'no_header'
-field archivey.diagnostics.RegionSkippedContext.segment: int | None = None
-field archivey.diagnostics.RegionSkippedContext.volume_index: int | None = None
-method archivey.diagnostics.RegionSkippedContext.to_dict(self) -> dict[str, object]
-class archivey.diagnostics.SalvageScanContext(_JsonSafeContext)
-init archivey.diagnostics.SalvageScanContext(kind: Literal['salvage_scan'] = 'salvage_scan', archive_name: str | None = None, member_name: str = '', member_id: int | None = None, format: str = '', method: Literal['header_search', 'held_link', 'header_repair', 'content', 'next_volume', 'stream_segment', 'unlisted_header', 'second_copy'] = 'header_search', offset: int = 0, confirmed: bool = False, unchecked: tuple[str, ...] = ('position',), volume_index: int | None = None, segment: int | None = None, decoded_offset_known: bool = True) -> None
-field archivey.diagnostics.SalvageScanContext.archive_name: str | None = None
-field archivey.diagnostics.SalvageScanContext.confirmed: bool = False
-field archivey.diagnostics.SalvageScanContext.decoded_offset_known: bool = True
-field archivey.diagnostics.SalvageScanContext.format: str = ''
-field archivey.diagnostics.SalvageScanContext.kind: Literal['salvage_scan'] = 'salvage_scan'
-field archivey.diagnostics.SalvageScanContext.member_id: int | None = None
-field archivey.diagnostics.SalvageScanContext.member_name: str = ''
-field archivey.diagnostics.SalvageScanContext.method: Literal['header_search', 'held_link', 'header_repair', 'content', 'next_volume', 'stream_segment', 'unlisted_header', 'second_copy'] = 'header_search'
-field archivey.diagnostics.SalvageScanContext.offset: int = 0
-field archivey.diagnostics.SalvageScanContext.segment: int | None = None
-field archivey.diagnostics.SalvageScanContext.unchecked: tuple[str, ...] = ('position',)
-field archivey.diagnostics.SalvageScanContext.volume_index: int | None = None
-method archivey.diagnostics.SalvageScanContext.to_dict(self) -> dict[str, object]
-class archivey.diagnostics.SalvageUnavailableContext(_JsonSafeContext)
-init archivey.diagnostics.SalvageUnavailableContext(kind: Literal['salvage_unavailable'] = 'salvage_unavailable', archive_name: str | None = None, format: str = '', reason: Literal['no_salvage_search', 'forward_only_reader'] = 'no_salvage_search') -> None
-field archivey.diagnostics.SalvageUnavailableContext.archive_name: str | None = None
-field archivey.diagnostics.SalvageUnavailableContext.format: str = ''
-field archivey.diagnostics.SalvageUnavailableContext.kind: Literal['salvage_unavailable'] = 'salvage_unavailable'
-field archivey.diagnostics.SalvageUnavailableContext.reason: Literal['no_salvage_search', 'forward_only_reader'] = 'no_salvage_search'
-method archivey.diagnostics.SalvageUnavailableContext.to_dict(self) -> dict[str, object]
-class archivey.diagnostics.ScanRaceContext(_JsonSafeContext)
-init archivey.diagnostics.ScanRaceContext(kind: Literal['scan_race'] = 'scan_race', archive_name: str | None = None, relative_path: str = '', entry_kind: Literal['directory', 'entry'] = 'entry') -> None
-field archivey.diagnostics.ScanRaceContext.archive_name: str | None = None
-field archivey.diagnostics.ScanRaceContext.entry_kind: Literal['directory', 'entry'] = 'entry'
-field archivey.diagnostics.ScanRaceContext.kind: Literal['scan_race'] = 'scan_race'
-field archivey.diagnostics.ScanRaceContext.relative_path: str = ''
-method archivey.diagnostics.ScanRaceContext.to_dict(self) -> dict[str, object]
-class archivey.diagnostics.SeekIndexContext(_JsonSafeContext)
-init archivey.diagnostics.SeekIndexContext(kind: Literal['seek_index'] = 'seek_index', archive_name: str | None = None, member_name: str | None = None, member_id: int | None = None, codec: str = '', scan: str = '', error_type: str = '') -> None
-field archivey.diagnostics.SeekIndexContext.archive_name: str | None = None
-field archivey.diagnostics.SeekIndexContext.codec: str = ''
-field archivey.diagnostics.SeekIndexContext.error_type: str = ''
-field archivey.diagnostics.SeekIndexContext.kind: Literal['seek_index'] = 'seek_index'
-field archivey.diagnostics.SeekIndexContext.member_id: int | None = None
-field archivey.diagnostics.SeekIndexContext.member_name: str | None = None
-field archivey.diagnostics.SeekIndexContext.scan: str = ''
-method archivey.diagnostics.SeekIndexContext.to_dict(self) -> dict[str, object]
-class archivey.diagnostics.SeekTableThinnedContext(_JsonSafeContext)
-init archivey.diagnostics.SeekTableThinnedContext(kind: Literal['seek_table_thinned'] = 'seek_table_thinned', archive_name: str | None = None, member_name: str | None = None, member_id: int | None = None, codec: str = '', scan: str = '') -> None
-field archivey.diagnostics.SeekTableThinnedContext.archive_name: str | None = None
-field archivey.diagnostics.SeekTableThinnedContext.codec: str = ''
-field archivey.diagnostics.SeekTableThinnedContext.kind: Literal['seek_table_thinned'] = 'seek_table_thinned'
-field archivey.diagnostics.SeekTableThinnedContext.member_id: int | None = None
-field archivey.diagnostics.SeekTableThinnedContext.member_name: str | None = None
-field archivey.diagnostics.SeekTableThinnedContext.scan: str = ''
-method archivey.diagnostics.SeekTableThinnedContext.to_dict(self) -> dict[str, object]
-class archivey.diagnostics.SelectorUnmatchedContext(_JsonSafeContext)
-init archivey.diagnostics.SelectorUnmatchedContext(kind: Literal['selector_unmatched'] = 'selector_unmatched', archive_name: str | None = None, entry: str = '', entry_kind: Literal['name', 'member'] = 'name') -> None
-field archivey.diagnostics.SelectorUnmatchedContext.archive_name: str | None = None
-field archivey.diagnostics.SelectorUnmatchedContext.entry: str = ''
-field archivey.diagnostics.SelectorUnmatchedContext.entry_kind: Literal['name', 'member'] = 'name'
-field archivey.diagnostics.SelectorUnmatchedContext.kind: Literal['selector_unmatched'] = 'selector_unmatched'
-method archivey.diagnostics.SelectorUnmatchedContext.to_dict(self) -> dict[str, object]
-class archivey.diagnostics.SizeWrapContext(_JsonSafeContext)
-init archivey.diagnostics.SizeWrapContext(kind: Literal['size_wrap'] = 'size_wrap', archive_name: str | None = None, format: str = '', member_name: str = '', member_id: int | None = None, stored_compressed_size: int = 0, compressed_size: int = 0, stored_size: int = 0, size: int | None = None) -> None
-field archivey.diagnostics.SizeWrapContext.archive_name: str | None = None
-field archivey.diagnostics.SizeWrapContext.compressed_size: int = 0
-field archivey.diagnostics.SizeWrapContext.format: str = ''
-field archivey.diagnostics.SizeWrapContext.kind: Literal['size_wrap'] = 'size_wrap'
-field archivey.diagnostics.SizeWrapContext.member_id: int | None = None
-field archivey.diagnostics.SizeWrapContext.member_name: str = ''
-field archivey.diagnostics.SizeWrapContext.size: int | None = None
-field archivey.diagnostics.SizeWrapContext.stored_compressed_size: int = 0
-field archivey.diagnostics.SizeWrapContext.stored_size: int = 0
-method archivey.diagnostics.SizeWrapContext.to_dict(self) -> dict[str, object]
-class archivey.diagnostics.SolidReopenContext(_JsonSafeContext)
-init archivey.diagnostics.SolidReopenContext(kind: Literal['solid_reopen'] = 'solid_reopen', archive_name: str | None = None, member_name: str | None = None, member_id: int | None = None, bytes_again: int = 0) -> None
-field archivey.diagnostics.SolidReopenContext.archive_name: str | None = None
-field archivey.diagnostics.SolidReopenContext.bytes_again: int = 0
-field archivey.diagnostics.SolidReopenContext.kind: Literal['solid_reopen'] = 'solid_reopen'
-field archivey.diagnostics.SolidReopenContext.member_id: int | None = None
-field archivey.diagnostics.SolidReopenContext.member_name: str | None = None
-method archivey.diagnostics.SolidReopenContext.to_dict(self) -> dict[str, object]
-class archivey.diagnostics.SourceChangeContext(_JsonSafeContext)
-init archivey.diagnostics.SourceChangeContext(kind: Literal['source_change'] = 'source_change', archive_name: str | None = None, protocol: str = '', reason: str = '') -> None
-field archivey.diagnostics.SourceChangeContext.archive_name: str | None = None
-field archivey.diagnostics.SourceChangeContext.kind: Literal['source_change'] = 'source_change'
-field archivey.diagnostics.SourceChangeContext.protocol: str = ''
-field archivey.diagnostics.SourceChangeContext.reason: str = ''
-method archivey.diagnostics.SourceChangeContext.to_dict(self) -> dict[str, object]
-class archivey.diagnostics.SpecialFileDataContext(_JsonSafeContext)
-init archivey.diagnostics.SpecialFileDataContext(kind: Literal['special_file_data'] = 'special_file_data', archive_name: str | None = None, member_name: str = '', member_id: int | None = None, special_file_type: str = '', size: int | None = None) -> None
-field archivey.diagnostics.SpecialFileDataContext.archive_name: str | None = None
-field archivey.diagnostics.SpecialFileDataContext.kind: Literal['special_file_data'] = 'special_file_data'
-field archivey.diagnostics.SpecialFileDataContext.member_id: int | None = None
-field archivey.diagnostics.SpecialFileDataContext.member_name: str = ''
-field archivey.diagnostics.SpecialFileDataContext.size: int | None = None
-field archivey.diagnostics.SpecialFileDataContext.special_file_type: str = ''
-method archivey.diagnostics.SpecialFileDataContext.to_dict(self) -> dict[str, object]
-class archivey.diagnostics.StreamRewindContext(_JsonSafeContext)
-init archivey.diagnostics.StreamRewindContext(kind: Literal['stream_rewind'] = 'stream_rewind', archive_name: str | None = None, member_name: str | None = None, member_id: int | None = None, codec: str = '', from_offset: int = 0, to_offset: int = 0, accelerator: str | None = None) -> None
-field archivey.diagnostics.StreamRewindContext.accelerator: str | None = None
-field archivey.diagnostics.StreamRewindContext.archive_name: str | None = None
-field archivey.diagnostics.StreamRewindContext.codec: str = ''
-field archivey.diagnostics.StreamRewindContext.from_offset: int = 0
-field archivey.diagnostics.StreamRewindContext.kind: Literal['stream_rewind'] = 'stream_rewind'
-field archivey.diagnostics.StreamRewindContext.member_id: int | None = None
-field archivey.diagnostics.StreamRewindContext.member_name: str | None = None
-field archivey.diagnostics.StreamRewindContext.to_offset: int = 0
-method archivey.diagnostics.StreamRewindContext.to_dict(self) -> dict[str, object]
-class archivey.diagnostics.SymlinkTargetContext(_JsonSafeContext)
-init archivey.diagnostics.SymlinkTargetContext(kind: Literal['symlink_target'] = 'symlink_target', archive_name: str | None = None, member_name: str = '', member_id: int | None = None, reason: str = '') -> None
-field archivey.diagnostics.SymlinkTargetContext.archive_name: str | None = None
-field archivey.diagnostics.SymlinkTargetContext.kind: Literal['symlink_target'] = 'symlink_target'
-field archivey.diagnostics.SymlinkTargetContext.member_id: int | None = None
-field archivey.diagnostics.SymlinkTargetContext.member_name: str = ''
-field archivey.diagnostics.SymlinkTargetContext.reason: str = ''
-method archivey.diagnostics.SymlinkTargetContext.to_dict(self) -> dict[str, object]
-class archivey.diagnostics.UnconfirmedFormatContext(_JsonSafeContext)
-init archivey.diagnostics.UnconfirmedFormatContext(kind: Literal['unconfirmed_format'] = 'unconfirmed_format', archive_name: str | None = None, format: str = '', chosen_by: Literal['argument', 'extension', 'content_probe'] = 'argument', detected_format: str | None = None) -> None
-field archivey.diagnostics.UnconfirmedFormatContext.archive_name: str | None = None
-field archivey.diagnostics.UnconfirmedFormatContext.chosen_by: Literal['argument', 'extension', 'content_probe'] = 'argument'
-field archivey.diagnostics.UnconfirmedFormatContext.detected_format: str | None = None
-field archivey.diagnostics.UnconfirmedFormatContext.format: str = ''
-field archivey.diagnostics.UnconfirmedFormatContext.kind: Literal['unconfirmed_format'] = 'unconfirmed_format'
-method archivey.diagnostics.UnconfirmedFormatContext.to_dict(self) -> dict[str, object]
-class archivey.diagnostics.UnexpectedNameDuplicateContext(_JsonSafeContext)
-init archivey.diagnostics.UnexpectedNameDuplicateContext(kind: Literal['name_duplicate_unexpected'] = 'name_duplicate_unexpected', archive_name: str | None = None, member_name: str = '', member_id: int | None = None, format: str = '') -> None
-field archivey.diagnostics.UnexpectedNameDuplicateContext.archive_name: str | None = None
-field archivey.diagnostics.UnexpectedNameDuplicateContext.format: str = ''
-field archivey.diagnostics.UnexpectedNameDuplicateContext.kind: Literal['name_duplicate_unexpected'] = 'name_duplicate_unexpected'
-field archivey.diagnostics.UnexpectedNameDuplicateContext.member_id: int | None = None
-field archivey.diagnostics.UnexpectedNameDuplicateContext.member_name: str = ''
-method archivey.diagnostics.UnexpectedNameDuplicateContext.to_dict(self) -> dict[str, object]
-class archivey.diagnostics.UnknownMemberTypeContext(_JsonSafeContext)
-init archivey.diagnostics.UnknownMemberTypeContext(kind: Literal['unknown_member_type'] = 'unknown_member_type', archive_name: str | None = None, member_name: str = '', member_id: int | None = None, stored_type: str = '', size: int | None = None) -> None
-field archivey.diagnostics.UnknownMemberTypeContext.archive_name: str | None = None
-field archivey.diagnostics.UnknownMemberTypeContext.kind: Literal['unknown_member_type'] = 'unknown_member_type'
-field archivey.diagnostics.UnknownMemberTypeContext.member_id: int | None = None
-field archivey.diagnostics.UnknownMemberTypeContext.member_name: str = ''
-field archivey.diagnostics.UnknownMemberTypeContext.size: int | None = None
-field archivey.diagnostics.UnknownMemberTypeContext.stored_type: str = ''
-method archivey.diagnostics.UnknownMemberTypeContext.to_dict(self) -> dict[str, object]
-class archivey.diagnostics.UnlistedDataContext(_JsonSafeContext)
-init archivey.diagnostics.UnlistedDataContext(kind: Literal['unlisted_data'] = 'unlisted_data', archive_name: str | None = None, format: str = '', member_name: str = '', member_id: int | None = None, offset: int = 0, compressed_size: int | None = None) -> None
-field archivey.diagnostics.UnlistedDataContext.archive_name: str | None = None
-field archivey.diagnostics.UnlistedDataContext.compressed_size: int | None = None
-field archivey.diagnostics.UnlistedDataContext.format: str = ''
-field archivey.diagnostics.UnlistedDataContext.kind: Literal['unlisted_data'] = 'unlisted_data'
-field archivey.diagnostics.UnlistedDataContext.member_id: int | None = None
-field archivey.diagnostics.UnlistedDataContext.member_name: str = ''
-field archivey.diagnostics.UnlistedDataContext.offset: int = 0
-method archivey.diagnostics.UnlistedDataContext.to_dict(self) -> dict[str, object]
-class archivey.diagnostics.UnreadSessionContext(_JsonSafeContext)
-init archivey.diagnostics.UnreadSessionContext(kind: Literal['unread_session'] = 'unread_session', archive_name: str | None = None, format: str = '', sector: int = 0) -> None
-field archivey.diagnostics.UnreadSessionContext.archive_name: str | None = None
-field archivey.diagnostics.UnreadSessionContext.format: str = ''
-field archivey.diagnostics.UnreadSessionContext.kind: Literal['unread_session'] = 'unread_session'
-field archivey.diagnostics.UnreadSessionContext.sector: int = 0
-method archivey.diagnostics.UnreadSessionContext.to_dict(self) -> dict[str, object]
-class archivey.diagnostics.UnusedArgumentContext(_JsonSafeContext)
-init archivey.diagnostics.UnusedArgumentContext(kind: Literal['unused_argument'] = 'unused_argument', archive_name: str | None = None, argument: Literal['password'] = 'password', format: str = '', reason: str = '') -> None
-field archivey.diagnostics.UnusedArgumentContext.archive_name: str | None = None
-field archivey.diagnostics.UnusedArgumentContext.argument: Literal['password'] = 'password'
-field archivey.diagnostics.UnusedArgumentContext.format: str = ''
-field archivey.diagnostics.UnusedArgumentContext.kind: Literal['unused_argument'] = 'unused_argument'
-field archivey.diagnostics.UnusedArgumentContext.reason: str = ''
-method archivey.diagnostics.UnusedArgumentContext.to_dict(self) -> dict[str, object]
 class archivey.diagnostics.VerifyReport()
 init archivey.diagnostics.VerifyReport(failures: tuple[tuple[ArchiveMember, ArchiveyError], ...], structure_error: ArchiveyError | None, diagnostics: DiagnosticSummary, damage: tuple[Diagnostic, ...] = ()) -> None
 field archivey.diagnostics.VerifyReport.damage: tuple[Diagnostic, ...] = ()
@@ -1360,9 +963,6 @@ field archivey.diagnostics.VerifyReport.failures: tuple[tuple[ArchiveMember, Arc
 field archivey.diagnostics.VerifyReport.structure_error: ArchiveyError | None
 property archivey.diagnostics.VerifyReport.ok: bool
 method archivey.diagnostics.VerifyReport.raise_for_failure(self) -> None
-function archivey.diagnostics.format_path_name(path: str | Path | None) -> str | None
-function archivey.diagnostics.raw_name_to_base64(raw_name: bytes | None) -> str | None
-function archivey.diagnostics.validate_code_context(code: DiagnosticCode, context: DiagnosticContext) -> None
 module archivey.paths
 function archivey.paths.match_glob(*patterns: str, with_contents: bool = False) -> Callable[[ArchiveMember | str], bool]
 function archivey.paths.match_tar_glob(*patterns: str) -> Callable[[ArchiveMember | str], bool]
@@ -1372,6 +972,28 @@ module archivey.formats
 constant archivey.formats.API_VERSION: tuple
 item archivey.formats.API_VERSION 1
 item archivey.formats.API_VERSION 1
+class archivey.formats.ArchiveEofContext(DiagnosticContext)
+init archivey.formats.ArchiveEofContext(kind: Literal['archive_eof'] = 'archive_eof', archive_name: str | None = None, format: str = '', expected_marker: str = '', expected_bytes: int = 0, observed_bytes: int = 0, observed_kind: Literal['absent', 'short', 'nonzero'] = 'absent') -> None
+field archivey.formats.ArchiveEofContext.archive_name: str | None = None
+field archivey.formats.ArchiveEofContext.expected_bytes: int = 0
+field archivey.formats.ArchiveEofContext.expected_marker: str = ''
+field archivey.formats.ArchiveEofContext.format: str = ''
+field archivey.formats.ArchiveEofContext.kind: Literal['archive_eof'] = 'archive_eof'
+field archivey.formats.ArchiveEofContext.observed_bytes: int = 0
+field archivey.formats.ArchiveEofContext.observed_kind: Literal['absent', 'short', 'nonzero'] = 'absent'
+property archivey.formats.ArchiveEofContext.member_id: int | None
+property archivey.formats.ArchiveEofContext.member_name: str | None
+method archivey.formats.ArchiveEofContext.to_dict(self) -> dict[str, object]
+class archivey.formats.ArchiveStructureContext(DiagnosticContext)
+init archivey.formats.ArchiveStructureContext(kind: Literal['archive_structure'] = 'archive_structure', archive_name: str | None = None, format: str = '', structure: str = '', offset: int = 0) -> None
+field archivey.formats.ArchiveStructureContext.archive_name: str | None = None
+field archivey.formats.ArchiveStructureContext.format: str = ''
+field archivey.formats.ArchiveStructureContext.kind: Literal['archive_structure'] = 'archive_structure'
+field archivey.formats.ArchiveStructureContext.offset: int = 0
+field archivey.formats.ArchiveStructureContext.structure: str = ''
+property archivey.formats.ArchiveStructureContext.member_id: int | None
+property archivey.formats.ArchiveStructureContext.member_name: str | None
+method archivey.formats.ArchiveStructureContext.to_dict(self) -> dict[str, object]
 class archivey.formats.BlockStart()
 init archivey.formats.BlockStart(input_offset: int, output_offset: int, state: Hashable = None) -> None
 field archivey.formats.BlockStart.input_offset: int
@@ -1422,6 +1044,15 @@ method archivey.formats.Decompressor.decompress(self, data: bytes, max_length: i
 property archivey.formats.Decompressor.eof: bool
 property archivey.formats.Decompressor.needs_input: bool
 property archivey.formats.Decompressor.unused_data: bytes
+class archivey.formats.DigestContext(DiagnosticContext)
+init archivey.formats.DigestContext(kind: Literal['digest'] = 'digest', archive_name: str | None = None, member_name: str = '', member_id: int | None = None, algorithm: str = '', reason: str = '') -> None
+field archivey.formats.DigestContext.algorithm: str = ''
+field archivey.formats.DigestContext.archive_name: str | None = None
+field archivey.formats.DigestContext.kind: Literal['digest'] = 'digest'
+field archivey.formats.DigestContext.member_id: int | None = None
+field archivey.formats.DigestContext.member_name: str = ''
+field archivey.formats.DigestContext.reason: str = ''
+method archivey.formats.DigestContext.to_dict(self) -> dict[str, object]
 class archivey.formats.FormatHandler(ABC)
 attribute archivey.formats.FormatHandler.extensions = ()
 attribute archivey.formats.FormatHandler.extra_keys = ()
@@ -1455,6 +1086,16 @@ class archivey.formats.Hasher(Protocol)
 init archivey.formats.Hasher(*args, **kwargs)
 method archivey.formats.Hasher.digest(self) -> bytes
 method archivey.formats.Hasher.update(self, data: bytes, /) -> None
+class archivey.formats.HeaderAmbiguityContext(DiagnosticContext)
+init archivey.formats.HeaderAmbiguityContext(kind: Literal['header_ambiguity'] = 'header_ambiguity', archive_name: str | None = None, member_name: str = '', member_id: int | None = None, ambiguity: Literal['both_families', 'repeated', 'global_member_field', 'nul_in_value', 'global_replaced', 'mixed_chain', 'global_in_chain', 'empty_value', 'leading_zero', 'field_tail', 'size_on_no_data', 'signed_checksum', 'magic_version', 'newline_in_value', 'copies_differ', 'zip64_unused', 'unicode_path'] = 'repeated', field: str = '', more_fields: int = 0) -> None
+field archivey.formats.HeaderAmbiguityContext.ambiguity: Literal['both_families', 'repeated', 'global_member_field', 'nul_in_value', 'global_replaced', 'mixed_chain', 'global_in_chain', 'empty_value', 'leading_zero', 'field_tail', 'size_on_no_data', 'signed_checksum', 'magic_version', 'newline_in_value', 'copies_differ', 'zip64_unused', 'unicode_path'] = 'repeated'
+field archivey.formats.HeaderAmbiguityContext.archive_name: str | None = None
+field archivey.formats.HeaderAmbiguityContext.field: str = ''
+field archivey.formats.HeaderAmbiguityContext.kind: Literal['header_ambiguity'] = 'header_ambiguity'
+field archivey.formats.HeaderAmbiguityContext.member_id: int | None = None
+field archivey.formats.HeaderAmbiguityContext.member_name: str = ''
+field archivey.formats.HeaderAmbiguityContext.more_fields: int = 0
+method archivey.formats.HeaderAmbiguityContext.to_dict(self) -> dict[str, object]
 class archivey.formats.IndexedFormatHandler(FormatHandler)
 attribute archivey.formats.IndexedFormatHandler.extensions = ()
 attribute archivey.formats.IndexedFormatHandler.extra_keys = ()
@@ -1488,6 +1129,27 @@ class archivey.formats.MemberDigest(tuple)
 field archivey.formats.MemberDigest.expected: bytes
 field archivey.formats.MemberDigest.name: str
 field archivey.formats.MemberDigest.new: Callable[[], Hasher] | None
+class archivey.formats.MemberHeaderDamageContext(DiagnosticContext)
+init archivey.formats.MemberHeaderDamageContext(kind: Literal['member_header_damage'] = 'member_header_damage', archive_name: str | None = None, member_name: str = '', member_id: int | None = None, format: str = '', volume_index: int | None = None, header_offset: int = 0) -> None
+field archivey.formats.MemberHeaderDamageContext.archive_name: str | None = None
+field archivey.formats.MemberHeaderDamageContext.format: str = ''
+field archivey.formats.MemberHeaderDamageContext.header_offset: int = 0
+field archivey.formats.MemberHeaderDamageContext.kind: Literal['member_header_damage'] = 'member_header_damage'
+field archivey.formats.MemberHeaderDamageContext.member_id: int | None = None
+field archivey.formats.MemberHeaderDamageContext.member_name: str = ''
+field archivey.formats.MemberHeaderDamageContext.volume_index: int | None = None
+method archivey.formats.MemberHeaderDamageContext.to_dict(self) -> dict[str, object]
+class archivey.formats.MemberHeaderRecordContext(DiagnosticContext)
+init archivey.formats.MemberHeaderRecordContext(kind: Literal['member_header_record'] = 'member_header_record', archive_name: str | None = None, member_name: str = '', member_id: int | None = None, record: str = '', record_id: int | None = None, reason: str = '', list_truncated: bool = False) -> None
+field archivey.formats.MemberHeaderRecordContext.archive_name: str | None = None
+field archivey.formats.MemberHeaderRecordContext.kind: Literal['member_header_record'] = 'member_header_record'
+field archivey.formats.MemberHeaderRecordContext.list_truncated: bool = False
+field archivey.formats.MemberHeaderRecordContext.member_id: int | None = None
+field archivey.formats.MemberHeaderRecordContext.member_name: str = ''
+field archivey.formats.MemberHeaderRecordContext.reason: str = ''
+field archivey.formats.MemberHeaderRecordContext.record: str = ''
+field archivey.formats.MemberHeaderRecordContext.record_id: int | None = None
+method archivey.formats.MemberHeaderRecordContext.to_dict(self) -> dict[str, object]
 class archivey.formats.MemberRecord(tuple, Generic[LocatorT])
 field archivey.formats.MemberRecord.locator: LocatorT
 field archivey.formats.MemberRecord.member: ArchiveMember
@@ -1499,6 +1161,26 @@ field archivey.formats.MemberSpan.data_length: int
 field archivey.formats.MemberSpan.digests: tuple[MemberDigest, ...]
 field archivey.formats.MemberSpan.member: ArchiveMember
 field archivey.formats.MemberSpan.unlocked: PasswordConfirmVerdict | None
+class archivey.formats.MemberTimestampContext(DiagnosticContext)
+init archivey.formats.MemberTimestampContext(kind: Literal['member_timestamp'] = 'member_timestamp', archive_name: str | None = None, member_name: str = '', member_id: int | None = None, field: str = '', source: str = '', value_repr: str = '') -> None
+field archivey.formats.MemberTimestampContext.archive_name: str | None = None
+field archivey.formats.MemberTimestampContext.field: str = ''
+field archivey.formats.MemberTimestampContext.kind: Literal['member_timestamp'] = 'member_timestamp'
+field archivey.formats.MemberTimestampContext.member_id: int | None = None
+field archivey.formats.MemberTimestampContext.member_name: str = ''
+field archivey.formats.MemberTimestampContext.source: str = ''
+field archivey.formats.MemberTimestampContext.value_repr: str = ''
+method archivey.formats.MemberTimestampContext.to_dict(self) -> dict[str, object]
+class archivey.formats.NameEncodingContext(DiagnosticContext)
+init archivey.formats.NameEncodingContext(kind: Literal['name_encoding'] = 'name_encoding', archive_name: str | None = None, member_name: str = '', member_id: int | None = None, raw_name_base64: str | None = None, fallback_encoding: str = '', declared_encoding: str = '') -> None
+field archivey.formats.NameEncodingContext.archive_name: str | None = None
+field archivey.formats.NameEncodingContext.declared_encoding: str = ''
+field archivey.formats.NameEncodingContext.fallback_encoding: str = ''
+field archivey.formats.NameEncodingContext.kind: Literal['name_encoding'] = 'name_encoding'
+field archivey.formats.NameEncodingContext.member_id: int | None = None
+field archivey.formats.NameEncodingContext.member_name: str = ''
+field archivey.formats.NameEncodingContext.raw_name_base64: str | None = None
+method archivey.formats.NameEncodingContext.to_dict(self) -> dict[str, object]
 class archivey.formats.NativeError(Exception)
 init archivey.formats.NativeError(type_name: str, message: str) -> None
 class archivey.formats.NeedsPassword(Generic[UnlockedT, ResultT])
@@ -1576,6 +1258,14 @@ method archivey.formats.ReaderContext.set_unix_time(self, member: ArchiveMember,
 method archivey.formats.ReaderContext.skip_decoded(self, read: Callable[[int], bytes], n: int) -> int
 method archivey.formats.ReaderContext.spanning_check(self, key: Hashable) -> SpanningCheck
 method archivey.formats.ReaderContext.speedup(self, name: SpeedupName) -> object | None
+class archivey.formats.ReaderDisagreementContext(DiagnosticContext)
+init archivey.formats.ReaderDisagreementContext(kind: Literal['reader_disagreement'] = 'reader_disagreement', archive_name: str | None = None, member_name: str = '', member_id: int | None = None, shape: Literal['file_named_as_directory', 'link_name_on_file', 'star_prefix', 'gnu_prefix_bytes', 'hardlink_to_symlink', 'nul_in_name', 'directory_attribute_without_slash', 'file_only_in_joliet', 'file_only_in_iso9660', 'file_only_in_udf'] = 'file_named_as_directory') -> None
+field archivey.formats.ReaderDisagreementContext.archive_name: str | None = None
+field archivey.formats.ReaderDisagreementContext.kind: Literal['reader_disagreement'] = 'reader_disagreement'
+field archivey.formats.ReaderDisagreementContext.member_id: int | None = None
+field archivey.formats.ReaderDisagreementContext.member_name: str = ''
+field archivey.formats.ReaderDisagreementContext.shape: Literal['file_named_as_directory', 'link_name_on_file', 'star_prefix', 'gnu_prefix_bytes', 'hardlink_to_symlink', 'nul_in_name', 'directory_attribute_without_slash', 'file_only_in_joliet', 'file_only_in_iso9660', 'file_only_in_udf'] = 'file_named_as_directory'
+method archivey.formats.ReaderDisagreementContext.to_dict(self) -> dict[str, object]
 class archivey.formats.ReaderSource()
 method archivey.formats.ReaderSource.file_offset(self, offset: int) -> int
 method archivey.formats.ReaderSource.first_nonzero(self, start: int, length: int = 1048576, *, archive_end: int | None = None) -> int | None
@@ -1620,6 +1310,15 @@ method archivey.formats.SpanningCheck.cover(self, member: ArchiveMember, *, prov
 method archivey.formats.SpanningCheck.did_not_run(self, cause: BaseException | None) -> None
 method archivey.formats.SpanningCheck.failed(self, message: str) -> CorruptionError
 method archivey.formats.SpanningCheck.passed(self) -> None
+class archivey.formats.SpecialFileDataContext(DiagnosticContext)
+init archivey.formats.SpecialFileDataContext(kind: Literal['special_file_data'] = 'special_file_data', archive_name: str | None = None, member_name: str = '', member_id: int | None = None, special_file_type: str = '', size: int | None = None) -> None
+field archivey.formats.SpecialFileDataContext.archive_name: str | None = None
+field archivey.formats.SpecialFileDataContext.kind: Literal['special_file_data'] = 'special_file_data'
+field archivey.formats.SpecialFileDataContext.member_id: int | None = None
+field archivey.formats.SpecialFileDataContext.member_name: str = ''
+field archivey.formats.SpecialFileDataContext.size: int | None = None
+field archivey.formats.SpecialFileDataContext.special_file_type: str = ''
+method archivey.formats.SpecialFileDataContext.to_dict(self) -> dict[str, object]
 class archivey.formats.StoredMetadata()
 init archivey.formats.StoredMetadata(name: bytes | None = None, name_encoding: str | None = None, name_key: str | None = None, modified: datetime.datetime | None = None, mode: int | None = None, size: int | None = None, extra: Mapping[str, object] = <factory>) -> None
 field archivey.formats.StoredMetadata.extra: Mapping[str, object] = <factory>
@@ -1633,6 +1332,42 @@ class archivey.formats.StreamChecksumError(CorruptionError)
 init archivey.formats.StreamChecksumError(message: str, *, source_format: ArchiveFormat | None = None, archive_name: str | None = None, member_name: str | None = None, link_target: str | None = None, format_unconfirmed: bool = False) -> None
 field archivey.formats.StreamChecksumError.report: ExtractionReport | None
 alias archivey.formats.TimeField = Literal['modified', 'accessed', 'created']
+class archivey.formats.UnexpectedNameDuplicateContext(DiagnosticContext)
+init archivey.formats.UnexpectedNameDuplicateContext(kind: Literal['name_duplicate_unexpected'] = 'name_duplicate_unexpected', archive_name: str | None = None, member_name: str = '', member_id: int | None = None, format: str = '') -> None
+field archivey.formats.UnexpectedNameDuplicateContext.archive_name: str | None = None
+field archivey.formats.UnexpectedNameDuplicateContext.format: str = ''
+field archivey.formats.UnexpectedNameDuplicateContext.kind: Literal['name_duplicate_unexpected'] = 'name_duplicate_unexpected'
+field archivey.formats.UnexpectedNameDuplicateContext.member_id: int | None = None
+field archivey.formats.UnexpectedNameDuplicateContext.member_name: str = ''
+method archivey.formats.UnexpectedNameDuplicateContext.to_dict(self) -> dict[str, object]
+class archivey.formats.UnknownMemberTypeContext(DiagnosticContext)
+init archivey.formats.UnknownMemberTypeContext(kind: Literal['unknown_member_type'] = 'unknown_member_type', archive_name: str | None = None, member_name: str = '', member_id: int | None = None, stored_type: str = '', size: int | None = None) -> None
+field archivey.formats.UnknownMemberTypeContext.archive_name: str | None = None
+field archivey.formats.UnknownMemberTypeContext.kind: Literal['unknown_member_type'] = 'unknown_member_type'
+field archivey.formats.UnknownMemberTypeContext.member_id: int | None = None
+field archivey.formats.UnknownMemberTypeContext.member_name: str = ''
+field archivey.formats.UnknownMemberTypeContext.size: int | None = None
+field archivey.formats.UnknownMemberTypeContext.stored_type: str = ''
+method archivey.formats.UnknownMemberTypeContext.to_dict(self) -> dict[str, object]
+class archivey.formats.UnlistedDataContext(DiagnosticContext)
+init archivey.formats.UnlistedDataContext(kind: Literal['unlisted_data'] = 'unlisted_data', archive_name: str | None = None, format: str = '', member_name: str = '', member_id: int | None = None, offset: int = 0, compressed_size: int | None = None) -> None
+field archivey.formats.UnlistedDataContext.archive_name: str | None = None
+field archivey.formats.UnlistedDataContext.compressed_size: int | None = None
+field archivey.formats.UnlistedDataContext.format: str = ''
+field archivey.formats.UnlistedDataContext.kind: Literal['unlisted_data'] = 'unlisted_data'
+field archivey.formats.UnlistedDataContext.member_id: int | None = None
+field archivey.formats.UnlistedDataContext.member_name: str = ''
+field archivey.formats.UnlistedDataContext.offset: int = 0
+method archivey.formats.UnlistedDataContext.to_dict(self) -> dict[str, object]
+class archivey.formats.UnreadSessionContext(DiagnosticContext)
+init archivey.formats.UnreadSessionContext(kind: Literal['unread_session'] = 'unread_session', archive_name: str | None = None, format: str = '', sector: int = 0) -> None
+field archivey.formats.UnreadSessionContext.archive_name: str | None = None
+field archivey.formats.UnreadSessionContext.format: str = ''
+field archivey.formats.UnreadSessionContext.kind: Literal['unread_session'] = 'unread_session'
+field archivey.formats.UnreadSessionContext.sector: int = 0
+property archivey.formats.UnreadSessionContext.member_id: int | None
+property archivey.formats.UnreadSessionContext.member_name: str | None
+method archivey.formats.UnreadSessionContext.to_dict(self) -> dict[str, object]
 class archivey.formats.WatchedTake()
 init archivey.formats.WatchedTake(stream: BinaryIO, finish: Callable[[], None]) -> None
 field archivey.formats.WatchedTake.stream: BinaryIO
@@ -1646,6 +1381,7 @@ function archivey.formats.extracted_segments(name: str) -> list[str]
 function archivey.formats.is_callback_error(exc: BaseException) -> bool
 function archivey.formats.list_providers() -> list[ProviderInfo]
 function archivey.formats.load_provider(name: str) -> None
+function archivey.formats.raw_name_to_base64(raw_name: bytes | None) -> str | None
 function archivey.formats.register_codec(handler: type[CodecHandler], *, provider: str | None = None) -> None
 function archivey.formats.register_format(handler: type[IndexedFormatHandler | SequentialFormatHandler], *, provider: str | None = None) -> None
 function archivey.formats.str_retained_bytes(value: str) -> int

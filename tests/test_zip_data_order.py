@@ -15,12 +15,13 @@ import pytest
 
 import archivey
 from archivey.config import ListingLimits
-from archivey.diagnostics import DiagnosticCode, DiagnosticPolicy, NameDuplicateContext
+from archivey.diagnostics import DiagnosticCode, DiagnosticPolicy
 from archivey.exceptions import (
     CorruptionError,
     DiagnosticRaisedError,
     ResourceLimitError,
 )
+from archivey.internal.diagnostic_contexts import NameDuplicateContext
 
 
 def _zip(entries: list[tuple[str, bytes]], *, method: int = zipfile.ZIP_DEFLATED,

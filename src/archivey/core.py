@@ -52,11 +52,7 @@ from archivey.config import (
     PasswordInput,
 )
 from archivey.detection import FormatInfo as FormatInfo  # noqa: PLC0414
-from archivey.diagnostics import (
-    DiagnosticCode,
-    OnDiagnostic,
-    UnusedArgumentContext,
-)
+from archivey.diagnostics import DiagnosticCode, OnDiagnostic
 from archivey.exceptions import (
     ArchiveyError,
     CorruptionError,
@@ -92,6 +88,7 @@ from archivey.internal.detection import (
     directory_format_info,
     probe_config,
 )
+from archivey.internal.diagnostic_contexts import UnusedArgumentContext
 from archivey.internal.diagnostics_collector import collector_from_config
 from archivey.internal.format_adapter import replacement_backend
 from archivey.internal.format_args import (
