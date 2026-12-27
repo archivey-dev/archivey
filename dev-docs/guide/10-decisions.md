@@ -134,9 +134,9 @@ change the outcome: the format, the access mode, the operating system, accelerat
 entry point, and when or where a call is made. Two rulings show how far it goes:
 
 - **Streaming and random access end up the same on disk** "unless there's a strong reason
-  that makes it impossible" (2026-09-25). This drove the ZIP-from-a-pipe design, where
-  extraction waits for the central directory before it places members
-  ([page 7](07-pipes-and-files.md)).
+  that makes it impossible" (2026-09-25). For a ZIP from a pipe that took a second
+  reader and a staging step in extraction, and in 0.8.0 the maintainer dropped it
+  instead ([page 7](07-pipes-and-files.md)).
 - **Auto-detection and a forced format must list the same contents** (maintainer,
   2026-11-07, on PR 1303). Accelerators are the accepted exception there, for one crafted
   shape ([DR-5a](../design-rules.md#dr-5a-malformed-corner-cases-may-differ-a-little),

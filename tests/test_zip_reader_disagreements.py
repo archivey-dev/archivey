@@ -15,13 +15,12 @@ import pytest
 
 from archivey import ArchiveyConfig, DiagnosticPolicy, open_archive
 from archivey.diagnostics import Diagnostic, DiagnosticCode
-from archivey.exceptions import CorruptionError, DiagnosticRaisedError
+from archivey.exceptions import DiagnosticRaisedError
 from archivey.internal.diagnostic_contexts import (
     ArchiveStructureContext,
     HeaderAmbiguityContext,
     LocalHeaderContext,
 )
-from tests.streams_util import NonSeekableBytesIO
 
 _BIT3, _UTF8 = 0x8, 0x800
 _ALL32 = 0xFFFF_FFFF
@@ -97,23 +96,23 @@ def _zip(*entries: _Entry) -> bytes:
 
 
 def _read(
-    data: bytes, *, pipe: bool = False, strict: bool = False
+    data: bytes, *, strict: bool = False
 ) -> tuple[dict[str, bytes], list[Diagnostic]]:
     """Every member's data, and the reports."""
     config = ArchiveyConfig(
         diagnostic_policy=DiagnosticPolicy.STRICT if strict else DiagnosticPolicy()
     )
-    source = NonSeekableBytesIO(data) if pipe else io.BytesIO(data)
+    source = io.BytesIO(data)
     found = {}
-    with open_archive(source, config=config, pipe=pipe) as reader:
+    with open_archive(source, config=config) as reader:
         for member, stream in reader.stream_members():
             found[member.name] = b"" if stream is None else stream.read()
         return found, list(reader.diagnostics.retained)
 
 
-def _refused_when_strict(data: bytes, code: DiagnosticCode, *, pipe: bool) -> None:
+def _refused_when_strict(data: bytes, code: DiagnosticCode) -> None:
     with pytest.raises(DiagnosticRaisedError) as raised:
-        _read(data, pipe=pipe, strict=True)
+        _read(data, strict=True)
     assert raised.value.diagnostic.code is code
 
 
@@ -129,10 +128,7 @@ def test_local_sizes_that_differ_are_reported(local: tuple[int, int]) -> None:
     assert report.code is DiagnosticCode.MEMBER_LOCAL_HEADER_DIFFERS
     assert isinstance(report.context, LocalHeaderContext)
     assert (report.context.field, report.context.member_name) == ("size", "a")
-    _refused_when_strict(data, report.code, pipe=False)
-    # The pipe has only the local sizes.
-    with pytest.raises(CorruptionError):
-        _read(data, pipe=True)
+    _refused_when_strict(data, report.code)
 
 
 def test_a_file_the_directory_calls_empty_is_reported() -> None:
@@ -172,26 +168,6 @@ def test_local_sizes_with_a_reason_are_silent(entry: _Entry) -> None:
 # -- the data descriptor --------------------------------------------------------------
 
 
-@pytest.mark.parametrize("method", [0, 8], ids=["stored", "deflated"])
-@pytest.mark.parametrize("size", [0, 3, 9])
-def test_a_wrong_stored_size_in_descriptor_and_directory_fails_a_pipe(
-    size: int, method: int
-) -> None:
-    """As it fails a file read, which takes that many bytes."""
-    entry = _Entry(
-        b"a",
-        b"12345678",
-        flags=_BIT3,
-        method=method,
-        descriptor=(size, 8),
-        listed=(size, 8),
-    )
-    with pytest.raises(CorruptionError):
-        _read(_zip(entry))
-    with pytest.raises(CorruptionError, match=f"both give {size} bytes stored"):
-        _read(_zip(entry), pipe=True)
-
-
 # -- the Unicode Path field -----------------------------------------------------------
 
 
@@ -201,7 +177,6 @@ def _path(stored: bytes, name: bytes, *, version: int = 1, crc: int | None = Non
     return struct.pack("<2H", 0x7075, len(data)) + data
 
 
-@pytest.mark.parametrize("pipe", [False, True])
 @pytest.mark.parametrize(
     ("stored", "flags", "extra", "listed"),
     [
@@ -229,19 +204,18 @@ def _path(stored: bytes, name: bytes, *, version: int = 1, crc: int | None = Non
     ],
 )
 def test_a_unicode_path_field_readers_disagree_on_is_reported(
-    stored: bytes, flags: int, extra: bytes, listed: str, pipe: bool
+    stored: bytes, flags: int, extra: bytes, listed: str
 ) -> None:
     data = _zip(_Entry(stored, b"1", flags=flags, extra=extra, local_extra=extra))
-    found, reports = _read(data, pipe=pipe)
+    found, reports = _read(data)
     assert found == {listed: b"1"}
     (report,) = reports
     assert report.code is DiagnosticCode.MEMBER_HEADER_AMBIGUOUS
     assert isinstance(report.context, HeaderAmbiguityContext)
     assert report.context.ambiguity == "unicode_path"
-    _refused_when_strict(data, report.code, pipe=pipe)
+    _refused_when_strict(data, report.code)
 
 
-@pytest.mark.parametrize("pipe", [False, True])
 @pytest.mark.parametrize(
     ("stored", "flags", "extra", "local_extra"),
     [
@@ -259,31 +233,30 @@ def test_a_unicode_path_field_readers_disagree_on_is_reported(
     ],
 )
 def test_a_unicode_path_field_with_a_reason_is_silent(
-    stored: bytes, flags: int, extra: bytes, local_extra: bytes, pipe: bool
+    stored: bytes, flags: int, extra: bytes, local_extra: bytes
 ) -> None:
     data = _zip(_Entry(stored, b"1", flags=flags, extra=extra, local_extra=local_extra))
-    assert _read(data, pipe=pipe)[1] == []
+    assert _read(data)[1] == []
 
 
-@pytest.mark.parametrize("pipe", [False, True])
 @pytest.mark.parametrize(
     ("stored", "central"),
     [(b"old", "é".encode()), (b"old", None), (b"\x82old", None)],
     ids=["other", "absent", "absent-non-ascii"],
 )
 def test_a_local_unicode_path_with_another_name_is_reported(
-    stored: bytes, central: bytes | None, pipe: bool
+    stored: bytes, central: bytes | None
 ) -> None:
     extra = b"" if central is None else _path(stored, central)
     data = _zip(_Entry(stored, b"1", extra=extra, local_extra=_path(stored, b"local")))
-    found, reports = _read(data, pipe=pipe)
+    found, reports = _read(data)
     assert found.values() and len(found) == 1
     # A name the fallback encoding decoded has that report too.
     code = DiagnosticCode.MEMBER_LOCAL_HEADER_DIFFERS
     (report,) = (r for r in reports if r.code is code)
     assert isinstance(report.context, LocalHeaderContext)
     assert report.context.field == "name"
-    _refused_when_strict(data, report.code, pipe=pipe)
+    _refused_when_strict(data, report.code)
 
 
 # -- two directories ------------------------------------------------------------------
@@ -314,9 +287,7 @@ def test_a_directory_at_the_stored_offset_and_one_at_the_end_are_reported() -> N
     found, reports = _read(data)
     assert found == {"two": b"2"}
     assert [_structure(r) for r in reports] == [("directory", first_at)]
-    _refused_when_strict(
-        data, DiagnosticCode.ARCHIVE_STRUCTURE_INCONSISTENT, pipe=False
-    )
+    _refused_when_strict(data, DiagnosticCode.ARCHIVE_STRUCTURE_INCONSISTENT)
 
 
 _STUB = b"#!/bin/sh\n".ljust(300, b"#")
@@ -335,11 +306,9 @@ def _behind_stub(stub: bytes, stored_offset: int | None) -> bytes:
     return stub + body + directory + _end(2, len(directory), len(body) + shift)
 
 
-def _open_reports(
-    data: bytes, *, format: str | None = None, pipe: bool = False
-) -> list[Diagnostic]:
-    source = NonSeekableBytesIO(data) if pipe else io.BytesIO(data)
-    with open_archive(source, format=format, pipe=pipe) as reader:
+def _open_reports(data: bytes, *, format: str | None = None) -> list[Diagnostic]:
+    source = io.BytesIO(data)
+    with open_archive(source, format=format) as reader:
         read = {m.name: s.read() for m, s in reader.stream_members() if s is not None}
         assert read == {"a": b"1", "b": b"2"}
         return list(reader.diagnostics.retained)
@@ -355,7 +324,6 @@ def test_a_stub_reports_no_second_directory(
     data = _behind_stub(_STUB, at)
     assert (data[len(_STUB) + 64 :][:4]) == b"PK\x01\x02"
     assert _open_reports(data, format=format) == []
-    assert _open_reports(data, format=format, pipe=True) == []
 
 
 @pytest.mark.parametrize("format", [None, "zip"])
@@ -368,8 +336,6 @@ def test_a_directory_inside_a_stub_is_reported(format: str | None) -> None:
     config = ArchiveyConfig(diagnostic_policy=DiagnosticPolicy.STRICT)
     with pytest.raises(DiagnosticRaisedError):
         open_archive(io.BytesIO(data), format=format, config=config)
-    # A pipe has passed the stub when the end record names it.
-    assert _open_reports(data, format=format, pipe=True) == []
 
 
 def test_a_directory_inside_a_member_is_reported_from_a_file() -> None:
@@ -379,14 +345,11 @@ def test_a_directory_inside_a_member_is_reported_from_a_file() -> None:
     directory = entry.directory_bytes(len(_STUB) + at - len(body))
     data = body + directory + _end(1, len(directory), at)
     assert [_structure(r) for r in _read(data)[1]] == [("directory", at)]
-    # A pipe has passed the member's data when the end record names it.
-    assert _read(data, pipe=True) == ({"a": entry.data}, [])
 
 
-@pytest.mark.parametrize("pipe", [False, True])
 @pytest.mark.parametrize("place", ["extra", "signature-record"])
 def test_a_header_inside_the_directory_that_starts_no_entry_is_reported(
-    place: str, pipe: bool
+    place: str,
 ) -> None:
     hidden = _Entry(b"evil.exe", b"3").directory_bytes(0)
     extra = struct.pack("<2H", 0xCAFE, len(hidden)) + hidden
@@ -410,24 +373,20 @@ def test_a_header_inside_the_directory_that_starts_no_entry_is_reported(
     at = len(body) + over
     data = body + directory + _end(2, len(directory), at)
     assert data[at:].startswith(hidden)
-    found, reports = _read(data, pipe=pipe)
+    found, reports = _read(data)
     assert found == {"a": b"1", "b": b"2"}
     assert [_structure(r) for r in reports] == [("directory", at)]
-    _refused_when_strict(data, reports[0].code, pipe=pipe)
-    if not pipe:
-        # The walk over the entries finds it, and opening walks none (DR-15b).
-        with open_archive(io.BytesIO(data)) as reader:
-            assert not reader.diagnostics.retained
-            reader.members()
-            reader.members()
-            assert len(reader.diagnostics.retained) == 1
+    _refused_when_strict(data, reports[0].code)
+    # The walk over the entries finds it, and opening walks none (DR-15b).
+    with open_archive(io.BytesIO(data)) as reader:
+        assert not reader.diagnostics.retained
+        reader.members()
+        reader.members()
+        assert len(reader.diagnostics.retained) == 1
 
 
-@pytest.mark.parametrize("pipe", [False, True])
 @pytest.mark.parametrize("entries_over", [1, 2])
-def test_an_offset_too_large_by_whole_entries_is_silent(
-    entries_over: int, pipe: bool
-) -> None:
+def test_an_offset_too_large_by_whole_entries_is_silent(entries_over: int) -> None:
     # What cutting the stub off a `zip -A` self-extractor leaves.
     entries = [_Entry(b"file%d" % n, b"1") for n in range(4)]
     size = len(entries[0].directory_bytes(0))
@@ -436,7 +395,7 @@ def test_an_offset_too_large_by_whole_entries_is_silent(
         directory += entry.directory_bytes(len(body) + over)
         body += entry.local_bytes()
     data = body + directory + _end(4, len(directory), len(body) + over)
-    found, reports = _read(data, pipe=pipe)
+    found, reports = _read(data)
     assert (len(found), reports) == (4, [])
 
 
@@ -449,34 +408,32 @@ def _zip64(count: int, size: int, offset: int, record_at: int) -> bytes:
     ) + struct.pack("<4sLQL", b"PK\x06\x07", 0, record_at, 1)
 
 
-@pytest.mark.parametrize("pipe", [False, True])
 @pytest.mark.parametrize(
     "classic",
     [(9, 47, 32), (0xFFFF, 46, 32), (1, _ALL32, 0), (9, _ALL32, _ALL32)],
 )
 def test_a_zip64_record_that_contradicts_the_end_record_is_reported(
-    classic: tuple[int, int, int], pipe: bool
+    classic: tuple[int, int, int],
 ) -> None:
     entry = _Entry(b"a", b"1")
     body, directory = entry.local_bytes(), entry.directory_bytes(0)
     assert (len(body), len(directory)) == (32, 47)
     data = body + directory + _zip64(1, 47, 32, 79) + _end(*classic)
-    found, reports = _read(data, pipe=pipe)
+    found, reports = _read(data)
     assert found == {"a": b"1"}
     assert [_structure(r) for r in reports] == [
         ("zip64_end_record", data.rfind(b"PK\x05\x06"))
     ]
-    _refused_when_strict(data, reports[0].code, pipe=pipe)
+    _refused_when_strict(data, reports[0].code)
 
 
-@pytest.mark.parametrize("pipe", [False, True])
 @pytest.mark.parametrize(
     "classic", [(1, 47, 32), (0xFFFF, 47, 32), (0xFFFF, _ALL32, _ALL32)]
 )
 def test_a_zip64_record_that_agrees_or_is_deferred_to_is_silent(
-    classic: tuple[int, int, int], pipe: bool
+    classic: tuple[int, int, int],
 ) -> None:
     entry = _Entry(b"a", b"1")
     body, directory = entry.local_bytes(), entry.directory_bytes(0)
     data = body + directory + _zip64(1, 47, 32, 79) + _end(*classic)
-    assert _read(data, pipe=pipe) == ({"a": b"1"}, [])
+    assert _read(data) == ({"a": b"1"}, [])

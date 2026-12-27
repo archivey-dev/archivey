@@ -513,8 +513,6 @@ _FORWARD_ONLY_CONTAINERS = {
     ContainerFormat("cpio"),
     ContainerFormat("rpm"),
     ContainerFormat("makeself"),
-    ContainerFormat.ZIP,
-    ContainerFormat.RAR,
     ContainerFormat.RAW_STREAM,
 }
 

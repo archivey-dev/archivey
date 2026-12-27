@@ -240,11 +240,10 @@ class DiagnosticCode(StrEnum):
     stream, or fill padding the format says is zero, such as the rest of an ISO
     directory block after its last record."""
     ARCHIVE_UNLISTED_DATA = "archive_unlisted_data"
-    """A ZIP read from a pipe holds a member its central directory does not list. It
-    is left out of the listing, as a read from a file never sees it. Or a DMG disk
-    image holds a partition beside the volumes it lists whose contents archivey does
-    not read (an HFS volume, an APFS container it refuses, or no filesystem it knows),
-    or an APFS volume it refuses (encrypted or sealed) beside the volumes it lists."""
+    """A DMG disk image holds a partition beside the volumes it lists whose contents
+    archivey does not read (an HFS volume, an APFS container it refuses, or no
+    filesystem it knows), or an APFS volume it refuses (encrypted or sealed) beside
+    the volumes it lists."""
     ARCHIVE_UNREAD_SESSION = "archive_unread_session"
     """A disc image holds a later session or volume that its listing does not read,
     and another reading of the same file does: the image read with or without the
@@ -323,7 +322,7 @@ class DiagnosticCode(StrEnum):
     context's ``field`` says on what. ``"name"``: the member keeps the central
     directory's name, as unzip and 7-Zip read it, and a tool that trusts the local
     header shows the other one. ``"method"``: the member is decoded by the local
-    header's method, the one a read from a pipe uses. ``"offset"``: the local header
+    header's method, which sits next to the data. ``"offset"``: the local header
     is at the member's stored offset, not where the central directory's own position
     puts it, so bytes were lost from the archive (or added to it) between the member
     and the directory; the member is read from its stored offset, where a local header

@@ -1816,9 +1816,14 @@ _LISTING_STOP_OPERATIONS = {
 
 @pytest.mark.parametrize("operation", sorted(_LISTING_STOP_OPERATIONS))
 @pytest.mark.parametrize(
-    "mode", ["random-access", "streaming", "pipe"], ids=lambda mode: mode
+    ("kind", "mode"),
+    [
+        (kind, mode)
+        for kind in sorted(_LISTING_STOP_ARCHIVES)
+        for mode in ("random-access", "streaming", "pipe")
+        if mode != "pipe" or not kind.startswith("zip")
+    ],
 )
-@pytest.mark.parametrize("kind", sorted(_LISTING_STOP_ARCHIVES))
 @pytest.mark.parametrize("delivery", ["callback", "logger"])
 def test_an_error_out_of_a_listing_diagnostic_delivery_stops_the_call_unchanged(
     tmp_path, kind: str, mode: str, operation: str, delivery: str

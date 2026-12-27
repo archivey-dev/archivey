@@ -27,7 +27,6 @@ from archivey.exceptions import (
     CorruptionError,
     DiagnosticRaisedError,
     TruncatedError,
-    UnsupportedFeatureError,
 )
 from archivey.internal.backends.rar import unrar as rar_unrar
 from archivey.internal.backends.rar.headers import _MAX_DAMAGED_SERVICE_HEADERS
@@ -39,7 +38,6 @@ from archivey.types import HashAlgorithm, MemberType
 from tests.atheris_fuzz.crc_fixup import fixup_rar_header_crcs
 from tests.conftest import requires, requires_binary, requires_unrar_cli
 from tests.corruption_util import raises_corruption_not_truncation
-from tests.streams_util import NonSeekableBytesIO
 from tests.test_rar_owner import OWNER_IDS_RAR5
 
 _FIXTURES = Path(__file__).parent / "fixtures" / "rar"
@@ -213,25 +211,18 @@ def _short_crypt(tmp_path: Path, fixture: str, index: int = 0) -> Path:
 
 
 @requires("cryptography")
-@pytest.mark.parametrize("piped", [False, True], ids=["file", "pipe"])
 @requires_binary("unrar")
-def test_a_short_encryption_record_costs_one_member(
-    tmp_path: Path, piped: bool
-) -> None:
+def test_a_short_encryption_record_costs_one_member(tmp_path: Path) -> None:
     """The member is listed as encrypted, never as plaintext, and its data is refused.
-    The others list, and the listing ends in the damage. They read from a file; on a
-    pipe one ``unrar`` serves the whole pass, and what it wrote for the damaged member
-    is unknown, so a member after it is refused."""
+    The others list, and the listing ends in the damage."""
     with open_archive(_FIXTURES / "encryption__.rar", password="password") as archive:
         (first, *others) = [(m.name, archive.read(m)) for m in archive.members()]
     assert others
     path = _short_crypt(tmp_path, "encryption__.rar")
-    source = NonSeekableBytesIO(path.read_bytes()) if piped else path
+    source = path
     got: list[tuple[str, bytes]] = []
     with (
-        open_archive(
-            source, password="password", streaming=True, pipe=piped
-        ) as archive,
+        open_archive(source, password="password", streaming=True) as archive,
         raises_corruption_not_truncation(match="encryption record of RAR member"),
     ):
         for member, stream in archive.stream_members():
@@ -243,10 +234,6 @@ def test_a_short_encryption_record_costs_one_member(
                 ]
                 with raises_corruption_not_truncation(match="cannot be decrypted"):
                     stream.read()
-            elif piped:
-                with pytest.raises(UnsupportedFeatureError, match="lining up"):
-                    stream.read()
-                got.append((member.name, dict(others)[member.name]))
             else:
                 got.append((member.name, stream.read()))
     assert got == others
@@ -295,7 +282,7 @@ def test_a_short_encryption_record_in_a_solid_archive_gives_no_wrong_bytes(
 
 
 @requires_binary("unrar")
-@pytest.mark.parametrize("source", ["path", "stream", "pipe"])
+@pytest.mark.parametrize("source", ["path", "stream"])
 @pytest.mark.parametrize("index", [0, 1])
 def test_a_short_encryption_record_is_never_a_wrong_password(
     tmp_path: Path, index: int, source: str
@@ -305,23 +292,16 @@ def test_a_short_encryption_record_is_never_a_wrong_password(
     neither a read, nor a later member of the solid stream, nor the end of a pass may
     call the password wrong."""
     path = _short_crypt(tmp_path, "encryption_solid__.rar", index)
-    data = path.read_bytes()
-    piped = source == "pipe"
-    opened = {"path": path, "stream": io.BytesIO(data)}.get(
-        source, NonSeekableBytesIO(data)
-    )
+    opened = path if source == "path" else io.BytesIO(path.read_bytes())
     errors: list[ArchiveyError] = []
     good = []
-    with open_archive(
-        opened, password="password", streaming=piped, pipe=piped
-    ) as archive:
-        if not piped:
-            for member in archive.members_report().members:
-                try:
-                    archive.read(member)
-                except ArchiveyError as exc:
-                    errors.append(exc)
-            assert "comes after" in str(errors[-1]) or index == 1
+    with open_archive(opened, password="password") as archive:
+        for member in archive.members_report().members:
+            try:
+                archive.read(member)
+            except ArchiveyError as exc:
+                errors.append(exc)
+        assert "comes after" in str(errors[-1]) or index == 1
         with raises_corruption_not_truncation(match="encryption record of RAR member"):
             for member, stream in archive.stream_members():
                 assert stream is not None
@@ -332,11 +312,7 @@ def test_a_short_encryption_record_is_never_a_wrong_password(
     assert len(good) == index
     assert errors
     for error in errors:
-        # On a pipe, a member after the damaged one is refused as unsupported there.
-        allowed = (
-            (CorruptionError, UnsupportedFeatureError) if piped else CorruptionError
-        )
-        assert isinstance(error, allowed)
+        assert isinstance(error, CorruptionError)
         assert not isinstance(error, TruncatedError)
 
 

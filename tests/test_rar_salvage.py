@@ -20,7 +20,6 @@ import subprocess
 import threading
 import time
 import zlib
-from collections.abc import Iterator
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -64,12 +63,10 @@ from archivey.internal.diagnostic_contexts import (
     SalvageScanContext,
     SalvageUnavailableContext,
 )
-from archivey.types import ContainerFormat
 from tests.conftest import (
     requires,
     requires_binary,
     requires_unrar_cli,
-    unrar_reads_from_pipes,
 )
 from tests.rar_util import write_rar29_stored
 from tests.salvage_util import SALVAGE, salvage_kwargs, with_salvage
@@ -1041,68 +1038,6 @@ def test_a_found_member_over_the_in_place_threshold_reads_from_a_copy(
     with open_archive(path, config=SALVAGE) as reader:
         for member in reader.members_report().members:
             assert reader.read(member) == original[member.name]
-
-
-@pytest.mark.skipif(
-    not unrar_reads_from_pipes(), reason="reading RAR forward needs unrar 7.00+"
-)
-def test_a_rar_inside_another_archive_records_forward_only_reader() -> None:
-    """An inner archive is read forward only (``RarForwardReader``), where the
-    header search cannot run: ``SALVAGE_UNAVAILABLE`` with ``forward_only_reader``,
-    recorded once. Reading a member builds the inner reader again, and that repeat
-    reader records nothing."""
-    from archivey import StreamFormat
-    from archivey.formats import (
-        ForwardStream,
-        Magic,
-        MemberSpan,
-        ReaderContext,
-        SequentialFormatHandler,
-        SequentialReader,
-        register_format,
-    )
-    from archivey.internal.format_adapter import registration_scope
-
-    class BoxReader(SequentialReader):
-        def __init__(self, context: ReaderContext) -> None:
-            self._context = context
-
-        def walk(self, stream: ForwardStream) -> Iterator[MemberSpan]:
-            stream.read_exact(6)
-            yield from self._context.open_nested(stream, ArchiveFormat.RAR)
-
-    class BoxHandler(SequentialFormatHandler):
-        format = ArchiveFormat(ContainerFormat("rarbox"), StreamFormat.UNCOMPRESSED)
-        magic = (Magic(0, b"RARBOX"),)
-
-        def open_sequential(self, context: ReaderContext) -> BoxReader:
-            return BoxReader(context)
-
-    data = b"RARBOX" + (_RAR / "basic_nonsolid__.rar").read_bytes()
-    seen: list[Diagnostic] = []
-    with registration_scope():
-        register_format(BoxHandler)
-        with open_archive(
-            io.BytesIO(data),
-            config=with_salvage(ArchiveyConfig()),
-            on_diagnostic=seen.append,
-        ) as reader:
-            members = reader.members()
-            [member] = [m for m in members if m.name == "file1.txt"]
-            assert reader.read(member)
-            retained = list(reader.diagnostics.retained)
-
-    def reasons(diagnostics: list[Diagnostic]) -> list[str]:
-        return [
-            d.context.reason
-            for d in diagnostics
-            if d.code is DiagnosticCode.SALVAGE_UNAVAILABLE
-            and isinstance(d.context, SalvageUnavailableContext)
-            and d.context.format == "RAR"
-        ]
-
-    assert reasons(retained) == ["forward_only_reader"]
-    assert reasons(seen) == ["forward_only_reader"]
 
 
 def test_crafted_rar3_ext_time_candidates_parse_no_header(

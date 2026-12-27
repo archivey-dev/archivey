@@ -428,7 +428,7 @@ def test_trailing_index_formats_refuse_a_pipe_loudly(key: str, tmp_path: Path) -
         open_archive(_NonSeekable(data), pipe=True)
 
 
-@pytest.mark.parametrize("key", ["tar", "tar.gz", "zip"])
+@pytest.mark.parametrize("key", ["tar", "tar.gz"])
 def test_front_indexed_formats_accept_a_pipe(key: str, tmp_path: Path) -> None:
     """F8 (guardrail): the other side of the same rule."""
     path = _archive("basic", key, tmp_path)

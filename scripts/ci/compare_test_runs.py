@@ -45,7 +45,7 @@ another test gave up appears on that test's line. A ``same`` says no test crosse
 either line, not that none changed.
 
 A test whose file moved is matched through ``--moved OLD=NEW`` (repeatable, paths as
-pytest prints them, e.g. ``tests/test_zip_pipe.py=tests/zip/test_zip_pipe.py``). A test
+pytest prints them, e.g. ``tests/test_zip_aes.py=tests/zip/test_zip_aes.py``). A test
 that is in the before run's ``OLD`` file and not the after run's is looked for in ``NEW``
 under the same name, so a fold that moves some tests of a file and leaves others works
 too. A test whose name or parameter id changed is matched through ``--renamed OLD=NEW``

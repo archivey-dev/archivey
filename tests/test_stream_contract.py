@@ -27,6 +27,7 @@ import inspect
 import io
 import textwrap
 import threading
+import zipfile
 import zlib
 from collections.abc import Callable, Mapping, Set as AbstractSet
 from typing import TYPE_CHECKING, Any, BinaryIO, cast
@@ -34,10 +35,9 @@ from typing import TYPE_CHECKING, Any, BinaryIO, cast
 import pytest
 from _pytest.mark import ParameterSet
 
+from archivey import open_archive
 from archivey.config import DecoderLimits
 from archivey.internal.backends.rar.copy_sources import _TeeBlock
-from archivey.internal.backends.rar.forward import ForwardSource
-from archivey.internal.backends.rar.forward_reader import _ForwardMemberStream
 from archivey.internal.backends.sevenzip.pipeline import _DecodedPastSizeCheck
 from archivey.internal.backends.sevenzip.reader import (
     _FolderChecks,
@@ -46,8 +46,6 @@ from archivey.internal.backends.sevenzip.reader import (
     _ReadAheadStream,
 )
 from archivey.internal.backends.tar.reader import _DecodeThroughSkips
-from archivey.internal.backends.zip.forward_reader import _Replay, _SpoolView
-from archivey.internal.backends.zip.local_walk import _HeldBytes
 from archivey.internal.backends.zip.passwords import _UnconfirmedZipCryptoStream
 from archivey.internal.backends.zip.reader import _ClosesPayload
 from archivey.internal.backends.zip.zipcrypto import ZipCryptoDecryptStream, new_keys
@@ -75,6 +73,7 @@ from archivey.internal.streams.decompressor_stream import DecompressorStream
 from archivey.internal.streams.kept_ranges import KeptRangesStream
 from archivey.internal.streams.readahead import ReadAheadStream
 from archivey.internal.streams.respawn import RespawnStream
+from archivey.internal.streams.small_member_stream import SmallMemberStream
 from archivey.internal.streams.streamtools.binaryio import OverReadError
 from archivey.internal.streams.streamtools.fullcount import FullCountStream
 from archivey.internal.streams.streamtools.kept import KeptBytes, read_exact_keeping
@@ -117,6 +116,19 @@ def _member_data_view(inner: BinaryIO) -> io.IOBase:
     return MemberDataView(view, 0, 100, what="member")
 
 
+def _small_member(_inner: BinaryIO) -> io.IOBase:
+    archive = io.BytesIO()
+    with zipfile.ZipFile(archive, "w") as zf:
+        zf.writestr("data", DATA)
+    reader = open_archive(io.BytesIO(archive.getvalue()))
+    members = reader.stream_members()
+    _, stream = next(iter(members))
+    assert type(stream) is SmallMemberStream
+    # The pass closes its stream when it goes.
+    stream._keep = (reader, members)  # type: ignore[attr-defined]
+    return stream
+
+
 _FACTORIES: dict[type, Factory] = {
     ArchiveStreamImpl: lambda inner: ArchiveStreamImpl(
         lambda: inner, translate=lambda _e: None
@@ -130,7 +142,6 @@ _FACTORIES: dict[type, Factory] = {
         inner,
         make_decoder=lambda _point, _inner: _ScalingDecoder(1, honour_max_length=True),
     ),
-    ForwardSource: ForwardSource,
     KeptRangesStream: lambda inner: KeptRangesStream(
         inner, reserve=lambda n: n, release=lambda _n: None, keep_from_start=True
     ),
@@ -146,6 +157,7 @@ _FACTORIES: dict[type, Factory] = {
     SeekCountingStream: lambda inner: SeekCountingStream(inner, SeekCounter()),
     SegmentedStream: SegmentedStream,
     SharedView: lambda inner: SharedView(inner, 2, 100, lock=threading.Lock()),
+    SmallMemberStream: _small_member,
     SlicingStream: lambda inner: SlicingStream(inner, 2, 100, owns_inner=True),
     SparseStream: lambda inner: SparseStream(inner, [0, 300], [100, 100], 500),
     UnverifiedPasswordReadWatch: lambda inner: UnverifiedPasswordReadWatch(
@@ -162,14 +174,10 @@ _FACTORIES: dict[type, Factory] = {
     ),
     _FolderEndCheck: _FolderEndCheck,
     _ForwardInput: _ForwardInput,
-    _ForwardMemberStream: lambda inner: _ForwardMemberStream(inner, lambda: None),
-    _HeldBytes: lambda _inner: _HeldBytes(memoryview(DATA)),
     _ReadAheadStream: lambda inner: _ReadAheadStream(b"ab", inner),
     _LentFolder: lambda inner: _LentFolder(
         inner, 0, lambda kept, _at: kept.close(), lambda _at: None
     ),
-    _Replay: lambda inner: _Replay(b"ab", inner),
-    _SpoolView: lambda _inner: _SpoolView(DATA),
     _StdlibSeekContract: _StdlibSeekContract,
     _TeeBlock: lambda inner: _TeeBlock(inner, lambda _o, _b: None),
     _UnconfirmedZipCryptoStream: lambda inner: _UnconfirmedZipCryptoStream(
@@ -178,20 +186,11 @@ _FACTORIES: dict[type, Factory] = {
 }
 
 # Classes that hold their bytes themselves: no inner stream to close or starve.
-_NO_INNER = {BlockStream, _HeldBytes, _SpoolView}
-
-# Seekable() says False, yet a short seek is served on purpose.
-_SEEKS_ANYWAY: dict[type, str] = {
-    ForwardSource: (
-        "the RAR header walk over a pipe seeks back into the bytes it still holds "
-        "(signature check, trailing scan); anything else raises"
-    ),
-}
+_NO_INNER = {BlockStream, SmallMemberStream}
 
 # Each class not built here, and what it needs that a plain inner stream cannot give.
 # The behaviour of each is covered by its own module's tests.
 _NOT_BUILT: dict[str, str] = {
-    "_ForwardUnrarStream": "a running unrar process and its volume feeder",
     "_RollingUnrarStream": "a running unrar process and its volume feeder",
     "_UnrarOwnedStream": "a running unrar process",
     "_CheckedRun": "a RAR non-solid batch",
@@ -202,14 +201,6 @@ _NOT_BUILT: dict[str, str] = {
     "_HeldSlice": "a TAR walker",
     "WinZipAesCodecEnd": "a WinZip AES decrypt stage",
     "WinZipAesDecryptStream": "WinZip AES keys and a cipher backend",
-    "WinZipAesForwardStream": "WinZip AES keys and a cipher backend",
-    "_WatchedData": "a ZIP pass's member data",
-    "_KeptData": "kept ZIP ciphertext",
-    "_PassStream": "a ZIP pass",
-    "MemberData": "a ZIP local-header walk",
-    "_CodecData": "a ZIP local-header walk",
-    "_ScannedData": "a ZIP local-header walk",
-    "_SizedData": "a ZIP local-header walk",
     "_BoundedPeekReader": "a detection candidate view",
     "ProcessOutputStream": "abstract: a running external process",
     "UnarOutputStream": "a running unar process",
@@ -334,8 +325,6 @@ _SEEK_RULE_XFAIL: dict[type, str] = {}
 def test_a_stream_that_says_it_cannot_seek_refuses_seek(
     cls: type, factory: Factory
 ) -> None:
-    if cls in _SEEKS_ANYWAY:
-        pytest.skip(_SEEKS_ANYWAY[cls])
     try:
         stream = factory(cast("BinaryIO", NonSeekableBytesIO(DATA)))
     except ValueError:
@@ -1258,25 +1247,6 @@ def _check_readall_retry(
         assert inner.failed, "the read to the end never met the failure"
 
 
-def test_replay_keeps_its_head_when_the_source_read_raises() -> None:
-    """``_Replay`` counts its kept head as read only once the source read after it
-    returns, so a retry still starts with the head."""
-
-    class _FailsFirst(io.BytesIO):
-        failed = False
-
-        def read(self, n: int | None = -1, /) -> bytes:
-            if not self.failed:
-                self.failed = True
-                raise OSError("transient")
-            return super().read(n)
-
-    stream = _Replay(b"HEAD", _FailsFirst(DATA))
-    with pytest.raises(OSError, match="transient"):
-        stream.readall()
-    assert stream.readall() == b"HEAD" + DATA
-
-
 class _FailsOnceAtEnd(io.BytesIO):
     """An inner whose first read at its end fails once, taking nothing."""
 
@@ -1569,19 +1539,6 @@ def test_bytes_a_failed_pipe_read_gives_back_are_reported() -> None:
     assert seen[-1] == len(data)
 
 
-def test_a_forward_rar_source_read_to_the_end_that_raised_loses_no_bytes() -> None:
-    """A read to the end longer than a step: when a later step raises, the steps
-    before it stay held and the position stays put, so the retry returns them."""
-    data = bytes(range(256)) * (12 << 10)  # 3 MiB: three steps
-    inner = _FailsOnceFrom(data, at=len(data) - 1000)
-    source = ForwardSource(cast("BinaryIO", inner))
-    with pytest.raises(OSError, match="transient|returned no data"):
-        source.read()
-    assert inner.failed
-    assert source.tell() == 0
-    assert source.read() == data
-
-
 def test_a_7z_read_ahead_keeps_its_head_when_the_rest_raises() -> None:
     """A bounded read past the read-ahead head takes the head only once the read of
     the rest returns, so a retry still starts with the head."""
@@ -1599,24 +1556,6 @@ def test_a_7z_read_ahead_keeps_its_head_when_the_rest_raises() -> None:
     with pytest.raises(OSError, match="transient"):
         stream.read(10)
     assert stream.read(10) == b"HEAD" + DATA[:6]
-
-
-def test_a_forward_rar_source_read_to_the_end_copies_the_rest_once() -> None:
-    """The read to the end returns the held rest in one copy: its peak is the held
-    bytes and the result, not a slice of them as well."""
-    import tracemalloc
-
-    data = bytes(8 << 20)
-    source = ForwardSource(cast("BinaryIO", io.BytesIO(data)))
-    source.read(10)
-    tracemalloc.start()
-    try:
-        rest = source.read()
-        _, peak = tracemalloc.get_traced_memory()
-    finally:
-        tracemalloc.stop()
-    assert len(rest) == len(data) - 10
-    assert peak < 2.5 * len(rest)
 
 
 class _ChunkyFailsOnceFrom(_FailsOnceFrom):
