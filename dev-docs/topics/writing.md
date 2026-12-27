@@ -71,7 +71,8 @@ change it between two names.
 
 Windows attributes have no place in a TAR and are reported. Three are left out silently:
 "folder" and "normal", which the entry says anyway, and "archive", which nearly every
-file has.
+file has. So is the reparse point flag of a symlink, since the entry says that it is
+one.
 
 ## 3. ZIP
 

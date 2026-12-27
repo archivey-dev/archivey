@@ -15,7 +15,7 @@ from archivey.terminal import quoted
 _DRIVE = re.compile(r"[A-Za-z]:[/\\]")
 
 
-def checked_name(name: object, *, is_dir: bool, call: str) -> str:
+def checked_name(name: object, *, is_dir: bool, call: str, what: str = "name") -> str:
     """``name`` as it is stored: no ``./`` or doubled slash, and a folder's ends in ``/``.
 
     A name no archive should be given on purpose is refused: one that is empty, holds a
@@ -39,7 +39,7 @@ def checked_name(name: object, *, is_dir: bool, call: str) -> str:
     if problem is None and name.endswith("/") and not is_dir:
         problem = "only a folder's name ends in '/'"
     if problem is not None:
-        raise _UsageValueError(f"{call} refuses the name {quoted(name)}: {problem}.")
+        raise _UsageValueError(f"{call} refuses the {what} {quoted(name)}: {problem}.")
     return "/".join(parts) + ("/" if is_dir else "")
 
 
