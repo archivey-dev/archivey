@@ -2247,8 +2247,14 @@ class Diagnostic:
     """The event's details as typed fields with raw values, such as the archive and
     member names. Its ``kind`` field says which context class it is."""
 
+    # Set on each instance. ClassVar only keeps dataclass from making it a field.
+    _raw_message: ClassVar[str]
+
     def __post_init__(self) -> None:
         # frozen dataclass — the escape has to go in through the back door.
+        # The unescaped text stays for an error made from this diagnostic, which escapes
+        # its own message. It is no field, so that repr, equality and to_dict skip it.
+        object.__setattr__(self, "_raw_message", self.message)
         object.__setattr__(self, "message", escape_control_chars(self.message))
 
     def to_dict(self) -> dict[str, object]:
@@ -2728,7 +2734,7 @@ class VerifyReport:
             raise self.failures[0][1]
         if self.damage:
             sign = self.damage[0]
-            raise DiagnosticRaisedError(sign.message, diagnostic=sign)
+            raise DiagnosticRaisedError(sign._raw_message, diagnostic=sign)
 
 
 OnDiagnostic = Callable[[Diagnostic], None]
