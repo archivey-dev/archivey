@@ -279,8 +279,9 @@ def test_create_a_compressed_file(cwd: Path) -> None:
 
 
 def test_create_to_stdout(cwd: Path) -> None:
-    argv = [sys.executable, "-m", "archivey", "create", "-", "a", "--format", "tar.gz"]
-    data = subprocess.run(argv, check=True, capture_output=True).stdout
+    argv = ["-m", "archivey", "create", "-", "a", "--format", "tar.gz"]
+    run = subprocess.run([sys.executable, *argv], check=True, capture_output=True)
+    data = run.stdout
     with tarfile.open(fileobj=io.BytesIO(data)) as tar:
         assert "a/README.md" in tar.getnames()
 
@@ -398,8 +399,8 @@ def test_create_does_not_lose_the_file_it_should_pack(
 
 
 def _convert_to_stdout(*args: str) -> subprocess.CompletedProcess[bytes]:
-    argv = [sys.executable, "-m", "archivey", "convert", "in.zip", "-", *args]
-    return subprocess.run(argv, check=False, capture_output=True)
+    argv = ["-m", "archivey", "convert", "in.zip", "-", *args]
+    return subprocess.run([sys.executable, *argv], check=False, capture_output=True)
 
 
 @pytest.mark.parametrize("fmt", ["tar", "tar.gz", "zip"])
