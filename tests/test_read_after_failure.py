@@ -1457,6 +1457,133 @@ def test_an_interrupt_in_a_whole_read_after_an_over_run_keeps_every_piece(
     assert read_on > 20, read_on
 
 
+class _RunsOnThenInterrupts(io.BytesIO):
+    """A source whose ``at``-th read takes its bytes and is then interrupted: the
+    interrupt lands inside the read, or as it returns, after the source moved."""
+
+    def __init__(self, data: bytes, at: int) -> None:
+        super().__init__(data)
+        self._reads_left = at
+
+    def read(self, n: int | None = -1, /) -> bytes:
+        self._reads_left -= 1
+        data = super().read(n)
+        if not self._reads_left:
+            raise _Interrupt
+        return data
+
+
+class _RunsOnWithoutTell(_RunsOnThenInterrupts):
+    def tell(self) -> int:
+        raise io.UnsupportedOperation("tell")
+
+    def seekable(self) -> bool:
+        return False
+
+
+@pytest.mark.parametrize("source", [_RunsOnThenInterrupts, _RunsOnWithoutTell])
+@pytest.mark.parametrize("after_over_run", [False, True], ids=["sized", "capped"])
+def test_an_interrupt_inside_a_later_read_of_a_whole_read_is_not_replayed_short(
+    source: type, after_over_run: bool, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A whole ``read()`` in steps holds the pieces it has when an interrupt stops
+    it. An interrupt inside a later step's read of the stream below, after that
+    stream moved, costs bytes that are in neither the hold nor the count. The retry
+    must not return the held pieces and read on past the gap: it returns the bytes
+    at ``tell()``, or raises ``ArchiveyUsageError``. It never calls sound data short."""
+    if after_over_run and source is _RunsOnWithoutTell:
+        pytest.skip("the seek after the over-run verdict needs a source that seeks")
+    monkeypatch.setattr(verify, "_SIZED_DRAIN_CHUNK", _WHOLE_READ_STEP)
+    data = _WHOLE_READ_DATA
+    wrong: list[str] = []
+    refused = 0
+    # The capped read comes after a whole read (4 steps, the end, the probe).
+    first = 7 if after_over_run else 1
+    for at in range(first, first + 5):
+        raw = data + b"x" * 500 if after_over_run else data
+        stream = verify.VerifyingStream(
+            cast("BinaryIO", source(raw, at)), {}, expected_size=len(data)
+        )
+        if after_over_run:
+            with pytest.raises(CorruptionError):
+                stream.read()
+            stream.seek(10)
+        try:
+            stream.read()
+        except _Interrupt:
+            pass
+        except CorruptionError:
+            continue  # the read finished before the source's ``at``-th read
+        else:
+            continue
+        try:
+            start = stream.tell()
+        except (OSError, ValueError):
+            start = 0
+        try:
+            rest = stream.read()
+        except ArchiveyUsageError:
+            refused += 1
+            continue
+        except CorruptionError as e:
+            if not after_over_run or "declared size" not in str(e):
+                wrong.append(f"read {at}: {type(e).__name__}: {e}")
+            continue
+        except ArchiveyError as e:
+            wrong.append(f"read {at}: {type(e).__name__}: {e}")
+            continue
+        if rest != data[start:]:
+            wrong.append(f"read {at}: {len(rest)} bytes that are not data[{start}:]")
+    assert not wrong, wrong
+    assert refused, "no read made the stream refuse"
+
+
+@_in_its_own_thread
+@pytest.mark.parametrize("step", [4, _WHOLE_READ_STEP])
+def test_an_interrupt_after_the_steps_of_a_capped_whole_read_keeps_the_declared_end(
+    step: int, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """After an over-run verdict and a seek, a whole ``read()`` takes the bytes up
+    to the declared size. An interrupt after its last step, before the bytes are
+    counted, must not leave the position at the seek's target with the stream
+    below at the declared end: a bounded retry would then hand over the bytes past
+    the declared size. The retry returns bytes of the member, at ``tell()``, or
+    raises."""
+    monkeypatch.setattr(verify, "_SIZED_DRAIN_CHUNK", step)
+    data = b"abcdefghijklmn" if step == 4 else _WHOLE_READ_DATA
+    wrong: list[str] = []
+    read_on = 0
+    for line in range(1, 100_000):
+        stream = verify.VerifyingStream(
+            io.BytesIO(data + b"extra"), {}, expected_size=len(data)
+        )
+        with pytest.raises(CorruptionError):
+            stream.read()
+        stream.seek(1)
+        interrupted = False
+        with _interrupt_in(verify, line) as ran:
+            try:
+                stream.read()
+            except _Interrupt:
+                interrupted = True
+            except CorruptionError:
+                pass  # the verdict again, at the end
+        if ran[0] < line:
+            break
+        if not interrupted:
+            continue
+        try:
+            at = stream.tell()
+            rest = stream.read(4)
+        except (ArchiveyUsageError, CorruptionError):
+            continue
+        if rest != data[at : at + 4]:
+            wrong.append(f"line {line}: {rest!r} is not the member's bytes at {at}")
+        read_on += 1
+    assert not wrong, wrong
+    assert read_on > 10, read_on
+
+
 @_in_its_own_thread
 @pytest.mark.parametrize(
     "opened",
