@@ -571,6 +571,31 @@ def test_a_zip_missing_a_whole_member_reads_the_others(tmp_path: object) -> None
         assert [s.member_name for s in _shifts(reader)] == ["a.txt"]
 
 
+@pytest.mark.parametrize("lowered", [300, 500])
+def test_a_directory_offset_too_low_reads_the_stored_offsets(lowered: int) -> None:
+    """The end record puts the directory too low, so each member's offset counts from
+    too far on, for the later ones past the directory. Each still reads from its stored
+    offset, up to the next stored offset. The last one has none above it, and the
+    directory, less the shift, is no room for its data."""
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w", zipfile.ZIP_STORED) as zf:
+        for i in range(4):
+            zf.writestr(f"m{i}", bytes([i]) * 100)
+    data = bytearray(buf.getvalue())
+    at = data.rindex(b"PK\x05\x06") + 16
+    (cd_offset,) = struct.unpack_from("<I", data, at)
+    struct.pack_into("<I", data, at, cd_offset - lowered)
+    with open_archive(io.BytesIO(bytes(data))) as reader:
+        failed = []
+        for i, member in enumerate(reader.members()):
+            try:
+                assert reader.read(member) == bytes([i]) * 100
+            except CorruptionError:
+                failed.append(i)
+        assert failed == [3]
+        assert [s.member_id for s in _shifts(reader)] == [0, 1, 2]
+
+
 def test_a_shifted_header_that_disagrees_with_the_directory_is_not_used(
     tmp_path: object,
 ) -> None:

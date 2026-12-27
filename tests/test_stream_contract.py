@@ -27,6 +27,7 @@ import inspect
 import io
 import textwrap
 import threading
+import zipfile
 import zlib
 from collections.abc import Callable, Mapping, Set as AbstractSet
 from typing import TYPE_CHECKING, Any, BinaryIO, cast
@@ -34,6 +35,7 @@ from typing import TYPE_CHECKING, Any, BinaryIO, cast
 import pytest
 from _pytest.mark import ParameterSet
 
+from archivey import open_archive
 from archivey.config import DecoderLimits
 from archivey.internal.backends.rar.copy_sources import _TeeBlock
 from archivey.internal.backends.rar.forward import ForwardSource
@@ -75,6 +77,7 @@ from archivey.internal.streams.decompressor_stream import DecompressorStream
 from archivey.internal.streams.kept_ranges import KeptRangesStream
 from archivey.internal.streams.readahead import ReadAheadStream
 from archivey.internal.streams.respawn import RespawnStream
+from archivey.internal.streams.small_member_stream import SmallMemberStream
 from archivey.internal.streams.streamtools.binaryio import OverReadError
 from archivey.internal.streams.streamtools.fullcount import FullCountStream
 from archivey.internal.streams.streamtools.kept import KeptBytes, read_exact_keeping
@@ -117,6 +120,19 @@ def _member_data_view(inner: BinaryIO) -> io.IOBase:
     return MemberDataView(view, 0, 100, what="member")
 
 
+def _small_member(_inner: BinaryIO) -> io.IOBase:
+    archive = io.BytesIO()
+    with zipfile.ZipFile(archive, "w") as zf:
+        zf.writestr("data", DATA)
+    reader = open_archive(io.BytesIO(archive.getvalue()))
+    members = reader.stream_members()
+    _, stream = next(iter(members))
+    assert type(stream) is SmallMemberStream
+    # The pass closes its stream when it goes.
+    stream._keep = (reader, members)  # type: ignore[attr-defined]
+    return stream
+
+
 _FACTORIES: dict[type, Factory] = {
     ArchiveStreamImpl: lambda inner: ArchiveStreamImpl(
         lambda: inner, translate=lambda _e: None
@@ -146,6 +162,7 @@ _FACTORIES: dict[type, Factory] = {
     SeekCountingStream: lambda inner: SeekCountingStream(inner, SeekCounter()),
     SegmentedStream: SegmentedStream,
     SharedView: lambda inner: SharedView(inner, 2, 100, lock=threading.Lock()),
+    SmallMemberStream: _small_member,
     SlicingStream: lambda inner: SlicingStream(inner, 2, 100, owns_inner=True),
     SparseStream: lambda inner: SparseStream(inner, [0, 300], [100, 100], 500),
     UnverifiedPasswordReadWatch: lambda inner: UnverifiedPasswordReadWatch(
@@ -178,7 +195,7 @@ _FACTORIES: dict[type, Factory] = {
 }
 
 # Classes that hold their bytes themselves: no inner stream to close or starve.
-_NO_INNER = {BlockStream, _HeldBytes, _SpoolView}
+_NO_INNER = {BlockStream, SmallMemberStream, _HeldBytes, _SpoolView}
 
 # Seekable() says False, yet a short seek is served on purpose.
 _SEEKS_ANYWAY: dict[type, str] = {

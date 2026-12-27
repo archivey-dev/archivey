@@ -51,6 +51,9 @@ line. How to write the entry: see
   byte at a time: a 1 MB text file in a ZIP takes about 0.1 seconds, not several. The
   lines are read in steps of 8 KiB, so in a file whose checksum fails, the lines of the
   last step are not returned, as with `read(8192)`.
+- Small files (64 KiB or less) of a ZIP or an uncompressed TAR are read in one step,
+  with the same checks as before. Reading 25,000 files of under 1 KB one by one takes
+  about a quarter of the time for a ZIP and half for a TAR.
 - Files of a `.tar.gz` opened out of order after a listing open faster without the
   `seekable` extra: a file of 256 KiB or less in about 1.5 ms instead of 2.5 to 4.5 ms.
   archivey now keeps its restart points at the starts of files. They take up to four
