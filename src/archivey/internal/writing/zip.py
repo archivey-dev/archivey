@@ -14,7 +14,12 @@ from typing import TYPE_CHECKING, Final
 
 from archivey.exceptions import _UsageValueError
 from archivey.internal.overrides import override
-from archivey.internal.writing.backend import INCOMPLETE_NAME, WriteBackend
+from archivey.internal.writing.backend import (
+    INCOMPLETE_NAME,
+    WriteBackend,
+    loses_attributes,
+    member_comment,
+)
 from archivey.internal.writing.encoders import (
     Bzip2Encoder,
     DeflateEncoder,
@@ -36,6 +41,8 @@ if TYPE_CHECKING:
 
 _BUFFER = 1 << 20
 _U16 = 0xFFFF
+#: The Windows attributes that DOS had, which every tool takes from the low byte.
+_DOS_ATTRIBUTES = 0xFF
 _U32 = 0xFFFFFFFF
 #: From this size on, a streamed member's descriptor has 64-bit sizes. The margin is for
 #: data that grows when compressed.
@@ -147,8 +154,10 @@ class ZipWriteBackend(WriteBackend):
             micros = self.microseconds(getattr(member, field))
             if micros is not None and micros <= -_FILETIME_EPOCH_MICROS:
                 fields.append(field)
-        if len((member.comment or "").encode("utf-8", "replace")) > _U16:
+        if len((member_comment(member) or "").encode("utf-8", "replace")) > _U16:
             fields.append("comment")
+        if loses_attributes(member, kept=_DOS_ATTRIBUTES):
+            fields.append("windows_attrs")
         if any(
             key.startswith(("SCHILY.", "LIBARCHIVE.xattr."))
             for key in member.extra.get(TarExtra.PAX_HEADERS, {})
@@ -230,7 +239,7 @@ class ZipWriteBackend(WriteBackend):
         entry = _Entry(self._position)
         entry.method, entry.version = number, version
         entry.name = encode_name(member.name, what="name")
-        comment = encode_name(member.comment or "", what="comment")
+        comment = encode_name(member_comment(member) or "", what="comment")
         entry.comment = comment if len(comment) <= _U16 else b""
         if not entry.name.isascii() or not entry.comment.isascii():
             entry.flags |= _FLAG_UTF8
@@ -258,7 +267,7 @@ class ZipWriteBackend(WriteBackend):
                 MemberType.DIRECTORY: 0o755,
                 MemberType.SYMLINK: 0o777,
             }.get(member.type, 0o644)
-        dos = (member.windows_attrs or 0) & 0xFF
+        dos = (member.windows_attrs or 0) & _DOS_ATTRIBUTES
         # Bit 0x10 is what a tool that ignores Unix modes knows a folder by.
         dos = dos | 0x10 if is_dir else dos & ~0x10
         return (_FILE_TYPES[member.type] | mode & 0o7777) << 16 | dos

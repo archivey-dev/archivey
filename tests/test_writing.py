@@ -8,6 +8,7 @@ decompressors.
 from __future__ import annotations
 
 import bz2
+import errno
 import gzip
 import io
 import lzma
@@ -701,6 +702,94 @@ def test_dropped_metadata_is_reported() -> None:
     archive.close()
 
 
+@pytest.mark.parametrize(
+    ("attrs", "type_", "reported"),
+    [
+        (0x800, MemberType.FILE, True),  # Compressed.
+        (0x2000 | 0x20, MemberType.FILE, True),  # Not indexed.
+        (0x20, MemberType.FILE, False),
+        (0x80, MemberType.FILE, False),
+        (0x10, MemberType.DIRECTORY, False),
+        (0x400, MemberType.SYMLINK, False),
+        (0x400, MemberType.FILE, True),
+    ],
+)
+def test_windows_attributes_that_are_lost(
+    attrs: int, type_: MemberType, reported: bool
+) -> None:
+    link = "a" if type_ is MemberType.SYMLINK else None
+    member = ArchiveMember(type=type_, name="m", windows_attrs=attrs, link_target=link)
+    with create_archive(io.BytesIO(), "tar") as archive:
+        archive.add_member(member, b"" if type_ is MemberType.FILE else None)
+    assert bool(archive.diagnostics.counts) is reported
+
+
+def test_a_hard_link_has_its_files_metadata(tmp_path: Path) -> None:
+    file = ArchiveMember(
+        type=MemberType.FILE,
+        name="run",
+        mode=0o755,
+        uid=os.getuid() if hasattr(os, "getuid") else 0,
+        gid=os.getgid() if hasattr(os, "getgid") else 0,
+        uname="someone",
+        gname="group",
+        modified=WHEN,
+        created=WHEN,
+    )
+    link = ArchiveMember(type=MemberType.HARDLINK, name="b", link_target="run")
+    with create_archive(tmp_path / "x.tar") as archive:
+        archive.add_member(file, b"1")
+        archive.add_member(link)
+        archive.add_member(file.replace(type=link.type, name="c", link_target="./run"))
+        assert archive.diagnostics.counts == {}
+        other = link.replace(name="d", mode=0o600, modified=WHEN.replace(year=1999))
+        archive.add_member(other)
+    (dropped,) = archive.diagnostics.retained
+    assert dropped.context.fields == ("mode", "modified")  # ty: ignore[unresolved-attribute]
+
+    members = _listing((tmp_path / "x.tar").read_bytes())
+    for name in "bcd":
+        for field in ("mode", "uid", "gid", "uname", "gname", "modified", "created"):
+            assert getattr(members[name], field) == getattr(file, field), (name, field)
+    with tarfile.open(tmp_path / "x.tar") as tar:
+        tar.extractall(tmp_path / "out", filter="tar")
+    st = (tmp_path / "out/run").stat()
+    assert st.st_mtime == pytest.approx(WHEN.timestamp(), abs=1)
+    if os.name != "nt":
+        assert st.st_mode & 0o777 == 0o755
+
+
+def test_a_hard_link_target_follows_the_rules_of_a_name() -> None:
+    def link(target: str, name: str = "h") -> ArchiveMember:
+        return ArchiveMember(type=MemberType.HARDLINK, name=name, link_target=target)
+
+    def fill(archive: ArchiveWriter) -> None:
+        archive.add_bytes("d/a", b"1")
+        for target in ("d/a/", "/d/a", "d/../d/a"):
+            with pytest.raises(ArchiveyUsageError, match="refuses the name"):
+                archive.add_member(link(target))
+        archive.add_member(link("./d//a"))
+
+    data = _build("tar", fill)
+    assert _listing(data)["h"].link_target == "d/a"
+    with archivey.open_archive(io.BytesIO(data)) as archive:
+        assert archive.read("h") == b"1"
+
+
+def test_a_tar_members_comment_survives_a_rewrite() -> None:
+    source = io.BytesIO()
+    with tarfile.open(fileobj=source, mode="w", format=tarfile.PAX_FORMAT) as tar:
+        info = tarfile.TarInfo("a")
+        info.pax_headers = {"comment": "note"}
+        tar.addfile(info)
+    member = _listing(source.getvalue())["a"]
+    for given, stored in ((None, "note"), ("mine", "mine"), ("", None)):
+        changed = member.replace(comment=given)
+        data = _build("tar", lambda a, m=changed: a.add_member(m, b""))
+        headers = _listing(data)["a"].extra.get(TarExtra.PAX_HEADERS, {})
+        assert headers.get("comment") == stored
+
+
 # -- destinations -----------------------------------------------------------------------
 
 
@@ -730,6 +819,47 @@ def test_a_file_that_appears_meanwhile_survives(tmp_path: Path) -> None:
         archive.close()
     assert os.listdir(tmp_path) == ["out.tar"]
     assert path.read_bytes() == b"theirs"
+
+
+@pytest.mark.skipif(os.name == "nt", reason="a rename refuses a taken name there")
+def test_a_file_system_without_hard_links(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def no_link(src: object, dst: object) -> None:
+        raise OSError(errno.EOPNOTSUPP, "no hard links")
+
+    monkeypatch.setattr(os, "link", no_link)
+    path = tmp_path / "out.tar"
+    create_archive(path).close()
+    assert os.listdir(tmp_path) == ["out.tar"]
+    assert path.stat().st_size == 10240
+    path.unlink()
+
+    # A file that appears at the last moment, right before the name is taken.
+    archive = create_archive(path)
+    real_open = os.open
+
+    def open_late(name: Any, flags: int, *args: Any) -> int:
+        if name == os.path.realpath(path):
+            path.write_bytes(b"theirs")
+        return real_open(name, flags, *args)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(os, "open", open_late)
+        with pytest.raises(FileExistsError, match="overwrite="):
+            archive.close()
+    assert os.listdir(tmp_path) == ["out.tar"]
+    assert path.read_bytes() == b"theirs"
+    path.unlink()
+
+    def no_replace(src: object, dst: object) -> None:
+        raise OSError(errno.EIO, "the disk is gone")
+
+    archive = create_archive(path)
+    monkeypatch.setattr(os, "replace", no_replace)
+    with pytest.raises(OSError, match="the disk is gone"):
+        archive.close()
+    assert os.listdir(tmp_path) == []
 
 
 @pytest.mark.skipif(os.name == "nt", reason="needs symlinks")
