@@ -3830,14 +3830,14 @@ class WrapperStream(ReadStream):
     :attr:`inner`.
 
     Your ``read`` follows the rules of :class:`ReadStream`'s, and every read goes
-    through it, ``readinto()`` included. ``seek()``, ``tell()`` and ``seekable()``
-    go to ``inner``; override them when the bytes you return are not at the same
-    offsets. When your ``read`` keeps state (a checksum, a count, a cipher's
-    position), write ``seekable()`` to return ``False``: a seek would show it the
-    same bytes again, and a failed read to the end seeks back by itself on a stream
-    that can. The wrapper owns ``inner``: closing it closes ``inner``. For a stream
-    that must stay open, pass one whose ``close()`` leaves it open, as
-    :func:`prefixed_stream` returns.
+    through it, ``readinto()`` included. ``seek()``, ``tell()`` and ``seekable()`` go to
+    ``inner``; override them when the bytes you return are not at the same offsets. When
+    your ``read`` keeps state (a checksum, a count, a cipher's position), write
+    ``seekable()`` to return ``False``: a seek would show it the same bytes again, and a
+    failed read to the end seeks back by itself on a stream that can. ``seek()`` then
+    raises ``io.UnsupportedOperation``. The wrapper owns ``inner``: closing it closes
+    ``inner``. For a stream that must stay open, pass one whose ``close()`` leaves it
+    open, as :func:`prefixed_stream` returns.
 
     A subclass with an ``__init__`` of its own calls ``super().__init__(inner)``.
     ``close()`` also works when that was not reached.
@@ -3877,6 +3877,9 @@ class WrapperStream(ReadStream):
     @override
     def seek(self, offset: int, whence: int = io.SEEK_SET, /) -> int:
         self._checkClosed()
+        if not self.seekable():
+            # A subclass that says it cannot seek is not moved through ``inner``.
+            raise io.UnsupportedOperation("seek")
         return self.inner.seek(offset, whence)
 
     @override

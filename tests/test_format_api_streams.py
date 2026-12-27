@@ -290,6 +290,11 @@ def test_a_wrapper_that_keeps_state_and_says_it_cannot_seek_sees_each_byte_once(
         stream.readall()
     assert stream.readall() == b"abcdefgh"
     assert stream.count == 8
+    # Its inner stream can seek, and it is still not moved.
+    with pytest.raises(io.UnsupportedOperation):
+        stream.seek(0)
+    assert stream.read() == b""
+    assert stream.count == 8
 
 
 def test_a_wrapper_over_a_stream_that_cannot_seek_cannot_seek() -> None:
@@ -530,6 +535,68 @@ def test_a_decoder_stream_refuses_after_decoded_output_was_lost_on_the_way(
     for _ in range(2):
         with pytest.raises(ArchiveyUsageError, match="cannot continue"):
             stream.read(8)
+
+
+def test_a_decoder_stream_refuses_after_an_interrupt_at_the_hand_off(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """An interrupt after the last decoder call, while the output is put together."""
+    monkeypatch.setattr(_Trap, "asked", 0)
+    stream = decoder_stream(io.BytesIO(lzma.compress(b"abcdef")), _InterruptedJoin())
+    with pytest.raises(KeyboardInterrupt) as raised:
+        stream.read(3)
+    # It did land after the read loop, in the hand-off.
+    assert raised.traceback[-2].name == "_read"
+    assert "len(out)" in str(raised.traceback[-2].statement)
+    with pytest.raises(ArchiveyUsageError, match="cannot continue"):
+        stream.read(3)
+
+
+class _InterruptedJoin:
+    """``lzma``'s decompressor, whose output is a ``bytes`` that raises
+    ``KeyboardInterrupt`` when it is measured after the read loop."""
+
+    def __init__(self) -> None:
+        self._inner = lzma.LZMADecompressor()
+
+    eof = property(lambda self: self._inner.eof)
+    needs_input = property(lambda self: self._inner.needs_input)
+    unused_data = b""
+
+    def decompress(self, data: bytes, max_length: int = -1) -> bytes:
+        out = self._inner.decompress(data, max_length)
+        return _Trap(out) if out else out
+
+
+class _Trap(bytes):
+    """Its fourth ``len()`` raises: the decode and the read loop take three (two
+    truth tests and a count), and the fourth is taken after the loop, when the
+    output is handed on."""
+
+    asked = 0
+
+    def __len__(self) -> int:
+        _Trap.asked += 1
+        if _Trap.asked == 4:
+            raise KeyboardInterrupt
+        return super().__len__()
+
+
+def test_a_decoder_that_ends_in_end_input_is_not_asked_again() -> None:
+    class EndsAtInputEnd:
+        eof = False
+        needs_input = True
+        unused_data = b""
+
+        def decompress(self, data: bytes, max_length: int = -1) -> bytes:
+            if self.eof:
+                raise EOFError("asked after the end")
+            return data
+
+        def end_input(self) -> None:
+            self.eof = True
+
+    assert decoder_stream(io.BytesIO(b"abc"), EndsAtInputEnd()).read() == b"abc"
 
 
 def test_a_decoder_stream_goes_on_after_its_data_raised_an_error() -> None:

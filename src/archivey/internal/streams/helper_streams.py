@@ -190,9 +190,21 @@ class DecoderStream(ReadOnlyIOStream):
         self._checkClosed()
         if self._spent is not None:
             self._spent.raise_again()
-        if n is None:
-            n = -1
-        kept, self._kept = self._kept, b""
+        try:
+            return self._read(-1 if n is None else n)
+        except BaseException as exc:
+            # Every way out of a failed read passes here. An interrupt or a
+            # ``MemoryError`` can land between a decoder call and the line that
+            # takes its output, in a read of ``data`` after it gave its bytes, or
+            # while the output is put together.
+            if self._spent is None and (
+                is_interrupt(exc) or isinstance(exc, MemoryError)
+            ):
+                self._fail(exc)
+            raise
+
+    def _read(self, n: int) -> bytes:
+        kept = self._kept
         parts = [kept] if kept else []
         got = len(kept)
         try:
@@ -202,21 +214,17 @@ class DecoderStream(ReadOnlyIOStream):
                     break
                 parts.append(data)
                 got += len(data)
-        except BaseException as exc:
-            # Every way out of a failed read passes here.
+        except Exception:
             if self._spent is None:
-                if is_interrupt(exc) or isinstance(exc, MemoryError):
-                    # It can land between a decoder call and the line that takes
-                    # its output, or in a read of ``data`` after it gave its bytes.
-                    self._fail(exc)
-                else:
-                    # An ordinary error from the read of ``data``.
-                    self._kept = b"".join(parts)
+                # An ordinary error from the read of ``data``.
+                self._kept = b"".join(parts)
             raise
         out = parts[0] if len(parts) == 1 else b"".join(parts)
+        rest = b""
         if 0 <= n < len(out):
             # More was kept than this read asks for.
-            out, self._kept = out[:n], out[n:]
+            out, rest = out[:n], out[n:]
+        self._kept = rest
         return out
 
     def _decode(self, want: int) -> bytes:
@@ -290,6 +298,9 @@ class DecoderStream(ReadOnlyIOStream):
         except BaseException as exc:
             self._fail(exc)
             raise
+        if self._decompressor.eof:
+            # It had nothing left, and is asked for no more once it has ended.
+            return b""
         out = self._decompress(b"", want)
         if not out and not self._decompressor.eof:
             raise TruncatedError(_ENDS_INSIDE)
