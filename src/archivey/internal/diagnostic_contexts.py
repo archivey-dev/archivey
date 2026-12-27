@@ -956,9 +956,47 @@ class PathRefusedContext(DiagnosticContext):
 
 
 @dataclass(frozen=True)
+class MemberNotWrittenContext(DiagnosticContext):
+    """Which member a writer left out, and why, in ``reason``.
+
+    ``failed`` is ``True`` when the member could not be read, so that something is
+    missing. It is ``False`` when nothing went wrong: the format has no entry for a
+    socket, and an archive does not hold itself. Experimental, as its code is."""
+
+    kind: Literal["member_not_written"] = "member_not_written"
+    archive_name: str | None = None
+    member_name: str = ""
+    reason: str = ""
+    failed: bool = True
+
+
+@dataclass(frozen=True)
+class MemberSourceGrewContext(DiagnosticContext):
+    """Which file grew after a writer listed it, and how many of its bytes, from the
+    start, the archive holds. Experimental, as its code is."""
+
+    kind: Literal["member_source_grew"] = "member_source_grew"
+    archive_name: str | None = None
+    member_name: str = ""
+    stored_size: int = 0
+
+
+@dataclass(frozen=True)
+class MemberNameUnsafeContext(DiagnosticContext):
+    """Which member has a name that leads out of the folder an archive is unpacked in,
+    and why, in ``reason``. Experimental, as its code is."""
+
+    kind: Literal["member_name_unsafe"] = "member_name_unsafe"
+    archive_name: str | None = None
+    member_name: str = ""
+    reason: str = ""
+
+
+@dataclass(frozen=True)
 class MemberMetadataDroppedContext(DiagnosticContext):
     """The :class:`~archivey.ArchiveMember` fields the written format cannot hold, by
-    name, such as ``("windows_attrs",)``. Experimental, as its code is."""
+    name, such as ``("windows_attrs",)``. ``"hardlink"`` stands for a hard link that
+    became a full copy. Experimental, as its code is."""
 
     kind: Literal["member_metadata_dropped"] = "member_metadata_dropped"
     archive_name: str | None = None

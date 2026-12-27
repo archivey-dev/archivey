@@ -21,8 +21,13 @@ contract. Everything else on this page describes how it works today and may chan
 | A member whose data is longer or shorter than its declared size fails, before its last piece is written | A TAR stores the size first, so every later member would be misread |
 | The same calls give the same bytes with the same version of the compression library, to a path or a stream. No time, name or process id of the machine gets in. A member with no `modified=` has no time stored; a TAR says 1970-01-01, because p7zip 16.02 and the like, still on many systems, refuse a header with a blank time. One exception: a time without a zone is read as this machine's local time, as extraction reads it, unless `reproducible=True` | Reproducible builds compare the bytes |
 | `reproducible=True` also gives every member one time, no owner and plain permissions | The same files on two machines differ in these |
-| Names that the caller gives follow one rule in every format: no absolute name, no `..` part, no NUL, and none twice. Only `/` separates; a backslash is stored as a character. | An archive nobody can unpack safely should not be made by accident |
-| What the format can't hold is reported with `MEMBER_METADATA_DROPPED`. §3 names two exceptions in a ZIP | A caller who needs everything sets the code to raise |
+| Names that the caller gives follow one rule in every format: no absolute name, no `..` part, no NUL, and none twice. Only `/` separates; a backslash is stored as a character. This holds for a name that a filter of `add_path()` chooses | An archive nobody can unpack safely should not be made by accident |
+| `add_members()` keeps the names of the source, unsafe and repeated ones too, and reports them: `MEMBER_NAME_UNSAFE`, `MEMBER_NAME_DUPLICATE`. One with a NUL is refused | Converting must not lose or rename files, and whoever unpacks the result should have been warned. Readers end a name at its NUL, so that one would come out as another name |
+| What the format can't hold is reported: `MEMBER_METADATA_DROPPED` for a field, `MEMBER_NOT_WRITTEN` for a member. §3 names two exceptions in a ZIP | A caller who needs everything sets these codes to raise |
+| `add_members()` is held to `ExtractionLimits`, as `extract_all()` is, copies of hard links included. `add_path()` has no limit | An archive from outside can expand without end; the caller's own files don't |
+| `add_path()` follows no symlink, and refuses a file that was swapped between listing and opening | It opens files the way [the folder reader](../formats/directory.md) does |
+| An archive never contains itself, under any of its names. Another hard link to the file it replaces is packed, because that name keeps the old contents | Packing a folder into a file inside it would not end |
+| A path given to `add_path()` that is itself the file being replaced is refused, not left out | The caller asked to pack it, and replacing it would lose it |
 
 ## 1. How failure is made visible
 
@@ -113,22 +118,61 @@ option would add nothing. See [seeking](seeking.md).
 A TAR has no index, so the blocks help only once the members' places are known. Listing
 it still decompresses everything before the last header.
 
-## 5. Decisions
+## 5. Members from disk and from archives
+
+Both `add_path()` and `add_members()` go through `transfer.py` in one forward pass. The
+hard link is the case that needs care, because its data belongs to another name:
+
+| | TAR | ZIP |
+| --- | --- | --- |
+| The first name was written, source on disk or opened for random access | a hard link | a copy, reported and counted |
+| The first name was written, source with `streaming=True` | a hard link | a problem of that member |
+| The first name was left out, source on disk or opened for random access | a file with the data | a file with the data |
+| The first name was left out, source with `streaming=True` | a problem of that member | a problem of that member |
+
+"The first name" is found by the data and not by the name: a source can use a name twice
+with other data, and a hard link can lead through another one. When a later member has
+taken the first name in the new archive, a link to it would give that member's data, so
+the link goes to the newest other name of its data, or becomes a copy when there is
+none. A copy is written after all other members, so one whose name a later member has
+taken in the new archive is left out and reported.
+
+`on_problem="continue"` passes over a member only while none of it is in the output.
+Limits always stop.
+
+- A file that grows after it was listed is cut at the size it was listed with, and
+  reported with `MEMBER_SOURCE_GREW`. One that shrinks can't be stored. It ends the
+  archive once part of it is written, and until then it is a file that can't be read.
+  GNU tar pads it with zeros, which makes damage look like data.
+- A filter sees the members in the source's order, once each, also one whose copy is
+  written at the end. A filter can count or number them.
+- A ZIP read from a pipe is refused as a source. It says only at its end which members
+  are links or folders.
+- An indexed source is listed before the pass, because 7z keeps a link's target in the
+  link's data. When the whole archive is converted, the listed sizes are held to the
+  limits then, before any work.
+- `add_path()` stores no access time and no `ctime`, as GNU tar does by default. Reading
+  a file changes the first, and no tool can restore the second.
+
+## 6. Decisions
 
 | Decision | Why | Rejected |
 | --- | --- | --- |
 | Experimental, in a module of its own (maintainer, 2026-12-26) | The names can still change once people have used them | Top-level names, which are a promise |
+| Owners are stored by default, and `owners=False` leaves them out (maintainer, 2026-12-26, on the default) | GNU tar, bsdtar and `tarfile` store them, and a backup without them is found out only when it is restored | Leaving them out unless asked |
+| `add_path()` and `add_members()` stop at the first problem | Leaving something out silently is for the caller to choose | Going on, as `tar` does |
 | No `tarfile` or `zipfile` | Neither gives the failure rules above, and `zipfile` seeks back in its output. The tests use both to check ours | Wrapping them |
 | A TAR needs a file's size first; ZIP doesn't | It fails on the first call whatever the data, so it can't surprise anyone later | Holding unknown data in memory or in a temporary file |
 | No password, 7z or plugin writers | Nobody has asked for them yet | |
 
-## 6. Where the tests are
+## 7. Where the tests are
 
 | Tests | What they pin |
 | --- | --- |
 | `tests/test_writing.py` | TAR and `create_stream()`: names, sizes, failure to a path and to a stream for every compression |
 | `tests/test_writing_zip.py` | ZIP: methods, ZIP64, descriptors, times, what is dropped |
 | `tests/test_writing_blocks.py` | `block_size=`: jumps, and other tools reading the output |
+| `tests/test_writing_sources.py` | `add_path()` and `add_members()` |
 
 They read the output back with archivey and with `tarfile`, `zipfile`, GNU tar, `unzip`,
 7-Zip and `bgzip` where these are installed.

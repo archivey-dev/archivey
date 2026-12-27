@@ -117,8 +117,8 @@ _SCAN_BY_FD = (
 class _Identity(NamedTuple):
     """An entry's ``(st_dev, st_ino)`` from the listing.
 
-    A FILE member carries it in its ``_raw``; the walk keeps one per subdirectory it
-    has yet to scan.
+    A FILE or HARDLINK member carries it in its ``_raw``; the walk keeps one per
+    subdirectory it has yet to scan.
     """
 
     dev: int
@@ -443,7 +443,11 @@ class DirectoryReader(BaseArchiveReader):
                     first_name = first_names.setdefault(identity, rel_path)
                 if first_name is not None and first_name != rel_path:
                     yield self._make_member(
-                        rel_path, st, MemberType.HARDLINK, first_name
+                        rel_path,
+                        st,
+                        MemberType.HARDLINK,
+                        first_name,
+                        identity=identity,
                     )
                 else:
                     # The listing's identity rides on the member (`_raw`), so opening it
