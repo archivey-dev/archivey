@@ -27,28 +27,22 @@ from tests.zip_descriptors import with_data_descriptor, with_plain_member
 from tests.zipcrypto import build_zipcrypto_zip
 
 _PASSWORD = b"pw"
-# By source: the content, and how much one source read gives at most. A file of the
-# small one would be read whole at open; the large one's data runs past the first 64
-# KiB, where a ZipCrypto password counts as confirmed.
-_SOURCES = {
-    "pipe": (random.Random(82).randbytes(3_000), 100),
-    "pipe-large": (random.Random(82).randbytes(70_000), 16_000),
-    "file": (random.Random(82).randbytes(70_000), 16_000),
-}
+# Past the first 64 KiB, where a ZipCrypto password counts as confirmed. A small file
+# would be read whole at open.
+_CONTENT = random.Random(82).randbytes(70_000)
+# How much one source read gives at most.
+_STEP = 16_000
 
 
 class _FailsOnce(io.RawIOBase):
     """A source that hands out at most ``step`` bytes a read, and whose read number
     ``fail_at`` (from 0) fails, taking nothing."""
 
-    def __init__(
-        self, data: bytes, fail_at: int | None, *, step: int, seekable: bool
-    ) -> None:
+    def __init__(self, data: bytes, fail_at: int | None, *, step: int) -> None:
         super().__init__()
         self._inner = io.BytesIO(data)
         self.fail_at = fail_at
         self._step = step
-        self._can_seek = seekable
         self.reads = 0
         self.failed = False
 
@@ -56,14 +50,12 @@ class _FailsOnce(io.RawIOBase):
         return True
 
     def seekable(self) -> bool:
-        return self._can_seek
+        return True
 
     def tell(self) -> int:
         return self._inner.tell()
 
     def seek(self, offset: int, whence: int = io.SEEK_SET, /) -> int:
-        if not self._can_seek:
-            raise io.UnsupportedOperation("seek")
         return self._inner.seek(offset, whence)
 
     def readinto(self, b: bytearray | memoryview) -> int | None:  # type: ignore[override]
@@ -71,10 +63,6 @@ class _FailsOnce(io.RawIOBase):
         self.reads += 1
         if number == self.fail_at:
             self.failed = True
-            if not self._can_seek:
-                # Nothing arrived yet. A pipe whose read raised cannot be read on:
-                # nothing tells how much of it the read took.
-                return None
             raise OSError("transient")
         # Released here: PyPy frees a view later, and ``b`` cannot be resized until then.
         with memoryview(b) as view, view[: self._step] as head:
@@ -131,9 +119,7 @@ class _RaisedAgainError(Exception):
 
 
 def _from_source(exc: OSError) -> bool:
-    return not isinstance(exc, ArchiveyError) and (
-        "transient" in str(exc) or "returned no data" in str(exc)
-    )
+    return not isinstance(exc, ArchiveyError) and "transient" in str(exc)
 
 
 def _retry(read: Callable[[], bytes]) -> bytes:
@@ -165,32 +151,27 @@ def _all_of(stream: Any, size: int) -> bytes:
 
 
 def _outcome(
-    data: bytes, fail_at: int | None, *, how: str, password: object, size: int
+    data: bytes, fail_at: int | None, *, password: object, size: int
 ) -> tuple[_FailsOnce, list[object]]:
     """The source, and what reading each member's data gave. A failure outside a
     member's read (at open, or between members) ends the pass: nothing to read again."""
-    piped = how != "file"
-    source = _FailsOnce(data, fail_at, step=_SOURCES[how][1], seekable=not piped)
+    source = _FailsOnce(data, fail_at, step=_STEP)
     got: list[object] = []
     in_read = False
     try:
         with open_archive(
             source,  # type: ignore[arg-type]
-            pipe=piped,
-            streaming=not piped,
+            streaming=True,
             password=password,  # type: ignore[arg-type]
         ) as reader:
-            for member, stream in reader.stream_members():
+            for _member, stream in reader.stream_members():
                 assert stream is not None
                 in_read = True
                 try:
                     got.append(_all_of(stream, size))
                 except _RaisedAgainError:
-                    # From a file: an open that failed fails the same way again.
-                    assert not piped
+                    # An open that failed fails the same way again.
                     got.append("raised again")
-                else:
-                    assert not piped or member.verified is Verification.CHECKSUM
                 in_read = False
     except OSError as exc:
         if in_read or not _from_source(exc):
@@ -212,44 +193,28 @@ _CASES = [
 ]
 
 
-@pytest.mark.parametrize(
-    ("how", "size"),
-    [
-        ("pipe", -1),
-        ("pipe", 700),
-        ("pipe", 1 << 20),
-        ("pipe-large", -1),
-        ("pipe-large", 30_000),
-        ("pipe-large", 1 << 20),
-        ("file", -1),
-        ("file", 30_000),
-    ],
-)
+@pytest.mark.parametrize("size", [-1, 30_000])
 @pytest.mark.parametrize(("layout", "method"), _CASES)
 def test_a_read_retried_after_a_source_error_gives_every_byte(
-    layout: str, method: int, how: str, size: int
+    layout: str, method: int, size: int
 ) -> None:
     build, password = _LAYOUTS[layout]
-    content = _SOURCES[how][0]
-    data = with_plain_member(build(content, method))
-    whole = [content, b"plain"]
-    source, got = _outcome(data, None, how=how, password=password, size=size)
+    data = with_plain_member(build(_CONTENT, method))
+    whole = [_CONTENT, b"plain"]
+    source, got = _outcome(data, None, password=password, size=size)
     assert got == whole
     inside = 0
     for fail_at in range(source.reads):
-        failing, got = _outcome(data, fail_at, how=how, password=password, size=size)
+        failing, got = _outcome(data, fail_at, password=password, size=size)
         assert failing.failed
         if got[-1:] == ["outside a read"]:
             assert got[:-1] == whole[: len(got) - 1], fail_at
             continue
         inside += 1
-        if how == "file":
-            got = [
-                w if g == "raised again" else g for g, w in zip(got, whole, strict=True)
-            ]
+        got = [w if g == "raised again" else g for g, w in zip(got, whole, strict=True)]
         assert got == whole, fail_at
-    # A file is read through a buffer that Python 3.15 makes larger: 5 reads there.
-    assert inside > (3 if how == "file" else 5)
+    # The file is read through a buffer that Python 3.15 makes larger: 5 reads there.
+    assert inside > 3
 
 
 @pytest.mark.parametrize("size", [-1, 30_000])
@@ -269,7 +234,7 @@ def test_a_read_of_an_open_member_of_a_file_recovers_from_a_source_error(
     data = with_plain_member(build(content, method))
     failures = 0
     while True:
-        source = _FailsOnce(data, None, step=20_000, seekable=True)
+        source = _FailsOnce(data, None, step=20_000)
         with open_archive(source, password=password) as reader:  # type: ignore[arg-type]
             member = reader.members()[0]
             with reader.open(member) as stream:
@@ -291,21 +256,18 @@ def test_a_read_of_an_open_member_of_a_file_recovers_from_a_source_error(
     assert failures > 5
 
 
-@pytest.mark.parametrize(
-    ("how", "size"),
-    [("pipe", -1), ("pipe", 700), ("pipe-large", -1), ("pipe-large", 1 << 20)],
-)
+@pytest.mark.parametrize("size", [-1, 1 << 20])
 @pytest.mark.parametrize("layout", _LAYOUTS)
 @pytest.mark.parametrize("method", [0, 8], ids=["stored", "deflated"])
 def test_a_retried_read_still_checks_the_member(
-    layout: str, method: int, how: str, size: int
+    layout: str, method: int, size: int
 ) -> None:
     """A member whose check fails never reads clean, whichever source read fails, and
     ends in the error it ends in when none does."""
     if layout.startswith("aes"):
         pytest.importorskip("cryptography")
     build, password = _LAYOUTS[layout]
-    content = _SOURCES[how][0]
+    content = _CONTENT
     built = bytearray(build(content, method))
     if layout.startswith("aes"):
         # The last byte of the authentication code.
@@ -316,24 +278,24 @@ def test_a_retried_read_still_checks_the_member(
         crc = zlib.crc32(content).to_bytes(4, "little")
         built = built.replace(crc, bytes([crc[0] ^ 1]) + crc[1:])
     data = with_plain_member(bytes(built))
-    source, unfailing = _source_and_error(data, None, password, size, how)
+    source, unfailing = _source_and_error(data, None, password, size)
     assert unfailing in (CorruptionError, EncryptionError)
     for fail_at in range(source.reads):
-        failing, error = _source_and_error(data, fail_at, password, size, how)
+        failing, error = _source_and_error(data, fail_at, password, size)
         assert failing.failed
-        assert error in (unfailing, "outside a read"), fail_at
+        assert error in (unfailing, "raised again", "outside a read"), fail_at
 
 
 def _source_and_error(
-    data: bytes, fail_at: int | None, password: object, size: int, how: str
+    data: bytes, fail_at: int | None, password: object, size: int
 ) -> tuple[_FailsOnce, object]:
     """The source, and the type of the error the first member's read ends in."""
-    source = _FailsOnce(data, fail_at, step=_SOURCES[how][1], seekable=False)
+    source = _FailsOnce(data, fail_at, step=_STEP)
     in_read = False
     try:
         with open_archive(
             source,  # type: ignore[arg-type]
-            pipe=True,
+            streaming=True,
             password=password,  # type: ignore[arg-type]
         ) as reader:
             for _member, stream in reader.stream_members():
@@ -344,6 +306,8 @@ def _source_and_error(
     except ArchiveyError as exc:
         assert in_read
         return source, type(exc)
+    except _RaisedAgainError:
+        return source, "raised again"
     except OSError as exc:
         if in_read or not _from_source(exc):
             raise

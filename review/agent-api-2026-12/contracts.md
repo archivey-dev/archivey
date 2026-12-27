@@ -27,7 +27,7 @@ On 10 October 2026 davi defined the flag in the
 [ZIP design, section D](../../openspec/changes/archive/2026-10-30-native-zip-reader/design.md)
 as saying the member's state “will not change again”. See also
 [DR-8](../../dev-docs/design-rules.md). Closing the reader prevented further
-updates. Commit 71e8f09f and [the tests](../../tests/test_member_state_final.py)
+updates. Commit 71e8f09f and [tests/test_late_member_fields.py](../../tests/test_late_member_fields.py) (then `test_member_state_final.py`)
 applied that ruling consistently.
 
 A caller storing the first occurrence of a duplicate needs a stronger promise.
