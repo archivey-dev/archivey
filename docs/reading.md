@@ -87,13 +87,14 @@ finds the archive held, archivey runs a garbage collection and tries once more b
 
 ### Members that change later
 
-Archivey updates the members it gave you when it learns more. Three fields can change after you
+Archivey updates the members it gave you when it learns more. These fields can change after you
 get a member:
 
 - `is_current` becomes `False` on an old copy of a name when the loop reaches the end.
+- `link_target_member` is set on a link when the loop reaches the end.
 - `link_target` is `None` for a symlink whose target nothing has read yet, as with
   `ArchiveyConfig(read_link_targets=False)`. `archive.open(member)` reads it. An entry marked as a
-  Windows link whose data turns out not to be one becomes a `FILE` then.
+  Windows link whose data turns out not to be one gets the `type` `FILE` then.
 - `size` is `None` for a member whose size the archive doesn't record, such as a `.bz2` file's. A
   read from the start to the end fills it in.
 
@@ -188,6 +189,10 @@ file first, so you get the first member only after the whole archive has arrived
 the system's temporary directory, which can be in memory on some systems, and is removed when you
 close the reader. An archive that archivey doesn't recognise from its start is copied as well,
 because a DMG, for example, has its marker at the end.
+
+[`on_source_read`](#showing-progress) reports the reads of the pipe, so with a copy it runs only
+while `open_pipe` makes it. The reads of the copy aren't reported. To stop an extraction after that,
+raise an exception from `on_progress`, and to stop a loop, leave it.
 
 An archive over 1 GiB raises `ResourceLimitError` and leaves no copy behind. To change the limit,
 pass `config=ArchiveyConfig(spool_limits=SpoolLimits(max_bytes=...))`.

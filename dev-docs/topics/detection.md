@@ -658,8 +658,11 @@ member could follow (a concatenated `.gz` or `.zst`), and so could trailing byte
 compressed stream that decodes to under 512 bytes, of any codec, also waits for the end of
 the source.
 
-Detection never spools a pipe to a temporary file. The one temporary copy the library makes
-is RAR's, for `unrar`, bounded by `SpoolLimits` and made after detection.
+Detection never spools a pipe to a temporary file. The library makes a temporary copy in
+two cases, both bounded by `SpoolLimits.max_bytes` and made after detection: RAR's, for
+`unrar` and `unar`, and the whole archive under `open_pipe(allow_temp_copy=True)`. The
+second is also made when detection over the pipe names no format, and the open then
+detects again over the whole file, because a DMG's marker is at its end.
 
 ## 5. Sharp edges
 

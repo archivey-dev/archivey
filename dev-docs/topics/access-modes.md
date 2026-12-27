@@ -115,7 +115,8 @@ result, since it happens before there is an archive.
   2026-11-21, moved to `open_pipe()` on 2026-12-22).
 - **No silent copy of a pipe** ([ADR
   0010](../decisions/0010-no-silent-buffer-nonseekable.md)). A copy the caller asks for
-  is an argument of `open_pipe()` (the maintainer, 2026-12-26). It reuses
+  is an argument of `open_pipe()` (the maintainer, in the project thread "Design a
+  separate reader for pipes", 2026-12-26). It reuses
   `SpoolLimits.max_bytes` and has no limit of its own.
 - **Seeking and parallel streams are switched on by name**
   ([ADR 0003](../decisions/0003-member-streams-opt-in.md)).

@@ -20,7 +20,9 @@ line. How to write the entry: see
   file or an `io.BytesIO` first, or pass `allow_temp_copy=True` to `open_pipe()`.
 - **Breaking:** `ArchiveMember.member_state_final` is gone. `is_current` and
   `link_target_member` are settled when the loop over the members ends.
-- **Breaking, for plugin authors:** `CodecCall.input_runs_on` is gone.
+- **Breaking, for plugin authors:** `CodecCall.input_runs_on` is gone, and
+  `ReaderContext.open_nested` refuses an inner ZIP or RAR with
+  `UnsupportedFeatureError`.
 
 ### Added
 

@@ -30,14 +30,12 @@ from archivey.types import ExtractionPolicy
 
 # Prefix of the temp files atomic FILE writes stage in the destination directory (the
 # coordinator's ``_new_temp_file`` appends the run's token and a count), and of the
-# staging directory of a pass that stages its members (``_write_staged``: a ZIP from a
-# pipe), and of the scratch folder ``folder_joins`` probes a filesystem with.
+# scratch folder ``folder_joins`` probes a filesystem with.
 # Python-level failures remove them; a removal the filesystem refuses (logged) or a hard
 # kill (SIGKILL, power loss) can leave one: leftover ``.archivey-tmp-*`` files and
 # directories in an extraction destination are archivey's and are safe to delete once no
-# extraction is running there (a staging directory holds a running pipe extraction's
-# only copy of its data). Documented in docs/extracting.md; keep the value and that doc
-# in sync.
+# extraction is running there. Documented in docs/extracting.md; keep the value and that
+# doc in sync.
 TMP_PREFIX = ".archivey-tmp-"
 
 _O_DIRECTORY = getattr(os, "O_DIRECTORY", 0)

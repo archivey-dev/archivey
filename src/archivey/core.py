@@ -664,7 +664,9 @@ def open_pipe(
     format. Then nothing is read from the archive until all of it has arrived. A format
     that needs no copy is still read as it arrives. An archive archivey does not
     recognise from its start is copied as well, because some formats, such as DMG, are
-    recognised only at their end.
+    recognised only at their end. ``on_source_read`` reports the reads of the source, so
+    with a copy it runs only while the copy is made: raising there cannot stop a read of
+    the members.
 
     The copy goes to the platform's temporary directory (``tempfile.gettempdir()``) and
     is removed when the reader closes. An archive larger than
