@@ -50,7 +50,7 @@ describes how it is done today and may change.
 | --- | --- |
 | **A seek inside the data decodes nothing. The next read does the work**, and raises what it meets on the way. `seek(0, SEEK_END)` has to find the size, so it may decode, and may raise | Libraries seek several times before they read. Paying for each seek would decode the same data again and again |
 | **`seek(member.size)` and then `read(1)` tells whether a member is complete and correct**: `b""` when it is, the error when it is not | It is a common way to test a file, and must not pass a cut one |
-| **The checksum survives seeks that skip nothing**: a seek back, a seek forward through data that has to be decoded anyway, and a seek to the end. A jump that skips bytes pauses it, and the length is still checked. A read from position 0 to the end always runs every check, unless an interrupt stops the check itself (section 3) | Code that moves around in a member still learns that it is damaged. After a jump the skipped bytes were not looked at, and `verified` says so |
+| **The checksum survives seeks that skip nothing**: a seek back, a seek forward through data that has to be decoded anyway, and a seek to the end. A jump that skips bytes pauses it, and the length is still checked. A read from position 0 to the end always runs every check | Code that moves around in a member still learns that it is damaged. After a jump the skipped bytes were not looked at, and `verified` says so |
 | The checksum covers the first pass over each byte. Bytes read again after a seek back are not checked again | Checking every pass would mean starting over from 0 |
 
 ### `open_stream()`
@@ -171,12 +171,15 @@ raise `ArchiveyUsageError` until a seek places the stream. A whole `read()` that
 the data in steps does not need to ask: it keeps every piece the stream below gave,
 also the one in flight when the interrupt landed, and the next read returns them first.
 
-One window is left open. An interrupt that lands while the verifier hashes a piece, or
-while it gives its verdict at the end of a member, can leave the digest and the over-run
-check unrun for that pass: the flag that says a check ran is set before its verdict is
-raised. The retry then returns the data with no error, also when the member's CRC is
-wrong or its data runs past the declared size. `verified` does not say `DIGEST` after
-it, and a seek to 0 runs every check again.
+The verifier's own checks hold through an interrupt too. A flag that says a check
+ran stands only once that check's verdict was returned, or raised and kept: an
+interrupt during the end-of-member check puts the flags back, and the next read runs
+the check again and gives the verdict. The byte the check read past the declared size
+is kept for that retry, so the same byte is judged; an interrupt that landed inside
+that one read leaves it unknown, and every later read raises `ArchiveyUsageError`
+until a seek places the stream. An interrupt inside a digest's update leaves hashers
+that may hold a part of a piece, so no digest of that pass can be given: every later
+read raises `ArchiveyUsageError` until a seek to 0 starts them again.
 
 None of these refusals answers for a stop of the caller's own. An exception that the
 caller's `on_source_read` callback raises is kept by the layer it passed through and

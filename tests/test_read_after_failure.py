@@ -1414,6 +1414,121 @@ def test_an_interrupt_in_a_whole_read_of_several_steps_keeps_every_piece(
     assert read_on > 20, read_on
 
 
+def _damaged_zip_member(method: int) -> contextlib.AbstractContextManager[BinaryIO]:
+    """A ZIP member whose data does not match its CRC: one data byte flipped in a
+    stored member, the stored CRC changed in a deflated one."""
+    data = _WHOLE_READ_DATA
+    out = io.BytesIO()
+    with zipfile.ZipFile(out, "w", method) as archive:
+        archive.writestr("m", data)
+    raw = bytearray(out.getvalue())
+    if method == zipfile.ZIP_STORED:
+        at = raw.index(data[:64]) + 100
+        raw[at] ^= 0x01
+    else:
+        crc = zlib.crc32(data).to_bytes(4, "little")
+        other = (zlib.crc32(data) ^ 1).to_bytes(4, "little")
+        assert raw.count(crc) == 2  # the local header and the directory
+        raw = raw.replace(crc, other)
+
+    @contextmanager
+    def opened() -> Iterator[BinaryIO]:
+        with (
+            open_archive(io.BytesIO(bytes(raw)), config=_NO_ACCELERATOR) as reader,
+            reader.open("m") as stream,
+        ):
+            yield stream
+
+    return opened()
+
+
+def _verifier_over_damage(
+    source: Callable[[bytes], object], *, sized: bool, over_run: bool
+) -> BinaryIO:
+    """A verifier whose member must fail: one byte too many (sized), or a digest of
+    other bytes."""
+    data = _WHOLE_READ_DATA
+    stored = data + b"x" if over_run else data
+    digest = hashlib.sha256(data if over_run else data[::-1]).digest()
+    return verify.VerifyingStream(
+        cast("BinaryIO", source(stored)),
+        {"sha256": digest},
+        expected_size=len(data) if sized else None,
+    )
+
+
+_DAMAGED_WHOLE_READS: dict[
+    str, Callable[[], contextlib.AbstractContextManager[BinaryIO]]
+] = {
+    "stored ZIP member, a byte flipped": lambda: _damaged_zip_member(
+        zipfile.ZIP_STORED
+    ),
+    "deflated ZIP member, wrong CRC": lambda: _damaged_zip_member(zipfile.ZIP_DEFLATED),
+    "over-run over a file": lambda: contextlib.closing(
+        _verifier_over_damage(io.BytesIO, sized=True, over_run=True)
+    ),
+    "over-run over a pipe": lambda: contextlib.closing(
+        _verifier_over_damage(_LayerPipe, sized=True, over_run=True)
+    ),
+    "wrong digest over a file, sized": lambda: contextlib.closing(
+        _verifier_over_damage(io.BytesIO, sized=True, over_run=False)
+    ),
+    "wrong digest over a pipe, sized": lambda: contextlib.closing(
+        _verifier_over_damage(_LayerPipe, sized=True, over_run=False)
+    ),
+    "wrong digest over a file, unsized": lambda: contextlib.closing(
+        _verifier_over_damage(io.BytesIO, sized=False, over_run=False)
+    ),
+    "wrong digest over a pipe, unsized": lambda: contextlib.closing(
+        _verifier_over_damage(_LayerPipe, sized=False, over_run=False)
+    ),
+}
+
+
+@_in_its_own_thread
+@pytest.mark.parametrize("kind", _DAMAGED_WHOLE_READS)
+@pytest.mark.parametrize("steps", [True, False], ids=["in steps", "one step"])
+def test_an_interrupt_in_the_end_check_of_a_whole_read_does_not_lose_the_verdict(
+    kind: str, steps: bool, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A whole ``read()`` of a member that must fail (a wrong digest, a byte past the
+    declared size) gives that verdict at its end. An interrupt while the verifier
+    hashes the last piece, probes past the size or gives the verdict must not leave
+    the check marked as run: the next ``read()`` raises the verdict, or refuses with
+    ``ArchiveyUsageError``. It never returns the member's bytes with no error."""
+    if steps:
+        monkeypatch.setattr(verify, "_SIZED_DRAIN_CHUNK", _WHOLE_READ_STEP)
+    data = _WHOLE_READ_DATA
+    wrong: list[str] = []
+    judged = refused = 0
+    for line in range(1, 100_000):
+        with _DAMAGED_WHOLE_READS[kind]() as stream:
+            interrupted = False
+            with _interrupt_in(verify, line) as ran:
+                try:
+                    stream.read()
+                except _Interrupt:
+                    interrupted = True
+                except CorruptionError:
+                    pass  # the interrupt landed nowhere: the verdict
+            if ran[0] < line:
+                break
+            if not interrupted:
+                continue
+            try:
+                rest = stream.read()
+            except ArchiveyUsageError:
+                refused += 1
+                continue
+            except CorruptionError:
+                judged += 1
+                continue
+            if len(rest) >= len(data):
+                wrong.append(f"line {line}: {len(rest)} bytes and no error")
+    assert not wrong, wrong
+    assert judged > 20, (judged, refused)
+
+
 @_in_its_own_thread
 def test_an_interrupt_in_a_whole_read_after_an_over_run_keeps_every_piece(
     monkeypatch: pytest.MonkeyPatch,
