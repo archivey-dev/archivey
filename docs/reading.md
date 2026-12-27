@@ -119,7 +119,8 @@ about 128 MiB more memory, plus one more decompressor and about 2 MiB for each t
 want some of the members, choose them with `members=`, as names or a function: archivey then
 decompresses only those ahead, and calls the function for all of them before the pass starts. In a
 7z with symlinks, archivey calls the function as it reaches each member instead, unless you
-called `members()` first. A member you skip inside your loop may have been decompressed for nothing.
+called `members()` first. A member it leaves out there, or one you skip inside your loop, may have
+been decompressed for nothing.
 
 ### Members that aren't final
 

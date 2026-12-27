@@ -63,13 +63,14 @@ data or more that compresses 3:1 or less. The threads take the smaller members, 
 starting its child process does not pay, and LZMA2, which it does not decode. In a ZIP
 with both sizes, each member goes to the one that suits it.
 
-**Errors of the source.** When a read for a unit raises, the unit keeps the exception. The
-pass gives the bytes decoded from the reads before it, raises it as itself, and goes on
-with the ordinary decoder if the caller reads again. Leaving the error to that decoder
-would hide one that does not come twice. A pass that never reaches the unit does not
-raise it. Reads that only look for units (a ZIP member's local header, a 7z folder's
-chunk headers) are extra: when one fails, the member or folder is decoded without
-threads, which reads those bytes itself.
+**Errors of the source.** When a read for a unit raises, the unit keeps the exception.
+The pass gives the bytes decoded from the reads before it, raises it as itself, and goes
+on with the ordinary decoder if the caller reads again. Leaving the error to that
+decoder would hide one that does not come twice. If the ordinary decoder has taken over
+before the pass reaches the unit, the error is raised where the unit starts. A pass that
+never reaches the unit does not raise it. Reads that only look for units (a ZIP member's
+local header, a 7z folder's chunk headers) are extra: when one fails, the member or
+folder is decoded without threads, which reads those bytes itself.
 
 **Errors of the data.** A unit must decode to exactly its declared size with exactly its
 input. If it does not, the bytes decoded so far are given and
@@ -82,19 +83,18 @@ dies, the others stop and the rest of the pass goes on the same way, without thr
 others are not units, and a 7z folder ends at the last one it needs. A collection of
 names is asked as it is. `stream_members()` asks a predicate about every member at its
 first step (`BaseArchiveReader._ask_ahead`), as `extract_all()` already does with or
-without threads when the reader has a listing. In a
-streaming reader, or a 7z with a link whose target is not read yet, the predicate is asked
-as each member comes, and nothing is known up front: the pass can find that such a link
-is a file.
+without threads when the reader has a listing. In a streaming reader, or a 7z with a
+link whose target is not read yet, the predicate is asked as each member comes, and
+nothing is known up front: the pass can find that such a link is a file.
 
 **Decoder memory.** The thread count leaves room for one dictionary, the largest of the
 folders the threads take, for each thread, for the part being read and for the ordinary
-decoder. A folder decoded without threads takes the place of that ordinary decoder. If it
-declares more than `max_decoder_memory` leaves beside the others, no part after it starts
-before the pass is past it. The parts before it are dropped, and the steps under way
-awaited, before its decoder opens (`_FoldersAhead.enter`). A zstd window is not in the
-folder's properties, so such a folder always counts as too large. A worker still in a step
-of a part that was dropped counts as a decoder.
+decoder. A folder decoded without threads takes the place of that ordinary decoder. If
+it declares more than `max_decoder_memory` leaves beside the others, no part after it
+starts before the pass is past it. The parts before it are dropped, and the steps under
+way awaited, before its decoder opens (`_FoldersAhead.enter`). A zstd window is not in
+the folder's properties, so such a folder always counts as too large. A worker still in
+a step of a part that was dropped counts as a decoder.
 
 **Skipped members.** A pass cannot know which members its caller will skip in the loop.
 When a unit in the window is skipped, only the current one is decoded until one is read
@@ -111,7 +111,7 @@ either: the bytes read so far are the ratio guard's denominator there. Not under
 | Rule | Test |
 | --- | --- |
 | 1 | `test_a_pass_gives_the_same_bytes`, `test_damage_gives_the_same_errors` and `test_a_pass_that_skips_members_gives_the_same_bytes` in `tests/test_decode_ahead.py` |
-| 1, an error of the source | `test_an_error_of_the_source_reaches_the_caller_who_can_retry`, `test_a_source_error_comes_after_the_bytes_before_it` |
+| 1, an error of the source | `test_an_error_of_the_source_reaches_the_caller_who_can_retry`, `test_a_source_error_comes_after_the_bytes_before_it`, `test_two_errors_of_the_source_in_one_folder_both_reach_the_caller`, `test_a_source_error_past_damage_is_raised_where_its_unit_starts` |
 | 1, a damaged folder left out | `test_a_folder_the_pass_leaves_out_can_be_damaged` |
 | 1, when a worker dies | `test_a_worker_that_dies_makes_the_pass_go_serial`, `test_the_window_changes_only_under_the_lock` |
 | 2 | `test_the_source_is_read_on_the_callers_thread` |
