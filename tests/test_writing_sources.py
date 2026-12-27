@@ -891,7 +891,10 @@ def test_an_ordinary_folder_loses_nothing(fmt: str, tmp_path: Path) -> None:
     with archivey.open_archive(io.BytesIO(data)) as reader:
         for member in reader.members():
             assert member.accessed is None
-            assert member.ctime is None
+            # Where files have a creation time, a ZIP holds it in the field that readers
+            # take for ``ctime`` in an archive with Unix permissions.
+            if fmt == "tar" or not hasattr(folder.stat(), "st_birthtime"):
+                assert member.ctime is None
     # Reading a file does not change the next archive.
     os.utime(folder / "000", (1, (folder / "000").stat().st_mtime))
     assert _build(fmt, fill)[0] == data
