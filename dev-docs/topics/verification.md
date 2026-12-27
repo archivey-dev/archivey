@@ -345,11 +345,15 @@ order; `structure_error` holds damage that stopped the walk through the archive 
 object as `members_report().error`); `diagnostics` holds what the listing emitted,
 whether it ran before the call or in it, and what the call emitted itself, each counted
 once. Detection's findings, notices about unused arguments, and what an earlier read of
-a member emitted stay on `reader.diagnostics` only. `ok` is `True` only when both of the
-first two are empty, and it is the one answer to "did every check pass".
-`raise_for_failure()` raises `structure_error`, else the first failure. The
-report has no length or truth value: `bool(report)` raises `TypeError`. It runs one `stream_members()` pass over a
-selector that keeps the members with something left to prove:
+a member emitted stay on `reader.diagnostics` only. `damage` holds the first diagnostic
+of each `DiagnosticGroup.DAMAGE` code that anything on the reader has emitted since it
+was opened, codes the policy ignores left out. It is kept apart from the retained
+diagnostics, whose budget can run out. `ok` is `True` only when `failures`,
+`structure_error` and `damage` are all empty, and it is the one answer to "is this
+archive whole". `raise_for_failure()` raises `structure_error`, else the first failure,
+else a `DiagnosticRaisedError` for the first of `damage`. The report has no length or
+truth value: `bool(report)` raises `TypeError`. It runs one `stream_members()` pass over
+a selector that keeps the members with something left to prove:
 
 - a member below its `verifiable`;
 - a member whose `verifiable` is `NONE`, so two calls agree on a truncated member that
@@ -395,22 +399,23 @@ Afterwards every listed member has `verified == verifiable`, except the ones in
 
 ```python
 report = reader.verify_all()
-if not report.ok:                    # a member failed, or the listing stopped early
+if not report.ok:                    # a member failed, the listing stopped, or damage shows
     report.raise_for_failure()
 findings = report.diagnostics        # what the listing and this call found
 ```
 
 Archive-level damage, such as a missing end-of-archive marker
-(`ARCHIVE_EOF_MARKER_MISSING`), is a diagnostic. It raises only when the diagnostic
-policy escalates it, and it is never a verification level.
+(`ARCHIVE_EOF_MARKER_MISSING`), is a diagnostic and never a verification level. It makes
+the report's `ok` false, and raises only when the diagnostic policy escalates it.
 
 ### 3.4 The contract
 
 The design states twelve items, each with a test in `tests/test_verification_contract.py`
 or `tests/test_verification_scenarios.py`. In short:
 
-1. `verify_all()` returns a `VerifyReport` (member failures and the damage that stopped
-   the listing) and raises only the errors listed in §3.2.
+1. `verify_all()` returns a `VerifyReport` (member failures, the damage that stopped the
+   listing and the signs of damage that failed no check) and raises only the errors
+   listed in §3.2.
 2. After `verify_all()`, every member has `verified == verifiable` except the failures.
 3. A member stream's levels equal its member's at every moment, opened or not.
 4. `stream.verify()` reads nothing once the target is reached above `NONE`.
@@ -491,6 +496,13 @@ Only the rulings that shape behavior. Naming and wording are not listed.
   `reader.verify(member)` beside `stream.verify()`, and a `verify()` method on
   `ArchiveMember`, which would need a hidden link to the reader. Rejected:
   `verify_all()` stopping at the first failure.
+- **A sign of damage makes `ok` false** (davi, 2026-12-27, project thread "Evaluate
+  external reviews of the library"). Until 0.7 a TAR cut between two members was `ok`,
+  and only a caller who also read the diagnostics could tell. The cost is accepted: an
+  intact TAR whose writer left out the end marker is not `ok` either, unless the policy
+  ignores that code. `damage` covers the whole reader, not only this call, so an earlier
+  read of a member cannot hide what it found. `members_report().ok` still says only that
+  the listing reached the end. `archivey test` follows the same rule.
 - **`verify()` leaves a seekable stream exactly as it was and consumes one that cannot
   seek, whatever the level** (davi, 2026-11-01, project thread "Plan the 0.3.0
   release"). It does whatever reading the target needs, a re-read from 0 included.

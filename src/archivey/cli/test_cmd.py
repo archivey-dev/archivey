@@ -4,7 +4,8 @@
 which checks each stored digest as the bytes go by, then verifies the symlinks whose
 stored target the pass could not read (:func:`_link_needs_verification`). The summary
 counts members that passed, failed, were not tested, and were read without a digest
-to check them against; any of the last three makes the exit code 1.
+to check them against, and the signs of damage that failed no check, such as a TAR's
+missing end marker; any but the first makes the exit code 1.
 """
 
 from __future__ import annotations
@@ -30,7 +31,7 @@ from archivey.cli.member_reads import (
 from archivey.cli.password import resolve_password
 from archivey.cli.progress import ProgressCallback, make_progress_callback
 from archivey.config import ArchiveyConfig, PasswordInput
-from archivey.diagnostics import DiagnosticCode
+from archivey.diagnostics import DiagnosticCode, DiagnosticGroup
 from archivey.exceptions import (
     ArchiveyUsageError,
     LinkTargetNotFoundError,
@@ -47,6 +48,14 @@ from archivey.types import ArchiveMember, MemberType
 _UNVERIFIED_CODES = (
     DiagnosticCode.DIGEST_UNVERIFIABLE,
     DiagnosticCode.ENCRYPTED_MEMBER_UNVERIFIED,
+)
+
+# Codes saying the archive is damaged or possibly incomplete, though no member failed.
+# ``VerifyReport.ok`` is false for them too. An unchecked digest is counted above.
+_DAMAGE_CODES = tuple(
+    code
+    for code in DiagnosticCode
+    if code.group is DiagnosticGroup.DAMAGE and code not in _UNVERIFIED_CODES
 )
 
 
@@ -162,6 +171,11 @@ def run_test(
         # its reason, so the summary only counts them.
         counts = reader.diagnostics.counts
         not_verified = sum(counts.get(code, 0) for code in _UNVERIFIED_CODES)
+        damage_signs = sum(counts.get(code, 0) for code in _DAMAGE_CODES)
+        # A link that failed above was reported while listing too: count it once.
+        damage_signs -= min(
+            links_failed, counts.get(DiagnosticCode.SYMLINK_TARGET_UNAVAILABLE, 0)
+        )
         if result.untested_dirs and members_total is None:
             # No index counted them in advance: count the skipped directories here,
             # so they show as not tested either way.
@@ -173,12 +187,15 @@ def run_test(
             failed=failed,
             members_total=members_total,
             not_verified=not_verified,
+            damage_signs=damage_signs,
         ),
         file=err,
     )
-    # An untested remainder or an unchecked digest is an incomplete verification.
+    # An untested remainder or an unchecked digest is an incomplete verification, and a
+    # sign of damage means the archive may not be whole.
     not_tested = _not_tested(ok=ok, failed=failed, members_total=members_total)
-    return EXIT_FAIL if failed or not_tested or not_verified else EXIT_OK
+    clean = not (failed or not_tested or not_verified or damage_signs)
+    return EXIT_OK if clean else EXIT_FAIL
 
 
 @dataclass
@@ -420,10 +437,15 @@ def _not_tested(*, ok: int, failed: int, members_total: int | None) -> int:
 
 
 def _test_summary(
-    *, ok: int, failed: int, members_total: int | None, not_verified: int = 0
+    *,
+    ok: int,
+    failed: int,
+    members_total: int | None,
+    not_verified: int = 0,
+    damage_signs: int = 0,
 ) -> str:
-    """Format the quiet test summary, with the untested remainder and the unchecked
-    digests when there are any.
+    """Format the quiet test summary, with the untested remainder, the unchecked
+    digests and the signs of damage when there are any.
     """
     summary = f"{ok} OK, {failed} failed"
     not_tested = _not_tested(ok=ok, failed=failed, members_total=members_total)
@@ -431,4 +453,6 @@ def _test_summary(
         summary += f", {not_tested} not tested"
     if not_verified:
         summary += f", {not_verified} not verified"
+    if damage_signs:
+        summary += f", {damage_signs} sign{'s' if damage_signs != 1 else ''} of damage"
     return summary

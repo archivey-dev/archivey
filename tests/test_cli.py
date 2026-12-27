@@ -1500,6 +1500,24 @@ def test_test_counts_a_truncated_tar_member_once(
     assert lines[-1] == "2 OK, 1 failed"
 
 
+def test_test_fails_a_tar_cut_between_members(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Every member left passes, and only the missing end marker shows the cut."""
+    buf = io.BytesIO()
+    with tarfile.open(fileobj=buf, mode="w", format=tarfile.USTAR_FORMAT) as tf:
+        for name in ("a.txt", "b.txt"):
+            info = tarfile.TarInfo(name)
+            info.size = 3
+            tf.addfile(info, io.BytesIO(b"abc"))
+    archive = tmp_path / "cut.tar"
+    archive.write_bytes(buf.getvalue()[:1024])
+
+    assert main(["test", "--hide-progress", str(archive)]) == EXIT_FAIL
+    lines = capsys.readouterr().err.splitlines()
+    assert lines[-1] == "1 OK, 0 failed, 1 sign of damage"
+
+
 def test_test_prints_a_different_pass_end_fault_without_counting_it(
     sample_zip: Path,
     capsys: pytest.CaptureFixture[str],

@@ -34,7 +34,12 @@ from pathlib import Path
 from types import MappingProxyType
 from typing import ClassVar, Literal, NoReturn, TypeVar, overload
 
-from archivey.exceptions import ArchiveyError, _UsageTypeError, _UsageValueError
+from archivey.exceptions import (
+    ArchiveyError,
+    DiagnosticRaisedError,
+    _UsageTypeError,
+    _UsageValueError,
+)
 from archivey.internal.enum_args import coerce_enum_collection
 from archivey.internal.overrides import override
 from archivey.internal.resource_usage import ResourceUsage
@@ -2577,14 +2582,16 @@ class MemberListReport:
 class VerifyReport:
     """What :meth:`~archivey.ForwardArchiveReader.verify_all` found.
 
-    ``ok`` is the one answer to "did every check pass": no member failed and nothing
-    stopped the walk through the archive. The fields keep the detail. The report is
+    ``ok`` is the one answer to "is this archive whole": no member failed, nothing
+    stopped the walk through the archive, and nothing read so far shows a sign of
+    damage. The fields keep the detail. The report is
     not a sequence, and testing its truth raises ``TypeError``, so the 0.3.0 idiom
     ``if not reader.verify_all():`` fails loudly instead of quietly reading the report
-    as true: test ``ok``, or read ``failures`` and ``structure_error`` yourself.
+    as true: test ``ok``, or read the fields yourself.
 
-    Diagnostics do not count toward ``ok``: :class:`DiagnosticPolicy` already decides
-    which of them are errors, and a code it raises on stops ``verify_all()`` with
+    Of the diagnostics, only the codes in ``DiagnosticGroup.DAMAGE`` count toward
+    ``ok``. To accept one of them, put it in the ``ignore`` of the
+    :class:`DiagnosticPolicy`. A code the policy raises on stops ``verify_all()`` with
     :class:`~archivey.exceptions.DiagnosticRaisedError` instead of returning a report.
 
     Experimental, like ``verify_all()``: any release, a patch included, may change it.
@@ -2601,6 +2608,16 @@ class VerifyReport:
     reached. ``None`` when the walk reached the end. The same error as
     ``members_report().error``."""
 
+    damage: tuple[Diagnostic, ...]
+    """Signs that the archive is damaged or incomplete though every check that ran
+    passed, such as a TAR with no end-of-archive marker: the first diagnostic of each
+    code in ``DiagnosticGroup.DAMAGE`` that the reader has recorded since the archive
+    was opened, an earlier read's included. ``reader.diagnostics.counts`` says how many
+    there were of each. A code the :class:`DiagnosticPolicy` ignores is not here.
+
+    A sign is not proof. Some old or unusual writers leave out the end marker of a TAR,
+    and then the whole archive is still there."""
+
     diagnostics: DiagnosticSummary
     """The diagnostics the listing emitted and the ones this ``verify_all()`` call
     emitted, each counted once. The listing's are here whether it ran before the call or
@@ -2616,8 +2633,9 @@ class VerifyReport:
 
     @property
     def ok(self) -> bool:
-        """``True`` when no member failed and the walk reached the end of the archive."""
-        return not self.failures and self.structure_error is None
+        """``True`` when no member failed, the walk reached the end of the archive and
+        ``damage`` is empty."""
+        return not self.failures and self.structure_error is None and not self.damage
 
     def __bool__(self) -> NoReturn:
         raise TypeError(
@@ -2626,7 +2644,9 @@ class VerifyReport:
         )
 
     def raise_for_failure(self) -> None:
-        """Raise ``structure_error`` if there is one, else the first member's error.
+        """Raise ``structure_error`` if there is one, else the first member's error, else
+        a :class:`~archivey.exceptions.DiagnosticRaisedError` with the first of
+        ``damage``.
 
         Does nothing when ``ok`` is ``True``.
         """
@@ -2634,6 +2654,9 @@ class VerifyReport:
             raise self.structure_error
         if self.failures:
             raise self.failures[0][1]
+        if self.damage:
+            sign = self.damage[0]
+            raise DiagnosticRaisedError(sign.message, diagnostic=sign)
 
 
 OnDiagnostic = Callable[[Diagnostic], None]

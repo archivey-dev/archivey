@@ -497,6 +497,57 @@ def test_a_cut_central_directory_is_not_ok_with_no_member_failure(
         report.raise_for_failure()
 
 
+@pytest.mark.parametrize("streaming", [False, True])
+def test_a_tar_cut_between_members_is_not_ok(tmp_path: Path, streaming: bool) -> None:
+    # No check fails: the cut leaves a shorter TAR whose members are all whole.
+    with open_archive(_tar(tmp_path, keep=512 * 33), streaming=streaming) as reader:
+        report = reader.verify_all()
+    assert report.failures == ()
+    assert report.structure_error is None
+    (sign,) = report.damage
+    assert sign.code is DiagnosticCode.ARCHIVE_EOF_MARKER_MISSING
+    assert not report.ok
+    with pytest.raises(DiagnosticRaisedError) as raised:
+        report.raise_for_failure()
+    assert raised.value.diagnostic is sign
+
+
+def test_an_ignored_sign_of_damage_leaves_the_report_ok(tmp_path: Path) -> None:
+    code = DiagnosticCode.ARCHIVE_EOF_MARKER_MISSING
+    config = ArchiveyConfig(diagnostic_policy=DiagnosticPolicy(ignore=[code]))
+    with open_archive(_tar(tmp_path, keep=512 * 33), config=config) as reader:
+        report = reader.verify_all()
+        assert reader.diagnostics.counts[code] == 1
+    assert report.damage == ()
+    assert report.ok
+
+
+def test_a_sign_of_damage_counts_past_the_retention_budget(tmp_path: Path) -> None:
+    config = ArchiveyConfig(max_retained_diagnostic_references=0)
+    with open_archive(_tar(tmp_path, keep=512 * 33), config=config) as reader:
+        report = reader.verify_all()
+        assert reader.diagnostics.retained == ()
+    assert [sign.code for sign in report.damage] == [
+        DiagnosticCode.ARCHIVE_EOF_MARKER_MISSING
+    ]
+    assert not report.ok
+
+
+def test_a_sign_of_damage_from_an_earlier_read_counts(tmp_path: Path) -> None:
+    # The read verifies the member, so verify_all() does not read it again, and what
+    # the read found must still count.
+    path = tmp_path / "a.txt.gz"
+    path.write_bytes(gzip.compress(b"hello") + b"trailing garbage")
+    with open_archive(path) as reader:
+        (member,) = reader.members()
+        assert reader.read(member) == b"hello"
+        report = reader.verify_all()
+    assert [sign.code for sign in report.damage] == [
+        DiagnosticCode.ARCHIVE_TRAILING_DATA
+    ]
+    assert not report.ok
+
+
 def test_raise_for_failure_raises_the_first_member_failure(tmp_path: Path) -> None:
     with open_archive(_corrupt_first_crc(_zip(tmp_path))) as reader:
         report = reader.verify_all()

@@ -382,7 +382,7 @@ with archive.open(member) as stream:  # can't seek by default: verify() consumes
 
 To check every member, call `reader.verify_all()`. It reads each member as `verify()` does and
 keeps going when one fails. It returns a `VerifyReport`, whose `ok` is `True` only when every
-check passed:
+check passed and nothing else suggests that the archive is damaged or incomplete:
 
 ```python
 report = reader.verify_all()
@@ -391,6 +391,8 @@ if not report.ok:
         print(member.name, error)
     if report.structure_error:              # damage that stopped the walk through the archive
         print(report.structure_error)
+    for sign in report.damage:              # signs of damage that failed no check
+        print(sign.message)
 # Or, to raise the first problem instead:
 reader.verify_all().raise_for_failure()
 ```
@@ -410,36 +412,48 @@ than pass a damaged file. On a streaming reader `verify_all()` is the one pass, 
 
 `report.diagnostics` holds the diagnostics from listing the archive, whether you listed it before
 the call or not, and those recorded while checking the members. Other earlier ones, such as those
-from detecting the format or reading a member, stay in `reader.diagnostics`. Diagnostics don't make
-`ok` false: your [diagnostic policy](#raising-or-quieting-a-diagnostic)
-decides which ones are errors, and one it raises on stops `verify_all()` with
-`DiagnosticRaisedError`.
+from detecting the format or reading a member, stay in `reader.diagnostics`.
 
 ### Damaged or possibly incomplete
 
-`report.ok` can be `True` for an archive that is cut short. A TAR cut exactly between two members
-lists as a shorter archive whose members all pass their checks, and only the diagnostic
-`ARCHIVE_EOF_MARKER_MISSING` shows the cut. Each diagnostic code has a `group` that says what it
-tells you, and the codes in `DiagnosticGroup.DAMAGE` say that the listing may be incomplete or a
-member's data or fields may be wrong or unchecked. To reject an archive for any of them, check
-`reader.diagnostics`, which holds every diagnostic since the archive was opened:
+Some damage fails no check. A TAR cut exactly between two members lists as a shorter archive whose
+members all pass, and only the diagnostic `ARCHIVE_EOF_MARKER_MISSING` shows the cut. Each
+diagnostic code has a `group` that says what it tells you, and the codes in
+`DiagnosticGroup.DAMAGE` say that the listing may be incomplete or a member's data or fields may be
+wrong or unchecked. `report.damage` has the first diagnostic of each such code found since the
+archive was opened, and `report.ok` is `False` when there is any.
+
+A sign of damage isn't proof. Some writers leave out the end marker of a TAR, and then the whole
+archive is there but `ok` is `False`. To accept those archives, ignore the code when you open them:
+
+```python
+from archivey import ArchiveyConfig, DiagnosticPolicy
+from archivey.diagnostics import DiagnosticCode
+
+config = ArchiveyConfig(
+    diagnostic_policy=DiagnosticPolicy(ignore=[DiagnosticCode.ARCHIVE_EOF_MARKER_MISSING])
+)
+with archivey.open_archive("old.tar", config=config) as reader:
+    whole = reader.verify_all().ok
+```
+
+Diagnostics of other groups don't change `ok`: a name that displays as a different one is in
+`DiagnosticGroup.NAMES`, since the archive isn't damaged, though `DiagnosticPolicy.STRICT` refuses
+it. The [reference][archivey.diagnostics.DiagnosticGroup] lists the groups. A code that your
+[policy](#raising-or-quieting-a-diagnostic) raises on stops `verify_all()` with
+`DiagnosticRaisedError`.
+
+If you read the members in a `stream_members()` loop instead of calling `verify_all()`, look for a
+sign of damage yourself once the loop ends:
 
 ```python
 from archivey.diagnostics import DiagnosticGroup
 
-report = reader.verify_all()
 damaged = any(code.group is DiagnosticGroup.DAMAGE for code in reader.diagnostics.counts)
-if not report.ok or damaged:
-    ...  # damaged, or possibly incomplete
 ```
 
-This gives the same answer whether you listed the archive before `verify_all()` or not. After a
-`stream_members()` pass that ran to the end in place of `verify_all()`, the same check on
-`reader.diagnostics` flags the cut TAR, but a member whose data fails its check raises from its read
-rather than leaving a diagnostic, so treat an error from the pass as damage too. A name that
-displays as a different one is in `DiagnosticGroup.NAMES` instead: the archive isn't damaged, though
-`DiagnosticPolicy.STRICT` refuses it. The [reference][archivey.diagnostics.DiagnosticGroup] lists
-the groups.
+A member whose data fails its check raises from its read there and leaves no diagnostic, so treat
+an error from the loop as damage too.
 
 [Damaged members](extracting.md#damaged-members) covers what extraction does.
 
