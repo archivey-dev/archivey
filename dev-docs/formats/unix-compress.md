@@ -89,12 +89,11 @@ decode; its own codec table keeps the name `"Z"`, the signature and the extensio
 decompressor drives archivey-speedups' `lzw` kernel (`CodecCall.speedup("lzw")`) or the
 Python decoder (`LzwState`), and ends the input with `end_input()`, since the format has
 no end marker. The header is checked first: reserved flag bits (`0x60`) are
-`UnsupportedFeatureError`, since a writer that set them meant something archivey does not
-know; a maximum code width above 16 is `UnsupportedFeatureError` (gzip and ncompress:
-"compressed with 17 bits, can only handle 16 bits"), and one below 9 is `CorruptionError`.
-Then codes are decoded
-forward, with no need to seek, so a pipe can be read too (with `pipe=True`, per
-[`single-file.md`](single-file.md) §2.2).
+`UnsupportedFeatureError`, since a writer that set them meant something archivey does
+not know; a maximum code width above 16 is `UnsupportedFeatureError` (gzip and
+ncompress: "compressed with 17 bits, can only handle 16 bits"), and one below 9 is
+`CorruptionError`. Then codes are decoded forward, with no need to seek, so a pipe can
+be read too (with `open_pipe()`, per [`single-file.md`](single-file.md) §2.2).
 
 When the source is seekable, each CLEAR code is a `BlockStart` and a seek point, except
 a 9-bit stream's CLEARs before its table first fills (below), and a backward seek
