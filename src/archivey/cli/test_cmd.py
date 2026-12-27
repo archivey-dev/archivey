@@ -172,8 +172,15 @@ def run_test(
             return EXIT_FAIL
 
         # Read before the reader closes; each such diagnostic was already logged with
-        # its reason, so the summary only counts them.
-        counts = reader.diagnostics.counts
+        # its reason, so the summary only counts them. ``counts`` includes the codes the
+        # policy ignores, which are left out here as ``VerifyReport.ok`` leaves them
+        # out.
+        ignored = (config or ArchiveyConfig()).diagnostic_policy.ignore
+        counts = {
+            code: count
+            for code, count in reader.diagnostics.counts.items()
+            if code not in ignored
+        }
         not_verified = sum(counts.get(code, 0) for code in _UNVERIFIED_CODES)
         damage_signs = sum(counts.get(code, 0) for code in _DAMAGE_CODES)
         if result.untested_dirs and members_total is None:
