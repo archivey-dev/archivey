@@ -379,6 +379,93 @@ def test_a_second_reader_of_a_path_reads_what_the_file_holds(
         assert [ar.read(name) for name in _FILES] == list(_FILES.values())
 
 
+@pytest.mark.parametrize("how", ["name", "size", "tell", "read", "close", "nothing"])
+@pytest.mark.parametrize("source", ["callback", "caller's stream"])
+def test_a_call_from_a_callback_inside_the_read_changes_nothing(
+    how: str, source: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Asking the stream for its name turns it ordinary in the middle of its read,
+    which then must not hand the bytes out a second time."""
+    files = {f"f{i}": bytes([i]) * 40_000 for i in range(3)}
+    calls: dict[str, Callable[[ArchiveStreamImpl], object]] = {
+        "name": lambda s: s.name,
+        "size": lambda s: s.size,
+        "tell": lambda s: s.tell(),
+        "read": lambda s: s.read(1),
+        "close": lambda s: s.close(),
+        "nothing": lambda s: None,
+    }
+
+    def outcome() -> list[object]:
+        seen: list[object] = []
+        reading: list[ArchiveStreamImpl] = []
+
+        def during_read(*_: object) -> None:
+            for stream in reading:
+                answer = _attempt(lambda s=stream: calls[how](s))
+                if answer not in seen[-1:]:
+                    seen.append(answer)
+
+        class Calls(io.BytesIO):
+            def read(self, size: int | None = -1, /) -> bytes:
+                during_read()
+                return super().read(size)
+
+        data = _archive("tar", files)
+        if source == "callback":
+            opened = open_archive(
+                io.BytesIO(data), on_source_read=during_read, source_read_step=0
+            )
+        else:
+            opened = open_archive(Calls(data))
+        with opened as ar:
+            ar.members()
+            for member, stream in ar.stream_members():
+                assert isinstance(stream, ArchiveStreamImpl)
+                reading.append(stream)
+                got = _attempt(stream.read)
+                reading.clear()
+                seen.append(got)
+                assert got == files[member.name]
+                seen.append((_attempt(stream.read), _attempt(stream.tell)))
+                seen.append((stream.verified, member.verified))
+        return seen
+
+    fast = outcome()
+    with monkeypatch.context() as m:
+        _without(m)
+        assert fast == outcome()
+    assert (b"", 40_000) in fast
+
+
+def test_a_stream_another_thread_turned_ordinary_is_read_once(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    real = BaseArchiveReader._whole_small_member
+    streams: list[ArchiveStreamImpl] = []
+
+    def meanwhile(
+        self: BaseArchiveReader, member: ArchiveMember, *, hold_to_ratio: bool
+    ) -> bytes | None:
+        data = real(self, member, hold_to_ratio=hold_to_ratio)
+        other = threading.Thread(target=lambda: streams[-1].name)
+        other.start()
+        other.join()
+        assert type(streams[-1]) is ArchiveStreamImpl
+        return data
+
+    monkeypatch.setattr(BaseArchiveReader, "_whole_small_member", meanwhile)
+    with open_archive(io.BytesIO(_archive("zip"))) as ar:
+        for member, stream in ar.stream_members():
+            assert isinstance(stream, ArchiveStreamImpl)
+            if member.name == "large":
+                continue
+            streams.append(stream)
+            assert [stream.read(), stream.read()] == [_FILES[member.name], b""]
+            assert stream.tell() == member.size
+            assert stream.verified is member.verified
+
+
 def test_every_attribute_of_the_ordinary_stream_makes_it_ordinary() -> None:
     """What ``ArchiveStreamImpl`` sets on a new stream is either set on the small one
     or listed in ``_ORDINARY_STATE``: a class default it reads instead would be wrong."""
