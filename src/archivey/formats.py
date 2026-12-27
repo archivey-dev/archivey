@@ -1057,9 +1057,9 @@ class ForwardStream:
         whole.close()
         if unread:
             self._move_to(start, seek)
-        data = self.take(n)
-        taken = cast("_TakenBytes", data)
+        taken = cast("_TakenBytes", self.take(n))
         watch = taken.watch = _TakeWatch(update, start)
+        data = _view_of_taken(cast(BinaryIO, taken))
 
         def finish() -> None:
             left = start + n - watch.seen
@@ -1126,6 +1126,29 @@ class WatchedTake:
         out of order. Call it once the inner archive is read, before the walk reads on.
         ``TruncatedError`` when the archive ends inside them."""
         self._finish()
+
+    def over(
+        self, data: BinaryIO, damage: Callable[[], CorruptionError | None]
+    ) -> BinaryIO:
+        """``data``, a seekable stream your reader built over :attr:`stream` (the
+        bytes decrypted, say), as the stream to hand :meth:`ReaderContext.open_nested`,
+        so that the inner archive is read with random access through it too.
+
+        The inner reader closes neither stream: read ``data`` to its end afterwards if
+        you check it, then close :attr:`stream`. Reads raise ``PluginError`` once
+        :attr:`stream` is closed or the walk moved past it.
+
+        ``data`` must not raise when it finds its own bytes damaged: a decompressor that
+        reads with random access drops what it decoded before an error of its source.
+        End the data there, and have ``damage`` return the error. An error from reading
+        a member's data is then raised as that one, and your walk raises it itself.
+
+        ``PluginError`` when ``data`` cannot seek."""
+        if not data.seekable():
+            raise PluginError("WatchedTake.over() takes a stream that can seek")
+        return cast(
+            BinaryIO, _TakenLayer(cast("_TakenView", self.stream), data, damage)
+        )
 
 
 class _TakeWatch:
@@ -1249,13 +1272,18 @@ class _TakenView(io.BufferedIOBase):
         # The view's length, which ``_view_fn`` checked the source holds: the
         # inner reader's source takes it as a fact (``ArchiveSource.for_stream``),
         # so a plain TAR's salvage walk seeks past data it does not need, as on a
-        # file of its own.
-        self.size = size
+        # file of its own. None in a ``_TakenLayer``.
+        self.size: int | None = size
+        self._start = end - size
         # Set once the walk moved past these bytes: a read then is a bug.
         self.ended = False
 
+    def gone(self) -> bool:
+        """Whether the walk moved past these bytes."""
+        return self.ended
+
     def _check(self) -> None:
-        if self.ended:
+        if self.gone():
             raise PluginError(
                 "the stream ForwardStream.take() returned was read after the walk "
                 "moved past its bytes"
@@ -1283,7 +1311,7 @@ class _TakenView(io.BufferedIOBase):
         watch = self._watch
         if watch is None:
             return self._view.read(wanted)
-        at = self.end - self.size + self._view.tell()
+        at = self._start + self._view.tell()
         data = self._view.read(wanted)
         watch.saw(at, data)
         return data
@@ -1307,6 +1335,58 @@ class _TakenView(io.BufferedIOBase):
     def close(self) -> None:
         if not self.closed and self._view is not None:
             self._view.close()
+        super().close()
+
+
+class _TakenLayer(_TakenView):
+    """``data``, a seekable stream that decodes ``under``, in ``under``'s place as the
+    inner archive's bytes (:meth:`WatchedTake.over`). Internal.
+
+    Its length is not known, and finding its end may decode all of it. It closes neither
+    stream: the reader that built the layer reads it to its end after the inner reader
+    is
+    done."""
+
+    # Asked by ``archivey.internal.source.seek_is_expensive``.
+    seek_is_expensive = True
+
+    def __init__(
+        self,
+        under: _TakenView,
+        data: BinaryIO,
+        damage: Callable[[], CorruptionError | None],
+    ) -> None:
+        self._view = data
+        self.damage = damage
+        self._under = under
+        self._watch = None
+        self.end = under.end
+        self.size = None
+
+    @override
+    def gone(self) -> bool:
+        return self._under.ended or self._under.closed
+
+    @override
+    def read(self, size: int | None = -1, /) -> bytes:
+        self._check()
+        assert self._view is not None
+        left = -1 if size is None or size < 0 else size
+        parts: list[bytes] = []
+        while left:
+            # One that raises drops ``parts``: the inner reader's ``ArchiveSource``
+            # seeks back to where the read started before the next one.
+            part = self._view.read(left)
+            if not part:
+                break
+            parts.append(part)
+            if left > 0:
+                left -= len(part)
+        return b"".join(parts)
+
+    @override
+    def close(self) -> None:
+        self._view = None
         super().close()
 
 

@@ -1596,6 +1596,7 @@ class archivey.formats.WatchedTake()
 init archivey.formats.WatchedTake(stream: BinaryIO, finish: Callable[[], None]) -> None
 field archivey.formats.WatchedTake.stream: BinaryIO
 method archivey.formats.WatchedTake.finish(self) -> None
+method archivey.formats.WatchedTake.over(self, data: BinaryIO, damage: Callable[[], CorruptionError | None]) -> BinaryIO
 function archivey.formats.block_stream(size: int, block_size: int, read_block: Callable[[int], bytes | BinaryIO]) -> BinaryIO
 function archivey.formats.buffered_stream(stream: BinaryIO | io.RawIOBase) -> BinaryIO
 function archivey.formats.collision_key(name: str, policy: ExtractionPolicy) -> str

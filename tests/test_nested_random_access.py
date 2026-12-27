@@ -17,6 +17,7 @@ from archivey import open_archive
 from archivey.exceptions import PluginError
 from archivey.formats import ForwardStream, MemberSpan
 from tests.nested_samples import FILES, jump_reads, shuffled
+from tests.streams_util import NonSeekableBytesIO
 from tests.test_format_api_nested import (
     BoxesHandler,
     BoxesReader,
@@ -154,8 +155,6 @@ def _forward(data: bytes) -> ForwardStream:
 
 
 def test_a_watched_take_shows_each_byte_once_and_in_order() -> None:
-    from archivey.formats import _view_of_taken
-
     data = bytes(range(256)) * 40
     rng = random.Random(6)
     for _ in range(200):
@@ -168,14 +167,12 @@ def test_a_watched_take_shows_each_byte_once_and_in_order() -> None:
         seen: list[bytes] = []
         watched = forward.take_watched(size, seen.append, unread=unread)
         assert watched is not None
-        taken = watched.stream
-        view = _view_of_taken(taken) if rng.random() < 0.7 else taken
+        view = watched.stream
         for _ in range(rng.randrange(6)):
-            if view is not taken and rng.random() < 0.5:
+            if rng.random() < 0.5:
                 view.seek(rng.randrange(size + 1))
             view.read(rng.randrange(size + 1))
-        if view is not taken:
-            view.close()
+        view.close()
         watched.finish()
         assert b"".join(seen) == data[start : start + size]
         assert forward.read(5) == data[start + size : start + size + 5]
@@ -187,3 +184,30 @@ def test_a_watched_take_needs_bytes_it_can_read_again() -> None:
     assert forward.offset == 0
     pipe = ForwardStream(io.BytesIO(b"x" * 100).read, lambda offset, n: None)
     assert pipe.take_watched(10, lambda _: None) is None
+
+
+def test_a_stream_over_a_watched_take_reads_while_the_take_is_there() -> None:
+    forward = _forward(b"HELLO, WORLD" + b"next")
+    watched = forward.take_watched(12, lambda _: None)
+    assert watched is not None
+    decoded = io.BytesIO(b"hello, world")
+    over = watched.over(decoded, lambda: None)
+    assert over.seekable()
+    assert over.read(5) == b"hello"
+    over.seek(7)
+    assert over.read() == b"world"
+    # The reader that built it reads it to its end after the inner reader closed its.
+    over.close()
+    assert not decoded.closed and not watched.stream.closed
+
+    over = watched.over(decoded, lambda: None)
+    forward.read(1)
+    with pytest.raises(PluginError, match="moved past its bytes"):
+        over.read(1)
+
+
+def test_a_stream_over_a_watched_take_has_to_seek() -> None:
+    watched = _forward(b"x" * 10).take_watched(10, lambda _: None)
+    assert watched is not None
+    with pytest.raises(PluginError, match="can seek"):
+        watched.over(NonSeekableBytesIO(b"x" * 10), lambda: None)

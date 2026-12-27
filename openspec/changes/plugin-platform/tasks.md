@@ -418,7 +418,8 @@
   reads by `getattr`) (maintainer ruling, 2026-12-23). The salvage search stays private,
   and cpio, ar and deb stay on the list of 5.1 for it (maintainer ruling, 2026-12-26).
   The others are `ReaderContext.inflate`, `ReaderSource.file_offset`,
-  `first_nonzero(archive_end=)`, `ForwardStream.take_watched` and
+  `first_nonzero(archive_end=)`, `ForwardStream.take_watched` (with
+  `WatchedTake.over`, for a payload decoded before it is read) and
   `CodecHandler.checks_before_output`, in plugin API 1.1
 - [x] 5.1a With cpio: the two files of 1.7b on a core-only install, a full install and
   with the provider barred: detected the same in all three, read with the package and
