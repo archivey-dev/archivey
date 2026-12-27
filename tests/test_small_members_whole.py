@@ -583,6 +583,29 @@ def test_a_compressed_source_is_not_decoded_again_for_a_member_in_doubt(
     assert len(back) <= 2
 
 
+def test_a_small_member_of_a_compressed_source_skips_the_codec_layer(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    opened: list[str] = []
+    real = ZipReader._open_codec_member
+
+    def spy(self: ZipReader, loc: Any, member: ArchiveMember) -> Any:
+        opened.append(member.name)
+        return real(self, loc, member)
+
+    monkeypatch.setattr(ZipReader, "_open_codec_member", spy)
+    data = gzip.compress(_archive("zip"))
+    with open_archive(gzip.GzipFile(fileobj=io.BytesIO(data))) as ar:
+        for member in ar.members():
+            assert ar.read(member) == _FILES[member.name]
+            with ar.open(member) as stream:
+                assert stream.read() == _FILES[member.name]
+        for member, passed in ar.stream_members():
+            assert passed is not None
+            assert passed.read() == _FILES[member.name]
+    assert opened == ["large"] * 3
+
+
 def test_a_remote_member_in_doubt_is_requested_once(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

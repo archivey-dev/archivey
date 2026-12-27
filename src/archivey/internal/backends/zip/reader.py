@@ -5342,11 +5342,12 @@ class ZipReader(BaseArchiveReader):
     def _opens_small_members_whole(self) -> bool:
         """Whether ``_open_member`` may read a small member in one step.
 
-        Only the backend's part of what :attr:`_reads_small_members_whole` asks. The
-        rest of that is about reads that build no stream, and here the bytes go into an
-        ordinary member stream: its verifier, ratio guard, counters and limits apply.
-        ``_open_member`` checks the seek demand itself, and
-        :meth:`_unverified_small_member` announces its span to a remote source.
+        The backend's part of what :attr:`_reads_small_members_whole` asks, but for
+        :attr:`_reads_again_cheaply`. The rest of that is about reads that build no
+        stream, and here the bytes go into an ordinary member stream: its verifier,
+        ratio guard, counters and limits apply. ``_open_member`` checks the seek demand
+        itself, and :attr:`_reads_again_cheaply`: without that one it takes the step
+        after the ordinary header check (:meth:`_small_member_after_header`).
 
         Decided once: it depends on what the listing found, and every member opens
         after that (:meth:`_data_bounds`).
