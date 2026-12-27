@@ -46,6 +46,27 @@ def collector_paused() -> Iterator[None]:
             gc.enable()
 
 
+@contextmanager
+def heap_frozen() -> Iterator[None]:
+    """Make each full collection in the block look only at objects made in it.
+
+    For a test that makes archivey collect many times: refusing an overlapping open
+    or pass collects first (``ReaderState._collect_dropped``), and one collection walks
+    everything the test process holds. In a worker of the whole suite, that is every
+    collected test, about 0.4 s each time. PyPy has no ``gc.freeze``.
+    """
+    freeze = getattr(gc, "freeze", None)
+    if freeze is None:
+        yield
+        return
+    gc.collect()  # what is garbage now would otherwise be kept for the whole block
+    freeze()
+    try:
+        yield
+    finally:
+        gc.unfreeze()
+
+
 def wait_for_finalizer(done: Callable[[], bool], timeout: float = 10.0) -> None:
     """Wait until ``done()`` holds, or for ``timeout`` seconds, after a ``gc.collect()``
     whose finalizers a test is about to check. The test still asserts the result.

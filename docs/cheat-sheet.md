@@ -6,6 +6,8 @@ The calls most code needs, what each returns and raises, and how they map from `
 ## The main calls
 
 ```python
+import hashlib
+
 import archivey
 
 # Open any supported format. The format comes from the file's contents.
@@ -20,7 +22,7 @@ with archivey.open_archive("photos.zip") as archive:
 with archivey.open_archive("backup.tar.gz") as archive:
     for member, stream in archive.stream_members():
         if member.is_file:
-            print(member.name, len(stream.read()))
+            print(member.name, hashlib.file_digest(stream, "sha256").hexdigest())
 
 # Extract safely.
 with archivey.open_archive("download.zip") as archive:
