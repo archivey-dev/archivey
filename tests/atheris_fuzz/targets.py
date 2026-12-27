@@ -19,6 +19,7 @@ from archivey import (
     detect_format,
     format_availability,
     open_archive,
+    open_pipe,
 )
 from archivey.config import AcceleratorMode, DecoderLimits
 from archivey.exceptions import PackageNotInstalledError
@@ -194,13 +195,14 @@ def detect_format_one(data: bytes) -> None:
 def zip_open_one(data: bytes) -> None:
     """ZIP open → list a few members → bounded ``open``/``read`` (native codec/AES).
 
-    The second open is a ``streaming=True`` pass over the same bytes. The third cuts
-    the end record off, so the members are listed by the walk over the local headers and
-    data descriptors.
+    The second open is a ``streaming=True`` pass over the same bytes, and the third
+    reads them from a pipe. The last cuts the end record off, so the members are listed
+    by the walk over the local headers and data descriptors.
     """
     fixed = fixup_zip_local_and_cd_crc(data)
     _zip_seekable(fixed)
     _zip_streaming(fixed)
+    _zip_pipe(fixed)
     end = fixed.rfind(b"PK\x01\x02")
     if end > 0:
         _zip_seekable(fixed[:end])
@@ -217,6 +219,28 @@ def _zip_seekable(data: bytes) -> None:
             _sample_seekable(
                 arc, max_reads=_MAX_ZIP_READ_MEMBERS, max_bytes=_MAX_ZIP_READ_BYTES
             )
+    except ArchiveyError:
+        return
+
+
+def _zip_pipe(data: bytes) -> None:
+    """No member knows its type before the index at the end, so every one is read."""
+    try:
+        with open_pipe(
+            NonSeekableBytesIO(data),
+            format=ArchiveFormat.ZIP,
+            config=_FUZZ_CONFIG,
+            password=_PASSWORD_CANDIDATES,
+        ) as arc:
+            for i, (_, stream) in enumerate(arc.stream_members()):
+                if stream is None or i >= _MAX_ZIP_READ_MEMBERS:
+                    continue
+                try:
+                    stream.read(_MAX_ZIP_READ_BYTES)
+                except ArchiveyError:
+                    pass
+            for member in arc.members_report().members:
+                _ = member.name
     except ArchiveyError:
         return
 
@@ -504,7 +528,8 @@ def _exercise_hit_validators(data: bytes) -> None:
         validate_sevenzip_signature_header(peek_more, remaining)
 
 
-# Containers that can be read from a pipe. ZIP, 7z, RAR and ISO refuse one.
+# Containers read from a pipe here. The ZIP target has its own, and 7z, RAR and ISO
+# refuse one.
 _PIPE_CONTAINERS = frozenset({ContainerFormat.TAR, ContainerFormat.RAW_STREAM})
 
 

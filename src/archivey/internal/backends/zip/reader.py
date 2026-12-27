@@ -1069,6 +1069,8 @@ class ZipReader(BaseArchiveReader):
     _MEMBER_LIST_UPFRONT = True
     _LINK_TARGETS_IN_DATA = True
     _DECODES_AHEAD = True
+    # A member's data can be read more than once, to tell several passwords apart.
+    _REREADS_DATA = True
     # Where the archive starts in the source, set at open: nonzero behind a stub
     # whose ZIP offsets count from the archive's start (``_region``). Range hints and
     # the offsets a message names count from the source's start (``_at``).
@@ -4754,7 +4756,7 @@ class ZipReader(BaseArchiveReader):
         def payload_complete() -> bool:
             return self._payload_is_complete(loc, member)
 
-        if not self._passwords.is_ambiguous():
+        if not self._REREADS_DATA or not self._passwords.is_ambiguous():
             return self._open_encrypted_unconfirmed(
                 loc, member, cipher, decode_body, payload_complete=payload_complete
             )
