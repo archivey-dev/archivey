@@ -588,7 +588,7 @@ def test_zip_to_tar(tmp_path: Path) -> None:
     }
     with (
         path.open("rb") as raw,
-        archivey.open_archive(raw, pipe=True) as reader,
+        archivey.open_pipe(raw) as reader,
         pytest.raises(UnsupportedFeatureError, match="from a pipe"),
     ):
         _build("tar", lambda a: a.add_members(reader))
