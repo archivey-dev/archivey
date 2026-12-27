@@ -1463,6 +1463,10 @@ class ArchiveStreamImpl(ArchiveStream):
     @override
     def _mark_verify_consumed(self) -> None:
         self._consumed_by_verify = True
+        # What a read of this verify() kept when the source failed (or, when it read
+        # nothing, what ``readline`` had waiting) must not answer a later read, which
+        # this stream refuses.
+        self._ahead = b""
 
     @override
     def readall(self) -> bytes:

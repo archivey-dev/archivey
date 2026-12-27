@@ -16,7 +16,7 @@ from collections.abc import Callable
 
 import pytest
 
-from archivey import ArchiveyConfig, open_archive, open_stream
+from archivey import ArchiveyConfig, ArchiveyUsageError, open_archive, open_stream
 from archivey.config import PartialDataRecovery
 from archivey.exceptions import CorruptionError
 from archivey.internal.streams import archive_stream
@@ -261,6 +261,36 @@ def test_a_source_error_loses_no_line_already_read() -> None:
                 stream.readline()
             assert stream.tell() == 6
             assert b"first\n" + stream.readline() + stream.readline() == data
+
+
+def test_no_byte_waits_in_a_stream_that_verify_consumed() -> None:
+    """``verify()`` that a source error cuts short consumes a forward-only stream too,
+    so the bytes it had taken answer no later read."""
+    fail: list[bool] = []
+
+    class Source(io.BytesIO):
+        def read(self, size: int | None = -1, /) -> bytes:
+            if fail and self.tell() > _STEP:
+                fail.clear()
+                raise OSError("once")
+            return super().read(size)
+
+    data = b"first\n" + random.Random(4).randbytes(200_000)
+    with open_archive(Source(_archive("tar", data).getvalue())) as ar:
+        ar.members()
+        with ar.open("a.txt") as stream:
+            assert stream.readline() == b"first\n"
+            fail.append(True)
+            with pytest.raises(OSError, match="once"):
+                stream.verify()
+            for call in (
+                lambda: stream.read(10),
+                stream.readline,
+                lambda: stream.read(0),
+                stream.read,
+            ):
+                with pytest.raises(ArchiveyUsageError, match="verify"):
+                    call()
 
 
 def test_a_line_costs_a_read_a_step(monkeypatch: pytest.MonkeyPatch) -> None:
