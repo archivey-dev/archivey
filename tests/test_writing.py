@@ -582,8 +582,8 @@ def test_7_zip_reads_it(tmp_path: Path) -> None:
             archive.add_bytes(name, name.encode())
     done = run_7z(["x", "-y", "-oout", path.name], cwd=tmp_path, check=True)
     if b"p7zip" in done.stdout:
-        # The old port, up to 17.05, skips pax records: it shortens long names, in the
-        # archives of Python's tarfile too.
+        # The old port skips pax records, in the archives of Python's tarfile too: 16.02
+        # cuts the long name, and reads the last one in the encoding of the locale.
         names = names[:1]
     for name in names:
         assert (tmp_path / "out" / name).read_bytes() == name.encode()
