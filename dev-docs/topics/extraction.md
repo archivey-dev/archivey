@@ -304,7 +304,9 @@ the final numbers.
   destination is one rename. An empty one keeps its folder, as it may be a mount point,
   a temporary directory with its own mode, or the current directory, so its entries are
   renamed in one by one. An absolute symlink target under the destination is refused, as
-  nothing is there when the link is checked.
+  nothing is there when the link is checked. So is a relative one that climbs two or
+  more levels above the destination and comes back through its parents' names: the
+  staging folder repeats only the destination's own name.
 
 ## 11. Verify
 

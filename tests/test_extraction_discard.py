@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import io
 import os
+import shutil
 import stat
 import tarfile
 import zipfile
@@ -416,3 +417,74 @@ def test_a_file_that_appears_meanwhile_is_kept(
         reader.extract_all(dest, on_problem="discard", on_progress=on_progress)
     assert _tree(dest) == {"a.txt": b"theirs"}
     assert not list(tmp_path.glob(".archivey-tmp-*"))
+
+
+def test_an_empty_folder_that_appears_meanwhile_is_kept(
+    good: Path, tmp_path: Path
+) -> None:
+    """A rename would replace it without an error on POSIX."""
+    dest = tmp_path / "out"
+    seen: list[int] = []
+
+    def on_progress(progress: ExtractionProgress) -> None:
+        if not seen:
+            dest.mkdir()
+            seen.append(dest.stat().st_ino)
+
+    with (
+        archivey.open_archive(good) as reader,
+        pytest.raises(ExtractionError, match="Something else was written"),
+    ):
+        reader.extract_all(dest, on_problem="discard", on_progress=on_progress)
+    assert dest.stat().st_ino == seen[0]
+    assert _tree(dest) == {}
+    assert not list(tmp_path.glob(".archivey-tmp-*"))
+
+
+def test_an_empty_folder_that_takes_an_entrys_name_is_kept(
+    good: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    dest = tmp_path / "out"
+    dest.mkdir()
+    real = discard._move_to_free_name
+
+    def move(source: Path, target: Path) -> None:
+        if target.name == "d":
+            target.mkdir()
+        real(source, target)
+
+    monkeypatch.setattr(discard, "_move_to_free_name", move)
+    with (
+        archivey.open_archive(good) as reader,
+        pytest.raises(ExtractionError, match="Something else was written"),
+    ):
+        reader.extract_all(dest, on_problem="discard")
+    assert list(dest.iterdir()) == [dest / "d"]
+    assert not list((dest / "d").iterdir())
+
+
+@pytest.mark.skipif(os.name == "nt", reason="needs the right to create symlinks")
+def test_a_link_through_the_parents_names_is_refused(tmp_path: Path) -> None:
+    """The staging folder repeats the destination's own name, not its parents', so a
+    link that comes back through one level resolves there and one through two does not.
+    """
+    dest = tmp_path / "home" / "out"
+    for target, allowed in (("../out/x", True), ("../../home/out/x", False)):
+        buffer = io.BytesIO()
+        with tarfile.open(fileobj=buffer, mode="w") as tar:
+            info = tarfile.TarInfo("x")
+            info.size = 1
+            tar.addfile(info, io.BytesIO(b"1"))
+            link = tarfile.TarInfo("l")
+            link.type, link.linkname = tarfile.SYMTYPE, target
+            tar.addfile(link)
+        buffer.seek(0)
+        with archivey.open_archive(buffer) as reader:
+            if allowed:
+                reader.extract_all(dest, on_problem="discard")
+                assert (dest / "l").read_bytes() == b"1"
+                shutil.rmtree(dest)
+            else:
+                with pytest.raises(FilterRejectionError):
+                    reader.extract_all(dest, on_problem="discard")
+                assert not dest.exists()

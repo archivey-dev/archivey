@@ -93,12 +93,12 @@ class Staged:
 
     def move_into_place(self) -> None:
         """Move the finished output to the caller's dest: one rename for a new dest,
-        and one per top-level entry for an empty one, never onto an entry that someone
-        else put there meanwhile. When a rename fails, what was moved is moved back, to
-        be removed with the rest."""
+        and one per top-level entry for an empty one. An entry that someone else put
+        there meanwhile stops it (:func:`_move_to_free_name`). When a move fails, what
+        was moved is moved back, to be removed with the rest."""
         if not self.existed:
             try:
-                _rename(self.root, self.shown_dest)
+                _move_to_free_name(self.root, self.shown_dest)
             except OSError as exc:
                 if os.path.lexists(long_path(self.shown_dest)):
                     raise self._taken() from exc
@@ -136,9 +136,11 @@ def _move_to_free_name(source: Path, target: Path) -> None:
     """``_rename``, which raises when ``target`` exists.
 
     ``os.rename`` replaces a file on POSIX, so a file or symlink gets its new name as a
-    hard link, which fails on a taken one, and then loses the old. It cannot replace a
-    directory that holds anything, or a file with a directory. Where the filesystem has
-    no hard links, the name is looked up first, and a writer can come in between.
+    hard link, which fails on a taken one, and then loses the old. A directory, and a
+    file where the filesystem has no hard links, are renamed after a look at the name,
+    and a writer can come in between. For a directory, only an empty one of the writer's
+    can be lost then: a rename replaces neither a directory that holds anything nor a
+    file.
     """
     if os.name != "nt" and not stat.S_ISDIR(os.lstat(source).st_mode):
         try:
@@ -146,10 +148,7 @@ def _move_to_free_name(source: Path, target: Path) -> None:
         except FileExistsError:
             raise
         except (OSError, NotImplementedError):
-            if os.path.lexists(target):
-                raise FileExistsError(
-                    errno.EEXIST, os.strerror(errno.EEXIST), str(target)
-                ) from None
+            pass
         else:
             try:
                 os.unlink(source)
@@ -160,6 +159,8 @@ def _move_to_free_name(source: Path, target: Path) -> None:
                     os.unlink(target)
                 raise
             return
+    if os.path.lexists(long_path(target)):
+        raise FileExistsError(errno.EEXIST, os.strerror(errno.EEXIST), str(target))
     _rename(source, target)
 
 

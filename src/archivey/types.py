@@ -2417,7 +2417,9 @@ class OnProblem(StrEnum):
 
     A symlink to an absolute path under the destination is refused as one that leads
     out, because the files are not there yet when it is checked; under
-    ``ExtractionPolicy.TRUSTED`` it is written as stored."""
+    ``ExtractionPolicy.TRUSTED`` it is written as stored. So is a relative one that
+    climbs two or more folders above the destination and comes back down by their names,
+    such as ``../../home/out/x``, under every policy."""
 
 
 # The string spellings of ``OnProblem``, so a type checker flags a bad one at the
