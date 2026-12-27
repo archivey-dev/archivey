@@ -94,6 +94,8 @@ def test_every_method_and_level_reads(method: str, level: int) -> None:
         read = {}
         for member, stream in reader.stream_members():
             assert stream is not None
+            # The header's CRC-16 is checked by the read, so the listing says so.
+            assert member.verifiable is Verification.CHECKSUM
             read[member.name] = stream.read()
             assert member.verified is Verification.CHECKSUM
             assert member.extra["lha.method"] == method
@@ -381,6 +383,7 @@ def test_the_macbinary_wrapper_is_stripped(method: str, level: int) -> None:
     with open_archive(io.BytesIO(raw)) as reader:
         (member,) = reader.members()
         assert member.size == len(_HELLO)
+        assert member.verifiable is Verification.CHECKSUM
         assert reader.read(member) == _HELLO
         assert member.verified is Verification.CHECKSUM
         # Small reads cross the end of the fork the same way.

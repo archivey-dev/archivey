@@ -97,6 +97,11 @@ line. How to write the entry: see
   format plugin imports the 14 classes it may create, and `raw_name_to_base64`, from
   `archivey.formats`. `format_path_name` and `validate_code_context` go too, with no
   replacement.
+- `archivey.formats.FormatReader` still imports, with a warning, for as long as the
+  plugin interface is version 1. Use `IndexedReader` or `SequentialReader`, which
+  plugins subclass already. The [plugin
+  guide](https://archivey-dev.github.io/archivey/adding-a-format/#the-names-you-need-and-the-rest)
+  now lists the ten names a first format needs apart from the others.
 - `open_archive(pipe=)` still works, with a `DeprecationWarning`, and 0.9.0 removes it.
   Use `open_pipe()` in place of `pipe=True`, and leave `pipe=False` out.
 
