@@ -47,6 +47,9 @@ line. How to write the entry: see
 
 ### Performance
 
+- The first archive a program opens takes about 0.1 s less: archivey loads the code of
+  the one format it opens, not of ZIP, TAR, 7z and RAR together. A script that opens a
+  ZIP takes about 0.24 s in all instead of 0.35.
 - Files of a `.tar.gz` opened out of order after a listing open faster without the
   `seekable` extra: a file of 256 KiB or less in about 1.5 ms instead of 2.5 to 4.5 ms.
   archivey now keeps its restart points at the starts of files. They take up to four

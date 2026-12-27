@@ -156,13 +156,13 @@ class ModuleEntry:
 CORE_FORMATS: tuple[HandlerEntry | ModuleEntry, ...] = (
     ModuleEntry(f"{_BACKENDS}.directory_reader:DirectoryReadBackend"),
     ModuleEntry(
-        f"{_BACKENDS}.rar.reader:RarReadBackend",
+        f"{_BACKENDS}.rar.backend:RarReadBackend",
         ArchiveFormat.RAR,
         replaceable=True,
         options=("rar", "archivey.config:RarOptions"),
     ),
     ModuleEntry(
-        f"{_BACKENDS}.sevenzip.reader:SevenZipReadBackend",
+        f"{_BACKENDS}.sevenzip.backend:SevenZipReadBackend",
         ArchiveFormat.SEVEN_Z,
         replaceable=True,
         speedup_codecs=(Codec.DEFLATE, Codec.BZIP2),
@@ -175,9 +175,9 @@ CORE_FORMATS: tuple[HandlerEntry | ModuleEntry, ...] = (
         ),
     ),
     ModuleEntry(f"{_BACKENDS}.single_file_reader:SingleFileBackend"),
-    ModuleEntry(f"{_BACKENDS}.tar.reader:TarReadBackend"),
+    ModuleEntry(f"{_BACKENDS}.tar.backend:TarReadBackend"),
     ModuleEntry(
-        f"{_BACKENDS}.zip.reader:ZipReadBackend",
+        f"{_BACKENDS}.zip.backend:ZipReadBackend",
         ArchiveFormat.ZIP,
         replaceable=True,
         speedup_codecs=(Codec.DEFLATE, Codec.BZIP2),
@@ -674,13 +674,13 @@ def register_core_backends(registry: BackendRegistry) -> None:
     then the places :data:`HINTED_FORMATS` keeps.
 
     The registry calls it on its first use (``registry.get_registry``). It imports the
-    modules of the ``BaseArchiveReader`` formats (ZIP, TAR, 7z, RAR, single-file,
-    directory), which core keeps. A format written against ``archivey.formats`` is
-    registered from its entry alone: its module is imported on the first open of the
-    format, or when detection first calls its probe, refinement check or stub
-    validator. Every backend goes to ``registry``, which must be the process-wide one:
-    the compressed-pair spellings (``"ar.gz"``) it adds are process-wide too, so a
-    second registry would disagree with them.
+    modules of the ``*ReadBackend`` classes (ZIP, TAR, 7z, RAR, single-file, directory),
+    which import the big readers only on the first open. A format written against
+    ``archivey.formats`` is registered from its entry alone: its module is imported on
+    the first open of the format, or when detection first calls its probe, refinement
+    check or stub validator. Every backend goes to ``registry``, which must be the
+    process-wide one: the compressed-pair spellings (``"ar.gz"``) it adds are
+    process-wide too, so a second registry would disagree with them.
     """
     from archivey.internal import registry as registry_module
 
