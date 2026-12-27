@@ -42,6 +42,7 @@ class SnappyHandler(CodecHandler):
     magic = (Magic(0, STREAM_IDENTIFIER),)
     # Every chunk carries a CRC-32C of its decoded data, checked before it is returned.
     checks_content = True
+    checks_before_output = True
     # A repeated stream identifier is a chunk of the same stream, so the decompressor
     # reads concatenated streams itself, to the end of the input.
     concatenated = False

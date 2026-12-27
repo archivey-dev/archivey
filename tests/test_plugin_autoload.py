@@ -41,6 +41,7 @@ from archivey.cli.main import main
 from archivey.core import list_known_formats, list_supported_formats
 from archivey.detection_cost import BALANCED_BUDGET
 from archivey.formats import (
+    API_VERSION,
     IndexedFormatHandler,
     Magic,
     ProviderInfo,
@@ -554,7 +555,7 @@ def test_an_incompatible_package_is_named_with_both_versions(site: Path) -> None
     _load()
     assert _provider().status is ProviderStatus.INCOMPATIBLE
     error = _refused_by_name()
-    for part in ("archivey-zoo 1.2", "7.2", "1.0"):
+    for part in ("archivey-zoo 1.2", "7.2", ".".join(map(str, API_VERSION))):
         assert part in str(error)
     # A policy may name the format, as one written where the package works does.
     config = _config(exclude={ZOO.container})
@@ -1056,6 +1057,72 @@ def test_a_refinement_that_needs_a_library_that_is_off_does_not_run(
     assert "zoo_plugin.check" not in sys.modules
     assert detect_format(io.BytesIO(ZPKG_DATA)).format == ZPKG
     assert "zoo_library" in sys.modules
+
+
+ZOO_1_1 = ZOO_MANIFEST.replace('"1.0"', '"1.1"')
+
+
+def test_a_refinement_that_names_inflate_is_given_it(site: Path) -> None:
+    """In a compressed file too. A check with two parameters is called with two."""
+    check = """
+def is_zpkg(peek, name, *, inflate):
+    try:
+        return inflate(peek(100)[6:], 4) == (b"ZPKG", False)
+    except CorruptionError:
+        return False
+"""
+    manifest = ZOO_1_1 + "sequential = true\n" + ZPKG_TABLE + "sequential = true\n"
+    module = "from archivey import CorruptionError\n" + check
+    files = zoo_package(manifest, {"zoo_plugin/check.py": module})
+    install(site, "archivey-zoo", files, points=POINT)
+    _load()
+    data = ZOO_MAGIC + zlib.compress(b"ZPKGhello")
+    assert detect_format(io.BytesIO(data)).format == ZPKG
+    assert detect_format(io.BytesIO(DATA)).format == ZOO
+    found = detect_format(io.BytesIO(gzip.compress(data)))
+    assert found.format == ArchiveFormat("zpkg", "gz")
+
+
+@pytest.mark.parametrize("size", [0, -1, None])
+def test_a_refinement_s_inflate_refuses_a_size_that_bounds_nothing(
+    site: Path, size: int | None, caplog: pytest.LogCaptureFixture
+) -> None:
+    """zlib takes 0 as no limit. The check fails, so it says no."""
+    check = f"""
+def is_zpkg(peek, name, *, inflate):
+    inflate(peek(100)[6:], {size})
+    return True
+"""
+    files = zoo_package(ZOO_1_1 + ZPKG_TABLE, {"zoo_plugin/check.py": check})
+    install(site, "archivey-zoo", files, points=POINT)
+    _load()
+    data = ZOO_MAGIC + zlib.compress(b"ZPKGhello")
+    assert detect_format(io.BytesIO(data)).format == ZOO
+    assert "max_size of 1 or more" in caplog.text
+
+
+def test_a_refinement_whose_second_parameter_is_named_inflate(site: Path) -> None:
+    """Only a keyword-only ``inflate`` asks for it: this one is the file's name."""
+    check = IS_ZPKG.replace("name", "inflate")
+    files = zoo_package(ZOO_1_1 + ZPKG_TABLE, {"zoo_plugin/check.py": check})
+    install(site, "archivey-zoo", files, points=POINT)
+    _load()
+    assert detect_format(io.BytesIO(ZPKG_DATA)).format == ZPKG
+
+
+def test_a_refinement_of_api_1_0_keeps_its_own_inflate(site: Path) -> None:
+    """The keyword came in 1.1. Before, a check could use the name for itself."""
+    check = """
+def is_zpkg(peek, name, *, inflate=False):
+    return not inflate and peek(10)[6:10] == b"ZPKG"
+"""
+    manifest = ZOO_MANIFEST + "sequential = true\n" + ZPKG_TABLE + "sequential = true\n"
+    files = zoo_package(manifest, {"zoo_plugin/check.py": check})
+    install(site, "archivey-zoo", files, points=POINT)
+    _load()
+    assert detect_format(io.BytesIO(ZPKG_DATA)).format == ZPKG
+    found = detect_format(io.BytesIO(gzip.compress(ZPKG_DATA)))
+    assert found.format == ArchiveFormat("zpkg", "gz")
 
 
 def test_a_refinement_is_asked_inside_a_compression_stream(site: Path) -> None:

@@ -282,6 +282,17 @@ def _cases(archive: Path, dest: Path) -> list[_Case]:
             ),
         ]
 
+    # ``None`` is "no cap" here, so it is not a wrong value.
+    for bad in ("x", -1, True, 1.5):
+        rows.append(
+            _case(
+                "read",
+                "max_bytes",
+                bad,
+                lambda b=bad: _read_member(archive, "h.txt", max_bytes=b),
+            )
+        )
+
     for bad in (0, None, object(), b"h.txt", 1.5):
         rows += [
             _case(
@@ -820,9 +831,9 @@ def _get_member(archive: Path, name: Any, *, by_member: bool = False) -> Any:
         return reader.get(name)
 
 
-def _read_member(archive: Path, member: Any) -> Any:
+def _read_member(archive: Path, member: Any, **kwargs: Any) -> Any:
     with open_archive(archive) as reader:
-        return reader.read(member)
+        return reader.read(member, **kwargs)
 
 
 def _stream_members(archive: Path, members: Any, **kwargs: Any) -> Any:

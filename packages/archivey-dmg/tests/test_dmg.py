@@ -1109,6 +1109,8 @@ def test_a_finder_symlink_with_a_file_mode_is_a_file_and_reported() -> None:
 
 def test_a_directory_hard_link_lists_and_its_read_is_refused() -> None:
     def directory_link(body: bytearray) -> None:
+        flags = struct.unpack_from(">H", body, 2)[0]
+        struct.pack_into(">H", body, 2, flags | 0x20)  # kHFSHasLinkChainMask
         body[48:56] = b"fdrpMACS"
 
     nodes = [d.Node("a", data=b"x"), d.Node("b", data=b"y")]
@@ -1120,6 +1122,25 @@ def test_a_directory_hard_link_lists_and_its_read_is_refused() -> None:
         assert reader.read("b") == b"y"
         with pytest.raises(UnsupportedFeatureError, match="directory hard link"):
             reader.read("a")
+
+
+def test_a_finder_alias_to_a_folder_is_an_ordinary_file() -> None:
+    """The alias has a directory hard link's Finder type and creator, but not the record
+    flag the Mac also asks for. Installer images carry one that leads to
+    ``/Applications``."""
+
+    def folder_alias(body: bytearray) -> None:
+        body[48:56] = b"fdrpMACS"
+
+    with _open(
+        d.sample_image(
+            [d.Node("Applications", data=b"x")],
+            hfs_options={"patch_catalog": _patch_file("Applications", folder_alias)},
+        )
+    ) as reader:
+        assert reader.get("Applications").type is MemberType.FILE
+        assert reader.read("Applications") == b"x"
+        assert reader.verify_all().ok
 
 
 @pytest.mark.parametrize(

@@ -1,7 +1,7 @@
 # What archivey reads to find this package's codecs, before it runs any of its code.
 # archivey itself holds the same data for each, to recognise a file or a member where
 # this package is missing; tests/test_format_packages.py keeps the two equal.
-api = "1.0"
+api = "1.1"
 
 # ``requires`` and ``speedups`` name modules, as Python imports them.
 [[codec]]

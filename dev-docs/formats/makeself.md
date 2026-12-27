@@ -6,8 +6,8 @@ payloads: one or more compressed TARs. archivey parses the script and never runs
 then reads each TAR in one forward pass, from a pipe too, or with random access on a
 file. The reader is written against `archivey.formats` and ships in
 [`archivey-package-formats`](../../packages/archivey-package-formats/README.md), as
-RPM's does ([RPM](rpm.md) says what archivey itself keeps). It uses one internal module,
-`archivey.internal.watched_take`, for payloads read with random access (§2.3).
+RPM's does ([RPM](rpm.md) says what archivey itself keeps). Payloads
+read with random access go through `ForwardStream.take_watched` (§2.3).
 
 ## At a glance
 
@@ -198,16 +198,18 @@ the result goes to `ReaderContext.open_nested` as a TAR in the payload's compres
 Text after a padded group decodes on, as GNU `base64 -d -i` does. Both layers seek where
 the stream under them does:
 
-- **openssl:** CBC decrypts from any block, with the encrypted block before it as the IV.
-- **base64:** any character may be one to skip, so no offset in the text can be computed.
-  The layer notes a place to start from about every 256 KiB of output as it decodes.
+- **openssl:** CBC decrypts from any block, with the encrypted block before it as the
+  IV.
+- **base64:** any character may be one to skip, so no offset in the text can be
+  computed. The layer notes a place to start from about every 256 KiB of output as it
+  decodes.
 
-`over_taken` tells `open_nested` that such a layer stands for the taken bytes. A layer
-over seekable bytes ends its data at damage and does not raise, because a decompressor
-reading with random access drops the bytes it decoded since its last restart point when
-its source raises, and the last files before the damage would be lost. The walk
-and the member streams then raise the layer's error (`damage`), not the truncation the
-TAR reader saw.
+`WatchedTake.over` tells `open_nested` that such a layer stands for the taken bytes. A
+layer over seekable bytes ends its data at damage and does not raise, because a
+decompressor reading with random access drops the bytes it decoded since its last
+restart point when its source raises, and the last files before the damage would be
+lost. The walk and the member streams then raise the layer's error (`damage`), not the
+truncation the TAR reader saw.
 
 #### The payload digests
 
@@ -223,7 +225,7 @@ are covered with `proves_data=False`, since the key is only `INCONCLUSIVE`. The 
 (`_Cksum`).
 
 With random access the TAR reader may read the stored bytes in any order, or not all of
-them. `internal/watched_take.py` gives the digests each byte once, in order, as reads
+them. `ForwardStream.take_watched` gives the digests each byte once, in order, as reads
 reach it, and reads what is left once the TAR is listed. Each byte reaches the digests
 once, but the source can be read more than once:
 
@@ -234,8 +236,7 @@ once, but the source can be read more than once:
 - **rapidgzip:** it reads in its own order. Measured: 1.6 times a 17 MB payload.
 
 Reading the skipped data in passing would avoid the second case, but every later jump to
-a member would then read all the data before it. It is internal because a public `take()`
-that reports its reads would be a new API.
+a member would then read all the data before it.
 
 ### 2.4 Extract
 

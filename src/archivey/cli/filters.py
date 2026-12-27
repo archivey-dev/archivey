@@ -60,9 +60,10 @@ class _ExactName:
         return hit
 
 
-def _compile(
+def compile_patterns(
     texts: Sequence[str],
     *,
+    exclude: bool = False,
     backslash_is_separator: bool | None = None,
 ) -> list[Callable[[ArchiveMember], bool]]:
     """Build one :func:`archivey.paths.match_glob` predicate per command-line pattern.
@@ -72,6 +73,11 @@ def _compile(
     stays inside one folder, ``**`` matches any depth, and a pattern that matches a
     folder also selects everything under it, as ``tar`` does. ``docs`` and ``docs/``
     select ``docs/`` and its contents, but not a file named ``docs.txt``.
+
+    An ``--exclude`` pattern (``exclude=True``) without a ``/`` before its end matches
+    in every folder, as in ``tar`` and ``.gitignore``, and one that starts with ``/``
+    matches from the top. Kept to the top, ``.git`` or ``*.pyc`` would leave the ones
+    below in, and nobody would notice.
 
     On Windows a ``\\`` in the pattern is read as ``/``. Elsewhere it stays a literal
     character, because a TAR member name can contain one.
@@ -85,13 +91,20 @@ def _compile(
     for text in texts:
         pattern = text.replace("\\", "/") if backslash_is_separator else text
         try:
-            predicates.append(match_glob(pattern, with_contents=True))
+            predicate = match_glob(pattern, with_contents=True)
         except ArchiveyUsageError as exc:
             # match_glob's own reason, so the message names only what is wrong here.
             reason = exc.raw_message.removeprefix("match_glob(): ")
             raise CliError(
                 f"invalid member pattern: {reason}", code=EXIT_USAGE
             ) from None
+        if exclude and pattern.startswith("/"):
+            # As it is too, for a name that is stored with the "/".
+            predicate = match_glob(pattern, pattern[1:], with_contents=True)
+        elif exclude and "/" not in pattern[:-1]:
+            anywhere = f"**/{pattern}"
+            predicate = match_glob(anywhere, f"/{anywhere}", with_contents=True)
+        predicates.append(predicate)
     return predicates
 
 
@@ -99,15 +112,15 @@ class MemberSelection:
     """The positional includes and ``--exclude`` patterns of one command.
 
     Calling it is the ``members=`` predicate: a member is selected when it matches any
-    include (or none are given) and matches no exclude. Includes and excludes match the
-    same way (see :func:`_compile`). Each call also records which includes matched and
-    whether anything was selected, so the pass that runs the predicate is also the one
-    that finds unmatched patterns. Without an index, a second pass to find them would
-    decompress the archive again. Calling it twice for one member records nothing new,
-    so it can see a free index first and then the run's own pass.
-    ``exact`` (``--exact``) takes includes and excludes as names (:class:`_ExactName`),
-    not patterns, and a ``\\`` in one stays one on Windows too, as in the listing.
-    ``backslash_is_separator`` defaults to whether this is Windows.
+    include (or none are given) and matches no exclude. An exclude without a ``/``
+    matches in every folder (see :func:`compile_patterns`). Each call also records which
+    includes matched and whether anything was selected, so the pass that runs the
+    predicate is also the one that finds unmatched patterns. Without an index, a second
+    pass to find them would decompress the archive again. Calling it twice for one
+    member records nothing new, so it can see a free index first and then the run's own
+    pass. ``exact`` (``--exact``) takes includes and excludes as names
+    (:class:`_ExactName`), not patterns, and a ``\\`` in one stays one on Windows too,
+    as in the listing. ``backslash_is_separator`` defaults to whether this is Windows.
     """
 
     def __init__(
@@ -121,13 +134,17 @@ class MemberSelection:
         # dict.fromkeys: a repeated include is matched, and reported, once.
         self._include_texts = list(dict.fromkeys(includes or ()))
 
-        def compiled(texts: Sequence[str]) -> list[Callable[[ArchiveMember], bool]]:
+        def compiled(
+            texts: Sequence[str], *, exclude: bool = False
+        ) -> list[Callable[[ArchiveMember], bool]]:
             if exact:
                 return [_ExactName(text) for text in texts]
-            return _compile(texts, backslash_is_separator=backslash_is_separator)
+            return compile_patterns(
+                texts, exclude=exclude, backslash_is_separator=backslash_is_separator
+            )
 
         self._includes = compiled(self._include_texts)
-        self._excludes = compiled(list(dict.fromkeys(excludes or ())))
+        self._excludes = compiled(list(dict.fromkeys(excludes or ())), exclude=True)
         self._include_hit = [False] * len(self._includes)
         self._included_any = False
         self._selected_any = False
