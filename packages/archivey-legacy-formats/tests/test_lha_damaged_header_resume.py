@@ -17,8 +17,9 @@ import pytest
 from archivey_legacy_formats import LHA
 
 from archivey import ArchiveyConfig, DiagnosticPolicy, open_archive
-from archivey.diagnostics import DiagnosticCode, MemberHeaderDamageContext
+from archivey.diagnostics import DiagnosticCode
 from archivey.exceptions import CorruptionError, DiagnosticRaisedError
+from archivey.formats import MemberHeaderDamageContext
 from tests.lha_util import Member, archive, member_bytes
 
 _DATA = [b"first member\n" * 30, b"second member\n" * 40, b"third member\n" * 50]

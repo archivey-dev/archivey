@@ -591,6 +591,19 @@ def test_7z_symlinks_keep_their_targets(tree: Path, tmp_path: Path) -> None:
             _convert(tmp_path / "x.7z", fmt, streaming=True)
 
 
+class _Pipe(io.RawIOBase):
+    """A stream that can only be read forward."""
+
+    def __init__(self, data: Any) -> None:
+        self._data = data
+
+    def readable(self) -> bool:
+        return True
+
+    def readinto(self, buffer: Any) -> int:
+        return self._data.readinto(buffer)
+
+
 def test_zip_to_tar(tmp_path: Path) -> None:
     path = tmp_path / "in.zip"
     with create_archive(path) as archive:
@@ -609,6 +622,12 @@ def test_zip_to_tar(tmp_path: Path) -> None:
         archivey.open_pipe(raw) as reader,
     ):
         _build("tar", lambda a: a.add_members(reader))
+    with (
+        path.open("rb") as raw,
+        archivey.open_pipe(io.BufferedReader(_Pipe(raw)), allow_temp_copy=True) as copy,
+    ):
+        copied, _ = _build("tar", lambda a: a.add_members(copy))
+    assert _read(copied) == _read(data)
 
 
 def test_a_size_that_is_not_known(tmp_path: Path) -> None:

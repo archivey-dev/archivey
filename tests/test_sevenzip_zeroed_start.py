@@ -23,12 +23,13 @@ import pytest
 
 from archivey import DiagnosticPolicy, open_archive
 from archivey.config import ArchiveyConfig
-from archivey.diagnostics import ArchiveStructureContext, DiagnosticCode
+from archivey.diagnostics import DiagnosticCode
 from archivey.exceptions import CorruptionError, DiagnosticRaisedError
 from archivey.internal.backends.sevenzip.parser import (
     ZEROED_START_TAIL,
     find_zeroed_start_next_header,
 )
+from archivey.internal.diagnostic_contexts import ArchiveStructureContext
 from tests.conftest import requires, run_7z
 from tests.sevenzip_salvage_util import (
     PASSWORD,
@@ -96,7 +97,9 @@ def test_a_zeroed_start_header_opens_and_is_flagged(data: bytes) -> None:
     with open_archive(io.BytesIO(damaged)) as reader:
         got = {m.name: reader.read(m) for m in reader.members() if m.is_file}
         assert got == expected
-        assert reader.verify_all().ok
+        report = reader.verify_all()
+        assert report.failures == ()
+        assert not report.ok
         reports = _structure_reports(reader)
         counts = reader.diagnostics.counts
     start, _ = next_header_span(data)

@@ -46,12 +46,7 @@ from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING, BinaryIO, NamedTuple
 
 from archivey.cost import ListingCost
-from archivey.diagnostics import (
-    ArchiveEofContext,
-    DiagnosticCode,
-    MemberHeaderDamageContext,
-    MemberTimestampContext,
-)
+from archivey.diagnostics import DiagnosticCode
 from archivey.exceptions import (
     ArchiveyError,
     CorruptionError,
@@ -60,12 +55,15 @@ from archivey.exceptions import (
     UnsupportedFeatureError,
 )
 from archivey.formats import (
+    ArchiveEofContext,
     IndexedFormatHandler,
     IndexedReader,
     Magic,
     MemberData,
     MemberDigest,
+    MemberHeaderDamageContext,
     MemberRecord,
+    MemberTimestampContext,
     ReaderArchiveInfo,
     ReaderContext,
     ReaderSource,

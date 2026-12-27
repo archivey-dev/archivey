@@ -28,11 +28,7 @@ from archivey import (
 )
 from archivey.config import REWIND_REDECODE_WARN_BYTES, DecoderLimits, ListingLimits
 from archivey.cost import AccessCost, ListingCost, StreamCapability
-from archivey.diagnostics import (
-    ArchiveEofContext,
-    DiagnosticCode,
-    DiagnosticPolicy,
-)
+from archivey.diagnostics import DiagnosticCode, DiagnosticPolicy
 from archivey.exceptions import (
     CorruptionError,
     DiagnosticRaisedError,
@@ -44,6 +40,7 @@ from archivey.exceptions import (
 from archivey.internal.backends.tar import reader as tar_reader_module
 from archivey.internal.backends.tar.parser import DATA_READ_STEP, TarWalker
 from archivey.internal.backends.tar.reader import _WALK_BUFFER
+from archivey.internal.diagnostic_contexts import ArchiveEofContext
 from archivey.internal.streams.archive_stream import MemberStreamParts
 from archivey.internal.streams.streamtools import DEFAULT_UNKNOWN_LENGTH_READ_STEP
 from archivey.types import CompressionAlgorithm, CompressionMethod

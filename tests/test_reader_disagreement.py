@@ -26,8 +26,11 @@ from archivey import (
     MemberType,
     open_archive,
 )
-from archivey.diagnostics import NameDuplicateContext, ReaderDisagreementContext
 from archivey.exceptions import DiagnosticRaisedError
+from archivey.internal.diagnostic_contexts import (
+    NameDuplicateContext,
+    ReaderDisagreementContext,
+)
 from tests.conftest import requires
 from tests.streams_util import NonSeekableBytesIO
 from tests.tar_build import END, block, data, field, octal, pax

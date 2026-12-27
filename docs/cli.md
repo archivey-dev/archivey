@@ -63,8 +63,11 @@ line for each member.
 It exits with `1` when a member fails, and also when a member couldn't be tested or its checksum
 couldn't be checked, even if nothing failed. That happens, for example, when the members after a
 damaged spot can't be reached, or when a gzip file's checksum sits past the point where archivey
-stops looking for it. The warning printed for each one says why. A member whose format stores no
-checksum at all, such as a Brotli or `.Z` file, passes once it reads to the end without an error.
+stops looking for it. Signs that the archive is damaged or cut short count too, such as a TAR with
+no end marker, which is what a cut between two members leaves. A few programs write TARs without
+that marker, so an archive that is whole can fail for it. The warning printed for each one says why.
+A member whose format stores no checksum at all, such as a Brotli or `.Z` file, passes once it reads
+to the end without an error.
 
 `--outer` checks only the compression layer, as `gzip -t` does. For a `.tar.gz`, archivey reads the
 whole decompressed tar and checks gzip's own checksum, without looking at the members inside. gzip,

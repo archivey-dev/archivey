@@ -18,7 +18,7 @@ from pathlib import Path
 import pytest
 
 from archivey import ArchiveyConfig, DiagnosticPolicy, open_archive
-from archivey.diagnostics import DiagnosticCode, MemberHeaderDamageContext
+from archivey.diagnostics import DiagnosticCode
 from archivey.exceptions import (
     CorruptionError,
     DiagnosticRaisedError,
@@ -26,6 +26,7 @@ from archivey.exceptions import (
 )
 from archivey.internal.backends.rar.headers import RarArchive
 from archivey.internal.backends.rar.parser import parse_rar_archive, parse_rar_volumes
+from archivey.internal.diagnostic_contexts import MemberHeaderDamageContext
 from tests.conftest import requires, requires_binary
 from tests.salvage_util import SALVAGE
 from tests.streams_util import open_mode

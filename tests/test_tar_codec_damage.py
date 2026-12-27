@@ -220,7 +220,9 @@ def test_an_intact_stream_that_ends_inside_the_end_marker_is_a_short_marker(
         format=ArchiveFormat(ContainerFormat.TAR, codec),
         streaming=streaming,
     ) as reader:
-        assert reader.verify_all().ok
+        report = reader.verify_all()
+        assert (report.failures, report.structure_error) == ((), None)
+        assert not report.ok
         assert set(reader.diagnostics.counts) == {
             DiagnosticCode.ARCHIVE_EOF_MARKER_MISSING
         }
