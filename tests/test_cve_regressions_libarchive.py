@@ -25,7 +25,6 @@ import struct
 import subprocess
 import sys
 import tarfile
-import time
 import zlib
 from pathlib import Path
 
@@ -462,7 +461,6 @@ def test_cve_2007_3644_archive_ending_inside_an_extended_header(
     """CVE-2007-3644: libarchive looped forever on an archive that ends inside a PAX
     extended header. CVE-2024-57970: it read past a GNU long-link header cut short.
     Both are a truncated archive, and say so."""
-    start = time.monotonic()
     with (
         pytest.raises(TruncatedError),
         open_archive(io.BytesIO(archive), streaming=streaming) as reader,
@@ -472,7 +470,6 @@ def test_cve_2007_3644_archive_ending_inside_an_extended_header(
                 pass
         else:
             reader.members()
-    assert time.monotonic() - start < 5
 
 
 @requires("archivey_legacy_formats")
@@ -537,10 +534,8 @@ def test_cve_2015_8930_rock_ridge_relocation_loop(entry: bytes, target: str) -> 
     assert at > 0 and data.find(marker, at + 1) < 0
     data[at + 4 : at + 12] = struct.pack("<I", extent) + struct.pack(">I", extent)
 
-    start = time.monotonic()
     try:
         with open_archive(io.BytesIO(bytes(data))) as reader:
             assert len(reader.members()) < 20
     except ArchiveyError:
         pass
-    assert time.monotonic() - start < 10

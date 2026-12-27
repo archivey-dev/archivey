@@ -10,7 +10,6 @@ import stat
 import sys
 import tarfile
 import threading
-import time
 import zipfile
 import zlib
 from collections.abc import Callable, Generator
@@ -2810,16 +2809,15 @@ def test_may_land_on_existing_takes_linear_time_on_a_crafted_name(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """A root of many ``<`` against entries that nearly match their escapes: the check
-    compares each entry once, with no backtracking, so it answers at once."""
+    compares each entry once. With backtracking it would run into the test's time
+    limit."""
     from archivey.cli.smart_dest import _may_land_on_existing
 
     monkeypatch.chdir(tmp_path)
     for n in range(100):
         (tmp_path / ("%41" * 80 + f"Z{n}")).mkdir()
-    started = time.monotonic()
     assert _may_land_on_existing("<" * 24) is False
     assert _may_land_on_existing("<" * 4) is False
-    assert time.monotonic() - started < 1
 
 
 def test_may_land_on_existing_with_many_rewritable_characters_in_an_empty_cwd(

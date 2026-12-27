@@ -16,6 +16,7 @@ from archivey import ExtractionPolicy
 from archivey.internal.naming import normalize_member_name
 from archivey.types import MemberType
 from tests.extract_util import open_and_extract
+from tests.memory_util import assert_linear
 
 
 @pytest.mark.parametrize(
@@ -180,16 +181,14 @@ def test_a_zip_member_with_a_leading_dot_slash_is_not_reported(tmp_path: Path) -
 
 
 def test_a_long_run_of_dot_slashes_is_stripped_in_linear_time() -> None:
-    """A million ``./`` before ``a``: stripping by index is linear (about 0.1 s, 0.3 s
-    under branch coverage). Slicing once per ``./`` copied the rest of the name each
-    time and ran past the pytest timeout; the bound leaves room for a loaded runner."""
-    import time
-
+    """Stripping by index is linear. Slicing once per ``./`` copied the rest of the name
+    each time."""
     from archivey.internal.naming import _without_dot_prefix
 
-    started = time.perf_counter()
-    assert _without_dot_prefix("./" * 1_000_000 + "a") == "a"
-    assert time.perf_counter() - started < 5
+    def stripped(name: str) -> None:
+        assert _without_dot_prefix(name) == "a"
+
+    assert_linear(lambda n: "./" * n + "a", stripped, small=20_000)
 
 
 def test_link_target_backslash_is_literal() -> None:
