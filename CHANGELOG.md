@@ -17,7 +17,7 @@ line. How to write the entry: see
 
 - **Breaking:** ZIP and RAR archives can no longer be read from a source that cannot
   seek. They raise `StreamNotSeekableError`, as 7z and ISO do. Copy the archive to a
-  file or an `io.BytesIO` first.
+  file or an `io.BytesIO` first, or pass `allow_temp_copy=True` to `open_pipe()`.
 - **Breaking:** `ArchiveMember.member_state_final` is gone. `is_current` and
   `link_target_member` are settled when the loop over the members ends.
 - **Breaking, for plugin authors:** `CodecCall.input_runs_on` is gone, and
@@ -27,6 +27,13 @@ line. How to write the entry: see
   `docs`, now matches in every folder. It used to match only at the top of the archive.
   Write `/docs` for only the top one. The patterns that choose members, and
   `match_glob()`, did not change.
+- **Breaking:** `DiagnosticContext` is a class now, no longer a union of the 40. A type
+  checker sees only the fields that every context has. `archive_name`, `member_name` and
+  `member_id` read as `None` on a context without the field, where they raised
+  `AttributeError`. For a wrong extension (`format_conflict`), `archive_name` gives its
+  `source_name`. `to_dict()` still leaves them out.
+- **Breaking:** `from archivey.diagnostics import *` binds only the 12 names that the
+  module keeps (see Deprecated).
 
 ### Added
 
@@ -43,18 +50,37 @@ line. How to write the entry: see
 - `archivey.open_pipe(source)` reads an archive from a pipe, a socket or any other
   source that cannot seek, once and from start to end. It replaces
   `open_archive(source, pipe=True)` and reads the same way.
+- `open_pipe(allow_temp_copy=True)` reads every format, plugins' included. A format that
+  needs to seek, such as ZIP, RAR, 7z or ISO, is copied to a temporary file first, up to
+  `SpoolLimits.max_bytes` (1 GiB by default).
 - New for formats that a package or a program adds: `ReaderContext.inflate()`,
   `ReaderSource.file_offset()`, `first_nonzero(archive_end=)`,
   `ForwardStream.take_watched()`, `CodecHandler.checks_before_output`, and an `inflate`
-  argument for a `refines` check. For a stream of the format's own, `ReadStream` and
-  `WrapperStream` are bases that need only a `read(n)`, and `decoder_stream()`,
-  `read_at_stream()`, `prefixed_stream()` and `resolve_seek()` cover the common cases.
+  argument for a `refines` check. Also the context classes a format reports with (see
+  Deprecated). For a stream of the format's own, `ReadStream` and `WrapperStream` are
+  bases that need only a `read(n)`, and `decoder_stream()`, `read_at_stream()`,
+  `prefixed_stream()` and `resolve_seek()` cover the common cases.
   `archivey.formats.API_VERSION` is now `(1, 2)`.
 
 ### Deprecated
 
+- `archivey.diagnostics` keeps 12 names. The 40 context classes, such as
+  `ScanRaceContext`, still work there with a warning, and go in 0.9.0. The fields of
+  `diagnostic.context` are the same: read them without the class, from the new
+  [table of fields](https://archivey-dev.github.io/archivey/api/#fields-of-each-code). A
+  format plugin imports the 14 classes it may create, and `raw_name_to_base64`, from
+  `archivey.formats`. `format_path_name` and `validate_code_context` go too, with no
+  replacement.
 - `open_archive(pipe=)` still works, with a `DeprecationWarning`, and 0.9.0 removes it.
   Use `open_pipe()` in place of `pipe=True`, and leave `pipe=False` out.
+
+### Changed
+
+- **Breaking:** `verify_all().ok` is `False`, and `archivey test` exits with 1, when the
+  archive shows signs of damage that failed no check, such as a TAR cut between two
+  members or bytes after the end of the archive. The new `report.damage` lists them. An
+  intact TAR from a program that leaves out the end marker fails too: from Python,
+  ignore `ARCHIVE_EOF_MARKER_MISSING` in the `DiagnosticPolicy` to accept those.
 
 ### Performance
 

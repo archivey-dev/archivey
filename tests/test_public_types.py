@@ -14,11 +14,7 @@ import pickle
 import pytest
 
 import archivey.exceptions as exceptions_module
-from archivey.diagnostics import (
-    Diagnostic,
-    DiagnosticCode,
-    EmptyArchiveContext,
-)
+from archivey.diagnostics import Diagnostic, DiagnosticCode
 from archivey.exceptions import (
     ArchiveyError,
     ArchiveyUsageError,
@@ -26,6 +22,7 @@ from archivey.exceptions import (
     LinkTargetNotFoundError,
     LinkTargetNotFoundReason,
 )
+from archivey.internal.diagnostic_contexts import EmptyArchiveContext
 from archivey.types import ArchiveFormat, ContainerFormat, StreamFormat
 
 

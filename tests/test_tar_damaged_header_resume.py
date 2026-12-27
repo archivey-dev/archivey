@@ -19,10 +19,11 @@ from pathlib import Path
 import pytest
 
 from archivey import ArchiveyConfig, DiagnosticPolicy, open_archive
-from archivey.diagnostics import DiagnosticCode, MemberHeaderDamageContext
+from archivey.diagnostics import DiagnosticCode
 from archivey.exceptions import CorruptionError, DiagnosticRaisedError, TruncatedError
 from archivey.internal.backends.tar import parser as tar_parser
 from archivey.internal.backends.tar.parser import BLOCKSIZE
+from archivey.internal.diagnostic_contexts import MemberHeaderDamageContext
 from tests.streams_util import open_mode
 
 _SIZES = (100, 2000, 3000, 50, 0)

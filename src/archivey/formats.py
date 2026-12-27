@@ -90,11 +90,7 @@ from typing import (
 from archivey.config import ArchiveyConfig, DecoderLimits
 from archivey.cost import ListingCost
 from archivey.detection import DetectionConfidence
-from archivey.diagnostics import (
-    DiagnosticCode,
-    DiagnosticContext,
-    MemberTimestampContext,
-)
+from archivey.diagnostics import DiagnosticCode, DiagnosticContext
 from archivey.exceptions import (
     ArchiveyError,
     ArchiveyUsageError,
@@ -106,6 +102,23 @@ from archivey.exceptions import (
     UnsupportedFeatureError,
 )
 from archivey.internal.arg_checks import check_bool
+from archivey.internal.diagnostic_contexts import (
+    ArchiveEofContext,
+    ArchiveStructureContext,
+    DigestContext,
+    HeaderAmbiguityContext,
+    MemberHeaderDamageContext,
+    MemberHeaderRecordContext,
+    MemberTimestampContext,
+    NameEncodingContext,
+    ReaderDisagreementContext,
+    SpecialFileDataContext,
+    UnexpectedNameDuplicateContext,
+    UnknownMemberTypeContext,
+    UnlistedDataContext,
+    UnreadSessionContext,
+    raw_name_to_base64,
+)
 from archivey.internal.filters import collision_key, extracted_segments
 from archivey.internal.listing_limits import str_retained_bytes
 from archivey.internal.manifest import API_VERSION
@@ -162,22 +175,30 @@ from archivey.types import (
 __all__ = [
     "API_VERSION",
     "DEFAULT_TRAILING_SCAN",
+    "ArchiveEofContext",
+    "ArchiveStructureContext",
     "BlockStart",
     "CodecCall",
     "CodecHandler",
     "Decompressor",
+    "DigestContext",
     "FormatHandler",
     "FormatReader",
     "ForwardStream",
     "FrameCheck",
     "Hasher",
+    "HeaderAmbiguityContext",
     "IndexedFormatHandler",
     "IndexedReader",
     "Magic",
     "MemberData",
     "MemberDigest",
+    "MemberHeaderDamageContext",
+    "MemberHeaderRecordContext",
     "MemberRecord",
     "MemberSpan",
+    "MemberTimestampContext",
+    "NameEncodingContext",
     "NativeError",
     "NeedsPassword",
     "PasswordConfirmVerdict",
@@ -188,14 +209,20 @@ __all__ = [
     "ReadStream",
     "ReaderArchiveInfo",
     "ReaderContext",
+    "ReaderDisagreementContext",
     "ReaderSource",
     "RestartableDecompressor",
     "SequentialFormatHandler",
     "SequentialReader",
     "SpanningCheck",
+    "SpecialFileDataContext",
     "StoredMetadata",
     "StreamChecksumError",
     "TimeField",
+    "UnexpectedNameDuplicateContext",
+    "UnknownMemberTypeContext",
+    "UnlistedDataContext",
+    "UnreadSessionContext",
     "WatchedTake",
     "WrapperStream",
     "block_stream",
@@ -208,6 +235,7 @@ __all__ = [
     "list_providers",
     "load_provider",
     "prefixed_stream",
+    "raw_name_to_base64",
     "read_at_stream",
     "register_codec",
     "register_format",

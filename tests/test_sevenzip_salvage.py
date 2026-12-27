@@ -34,7 +34,7 @@ from archivey import (
     open_archive,
 )
 from archivey.config import DecoderLimits, ListingLimits, SalvageLimits
-from archivey.diagnostics import Diagnostic, RegionSkippedContext, SalvageScanContext
+from archivey.diagnostics import Diagnostic
 from archivey.exceptions import (
     ArchiveyError,
     CorruptionError,
@@ -73,6 +73,10 @@ from archivey.internal.backends.sevenzip.salvage_walk import (
     lzma2_dict_prop,
     scan_chain,
     walk_packed_area,
+)
+from archivey.internal.diagnostic_contexts import (
+    RegionSkippedContext,
+    SalvageScanContext,
 )
 from archivey.types import CompressionAlgorithm, Verification
 from tests.conftest import requires, run_7z

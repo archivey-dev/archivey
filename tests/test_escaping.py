@@ -16,12 +16,9 @@ from collections.abc import Callable
 import pytest
 
 from archivey import ArchiveReader
-from archivey.diagnostics import (
-    Diagnostic,
-    DiagnosticCode,
-    MemberNameControlsContext,
-)
+from archivey.diagnostics import Diagnostic, DiagnosticCode
 from archivey.exceptions import ArchiveyError, ExtractionError, raw_message_of
+from archivey.internal.diagnostic_contexts import MemberNameControlsContext
 from archivey.terminal import escape_control_chars, quoted
 
 # Characters that must never survive into a terminal unescaped.

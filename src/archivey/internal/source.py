@@ -634,6 +634,18 @@ class ArchiveSource(ReadOnlyIOStream):
         )
 
     @classmethod
+    def for_temporary_file(
+        cls, path: Path, *, name: str | None, directory: BinaryIO
+    ) -> ArchiveSource:
+        """A source over ``path``, a copy archivey made of the caller's source, under
+        the ``name`` that source had. Closing it closes its own handle on the file, then
+        ``directory``, which removes the file."""
+        source = cls.for_path(path)
+        source._name = name
+        source._owned_beneath = directory
+        return source
+
+    @classmethod
     def for_stream(
         cls, stream: BinaryIO, *, pipe: bool = False, length: int | None = None
     ) -> ArchiveSource:

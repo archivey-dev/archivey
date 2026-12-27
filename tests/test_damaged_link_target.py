@@ -26,7 +26,7 @@ import pytest
 
 from archivey import open_archive
 from archivey.config import ArchiveyConfig
-from archivey.diagnostics import DiagnosticCode, DiagnosticPolicy, SymlinkTargetContext
+from archivey.diagnostics import DiagnosticCode, DiagnosticPolicy
 from archivey.exceptions import (
     DiagnosticRaisedError,
     PackageNotInstalledError,
@@ -34,6 +34,7 @@ from archivey.exceptions import (
     UnsupportedFeatureError,
 )
 from archivey.internal.base_reader import BaseArchiveReader
+from archivey.internal.diagnostic_contexts import SymlinkTargetContext
 from archivey.internal.streams import codecs as codecs_module, crypto as crypto_module
 from archivey.reader import ArchiveReader
 from archivey.types import ExtractionStatus, MemberType

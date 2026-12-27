@@ -22,7 +22,6 @@ from pathlib import Path
 import pytest
 
 from archivey import ArchiveyConfig, DiagnosticCode, DiagnosticPolicy, open_archive
-from archivey.diagnostics import MemberHeaderRecordContext
 from archivey.exceptions import (
     ArchiveyError,
     CorruptionError,
@@ -33,6 +32,7 @@ from archivey.internal.backends.rar import unrar as rar_unrar
 from archivey.internal.backends.rar.headers import _MAX_DAMAGED_SERVICE_HEADERS
 from archivey.internal.backends.rar.parser import parse_rar_archive
 from archivey.internal.backends.rar.rar5 import _MAX_SKIPPED_HEADER_RECORDS, load_vint
+from archivey.internal.diagnostic_contexts import MemberHeaderRecordContext
 from archivey.internal.streams import verify
 from archivey.types import HashAlgorithm, MemberType
 from tests.atheris_fuzz.crc_fixup import fixup_rar_header_crcs

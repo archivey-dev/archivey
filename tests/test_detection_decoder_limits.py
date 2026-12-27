@@ -33,13 +33,13 @@ from archivey.config import DecoderLimits
 from archivey.detection_cost import TierSkip, TierSkipReason
 from archivey.diagnostics import (
     ARCHIVE_INTEGRITY_CODES,
-    DetectionDecoderLimitContext,
     Diagnostic,
     DiagnosticCode,
     DiagnosticSummary,
 )
 from archivey.exceptions import DiagnosticRaisedError, ResourceLimitError
 from archivey.internal.detection import probe_config
+from archivey.internal.diagnostic_contexts import DetectionDecoderLimitContext
 from archivey.types import ContainerFormat, StreamFormat
 from tests.conftest import requires, requires_zstd, zstd_backend
 from tests.streams_util import lzma_alone_with_filter

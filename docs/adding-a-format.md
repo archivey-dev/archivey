@@ -174,7 +174,7 @@ come from six modules:
 | `archivey` | `ArchiveFormat`, `ArchiveMember`, `ArchiveyConfig`, `FormatPolicy`, `MemberType` |
 | `archivey.types` | `CompressionAlgorithm`, `CompressionMethod`, `ContainerFormat`, `CreateSystem`, `ExtraKey`, `HashAlgorithm`, `MissingComponent`, `StreamFormat` |
 | `archivey.cost` | `ListingCost`, `StreamCapability` |
-| `archivey.diagnostics` | `DiagnosticCode`, and the context type of each code, such as `ArchiveEofContext` |
+| `archivey.diagnostics` | `DiagnosticCode` |
 | `archivey.detection` | `DetectionConfidence` |
 | `archivey.exceptions` | Every exception, such as `CorruptionError`, `TruncatedError` and `StreamNotSeekableError` |
 
@@ -1136,15 +1136,16 @@ included. archivey refuses the calls itself, so a reader needs no check of its o
 Some damage is worth telling the caller about without refusing the archive: a date that
 is not a date, a header field that had to be skipped, bytes after the end of the
 archive. Report it with `ReaderContext.report()`, using one of archivey's own diagnostic
-codes and the context type that code takes. For bytes after the end, when the format
-says where the archive ends, `ReaderSource.first_nonzero(end)` gives the position of the
-first byte at or after `end` that is not zero padding (subtract `end` for the padding's
-length), looking at most `archivey.formats.DEFAULT_TRAILING_SCAN` bytes (1 MiB), as
+codes and the context type that code takes, which `archivey.formats` exports. For bytes after the
+end, when the format says where the archive ends, `ReaderSource.first_nonzero(end)` gives the
+position of the first byte at or after `end` that is not zero padding (subtract `end` for the
+padding's length), looking at most `archivey.formats.DEFAULT_TRAILING_SCAN` bytes (1 MiB), as
 archivey's own readers look. Report a hit as `ARCHIVE_TRAILING_DATA`, whose context is an
 `ArchiveEofContext`:
 
 ```python
-from archivey.diagnostics import ArchiveEofContext, DiagnosticCode
+from archivey.diagnostics import DiagnosticCode
+from archivey.formats import ArchiveEofContext
 
 hit = self._source.first_nonzero(end)
 if hit is not None:
@@ -1164,7 +1165,8 @@ if hit is not None:
 A report about one member, here a date that isn't one:
 
 ```python
-from archivey.diagnostics import DiagnosticCode, MemberTimestampContext
+from archivey.diagnostics import DiagnosticCode
+from archivey.formats import MemberTimestampContext
 
 self._context.report(
     DiagnosticCode.MEMBER_TIMESTAMP_INVALID,
@@ -2104,9 +2106,10 @@ raises the major version, so a package that works keeps working until then.
 Ask for the lowest version that has what you use. `"1.0"` is archivey 0.7.0. `"1.1"` is
 archivey 0.8.0, and is for a package that uses one of these: a `refines` check's `inflate`,
 `ReaderContext.inflate()`, `ReaderSource.file_offset()`, `first_nonzero(archive_end=)`,
-`ForwardStream.take_watched()`, or `CodecHandler.checks_before_output`. `"1.2"` is also
-archivey 0.8.0, and is for a package that uses `ReadStream`, `WrapperStream`,
-`decoder_stream()`, `read_at_stream()`, `prefixed_stream()` or `resolve_seek()`.
+`ForwardStream.take_watched()`, `CodecHandler.checks_before_output`, or, imported from
+`archivey.formats`, a diagnostic's context class or `raw_name_to_base64`. `"1.2"` is also archivey
+0.8.0, and is for a package that uses `ReadStream`, `WrapperStream`, `decoder_stream()`,
+`read_at_stream()`, `prefixed_stream()` or `resolve_seek()`.
 
 The other keys of a format are optional:
 

@@ -30,17 +30,17 @@ from archivey import (
 )
 from archivey.config import ListingLimits, SalvageLimits
 from archivey.cost import AccessCost, ListingCost
-from archivey.diagnostics import (
-    Diagnostic,
-    RegionSkippedContext,
-    SalvageScanContext,
-    SalvageUnavailableContext,
-)
+from archivey.diagnostics import Diagnostic
 from archivey.exceptions import (
     ArchiveyError,
     CorruptionError,
     FormatDetectionError,
     ResourceLimitError,
+)
+from archivey.internal.diagnostic_contexts import (
+    RegionSkippedContext,
+    SalvageScanContext,
+    SalvageUnavailableContext,
 )
 from archivey.internal.streams.codecs.bzip2_blocks import BLOCK_MAGIC, find_markers
 from archivey.types import MemberType, Verification

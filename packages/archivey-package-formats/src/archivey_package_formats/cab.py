@@ -46,11 +46,7 @@ from collections.abc import Iterable, Iterator, Sequence
 from contextlib import suppress
 from typing import TYPE_CHECKING, NamedTuple
 
-from archivey.diagnostics import (
-    ArchiveEofContext,
-    DiagnosticCode,
-    UnexpectedNameDuplicateContext,
-)
+from archivey.diagnostics import DiagnosticCode
 from archivey.exceptions import (
     ArchiveyError,
     CorruptionError,
@@ -60,6 +56,7 @@ from archivey.exceptions import (
 )
 from archivey.formats import (
     DEFAULT_TRAILING_SCAN,
+    ArchiveEofContext,
     IndexedFormatHandler,
     IndexedReader,
     Magic,
@@ -69,6 +66,7 @@ from archivey.formats import (
     ReaderContext,
     ReaderSource,
     ReadStream,
+    UnexpectedNameDuplicateContext,
 )
 from archivey.speedups import LzxDecompressor, LzxFactory
 from archivey.terminal import quoted
