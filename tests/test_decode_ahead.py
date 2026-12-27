@@ -35,6 +35,7 @@ from archivey.internal.streams.callers_source import mark_source_read
 from archivey.internal.streams.codecs import lzma2_restarts, rapidgzip_select
 from archivey.internal.streams.decode_ahead import (
     AheadFailed,
+    AheadKey,
     AheadStream,
     AheadUnit,
     DecodeAhead,
@@ -874,7 +875,7 @@ def _deflate(data: bytes) -> bytes:
 
 
 def _unit(
-    key: object, data: bytes, *, packed: bytes | None = None, size: int | None = None
+    key: AheadKey, data: bytes, *, packed: bytes | None = None, size: int | None = None
 ) -> AheadUnit:
     raw = _deflate(data) if packed is None else packed
     return AheadUnit(
@@ -886,7 +887,7 @@ def _unit(
     )
 
 
-def _drain(ahead: DecodeAhead, key: object, n: int = 100_000) -> bytes:
+def _drain(ahead: DecodeAhead, key: AheadKey, n: int = 100_000) -> bytes:
     return b"".join(iter(lambda: ahead.read(key, n), b""))
 
 

@@ -57,6 +57,12 @@ class AheadFailed(Exception):
     caller of archivey."""
 
 
+class AheadKey(Protocol):
+    """What names a unit, such as a tuple of ints: keys have an order."""
+
+    def __lt__(self, other: Any, /) -> bool: ...
+
+
 class AheadDecompressor(Protocol):
     """What ``lzma.LZMADecompressor`` offers."""
 
@@ -104,7 +110,7 @@ class AheadUnit:
     ``packed_start`` is where its packed bytes start in what the decoder without threads
     reads (:class:`SerialSource`)."""
 
-    key: Any
+    key: AheadKey
     open_packed: Callable[[], BinaryIO]
     packed_size: int
     size: int
@@ -169,7 +175,7 @@ class DecodeAhead:
 
     # The pass's thread ------------------------------------------------------------
 
-    def read(self, key: Any, n: int) -> bytes:
+    def read(self, key: AheadKey, n: int) -> bytes:
         """At most ``n`` bytes of the unit ``key``, or ``b""`` at its end.
 
         Units before it are dropped. Raises :class:`AheadFailed` once every byte decoded
@@ -202,7 +208,9 @@ class DecodeAhead:
                 ):
                     self._ready.wait()
 
-    def take_source_errors(self, keys: Iterable[object]) -> list[tuple[int, Exception]]:
+    def take_source_errors(
+        self, keys: Iterable[AheadKey]
+    ) -> list[tuple[int, Exception]]:
         """The errors of the source kept for the units ``keys``, the first of which is
         the one being read, for a caller that decodes them itself from here. Each comes
         with the start of the read that raised it, in that caller's packed bytes."""
@@ -240,7 +248,7 @@ class DecodeAhead:
                 active = self._window.popleft()
             self._release(active)
 
-    def _reach(self, key: Any) -> _Active:
+    def _reach(self, key: AheadKey) -> _Active:
         window = self._window
         while window and window[0].unit.key < key:
             self._pass_first()
@@ -510,8 +518,8 @@ class AheadStream(ReadOnlyIOStream):
     ``serial`` decodes all these bytes without threads. It is opened with the stream, so
     that everything an open checks or raises is done there. It is read from the position
     reached to the end, once a unit fails or the units are used up with more bytes to
-    come. Owned, and closed here.
-    ``source`` is what it reads, where the errors kept for units go then.
+    come. Owned, and closed here. ``source`` is what it reads, where the errors kept for
+    units go then.
 
     ``read(n)`` is full-count, as ``ArchiveStream`` requires of its inner stream. A read
     that raises keeps the bytes it had, for a retry with a smaller ``n``.
@@ -520,7 +528,7 @@ class AheadStream(ReadOnlyIOStream):
     def __init__(
         self,
         ahead: DecodeAhead,
-        keys: Iterable[object],
+        keys: Iterable[AheadKey],
         serial: BinaryIO,
         source: SerialSource | None = None,
         *,
