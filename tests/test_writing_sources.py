@@ -263,6 +263,31 @@ def test_the_archive_does_not_pack_itself(tree: Path, fmt: str, exists: bool) ->
     assert "out" not in "".join(_read(path.read_bytes()))
 
 
+@pytest.mark.parametrize("on_problem", ["stop", "continue"])
+def test_a_named_file_is_not_replaced_by_its_own_archive(
+    on_problem: Any, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.chdir(tmp_path)
+    notes = tmp_path / "notes.zip"
+    notes.write_bytes(b"mine")
+    for path in ("notes.zip", "./notes.zip", notes):
+        with (
+            pytest.raises(ArchiveyUsageError, match="would be lost"),
+            create_archive("notes.zip", overwrite="replace") as archive,
+        ):
+            archive.add_bytes("a", b"a")
+            archive.add_path(path, on_problem=on_problem)
+        assert notes.read_bytes() == b"mine"
+    # Not when the caller's own filter leaves it out.
+    with create_archive(notes, overwrite="replace") as archive:
+        archive.add_path(notes, filter=lambda member: None)
+    assert _read(notes.read_bytes()) == {}
+    # A stream's file is empty before the archive starts, so nothing is left to lose.
+    with notes.open("wb") as raw, create_archive(raw, "zip") as archive:
+        archive.add_path(notes)
+    assert set(_skipped(archive)) == {"notes.zip"}
+
+
 @posix
 @pytest.mark.parametrize("fmt", ["tar", "zip"])
 @pytest.mark.parametrize("from_reader", [False, True])

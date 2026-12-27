@@ -581,7 +581,8 @@ class ArchiveWriter:
         not end in ``/``. A second name of the same file becomes a hard link in a TAR,
         and a second copy in a ZIP. The archive being written is left out when it is
         inside the folder, and so is a socket, a pipe or a device that the format has no
-        entry for; ``diagnostics`` lists both.
+        entry for; ``diagnostics`` lists both. A ``path`` that is itself the file the
+        archive replaces is refused, because its contents would be lost.
 
         ``filter`` gets each member, named as in the archive, and returns it, a changed
         copy, or ``None`` to leave it out. A folder left out is not entered.
@@ -632,7 +633,12 @@ class ArchiveWriter:
         transfer = self._transfer(call, filter, go_on, names_from_archive=False)
         with self._collector.inside(self._scope):
             if member is not None:
-                self._put_file(reader, transfer, member, base)
+                # A stream's file has lost its old contents already.
+                replaces = self._writer.output.destination.vanishes
+                self._put_file(
+                    *(reader, transfer, member, base),
+                    refuse_own=source if replaces else "",
+                )
                 return
             assert root is not None
             if base:
@@ -653,16 +659,30 @@ class ArchiveWriter:
                     reader.left_out.add(member.name)
 
     def _put_file(
-        self, reader: DiskReader, transfer: Transfer, member: ArchiveMember, name: str
+        self,
+        reader: DiskReader,
+        transfer: Transfer,
+        member: ArchiveMember,
+        name: str,
+        *,
+        refuse_own: str = "",
     ) -> bool:
-        """Returns whether the filter kept it."""
+        """Returns whether the filter kept it. ``refuse_own`` is the path to refuse when
+        it is the output itself, which is left out otherwise."""
         named = _named(member, name)
-        if self._is_own_output(reader, member):
+        own = self._is_own_output(reader, member)
+        if own and not refuse_own:
             self._report_own_output(named)
             return True
         kept = transfer.choose(named)
         if kept is None:
             return False
+        if own:
+            raise _UsageValueError(
+                f"add_path() got {quoted(refuse_own)}, which is the file that the new "
+                f"archive replaces. Its contents would be lost. Leave it out, or write "
+                f"the archive under another name."
+            )
 
         def grown(size: int) -> None:
             with self._collector.inside(self._scope):
