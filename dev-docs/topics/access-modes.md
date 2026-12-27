@@ -1,8 +1,8 @@
 # Access modes, sources and cost
 
-**In one minute.** `open_archive()` reads in one of three ways. By default the caller
+**In one minute.** Archivey reads in one of three ways. By default the caller
 may read members in any order. `streaming=True` promises one pass from start to end over
-a source that can seek, and `pipe=True` reads the source once, as a pipe is read,
+a source that can seek, and `open_pipe()` reads the source once, as a pipe is read,
 whatever the object can do. The caller chooses, and archivey never changes the way
 because of the object it was given. `reader.cost` says what the archive will cost to
 read, and never allows or refuses anything. The guide's [pipes and
@@ -23,13 +23,13 @@ raise beside a running pass is with the rules for threads and passes.
 | Guarantee | Why |
 | --- | --- |
 | By default the source must be able to seek, and every method works, in any order, as often as wanted | Code tested on one format works on all of them |
-| With `streaming=True` or `pipe=True` there is one pass, on every format: `stream_members()`, iteration or `extract_all()`. A second one raises `ArchiveyUsageError`, also after a `break`. `members()`, `get()`, `open()` and `read()` raise from the start, even where an index would make them cheap | The caller asked to be stopped when their code would read an archive twice, and a test on a ZIP must catch what would be slow on a `.tar.gz` |
+| With `streaming=True` or `open_pipe()` there is one pass, on every format: `stream_members()`, iteration or `extract_all()`. A second one raises `ArchiveyUsageError`, also after a `break`. `members()`, `get()`, `open()` and `read()` raise from the start, even where an index would make them cheap | The caller asked to be stopped when their code would read an archive twice, and a test on a ZIP must catch what would be slow on a `.tar.gz` |
 | `streaming=True` gives the same members, metadata and errors as the default. The one difference is a TAR with a damaged header, where the pass looks ahead 4 MiB for the next header and the default has no limit | It is a promise about the calling code, and not another way to understand the archive |
-| **A source that cannot seek opens only with `pipe=True`.** Otherwise it raises `StreamNotSeekableError` before any member, and the message says what to do | A pipe gives less for some formats, so the caller chooses it. A socket passed by accident is found at once |
+| **A source that cannot seek opens only with `open_pipe()`.** Otherwise it raises `StreamNotSeekableError` before any member, and the message says what to do | A pipe gives less for some formats, so the caller chooses it. A socket passed by accident is found at once |
 | **Archivey never copies such a source to memory or disk behind the caller's back.** RAR is the one format that writes what it reads to a temporary place, bounded by `SpoolLimits` | A copy has no bound, and someone who streams a large file does so to avoid it |
-| With `pipe=True` the result depends on the bytes, the name and the arguments, and not on whether the object can seek. Archivey never seeks the object | Code meant for a pipe can be tested with a file |
+| With `open_pipe()` the result depends on the bytes, the name and the arguments, and not on whether the object can seek. Archivey never seeks the object | Code meant for a pipe can be tested with a file |
 | A format that cannot be read from a pipe says so, before it says that a package is missing | Installing the package would not help |
-| `pipe=True` refuses a directory and a set of volumes, and `concurrent_operations=True` goes with neither one-pass mode | One stream cannot carry them, and one pass cannot serve two readers |
+| `open_pipe()` refuses a directory and a set of volumes, does not take `concurrent_operations`, and `streaming=True` refuses it | One stream cannot carry them, and one pass cannot serve two readers |
 | `members_report()` works in every mode. On a one-pass reader it runs what is left of the pass and returns everything seen, or raises `ResourceLimitError` where the rest crosses a listing limit | It is the way to a full list after a loop that stopped early |
 | `members_report_if_available()` never reads anything and never uses up the pass. It returns the list when archivey already has one, and else `None` | A program can show a total when it is free |
 | Members from that call are the same objects that later calls return, and a link whose target is stored as member data is filled in on them later | A program can keep them |
@@ -70,7 +70,7 @@ name), so no backend repeats them. `detect_format` is outside it, except for an
 A `size` attribute that a caller's stream carries is a claim. It is used for reporting
 and by detection, and bounds no read.
 
-With `pipe=True` the wrapper goes on before anything measures the object, so a source
+With `open_pipe()` the wrapper goes on before anything measures the object, so a source
 that can seek has no path, no size and no volumes for the code behind it. Its name
 stays, and so do the change checks of an `OpenFile`.
 
@@ -111,7 +111,7 @@ result, since it happens before there is an archive.
 
 - **Two booleans, no "auto" mode** ([ADR
   0004](../decisions/0004-streaming-bool-not-intent-enum.md); `pipe=` by the maintainer,
-  2026-11-21).
+  2026-11-21, moved to `open_pipe()` on 2026-12-22).
 - **No silent copy of a pipe** ([ADR
   0010](../decisions/0010-no-silent-buffer-nonseekable.md)).
 - **Seeking and parallel streams are switched on by name**

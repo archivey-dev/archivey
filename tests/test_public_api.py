@@ -77,6 +77,8 @@ def check(flag: bool) -> None:
     assert_type(archivey.open_archive("a.zip", streaming=False), ArchiveReader)
     assert_type(archivey.open_archive("a.zip", streaming=True), ForwardArchiveReader)
     assert_type(archivey.open_archive("a.zip", streaming=flag), ForwardArchiveReader)
+    assert_type(archivey.open_pipe("a.zip"), ForwardArchiveReader)
+    # Deprecated in 0.7.0; goes in 0.8.0.
     assert_type(archivey.open_archive("a.zip", pipe=False), ArchiveReader)
     assert_type(
         archivey.open_archive("a.zip", streaming=False, pipe=False), ArchiveReader
@@ -453,9 +455,9 @@ def test_niche_names_live_only_in_their_submodule() -> None:
     )
     assert unlisted == []
     contexts = [name for name in archivey.diagnostics.__all__ if is_payload(name)]
-    # The 40 payload classes the module defines; update the count when one is added
+    # The 41 payload classes the module defines; update the count when one is added
     # or removed, so the loop below cannot pass on a shrunken list.
-    assert len(contexts) == 40, contexts
+    assert len(contexts) == 41, contexts
     gates = [
         "INDEXED_BZIP2_AUTO_MIN_COMPRESSED_SIZE",
         "RAPIDGZIP_AUTO_MIN_COMPRESSED_SIZE",

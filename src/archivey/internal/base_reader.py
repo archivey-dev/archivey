@@ -60,6 +60,7 @@ from __future__ import annotations
 
 import contextlib
 import functools
+import io
 import logging
 import sys
 import threading
@@ -169,6 +170,7 @@ from archivey.exceptions import (
 )
 from archivey.internal.arg_checks import (
     check_bool,
+    check_byte_cap,
     check_callable,
     check_dest,
     check_extraction_limits,
@@ -347,6 +349,10 @@ Listing and a data pass leave the link targetless and report it
 raises the error itself. ``EncryptionError`` is not here: the backends catch it where
 they read and report it with its own reason.
 """
+
+_CAPPED_READ_CHUNK = 1 << 20
+"""How much one step of ``read(max_bytes=)`` asks a member stream for, so that a large
+cap does not make a decoder allocate a buffer of that size."""
 
 MAX_LINK_TARGET_BYTES = 4096
 """Longest symlink target, in stored bytes, that a reader accepts from member data.
@@ -842,7 +848,7 @@ class ReadBackend(ABC):
     READ_IMPLEMENTED: bool = True
     # The ``UnsupportedFeatureError`` text when ``READ_IMPLEMENTED`` is false.
     UNSUPPORTED_MESSAGE: str | None = None
-    # Whether open_archive(pipe=True) may open a NON-SEEKABLE source: true for,
+    # Whether open_pipe() may open a NON-SEEKABLE source: true for,
     # among others, TAR, ZIP (by its local headers) and the single-file codecs; false
     # for, among others, ISO and 7z. Each backend with it false says why in
     # NON_SEEKABLE_REASON. Random access (streaming=False) always requires a seekable
@@ -6446,8 +6452,12 @@ class BaseArchiveReader(ArchiveReader):
         return self._open_member_handle(current)
 
     @override
-    def read(self, member: str | ArchiveMember) -> bytes:
-        """Read member data as bytes."""
+    def read(
+        self, member: str | ArchiveMember, *, max_bytes: int | None = None
+    ) -> bytes:
+        """Read member data as bytes, raising when it is over ``max_bytes``."""
+        if max_bytes is not None:
+            check_byte_cap(max_bytes, call="read(max_bytes=)")
         f = self.open(member)
         # Not ``with``: a stream of a reader closed since the open is closed, and
         # ``IOBase.__enter__`` would raise its closed-file error first.
@@ -6456,6 +6466,8 @@ class BaseArchiveReader(ArchiveReader):
             # reader's closed error naming read(), not the closed-file ValueError,
             # also once the shutdown has closed the stream (below).
             f._checkpoint = partial(self._state.check_open, "read()")
+            if max_bytes is not None:
+                return self._read_capped(f, member, max_bytes)
             # One completing read, not bounded chunks: a codec may decide where the
             # member ends only on the read that completes it (the zlib accelerator
             # hands a second concatenated stream to the standard library there, and a
@@ -6478,6 +6490,43 @@ class BaseArchiveReader(ArchiveReader):
             raise
         finally:
             f.close()
+
+    def _read_capped(
+        self, f: ArchiveStreamImpl, member: str | ArchiveMember, max_bytes: int
+    ) -> bytes:
+        """The rest of ``f``, or :class:`ResourceLimitError` when it is over ``max_bytes``.
+
+        Reads bounded chunks to the end of the stream, whatever size is recorded: a
+        recorded size may be wrong, and asking for one byte past the cap is what tells a
+        member of exactly ``max_bytes`` from a larger one. The zlib accelerator, which
+        settles where the member ends only on a completing read, accepts what bounded
+        reads took past it, as it does for a caller of ``open()``. The read that finds
+        the end also raises an error kept under ``PartialDataRecovery.ALL``.
+        """
+        name = member if isinstance(member, str) else member.name
+        size = f.size
+        if size is not None and size > max_bytes:
+            raise self._over_cap(name, max_bytes, f"it holds {size} bytes")
+        # ``getvalue`` hands over the buffer without a copy, so the peak stays near the
+        # cap; joining a list of chunks would hold the data twice.
+        data = io.BytesIO()
+        total = 0
+        while chunk := f.read(min(max_bytes + 1 - total, _CAPPED_READ_CHUNK)):
+            total += len(chunk)
+            if total > max_bytes:
+                raise self._over_cap(name, max_bytes, "its data goes on past that")
+            data.write(chunk)
+        self._state.check_open("read()")
+        return data.getvalue()
+
+    def _over_cap(self, name: str, max_bytes: int, why: str) -> ResourceLimitError:
+        return ResourceLimitError(
+            f"Member is over max_bytes={max_bytes} of this read() call: {why}. Pass a "
+            f"larger max_bytes, or read it in pieces with open().",
+            source_format=self._format,
+            archive_name=self._archive_name,
+            member_name=name,
+        )
 
     # --- Public API: verify_all() and checks that span members ------------------------
 

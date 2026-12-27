@@ -167,9 +167,9 @@ class _ZlibAdlerCheckStream(_EndCheckStream):
     the end of the first stream (:class:`_ZlibFirstStreamEnds`): a completing
     ``read()`` returns only the bytes before it, and a seek to the end lands there, as
     with the accelerator off. The cases that reach the end that way are a completing
-    ``read()``, which the readers' ``read`` of a whole member uses, and a seek past the
-    frontier. A layer above that makes a completing ``read()`` in bounded steps, as the
-    ratio check does, says so (:meth:`hold_output`), and gets the same end. A reader
+    ``read()``, which the readers' ``read`` without ``max_bytes`` uses, and a seek past
+    the frontier. A layer above that makes a completing ``read()`` in bounded steps, as
+    the ratio check does, says so (:meth:`hold_output`), and gets the same end. A reader
     that took the rest in bounded reads of its own already has bytes from past
     the first stream when the end shows up, which cannot be taken back; there the decode
     goes on, one zlib stream after another, until it has as many bytes as rapidgzip

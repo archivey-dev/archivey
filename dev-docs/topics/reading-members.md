@@ -29,7 +29,7 @@ this page describes how it works today and may change.
 | --- | --- |
 | **An argument that says something about the archive is refused when it cannot be true. One that offers something is not.** `format=` for a directory, or `DIRECTORY` for a file, raises `ArchiveyUsageError`. A `password=` that the format has no use for is reported as a diagnostic, and a password function not even that | Overruling "this is a ZIP" would give the caller another tree than the one they asked for. One list of passwords can serve a folder of archives |
 | A `format=` skips detection. The same archive is read whether its format was named or found, for a self-extracting archive too, under the default detection budget | What an archive holds must not depend on how it was opened |
-| A type checker sees the access mode: `streaming=True` or `pipe=True` gives a `ForwardArchiveReader`, which has no `members()`, `get()`, `open()` or `read()`. At run time every reader is an `ArchiveReader`, and those four raise | The mistake shows in the editor. The two classes are not for `isinstance` |
+| A type checker sees the access mode: `streaming=True` or `open_pipe()` gives a `ForwardArchiveReader`, which has no `members()`, `get()`, `open()` or `read()`. At run time every reader is an `ArchiveReader`, and those four raise | The mistake shows in the editor. The two classes are not for `isinstance` |
 | A file object that the caller passes in is never closed by archivey. When the caller closes it too early, the next read raises `ArchiveyUsageError` | It is the caller's. Damage would be a wrong answer |
 | A reader keeps the `config=` it was opened with. The one setting that a call can replace is `extract_all(limits=)` | A limit cannot change under a listing that was already checked against it |
 
@@ -64,7 +64,7 @@ this page describes how it works today and may change.
 | **Damage that the format can detect in one member's data raises from that member**: from its stream, or from `open()` in a solid block. The pass goes on, and gives the members after it.  In a solid block they fail too, each from its own read, and the next block reads. Only damage to the archive's structure ends a pass. A format with no checksum on member data (TAR, ISO, ar) hands out damaged bytes without an error | One bad sector should cost one file. The caller learns which |
 | A stream from `stream_members()` lives until the pass moves on, and cannot seek, on any format | It would work on some formats only |
 | With `seekable_members=True` every stream from `open()` can seek, back too. It may decode again to do so | `reader.cost` tells the price, and code tested on one format works on all |
-| `read()` returns all of a member or raises. It has no limit of its own on the size beyond the [ratio](limits.md) | It is for members the caller trusts to fit in memory |
+| `read()` returns all of a member or raises, never part of it. `max_bytes=` is the caller's cap: a member over it raises `ResourceLimitError`, before any decoding when its size is recorded, and at the first byte past the cap otherwise. Without it only the [ratio](limits.md) holds the read | Cut data that looks whole is worse than an error. No default cap: `read()` would fail on ordinary large files |
 | A folder without data, a device and an anti-item raise `ArchiveyUsageError` from `open()`, with the kind in `refused_member_type` | Empty bytes would say that the file is empty |
 | A stream's `name` is its member's name, and `open_stream()`'s stream has none | Detection uses it when the stream is opened as an archive |
 

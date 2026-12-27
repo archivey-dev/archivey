@@ -13,7 +13,7 @@ keep the status; this page states the behaviour and links the row.
 | --- | --- |
 | Read | Yes, with archivey's own header parser and walker (`internal/backends/tar/parser.py`), in random access and with `streaming=True`. It reads the source for a plain tar and archivey's own decompressor for a compressed one |
 | Write | **Not shipped**, for any format ([writing design](../investigations/archive-writing-design.md)) |
-| Source | Seekable for random access. Any source, a pipe included, with `pipe=True` |
+| Source | Seekable for random access. Any source, a pipe included, with `open_pipe()` |
 | Listing cost | `REQUIRES_SCANNING` for a plain tar, `REQUIRES_DECOMPRESSION` for a compressed one |
 | Access cost | `DIRECT` for a plain tar. `SOLID` for a compressed one, with `is_solid=True` and `solid_block_count=1` |
 | Stream capability | `SEEKABLE` or `FORWARD_ONLY`, taken from the source |
@@ -115,8 +115,8 @@ the first header to the end, and each header's `size` field is the only way to f
 next one. Everything about cost follows. Nobody knows how many members there are until the
 walk ends, so `member_count` is `None` and `members_report_if_available()` returns `None`
 before a pass. A plain tar's member data sits at a fixed offset once the walk has found
-it, so random opens are `DIRECT`. The walk works forward-only, so `pipe=True` works on a
-pipe and hands out each member as its header goes past. A hardlink names an earlier
+it, so random opens are `DIRECT`. The walk works forward-only, so `open_pipe()` works on
+a pipe and hands out each member as its header goes past. A hardlink names an earlier
 member, so unfiltered extraction resolves every hardlink in one pass. Appending
 (`tar -r`, `tar -u`) adds a later member with the same name rather than editing the old
 one, so duplicate names are ordinary and the last one is current.
@@ -731,8 +731,10 @@ with every case's result under each policy.
   the byte that ends it. For a size that is bytes other than NULs and blanks after the
   digits; for a name field (`prefix` only under the ustar magic, the one that joins
   it) it is any byte after the first NUL, the NUL padding aside, a blank included,
-  since a blank is a byte of a name. They are ignored, as GNU tar ignores them. A size
-  field of `000000 1000` is 0 to GNU tar and 512 to a reader that skips the blank,
+  since a blank is a byte of a name. They are ignored, as GNU tar ignores them. Two
+  times in the last 24 bytes of `prefix` are not a tail (`_STAR_TIMES`): star stores the
+  access and change times there, and so does node-tar, which packs npm's packages. A
+  size field of `000000 1000` is 0 to GNU tar and 512 to a reader that skips the blank,
   which then reads the next header as data (tar-minefield F12, N14); in an extended
   header that reader also reads other records or another long name. The walk checks
   the member fields inline for every member and calls `_field_tails` only when that
@@ -752,13 +754,16 @@ with every case's result under each policy.
   than `00` or NULs (`_USTAR_VERSIONS`; some Java archivers write NULs). GNU tar reads
   it as ustar and joins the prefix; a reader that takes it as v7 drops the prefix
   (tar-minefield F11).
-- `newline_in_value` (field: the PAX keyword): a value holding a newline, outside
+- `newline_in_value` (field: the PAX keyword): a value holding a newline and then text
+  that looks like a record, `12 size=512` (`_RECORD_AFTER_NEWLINE`), outside
   `_NEWLINE_ALLOWED_PREFIXES` (`SCHILY.xattr.`, `LIBARCHIVE.xattr.`, `SCHILY.acl.`,
-  whose values are arbitrary bytes or lines). Records are framed by their length, so
-  the newline is a byte of the value, as POSIX and GNU tar read it; a reader that
-  splits records on lines reads another record, a `path` or a `size`, even from a
-  `comment` (tar-minefield F13, F28). A newline in the keyword is reported too, whatever
-  the keyword: it is the same smuggled record one byte earlier (`k\n12 size=512`).
+  whose values are arbitrary bytes or lines). A newline with no such text after it is
+  not reported: GNU tar 1.35 `--format=pax` and `tarfile` write one for a file whose
+  name holds it (measured 2026-12-27). Records are framed by their length, so the
+  newline is a byte of the value, as POSIX and GNU tar read it; a reader that splits
+  records on lines reads another record, a `path` or a `size`, even from a `comment`
+  (tar-minefield F13, F28). A newline in the keyword is reported too, whatever the
+  keyword: it is the same smuggled record one byte earlier (`k\n12 size=512`).
 
 An empty value is not reported for `uname`, `gname` or `linkpath`, where
 it is stored: an empty `uname` or `linkpath` is how a writer clears a global value
