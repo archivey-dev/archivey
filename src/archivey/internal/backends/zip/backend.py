@@ -91,7 +91,8 @@ class ZipReadBackend(ReadBackend):
         reader_cls: type[ZipReader] = ZipReader
         if not source.seekable():
             # Only open_pipe() gets here with such a source (open_archive refuses
-            # one in every other mode). Imported here: that module builds on this one.
+            # one in every other mode). Imported here, as the reader is above: only a
+            # pipe needs it.
             from archivey.internal.backends.zip.forward_reader import (
                 ZipForwardReader,
             )

@@ -49,6 +49,8 @@ class RarReadBackend(ReadBackend):
         ".rar": ArchiveFormat.RAR,
         ".cbr": ArchiveFormat.RAR,
     }
+    # ``headers.RAR5_ID`` and ``RAR_ID``, written out so that the registry's first use
+    # does not import the header parser.
     MAGIC: tuple[MagicSignature, ...] = (
         MagicSignature(0, b"Rar!\x1a\x07\x01\x00", ArchiveFormat.RAR),
         MagicSignature(0, b"Rar!\x1a\x07\x00", ArchiveFormat.RAR),
@@ -106,7 +108,8 @@ class RarReadBackend(ReadBackend):
         reader_cls: type[RarReader] = RarReader
         if not source.seekable():
             # Only open_pipe() gets here with such a source (open_archive refuses
-            # one in every other mode). Imported here: that module builds on this one.
+            # one in every other mode). Imported here, as the reader is above: only a
+            # pipe needs it.
             from archivey.internal.backends.rar.forward_reader import (
                 RarForwardReader,
             )

@@ -18,6 +18,8 @@ from typing import Any, cast
 
 import pytest
 
+from archivey.internal.backends.rar.backend import RarReadBackend
+from archivey.internal.backends.rar.headers import RAR5_ID, RAR_ID
 from archivey.internal.format_table import CORE_FORMATS, HandlerEntry
 from tests.conftest import requires
 from tests.iso_minimal import minimal_iso
@@ -73,6 +75,12 @@ def _readers_loaded(loaded: set[str]) -> set[str]:
         for package in _READERS
         if any(m.startswith(f"{package}.") and m not in light for m in loaded)
     }
+
+
+def test_the_rar_signatures_are_the_header_parsers() -> None:
+    """``rar.backend`` writes them out, so that it does not import that module."""
+    signatures = [magic.magic for magic in RarReadBackend.MAGIC]
+    assert signatures == [RAR5_ID, RAR_ID]
 
 
 def test_opening_a_zip_imports_the_zip_reader_only(tmp_path: Path) -> None:
