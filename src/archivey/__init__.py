@@ -45,7 +45,7 @@
   ``KeyError``, a missing file ``FileNotFoundError``, and a mistake in the calling code
   ``ArchiveyUsageError``, which is not an ``ArchiveyError``.
 - Pass ``password=`` to ``open_archive()`` for an encrypted archive.
-- Pass ``pipe=True`` for a source that cannot seek, such as a pipe or a socket. The
+- ``open_pipe(source)`` opens a source that cannot seek, such as a pipe or a socket. The
   archive can then be read once, from start to end.
 
 The documentation is at https://archivey-dev.github.io/archivey/.
