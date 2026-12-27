@@ -1314,7 +1314,7 @@ class BaseArchiveReader(ArchiveReader):
         # How many members the walk has produced.
         self._walk_position: int = 0
         # The backend's generator, while the walk is unfinished.
-        self._walk: Iterator[ArchiveMember] | None = None
+        self._walk: Iterator[ArchiveMember | list[ArchiveMember]] | None = None
         # Set when the walk ends, cleanly or on terminal damage.
         self._walk_done: bool = False
         # The index-only report, published once when an upfront walk ends
@@ -1365,6 +1365,8 @@ class BaseArchiveReader(ArchiveReader):
         # replays those positions onto the same objects, with their diagnostics already
         # emitted and attached. A streaming walk keeps neither.
         self._walk_built: list[ArchiveMember] = []
+        # The longest run of members the walk may yield at once: what this pull is for.
+        self._walk_run_length = 1
         self._walk_emits: dict[int, EmitLog] = {}
         # An unused log from a position that emitted nothing (``_pull_replayable``).
         self._spare_emit_log: EmitLog | None = None
@@ -1509,8 +1511,15 @@ class BaseArchiveReader(ArchiveReader):
     # --- Backend contract: the abstract hooks, and the optional _translate_exception --
 
     @abstractmethod
-    def _iter_members(self) -> Iterator[ArchiveMember]:
+    def _iter_members(self) -> Iterator[ArchiveMember | list[ArchiveMember]]:
         """Yield every member once, in archive order.
+
+        A backend with an index to read ahead in may yield a run of plain members as one
+        list, of at most ``_walk_run_length`` (read before each run), which costs less
+        per member. Plain means a file or directory about which the backend emits
+        nothing, building the run included, and that is current and no link. A run is
+        registered without :meth:`_register_member`, so a backend that overrides that
+        one must not yield runs.
 
         The base calls this once per reader for a walk that completes, and every listing
         method and pass reads what it yielded (see ``_pull_member``), so a member is typed
@@ -3125,10 +3134,12 @@ class BaseArchiveReader(ArchiveReader):
             return self._pull_members_locked(1)
 
     def _pull_members_locked(self, count: int) -> ArchiveMember | None:
-        """Pull up to ``count`` members (at least one), as ``_pull_member`` describes,
-        and return the last one pulled, or ``None`` once the walk has ended. One hook
-        call, one guard and one ``try`` cover them all: draining a listing of many small
-        members pulls each one through this loop, not through a call each. Called under
+        """Pull ``count`` members (at least one), or fewer when the walk ends, as
+        ``_pull_member`` describes, and return the last one pulled, or ``None`` once the
+        walk has ended. A run (``_iter_members``) that passes ``count`` is taken whole.
+        One hook call, one guard and one ``try`` cover them all: draining a listing of
+        many small members pulls each one through this loop, not through a call each.
+        Called under
         ``_walk_lock``."""
         assert count >= 1, count
         if self._walk_stop is not None:
@@ -3177,15 +3188,16 @@ class BaseArchiveReader(ArchiveReader):
             walk = self._walk
             streaming = self._streaming
             member: ArchiveMember | None = None
-            for _ in range(count):
-                position = self._walk_position
+            self._walk_run_length = count
+            end = self._walk_position + count
+            while (position := self._walk_position) < end:
                 try:
                     if streaming:
                         # A streaming walk is never started over (``_abandon_walk``
                         # poisons it), so it has nothing to replay and keeps no log.
-                        member = next(walk)
+                        pulled = next(walk)
                     else:
-                        member = self._pull_replayable(position)
+                        pulled = self._pull_replayable(position)
                 except StopIteration:
                     self._raise_source_change()
                     self._end_walk(None)
@@ -3199,10 +3211,16 @@ class BaseArchiveReader(ArchiveReader):
                     self._raise_source_change(exc)
                     self._end_walk(exc)
                     return None
-                self._register_member(position, member)
-                self._walk_position = position + 1
-                self._index_member_name(member)
-                self._listed.append(member)
+                run = pulled if isinstance(pulled, list) else (pulled,)
+                member = run[-1]
+                if len(run) > 1 and self._register_run(position, run):
+                    continue
+                for each in run:
+                    self._register_member(position, each)
+                    position += 1
+                    self._walk_position = position
+                    self._index_member_name(each)
+                    self._listed.append(each)
             return member
         except BaseException as exc:
             # A source the caller closed is their mistake, whichever backend's walk
@@ -3224,7 +3242,7 @@ class BaseArchiveReader(ArchiveReader):
             if listing_decode is not None:
                 listing_decode.leave(entered)
 
-    def _pull_replayable(self, position: int) -> ArchiveMember:
+    def _pull_replayable(self, position: int) -> ArchiveMember | list[ArchiveMember]:
         """Advance a random-access walk to ``position``, replaying what a failed one did.
 
         Each position's emits are logged while the backend types it. A walk started
@@ -3233,9 +3251,10 @@ class BaseArchiveReader(ArchiveReader):
         position the failed walk was part way through, so each finding is recorded
         once. Once the backend has built the member, the log keeps only its codes: the
         object built first is the one kept, and it carries its attachments itself. A
-        position that emitted nothing keeps no log. So until the walk ends it holds a
-        code per emit, bounded by the listing limits like the member list, and a
-        diagnostic only for the member being typed.
+        position that emitted nothing keeps no log. A run (:meth:`_iter_members`) comes
+        back as the members already built for its positions, then the new ones. So until
+        the walk ends it holds a code per emit, bounded by the listing limits like the
+        member list, and a diagnostic only for the member being typed.
         """
         assert self._walk is not None
         log = self._walk_emits.get(position)
@@ -3256,9 +3275,14 @@ class BaseArchiveReader(ArchiveReader):
                 self._spare_emit_log = log
         else:
             log.settle()
-        if position < len(self._walk_built):
-            return self._walk_built[position]
-        self._walk_built.append(member)
+        built = self._walk_built
+        if isinstance(member, list):
+            known = built[position : position + len(member)]
+            built.extend(member[len(known) :])
+            return known + member[len(known) :] if known else member
+        if position < len(built):
+            return built[position]
+        built.append(member)
         return member
 
     def _raise_source_change(self, cause: BaseException | None = None) -> None:
@@ -3938,6 +3962,42 @@ class BaseArchiveReader(ArchiveReader):
         ):
             member._link_target_unread = True
         self._listing_tracker.account_member(member)
+
+    def _register_run(self, position: int, run: Sequence[ArchiveMember]) -> bool:
+        """:meth:`_register_member` for the plain members of ``run``
+        (:meth:`_iter_members`), and their place in the listing and its index, at once.
+
+        ``False``, with nothing listed, when a member may need more than its identity:
+        a name listed already, one to report, a limit in reach, a nested listing, or
+        one started over. The caller then registers them one by one, so every report
+        and refusal comes from there, at the member it is about."""
+        if self._nested_depth or position < self._walk_presented:
+            return False
+        names = {member.name: member for member in run}
+        index = self._listed_by_name
+        text = "".join(names)
+        if (
+            len(names) != len(run)
+            or not text.isascii()
+            or "\0" in text
+            or not index.keys().isdisjoint(names)
+        ):
+            return False
+        # A file and a directory of one name (``_earlier_same_name``).
+        for name in names:
+            other = name[:-1] if name[-1:] == "/" else name + "/"
+            if other in index or other in names:
+                return False
+        if not self._listing_tracker.account_run(run):
+            return False
+        archive_id = self._archive_id
+        for member_id, member in enumerate(run, position):
+            member._member_id = member_id
+            member._archive_id = archive_id
+        index.update(names)
+        self._listed.extend(run)
+        self._walk_position = self._walk_presented = position + len(run)
+        return True
 
     def _earlier_same_name(self, member: ArchiveMember) -> ArchiveMember | None:
         """The latest member listed before ``member`` under its name, or under its
