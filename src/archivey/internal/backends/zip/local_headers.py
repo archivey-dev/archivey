@@ -208,14 +208,20 @@ class _DataBounds:
 
     def end_after(self, header_offset: int, index: int) -> int:
         """:meth:`end_for` for the entry at directory position ``index`` whose local
-        header the directory puts at ``header_offset``."""
+        header the directory puts at ``header_offset``.
+
+        A header at or past :meth:`last_end` has no room, whatever offsets another
+        entry lists above it: no member's data is there."""
         offset = _bound_offset(header_offset)
+        last_end = self.last_end(index)
+        if offset >= last_end:
+            return offset
         first = self._first_at.get(offset)
         if first is not None and first != index:
             return offset
         ordered = self._sorted
         above = bisect_right(ordered, offset)
-        return ordered[above] if above < len(ordered) else self.last_end(index)
+        return ordered[above] if above < len(ordered) else last_end
 
     def last_end(self, index: int) -> int:
         """The offset the local header of the member at position ``index`` is before,
