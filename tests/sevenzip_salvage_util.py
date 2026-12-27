@@ -96,6 +96,13 @@ def _coder(method: bytes, props: bytes) -> bytes:
     return bytes([len(method) | 0x20]) + method + _num(len(props)) + props
 
 
+def _with_second_stream(coder: bytes) -> bytes:
+    """``coder`` with 2 inputs and 2 outputs, and the bind pair input 1, output 1."""
+    method_end = 1 + (coder[0] & 0x0F)
+    head = bytes([coder[0] | 0x10]) + coder[1:method_end]
+    return head + _num(2) + _num(2) + coder[method_end:] + _num(1) + _num(1)
+
+
 def lzma2_stream(data: bytes, *, dict_size: int = _DICT) -> bytes:
     """A raw LZMA2 stream of ``data``: dictionary-reset first chunk, ``00`` end."""
     return lzma.compress(
@@ -183,12 +190,15 @@ def write_7z(
     block_size: int | None = None,
     crcs: bool = True,
     stored: Collection[str] = (),
+    odd_wiring: bool = False,
 ) -> bytes:
     """A 7z of ``files``, LZMA2, laid out as 7-Zip lays it out. ``empty`` names
     empty files listed after them, and ``mtime`` gives every member that time.
     ``block_size`` resets the dictionary every so many bytes, as 7-Zip's
     multi-threaded encoder does. Without ``crcs`` no member has a checksum.
-    The files in ``stored`` are not compressed; not with ``solid``."""
+    The files in ``stored`` are not compressed; not with ``solid``. ``odd_wiring``
+    gives each coder a second input and output, tied to each other, as no program
+    writes; not with ``solid``."""
     empty = empty or []
     names = list(files)
     groups = [names] if solid else [[name] for name in names]
@@ -201,6 +211,11 @@ def write_7z(
             packed.append(lzma2_blocks(data, block_size or len(data) or 1))
     coder = _coder(_LZMA2, _lzma2_props(_DICT))
     coders = [_COPY if group[0] in stored else coder for group in groups]
+    # A folder lists one size per output.
+    unpack_sizes = [sum(len(files[n]) for n in group) for group in groups]
+    if odd_wiring:
+        coders = [_with_second_stream(coder) for coder in coders]
+        unpack_sizes = [size for size in unpack_sizes for _ in range(2)]
     listed = names + empty
     name_blob = b"".join((n + "\0").encode("utf-16le") for n in listed)
     properties = b""
@@ -218,7 +233,7 @@ def write_7z(
             0,
             [len(p) for p in packed],
             coders,
-            [sum(len(files[n]) for n in group) for group in groups],
+            unpack_sizes,
             None,
             [[files[n] for n in group] for group in groups],
             crcs=crcs,

@@ -32,6 +32,7 @@ from archivey import (
 )
 from archivey.config import AcceleratorMode, DecoderLimits, PartialDataRecovery
 from archivey.exceptions import SourceChangedError
+from archivey.internal.backends.sevenzip.reader import SevenZipReader
 from archivey.internal.backends.zip import reader as zip_reader
 from archivey.internal.backends.zip.reader import ZipReader
 from archivey.internal.base_reader import BaseArchiveReader
@@ -75,6 +76,8 @@ def _without(m: pytest.MonkeyPatch) -> None:
     """Leave every member to the ordinary open."""
     m.setattr(BaseArchiveReader, "_SMALL_MEMBER_SIZE", -1)
     m.setattr(zip_reader, "SMALL_MEMBER_MAX", -1)
+    # 7z's own pass picks its stream by the folder, whatever the size limit.
+    m.setattr(SevenZipReader, "_is_one_step_folder", lambda self, index: False)
 
 
 def _served(m: pytest.MonkeyPatch) -> list[str]:
@@ -507,6 +510,20 @@ def test_a_7z_folder_of_several_files_is_left_to_the_ordinary_stream(
         assert [s.read() for _, s in ar.stream_members() if s] == list(_FILES.values())
         assert [ar.read(name) for name in _FILES] == list(_FILES.values())
     assert served == []
+
+
+@pytest.mark.parametrize("stored", [(), ("a",)], ids=["lzma2", "stored"])
+def test_a_7z_coder_with_two_outputs_is_refused_by_every_read(
+    stored: tuple[str, ...], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    data = write_7z(
+        {"a": b"hello"}, encode_header=False, stored=stored, odd_wiring=True
+    )
+    fast = _outcome(data)
+    assert "multi-output coders are not supported" in str(fast)
+    assert b"hello" not in fast
+    _without(monkeypatch)
+    assert fast == _outcome(data)
 
 
 def test_a_7z_dictionary_over_the_limit_is_refused_by_every_read(

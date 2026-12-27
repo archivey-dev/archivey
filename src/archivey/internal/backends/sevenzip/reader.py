@@ -2047,8 +2047,16 @@ class SevenZipReader(BaseArchiveReader):
                 return self._pass_member_stream(
                     member,
                     lambda member: self._folder_member_parts(
-                        folder.get(folder_index, member).open_member(
-                            0, _member_stream_size(member), lazy=True
+                        self._watch_unverified(
+                            self._watch_folder_end(
+                                folder.get(folder_index, member).open_member(
+                                    self._member_prefix(member),
+                                    _member_stream_size(member),
+                                    lazy=True,
+                                ),
+                                member,
+                            ),
+                            member,
                         ),
                         member,
                     ),
@@ -3347,6 +3355,9 @@ class SevenZipReader(BaseArchiveReader):
             len(members) == 1
             and members[0].is_file
             and len(folder.coders) == 1
+            # With one coder, a pair ties one of its own outputs to one of its own
+            # inputs: a coder of several outputs, which ``plan_folder`` refuses.
+            and not folder.bind_pairs
             and len(folder.packed_indices) == 1
             and lookup(folder.coders[0].method) in (METHOD_LZMA2, METHOD_COPY)
             and _member_crc(members[0]) is not None

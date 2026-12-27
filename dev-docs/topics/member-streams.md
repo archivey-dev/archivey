@@ -107,7 +107,8 @@ a decode limit does not use it either.
 
 Every stream of the default pass starts as a `SmallMemberStream`, whatever the format
 and the size. For a file the step cannot read, it becomes the ordinary stream on the
-first read.
+first read. 7z's own pass does so only for a file alone in a folder that the step can
+decode: the files of a solid folder share its decoder and get the ordinary stream.
 
 ZIP's `open()` uses the same read for a file of up to 64 KiB. There the bytes go into an
 ordinary stream, whose verifier checks the CRC-32. The limit is lower because a caller

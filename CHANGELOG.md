@@ -29,13 +29,13 @@ line. How to write the entry: see
 
 ### Performance
 
-- Files of up to 1 MiB of a ZIP, an uncompressed TAR, a folder, or a 7z that packs each
-  file on its own (`-ms=off`) are read in one step when a
-  program asks for the whole file, with the same checks as before. Reading 25,000 files
-  of under 1 KB one by one takes about a quarter of the time for a ZIP and half for a
-  TAR. For 5,000 such files it takes about a seventh for that 7z and a third for a
-  folder. Listing a ZIP takes a third less time, and half for one that the `zip` command
-  wrote.
+- Files of up to 1 MiB of a ZIP, an uncompressed TAR, a folder, or a 7z are read in one
+  step when a program asks for the whole file, with the same checks as before. In a 7z
+  that holds for a file packed on its own (`-ms=off`) by LZMA2 with no filter, as 7-Zip
+  packs files other than programs. Reading 25,000 files of under 1 KB one by one takes
+  about a quarter of the time for a ZIP and half for a TAR. For 5,000 such files it
+  takes about a seventh for that 7z and a third for a folder. Listing a ZIP takes a
+  third less time, and half for one that the `zip` command wrote.
 - Files of a `.tar.gz` opened out of order after a listing open faster without the
   `seekable` extra: a file of 256 KiB or less in about 1.5 ms instead of 2.5 to 4.5 ms.
   archivey now keeps its restart points at the starts of files. They take up to four
