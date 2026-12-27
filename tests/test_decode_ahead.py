@@ -316,13 +316,49 @@ def test_a_folder_the_pass_leaves_out_can_be_damaged(
             stream.read()
 
 
-class _StallsOnce(io.BytesIO):
-    """Raises once, at a read of compressed data that holds the byte ``at``."""
+@pytest.mark.parametrize("threads", [1, 3])
+def test_two_errors_of_the_source_in_one_folder_both_reach_the_caller(
+    threads: int,
+) -> None:
+    content = _content("x", 8 * _MIB)
+    data = write_7z({"x": content}, block_size=4 * _MIB)
+    # One in each of the two segments. The threads meet the second one early.
+    errors = [OSError("first"), OSError("second")]
+    second = _StallsOnce(data, int(len(data) * 0.7), errors[1])
+    source = _StallsOnce(data, int(len(data) * 0.45), errors[0], then=second)
+    raised: list[Exception] = []
+    got = b""
+    with open_archive(source, config=ArchiveyConfig(decode_threads=threads)) as reader:
+        for _, stream in reader.stream_members():
+            assert stream is not None
+            while True:
+                try:
+                    chunk = stream.read(300_000)
+                except OSError as exc:
+                    raised.append(exc)
+                    continue
+                if not chunk:
+                    break
+                got += chunk
+    assert raised == errors
+    assert got == content
 
-    def __init__(self, data: bytes, at: int, error: Exception) -> None:
+
+class _StallsOnce(io.BytesIO):
+    """Raises once, at a read of compressed data that holds the byte ``at``. ``then``
+    is another one, whose error it raises too."""
+
+    def __init__(
+        self,
+        data: bytes,
+        at: int,
+        error: Exception,
+        then: _StallsOnce | None = None,
+    ) -> None:
         super().__init__(data)
         self._at = at
         self.error: Exception | None = error
+        self._then = then
 
     def read(self, n: int | None = -1, /) -> bytes:
         start = self.tell()
@@ -330,6 +366,9 @@ class _StallsOnce(io.BytesIO):
         if self.error is not None and n and n > 1000 and start <= self._at < start + n:
             error, self.error = self.error, None
             raise error
+        if self._then is not None:
+            self._then.seek(start)
+            self._then.read(n)
         return super().read(n)
 
 
@@ -836,6 +875,35 @@ def test_a_source_error_comes_after_the_bytes_before_it(key: int) -> None:
     assert got == zlib.decompressobj(-15).decompress(raw[: 2 * decode_ahead._FEED])
     with pytest.raises(AheadFailed):
         ahead.read(key, 1)
+    ahead.close()
+
+
+def test_a_source_error_past_damage_is_raised_where_its_unit_starts() -> None:
+    data = _content("x", 1_000_000)
+    error = OSError("stalled")
+    mark_source_read(error)
+
+    def stalled() -> BinaryIO:
+        raise error
+
+    cut = _unit(0, data, packed=_deflate(data)[:-20])
+    bad = replace(_unit(1, data), open_packed=stalled)
+    ahead = DecodeAhead([cut, bad, _unit(2, data)], 2)
+    stream = AheadStream(ahead, [0, 1, 2], _Forward(data * 3))
+    # Its first read goes on with the ordinary decoder, once the first unit fails.
+    ahead._reach(0)
+    ahead._open_more()
+    _wait_until(lambda: ahead._feed() or ahead._window[1].source_error is error)
+    got = b""
+    with pytest.raises(OSError) as raised:
+        while chunk := stream.read(70_000):
+            got += chunk
+    assert raised.value is error
+    # The last read had some of the bytes before it, which it kept.
+    assert len(data) - 70_000 < len(got) <= len(data)
+    got += stream.read()
+    assert got == data * 3
+    stream.close()
     ahead.close()
 
 
