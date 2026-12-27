@@ -179,12 +179,18 @@ count. The verifier then asks where it stands, and refuses as above if it moved 
 cannot say. While a seek's read-through or a conclusion's restore is owed, the stream
 below is known to be elsewhere and the retry seeks it first, so nothing is asked.
 
-One window is left open. An interrupt that lands while the verifier hashes a piece, or
+Two windows are left open. An interrupt that lands while the verifier hashes a piece, or
 while it gives its verdict at the end of a member, can leave the digest and the over-run
 check unrun for that pass: the flag that says a check ran is set before its verdict is
 raised. The retry then returns the data with no error, also when the member's CRC is
 wrong or its data runs past the declared size. `verified` does not say `DIGEST` after
 it, and a seek to 0 runs every check again.
+
+A second one is in the end check of a zlib stream that rapidgzip decodes
+(`use_rapidgzip="on"`). That layer takes its bytes from the decoder and then counts
+them. An interrupt between the two leaves its position and its Adler-32 behind the
+decoder: the next read can return `b""` at the wrong position, or raise
+`StreamChecksumError` on sound data.
 
 None of these refusals answers for a stop of the caller's own. An exception that the
 caller's `on_source_read` callback raises is kept by the layer it passed through and
