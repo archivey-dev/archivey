@@ -303,7 +303,7 @@ def test_a_failed_move_out_of_the_new_folder_is_in_the_summary(
     assert summary["dest"] == "foo (1)"
     first = "foo/a.txt" if moved else "foo (1)/foo/a.txt"
     paths = [m["path"] for m in members]
-    assert paths == [first, "foo (1)/foo/b.txt"]
+    assert paths == [str(Path(first)), str(Path("foo (1)/foo/b.txt"))]
     assert all(Path(path).read_bytes() == b"abc" for path in paths)
 
 
