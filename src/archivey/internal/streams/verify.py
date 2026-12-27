@@ -1089,6 +1089,7 @@ class MemberVerifier:
         start = self._pos
         piece = b""
         count = 0
+        asked = False
         try:
             while self._pos < self._expected_size:
                 remaining = self._expected_size - self._pos
@@ -1102,7 +1103,9 @@ class MemberVerifier:
                 # Relabelling every raw error as TruncatedError here would make a
                 # corrupt deflate body read as truncated through read() and as
                 # corrupt through read(n). The checks stay armed for a retry.
+                asked = True
                 piece = inner.read(want)
+                asked = False
                 if not piece:
                     break
                 chunks.append(piece)
@@ -1119,10 +1122,38 @@ class MemberVerifier:
             # the error: let the list and the last piece go.
             taken = self._taken_through_interrupt(start, chunks, piece, count)
             chunks.clear()
-            piece = b""
             self._hold_unless_verdict(exc, taken)
             del taken
+            if asked and not piece:
+                self._refuse_if_read_ran_on(inner, exc)
+            piece = b""
             raise
+
+    def _refuse_if_read_ran_on(self, inner: BinaryIO, interrupt: BaseException) -> None:
+        """After an interrupt (Ctrl-C) stopped a loop of reads while it asked the
+        inner for a piece and before it had one: refuse every later read unless the
+        inner still stands where the bytes taken so far end.
+
+        The interrupt can land inside the inner's read after its source moved, or
+        as the read returns, before the piece is stored. Those bytes are in neither
+        the hold nor the count, so a retry that returned the held bytes and read on
+        would skip them: sound data called short, or bytes from another place. With
+        nothing owed and no conclusion, ``_follow_after_interrupt`` answers this by
+        counting from where the inner stands. With bytes held, or after a
+        conclusion, it does not look, and there is no contiguous retry: every later
+        read raises until a seek places the inner. So does one over an inner that
+        cannot say where it stands, whether or not it moved.
+        """
+        if (self._owed is None and not self._concluded) or not lost_bytes_on_interrupt(
+            interrupt
+        ):
+            return
+        try:
+            moved = inner.tell() > self._pos
+        except Exception:  # noqa: BLE001 - the interrupt propagates
+            moved = True
+        if moved:
+            self._position_lost = True
 
     def _taken_through_interrupt(
         self, start: int, chunks: list[bytes], piece: bytes, count: int
@@ -1171,7 +1202,10 @@ class MemberVerifier:
             # over-run's tail) and find a mismatch of its own: raise the kept one.
             self._leave(self._owing()._replace(deferred=None, rewound=False))
             kept.raise_again()
-        reached_end = n < 0 or len(data) < n or self._at_end()
+        # Bytes still held (an interrupted whole read's) are before the end.
+        reached_end = (
+            n < 0 or len(data) < n or (self._at_end() and not self._owing().held)
+        )
         self._leave(self._owing()._replace(deferred=None, rewound=not reached_end))
         if reached_end:
             if self.returns_failed_chunk and data:
@@ -1297,6 +1331,56 @@ class MemberVerifier:
             self._settle_read_through(inner, due)
         return self._read_plain(inner, n)
 
+    def _read_capped_all(self, inner: BinaryIO) -> bytes:
+        """A whole read after the length verdict, capped at the declared size: after
+        an over-run verdict and a seek, the inner still holds the bytes the verdict
+        refused. In bounded steps, as ``_read_sized_all`` drains: the declared size
+        is a header's word, not a size to hand to one read.
+
+        One guard runs from the first read to the ``return``: an interrupt after
+        the loop, before the bytes are recorded, would otherwise leave the inner at
+        the declared end and the position at the seek's target, and the next read
+        would hand over the bytes past the declared size."""
+        assert self._expected_size is not None
+        pieces: list[bytes] = []
+        end = self._expected_size
+        start = at = self._pos
+        piece = b""
+        count = 0
+        asked = False
+        try:
+            while at < end:
+                # As ``_read_sized_all`` tells a piece not collected.
+                piece = b""
+                count = len(pieces)
+                asked = True
+                piece = inner.read(min(_SIZED_DRAIN_CHUNK, end - at))
+                asked = False
+                if not piece:
+                    break
+                pieces.append(piece)
+                at += len(piece)
+            data = b"".join(pieces)
+            if self._frontier_pending:
+                return self._after_conclusion(data, at_eof=True)
+            if data:
+                self._record_read(data)
+            return data
+        except BaseException as exc:
+            # As ``_read_sized_all``: the steps already read are the retry's. Their
+            # record is finished here when the interrupt stopped it, or came before
+            # it. A verdict on them (the digest's, from ``_after_conclusion``)
+            # withholds them for good.
+            taken = self._taken_through_interrupt(start, pieces, piece, count)
+            pieces.clear()
+            data = b""
+            self._hold_unless_verdict(exc, taken)
+            del taken
+            if asked and not piece:
+                self._refuse_if_read_ran_on(inner, exc)
+            piece = b""
+            raise
+
     def _read_plain(self, inner: BinaryIO, n: int) -> bytes:
         """A read with nothing owed before it (``n`` is not 0)."""
         if n < 0:
@@ -1304,37 +1388,8 @@ class MemberVerifier:
             if self._expected_size is not None and not self._concluded:
                 return self._read_sized_all(inner)
             if self._concluded and self._expected_size is not None:
-                # Capped at the declared size: after an over-run verdict and a seek,
-                # the inner still holds the bytes the verdict refused.
-                # In bounded steps, as ``_read_sized_all`` drains: the declared size
-                # is a header's word, not a size to hand to one read.
-                pieces: list[bytes] = []
-                end = self._expected_size
-                start = at = self._pos
-                piece = b""
-                count = 0
-                try:
-                    while at < end:
-                        # As ``_read_sized_all`` tells a piece not collected.
-                        piece = b""
-                        count = len(pieces)
-                        piece = inner.read(min(_SIZED_DRAIN_CHUNK, end - at))
-                        if not piece:
-                            break
-                        pieces.append(piece)
-                        at += len(piece)
-                except BaseException as exc:
-                    # As ``_read_sized_all``: the steps already read are the retry's.
-                    taken = self._taken_through_interrupt(start, pieces, piece, count)
-                    pieces.clear()
-                    piece = b""
-                    self._hold_unless_verdict(exc, taken)
-                    del taken
-                    raise
-                data = b"".join(pieces)
-                del pieces
-            else:
-                data = inner.read(-1)
+                return self._read_capped_all(inner)
+            data = inner.read(-1)
             if self._concluded and self._frontier_pending:
                 try:
                     return self._after_conclusion(data, at_eof=True)

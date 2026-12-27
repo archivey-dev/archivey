@@ -168,8 +168,11 @@ inside that member stream's own read gave the check no bytes, so the stream belo
 answers for it. The member's verifier follows the stream below by asking where it
 stands; over one that cannot say, an interrupt during a read makes every later read
 raise `ArchiveyUsageError` until a seek places the stream. A whole `read()` that takes
-the data in steps does not need to ask: it keeps every piece the stream below gave,
-also the one in flight when the interrupt landed, and the next read returns them first.
+the data in steps does not need to ask: it keeps every piece the stream below gave, also
+the one in flight when the interrupt landed, and the next read returns them first. An
+interrupt that lands while a later step asks the stream below for its piece is the
+exception: that stream may have moved without the piece arriving. The verifier then asks
+where it stands, and refuses as above if it moved or cannot say.
 
 The verifier's own checks hold through an interrupt too. A flag that says a check
 ran stands only once that check's verdict was returned, or raised and kept: an
