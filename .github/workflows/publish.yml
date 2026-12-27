@@ -26,7 +26,8 @@ name: Publish
 #       project `archivey`, owner `archivey-dev`, repo `archivey`,
 #       workflow `publish.yml`, environment `testpypi`.
 #   • The same two entries again for each format package and for project
-#     `archivey-cli` (a "pending publisher" until the first upload). Without them the
+#     `archivey-cli`, each added on the project's own publishing page once its
+#     placeholder is up (dev-docs/release-checklist.md §0). Without them the
 #     upload of that project is refused, and `pip install "archivey[recommended]"` fails
 #     until every format package is there.
 # Also create the GitHub environments `pypi` and `testpypi` (Settings → Environments)
