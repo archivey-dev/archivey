@@ -50,7 +50,7 @@ import codecs
 import math
 import os
 from dataclasses import fields
-from typing import TYPE_CHECKING, NoReturn
+from typing import TYPE_CHECKING, NoReturn, cast
 
 from archivey.exceptions import _UsageTypeError, _UsageValueError
 from archivey.internal.name_encoding import AUTO
@@ -61,6 +61,7 @@ if TYPE_CHECKING:
     from _typeshed import DataclassInstance
 
 __all__ = [
+    "check_byte_cap",
     "check_callable",
     "check_config",
     "check_dest",
@@ -129,6 +130,18 @@ def check_bool(value: object, *, call: str) -> None:
     ``True``: a flag loaded from text would silently switch a mode on.
     """
     check_instance(value, bool, call=call, allow_none=False)
+
+
+def check_byte_cap(value: object, *, call: str) -> None:
+    """Raise ``ArchiveyUsageError`` unless ``value`` is an ``int`` of at least 0.
+
+    ``True`` is refused though it is an ``int``: it would be a cap of one byte.
+    """
+    if isinstance(value, bool):
+        raise _UsageTypeError(f"{call} takes an int, but got {describe_value(value)}.")
+    check_instance(value, int, call=call, allow_none=False)
+    if cast(int, value) < 0:
+        raise _UsageValueError(f"{call} must be at least 0, but got {value}.")
 
 
 def check_config(value: object, *, call: str) -> None:
