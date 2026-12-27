@@ -2265,7 +2265,9 @@ class ReaderContext:
         ``verifiable`` is then ``CHECKSUM`` from the listing on.
 
         Call it before yielding the member. A member with a checksum in ``hashes``
-        needs no call.
+        needs no call, and neither does one a :class:`SequentialReader` yields with a
+        checksum in :attr:`MemberSpan.digests` or with :attr:`MemberSpan.checked`: the
+        listing has the span.
         """
         member._listing_checksum = True
 

@@ -541,12 +541,57 @@ def test_a_split_member_lists_the_sizes_of_all_its_parts() -> None:
         assert member.compressed_size is not None and member.compressed_size >= 12_000
         # Each part has a CRC-32 of its own, and none covers the member.
         assert member.hashes == {}
+        # A read checks each part's, so the listing says CHECKSUM before any read.
+        assert member.verifiable is Verification.CHECKSUM
         data = reader.read(member)
         with reader.open(member) as stream:
             assert stream.read(11_000) == data[:11_000]
             assert stream.read() == data[11_000:]
         assert member.verified is Verification.CHECKSUM
         assert reader.verify_all().ok
+
+
+@pytest.mark.parametrize(
+    ("method", "garbled", "modifier"),
+    [(7, 0, 0), (0, 0x01, 2)],
+    ids=["unknown-method", "gost"],
+)
+def test_a_split_member_no_read_decodes_does_not_list_a_checksum(
+    method: int, garbled: int, modifier: int
+) -> None:
+    """A part in a method archivey does not decode, or ARJ's GOST cipher: no read
+    reaches the parts' CRC-32, so the listing does not say one will."""
+    parts = [(b"abc", 0), (b"defg", method)]
+    volumes = []
+    for number, (data, part_method) in enumerate(parts):
+        volumes.append(
+            _header(
+                b"x.a%02d" % number if number else b"x.arj",
+                file_type=2,
+                flags=0 if number else 0x04,
+                modifier=modifier,
+            )
+            + _header(
+                b"cut",
+                file_type=0,
+                method=part_method,
+                flags=garbled | (0x08 if number else 0x04),
+                stored=len(data),
+                size=len(data),
+                crc=zlib.crc32(data),
+                part_start=3 * number,
+            )
+            + data
+            + b"\x60\xea\0\0"
+        )
+    with open_archive(
+        [io.BytesIO(volume) for volume in volumes], password="secret"
+    ) as reader:
+        member = reader.get("cut")
+        assert member.size == 7
+        assert member.verifiable is Verification.LENGTH
+        with pytest.raises(UnsupportedFeatureError):
+            reader.read(member)
 
 
 @pytest.mark.parametrize(

@@ -682,6 +682,9 @@ class LhaReader(_Headers, IndexedReader[_Location]):
             )
             if header.os_id == _OS_MACOS and member.type is MemberType.FILE:
                 locator = self._macbinary(member, header, locator)
+            if member.type is MemberType.FILE and header.method in _DECODED:
+                # A read checks the header's CRC-16, a checksum ``hashes`` cannot hold.
+                self._context.mark_checked(member)
             yield MemberRecord(member, locator)
             end = header.end + header.stored
             header = self._read_header(end)
