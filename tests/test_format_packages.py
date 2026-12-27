@@ -107,10 +107,11 @@ def test_the_hint_table_says_what_the_manifest_says(name: str) -> None:
 
 
 def _without_code(entry: HandlerEntry) -> HandlerEntry:
-    """The entry without the paths of the package's code. archivey's copy has none: a
-    format that refines another goes by its extensions there."""
+    """The entry without the paths of the package's code and the API version it needs.
+    archivey's copy has neither: a format that refines another goes by its extensions
+    there."""
     refines = tuple((base, "") for base, _ in entry.refines)
-    return dataclasses.replace(entry, handler="", refines=refines)
+    return dataclasses.replace(entry, handler="", refines=refines, api=None)
 
 
 @each_package

@@ -5530,7 +5530,7 @@ def _backend_class(
         "REQUIRED_MODULES": entry.requires,
         "TRAILER": entry.trailers,
         "MAGIC_REFINEMENTS": tuple(
-            (base, _refinement_check(check, load, provider))
+            (base, _refinement_check(check, load, provider, api=entry.api))
             for base, check in entry.refines
         ),
         "SUPPORTS_SALVAGE": entry.salvage,
@@ -5584,10 +5584,17 @@ def load_probe(probe: str, load: Callable[[str], object] = load) -> object:
 
 
 def _refinement_check(
-    path: str, load: Callable[[str], object], provider: str | None
+    path: str,
+    load: Callable[[str], object],
+    provider: str | None,
+    *,
+    api: tuple[int, int] | None,
 ) -> Callable[..., bool] | None:
     """The check a refinement names, or ``None`` when the entry has none: the place
-    kept for a package (``HandlerEntry.refines``)."""
+    kept for a package (``HandlerEntry.refines``).
+
+    ``inflate`` came in plugin API 1.1, so a check of a package that asks for 1.0 is
+    called with two arguments: a parameter of that name is its own."""
     if not path:
         return None
     # The function, and whether it takes ``inflate``: read once, at the first call.
@@ -5599,7 +5606,9 @@ def _refinement_check(
         """The check, imported at its first call, given ``inflate`` if it takes it."""
         if not loaded:
             function = cast("Callable[..., object]", load(path))
-            loaded.append((function, takes_keyword(function, "inflate", only=True)))
+            offered = api is None or api >= (1, 1)
+            takes_it = offered and takes_keyword(function, "inflate", only=True)
+            loaded.append((function, takes_it))
         function, takes_inflate = loaded[0]
         if takes_inflate:
             return bool(function(peek, name, inflate=inflate))

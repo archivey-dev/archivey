@@ -52,23 +52,24 @@
   `seek_index` for its header walk, its decoder from `call.native()`
   (`bz3.backends:BZ3Decompressor`, `native_isolation = "known_crashes"`, the binding's
   `ValueError` as `NativeError`), its memory check on `CodecCall.check_decoder_memory`;
-  it still sets the decoder's `checks_output`, which no public name documented until
-  5.1b. `CodecHandler.speedups` and `CodecCall.native(optional=True)` are public (davi
-  12-14): `None` when no speed-up module can run, else the object built with
-  `libraries=`; a missing one is listed in `faster_with`; core's table entries keep
-  their own `missing_speedups` reports. Snappy is done: `SnappyHandler` with three
-  `speedups` (`compress_utils` for blocks; `google_crc32c`, `crc32c` for the
-  CRC) built by `call.native(optional=True)` as `snappy_worker.SnappyNative`, which
-  reports the ones it uses (`libraries_used`); a block a package refuses is decided in
-  Python. lzop is done for `.lzo` files: `LzopHandler` with `stored_metadata` (name,
-  time, mode), archivey-speedups' LZO1X kernel from `call.speedup`, else compress-utils
-  from `call.native(optional=True)` (`lzop_worker.LzoNative`), else Python. Raw LZO1X
-  (SquashFS blocks) is done: `Lzo1xHandler` in `lzo_codec`, on lzop's package of the
-  list, with no restart points; its decompressor holds the input (bounded by the most
-  LZO1X takes to store `call.size` bytes) and decodes at `end_input()`, after
-  `call.check_decoder_memory(size)`; the block decoder is lzop's; core's table
-  entry has no stream format (a member method only). Core's own compress-utils LZO
-  path (`Natives.lzo_*`, the worker's `lzo` loader) is gone.
+  `Bzip3Handler.checks_before_output` says that its decoder checks a block before it
+  gives it (public since 5.1b). `CodecHandler.speedups` and
+  `CodecCall.native(optional=True)` are public (davi 12-14): `None` when no speed-up
+  module can run, else the object built with `libraries=`; a missing one is listed in
+  `faster_with`; core's table entries keep their own `missing_speedups` reports. Snappy
+  is done: `SnappyHandler` with three `speedups` (`compress_utils` for blocks;
+  `google_crc32c`, `crc32c` for the CRC) built by `call.native(optional=True)` as
+  `snappy_worker.SnappyNative`, which reports the ones it uses (`libraries_used`); a
+  block a package refuses is decided in Python. lzop is done for `.lzo` files:
+  `LzopHandler` with `stored_metadata` (name, time, mode), archivey-speedups' LZO1X
+  kernel from `call.speedup`, else compress-utils from `call.native(optional=True)`
+  (`lzop_worker.LzoNative`), else Python. Raw LZO1X (SquashFS blocks) is done:
+  `Lzo1xHandler` in `lzo_codec`, on lzop's package of the list, with no restart points;
+  its decompressor holds the input (bounded by the most LZO1X takes to store `call.size`
+  bytes) and decodes at `end_input()`, after `call.check_decoder_memory(size)`; the
+  block decoder is lzop's; core's table entry has no stream format (a member method
+  only). Core's own compress-utils LZO path (`Natives.lzo_*`, the worker's `lzo` loader)
+  is gone.
 - [x] 0.3a The in-process registration a ported codec uses before the manifest exists:
   the handler class declares its native target and takes the probe context in Python,
   and core's present dispatch by method id and by block call reaches the new handler, so

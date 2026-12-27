@@ -2075,8 +2075,9 @@ has to come before it in the same manifest, and `check` is the path of a functio
 short or can't seek, and `name` is the file's name or `None`. If both formats are `sequential`,
 the check also runs inside a compressed file (`.zoo.gz`), where `peek` returns at most the first 512
 decompressed bytes. A check that has to decode deflate data takes a third, keyword-only parameter
-named `inflate`, which works as `ReaderContext.inflate()` does. It runs every time the wider
-format's signature matches, so keep what it reads small.
+named `inflate`, which works as `ReaderContext.inflate()` does. The manifest has to say
+`api = "1.1"` for that. The check runs every time the wider format's signature matches, so keep
+what it reads small.
 
 archivey goes by the manifest. The handler needs only `format`, and may leave the attributes in the
 table above at their defaults. If it does set one, the manifest has to say it too: archivey refuses
