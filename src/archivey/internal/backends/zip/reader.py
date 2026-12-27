@@ -314,6 +314,7 @@ from archivey.internal.streams.codecs import (
     open_codec_stream,
 )
 from archivey.internal.streams.crypto import note_crypto_use
+from archivey.internal.streams.small_member_stream import SmallMemberOpenError
 from archivey.internal.streams.streamtools import (
     DelegatingStream,
     SharedView,
@@ -5237,6 +5238,8 @@ class ZipReader(BaseArchiveReader):
             # checks the CRC-32) and ratio guard as any member's.
             try:
                 data = self._unverified_small_member(member)
+            except SmallMemberOpenError as exc:
+                self._reraise_member_error(exc.error, member.name)
             except _LOCAL_HEADER_ERRORS as exc:
                 self._reraise_member_error(exc, member.name)
             if data is not None:
@@ -5329,11 +5332,11 @@ class ZipReader(BaseArchiveReader):
         return data
 
     def _unverified_small_member(self, member: ArchiveMember) -> bytes | None:
-        """The local header and the data in one read. In two when the header has an extra
-        field, whose length only the header gives, and in pieces from a remote source.
-        No byte past the data is read: the source may fail there, which is no matter of
-        this member's. With the checks of :meth:`_checked_local_header` and
-        :meth:`_with_local_method`; the CRC-32 is left to the caller.
+        """The local header and the data, in the reads the ordinary open and read make
+        of them. So a source that fails fails in the same one, and no byte past the data
+        is read, whatever lengths the directory gives. With the checks of
+        :meth:`_checked_local_header` and :meth:`_with_local_method`; the CRC-32 is left
+        to the caller.
 
         ``None`` whenever one of those would refuse the member or report on it: the
         two headers differ in anything but the times, the CRC-32 and the versions
@@ -5360,45 +5363,47 @@ class ZipReader(BaseArchiveReader):
         assert source is not None
         if room < name_end:
             return None
-        remote = source.remote_sources
-        if remote:
+        if source.remote_sources:
             # As :meth:`_listed_local_header` announces it: one request.
             self._hint(start, start + room)
         with self._lock:
             fp = self._fp
             if fp is None:
                 return None
-            fp.seek(start)
-            if remote:
-                # In the pieces ``read_local_header`` reads it in: the fetch planner
-                # drops a window after a number of reads that did not use it.
-                raw = fp.read(LOCAL_HEADER_SIZE) + fp.read(len(loc.name))
-            else:
-                raw = fp.read(min(room, name_end + loc.compressed_size))
-            if len(raw) < name_end:
-                return None
-            flags, method, stored_sizes, name_len, extra_len = local_header_fields(raw)
-            data_start = name_end + extra_len
-            data_end = data_start + loc.compressed_size
-            if len(raw) < data_end <= room:
-                raw += fp.read(data_end - len(raw))
-        if (
-            not raw.startswith(LOCAL_HEADER_SIGNATURE)
-            or method != loc.method
-            or flags & ~_PLAIN_FLAGS
-            or name_len != len(loc.name)
-            or raw[LOCAL_HEADER_SIZE:name_end] != loc.name
-            or _UNICODE_PATH_TAG in raw[name_end:data_start]
-            # Past what was read: the source ends first, or the data runs into the next
-            # member (the overlap guard).
-            or data_end > len(raw)
-            or (
-                not flags & _ZIP_MASK_USE_DATA_DESCRIPTOR
-                and stored_sizes != (loc.compressed_size, loc.file_size)
-            )
-        ):
+            try:
+                fp.seek(start)
+                fixed = fp.read(LOCAL_HEADER_SIZE)
+                if len(fixed) < LOCAL_HEADER_SIZE:
+                    return None
+                flags, method, stored_sizes, name_len, extra_len = local_header_fields(
+                    fixed
+                )
+                if (
+                    not fixed.startswith(LOCAL_HEADER_SIGNATURE)
+                    or method != loc.method
+                    or flags & ~_PLAIN_FLAGS
+                    or name_len != len(loc.name)
+                    # The data runs into the next member (the overlap guard).
+                    or name_end + extra_len + loc.compressed_size > room
+                    or (
+                        not flags & _ZIP_MASK_USE_DATA_DESCRIPTOR
+                        and stored_sizes != (loc.compressed_size, loc.file_size)
+                    )
+                ):
+                    return None
+                names = fp.read(name_len + extra_len)
+                if (
+                    len(names) < name_len + extra_len
+                    or not names.startswith(loc.name)
+                    or _UNICODE_PATH_TAG in names[name_len:]
+                ):
+                    return None
+            except Exception as exc:
+                raise SmallMemberOpenError(exc) from exc
+            raw = fp.read(loc.compressed_size)
+        if len(raw) < loc.compressed_size:
             return None
-        return inflate_whole(raw[data_start:data_end], method, loc.file_size)
+        return inflate_whole(raw, method, loc.file_size)
 
     @override
     def _archive_comment(self) -> str | None:
