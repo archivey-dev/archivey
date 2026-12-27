@@ -520,6 +520,7 @@ def test_readonly_stream_resume_offset_inventory() -> None:
         fullcount.FullCountStream,
         counting.CountingReader,
         counting.SeekCountingStream,
+        decode_ahead.SerialSource,
         rar_reader._UnrarOwnedStream,
         rar_reader._RollingUnrarStream,  # the unrar pipe fed rolling volumes
         rar_forward_reader._ForwardUnrarStream,  # the same, for a pipe source
@@ -750,7 +751,13 @@ def test_delegating_stream_close_inventory() -> None:
         reader as zip_reader,
     )
     from archivey.internal.external import cli, unar
-    from archivey.internal.streams import codecs, counting, kept_ranges, readahead
+    from archivey.internal.streams import (
+        codecs,
+        counting,
+        decode_ahead,
+        kept_ranges,
+        readahead,
+    )
     from archivey.internal.streams.streamtools import (
         fullcount,
         locked,
@@ -764,6 +771,7 @@ def test_delegating_stream_close_inventory() -> None:
         counting.OutputCountingStream,
         counting.BudgetDrawStream,
         counting.SeekCountingStream,
+        decode_ahead.SerialSource,
         bomb_tracker.DecodeRatioGuard,
         codecs.zlib_codec._DeflateEndCheckStream,
         codecs.zlib_codec._ZlibAdlerCheckStream,
@@ -925,12 +933,13 @@ def test_delegating_stream_peel_inventory() -> None:
     """
     _import_all_archivey_modules()
     from archivey.internal import bomb_tracker
-    from archivey.internal.streams import counting
+    from archivey.internal.streams import counting, decode_ahead
 
     found = _delegating_stream_subclasses()
     peels = {cls for cls in found if cls.peel_for_source_size is True}
     assert peels == {
         counting.SeekCountingStream,
+        decode_ahead.SerialSource,
         bomb_tracker.DecodeRatioGuard,
     }, (
         "DelegatingStream subclass peel_for_source_size does not match "

@@ -255,6 +255,9 @@ _CLOSE_STATE_FIRST = {
     "archivey.internal.streams.decode_ahead.AheadStream": (
         "assigns _serial, all that close() reads, before anything can raise"
     ),
+    "archivey.internal.streams.decode_ahead.SerialSource": (
+        "assigns _errors, then DelegatingStream.__init__, whose close state comes first"
+    ),
     "archivey.writing._CompressedStream": (
         "assigns every field close() reads before it reads the output's name"
     ),

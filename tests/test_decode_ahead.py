@@ -39,6 +39,7 @@ from archivey.internal.streams.decode_ahead import (
     AheadUnit,
     DecodeAhead,
     InflateAhead,
+    SerialSource,
 )
 from tests import sevenzip_salvage_util
 from tests.conftest import requires
@@ -316,6 +317,29 @@ def test_a_folder_the_pass_leaves_out_can_be_damaged(
             stream.read()
 
 
+def _pass_with_retries(
+    source: BinaryIO, threads: int, members: list[str] | None = None
+) -> tuple[dict[str, bytes], list[Exception]]:
+    """What a caller that reads again after each error gets, and the errors."""
+    raised: list[Exception] = []
+    got: dict[str, bytes] = {}
+    with open_archive(source, config=ArchiveyConfig(decode_threads=threads)) as reader:
+        for member, stream in reader.stream_members(members):
+            assert stream is not None
+            data = b""
+            while True:
+                try:
+                    chunk = stream.read(300_000)
+                except OSError as exc:
+                    raised.append(exc)
+                    continue
+                if not chunk:
+                    break
+                data += chunk
+            got[member.name] = data
+    return got, raised
+
+
 @pytest.mark.parametrize("threads", [1, 3])
 def test_two_errors_of_the_source_in_one_folder_both_reach_the_caller(
     threads: int,
@@ -326,22 +350,30 @@ def test_two_errors_of_the_source_in_one_folder_both_reach_the_caller(
     errors = [OSError("first"), OSError("second")]
     second = _StallsOnce(data, int(len(data) * 0.7), errors[1])
     source = _StallsOnce(data, int(len(data) * 0.45), errors[0], then=second)
-    raised: list[Exception] = []
-    got = b""
-    with open_archive(source, config=ArchiveyConfig(decode_threads=threads)) as reader:
-        for _, stream in reader.stream_members():
-            assert stream is not None
-            while True:
-                try:
-                    chunk = stream.read(300_000)
-                except OSError as exc:
-                    raised.append(exc)
-                    continue
-                if not chunk:
-                    break
-                got += chunk
+    got, raised = _pass_with_retries(source, threads)
     assert raised == errors
-    assert got == content
+    assert got == {"x": content}
+
+
+@pytest.mark.parametrize("threads", [1, 3])
+def test_an_error_past_the_selected_members_does_not_reach_the_caller(
+    threads: int,
+) -> None:
+    files = {
+        "a": _content("a", 4 * _MIB),
+        "b": _content("b", 100),
+        "c": _content("c", 4 * _MIB - 100),
+    }
+    data = write_7z(files, solid=True, block_size=4 * _MIB)
+    errors = [OSError("first"), OSError("second")]
+    # In the second segment, whose first 100 bytes are all that the pass needs.
+    second = _StallsOnce(data, len(data) // 2 + (512 << 10), errors[1])
+    source = _StallsOnce(data, int(len(data) * 0.45), errors[0], then=second)
+    got, raised = _pass_with_retries(source, threads, ["a", "b"])
+    # The threads met it, and the pass did not need those bytes.
+    assert (second.error is None) == (threads > 1)
+    assert raised == errors[:1]
+    assert got == {name: files[name] for name in ("a", "b")}
 
 
 class _StallsOnce(io.BytesIO):
@@ -878,7 +910,7 @@ def test_a_source_error_comes_after_the_bytes_before_it(key: int) -> None:
     ahead.close()
 
 
-def test_a_source_error_past_damage_is_raised_where_its_unit_starts() -> None:
+def test_a_source_error_is_kept_for_the_decoder_without_threads() -> None:
     data = _content("x", 1_000_000)
     error = OSError("stalled")
     mark_source_read(error)
@@ -886,11 +918,13 @@ def test_a_source_error_past_damage_is_raised_where_its_unit_starts() -> None:
     def stalled() -> BinaryIO:
         raise error
 
+    # The first unit fails on its data, so the stream reads ``source``, which here holds
+    # the decoded bytes: the second unit starts at the same place in both.
     cut = _unit(0, data, packed=_deflate(data)[:-20])
-    bad = replace(_unit(1, data), open_packed=stalled)
+    bad = replace(_unit(1, data), open_packed=stalled, packed_start=len(data))
     ahead = DecodeAhead([cut, bad, _unit(2, data)], 2)
-    stream = AheadStream(ahead, [0, 1, 2], _Forward(data * 3))
-    # Its first read goes on with the ordinary decoder, once the first unit fails.
+    source = SerialSource(_Forward(data * 3))
+    stream = AheadStream(ahead, [0, 1, 2], source, source)
     ahead._reach(0)
     ahead._open_more()
     _wait_until(lambda: ahead._feed() or ahead._window[1].source_error is error)
@@ -899,7 +933,6 @@ def test_a_source_error_past_damage_is_raised_where_its_unit_starts() -> None:
         while chunk := stream.read(70_000):
             got += chunk
     assert raised.value is error
-    # The last read had some of the bytes before it, which it kept.
     assert len(data) - 70_000 < len(got) <= len(data)
     got += stream.read()
     assert got == data * 3

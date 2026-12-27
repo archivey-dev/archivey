@@ -67,12 +67,11 @@ with both sizes, each member goes to the one that suits it.
 The pass gives the bytes decoded from the reads before it, raises it as itself, and goes
 on with the ordinary decoder if the caller reads again. Leaving the error to that
 decoder would hide one that does not come twice. If the ordinary decoder has taken over
-before the pass reaches the unit, the error is raised where the unit starts. If the unit
-being read fails on its data and has such an error too, the ordinary decoder raises the
-data's error first, and the source's comes at the unit's end. A pass that never reaches
-the unit does not raise it. Reads that only look for units (a ZIP member's local header,
-a 7z folder's chunk headers) are extra: when one fails, the member or folder is decoded
-without threads, which reads those bytes itself.
+by then, its own read of the same packed bytes raises the kept error instead
+(`SerialSource`), so the pass meets it only if it needs those bytes. A pass that never
+reaches the unit does not raise it. Reads that only look for units (a ZIP member's local
+header, a 7z folder's chunk headers) are extra: when one fails, the member or folder is
+decoded without threads, which reads those bytes itself.
 
 **Errors of the data.** A unit must decode to exactly its declared size with exactly its
 input. If it does not, the bytes decoded so far are given and
@@ -113,7 +112,7 @@ either: the bytes read so far are the ratio guard's denominator there. Not under
 | Rule | Test |
 | --- | --- |
 | 1 | `test_a_pass_gives_the_same_bytes`, `test_damage_gives_the_same_errors` and `test_a_pass_that_skips_members_gives_the_same_bytes` in `tests/test_decode_ahead.py` |
-| 1, an error of the source | `test_an_error_of_the_source_reaches_the_caller_who_can_retry`, `test_a_source_error_comes_after_the_bytes_before_it`, `test_two_errors_of_the_source_in_one_folder_both_reach_the_caller`, `test_a_source_error_past_damage_is_raised_where_its_unit_starts` |
+| 1, an error of the source | `test_an_error_of_the_source_reaches_the_caller_who_can_retry`, `test_a_source_error_comes_after_the_bytes_before_it`, `test_two_errors_of_the_source_in_one_folder_both_reach_the_caller`, `test_a_source_error_is_kept_for_the_decoder_without_threads`, `test_an_error_past_the_selected_members_does_not_reach_the_caller` |
 | 1, a damaged folder left out | `test_a_folder_the_pass_leaves_out_can_be_damaged` |
 | 1, when a worker dies | `test_a_worker_that_dies_makes_the_pass_go_serial`, `test_the_window_changes_only_under_the_lock` |
 | 2 | `test_the_source_is_read_on_the_callers_thread` |
