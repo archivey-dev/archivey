@@ -1212,7 +1212,8 @@ scan, with and without file identities). Handbook:
 
 **Property.** Archive-derived text in any archivey message or CLI output cannot move the
 cursor, erase a line or otherwise author what the operator sees. A name like
-`README\x1b[2K\rSUCCESS.txt` renders escaped.
+`README\x1b[2K\rSUCCESS.txt` renders escaped. The one exception is the plain and `--tag`
+lines of `archivey hash` when stdout is a file or a pipe (see Residual).
 
 **Mechanism.** Text is escaped where it becomes a message, not where it is displayed.
 `ArchiveyError`, `ArchiveyUsageError`, `PluginError` and `Diagnostic` escape `message`
@@ -1243,15 +1244,24 @@ call, a `str` parameter) passes only through `_CLI_PRINT_ALLOWED`, where the sta
 reason is trusted. `cli/main.py` `_format_os_error` is checked only by its own tests,
 and tqdm's `desc` (escaped) is outside the sweep.
 
+`archivey hash` writes a member's name exactly to a file or a pipe, apart from the
+backslash, line feed and carriage return that `sha256sum` escapes itself: with any other
+change `sha256sum -c` could not find the file (maintainer, 2026-12-25, recorded in
+[PR 2386](https://github.com/archivey-dev/archivey/pull/2386)). So
+`archivey hash evil.tar | cat` can send a terminal the archive's control codes, as
+`sha256sum` does. Line breaks are always escaped, so a name cannot add a checksum line.
+On a terminal, and with `--json` everywhere, the output is inert.
+
 **Tests.** `tests/test_escaping.py` (primitive, message sites,
 `test_no_message_site_interpolates_an_archive_derived_name_with_repr`,
 `test_library_log_sites_still_escape_interpolated_names`,
 `test_cli_print_sites_escape_what_they_print`,
 `test_cli_does_not_escape_a_native_path`); `tests/test_cli.py::test_extract_escapes_*`,
 `test_extract_summary_escapes_*`, `test_hoist_escapes_*`, `test_info_escapes_*`,
-`test_missing_archive_name_is_escaped_once`. The cross-platform CLI tests use U+2028;
-the ANSI/CR spoof tests extract under `TRUSTED`, which writes the raw bytes, so they
-are Unix-only, since NTFS refuses control bytes in names.
+`test_missing_archive_name_is_escaped_once`;
+`tests/test_cli_hash.py::test_a_terminal_gets_no_control_codes`. The cross-platform CLI
+tests use U+2028; the ANSI/CR spoof tests extract under `TRUSTED`, which writes the raw
+bytes, so they are Unix-only, since NTFS refuses control bytes in names.
 `tests/test_cve_regressions_7z_rar.py::test_unrar_cve_2024_33899_escape_sequences_in_names`
 replays the unrar advisory over a RAR's member names through `list`, `test -v` and
 `extract`. It runs on every platform: the default policy refuses each name with a control

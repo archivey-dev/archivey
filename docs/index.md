@@ -53,8 +53,9 @@ to read in pieces:
 ```python
 import shutil
 
-with archive.open("holiday/video.mp4") as stream, open("video.mp4", "wb") as out:
-    shutil.copyfileobj(stream, out)
+with archivey.open_archive("photos.zip") as archive:
+    with archive.open("holiday/video.mp4") as stream, open("video.mp4", "wb") as out:
+        shutil.copyfileobj(stream, out)
 ```
 
 `archive.get(name)` gives you the member with that name, or `None`.
@@ -71,11 +72,14 @@ happens. The next section shows how to avoid it by reading them all in one pass.
 ## Read everything in one pass
 
 ```python
+import hashlib
+
 with archivey.open_archive("backup.tar.gz") as archive:
     for member, stream in archive.stream_members():
         if not member.is_file or stream is None:
             continue  # a directory or a link
-        process(member.name, stream.read())
+        digest = hashlib.file_digest(stream, "sha256")  # reads in pieces
+        print(member.name, digest.hexdigest())
 ```
 
 `stream_members` goes through the archive in the order it is stored and gives you each member

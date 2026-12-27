@@ -142,6 +142,16 @@ class ProgressCallback:
         self._restore_log = log_lines_through(stream, guarded)
         return guarded
 
+    def guard_output(self, stream: TextIO) -> TextIO:
+        """``stream`` for lines a command prints to stdout while the member bar is up:
+        cleared around as in :meth:`guard`. ``stream`` itself unless it is a terminal,
+        since only there can a line and the bar meet."""
+        if not stream.isatty():
+            return stream
+        return cast(
+            "TextIO", _ClearingStream(stream, self._before_write, self._after_line)
+        )
+
     def _before_write(self) -> None:
         if self._mid_line:
             return

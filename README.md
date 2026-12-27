@@ -8,13 +8,15 @@ reads and safely extracts archives through one interface, whatever the format: Z
 create or change archives yet.
 
 ```python
+import hashlib
+
 import archivey
 
-# List and read members, whatever the format.
+# Read every member in one pass, a piece at a time, whatever the format.
 with archivey.open_archive("photos.tar.gz") as reader:
     for member, stream in reader.stream_members():
         if member.is_file:
-            print(member.name, len(stream.read()))
+            print(member.name, hashlib.file_digest(stream, "sha256").hexdigest())
 
 # Extract safely: traversal, link escapes and bombs are blocked by default.
 # A refused member isn't written; once the rest are, FilterRejectionError is
