@@ -77,6 +77,8 @@ def check(flag: bool) -> None:
     assert_type(archivey.open_archive("a.zip", streaming=False), ArchiveReader)
     assert_type(archivey.open_archive("a.zip", streaming=True), ForwardArchiveReader)
     assert_type(archivey.open_archive("a.zip", streaming=flag), ForwardArchiveReader)
+    assert_type(archivey.open_pipe("a.zip"), ForwardArchiveReader)
+    # Deprecated in 0.7.0; goes in 0.8.0.
     assert_type(archivey.open_archive("a.zip", pipe=False), ArchiveReader)
     assert_type(
         archivey.open_archive("a.zip", streaming=False, pipe=False), ArchiveReader

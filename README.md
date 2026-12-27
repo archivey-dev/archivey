@@ -54,6 +54,8 @@ pip install "archivey[recommended]"  # every format and codec that installs ever
 ```
 
 ```python
+import hashlib
+
 import archivey
 
 # Extract safely: traversal, link escapes and bombs are blocked by default.
@@ -62,11 +64,11 @@ import archivey
 with archivey.open_archive("untrusted.zip") as reader:
     reader.extract_all("out/", on_problem="stop")
 
-# List and read members, whatever the format.
+# Read every member in one pass, a piece at a time, whatever the format.
 with archivey.open_archive("photos.tar.gz") as reader:
     for member, stream in reader.stream_members():
         if member.is_file:
-            print(member.name, len(stream.read()))
+            print(member.name, hashlib.file_digest(stream, "sha256").hexdigest())
 ```
 
 ## Documentation

@@ -62,6 +62,11 @@ them. Three kinds of stream use it differently:
 | The codec stream of a compressed TAR or other sequential container, opened for random access | Kept, because the reader itself seeks back for each member | Not read, so a crafted index cannot change a default read | Only for a large read that pays |
 | Any other | None | Not read | Only for a large read that pays |
 
+A reader can also say where it will seek (`expect_seek_to`, through
+`resume.tell_expected_seek`). A decoder that can save its state anywhere, zlib's, then
+keeps a point there; any other stream ignores the call
+([`gzip.md`](../formats/gzip.md#23-member-data)). The TAR walk says so for each member.
+
 The single-file reader still peeks at an xz or lzip index for `member.size`, whatever
 was asked for ([`xz.md`](../formats/xz.md#22-open-and-list)).
 
@@ -113,6 +118,16 @@ and a decode resumed there that disagrees raises `CorruptionError`.
   ([ADR 0008](../decisions/0008-single-accelerator-rapidgzip.md)).
 - **A compressed TAR keeps points without being asked** (maintainer, 2026-11-10):
   reading members by name after a listing seeks back every time.
+- **The reader says where it will seek; layers do not share their points**
+  (maintainer, 2026-12-25). Only the reader knows that seeks land on member starts,
+  and a blindly placed point cost 60% to 90% of opening a small tar.gz member. The
+  call is a hint about cost: it moves points and changes no byte or error, so the
+  guarantees above need no new row. Saving every layer's state at one place was
+  measured and not built: the layers under the top decoder add 0 to 0.5 ms to a seek,
+  the bzip2, xz and zstd decoders cannot save their state at a chosen place, and about
+  30 wrapper classes would pass the call down. A decoder that restarts only at its own
+  blocks could use the same call to choose which block starts to keep. Not built: those
+  points are a few numbers each.
 
 ## 5. Verify
 

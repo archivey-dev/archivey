@@ -256,10 +256,14 @@ def test_times_are_exact(when: datetime) -> None:
     assert _stdlib(data)["a"].mtime == pytest.approx(when.timestamp())
 
 
-def test_no_time_is_stored_when_none_is_given() -> None:
-    data = _build("tar", lambda a: a.add_bytes("a", b"x"))
-    assert _listing(data)["a"].modified is None
-    assert _stdlib(data)["a"].mtime == 0
+def test_a_time_that_is_not_given_is_zero_in_every_header() -> None:
+    """Not blank: p7zip 16.02 takes a header with a blank time for damage."""
+    long = "n" * 150
+    data = _build("tar", lambda a: a.add_bytes(long, b"x"))
+    # The pax header, its records, the member's own header.
+    assert [data[at + 136 : at + 148] for at in (0, 1024)] == [b"0" * 11 + b"\0"] * 2
+    assert _listing(data)[long].modified == datetime(1970, 1, 1, tzinfo=UTC)
+    assert _stdlib(data)[long].mtime == 0
 
 
 def test_metadata_round_trip() -> None:
@@ -576,7 +580,11 @@ def test_7_zip_reads_it(tmp_path: Path) -> None:
     with create_archive(path) as archive:
         for name in names:
             archive.add_bytes(name, name.encode())
-    run_7z(["x", "-y", "-oout", path.name], cwd=tmp_path, check=True)
+    done = run_7z(["x", "-y", "-oout", path.name], cwd=tmp_path, check=True)
+    if b"p7zip" in done.stdout:
+        # The old port, up to 17.05, skips pax records: it shortens long names, in the
+        # archives of Python's tarfile too.
+        names = names[:1]
     for name in names:
         assert (tmp_path / "out" / name).read_bytes() == name.encode()
 
