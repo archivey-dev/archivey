@@ -63,6 +63,7 @@ from archivey import (
     detect_format,
     format_availability,
     open_archive,
+    open_pipe,
     open_stream,
 )
 from archivey.config import (
@@ -182,6 +183,12 @@ def _cases(archive: Path, dest: Path) -> list[_Case]:
                 "config",
                 bad,
                 lambda b=bad: open_archive(archive, config=b),
+            ),
+            _case(
+                "open_pipe",
+                "config",
+                bad,
+                lambda b=bad: open_pipe(archive, config=b),
             ),
             _case(
                 "open_stream",
@@ -345,6 +352,12 @@ def _cases(archive: Path, dest: Path) -> list[_Case]:
                 bad,
                 lambda b=bad: open_archive(archive, password=b),
             ),
+            _case(
+                "open_pipe",
+                "password",
+                bad,
+                lambda b=bad: open_pipe(archive, password=b),
+            ),
         ]
 
     for bad in (
@@ -365,6 +378,13 @@ def _cases(archive: Path, dest: Path) -> list[_Case]:
                 bad,
                 lambda b=bad: open_archive(b),
                 label=f"open_archive({bad!r})",
+            ),
+            _case(
+                "open_pipe",
+                "source",
+                bad,
+                lambda b=bad: open_pipe(b),
+                label=f"open_pipe({bad!r})",
             ),
             _case(
                 "open_stream",
@@ -588,14 +608,15 @@ def _cases(archive: Path, dest: Path) -> list[_Case]:
             )
         )
     for bad in ("x", 10, ArchiveyConfig(), frozenset()):
-        rows.append(
-            _case(
-                "open_archive",
-                "parent",
-                bad,
-                lambda b=bad: open_archive(archive, parent=b),
+        for opener in (open_archive, open_pipe):
+            rows.append(
+                _case(
+                    opener.__name__,
+                    "parent",
+                    bad,
+                    lambda b=bad, f=opener: f(archive, parent=b),
+                )
             )
-        )
     for bad in ("x", -1, True, 1.5, None):
         rows.append(
             _case(
@@ -606,7 +627,7 @@ def _cases(archive: Path, dest: Path) -> list[_Case]:
             )
         )
     for bad in ("x", -1, True, 1.5):
-        for function in (open_archive, open_stream):
+        for function in (open_archive, open_pipe, open_stream):
             rows.append(
                 _case(
                     function.__name__,
@@ -630,6 +651,8 @@ def _cases(archive: Path, dest: Path) -> list[_Case]:
         for function, keyword in (
             (open_archive, "on_diagnostic"),
             (open_archive, "on_source_read"),
+            (open_pipe, "on_diagnostic"),
+            (open_pipe, "on_source_read"),
             (open_stream, "on_diagnostic"),
             (open_stream, "on_source_read"),
             (detect_format, "on_diagnostic"),
@@ -869,6 +892,7 @@ _NOT_SWEPT: dict[tuple[str, str], str] = {
     # plain class, not an enum — it is grouped with the enums by nobody but its
     # argument name.)
     ("open_archive", "format"): "coerced by format_args; test_format_arguments.py",
+    ("open_pipe", "format"): "coerced by format_args; test_format_arguments.py",
     ("open_stream", "format"): "coerced by format_args; test_format_arguments.py",
     ("format_availability", "fmt"): "coerced by format_args; test_format_arguments.py",
     # Each pattern is checked by the glob itself, and an empty one is refused;
@@ -909,6 +933,7 @@ def _public_surface() -> list[tuple[str, list[str]]]:
     surface: list[tuple[str, list[str]]] = []
     for func in (
         open_archive,
+        open_pipe,
         open_stream,
         detect_format,
         format_availability,

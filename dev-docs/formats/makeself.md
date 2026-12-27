@@ -15,7 +15,7 @@ RPM's does ([RPM](rpm.md) says what archivey itself keeps). It uses one internal
 | --- | --- |
 | Read | Yes. `archivey_package_formats/makeself.py`, a `MakeselfHandler` (`SequentialFormatHandler`) and a `MakeselfReader` (`SequentialReader`), named by the package's `archivey-manifest.toml` |
 | Versions | makeself 2.2.0 and later (fixtures from 2.2.0, 2.4.0, 2.4.5 and 2.7.1) |
-| Source | A file, a stream that can seek, or a pipe (`pipe=True`) |
+| Source | A file, a stream that can seek, or a pipe (`open_pipe()`) |
 | Listing cost | `REQUIRES_DECOMPRESSION`: each payload is a compressed TAR |
 | Access cost | `SOLID` |
 | Compressors | gzip, bzip2, xz, zstd, lz4, lzop, bzip3, Unix compress, none; base64 over any of them |

@@ -13,6 +13,17 @@ line. How to write the entry: see
 
 ## [Unreleased]
 
+### Added
+
+- `archivey.open_pipe(source)` reads an archive from a pipe, a socket or any other
+  source that cannot seek, once and from start to end. It replaces
+  `open_archive(source, pipe=True)` and reads the same way.
+
+### Deprecated
+
+- `open_archive(pipe=)` still works, with a `DeprecationWarning`, and 0.9.0 removes it.
+  Use `open_pipe()` in place of `pipe=True`, and leave `pipe=False` out.
+
 ### Performance
 
 - Small files (64 KiB or less) of a ZIP or an uncompressed TAR are read in one step,
