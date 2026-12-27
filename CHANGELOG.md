@@ -35,8 +35,9 @@ line. How to write the entry: see
 - `ArchiveyConfig(decode_threads=4)` lets `stream_members()`, `extract_all()` and
   `verify_all()` decompress ahead on several threads: large deflated ZIP members, and 7z
   archives compressed with LZMA2, about three times faster on four cores. The order, the
-  bytes and the errors are the same. `decode_threads="auto"` uses one thread for each
-  CPU. Off by default.
+  bytes and the errors are the same, except that a failed read of your file is made
+  again, and an error that does not come back is not raised. `decode_threads="auto"`
+  uses one thread for each CPU. Off by default.
 - `archivey.open_pipe(source)` reads an archive from a pipe, a socket or any other
   source that cannot seek, once and from start to end. It replaces
   `open_archive(source, pipe=True)` and reads the same way.
