@@ -219,6 +219,100 @@ def test_reads_near_the_ratio_limit_are_the_same(
     assert refused == 0 if kind == "tar" else 0 < refused < 4
 
 
+def test_members_a_pass_skips_count_toward_the_ratio(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A TAR member counts at its size, read or not, so a link read later is judged
+    against the same total."""
+    buf = io.BytesIO()
+    with tarfile.open(fileobj=buf, mode="w") as tf:
+        for i in range(10):
+            info = tarfile.TarInfo(f"f{i}")
+            info.size = 1000
+            tf.addfile(info, io.BytesIO(bytes(1000)))
+        link = tarfile.TarInfo("link")
+        link.type, link.linkname = tarfile.LNKTYPE, "f0"
+        tf.addfile(link)
+    limits = DecoderLimits(max_ratio=0.5, ratio_activation_threshold=100)
+
+    def outcome() -> object:
+        config = ArchiveyConfig(decoder_limits=limits)
+        with open_archive(io.BytesIO(buf.getvalue()), config=config) as ar:
+            for _ in ar.stream_members():
+                pass
+            return _attempt(lambda: ar.read("link"))
+
+    fast = outcome()
+    assert "11000 bytes" in str(fast)
+    _without(monkeypatch)
+    assert fast == outcome()
+
+
+def test_racing_reads_do_not_share_the_room_under_the_ratio(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    data = _archive("zip", {"m0": bytes(900), "m1": bytes(900)})
+    limits = DecoderLimits(max_ratio=1.5, ratio_activation_threshold=1000)
+    both_decoded = threading.Barrier(2, timeout=30)
+    results: dict[str, object] = {}
+    with open_archive(
+        io.BytesIO(data),
+        config=ArchiveyConfig(decoder_limits=limits),
+        concurrent_operations=True,
+    ) as ar:
+        ar.members()
+        real = type(ar)._small_member_data
+
+        def together(self: BaseArchiveReader, member: ArchiveMember) -> bytes | None:
+            got = real(self, member)
+            both_decoded.wait()
+            return got
+
+        monkeypatch.setattr(type(ar), "_small_member_data", together)
+
+        def read(name: str) -> None:
+            results[name] = _attempt(lambda: ar.read(name))
+
+        threads = [threading.Thread(target=read, args=(n,)) for n in ("m0", "m1")]
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join()
+    refused = [r for r in results.values() if r != bytes(900)]
+    assert len(refused) == 1
+    assert ResourceLimitError.__name__ in str(refused[0])
+
+
+def test_a_member_past_the_directory_is_refused_by_every_read(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Two entries point into the archive comment, where whole members are: the upper
+    one does not give the lower one room."""
+    whole = _archive("zip", {"x": b"real", "evil": b"in the comment", "pad": b"pad"})
+    with zipfile.ZipFile(io.BytesIO(whole)) as zf:
+        infos, cd_start = zf.infolist(), zf.start_dir
+    split = infos[1].header_offset
+    hidden = whole[split:cd_start]
+    directory, end = bytearray(whole[cd_start:-22]), bytearray(whole[-22:])
+    moved_by = len(directory) + 22
+    at = 0
+    for info in infos:
+        if info.header_offset >= split:
+            offset = info.header_offset + moved_by
+            directory[at + 42 : at + 46] = offset.to_bytes(4, "little")
+        at += 46 + len(info.filename)
+    end[16:20] = split.to_bytes(4, "little")
+    end[20:22] = len(hidden).to_bytes(2, "little")
+    data = whole[:split] + directory + end + hidden
+    assert zipfile.ZipFile(io.BytesIO(data)).read("evil") == b"in the comment"
+
+    fast = _outcome(data)
+    assert b"in the comment" not in fast
+    assert "Absurd local-header offset" in str(fast)
+    _without(monkeypatch)
+    assert fast == _outcome(data)
+
+
 def test_a_compressed_tar_is_left_to_the_ordinary_stream(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

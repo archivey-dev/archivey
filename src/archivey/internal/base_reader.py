@@ -2240,7 +2240,7 @@ class BaseArchiveReader(ArchiveReader):
 
     def _hold_to_ratio(
         self,
-        stream: ArchiveStreamImpl,
+        stream: ArchiveStreamImpl | None,
         member: ArchiveMember,
         *,
         counted_as: ArchiveMember,
@@ -2256,6 +2256,10 @@ class BaseArchiveReader(ArchiveReader):
         its own compressed size. The archive-wide total counts each member the caller
         reads, so N links or copies of one member's data count N times: they are N
         times its bytes handed out, and one small header each in the archive.
+
+        ``stream=None`` is a :class:`SmallMemberStream` as a pass hands it out: only
+        what counts whether it is read or not is counted now. The stream counts or
+        holds the rest when it is read, or when it becomes ordinary.
 
         Extraction's own passes are not held here: its ``BombTracker`` applies the
         limits the ``extract_all`` call was given.
@@ -2303,6 +2307,8 @@ class BaseArchiveReader(ArchiveReader):
                     owner=self._nest.refusal_stamp,
                 )
             self._nest.report_pass(total)
+            return
+        if stream is None:
             return
         # Imported here, as in ``_open_outer_codec_stream``.
         from archivey.internal.bomb_tracker import MemberRatioCheck
@@ -6499,8 +6505,11 @@ class BaseArchiveReader(ArchiveReader):
     ) -> bytes | None:
         """:meth:`_small_member_data`, counted toward the decode ratio and with the
         member's level raised; ``None`` also when a limit needs the ordinary path."""
-        if hold_to_ratio and not self._small_member_within_ratio(member):
-            return None
+        if hold_to_ratio:
+            assert member.size is not None
+            one, _ = self._small_member_ratio_cap
+            if member.size > one or member._member_id == self._size_unvouched:
+                return None
         # Inside a scope of this reader's state, as every call of a member stream is, so
         # a callback under the read is refused what it is refused under those.
         scope = self._small_member_scope
@@ -6514,7 +6523,13 @@ class BaseArchiveReader(ArchiveReader):
             return None
         if hold_to_ratio:
             assert member._member_id is not None
-            total = self._read_ratio_tally.advance(member._member_id, len(data))
+            _, cap = self._small_member_ratio_cap
+            total = self._read_ratio_tally.try_advance(
+                member._member_id, len(data), cap
+            )
+            if total is None:
+                # The ordinary stream's guard reads it again and judges it.
+                return None
             self._nest.report_pass(total)
         level = self._SMALL_MEMBER_LEVEL
         raise_member_level(member, level, level)
@@ -6539,19 +6554,6 @@ class BaseArchiveReader(ArchiveReader):
         if archive is None:
             return -1, -1
         return floor, max(floor, limits.max_ratio * archive)
-
-    def _small_member_within_ratio(self, member: ArchiveMember) -> bool:
-        """Whether reading all of ``member`` stays clear of every ratio rule. When it
-        may not, the ordinary stream's guard judges it."""
-        if member._member_id == self._size_unvouched:
-            return False
-        assert member.size is not None
-        one, total = self._small_member_ratio_cap
-        # Read without the lock, and counting the member twice when it was read
-        # before: either only sends a member near the limit to the guard.
-        return member.size <= one and (
-            self._read_ratio_tally.others(-1) + member.size <= total
-        )
 
     def _read_small_member(self, member: str | ArchiveMember) -> bytes | None:
         """:meth:`read` in one step, or ``None`` for ``read`` to open the member: it is
@@ -7225,6 +7227,8 @@ class BaseArchiveReader(ArchiveReader):
                         # It does the same for itself when it becomes ordinary.
                         stream._checkpoint = checkpoint
                         stream._hold_to_ratio = hold_to_ratio
+                        if hold_to_ratio:
+                            self._hold_to_ratio(None, m, counted_as=m)
                     elif stream is not None:
                         # One rule for every backend, here rather than in each
                         # _iter_with_data: a pass handle never seeks. A seek would
