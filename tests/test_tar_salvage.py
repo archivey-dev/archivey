@@ -24,6 +24,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
+from unittest import mock
 
 import pytest
 
@@ -182,6 +183,18 @@ def _list(source: object, **kwargs: object) -> _Listing:
                     content = None
             members.append((member.name, member.size, content))
         return _Listing(members, list(reader.diagnostics.retained), report.error)
+
+
+def _list_forward(source: bytes) -> _Listing:
+    """``_list`` in salvage mode of a makeself archive whose TAR reader gets a stream
+    that reads forward only, as a format's reader gives ``open_nested`` for data it
+    decodes itself. The makeself reader gives one when ``take_watched`` has no view."""
+    with mock.patch("archivey_package_formats.makeself.take_watched", _no_view):
+        return _list(source, salvage=True)
+
+
+def _no_view(*args: object, **kwargs: object) -> None:
+    return None
 
 
 def _pass(
@@ -906,8 +919,7 @@ def _headers_after_a_liar() -> bytes:
 
 
 def _as_makeself(data_tar: bytes) -> bytes:
-    """``data_tar`` as the gzip payload of a makeself archive, in base64: its TAR
-    reader is built forward-only (``streaming=True`` over the decoded text)."""
+    """``data_tar`` as the gzip payload of a makeself archive, in base64."""
     data = _as_plain_makeself(base64.encodebytes(gzip.compress(data_tar, 1)))
     marked = data.replace(
         b'\ndecrypt_cmd=""\n', b'\ndecrypt_cmd="base64 --decode"\n', 1
@@ -1057,14 +1069,14 @@ def test_a_gzip_tar_lists_what_the_same_tar_lists(data: bytes) -> None:
 
 @requires("archivey_package_formats")
 def test_a_forward_only_tar_inside_another_archive_stays_on_the_hold() -> None:
-    """A TAR read forward-only inside another archive (a makeself payload in base64)
+    """A TAR read forward-only inside another archive (a makeself payload, ``_list_forward``)
     keeps the rule of the 4 MiB hold: a found member bigger than
     the hold is listed unconfirmed with its size trusted, its data reads whole, and
     the tar stored in it is not listed. A forward-only walk cannot see the block
     after the data, so this fallback stays for it."""
     data = _tar_inside_a_big_member()
     direct = _list(data, salvage=True)
-    nested = _list(_as_makeself(data), salvage=True)
+    nested = _list_forward(_as_makeself(data))
     assert nested.members == direct.members
     flags = _flags(direct)
     flags["big.bin"] = (flags["big.bin"][0], False)
@@ -1075,10 +1087,11 @@ def test_a_forward_only_tar_inside_another_archive_stays_on_the_hold() -> None:
         if isinstance(d.context, SalvageScanContext)
         and d.context.member_name == "big.bin"
     )
-    # Not in base64, the payload is read with random access, as the tar alone is.
-    seekable = _list(_as_plain_makeself(gzip.compress(data)), salvage=True)
-    assert seekable.members == direct.members
-    assert _flags(seekable) == _flags(direct)
+    # Without that, the payload is read with random access, as the tar alone is.
+    for makeself in (_as_makeself(data), _as_plain_makeself(gzip.compress(data))):
+        seekable = _list(makeself, salvage=True)
+        assert seekable.members == direct.members
+        assert _flags(seekable) == _flags(direct)
 
 
 @requires("archivey_package_formats")
@@ -1105,11 +1118,11 @@ def test_a_deb_extracts_a_member_bigger_than_the_hold(tmp_path: Path) -> None:
 @requires("archivey_package_formats")
 def test_a_forward_only_walk_searches_back_inside_a_size_that_lies() -> None:
     """A trusted size that lies by more than the hold, on a forward-only walk (a
-    makeself payload in base64): the block where it ends is no header, so the search
+    makeself payload, ``_list_forward``): the block where it ends is no header, so the search
     goes back inside the last 4 MiB the walk's window kept, from where the read ended.
     ``late``, whose header is in that span, and the members after it are listed;
     ``early``, before the span, is lost. The plain tar, a deb on a file, a
-    gzip tar and a makeself payload that is not in base64 list every member."""
+    gzip tar and a makeself payload read with random access list every member."""
     data = _headers_after_a_liar()
     direct = _list(data, salvage=True)
     assert direct.names == [
@@ -1120,7 +1133,7 @@ def test_a_forward_only_walk_searches_back_inside_a_size_that_lies() -> None:
         "late",
         *(f"tail{i}" for i in range(5)),
     ]
-    nested = _list(_as_makeself(data), salvage=True)
+    nested = _list_forward(_as_makeself(data))
     names = nested.names
     assert names[:2] == ["a", "liar"]
     assert "early" not in names
@@ -1131,8 +1144,8 @@ def test_a_forward_only_walk_searches_back_inside_a_size_that_lies() -> None:
     assert isinstance(nested.error, CorruptionError)
     assert _list(_as_deb(data), salvage=True).names[1:] == direct.names
     assert _list(gzip.compress(data), salvage=True).names == direct.names
-    plain = _as_plain_makeself(gzip.compress(data))
-    assert _list(plain, salvage=True).names == direct.names
+    for makeself in (_as_makeself(data), _as_plain_makeself(gzip.compress(data))):
+        assert _list(makeself, salvage=True).names == direct.names
 
 
 def _big_after_damage() -> bytes:
@@ -1567,7 +1580,7 @@ def test_a_lying_size_still_lists_the_members_after_it(claimed: int, wrap: str) 
     """A found header that claims more than the archive holds (3 MiB, inside the
     hold, or 8 MiB, past it and past the end): every member after it is listed,
     on a codec stream, in a deb's data.tar (plain or gzip) on a file, and on a
-    forward-only walk (a makeself payload)."""
+    forward-only walk (a makeself payload, ``_list_forward``)."""
     data = _lying_size(claimed)
     raw = {
         "gzip": lambda: gzip.compress(data),
@@ -1575,7 +1588,7 @@ def test_a_lying_size_still_lists_the_members_after_it(claimed: int, wrap: str) 
         "deb-gzip": lambda: _as_deb_gz(data),
         "makeself": lambda: _as_makeself(data),
     }[wrap]()
-    listing = _list(raw, salvage=True)
+    listing = _list(raw, salvage=True) if wrap != "makeself" else _list_forward(raw)
     names = [n for n in listing.names if n != "DEBIAN/control"]
     assert names == ["a", "liar", *(f"m{i}" for i in range(20))]
     assert listing.found()["liar"].confirmed is False
@@ -1604,7 +1617,8 @@ def test_a_reached_size_past_the_end_lists_the_members_after_it(
     nothing confirms, and lists the members after it. Before, the plain tar raised
     a bare ``AssertionError`` (a search from past the end), the gzip tar raised
     ``ResourceLimitError`` (the walk seeked the codec past its end, which counted
-    as decoded), and the deb and the makeself payload lost ``t0``..``t2``."""
+    as decoded), and the deb and the makeself payload
+    (read forward-only here) lost ``t0``..``t2``."""
     data = _reached_liar(claimed)
     raw = {
         "plain": lambda: data,
@@ -1613,7 +1627,7 @@ def test_a_reached_size_past_the_end_lists_the_members_after_it(
         "deb-gzip": lambda: _as_deb_gz(data),
         "makeself": lambda: _as_makeself(data),
     }[wrap]()
-    listing = _list(raw, salvage=True)
+    listing = _list(raw, salvage=True) if wrap != "makeself" else _list_forward(raw)
     names = [n for n in listing.names if n != "DEBIAN/control"]
     assert names == ["a", "m0", "liar", "t0", "t1", "t2"]
     assert listing.found()["liar"].confirmed is False
