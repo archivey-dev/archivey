@@ -44,6 +44,8 @@
 - ``ArchiveyError`` covers problems with the archive. A missing name raises
   ``KeyError``, a missing file ``FileNotFoundError``, and a mistake in the calling code
   ``ArchiveyUsageError``, which is not an ``ArchiveyError``.
+- ``read()`` loads the whole member into memory. For an archive you do not trust, pass
+  ``max_bytes=``: a larger member raises ``ResourceLimitError``.
 - Pass ``password=`` to ``open_archive()`` for an encrypted archive.
 - ``open_pipe(source)`` opens a source that cannot seek, such as a pipe or a socket. The
   archive can then be read once, from start to end.
@@ -72,6 +74,7 @@ defines it:
 - :mod:`archivey.terminal` — terminal-safe display helpers
 - :mod:`archivey.paths` — destination naming, member globs and ``sanitize_names``
 - :mod:`archivey.formats` — the experimental interface for adding formats
+- :mod:`archivey.writing` — the experimental functions that write archives
 
 Each submodule's ``__all__`` lists its public names, with the same compatibility promise
 as the root's. The root exposes no other public name apart from submodules.
