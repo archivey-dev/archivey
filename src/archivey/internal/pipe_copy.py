@@ -41,7 +41,11 @@ class _TemporaryDirectory(io.RawIOBase):
 
 
 def copy_to_temporary_file(
-    source: ArchiveSource, *, limits: SpoolLimits, format: ArchiveFormat
+    source: ArchiveSource,
+    *,
+    limits: SpoolLimits,
+    format: ArchiveFormat,
+    streams_if_named: bool = False,
 ) -> ArchiveSource:
     """Read ``source`` to its end into a temporary file, and return a source over it.
 
@@ -51,14 +55,24 @@ def copy_to_temporary_file(
 
     Raises ``ResourceLimitError``, with nothing left on disk, when the archive is larger
     than ``limits.max_bytes``. An error of the source's own is raised as it is.
+    ``streams_if_named`` says that ``format`` needs no copy when the caller names it, and
+    the refusal then says so.
     """
+    remedy = (
+        "Raise the limit (None removes it), or save the archive to a file and "
+        "open that with open_archive()."
+    )
+    if streams_if_named:
+        remedy += (
+            " The start of a disk image can look the same; if this is none, pass "
+            f"format={format!r} to read it without a copy."
+        )
     budget = SpoolBudget(
         limits,
         what="open_pipe(allow_temp_copy=True) copies this archive to a temporary file",
         archive_name=source._name,
         source_format=format,
-        remedy="Raise the limit (None removes it), or save the archive to a file and "
-        "open that with open_archive().",
+        remedy=remedy,
     )
     directory = _TemporaryDirectory()
     try:
