@@ -1710,7 +1710,6 @@ def register_codec_hint(
         before=frozenset(order[order.index(codec) + 1 :]),
     )
     registry.hint_codec(name, package, method)
-    registry.codecs_changed()
     if stream is not None:
         _add_spellings(registry, stream)
 
@@ -1767,7 +1766,6 @@ def register_found_codec(
         )
     )
     registry.set_provider(name, provider)
-    registry.codecs_changed()
     _add_spellings(registry, name)
     return [
         *(
@@ -1844,7 +1842,6 @@ def register_plugin_codec(
     add_stream_codec(plugin_codec_class(handler)())
     registry = get_registry()
     registry.set_provider(stream, provider)
-    registry.codecs_changed()
     _add_spellings(registry, stream)
 
 
