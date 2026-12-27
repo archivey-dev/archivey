@@ -24,6 +24,7 @@ from archivey.cli.exit_codes import EXIT_FAIL, EXIT_OK, EXIT_USAGE
 from archivey.cli.main import main
 from archivey.config import ArchiveyConfig, ExtractionLimits
 from archivey.internal.writing import disk
+from tests.conftest import requires_zstd
 
 
 @pytest.fixture
@@ -246,7 +247,13 @@ def test_format_names_are_those_of_the_library() -> None:
     }
 
 
-@pytest.mark.parametrize("name", create_cmd._ARCHIVE_ENDINGS)
+@pytest.mark.parametrize(
+    "name",
+    [
+        pytest.param(name, marks=requires_zstd() if "zst" in name else ())
+        for name in create_cmd._ARCHIVE_ENDINGS
+    ],
+)
 def test_create_takes_every_format_name(name: str, cwd: Path) -> None:
     assert main(["create", "x", "b", "--format", name.upper()]) == EXIT_OK
     with archivey.open_archive("x") as archive:
