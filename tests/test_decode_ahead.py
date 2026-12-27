@@ -20,7 +20,7 @@ from collections.abc import Callable, Iterable, Iterator
 from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
-from typing import BinaryIO
+from typing import Any, BinaryIO
 
 import pytest
 
@@ -376,6 +376,58 @@ def test_an_error_past_the_selected_members_does_not_reach_the_caller(
     assert second.error is errors[1]
     assert raised == errors[: int(retried)]
     assert got == {name: files[name] for name in ("a", "b")}
+
+
+def _zip_with_a_member_not_ahead() -> tuple[bytes, dict[str, bytes], int]:
+    """A ZIP listed in the reverse order of its directory, and where its third member
+    starts. The directory calls the second stored, so its open finds that it is
+    deflated, and nothing decoded it ahead."""
+    files = {name: _content(name, 2 * _MIB) for name in "abcdefg"}
+    out = io.BytesIO()
+    with zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED) as z:
+        for name, data in files.items():
+            z.writestr(name, data)
+        start = z.getinfo("c").header_offset
+        z.filelist.reverse()
+    archive = bytearray(out.getvalue())
+    entry = archive.rindex(b"PK\x01\x02", 0, archive.rindex(b"PK\x01\x02"))
+    archive[entry + 10 : entry + 12] = bytes(2)
+    return bytes(archive), files, start
+
+
+def test_a_member_that_is_not_ahead_leaves_the_ones_after_it(
+    started: list[object],
+) -> None:
+    data, files, _ = _zip_with_a_member_not_ahead()
+    assert {n: d for n, d, _ in _pass(data, _THREADED)} == files
+    assert _first_keys(started) == {0, 2, 3, 4, 5, 6}
+
+
+@pytest.mark.parametrize("threads", [1, 3])
+def test_an_error_after_a_member_that_is_not_ahead_reaches_the_caller(
+    threads: int,
+) -> None:
+    data, files, start = _zip_with_a_member_not_ahead()
+    error = OSError("stalled")
+    got, raised = _pass_with_retries(_StallsOnce(data, start + 100_000, error), threads)
+    assert raised == [error]
+    assert got == files
+
+
+def test_a_folder_that_is_not_ahead_opens_as_without_threads(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    seekable: list[bool] = []
+    open_pipeline = sevenzip_reader.open_folder_pipeline
+
+    def spy(*args: Any, **kwargs: Any) -> BinaryIO:
+        seekable.append(kwargs["seekable"])
+        return open_pipeline(*args, **kwargs)
+
+    monkeypatch.setattr(sevenzip_reader, "open_folder_pipeline", spy)
+    files = {"large": _content("large", 2 * _MIB), "small": b"x" * 4096}
+    assert {n: d for n, d, _ in _pass(write_7z(files), _THREADED)} == files
+    assert seekable == [True, False]
 
 
 class _StallsOnce(io.BytesIO):

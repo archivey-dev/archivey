@@ -2761,8 +2761,8 @@ class SevenZipReader(BaseArchiveReader):
             key_cache=self._key_cache,
             stream_config=self._stream_config,
             collector=self._diagnostics_collector,
-            # Under ``ahead`` it stands by, and may be entered at a restart.
-            seekable=seekable or start > 0 or ahead is not None,
+            # Beside the threads it stands by, and may be entered at a restart.
+            seekable=seekable or start > 0 or source is not None,
             restarts=self._folder_restarts(folder_index),
         )
         if ahead is not None and source is not None:

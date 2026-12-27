@@ -28,7 +28,7 @@ import zlib
 from collections import deque
 from collections.abc import Callable, Iterable, Iterator
 from dataclasses import dataclass, field
-from typing import BinaryIO, Protocol
+from typing import Any, BinaryIO, Protocol
 
 from archivey.internal.overrides import override
 from archivey.internal.streams.callers_source import (
@@ -98,12 +98,13 @@ class InflateAhead:
 @dataclass(frozen=True)
 class AheadUnit:
     """One unit: ``packed_size`` bytes of ``open_packed()``, then ``tail``, decode to
-    exactly ``size`` bytes. ``key`` names it to :meth:`DecodeAhead.read`. One that the
+    exactly ``size`` bytes. ``key`` names it to :meth:`DecodeAhead.read`, and keys
+    compare in the order the pass meets their bytes. One that the
     pass is known to leave part-way is not a unit.
     ``packed_start`` is where its packed bytes start in what the decoder without threads
     reads (:class:`SerialSource`)."""
 
-    key: object
+    key: Any
     open_packed: Callable[[], BinaryIO]
     packed_size: int
     size: int
@@ -168,11 +169,12 @@ class DecodeAhead:
 
     # The pass's thread ------------------------------------------------------------
 
-    def read(self, key: object, n: int) -> bytes:
+    def read(self, key: Any, n: int) -> bytes:
         """At most ``n`` bytes of the unit ``key``, or ``b""`` at its end.
 
         Units before it are dropped. Raises :class:`AheadFailed` once every byte decoded
-        before the failure has been returned, and for a ``key`` that is not ahead. An
+        before the failure has been returned, and for a ``key`` that is not ahead, which
+        leaves the units after it as they are. An
         error of the source is raised as itself, once, and is that failure.
         """
         head = self._reach(key)
@@ -238,18 +240,19 @@ class DecodeAhead:
                 active = self._window.popleft()
             self._release(active)
 
-    def _reach(self, key: object) -> _Active:
+    def _reach(self, key: Any) -> _Active:
         window = self._window
-        while window and window[0].unit.key != key:
+        while window and window[0].unit.key < key:
             self._pass_first()
-        if window:
-            return window[0]
-        for unit in self._units:
+        while not window:
+            unit = next(self._units, None)
             if unit is None:
-                break
-            if unit.key == key:
-                return self._activate(unit)
-        raise AheadFailed
+                raise AheadFailed
+            if not unit.key < key:
+                self._activate(unit)
+        if window[0].unit.key != key:
+            raise AheadFailed
+        return window[0]
 
     def _pass_first(self) -> None:
         """The pass is done with the first unit of the window, read or not."""
@@ -501,12 +504,13 @@ class SerialSource(DelegatingStream):
 
 
 class AheadStream(ReadOnlyIOStream):
-    """The bytes of consecutive units, named by ``keys``, as one forward stream.
+    """The bytes of consecutive units, named by ``keys``, as one forward stream. With
+    ``all_ahead`` false, the bytes after the units follow.
 
-    ``serial`` decodes the same bytes without threads. It is opened with the stream, so
-    that everything an open checks or raises is done there, and it is read only once a
-    unit fails: from the position reached, to the end. Owned, and closed here.
-    ``all_ahead`` is false when it has more bytes than the units: those come from it.
+    ``serial`` decodes all these bytes without threads. It is opened with the stream, so
+    that everything an open checks or raises is done there. It is read from the position
+    reached to the end, once a unit fails or the units are used up with more bytes to
+    come. Owned, and closed here.
     ``source`` is what it reads, where the errors kept for units go then.
 
     ``read(n)`` is full-count, as ``ArchiveStream`` requires of its inner stream. A read

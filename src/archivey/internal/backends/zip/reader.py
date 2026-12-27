@@ -4431,7 +4431,8 @@ class ZipReader(BaseArchiveReader):
         # decoder that can seek, and with a rewind warning only under that demand.
         seek_demand = self._seek_declared()
         if ahead is not None and source is not None:
-            key = (loc.index, loc.data_start)
+            # The id, not the directory's index: the pass goes in listing order.
+            key = (member.member_id, loc.data_start)
             decoded = AheadStream(ahead, [key], decoded, source)
         return self._verified_member_parts(
             decoded,
@@ -4516,7 +4517,7 @@ class ZipReader(BaseArchiveReader):
                     raise
                 continue
             yield AheadUnit(
-                key=(loc.index, start),
+                key=(member.member_id, start),
                 open_packed=partial(self._payload_view, start, loc.compressed_size),
                 packed_size=loc.compressed_size,
                 size=loc.file_size,
