@@ -17,7 +17,6 @@ import subprocess
 import sys
 import tarfile
 import threading
-import time
 import warnings
 import weakref
 import zipfile
@@ -42,7 +41,7 @@ from archivey.exceptions import DiagnosticRaisedError  # noqa: E402
 from archivey.fsspec import ArchiveyFileSystem  # noqa: E402
 from archivey.internal.reader_state import LifecycleState  # noqa: E402
 from tests.conftest import case_sensitive  # noqa: E402
-from tests.memory_util import traced_peak  # noqa: E402
+from tests.memory_util import assert_costs_at_most, assert_linear, traced_peak  # noqa: E402
 
 T = TypeVar("T")
 
@@ -759,27 +758,37 @@ def test_the_tree_grows_with_the_names_not_with_their_depth() -> None:
     with ArchiveyFileSystem(io.BytesIO(data)) as fs:
         fs.reader.members()  # the reader's own listing is not the tree's
         peak = traced_peak(lambda: fs.ls(""))
-        start = time.perf_counter()
         assert fs.find("") == ["a/" * 8000 + "f"]
-        elapsed = time.perf_counter() - start
-    # Measured: under 6 MB, and under 0.05 s for the walk, which lists each
-    # directory from its node, not from its path.
+    # Measured: under 6 MB.
     assert peak < 32 * 2**20
-    assert elapsed < 2.0
+
+
+def test_finding_a_deep_name_walks_each_directory_once() -> None:
+    """``find`` lists each directory from its node, not from its path, so its time grows
+    with a name's depth, not with the square of it."""
+
+    def listed(depth: int) -> ArchiveyFileSystem:
+        data = _tar_entries([("file", "a/" * depth + "f", b"deep")])
+        fs = ArchiveyFileSystem(io.BytesIO(data))
+        fs.ls("")  # builds the tree
+        return fs
+
+    assert_linear(listed, lambda fs: fs.find(""), small=1000)
 
 
 def test_a_target_longer_than_a_symlink_can_hold_is_refused_unwalked() -> None:
     """A target over 4096 bytes is refused before it is walked, as ``symlink()``
     refuses it once extraction has made the parents: a target of 60 000 ``./``
     components took 8 s to list, and was listed (S48-K5)."""
-    data = _tar_entries(
-        [("dir", "d", ""), ("sym", "p/s", "./" * 60_000 + "d"), ("sym", "t", "d")]
-    )
-    with ArchiveyFileSystem(io.BytesIO(data)) as fs:
+
+    def archive(target: str) -> bytes:
+        return _tar_entries(
+            [("dir", "d", ""), ("sym", "p/s", target), ("sym", "t", "d")]
+        )
+
+    with ArchiveyFileSystem(io.BytesIO(archive("./" * 60_000 + "d"))) as fs:
         fs.reader.members()
-        start = time.perf_counter()
         assert fs.find("", withdirs=True) == ["d", "p", "t"]
-        elapsed = time.perf_counter() - start
         (refusal,) = [
             d
             for d in fs.reader.diagnostics.retained
@@ -787,8 +796,18 @@ def test_a_target_longer_than_a_symlink_can_hold_is_refused_unwalked() -> None:
         ]
         assert refusal.context.member_name == "p/s"
         assert "longer than 4096 bytes" in refusal.context.reason
-    # Measured: under 0.01 s. The bound is loose for slow CI runners.
-    assert elapsed < 2.0
+
+    def found(data: bytes) -> Callable[[], None]:
+        def run() -> None:
+            with ArchiveyFileSystem(io.BytesIO(data)) as fs:
+                fs.find("", withdirs=True)
+
+        return run
+
+    # Against a target just over the limit, which is refused too.
+    assert_costs_at_most(
+        20, found(archive("./" * 60_000 + "d")), found(archive("./" * 2_100 + "d"))
+    )
 
 
 def test_a_target_of_4096_bytes_resolves() -> None:

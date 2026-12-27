@@ -8,7 +8,6 @@ import os
 import shutil
 import struct
 import tarfile
-import time
 import zipfile
 import zlib
 from collections.abc import Callable, Sequence
@@ -45,6 +44,7 @@ from archivey.types import ArchiveFormat
 from tests.conftest import requires_binary
 from tests.corruption_util import raises_corruption_not_truncation
 from tests.extract_util import open_and_extract
+from tests.memory_util import assert_linear
 from tests.streams_util import ShortReadBytesIO, ShortReadNonSeekable
 
 _7Z_MAGIC = bytes.fromhex("377abcaf271c")
@@ -1872,36 +1872,31 @@ def test_numbered_volume_message_is_sized_by_file_count_not_part_number() -> Non
     *first* volume. The set has to be exactly 1..N, so only a part at or below N can
     be missing.
     """
-    start = time.monotonic()
+    # A list sized by the part number would run into the test's time limit.
     message = volumes_mod._byte_slice_sequence_error("x.7z", [1, 10**9])
-    elapsed = time.monotonic() - start
 
     assert message == (
         "Incomplete multi-volume set for x.7z: "
         "missing parts 2, 3, 4, 5, 6, 7, 8, 9, … (999999998 in total)"
     )
-    assert elapsed < 1.0, f"took {elapsed:.1f}s — the list is sized by the part number"
 
 
 def test_numbered_volume_repeat_detection_does_not_rescan_per_part() -> None:
     """The repeat branch counts once; it used to call ``list.count`` per distinct part."""
-    parts = list(range(1, 20_001)) + [1]
-    start = time.monotonic()
-    message = volumes_mod._byte_slice_sequence_error("x.7z", parts)
-    elapsed = time.monotonic() - start
 
-    assert "part 1 given more than once" in message
-    assert elapsed < 1.0, f"took {elapsed:.1f}s — quadratic in the number of files"
+    def refused(parts: list[int]) -> None:
+        message = volumes_mod._byte_slice_sequence_error("x.7z", parts)
+        assert "part 1 given more than once" in message
+
+    assert_linear(lambda n: [*range(1, n + 1), 1], refused, small=30_000)
 
 
 def test_open_archive_survives_a_huge_numbered_sibling(tmp_path: Path) -> None:
     """End to end: the sibling is an ordinary filename anyone can drop in the directory."""
     (tmp_path / "foo.7z.001").write_bytes(b"")
     (tmp_path / "foo.7z.999999").write_bytes(b"")
-    start = time.monotonic()
     with pytest.raises(TruncatedError, match=r"missing parts 2, .*\(999997 in total\)"):
         open_archive(tmp_path / "foo.7z.001")
-    assert time.monotonic() - start < 5.0
 
 
 def test_lone_numbered_volume_message_is_not_sized_by_its_part_number(
