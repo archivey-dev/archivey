@@ -8,7 +8,7 @@ ordinary member is an ordinary ustar header that any tool reads.
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING, Final
+from typing import TYPE_CHECKING, Any, Final
 
 from archivey.internal.overrides import override
 from archivey.internal.writing.backend import WriteBackend
@@ -18,6 +18,7 @@ from archivey.types import EXTRA_SPECIAL_FILE_TYPE, MemberType, TarExtra
 if TYPE_CHECKING:
     from collections.abc import Mapping
 
+    from archivey.internal.writing.destination import Sink
     from archivey.types import ArchiveMember, CompressionAlgorithm
 
 _BLOCK = 512
@@ -37,8 +38,23 @@ _SPECIAL_TYPES: Final[Mapping[str, bytes]] = {
 #: A TAR source's own records that ``ArchiveMember`` has no field for. They are copied.
 _COPIED_RECORDS = ("SCHILY.xattr.", "LIBARCHIVE.xattr.", "SCHILY.acl.", "SCHILY.fflags")
 
+#: What one file has once, whatever number of names it has.
+_FILE_FIELDS = (
+    *("mode", "uid", "gid", "uname", "gname"),
+    *("modified", "accessed", "ctime", "created"),
+)
+#: Windows attributes whose loss is not reported. "Folder" and "normal" say nothing that
+#: the entry doesn't. "Archive" means that no backup tool has seen the file yet: nearly
+#: every file has it, so reporting it would hide the rest.
+_QUIET_ATTRIBUTES = 0x10 | 0x80 | 0x20
+_REPARSE_POINT = 0x400
+
 #: The member ``poison`` announces and never delivers.
 INCOMPLETE_NAME = "archivey-incomplete-archive"
+
+
+def _name_key(name: str) -> bytes:
+    return encode_name(name.rstrip("/"), what="name")
 
 
 def _octal(value: int, width: int) -> bytes | None:
@@ -98,6 +114,11 @@ class TarWriteBackend(WriteBackend):
     _position = 0
     _padding = 0
 
+    def __init__(self, out: Sink, *, naive_as_utc: bool = False) -> None:
+        super().__init__(out, naive_as_utc=naive_as_utc)
+        #: The ``_FILE_FIELDS`` of each file, by the bytes of each of its names.
+        self._files: dict[bytes, tuple[Any, ...]] = {}
+
     def _put(self, data: bytes) -> None:
         self._out.write(data)
         self._position += len(data)
@@ -128,8 +149,24 @@ class TarWriteBackend(WriteBackend):
 
     @override
     def dropped(self, member: ArchiveMember) -> tuple[str, ...]:
-        # Read-only, hidden or system. The other common bits say nothing a TAR lacks.
-        return ("windows_attrs",) if (member.windows_attrs or 0) & 0x7 else ()
+        fields = []
+        if member.type is MemberType.HARDLINK:
+            # Reading a file to pack it can change its ``accessed`` between two names.
+            fields = [
+                field
+                for field, kept in zip(_FILE_FIELDS, self._file_of(member), strict=True)
+                if field != "accessed" and getattr(member, field) not in (None, kept)
+            ]
+        quiet = _QUIET_ATTRIBUTES
+        if member.type is MemberType.SYMLINK:
+            quiet |= _REPARSE_POINT  # That is how Windows marks a symlink.
+        if (member.windows_attrs or 0) & ~quiet:
+            fields.append("windows_attrs")
+        return tuple(fields)
+
+    def _file_of(self, link: ArchiveMember) -> tuple[Any, ...]:
+        """The ``_FILE_FIELDS`` of the file that the hard link ``link`` names."""
+        return self._files[_name_key(link.link_target or "")]
 
     @override
     def begin(
@@ -141,7 +178,15 @@ class TarWriteBackend(WriteBackend):
         level: object,
     ) -> None:
         assert size is not None
+        if member.type is MemberType.HARDLINK:
+            # A tool that unpacks the link sets what its header says on the file itself.
+            fields = self._file_of(member)
+            member = member.replace(**dict(zip(_FILE_FIELDS, fields, strict=True)))
         self._put(self._header(member, size))
+        if member.type in (MemberType.FILE, MemberType.HARDLINK):
+            self._files[_name_key(member.name)] = tuple(
+                getattr(member, field) for field in _FILE_FIELDS
+            )
         self._padding = -size % _BLOCK
 
     @override
@@ -229,9 +274,12 @@ class TarWriteBackend(WriteBackend):
             fields[offset, 32] = value
 
         self._times(member, records, fields)
-        if member.comment:
-            records["comment"] = encode_name(member.comment, what="comment")
-        for key, text in member.extra.get(TarExtra.PAX_HEADERS, {}).items():
+        source = member.extra.get(TarExtra.PAX_HEADERS, {})
+        # The TAR reader leaves a comment in the source's records alone.
+        comment = source.get("comment") if member.comment is None else member.comment
+        if comment:
+            records["comment"] = encode_name(comment, what="comment")
+        for key, text in source.items():
             if key.startswith(_COPIED_RECORDS):
                 records[key] = encode_name(text, what=key)
         return self._extended(name, records) + _block(fields)
