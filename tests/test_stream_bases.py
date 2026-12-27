@@ -464,6 +464,7 @@ def test_readonly_stream_resume_offset_inventory() -> None:
         kept_ranges,
         readahead,
         respawn,
+        small_member_stream,
         verify,
     )
     from archivey.internal.streams.codecs import rapidgzip_child
@@ -620,6 +621,9 @@ def test_readonly_stream_resume_offset_inventory() -> None:
         sevenzip_reader._ReadAheadStream,
         # A pass's data decoded on other threads, forward-only.
         decode_ahead.AheadStream,
+        # A pass's stream for a small member: forward-only, and once it needs a
+        # decoder it holds the ordinary stream's state.
+        small_member_stream.SmallMemberStream,
     }
 
     found = _readonly_stream_subclasses()

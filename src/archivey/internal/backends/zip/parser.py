@@ -2179,6 +2179,13 @@ def local_header_variable_length(fixed: bytes) -> int:
     return name_len + extra_len
 
 
+def local_header_fields(raw: bytes) -> tuple[int, int, tuple[int, int], int, int]:
+    """The flags, method, stored sizes (compressed first), name length and extra field
+    length of the local header at the start of ``raw``."""
+    fields = _LOCAL_HEADER.unpack_from(raw)
+    return fields[3], fields[4], fields[8:10], fields[10], fields[11]
+
+
 def local_stored_sizes(fixed: bytes) -> tuple[int, int]:
     """The compressed and uncompressed sizes the fixed local header ``fixed`` stores in
     its 32-bit fields, before any ZIP64 extra field replaces them."""
