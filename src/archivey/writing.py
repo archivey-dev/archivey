@@ -31,7 +31,7 @@ from types import TracebackType
 from typing import Any, BinaryIO, Final, Literal, Self, TypeVar, cast
 
 from archivey.config import ArchiveyConfig, ExtractionLimits
-from archivey.cost import ListingCost
+from archivey.cost import ListingCost, StreamCapability
 from archivey.diagnostics import (
     DiagnosticCode,
     DiagnosticSummary,
@@ -57,7 +57,6 @@ from archivey.internal.arg_checks import (
     describe_value,
 )
 from archivey.internal.backends.directory_reader import DirectoryReader
-from archivey.internal.backends.zip.forward_reader import ZipForwardReader
 from archivey.internal.base_reader import BaseArchiveReader
 from archivey.internal.diagnostics_collector import DiagnosticCollector, DiagnosticScope
 from archivey.internal.enum_args import coerce_enum
@@ -741,7 +740,10 @@ class ArchiveWriter:
         limits = limits or self._config.extraction_limits
         go_on = _goes_on(on_problem, call)
         self._writer.check_open()
-        if isinstance(reader, ZipForwardReader):
+        if (
+            reader.format.container == ContainerFormat.ZIP
+            and reader.info.cost.stream_capability is StreamCapability.FORWARD_ONLY
+        ):
             raise UnsupportedFeatureError(
                 "A ZIP read from a pipe says only at its end which members are links or "
                 "folders, too late to write them. Save it to a file first."
