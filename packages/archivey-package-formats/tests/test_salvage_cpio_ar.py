@@ -527,8 +527,32 @@ def test_max_search_bytes_zero_lists_nothing_past_the_damage(
     [region] = _regions(diagnostics)
     assert region.reason == "search_limit" and region.length is None
     assert s_error is not None and error is not None
-    assert "max_search_bytes" in str(s_error)
+    # Not ``str(s_error)``: that names the file, and so this test's directory.
+    message = s_error.raw_message  # type: ignore[attr-defined]
+    note = "salvage stopped there: SalvageLimits.max_search_bytes (0)"
+    assert message.count(note) == 1
     assert type(s_error) is type(error)
+
+
+@pytest.mark.parametrize("make", DAMAGED, ids=["cpio", "ar"])
+def test_the_error_is_the_walk_s_own_when_no_limit_stopped_the_search(
+    make: Callable[[Path], Path], tmp_path: Path
+) -> None:
+    path = make(tmp_path)
+    _m, _d, error = _read(path)
+    _m, _d, s_error = _read(path, salvage=True)
+    assert error is not None and s_error is not None
+    assert s_error.raw_message == error.raw_message  # type: ignore[attr-defined]
+
+
+@pytest.mark.parametrize("make", DAMAGED, ids=["cpio", "ar"])
+def test_regions_past_the_report_cap_are_counted_when_the_walk_ends(
+    make: Callable[[Path], Path], tmp_path: Path
+) -> None:
+    config = ArchiveyConfig(salvage=SalvageLimits(max_reported_regions=0))
+    _m, diagnostics, error = _read(make(tmp_path), salvage=True, config=config)
+    assert error is not None
+    assert [region.reason for region in _regions(diagnostics)] == ["report_limit"]
 
 
 @pytest.mark.parametrize("make", DAMAGED, ids=["cpio", "ar"])

@@ -7,6 +7,7 @@ no header holds a time, a file name or the operating system.
 from __future__ import annotations
 
 import bz2
+import contextlib
 import lzma
 import struct
 import zlib
@@ -58,7 +59,7 @@ class StoredEncoder:
 
 
 class DeflateEncoder:
-    """Raw deflate, with no header or checksum."""
+    """Raw deflate, as a ZIP member holds it."""
 
     def __init__(self, level: int) -> None:
         self._z = zlib.compressobj(level, zlib.DEFLATED, -zlib.MAX_WBITS)
@@ -153,6 +154,28 @@ class XzEncoder(_MagicOnAbandon):
         return self._lzma.flush()
 
 
+class ZipLzmaEncoder:
+    """LZMA as ZIP method 14 holds it: a version, the size of the properties and the
+    properties, then a raw LZMA1 stream with an end marker."""
+
+    def __init__(self, level: int) -> None:
+        filters = [{"id": lzma.FILTER_LZMA1, "preset": level}]
+        # Private, and what ``zipfile`` itself uses for this header.
+        props = getattr(lzma, "_encode_filter_properties")(filters[0])  # noqa: B009
+        self._head = struct.pack("<BBH", 9, 4, len(props)) + props
+        self._lzma = lzma.LZMACompressor(lzma.FORMAT_RAW, filters=filters)
+
+    def compress(self, data: bytes, /) -> bytes:
+        head, self._head = self._head, b""
+        return head + self._lzma.compress(data)
+
+    def finish(self) -> bytes:
+        return self.compress(b"") + self._lzma.flush()
+
+    def abandon(self) -> bytes:
+        return b""
+
+
 class ZstdEncoder(_MagicOnAbandon):
     """One zstd frame with a checksum, which the module leaves out by default and the
     ``zstd`` tool writes."""
@@ -161,7 +184,7 @@ class ZstdEncoder(_MagicOnAbandon):
 
     def __init__(self, level: int) -> None:
         super().__init__()
-        zstd = _zstd_module()
+        zstd = zstd_module()
         self._zstd = zstd.ZstdCompressor(
             options={
                 zstd.CompressionParameter.compression_level: level,
@@ -182,7 +205,7 @@ class ZstdEncoder(_MagicOnAbandon):
         )
 
 
-def _zstd_module() -> ModuleType:
+def zstd_module() -> ModuleType:
     zstd = deps.zstd.load()
     if zstd is None:
         from archivey.exceptions import PackageNotInstalledError
@@ -246,15 +269,21 @@ WRITABLE_STREAMS: Final = tuple(
 )
 
 
-def stream_encoder(stream: StreamFormat, level: object, *, call: str) -> Encoder:
-    """An encoder for a whole file compressed as ``stream``."""
+def stream_level(stream: StreamFormat, level: object, *, call: str) -> int:
+    """``level=`` as a number, for a whole file compressed as ``stream``. Refuses a
+    compression that archivey can't write."""
     method = _STREAM_METHODS.get(stream)
     if method is None:
         raise UnsupportedFeatureError(
             f"archivey cannot write {stream.value} compression. It can write "
             f"{', '.join(WRITABLE_STREAMS)}."
         )
-    number = resolve_level(method, level, call=call)
+    return resolve_level(method, level, call=call)
+
+
+def stream_encoder(stream: StreamFormat, level: object, *, call: str) -> Encoder:
+    """An encoder for a whole file compressed as ``stream``."""
+    number = stream_level(stream, level, call=call)
     if stream == StreamFormat.GZIP:
         return GzipEncoder(number)
     if stream == StreamFormat.BZIP2:
@@ -287,7 +316,13 @@ class EncodedOutput:
     def finish(self) -> None:
         """End the compressed stream and put the output in place."""
         try:
-            self._put(self._encoder.finish())
+            end = self._encoder.finish()
+        except BaseException:
+            # What is out can be a run of whole blocks, which reads as complete.
+            self.abandon()
+            raise
+        try:
+            self._put(end)
         except BaseException:
             self.destination.discard()
             raise
@@ -295,11 +330,12 @@ class EncodedOutput:
 
     def abandon(self) -> None:
         """Leave a path as it was, and a stream with output no decompressor takes for
-        complete. Never raises for a destination that is itself broken."""
+        complete. Raises no ``Exception``: the destination's or the compressor's own
+        failure is likely why the write is abandoned. A compressor that fails here too,
+        before any output went out, leaves the stream empty."""
         try:
-            if not self.destination.vanishes:
-                self._put(self._encoder.abandon())
-        except (OSError, ValueError):
-            pass  # The destination's own failure is likely why the write is abandoned.
+            with contextlib.suppress(Exception):
+                if not self.destination.vanishes:
+                    self._put(self._encoder.abandon())
         finally:
             self.destination.discard()

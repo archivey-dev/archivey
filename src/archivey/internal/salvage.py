@@ -33,7 +33,12 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Literal, Protocol
 
 from archivey.diagnostics import DiagnosticCode
-from archivey.exceptions import ArchiveyError, CorruptionError, _set_message
+from archivey.exceptions import (
+    ArchiveyError,
+    CorruptionError,
+    PluginError,
+    _set_message,
+)
 from archivey.internal.bomb_tracker import AlwaysStopResourceLimitError
 from archivey.internal.diagnostic_contexts import (
     RegionSkippedContext,
@@ -1023,14 +1028,14 @@ _PROBE_STEP = 1 << 20
 class WalkSalvage:
     """What a sequential reader's walk uses to search past damage in the layer it
     reads: built by archivey for each layer a random-access walk reads, and handed
-    out by ``ReaderContext._salvage(stream)`` (``None`` when the reader does not
-    salvage, or reads the layer forward only).
+    out by :func:`walk_salvage` (``None`` when the reader does not salvage, or reads the
+    layer forward only).
 
     ``read_at`` and :meth:`search` read the layer through views of their own and do
     not move the walk's stream; :meth:`seek` moves it, back as well as forward, to a
     header the search found. :meth:`found` records ``MEMBER_FOUND_BY_SCAN`` for a
-    member about to be yielded. When the walk ends, :meth:`ending` gives the error
-    to raise, after :meth:`SalvageState.finish`.
+    member about to be yielded. When the walk ends, the adapter finishes the records
+    (``_ending_salvage``).
     """
 
     def __init__(
@@ -1055,7 +1060,7 @@ class WalkSalvage:
         self.size = size
         self._read_at = read_at
         self._open_reader = open_reader
-        self.seek = seek
+        self._seek = seek
         self._position = position
         # The layer's stream segments, on a damaged compressed stream the walk reads
         # in one offset space (:meth:`search`).
@@ -1082,12 +1087,15 @@ class WalkSalvage:
         """The reader was asked to find its first header by a search from 0."""
         return self.state.lost_start
 
-    def search(
-        self, search: HeaderSearch, *, start: int, base: int = 0
-    ) -> SearchResult:
+    def seek(self, offset: int) -> None:
+        """Move the walk's stream to ``offset``, back as well as forward."""
+        self._seek(offset)
+
+    def search(self, search: HeaderSearch, *, start: int, base: int = 0) -> int | None:
         """:func:`search_forward` over this layer from ``start``. A start past the
         layer's end (a header's sizes that point past it) has nothing left to
-        search: the search starts at the end.
+        search: the search starts at the end. A start at the header the walk went on at
+        past a segment's lost bytes means that the walk rejected it (:meth:`_rejected`).
 
         On a layer read over the segments of a damaged compressed stream
         (``internal.salvage_segments``), codec damage the search meets ends the
@@ -1104,6 +1112,14 @@ class WalkSalvage:
 
         On a layer whose codec may hand out a wrong count of bytes before its check
         fails (``counts_exactly``), every search runs at every byte."""
+        if not 0 <= base <= start:
+            raise PluginError(
+                f"WalkSalvage.search() needs 0 <= base <= start, got base={base} and "
+                f"start={start}"
+            )
+        return self._search(search, self._rejected(start), base).found
+
+    def _search(self, search: HeaderSearch, start: int, base: int) -> SearchResult:
         self._moves_back = False
         if not self._counts_exactly and search.unaligned is not None:
             search, base = search.unaligned, 0
@@ -1170,7 +1186,7 @@ class WalkSalvage:
                     # search still looks at the bytes before it.
                     read(offset + shift + len(data), 1)
             except CorruptionError as exc:
-                if not self.is_damage(exc) or segments.failed(exc) is None:
+                if from_source_callback(exc) or segments.failed(exc) is None:
                     raise
                 damage = exc
             return data
@@ -1233,12 +1249,6 @@ class WalkSalvage:
         adapter). Asked once per member: it answers ``False`` again after."""
         moves_back, self._moves_back = self._moves_back, False
         return moves_back
-
-    def after(self, header: int) -> int:
-        """Where a search starts that must not find the header at ``header`` again
-        (a member past the damage that nothing confirms): the search rounds it up to
-        the next candidate position."""
-        return header + 1
 
     def read_at(self, offset: int, n: int) -> bytes:
         """Up to ``n`` bytes of the layer from ``offset``, for a check of a header
@@ -1305,7 +1315,7 @@ class WalkSalvage:
             # A decoded layer damaged before ``offset`` (a codec stream cut or
             # corrupt there): the probe reads nothing, as at the layer's end. The
             # walk's own read reaches that damage, if anything does.
-            if not self.is_damage(exc):
+            if from_source_callback(exc):
                 raise
             return b""
 
@@ -1327,7 +1337,7 @@ class WalkSalvage:
         except CorruptionError as exc:
             # The decoded layer is damaged past ``at``: it ends there for the
             # probes, so a later one does not decode up to the damage again.
-            if not self.is_damage(exc):
+            if from_source_callback(exc):
                 raise
             end = self._ends.get(key)
             self._ends[key] = at if end is None else min(end, at)
@@ -1442,22 +1452,22 @@ class WalkSalvage:
             + f"; {how}.",
         )
 
-    def alignment_of(self, at: int) -> int | None:
+    def alignment_of(self, offset: int) -> int | None:
         """The offset that names the alignment of later searches for a header at
-        ``at``: ``at`` itself, or over a damaged compressed stream's segments, its
-        offset in the decoded stream when its segment's decoded start is known.
+        ``offset``: ``offset`` itself, or over a damaged compressed stream's segments,
+        its offset in the decoded stream when its segment's decoded start is known.
         ``None`` in a segment whose decoded start is not known: its offsets count from
         its own first byte, so they say nothing about the decoded stream's alignment,
         and its searches run at every byte anyway (:meth:`search`)."""
         segments = self._segments
         if segments is None:
-            return at
-        segment = segments.segment(at)[1]
+            return offset
+        segment = segments.segment(offset)[1]
         if segment is not None and segment.decoded_start is None:
             return None
-        return at - segments.space_origin(at)
+        return offset - segments.space_origin(offset)
 
-    def rejected(self, at: int) -> int:
+    def _rejected(self, at: int) -> int:
         """Where the search goes on after the walk rejected the header it found at
         ``at`` (its parse failed, or its data runs past the layer): ``at``, or the
         first byte of ``at``'s segment when ``at`` is the header the walk went on
@@ -1472,38 +1482,13 @@ class WalkSalvage:
         stream = segments.stream
         return stream.origin(stream.segment_at(at))
 
-    def ends_segment(self, error: BaseException) -> bool:
-        """Whether ``error`` is codec damage that ends a segment of the damaged
-        compressed stream this layer reads, wherever the walk's read met it: the
-        walk searches on from there, and the search goes on in the next segment
-        (:meth:`search`)."""
-        return (
-            self._segments is not None
-            and self.is_damage(error)
-            and self._segments.failed(error) is not None
-        )
-
-    @staticmethod
-    def is_damage(error: BaseException) -> bool:
-        """Whether ``error``, a ``CorruptionError`` the walk caught, is damage the
-        search may go past. An exception ``ArchiveyConfig.on_source_read`` raised is
-        the caller's own, whatever its type: the walk raises it unchanged."""
-        return not from_source_callback(error)
-
-    def ending(self, error: ArchiveyError) -> ArchiveyError:
-        """Finish the walk's salvage records and give the damage error to raise."""
-        self.state.finish()
-        return noting_search_limit(self.state, error)
-
 
 def walk_salvage(context: ReaderContext, stream: ForwardStream) -> WalkSalvage | None:
     """The salvage search of the layer ``stream`` reads, or ``None`` when the caller did
     not ask for salvage. A reader's walk calls this once, before its first header.
 
-    It is the one place a reader reaches the context's salvage hook, so that readers
-    bound for a plugin package read no private attribute of ``ReaderContext``. Plugins
-    get salvage later through a hook of their own
-    (openspec/changes/archive/2026-12-06-salvage-mode,
-    design decision 4)."""
+    It is the one place a reader reaches the context's salvage hook, so that the readers
+    of archivey's own packages read no private attribute of ``ReaderContext``. It is not
+    public: a format from outside has no salvage search."""
     search = context._salvage
     return search(stream) if search is not None else None
