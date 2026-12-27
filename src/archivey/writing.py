@@ -498,7 +498,9 @@ class ArchiveWriter:
         if member.type is MemberType.HARDLINK:
             # The name of a member, so it follows the same rules. A symlink's target is
             # a path of its own.
-            target = checked_name(member.link_target, is_dir=False, call=call)
+            target = checked_name(
+                member.link_target, is_dir=False, call=call, what="link target"
+            )
             if target != member.link_target:
                 member = member.replace(link_target=target)
         self._add(member, iter(()), 0, compression, level, call)

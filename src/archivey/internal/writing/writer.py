@@ -302,6 +302,8 @@ def _reproducible(member: ArchiveMember, moment: datetime) -> ArchiveMember:
     """``member`` without what differs between two machines packing the same files."""
     is_dir = member.type is MemberType.DIRECTORY
     executable = member.mode is not None and member.mode & 0o100
+    # The backend gives a hard link with no mode of its own that of its file.
+    unset = member.type is MemberType.HARDLINK and member.mode is None
     return member.replace(
         modified=moment,
         accessed=None,
@@ -313,7 +315,9 @@ def _reproducible(member: ArchiveMember, moment: datetime) -> ArchiveMember:
         gname=None,
         windows_attrs=None,
         # A symlink's own mode means nothing on Linux, where it always reads as 0777.
-        mode=0o777
+        mode=None
+        if unset
+        else 0o777
         if member.type is MemberType.SYMLINK
         else 0o755
         if is_dir or executable
