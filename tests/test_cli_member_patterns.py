@@ -19,7 +19,7 @@ from archivey.internal.base_reader import BaseArchiveReader
 from archivey.internal.member_pass import MemberPassImpl
 from archivey.paths import match_glob
 from archivey.reader import MemberPass
-from archivey.types import ArchiveMember
+from archivey.types import ArchiveMember, MemberType
 from tests.test_extraction_damaged_listing import _rar_cut
 
 
@@ -104,9 +104,36 @@ def test_a_nested_directory_and_a_wildcard_still_work(tmp_path: Path) -> None:
     assert _selected(members, ["src"]) == ["src/main.py"]
 
 
-def test_exclude_matches_the_same_way(tmp_path: Path) -> None:
-    members = _members(tmp_path)
-    assert _selected(members, ["docs"], ["docs/sub"]) == ["docs/", "docs/a.txt"]
+def test_exclude_without_a_slash_matches_in_every_folder() -> None:
+    names = [
+        "docs/a.txt",
+        "docs/b.o",
+        "src/docs/c",
+        "src/d.o",
+        "e.o",
+        "/docs/f",
+        "/a/g.o",
+    ]
+    members = [ArchiveMember(type=MemberType.FILE, name=name) for name in names]
+
+    def left_out(pattern: str, *, windows: bool = False) -> list[str]:
+        kept = _selected(members, [], [pattern], windows=windows)
+        return [name for name in names if name not in kept]
+
+    assert left_out("*.o") == ["docs/b.o", "src/d.o", "e.o", "/a/g.o"]
+    every_docs = ["docs/a.txt", "docs/b.o", "src/docs/c", "/docs/f"]
+    assert left_out("docs") == left_out("docs/") == every_docs
+    assert left_out("docs\\", windows=True) == every_docs
+    # From the top, also for a name that is stored with the "/".
+    top = ["docs/a.txt", "docs/b.o", "/docs/f"]
+    assert left_out("/docs") == left_out("/docs/") == top
+    assert left_out("\\docs", windows=True) == top
+    assert left_out("docs/*.o") == left_out("/docs/*.o") == ["docs/b.o"]
+    assert left_out("docs/c") == []
+    # The patterns that select are not changed, and neither is --exact.
+    assert _selected(members, ["*.o"]) == ["e.o"]
+    exact = MemberSelection([], ["docs/"], exact=True)
+    assert [m.name for m in members if not exact(m)] == ["docs/a.txt", "docs/b.o"]
 
 
 def test_a_backslash_is_a_separator_only_on_windows(tmp_path: Path) -> None:

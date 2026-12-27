@@ -488,30 +488,6 @@ def test_extract_empty_dest_is_a_usage_error(
     assert sorted(p.name for p in cwd.iterdir()) == ["precious.txt"]
 
 
-def test_reserved_verbs(sample_zip: Path) -> None:
-    assert main(["create", str(sample_zip)]) == EXIT_USAGE
-    assert main(["convert", str(sample_zip)]) == EXIT_USAGE
-
-
-@pytest.mark.parametrize(
-    ("argv", "message"),
-    [
-        (["create", "out.zip", "a.txt", "b.txt"], "archive creation is not"),
-        (["create", "-9", "out.zip", "a.txt"], "archive creation is not"),
-        (["create", "out.zip", "--", "-a.txt"], "archive creation is not"),
-        (["convert", "a.zip", "b.7z"], "archive conversion is not"),
-        (["convert"], "archive conversion is not"),
-    ],
-)
-def test_a_reserved_verb_with_any_arguments_says_it_is_not_there_yet(
-    argv: list[str], message: str, capsys: pytest.CaptureFixture[str]
-) -> None:
-    assert main(argv) == EXIT_USAGE
-    err = capsys.readouterr().err
-    assert message in err
-    assert "unrecognized" not in err
-
-
 def test_top_level_errors_share_one_prefix(
     sample_zip: Path, tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -1299,12 +1275,9 @@ def test_cli_list_unencrypted_format_without_password(
 
 
 def test_c_is_not_integrity_alias(sample_zip: Path) -> None:
-    # Integrity check is `test`/`t`; letter `c` is reserved for future `create`.
-    from archivey.cli.main import _grammar
-
-    assert "c" not in _grammar().verbs
+    # Integrity check is `test`/`t`; letter `c` means `create`.
     assert main(["t", str(sample_zip)]) == EXIT_OK
-    assert main(["create", str(sample_zip)]) == EXIT_USAGE
+    assert main(["c", str(sample_zip)]) == EXIT_USAGE
 
 
 def test_no_tqdm_progress_still_extracts(
@@ -4722,8 +4695,8 @@ def test_verb_option_hint_names_every_verb_that_takes_it(
     ) in capsys.readouterr().err
     assert main(["--exclude", "p", "a.zip"]) == EXIT_USAGE
     assert (
-        "(--exclude is an option of 'list', 'test', 'extract', 'cat', 'hash'; "
-        "it goes after one of those verbs)"
+        "(--exclude is an option of 'list', 'test', 'extract', 'cat', 'hash', 'create', "
+        "'convert'; it goes after one of those verbs)"
     ) in capsys.readouterr().err
 
 
