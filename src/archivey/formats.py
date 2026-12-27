@@ -1143,7 +1143,8 @@ class WatchedTake:
         End the data there, and have ``damage`` return the error. An error from reading
         a member's data is then raised as that one, and your walk raises it itself.
 
-        ``PluginError`` when ``data`` cannot seek."""
+        ``PluginError`` when ``data`` cannot seek, or when this ``WatchedTake`` is not
+        one that :meth:`ForwardStream.take_watched` returned."""
         under = self.stream
         if not isinstance(under, _TakenView):
             raise PluginError(
