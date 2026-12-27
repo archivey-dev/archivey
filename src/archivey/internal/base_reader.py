@@ -1102,19 +1102,14 @@ class BaseArchiveReader(ArchiveReader):
       finalized on completion. A backend whose own pass walks a cached list (7z, solid
       RAR) iterates ``_listed_members()``, which does that in streaming and drains the
       shared walk in random access, so its members are the reader's own objects.
-    - Narrower hooks, each documented where it is defined: ``_translate_exception``
-      (map the backend library's errors), ``_ensure_link_target`` (read a symlink
-      target stored as member data, with ``_LINK_TARGETS_IN_DATA``),
-      ``_pass_reads_through_walk`` with ``_open_member_in_walk`` (a random-access
-      pass that reads data through the walk, as TAR's does),
-      ``_member_data_is_stream_bytes`` (ratio limits), ``_archive_comment`` and
-      ``_cost_receipt`` (answer without a pass over the index),
-      ``_prepare_link_target_reads``, ``_awaiting_spanning_checks``,
-      ``_validate_at_open`` and ``_check_extraction_dest``.
 
-    Everything else here (``_materialize_members``, ``_resolve_link``,
-    ``_open_with_link_follow``, ``_stamp_error_context``) is internal plumbing and is not
-    an extension point.
+    The narrower hooks, and everything else a backend may use, are in one checked
+    list. ``archivey.internal.backend_contract`` names every method a backend may
+    override (``HOOKS``) or call (``HELPERS``), the class flags it sets and the reader
+    state it reads, with a line on each; each one's contract is its docstring here.
+    ``tests/test_backend_contract.py`` fails a backend that uses a private name of this
+    class outside those lists. Everything not listed there is internal plumbing and is
+    not an extension point.
     """
 
     # Is the full member list available without reading member data (e.g. a central

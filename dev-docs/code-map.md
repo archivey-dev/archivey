@@ -29,6 +29,8 @@ src/archivey/
 ├── cli/                 the CLI — a *consumer* of the public API, not a peer of it
 └── internal/            everything else; not importable contract
     ├── base_reader.py   BaseArchiveReader ABC + the ReadBackend ABC
+    ├── backend_contract.py  the part of BaseArchiveReader a format reader may use:
+    │                    its hooks, helpers, flags and state, checked by a test
     ├── extraction.py    extraction coordinator
     ├── placements.py    which result owns each file a run wrote, by key and by file
     │                    identity (the coordinator's collision claims)
