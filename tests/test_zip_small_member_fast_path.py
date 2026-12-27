@@ -411,3 +411,31 @@ def test_the_fast_path_checks_the_crc_once(monkeypatch: pytest.MonkeyPatch) -> N
         assert stream.read(1) == payload[:1]
         assert stream.read() == payload[1:]
     assert sum(checked) == len(payload), checked
+
+
+def test_a_source_that_fails_once_at_the_payload_is_not_read_again() -> None:
+    """The one read of the payload fails: ``open()`` raises that, and does not read again
+    and hide it."""
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w") as zf:
+        zf.writestr("x.txt", _TEXT, compress_type=zipfile.ZIP_DEFLATED)
+    data = buf.getvalue()
+    payload = data.index(b"x.txt") + len("x.txt")
+
+    class _FailsOnce(io.BytesIO):
+        armed = False
+
+        def read(self, size: int | None = -1, /) -> bytes:
+            if self.armed and self.tell() + (size or 0) > payload:
+                self.armed = False
+                raise ValueError("boom")
+            return super().read(size)
+
+    source = _FailsOnce(data)
+    with open_archive(source) as ar:
+        member = ar.get("x.txt")
+        assert member is not None
+        source.armed = True
+        with pytest.raises(ValueError, match="boom"):
+            ar.open(member)
+        assert ar.read(member) == _TEXT

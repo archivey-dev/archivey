@@ -936,9 +936,6 @@ def _member_typing(
 #: The flag bits a member read in one step may set: the deflate level (bits 1 and 2),
 #: a data descriptor and a UTF-8 name. None changes how its bytes are decoded.
 _PLAIN_FLAGS = 0x6 | _ZIP_MASK_USE_DATA_DESCRIPTOR | _ZIP_MASK_UTF8
-#: How much local extra field a read of header and data in one step allows for. The
-#: fields ``zip`` writes on Unix take 28 bytes; a longer one takes the ordinary open.
-_LOCAL_EXTRA_ROOM = 64
 
 
 class ZipReader(BaseArchiveReader):
@@ -5146,8 +5143,7 @@ class ZipReader(BaseArchiveReader):
             and self._data_bounds().moved is None
             and self._member_decoder_config.use_rapidgzip is not AcceleratorMode.ON
             and not self._member_decoder_config.natives.isolated
-            # The step may read up to ``_LOCAL_EXTRA_ROOM`` bytes past the member: free
-            # on a local file, but a progress callback would count them.
+            # The step reads in fewer calls, which a progress callback would see.
             and source is not None
             and source.size is not None
             and not source.seek_is_expensive
@@ -5156,8 +5152,10 @@ class ZipReader(BaseArchiveReader):
 
     @override
     def _small_member_data(self, member: ArchiveMember) -> bytes | None:
-        """The local header and the data in one read, with the checks of
-        :meth:`_checked_local_header`, :meth:`_with_local_method` and the verifier.
+        """The local header and the data in one read, or in two when the header has an
+        extra field, whose length only the header gives. No byte past the data is read:
+        the source may fail there, which is no matter of this member's. With the checks
+        of :meth:`_checked_local_header`, :meth:`_with_local_method` and the verifier.
 
         ``None`` whenever one of those would refuse the member or report on it: the
         two headers differ in anything but the times, the CRC-32 and the versions
@@ -5187,18 +5185,15 @@ class ZipReader(BaseArchiveReader):
             fp = self._fp
             if fp is None:
                 return None
-            try:
-                fp.seek(start)
-                raw = fp.read(
-                    min(room, name_end + _LOCAL_EXTRA_ROOM + loc.compressed_size)
-                )
-            except _LOCAL_HEADER_ERRORS:
+            fp.seek(start)
+            raw = fp.read(min(room, name_end + loc.compressed_size))
+            if len(raw) < name_end:
                 return None
-        if len(raw) < name_end:
-            return None
-        flags, method, stored_sizes, name_len, extra_len = local_header_fields(raw)
-        data_start = name_end + extra_len
-        data_end = data_start + loc.compressed_size
+            flags, method, stored_sizes, name_len, extra_len = local_header_fields(raw)
+            data_start = name_end + extra_len
+            data_end = data_start + loc.compressed_size
+            if len(raw) < data_end <= room:
+                raw += fp.read(data_end - len(raw))
         if (
             not raw.startswith(LOCAL_HEADER_SIGNATURE)
             or method != loc.method
@@ -5206,8 +5201,8 @@ class ZipReader(BaseArchiveReader):
             or name_len != len(loc.name)
             or raw[LOCAL_HEADER_SIZE:name_end] != loc.name
             or _UNICODE_PATH_TAG in raw[name_end:data_start]
-            # Past what was read: a longer extra field, or data that runs into the
-            # next member (the overlap guard).
+            # Past what was read: the source ends first, or the data runs into the next
+            # member (the overlap guard).
             or data_end > len(raw)
             or (
                 not flags & _ZIP_MASK_USE_DATA_DESCRIPTOR
@@ -5266,17 +5261,20 @@ class ZipReader(BaseArchiveReader):
             fp = self._fp
             if fp is None:
                 return None
+            failed: Exception | None = None
+            raw = b""
             # The local header check usually leaves the handle at the data's start:
             # a seek there would cost a request on a remote source for nothing.
             try:
                 if fp.tell() != loc.data_start:
                     fp.seek(loc.data_start)
                 raw = read_exact(fp, loc.compressed_size)
-            except _LOCAL_HEADER_ERRORS:
-                # An error from the source is a doubt like any other: the general path
-                # reads again and raises it where it raises it, translated and stamped
-                # with the member. ``OSError`` propagates as it does there.
-                return None
+            except _LOCAL_HEADER_ERRORS as exc:
+                failed = exc
+        if failed is not None:
+            # An error from the source is no doubt about the data. Reading again could
+            # hide it. ``OSError`` propagates by itself.
+            self._reraise_member_error(failed, member.name)
         if len(raw) != loc.compressed_size:
             return None
         # The CRC is left to the member's verifier, which checks it as the caller's

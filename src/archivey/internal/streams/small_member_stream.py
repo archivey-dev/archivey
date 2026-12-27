@@ -12,6 +12,7 @@ included, so ``ArchiveStreamImpl`` gives every other result and every error.
 from __future__ import annotations
 
 import io
+import sys
 import threading
 from collections.abc import Callable
 from typing import TYPE_CHECKING, Any, cast
@@ -129,7 +130,9 @@ class SmallMemberStream(ArchiveStreamImpl):
             return False
         size = self._small_member.size
         assert size is not None
-        return n < 0 or n >= size > 0
+        # A size past ``Py_ssize_t`` is refused by the ordinary read
+        # (``check_read_size``).
+        return -sys.maxsize - 1 <= n < 0 or sys.maxsize >= n >= size > 0
 
     def _read_whole(self) -> bytes | None:
         """The member's bytes on the first read, then the end of the data; ``None``

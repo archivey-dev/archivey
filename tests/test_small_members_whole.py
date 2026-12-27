@@ -11,6 +11,7 @@ from __future__ import annotations
 import gzip
 import io
 import random
+import sys
 import tarfile
 import threading
 import zipfile
@@ -29,6 +30,7 @@ from archivey import (
     open_archive,
 )
 from archivey.config import AcceleratorMode, DecoderLimits, PartialDataRecovery
+from archivey.exceptions import SourceChangedError
 from archivey.internal.base_reader import BaseArchiveReader
 from archivey.internal.streams.archive_stream import ArchiveStreamImpl
 from archivey.internal.streams.small_member_stream import (
@@ -239,6 +241,110 @@ def test_a_read_with_a_cap_is_the_same(
     assert ResourceLimitError.__name__ in str(fast)
     _without(monkeypatch)
     assert fast == outcome()
+
+
+class _FailsOnce(io.BytesIO):
+    """Raises ``error`` for the next read once it is set."""
+
+    error: Exception | None = None
+
+    def read(self, size: int | None = -1, /) -> bytes:
+        error, self.error = self.error, None
+        if error is not None:
+            raise error
+        return super().read(size)
+
+
+@pytest.mark.parametrize("kind", _KINDS)
+@pytest.mark.parametrize("how", ["read", "pass"])
+@pytest.mark.parametrize(
+    "error",
+    [
+        pytest.param(lambda: ValueError("boom"), id="value"),
+        pytest.param(lambda: OSError(5, "boom"), id="os"),
+        pytest.param(lambda: EOFError("short"), id="eof"),
+        pytest.param(lambda: SourceChangedError("changed"), id="changed"),
+    ],
+)
+def test_a_source_that_fails_once_is_not_read_again_unasked(
+    kind: str, how: str, error: Callable[[], Exception], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The error reaches the caller, as the ordinary read words it. The step does not
+    take it for a doubt, read again and hide it. A later read may go on."""
+    data = _archive(kind)
+
+    def outcome() -> object:
+        source = _FailsOnce(data)
+        with open_archive(source) as ar:
+            ar.members()
+            if how == "read":
+                source.error = error()
+                failed = _attempt(lambda: ar.read("a.txt"))
+                assert ar.read("a.txt") == _FILES["a.txt"]
+                return failed
+            for _, stream in ar.stream_members():
+                assert stream is not None
+                source.error = error()
+                return _attempt(stream.read)
+        return None
+
+    fast = outcome()
+    assert isinstance(fast, tuple)
+    _without(monkeypatch)
+    assert fast == outcome()
+
+
+@pytest.mark.parametrize("extra", [b"", b"\xfe\xca\x04\x00abcd"])
+def test_bytes_after_a_zip_member_need_not_be_readable(extra: bytes) -> None:
+    """The step reads up to the data's last byte and no further: here a data descriptor
+    follows it, and the source fails there."""
+
+    class _Pipe(io.BytesIO):
+        def seekable(self) -> bool:
+            return False
+
+        def seek(self, offset: int, whence: int = 0, /) -> int:
+            raise io.UnsupportedOperation("seek")
+
+        def tell(self) -> int:
+            raise io.UnsupportedOperation("tell")
+
+    class _BadAfter(io.BytesIO):
+        end: int | None = None
+
+        def read(self, size: int | None = -1, /) -> bytes:
+            size = -1 if size is None else size
+            if self.end is not None and (size < 0 or self.tell() + size > self.end):
+                raise OSError(5, "unreadable")
+            return super().read(size)
+
+    buf = _Pipe()
+    with zipfile.ZipFile(buf, "w") as zf:
+        info = zipfile.ZipInfo("a")
+        info.extra = extra
+        zf.writestr(info, b"hello")
+        zf.writestr("b", b"world")
+    data = buf.getvalue()
+    source = _BadAfter(data)
+    with open_archive(source) as ar:
+        ar.members()
+        source.end = data.index(b"hello") + 5
+        assert ar.read("a") == b"hello"
+        for _, stream in ar.stream_members():
+            assert stream is not None
+            assert stream.read() == b"hello"
+            break
+
+
+@pytest.mark.parametrize("kind", _KINDS)
+@pytest.mark.parametrize("n", [sys.maxsize + 1, -sys.maxsize - 2])
+def test_a_size_no_stream_takes_reads_nothing(kind: str, n: int) -> None:
+    with open_archive(io.BytesIO(_archive(kind, {"a": b"hello"}))) as ar:
+        for _, stream in ar.stream_members():
+            assert stream is not None
+            with pytest.raises(OverflowError):
+                stream.read(n)
+            assert stream.read(sys.maxsize) == b"hello"
 
 
 def test_members_a_pass_skips_count_toward_the_ratio(
