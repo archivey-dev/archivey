@@ -70,6 +70,7 @@ def test_on_problem_is_a_root_name() -> None:
         "finish",
         "continue",
         "keep_partial",
+        "discard",
     ]
 
 
