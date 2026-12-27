@@ -9,7 +9,6 @@ same rules for padding, further streams and trailing data as those codecs have.
 from __future__ import annotations
 
 import functools
-import inspect
 import logging
 import weakref
 from collections.abc import Callable, Iterable, Iterator
@@ -48,6 +47,7 @@ from archivey.internal.format_adapter import (
     prefix_probe,
     source_errors_out,
     source_read,
+    takes_keyword,
     unreached_signatures,
 )
 from archivey.internal.format_args import (
@@ -895,15 +895,7 @@ def takes_context(probe: Callable[..., object]) -> bool:
     """Whether a handler's ``probe`` opts into a
     :class:`~archivey.formats.ProbeContext`: it has a parameter named ``context``
     that can be passed by keyword. Any other probe gets the bytes alone."""
-    try:
-        signature = inspect.signature(probe)
-    except (TypeError, ValueError):
-        return False
-    parameter = signature.parameters.get("context")
-    return parameter is not None and parameter.kind in (
-        inspect.Parameter.KEYWORD_ONLY,
-        inspect.Parameter.POSITIONAL_OR_KEYWORD,
-    )
+    return takes_keyword(probe, "context")
 
 
 def _bytes_at(
@@ -1126,6 +1118,7 @@ def plugin_codec_class(handler: type[CodecHandler]) -> type[PluginCodec]:
         "concatenated": bool(handler.concatenated),
         "restart_points": bool(handler.restart_points),
         "holds_back_errors": bool(handler.holds_back_errors),
+        "checks_before_output": bool(handler.checks_before_output),
         "checks_frames": handler.frame_check is not None,
     }
     if handler.probe is not None:
@@ -1228,9 +1221,13 @@ def _check_declaration(handler: type[CodecHandler]) -> None:
             f"{name}: {', '.join(sorted(both))} is in both requires and speedups; a "
             "module is needed or only speeds the codec up, not both"
         )
-    for flag in ("restart_points", "holds_back_errors"):
+    for flag in ("restart_points", "holds_back_errors", "checks_before_output"):
         if not isinstance(getattr(handler, flag), bool):
             raise ArchiveyUsageError(f"{name}.{flag} must be True or False")
+    if handler.checks_before_output and not handler.checks_content:
+        raise ArchiveyUsageError(
+            f"{name}.checks_before_output needs checks_content = True"
+        )
     further = handler.further_stream_magic
     if further is not None and not (
         isinstance(further, tuple)
@@ -1541,6 +1538,7 @@ def packaged_codec(
             "concatenated",
             "restart_points",
             "holds_back_errors",
+            "checks_before_output",
         ):
             attrs[flag] = _of_handler(flag)
         attrs["checks_frames"] = property(

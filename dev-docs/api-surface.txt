@@ -121,7 +121,7 @@ method archivey.ArchiveReader.members_report(self) -> MemberListReport
 method archivey.ArchiveReader.members_report_if_available(self) -> MemberListReport | None
 method archivey.ArchiveReader.open(self, member: str | ArchiveMember) -> ArchiveStream
 method archivey.ArchiveReader.open_nested(self, member: str | ArchiveMember, *, format: ArchiveFormat | str | None = None, streaming: bool = False, seekable_members: bool = False, concurrent_operations: bool = False, password: PasswordInput = None, config: ArchiveyConfig | None = None, on_diagnostic: OnDiagnostic | None = None, on_source_read: OnSourceRead | None = None, source_read_step: int | None = None) -> ForwardArchiveReader
-method archivey.ArchiveReader.read(self, member: str | ArchiveMember) -> bytes
+method archivey.ArchiveReader.read(self, member: str | ArchiveMember, *, max_bytes: int | None = None) -> bytes
 method archivey.ArchiveReader.stream_members(self, members: MemberSelector = None, *, file_copy_streams: bool = True) -> MemberPass[tuple[ArchiveMember, ArchiveStream | None]]
 method archivey.ArchiveReader.verify_all(self) -> VerifyReport
 class archivey.ArchiveStream(ReadOnlyIOStream)
@@ -961,7 +961,7 @@ function archivey.paths.numbered_name(name: str, n: int, *, is_dir: bool) -> str
 function archivey.paths.sanitize_names(member: ArchiveMember) -> ArchiveMember
 module archivey.formats
 constant archivey.formats.API_VERSION: tuple
-item archivey.formats.API_VERSION 0
+item archivey.formats.API_VERSION 1
 item archivey.formats.API_VERSION 1
 class archivey.formats.ArchiveEofContext(DiagnosticContext)
 init archivey.formats.ArchiveEofContext(kind: Literal['archive_eof'] = 'archive_eof', archive_name: str | None = None, format: str = '', expected_marker: str = '', expected_bytes: int = 0, observed_bytes: int = 0, observed_kind: Literal['absent', 'short', 'nonzero'] = 'absent') -> None
@@ -1006,6 +1006,7 @@ method archivey.formats.CodecCall.native(self, *args: Any, optional: bool = Fals
 method archivey.formats.CodecCall.reopen_input(self) -> BinaryIO | None
 method archivey.formats.CodecCall.speedup(self, name: SpeedupName) -> object | None
 class archivey.formats.CodecHandler(ABC)
+attribute archivey.formats.CodecHandler.checks_before_output = False
 attribute archivey.formats.CodecHandler.checks_content = False
 attribute archivey.formats.CodecHandler.concatenated = True
 method archivey.formats.CodecHandler.decompressor(self, call: CodecCall) -> Decompressor
@@ -1068,6 +1069,7 @@ method archivey.formats.ForwardStream.read_exact(self, n: int) -> bytes
 method archivey.formats.ForwardStream.read_struct(self, fmt: str | struct.Struct) -> tuple[Any, ...]
 method archivey.formats.ForwardStream.skip(self, n: int) -> None
 method archivey.formats.ForwardStream.take(self, n: int) -> BinaryIO
+method archivey.formats.ForwardStream.take_watched(self, n: int, update: Callable[[bytes], object], *, unread: int = 0) -> WatchedTake | None
 class archivey.formats.FrameCheck()
 init archivey.formats.FrameCheck(head: int, judge: Callable[[bytes], bool | None]) -> None
 field archivey.formats.FrameCheck.head: int
@@ -1231,6 +1233,7 @@ method archivey.formats.ReaderContext.decompress(self, data: BinaryIO, method: C
 method archivey.formats.ReaderContext.decompress_block(self, data: bytes, method: CompressionAlgorithm | StreamFormat, *, max_size: int, one_stream: bool = False) -> bytes
 property archivey.formats.ReaderContext.encoding: str | None
 method archivey.formats.ReaderContext.hold(self, member: ArchiveMember, *, reason: str | None = None) -> None
+method archivey.formats.ReaderContext.inflate(self, data: bytes, max_size: int, *, wbits: int = 15, dictionary: bytes | None = None) -> tuple[bytes, bool]
 method archivey.formats.ReaderContext.link_target_unavailable(self, member: ArchiveMember, *, reason: str, message: str, target_in_archive: bool) -> None
 method archivey.formats.ReaderContext.mark_checked(self, member: ArchiveMember) -> None
 method archivey.formats.ReaderContext.metadata_limit_error(self, detail: str) -> ResourceLimitError
@@ -1256,7 +1259,8 @@ field archivey.formats.ReaderDisagreementContext.member_name: str = ''
 field archivey.formats.ReaderDisagreementContext.shape: Literal['file_named_as_directory', 'link_name_on_file', 'star_prefix', 'gnu_prefix_bytes', 'hardlink_to_symlink', 'nul_in_name', 'directory_attribute_without_slash', 'file_only_in_joliet', 'file_only_in_iso9660', 'file_only_in_udf'] = 'file_named_as_directory'
 method archivey.formats.ReaderDisagreementContext.to_dict(self) -> dict[str, object]
 class archivey.formats.ReaderSource()
-method archivey.formats.ReaderSource.first_nonzero(self, start: int, length: int = 1048576) -> int | None
+method archivey.formats.ReaderSource.file_offset(self, offset: int) -> int
+method archivey.formats.ReaderSource.first_nonzero(self, start: int, length: int = 1048576, *, archive_end: int | None = None) -> int | None
 property archivey.formats.ReaderSource.max_read_hints: int
 property archivey.formats.ReaderSource.path: Path | None
 method archivey.formats.ReaderSource.read_at(self, offset: int, n: int) -> bytes
@@ -1356,6 +1360,11 @@ field archivey.formats.UnreadSessionContext.sector: int = 0
 property archivey.formats.UnreadSessionContext.member_id: int | None
 property archivey.formats.UnreadSessionContext.member_name: str | None
 method archivey.formats.UnreadSessionContext.to_dict(self) -> dict[str, object]
+class archivey.formats.WatchedTake()
+init archivey.formats.WatchedTake(stream: BinaryIO, finish: Callable[[], None]) -> None
+field archivey.formats.WatchedTake.stream: BinaryIO
+method archivey.formats.WatchedTake.finish(self) -> None
+method archivey.formats.WatchedTake.over(self, data: BinaryIO, damage: Callable[[], CorruptionError | None]) -> BinaryIO
 function archivey.formats.block_stream(size: int, block_size: int, read_block: Callable[[int], bytes | BinaryIO]) -> BinaryIO
 function archivey.formats.buffered_stream(stream: BinaryIO | io.RawIOBase) -> BinaryIO
 function archivey.formats.collision_key(name: str, policy: ExtractionPolicy) -> str
@@ -1378,8 +1387,8 @@ method archivey.writing.ArchiveWriter.add_member(self, member: ArchiveMember, da
 method archivey.writing.ArchiveWriter.add_stream(self, name: str, stream: BinaryIO, *, size: int | None = None, modified: datetime | None = None, mode: int | None = None, compression: CompressionAlgorithm | str | None = None, level: int | Literal['fast', 'default', 'max'] | None = None) -> None
 method archivey.writing.ArchiveWriter.close(self) -> None
 property archivey.writing.ArchiveWriter.diagnostics: DiagnosticSummary
-function archivey.writing.create_archive(dest: str | PathLike[str] | BinaryIO, format: ArchiveFormat | str | None = None, *, compression: CompressionAlgorithm | str | None = None, level: int | Literal['fast', 'default', 'max'] = 'default', overwrite: Literal['error', 'replace'] = 'error', reproducible: bool = False, config: ArchiveyConfig | None = None, on_diagnostic: OnDiagnostic | None = None) -> ArchiveWriter
-function archivey.writing.create_stream(dest: str | PathLike[str] | BinaryIO, format: ArchiveFormat | StreamFormat | str | None = None, *, level: int | Literal['fast', 'default', 'max'] = 'default', overwrite: Literal['error', 'replace'] = 'error') -> BinaryIO
+function archivey.writing.create_archive(dest: str | PathLike[str] | BinaryIO, format: ArchiveFormat | str | None = None, *, compression: CompressionAlgorithm | str | None = None, level: int | Literal['fast', 'default', 'max'] = 'default', block_size: int | None = None, overwrite: Literal['error', 'replace'] = 'error', reproducible: bool = False, config: ArchiveyConfig | None = None, on_diagnostic: OnDiagnostic | None = None) -> ArchiveWriter
+function archivey.writing.create_stream(dest: str | PathLike[str] | BinaryIO, format: ArchiveFormat | StreamFormat | str | None = None, *, level: int | Literal['fast', 'default', 'max'] = 'default', block_size: int | None = None, overwrite: Literal['error', 'replace'] = 'error') -> BinaryIO
 module archivey.speedups
 class archivey.speedups.BlockDecompress(Protocol)
 init archivey.speedups.BlockDecompress(*args, **kwargs)
