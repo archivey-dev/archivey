@@ -32,6 +32,7 @@ src/archivey/
     ├── extraction.py    extraction coordinator
     ├── placements.py    which result owns each file a run wrote, by key and by file
     │                    identity (the coordinator's collision claims)
+    ├── hardlink_sources.py  which paths on disk hold each hardlink source's content
     ├── run_paths.py     where each path of a run physically is, and which paths go
     │                    through a symlink the run made
     ├── spellings.py     which names the disk makes one entry, and the one spelling a run

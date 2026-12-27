@@ -63,6 +63,7 @@ from archivey.internal.filters import (
     transform_standard,
     transform_strict,
 )
+from archivey.internal.hardlink_sources import HardlinkSources
 from archivey.internal.link_watch import LinkWatch
 from archivey.internal.streams.archive_stream import MemberStreamParts
 from archivey.types import (
@@ -7920,14 +7921,14 @@ def test_a_link_fan_out_checks_one_source_path_per_link(
         [("file", "src1", b"1")] + [("hard", f"l{i}", "src1") for i in range(n)]
     )
     calls = 0
-    original = ExtractionCoordinator._source_path_current
+    original = HardlinkSources.is_current
 
-    def counting(self: ExtractionCoordinator, path: Path) -> bool:
+    def counting(self: HardlinkSources, path: Path) -> bool:
         nonlocal calls
         calls += 1
         return original(self, path)
 
-    monkeypatch.setattr(ExtractionCoordinator, "_source_path_current", counting)
+    monkeypatch.setattr(HardlinkSources, "is_current", counting)
     dest = tmp_path / "out"
     with open_archive(io.BytesIO(archive)) as reader:
         report = reader.extract_all(
