@@ -5748,6 +5748,5 @@ def registration_scope() -> Generator[None]:
         restore_registry()
         restore_codecs()
         restore_packages()
-        registry.codecs_changed()
         format_args._plugin_spellings.clear()
         format_args._plugin_spellings.update(spellings)

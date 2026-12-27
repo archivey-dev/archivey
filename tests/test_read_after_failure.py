@@ -750,6 +750,14 @@ def _whole_stream(raw: bytes) -> Iterator[BinaryIO]:
 
 
 @contextmanager
+def _held_stream(raw: bytes) -> Iterator[BinaryIO]:
+    with open_stream(
+        io.BytesIO(raw), config=ArchiveyConfig(use_rapidgzip="on")
+    ) as stream:
+        yield stream
+
+
+@contextmanager
 def _member_of_pass(raw: bytes, *, pipe: bool) -> Iterator[BinaryIO]:
     """The stream of ``b.bin`` in a ``stream_members()`` pass over ``raw``."""
     source: Any = _LayerPipe(raw) if pipe else io.BytesIO(raw)
@@ -804,6 +812,18 @@ _LAYERS: dict[
         bomb_tracker,
         lambda: _whole_stream(gzip.compress(_LAYER_DATA)),
         [lambda s: s.read(9_000), lambda s: s.read()],
+    ),
+    # A read to the end of a zlib stream under rapidgzip is held back until its end
+    # check ran (``read_held_to_end``): the guard counts it at the end, in one store.
+    "ratio guard of a held read to the end (rapidgzip)": (
+        bomb_tracker,
+        lambda: _held_stream(zlib.compress(_LAYER_DATA)),
+        [lambda s: s.read(), lambda s: (s.read(9_000), s.read())],
+    ),
+    "held read to the end under the ratio guard (rapidgzip)": (
+        binaryio,
+        lambda: _held_stream(zlib.compress(_LAYER_DATA)),
+        [lambda s: s.read(), lambda s: (s.read(9_000), s.read())],
     ),
     "read buffer of a TAR pass": (
         readahead,
@@ -909,6 +929,8 @@ _LAYERS: dict[
     [
         pytest.param(layer, marks=requires("archivey_package_formats"))
         if "CPIO" in layer
+        else pytest.param(layer, marks=requires("rapidgzip"))
+        if "rapidgzip" in layer
         else layer
         for layer in _LAYERS
     ],
@@ -955,6 +977,36 @@ def test_an_interrupt_on_any_line_of_a_layer_above_the_decoder(layer: str) -> No
                     wrong.append(f"line {line}: wrong bytes after a seek to 0")
         assert line > 5, "the call never ran the module"
     assert not wrong, wrong
+
+
+@requires("rapidgzip")
+@pytest.mark.parametrize("module", [bomb_tracker, binaryio], ids=["guard", "helper"])
+def test_an_interrupted_read_to_the_end_leaves_no_hold_on_the_decoder(
+    module: ModuleType,
+) -> None:
+    """A read to the end tells the zlib end check to hold its bytes back
+    (``hold_output``). An interrupt can land after that and before the read that
+    releases the hold took over: the hold must not outlast the call, since the bytes
+    of every later read are the caller's."""
+    raw = zlib.compress(_LAYER_DATA)
+    held: list[int] = []
+    for line in range(1, 100_000):
+        with _held_stream(raw) as stream:
+            interrupted = False
+            with _interrupt_in(module, line) as ran:
+                try:
+                    stream.read()
+                except _Interrupt:
+                    interrupted = True
+            if ran[0] < line:
+                break
+            layer: Any = stream
+            while not hasattr(layer, "_held_from"):
+                layer = layer._inner
+            if interrupted and layer._held_from is not None:
+                held.append(line)
+    assert line > 5, "the call never ran the module"
+    assert not held, held
 
 
 @_in_its_own_thread

@@ -13,7 +13,7 @@ used by archivey's own readers and detector, not by callers.
 from __future__ import annotations
 
 from collections.abc import Callable, Hashable, Iterable, Mapping
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, fields
 from datetime import UTC, datetime, tzinfo
 from enum import Enum, Flag, IntEnum, StrEnum, auto
 from pathlib import Path
@@ -2516,6 +2516,26 @@ class ExtractionResult:
 
     ``None`` otherwise. Such a directory keeps its times too, so ``None`` does not mean
     the member's times were applied."""
+
+    @override
+    def __repr__(self) -> str:
+        """The member's name, the status, and the fields that say something more."""
+        shown = [f"{self.member.name!r}: {self.status.value}"]
+        for f in fields(self):
+            value = getattr(self, f.name)
+            if f.name in ("member", "status") or value == f.default or value is None:
+                continue
+            if f.name == "requested_path" and value == self.path:
+                continue
+            if f.name == "kept_mode":
+                shown.append(f"kept_mode={value:#o}")
+                continue
+            if isinstance(value, Path):
+                value = str(value)
+            elif isinstance(value, frozenset):
+                value = sorted(item.value for item in value)
+            shown.append(f"{f.name}={value!r}")
+        return f"<ExtractionResult {', '.join(shown)}>"
 
 
 # Public as ``archivey.formats.BlockStart``, defined here for the reason given for
