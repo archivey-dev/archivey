@@ -289,6 +289,15 @@ def _banner_meets_floor(banner: _UnrarBanner) -> bool:
     )
 
 
+def program_path(value: str | os.PathLike[str] | None) -> str | None:
+    """A config program path as the ``str`` the finders take (the config stores one).
+
+    The fields hold a ``str`` once constructed, but are annotated wider so that passing
+    a ``Path`` type-checks at construction; this narrows the annotation back.
+    """
+    return None if value is None else os.fspath(value)
+
+
 def rarlab_unrar_missing(program: str | None = None) -> tuple[MissingComponent, ...]:
     """What ``format_availability(RAR)`` names when no usable RARLAB program is found.
 

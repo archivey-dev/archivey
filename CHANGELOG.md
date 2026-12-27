@@ -52,6 +52,9 @@ line. How to write the entry: see
 - `ArchiveReader.read(member, max_bytes=...)` raises `ResourceLimitError` for a member
   that holds more, instead of reading it all into memory. It never returns part of a
   member.
+- `extract_all(dest, on_problem="discard")` extracts the whole archive or nothing: when
+  a member fails or is refused, or anything else ends the call with an error, everything
+  it wrote is removed. `dest` must be missing or an empty folder.
 - `archivey.open_pipe(source)` reads an archive from a pipe, a socket or any other
   source that cannot seek, once and from start to end. It replaces
   `open_archive(source, pipe=True)` and reads the same way.
@@ -105,6 +108,9 @@ line. How to write the entry: see
   `seekable` extra: a file of 256 KiB or less in about 1.5 ms instead of 2.5 to 4.5 ms.
   archivey now keeps its restart points at the starts of files. They take up to four
   times the memory, under the same 32 MiB limit per archive.
+- The first archive a program opens takes about a fifth less time to start: archivey
+  loads the code of the one format it opens, not of ZIP, TAR, 7z and RAR together. A
+  script that opens one ZIP took 0.05 to 0.1 s less of about 0.3 s on one machine.
 - Files of a makeself installer written with `--base64` or `--ssl-encrypt`, opened out of
   order, no longer decode everything before them each time: 20 files of a 100 MB installer
   in a random order went from 6.9 s to about 1.8 s (base64) and from 3.3 s to 0.7 s
