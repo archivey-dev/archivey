@@ -636,12 +636,7 @@ class ArchiveWriter:
         transfer = self._transfer(call, filter, go_on, names_from_archive=False)
         with self._collector.inside(self._scope):
             if member is not None:
-                # A stream's file has lost its old contents already.
-                replaces = self._writer.output.destination.vanishes
-                self._put_file(
-                    *(reader, transfer, member, base),
-                    refuse_own=source if replaces else "",
-                )
+                self._put_file(reader, transfer, member, base, typed=source)
                 return
             assert root is not None
             if base:
@@ -668,21 +663,26 @@ class ArchiveWriter:
         member: ArchiveMember,
         name: str,
         *,
-        refuse_own: str = "",
+        typed: str = "",
     ) -> bool:
-        """Returns whether the filter kept it. ``refuse_own`` is the path to refuse when
-        it is the output itself, which is left out otherwise."""
+        """Returns whether the filter kept it. ``typed`` is the path the caller gave for
+        this one file: it is refused when the archive replaces it. The output and what
+        it replaces are left out when a folder holds them."""
         named = _named(member, name)
         own = self._is_own_output(reader, member)
-        if own and not refuse_own:
+        # Else it is the new archive itself, of which nothing is lost.
+        replaced = (
+            own and identity_of(member) != self._writer.output.destination.identity
+        )
+        if own and not (replaced and typed):
             self._report_own_output(named)
             return True
         kept = transfer.choose(named)
         if kept is None:
             return False
-        if own:
+        if replaced:
             raise _UsageValueError(
-                f"add_path() got {quoted(refuse_own)}, which is the file that the new "
+                f"add_path() got {quoted(typed)}, which is the file that the new "
                 f"archive replaces. Its contents would be lost. Leave it out, or write "
                 f"the archive under another name."
             )
