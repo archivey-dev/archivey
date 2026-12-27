@@ -13,15 +13,7 @@ is unconfirmed or in a service header and reports as unverifiable otherwise.
 
 from __future__ import annotations
 
-from archivey.diagnostics import (
-    ArchiveEofContext,
-    DiagnosticCode,
-    DigestContext,
-    MemberHeaderRecordContext,
-    SalvageScanContext,
-    SalvageUnavailableContext,
-    UnknownMemberTypeContext,
-)
+from archivey.diagnostics import DiagnosticCode
 from archivey.exceptions import (
     CorruptionError,
 )
@@ -37,6 +29,14 @@ from archivey.internal.backends.rar.headers import (
 )
 from archivey.internal.backends.rar.rar5 import (
     RAR5_UNPLACED_BYTES,
+)
+from archivey.internal.diagnostic_contexts import (
+    ArchiveEofContext,
+    DigestContext,
+    MemberHeaderRecordContext,
+    SalvageScanContext,
+    SalvageUnavailableContext,
+    UnknownMemberTypeContext,
 )
 from archivey.internal.diagnostics_collector import DiagnosticCollector
 from archivey.internal.logs import backends as logger, integrity as integrity_logger

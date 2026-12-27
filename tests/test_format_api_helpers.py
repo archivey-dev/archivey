@@ -10,8 +10,8 @@ from typing import Any
 import pytest
 
 from archivey import ArchiveMember, ArchiveyConfig, DiagnosticCode, MemberType
-from archivey.diagnostics import MemberTimestampContext
 from archivey.formats import ReaderContext, unix_member_type
+from archivey.internal.diagnostic_contexts import MemberTimestampContext
 
 
 def _unused(*args: Any) -> Any:

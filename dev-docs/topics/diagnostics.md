@@ -80,8 +80,13 @@ already failed with its own error. The docstring of `ARCHIVE_INTEGRITY_CODES` ha
 reason for each code that is out. Every `DAMAGE` code is in `STRICT`, with three codes
 for names beside them.
 
+A context class is public only where a format package creates it, and then in
+`archivey.formats`. Callers read the fields of `diagnostic.context` without the class,
+from the table in `docs/api.md`. After a change to a code or a field, write that table
+again with `scripts/checks/diagnostic_fields.py --write`.
+
 Several codes may share one kind of context when a field of it tells them apart.
-`validate_code_context()` checks that field. One code is used in several places only
+`_validate_code_context()` checks that field. One code is used in several places only
 when it means the same in each. What differs is in its context. A step of detection that
 archivey's own fixed limit stops is not reported as `DETECTION_DECODER_LIMITED`: that
 code is only for the limit that the caller set, since only that can be raised.

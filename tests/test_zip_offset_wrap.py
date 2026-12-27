@@ -18,18 +18,14 @@ import pytest
 
 from archivey import open_archive
 from archivey.config import ArchiveyConfig, DecoderLimits
-from archivey.diagnostics import (
-    DiagnosticCode,
-    DiagnosticPolicy,
-    OffsetWrapContext,
-    SizeWrapContext,
-)
+from archivey.diagnostics import DiagnosticCode, DiagnosticPolicy
 from archivey.exceptions import CorruptionError, TruncatedError
 from archivey.internal.backends.zip.parser import (
     CentralDirectoryWalk,
     ReadAt,
     local_header_at,
 )
+from archivey.internal.diagnostic_contexts import OffsetWrapContext, SizeWrapContext
 from archivey.types import ArchiveFormat
 from tests.streams_util import open_mode
 from tests.zip_descriptors import find_end_record

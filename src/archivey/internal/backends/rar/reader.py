@@ -78,11 +78,7 @@ from typing import Any, BinaryIO, NamedTuple
 
 from archivey.config import ArchiveyConfig, RarDecompressor, RarOptions, SpoolLimits
 from archivey.cost import AccessCost, CostReceipt, ListingCost, StreamCapability
-from archivey.diagnostics import (
-    DiagnosticCode,
-    DigestContext,
-    MemberHeaderDamageContext,
-)
+from archivey.diagnostics import DiagnosticCode
 from archivey.exceptions import (
     ArchiveyError,
     CorruptionError,
@@ -203,6 +199,10 @@ from archivey.internal.config import (
     KeyDerivationBudget,
     check_decoder_memory,
     format_options_of,
+)
+from archivey.internal.diagnostic_contexts import (
+    DigestContext,
+    MemberHeaderDamageContext,
 )
 from archivey.internal.diagnostics_collector import DiagnosticCollector
 from archivey.internal.excluded_libraries import as_reported

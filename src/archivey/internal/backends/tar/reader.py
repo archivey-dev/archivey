@@ -77,19 +77,7 @@ from archivey.cost import (
     ListingCost,
     StreamCapability,
 )
-from archivey.diagnostics import (
-    ArchiveEofContext,
-    DiagnosticCode,
-    DigestContext,
-    DirectoryDataContext,
-    HeaderAmbiguityContext,
-    LinkDataContext,
-    MemberHeaderDamageContext,
-    MemberHeaderRecordContext,
-    ReaderDisagreementContext,
-    SalvageScanContext,
-    UnknownMemberTypeContext,
-)
+from archivey.diagnostics import DiagnosticCode
 from archivey.exceptions import (
     ArchiveyError,
     CorruptionError,
@@ -122,6 +110,18 @@ from archivey.internal.base_reader import (
     BaseArchiveReader,
 )
 from archivey.internal.callback_scope import is_own_refusal
+from archivey.internal.diagnostic_contexts import (
+    ArchiveEofContext,
+    DigestContext,
+    DirectoryDataContext,
+    HeaderAmbiguityContext,
+    LinkDataContext,
+    MemberHeaderDamageContext,
+    MemberHeaderRecordContext,
+    ReaderDisagreementContext,
+    SalvageScanContext,
+    UnknownMemberTypeContext,
+)
 from archivey.internal.diagnostics_collector import DiagnosticCollector
 from archivey.internal.listing_limits import TEXT_ENTRY_BYTES, metadata_limit_error
 from archivey.internal.logs import (

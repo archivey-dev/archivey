@@ -92,9 +92,9 @@ def test_seek_only_format_never_proposes_pipe(
 
     message = str(excinfo.value)
     assert "streaming=True" not in message
-    assert "open_pipe" not in message, (
-        f"{fmt.display_name} refuses open_pipe() as well, so proposing it is a "
-        f"dead end: {message}"
+    assert _proposes_only_the_copy(message), (
+        f"{fmt.display_name} refuses a plain open_pipe() as well, so proposing it is "
+        f"a dead end: {message}"
     )
     assert "BytesIO" in message  # the step that does work
     assert excinfo.value.source_format is fmt
@@ -109,6 +109,13 @@ def test_seek_only_format_refuses_both_modes_alike(fmt: ArchiveFormat) -> None:
             open_archive(NonSeekableBytesIO(b""), format=fmt, **mode)  # type: ignore[call-overload]  # modes vary
         messages.add(str(excinfo.value))
     assert len(messages) == 1, messages
+
+
+def _proposes_only_the_copy(message: str) -> bool:
+    """``open_pipe()`` is named once, with the argument that makes the copy."""
+    return message.count("open_pipe") == 1 and (
+        "archivey.open_pipe(allow_temp_copy=True)" in message
+    )
 
 
 def _zip_bytes() -> bytes:
@@ -141,7 +148,7 @@ def test_open_pipe_refuses_zip_and_rar_and_says_to_copy(
         open_pipe(NonSeekableBytesIO(data), format=fmt if explicit else None)
     message = str(excinfo.value)
     assert "to a file or a BytesIO" in message
-    assert "open_pipe" not in message
+    assert _proposes_only_the_copy(message)
     assert excinfo.value.source_format is fmt
 
 

@@ -16,10 +16,13 @@ import pytest
 
 from archivey import ArchiveyConfig, DiagnosticCode, DiagnosticPolicy, open_archive
 from archivey.config import DecoderLimits
-from archivey.diagnostics import SolidReopenContext, StreamRewindContext
 from archivey.exceptions import ArchiveyError, CorruptionError
 from archivey.internal.backends.sevenzip.reader import SevenZipReader
 from archivey.internal.config import StreamConfig
+from archivey.internal.diagnostic_contexts import (
+    SolidReopenContext,
+    StreamRewindContext,
+)
 from archivey.internal.measurement import enable_measurement
 from archivey.internal.streams.codecs import lzma2_restarts
 from archivey.internal.streams.codecs.base import Codec, CodecParams

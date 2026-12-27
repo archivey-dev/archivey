@@ -27,18 +27,20 @@ from collections import OrderedDict
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, NamedTuple
 
-from archivey.diagnostics import (
-    ArchiveEofContext,
-    ArchiveStructureContext,
-    DiagnosticCode,
-)
+from archivey.diagnostics import DiagnosticCode
 from archivey.exceptions import (
     CorruptionError,
     ResourceLimitError,
     TruncatedError,
     UnsupportedFeatureError,
 )
-from archivey.formats import PasswordConfirmVerdict, ReaderContext, ReaderSource
+from archivey.formats import (
+    ArchiveEofContext,
+    ArchiveStructureContext,
+    PasswordConfirmVerdict,
+    ReaderContext,
+    ReaderSource,
+)
 from archivey_dmg.udif import (
     DecryptedImageSource,
     first_nonzero,

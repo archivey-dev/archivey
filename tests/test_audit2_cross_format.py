@@ -27,7 +27,6 @@ from archivey import ArchiveyConfig, open_archive
 from archivey.cli.exit_codes import EXIT_FAIL, EXIT_OK
 from archivey.cli.main import main
 from archivey.diagnostics import (
-    ArchiveEofContext,
     Diagnostic,
     DiagnosticCode,
     DiagnosticPolicy,
@@ -48,6 +47,7 @@ from archivey.internal.backends.rar.parser import (
     parse_rar_archive,
     parse_rar_volumes,
 )
+from archivey.internal.diagnostic_contexts import ArchiveEofContext
 from archivey.internal.password import is_wrong_password
 from archivey.reader import ForwardArchiveReader
 from archivey.types import ArchiveMember, MemberType

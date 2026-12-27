@@ -21,12 +21,7 @@ from archivey import (
     open_archive,
 )
 from archivey.config import ListingLimits, SalvageLimits
-from archivey.diagnostics import (
-    Diagnostic,
-    DiagnosticCode,
-    RegionSkippedContext,
-    SalvageScanContext,
-)
+from archivey.diagnostics import Diagnostic, DiagnosticCode
 from archivey.exceptions import (
     ArchiveyError,
     CorruptionError,
@@ -39,6 +34,10 @@ from archivey.internal.backends.zip.salvage import (
     _Descriptors,
     _PaidRanges,
     unclaimed,
+)
+from archivey.internal.diagnostic_contexts import (
+    RegionSkippedContext,
+    SalvageScanContext,
 )
 from archivey.internal.salvage import QuietSalvageState, requesting_salvage
 from archivey.internal.source import ArchiveSource

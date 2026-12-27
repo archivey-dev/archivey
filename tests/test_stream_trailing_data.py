@@ -25,8 +25,9 @@ import pytest
 
 from archivey import ArchiveyConfig, DiagnosticPolicy, open_archive
 from archivey.config import AcceleratorMode, DecoderLimits
-from archivey.diagnostics import ArchiveEofContext, DiagnosticCode
+from archivey.diagnostics import DiagnosticCode
 from archivey.exceptions import CorruptionError, DiagnosticRaisedError, TruncatedError
+from archivey.internal.diagnostic_contexts import ArchiveEofContext
 from archivey.internal.streams.codecs.base import _SKIPPABLE_FRAME
 from archivey.internal.streams.codecs.bzip2_codec import _BZIP2_STREAMS
 from archivey.internal.streams.codecs.framed_decoder import FramedDecoder
