@@ -52,7 +52,7 @@ def _class_named(tree: ast.Module, name: str) -> ast.ClassDef:
 
 def _base_names() -> tuple[set[str], set[str]]:
     """The base class's private methods, and its private attributes."""
-    base = _class_named(ast.parse(_BASE_FILE.read_text()), _BASE)
+    base = _class_named(ast.parse(_BASE_FILE.read_text(encoding="utf-8")), _BASE)
     methods = {
         node.name
         for node in base.body
@@ -110,7 +110,7 @@ def _reader_classes() -> list[ast.ClassDef]:
     """Every class in the source that has ``BaseArchiveReader`` among its ancestors."""
     classes: list[ast.ClassDef] = []
     for path in _source_files():
-        for node in ast.walk(ast.parse(path.read_text())):
+        for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
             if isinstance(node, ast.ClassDef):
                 classes.append(node)
     readers = {_BASE}
@@ -147,7 +147,10 @@ class _Uses:
             if isinstance(node, ast.FunctionDef) and node.name in self.base_methods:
                 self.overridden[node.name].add(cls.name)
         for name in _class_level_names(cls):
-            if name in self.base_attributes:
+            # ``_open_member = shared_impl`` replaces a base method as a ``def`` does.
+            if name in self.base_methods:
+                self.overridden[name].add(cls.name)
+            elif name in self.base_attributes:
                 self.flagged[name].add(cls.name)
         for node in ast.walk(cls):
             if not (_on_self(node) or _on_super(node)):
@@ -175,6 +178,31 @@ def test_the_readers_are_found(uses: _Uses) -> None:
     names = {cls.name for cls in uses.readers}
     assert {"ZipReader", "TarReader", "RarReader", "SevenZipReader"} <= names
     assert {"IndexedReaderAdapter", "SequentialReaderAdapter"} <= names
+
+
+def test_the_scan_sees_each_kind_of_use() -> None:
+    """A reader using unlisted names in each way the scan knows is caught in each."""
+    scan = _Uses()
+    listed_methods = set(backend_contract.HOOKS) | set(backend_contract.HELPERS)
+    listed_state = set(backend_contract.STATE) | set(backend_contract.FLAGS)
+    by_def, by_assignment, call = sorted(scan.base_methods - listed_methods)[:3]
+    flag, store = sorted(scan.base_attributes - listed_state)[:2]
+    source = (
+        "class Probe(BaseArchiveReader):\n"
+        f"    {by_assignment} = None\n"
+        f"    {flag} = True\n"
+        f"    def {by_def}(self):\n"
+        f"        self.{store} = self.{call}()\n"
+    )
+    probe = ast.parse(source).body[0]
+    assert isinstance(probe, ast.ClassDef)
+    scan._scan(probe)
+    assert "Probe" in scan.overridden[by_def]
+    assert "Probe" in scan.overridden[by_assignment]
+    assert "Probe" in scan.called[call]
+    assert "Probe" in scan.flagged[flag]
+    assert "Probe" in scan.read[store]
+    assert "Probe" in scan.assigned[store]
 
 
 def test_a_reader_overrides_only_hooks(uses: _Uses) -> None:
