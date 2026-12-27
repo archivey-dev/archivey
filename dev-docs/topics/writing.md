@@ -6,7 +6,8 @@ gzip, bzip2, xz or zstd; `create_stream()` writes one compressed file. The code 
 archivey's own and lives in `internal/writing/`: `writer.py` keeps the order of calls
 and the failure rules, `tar.py` and `zip.py` turn members into bytes, `encoders.py`
 compresses, and `destination.py` is the path or stream it all ends up in. Bytes only go
-forward, so a pipe gets the same archive as a file.
+forward, so a pipe gets the same archive as a file. How to use it is on the user page
+[Writing](../../docs/writing.md).
 
 ## Guarantees
 
@@ -160,7 +161,8 @@ Limits always stop.
 | --- | --- | --- |
 | Experimental, in a module of its own (maintainer, 2026-12-26) | The names can still change once people have used them | Top-level names, which are a promise |
 | Owners are stored by default, and `owners=False` leaves them out (maintainer, 2026-12-26, on the default) | GNU tar, bsdtar and `tarfile` store them, and a backup without them is found out only when it is restored | Leaving them out unless asked |
-| `add_path()` and `add_members()` stop at the first problem | Leaving something out silently is for the caller to choose | Going on, as `tar` does |
+| Two commands, `create` and `convert` (maintainer, 2026-12-26) | Each does one thing. `convert` takes what `extract` takes | One command with an option |
+| `add_path()` and `add_members()` stop at the first problem; the commands go on and exit with 1 | Leaving something out silently is for the caller to choose. The commands do what `tar` does | The same default in both |
 | No `tarfile` or `zipfile` | Neither gives the failure rules above, and `zipfile` seeks back in its output. The tests use both to check ours | Wrapping them |
 | A TAR needs a file's size first; ZIP doesn't | It fails on the first call whatever the data, so it can't surprise anyone later | Holding unknown data in memory or in a temporary file |
 | No password, 7z or plugin writers | Nobody has asked for them yet | |
@@ -173,6 +175,7 @@ Limits always stop.
 | `tests/test_writing_zip.py` | ZIP: methods, ZIP64, descriptors, times, what is dropped |
 | `tests/test_writing_blocks.py` | `block_size=`: jumps, and other tools reading the output |
 | `tests/test_writing_sources.py` | `add_path()` and `add_members()` |
+| `tests/test_cli_create.py` | `create` and `convert` |
 
 They read the output back with archivey and with `tarfile`, `zipfile`, GNU tar, `unzip`,
 7-Zip and `bgzip` where these are installed.
