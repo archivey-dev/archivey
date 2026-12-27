@@ -1087,8 +1087,9 @@ class HeaderAmbiguityContext(_JsonSafeContext):
     - ``"magic_version"``: the POSIX magic with a version other than ``00`` or NULs;
       a reader that takes the header as v7 drops its name prefix.
     - ``"newline_in_value"``: a PAX value, other than an extended attribute's or an
-      ACL's, or a PAX keyword holds a newline; a reader that splits records on lines
-      reads another record.
+      ACL's, holds a newline and then text that looks like a record (``12 size=512``),
+      or a PAX keyword holds a newline; a reader that splits records on lines reads
+      another record. A newline alone, as in a file name, is not reported.
     - ``"copies_differ"`` (RPM): a symlink's payload entry stores another target than
       the header's ``FILELINKTOS``. The member keeps the header's, which ``rpm``
       installs and the header digests cover; ``rpm2cpio | cpio`` makes the payload's.
