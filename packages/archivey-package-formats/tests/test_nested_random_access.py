@@ -5,7 +5,9 @@ has the same rules for a format of the tests' own, and runs without this package
 
 from __future__ import annotations
 
+import base64
 import hashlib
+import importlib.util
 import io
 import random
 import re
@@ -20,6 +22,7 @@ from archivey_package_formats.makeself import MakeselfReader
 
 import archivey
 from archivey import CorruptionError, open_archive
+from archivey.exceptions import ArchiveyUsageError
 from archivey.formats import ForwardStream, MemberSpan
 from tests.deb_samples import ar as _ar, deb as _deb, tar_of as _tar
 from tests.makeself_samples import (
@@ -51,8 +54,63 @@ def _makeself_of(kind: str) -> bytes:
     return _with_payload(f"{name}-2.7.1.run", _tar(_members(FILES), kind))
 
 
-_BUILD: dict[str, Callable[[str], bytes]] = {"deb": _deb_of, "makeself": _makeself_of}
-_READER: dict[str, type[Any]] = {"deb": DebReader, "makeself": MakeselfReader}
+_DECRYPT = {
+    "base64": b"base64 --decode",
+    "openssl": b"openssl enc -aes-256-cbc -d -salt -pbkdf2 -md sha256",
+}
+
+
+def _encrypted(plain: bytes) -> bytes:
+    """``plain`` as ``openssl enc -aes-256-cbc -salt -pbkdf2`` writes it, for the
+    password ``secret``."""
+    from cryptography.hazmat.primitives.ciphers import Cipher, algorithms, modes
+
+    salt = b"12345678"
+    material = hashlib.pbkdf2_hmac("sha256", b"secret", salt, 10_000, 48)
+    pad = 16 - len(plain) % 16
+    encryptor = Cipher(
+        algorithms.AES(material[:32]), modes.CBC(material[32:])
+    ).encryptor()
+    return b"Salted__" + salt + encryptor.update(plain + bytes([pad]) * pad)
+
+
+def _layered(outer: str, stored: bytes, kind: str = "gz") -> bytes:
+    """A makeself archive over ``stored``, a TAR compressed as ``kind`` and then
+    encoded or encrypted as ``outer`` names."""
+    name = {"gz": "gzip", "xz": "xz", "bz2": "bzip2", "": "nocomp"}[kind]
+    data, count = re.subn(
+        rb'^decrypt_cmd="[^"]*"$',
+        b'decrypt_cmd="%s"' % _DECRYPT[outer],
+        _with_payload(f"{name}-2.7.1.run", stored),
+        flags=re.MULTILINE,
+    )
+    assert count == 1
+    return data
+
+
+def _base64_of(kind: str) -> bytes:
+    return _layered("base64", base64.encodebytes(_tar(_members(FILES), kind)), kind)
+
+
+def _openssl_of(kind: str) -> bytes:
+    return _layered("openssl", _encrypted(_tar(_members(FILES), kind)), kind)
+
+
+_BUILD: dict[str, Callable[[str], bytes]] = {
+    "deb": _deb_of,
+    "makeself": _makeself_of,
+    "base64": _base64_of,
+    "openssl": _openssl_of,
+}
+_needs_crypto = pytest.mark.skipif(
+    importlib.util.find_spec("cryptography") is None, reason="needs cryptography"
+)
+_OUTERS = [
+    "deb",
+    "makeself",
+    "base64",
+    pytest.param("openssl", marks=_needs_crypto),
+]
 
 
 @pytest.fixture
@@ -72,11 +130,11 @@ def walks(monkeypatch: pytest.MonkeyPatch) -> list[str]:
 
 
 @pytest.mark.parametrize("kind", ["gz", "xz", "bz2", ""])
-@pytest.mark.parametrize("outer", ["deb", "makeself"])
+@pytest.mark.parametrize("outer", _OUTERS)
 def test_members_read_out_of_order_share_one_walk(
     outer: str, kind: str, walks: list[str]
 ) -> None:
-    with open_archive(io.BytesIO(_BUILD[outer](kind))) as reader:
+    with open_archive(io.BytesIO(_BUILD[outer](kind)), password="secret") as reader:
         reader.members()
         for name in _shuffled(list(FILES), 1) + _shuffled(list(FILES), 2):
             assert reader.read(name) == FILES[name], name
@@ -90,14 +148,29 @@ def test_a_jump_back_reads_no_more_than_in_the_tar_alone(outer: str) -> None:
     assert _jump_reads(_BUILD[outer]("gz")) == _jump_reads(_tar(_members(FILES), "gz"))
 
 
+@pytest.mark.parametrize(
+    "outer", ["base64", pytest.param("openssl", marks=_needs_crypto)]
+)
+def test_a_jump_back_through_a_layer_reads_little_more(outer: str) -> None:
+    """Than in the TAR alone: base64 text from the place noted last before the target,
+    and a third more of it."""
+    alone = _jump_reads(_tar(_members(FILES), "gz"))
+    inside = _jump_reads(_BUILD[outer]("gz"), password="secret")
+    spare = makeself._NOTE_SPACING + 2 * makeself._READ_SIZE
+    for there, here in zip(alone, inside, strict=True):
+        assert here <= (there + spare) * 4 / 3
+
+
 @pytest.mark.parametrize("seekable", [False, True], ids=["plain", "seekable"])
-@pytest.mark.parametrize("outer", ["deb", "makeself"])
+@pytest.mark.parametrize("outer", _OUTERS)
 def test_partial_reads_and_seeks_give_the_right_bytes(
     outer: str, seekable: bool, walks: list[str]
 ) -> None:
     rng = random.Random(3)
     with open_archive(
-        io.BytesIO(_BUILD[outer]("gz")), seekable_members=seekable
+        io.BytesIO(_BUILD[outer]("gz")),
+        seekable_members=seekable,
+        password="secret",
     ) as reader:
         for name in rng.choices(list(FILES), k=60):
             want = io.BytesIO(FILES[name])
@@ -271,3 +344,253 @@ def test_a_piped_makeself_archive_reads_as_before() -> None:
     with open_archive(NonSeekableBytesIO(data), pipe=True) as reader:
         got = {m.name: s.read() for m, s in reader.stream_members() if s is not None}
     assert got == FILES
+
+
+# The base64 and openssl layers themselves ---------------------------------------------
+
+
+def _layer(kind: str, plain: bytes) -> Any:
+    """``plain`` read through the layers ``kind`` names, over a file of its own."""
+    if kind == "base64":
+        text = base64.encodebytes(plain)
+        # Text that goes on after a padded group, and bytes that are no base64.
+        middle = base64.encodebytes(plain[:100_000]) + b" -\r\n"
+        if len(plain) > 100_000:
+            text = middle + base64.b64encode(plain[100_000:])
+        return makeself._Base64Reader(io.BytesIO(text), 0)
+    stored = _encrypted(plain)
+    raw: Any = io.BytesIO(stored)
+    if kind == "openssl over base64":
+        text = io.BytesIO(base64.encodebytes(stored))
+        raw = io.BufferedReader(makeself._Base64Reader(text, 0), 65_536)
+    material = hashlib.pbkdf2_hmac("sha256", b"secret", raw.read(16)[8:], 10_000, 48)
+    key = makeself._Key(material[:32], material[32:])
+    return makeself._OpenSSLReader(raw, key, 16, raw.read(16), 0)
+
+
+@pytest.mark.parametrize("size", [0, 5, 16, 65_520, 600_000])
+@pytest.mark.parametrize(
+    "kind",
+    [
+        "base64",
+        pytest.param("openssl", marks=_needs_crypto),
+        pytest.param("openssl over base64", marks=_needs_crypto),
+    ],
+)
+def test_a_layer_seeks_as_the_plain_bytes_do(kind: str, size: int) -> None:
+    plain = _RANDOM.randbytes(size)
+    rng = random.Random(size)
+    want = io.BytesIO(plain)
+    layer = _layer(kind, plain)
+    for _ in range(300):
+        assert layer.tell() == want.tell()
+        step = rng.randrange(5)
+        if step == 0:
+            at = rng.randrange(size + 40)
+            assert layer.seek(at) == want.seek(at)
+        elif step == 1:
+            by = rng.randrange(-min(500, want.tell()), 500)
+            assert layer.seek(by, io.SEEK_CUR) == want.seek(by, io.SEEK_CUR)
+        elif step == 2:
+            by = -rng.randrange(min(size, 100_000) + 1)
+            assert layer.seek(by, io.SEEK_END) == want.seek(by, io.SEEK_END)
+        else:
+            n = rng.choice([1, 15, 16, 17, 5000, 100_000])
+            got = b""
+            while len(got) < n and (part := layer.read(n - len(got))):
+                got += part
+            assert got == want.read(n)
+    layer.check_to_end()
+    with pytest.raises(ValueError, match="negative"):
+        layer.seek(-1)
+
+
+@pytest.mark.parametrize("kind", ["gz", "xz", "bz2", ""])
+@pytest.mark.parametrize("cut", [False, True], ids=["damaged", "cut"])
+def test_the_files_before_damage_in_the_base64_are_read(cut: bool, kind: str) -> None:
+    """As many with random access as in a forward pass, and the error is the base64's,
+    from a member's data and from the walk, though the TAR reader sees its bytes end.
+
+    Fails for gz and xz when the layer raises at the damage (``_ends_at_damage`` left
+    ``False`` in ``under_tar``)."""
+    text = base64.encodebytes(_tar(_members(FILES), kind))
+    at = len(text) // 2
+    if cut:
+        chars = text[:at].replace(b"\n", b"")
+        text = chars[: len(chars) // 4 * 4 - 2]
+        match = "part-way through a group"
+    else:
+        text = text[:at] + b"=====" + text[at:]
+        match = "not valid base64"
+    data = _layered("base64", text, kind)
+    found: list[tuple[dict[str, bytes], list[str]]] = []
+    for streaming in (True, False):
+        got: dict[str, bytes] = {}
+        with (
+            open_archive(io.BytesIO(data), streaming=streaming) as reader,
+            pytest.raises(CorruptionError, match=match),
+        ):
+            for member, stream in reader.stream_members():
+                if stream is not None:
+                    got[member.name] = stream.read()
+        assert got == {name: FILES[name] for name in got}
+        listed: list[str] = []
+        with (
+            open_archive(io.BytesIO(data), streaming=streaming) as reader,
+            pytest.raises(CorruptionError, match=match),
+        ):
+            for member in reader:
+                listed.append(member.name)
+        found.append((got, listed))
+    (forward, forward_listed), (random_access, listed) = found
+    assert len(forward) >= 20
+    assert list(random_access) == list(forward)
+    assert listed == forward_listed
+
+
+@pytest.mark.parametrize(
+    "kind",
+    [
+        "base64",
+        pytest.param("openssl", marks=_needs_crypto),
+        pytest.param("openssl over base64", marks=_needs_crypto),
+    ],
+)
+def test_an_interrupted_read_loses_no_bytes(
+    monkeypatch: pytest.MonkeyPatch, kind: str
+) -> None:
+    """Ctrl-C while a layer decodes, and again while it goes back for that: the next
+    read gives the bytes at ``tell()``."""
+    plain = _RANDOM.randbytes(500_000)
+    layer = _layer(kind, plain)
+    cls = makeself._Base64Reader if "base64" in kind else makeself._OpenSSLReader
+    decode = cls._decode_next
+    calls = [0]
+
+    def interrupted(self: Any, chunk: bytes) -> bytes:
+        out = decode(self, chunk)
+        calls[0] += 1
+        if calls[0] in (3, 4, 6):
+            raise KeyboardInterrupt
+        return out
+
+    monkeypatch.setattr(cls, "_decode_next", interrupted)
+    got = b""
+    stops = 0
+    while True:
+        assert layer.tell() == len(got)
+        try:
+            part = layer.read(50_000)
+        except KeyboardInterrupt:
+            stops += 1
+            continue
+        if not part:
+            break
+        got += part
+    assert stops == 3
+    assert got == plain
+
+
+def test_an_interrupted_read_without_seeks_is_not_read_past(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    layer = makeself._Base64Reader(
+        NonSeekableBytesIO(base64.b64encode(bytes(200_000))), 0
+    )
+    layer.read(10)
+
+    def interrupt(text: bytes) -> bytes:
+        raise KeyboardInterrupt
+
+    with monkeypatch.context() as patch:
+        patch.setattr(makeself, "_decode_base64", interrupt)
+        with pytest.raises(KeyboardInterrupt):
+            while layer.read(50_000):
+                pass
+    with pytest.raises(ArchiveyUsageError, match="cannot continue"):
+        layer.read(10)
+
+
+@pytest.mark.parametrize("before", [0, 5000, 10**7])
+@pytest.mark.parametrize("kind", ["base64", "openssl", "openssl over base64"])
+@_needs_crypto
+def test_the_end_of_damaged_data_is_where_reads_end(kind: str, before: int) -> None:
+    """Under the TAR reader, wherever the layer stood."""
+
+    def damaged() -> Any:
+        layer = _layer(kind, plain)
+        raw = layer._raw
+        if kind == "openssl over base64":
+            raw = raw.raw._raw
+        text = raw.getvalue()
+        at = len(text) * 3 // 4
+        cut = text[:-5] if kind == "openssl" else text[:at] + b"=====" + text[at:]
+        raw.seek(0)
+        raw.truncate()
+        raw.write(cut)
+        layer._ends_at_damage = True  # as ``under_tar`` sets it
+        return layer
+
+    plain = _RANDOM.randbytes(300_000)
+    layer = damaged()
+    read = b"".join(iter(lambda: layer.read(10_000), b""))
+    assert plain.startswith(read)
+    assert len(read) > 100_000
+    layer = damaged()
+    layer.seek(before)
+    assert layer.seek(0, io.SEEK_END) == len(read)
+    layer.seek(before)
+    assert layer.read(100) == plain[before : before + 100]
+    with pytest.raises(CorruptionError):
+        layer.check_to_end()
+
+
+def test_a_seek_that_raised_moved_nothing() -> None:
+    """So a ``BufferedReader`` over the layer goes on where it was."""
+    plain = _RANDOM.randbytes(300_000)
+    text = base64.b64encode(plain)
+    raw = makeself._Base64Reader(io.BytesIO(text + b"====="), 0)
+    layer = io.BufferedReader(raw, 65_536)
+    assert layer.read(1000) == plain[:1000]
+    with pytest.raises(CorruptionError):
+        layer.seek(0, io.SEEK_END)
+    assert layer.read(150_000) == plain[1000:151_000]
+
+
+def test_a_failed_seek_past_the_end_moves_nothing() -> None:
+    plain = _RANDOM.randbytes(300_000)
+    layer = makeself._Base64Reader(io.BytesIO(base64.b64encode(plain)), 0)
+    assert layer.seek(400_000) == 400_000
+    with pytest.raises(ValueError, match="negative"):
+        layer.seek(-1)
+    assert layer.tell() == 400_000
+    assert layer.read(10) == b""
+    assert layer.tell() == 400_000
+    assert layer.seek(1000) == 1000
+    assert layer.read(10) == plain[1000:1010]
+
+
+def test_a_jump_past_skipped_text_does_not_read_it_again() -> None:
+    """Text of characters to skip gives no output, and still gets places to start."""
+    plain = _RANDOM.randbytes(300_000)
+    text = base64.b64encode(plain)
+    gap = 8 * makeself._NOTE_SPACING
+    source = CountingBytesIO(text[:200_000] + b"\n" * gap + text[200_000:])
+    layer = makeself._Base64Reader(source, 0)
+    layer.seek(0, io.SEEK_END)
+    before = source.total
+    layer.seek(200_000)
+    assert layer.read(10) == plain[200_000:200_010]
+    assert source.total - before <= 5 * makeself._NOTE_SPACING
+
+
+@_needs_crypto
+@pytest.mark.parametrize("kind", ["gz", ""])
+def test_a_damaged_openssl_end_is_found_by_the_listing(kind: str) -> None:
+    stored = _encrypted(_tar(_members(FILES), kind))
+    data = _layered("openssl", stored[:-20] + b"\0" + stored[-19:], kind)
+    with (
+        open_archive(io.BytesIO(data), password="secret") as reader,
+        pytest.raises(CorruptionError, match="padding is damaged"),
+    ):
+        reader.members()
