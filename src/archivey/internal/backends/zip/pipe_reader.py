@@ -103,6 +103,7 @@ from archivey.internal.base_reader import (
     _apply_last_entry_wins_is_current,
 )
 from archivey.internal.overrides import override
+from archivey.internal.streams.kept_errors import KeptError
 from archivey.internal.streams.streamtools import ReadOnlyIOStream
 from archivey.terminal import quoted
 from archivey.types import ArchiveFormat, ArchiveInfo, ArchiveMember, MemberType
@@ -268,9 +269,9 @@ class _EntryData:
             entry.header.method == _METHOD_STORED
             or entry.header.flags & _ZIP_MASK_ENCRYPTED
         )
-        #: The decoder opened last, and whether it has failed.
+        #: The decoder opened last, and the error that stopped it.
         self.decoder: _LateCheck | None = None
-        self.failed = False
+        self.failed: KeptError | None = None
         self._passed = 0
 
     def open(self) -> BinaryIO:
@@ -386,8 +387,8 @@ class _LateCheck(ReadOnlyIOStream):
             n = -1
         try:
             data = self._decoded.read(n)
-        except Exception:
-            self._data.failed = True
+        except Exception as exc:
+            self._data.failed = KeptError.of(exc)
             raise
         self._crc = zlib.crc32(data, self._crc)
         self.size += len(data)
@@ -515,7 +516,7 @@ class ZipPipeReader(ZipReader):
                 super()._open_member(member)
             decoder = data.decoder
             assert decoder is not None
-            if not data.failed:
+            if data.failed is None:
                 # Held to the limits as a caller's read is, from where that one stopped.
                 rest = self._track_decompressed(cast("BinaryIO", decoder))
                 check = self._member_ratio_check(member, counted_as=member)
@@ -527,9 +528,16 @@ class ZipPipeReader(ZipReader):
         except CorruptionError:
             pass  # at open, or the check of a member that ended where it should
         except Exception:
-            if data.unproven and not data.failed:
+            if data.unproven and data.failed is None:
                 raise  # a limit, or a method that does not decode here
         if data.unproven:
+            failed = data.failed
+            if (
+                failed is not None
+                and isinstance(failed.error, ArchiveyError)
+                and not isinstance(failed.error, CorruptionError)
+            ):
+                failed.raise_again()  # the same, found while decoding
             data.finish()  # a stream that ends inside the data is truncated instead
             raise CorruptionError(
                 f"The data of ZIP member {quoted(member.name)} does not decode to an end, "

@@ -180,8 +180,9 @@ Code tested only on a TAR can break on a ZIP, and it breaks on every ZIP, so one
 mistake.
 
 `member.name`, `member.modified` and the member's data are there. So is `member.size`, unless the
-ZIP was itself written to a pipe: then it's `None` until the loop moves on. When the loop reaches
-the end, archivey fills in the members it gave you:
+ZIP was itself written to a pipe: then it's `None` until the loop moves on. `modified` can change
+when the loop ends, because the index can hold a more exact time, or another one. At that point
+archivey also fills in the members it gave you:
 
 ```python
 import sys

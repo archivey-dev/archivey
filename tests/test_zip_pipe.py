@@ -7,6 +7,7 @@ import contextlib
 import copy
 import dataclasses
 import io
+import lzma
 import pickle
 import random
 import struct
@@ -31,7 +32,7 @@ from archivey import (
     TruncatedError,
     UnsupportedFeatureError,
 )
-from archivey.config import FormatPolicy, ListingLimits
+from archivey.config import DecoderLimits, FormatPolicy, ListingLimits
 from archivey.cost import StreamCapability
 from archivey.exceptions import StreamNotSeekableError
 from archivey.internal.backends.zip.pipe_reader import _FROM_INDEX
@@ -491,6 +492,27 @@ def test_a_late_member_that_cannot_decode_here_ends_the_pass(
         formats=FormatPolicy(exclude={CompressionAlgorithm.BZIP2})
     )
     names = _names_until_the_error(data, use, UnsupportedFeatureError, config=excluded)
+    assert names == ["big"]
+
+
+@pytest.mark.parametrize("use", _USES)
+def test_a_limit_the_decoder_meets_while_reading_ends_the_pass(
+    use: Callable[[Any], object],
+) -> None:
+    """The xz decoder reads its dictionary size with its first block, not at open."""
+    packed = lzma.compress(LONG)
+    out = io.BytesIO()
+    for name, method, content, crc, size in (
+        (b"big", 95, packed, zlib.crc32(LONG), len(LONG)),
+        (b"next", 0, b"next", zlib.crc32(b"next"), 4),
+    ):
+        header = (b"PK\x03\x04", 63, 8, method, 0, 0x5C22, 0, 0, 0, len(name), 0)
+        out.write(struct.pack("<4s5H3L2H", *header) + name + content)
+        out.write(struct.pack("<4s3L", b"PK\x07\x08", crc, len(content), size))
+    config = ArchiveyConfig(decoder_limits=DecoderLimits(max_decoder_memory=1 << 20))
+    names = _names_until_the_error(
+        out.getvalue(), use, ResourceLimitError, config=config
+    )
     assert names == ["big"]
 
 
