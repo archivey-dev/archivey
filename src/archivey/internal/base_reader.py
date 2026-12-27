@@ -6497,7 +6497,15 @@ class BaseArchiveReader(ArchiveReader):
         member's level raised; ``None`` also when a limit needs the ordinary path."""
         if hold_to_ratio and not self._small_member_within_ratio(member):
             return None
-        data = self._small_member_data(member)
+        # Inside a scope of this reader's state, as every call of a member stream is, so
+        # a callback under the read is refused what it is refused under those.
+        scope = self._small_member_scope
+        stack = self._diagnostics_collector.scope_stack()
+        stack.append(scope)
+        try:
+            data = self._small_member_data(member)
+        finally:
+            leave_scope(stack, scope)
         if data is None:
             return None
         if hold_to_ratio:
@@ -6507,6 +6515,13 @@ class BaseArchiveReader(ArchiveReader):
         level = self._SMALL_MEMBER_LEVEL
         raise_member_level(member, level, level)
         return data
+
+    @functools.cached_property
+    def _small_member_scope(self) -> DiagnosticScope:
+        """The scope of every one-step read: nothing is emitted in it, so one serves."""
+        scope = self._diagnostics_collector.new_scope()
+        scope.owner = self._state
+        return scope
 
     @functools.cached_property
     def _small_member_ratio_cap(self) -> tuple[float, float]:

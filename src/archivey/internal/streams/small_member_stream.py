@@ -53,11 +53,6 @@ class SmallMemberStream(ArchiveStreamImpl):
     ``super().__init__``: what that one sets is an ``_OrdinaryState`` here.
     """
 
-    #: Whether the reads count toward the reader's decode ratio. Set by the pass.
-    _hold_to_ratio = False
-    #: Whether the whole member was returned from memory: at its end, all checked.
-    _served = False
-
     def __init__(
         self,
         reader: BaseArchiveReader,
@@ -69,6 +64,10 @@ class SmallMemberStream(ArchiveStreamImpl):
         self._reader = reader
         self._small_member = member
         self._ordinary = ordinary
+        #: Whether the reads count toward the reader's decode ratio. Set by the pass.
+        self._hold_to_ratio = False
+        #: Whether the whole member was returned from memory: at its end, all checked.
+        self._served = False
 
     def _become_ordinary(self) -> None:
         """Turn into the ordinary stream of this member: its state, then its class."""
@@ -83,16 +82,7 @@ class SmallMemberStream(ArchiveStreamImpl):
             level.member = member
             level.refresh = reader._level_refresh_fn
             if self._served:
-                # Nothing is left to open: the stream stands at the end of the bytes,
-                # which nothing can read again, so zeros of their length stand in.
-                assert member.size is not None
-                stream._open_fn = None
-                stream._inner = io.BytesIO(bytes(member.size))
-                stream._inner.seek(0, io.SEEK_END)
-                level.checks_content = (
-                    reader._SMALL_MEMBER_LEVEL is Verification.CHECKSUM
-                )
-                level.ended_from_start = True
+                _stand_at_end(stream, reader, member)
             elif self._hold_to_ratio:
                 reader._hold_to_ratio(stream, member, counted_as=member)
             for name, value in stream.__dict__.items():
@@ -104,14 +94,18 @@ class SmallMemberStream(ArchiveStreamImpl):
 
     @override
     def read(self, n: int | None = -1, /) -> bytes:
-        if self._asks_for_all(n):
+        if SmallMemberStream._asks_for_all(self, n):
             calls = self._calls
             assert calls is not None
             if self._call_lock.acquire(False):
                 data: bytes | None = None
                 try:
-                    if not self._close_pending and calls.lifecycle is _OPEN:
-                        data = self._read_whole()
+                    if (
+                        type(self) is SmallMemberStream
+                        and not self._close_pending
+                        and calls.lifecycle is _OPEN
+                    ):
+                        data = SmallMemberStream._read_whole(self)
                         if calls.lifecycle is not _OPEN:
                             self._stop_if_closed(calls, "read()")
                 except BaseException as e:
@@ -122,8 +116,9 @@ class SmallMemberStream(ArchiveStreamImpl):
                     return data
         # A smaller read, a member that step does not vouch for, a closed stream, or
         # one in another call: the ordinary stream reads it from the start, or refuses
-        # with its own error.
-        self._become_ordinary()
+        # with its own error. The methods here are called through the class, because the
+        # stream may turn ordinary during this call (``_read_whole``).
+        SmallMemberStream._become_ordinary(self)
         return ArchiveStreamImpl.read(self, n)
 
     def _asks_for_all(self, n: object) -> bool:
@@ -138,15 +133,22 @@ class SmallMemberStream(ArchiveStreamImpl):
 
     def _read_whole(self) -> bytes | None:
         """The member's bytes on the first read, then the end of the data; ``None``
-        for the ordinary stream to read them. Holds the call claim."""
+        for the ordinary stream to read them. Holds the call claim.
+
+        The stream can become ordinary meanwhile: a callback of the read, or another
+        thread, asks for its ``name``. Then the ordinary state learns here that the
+        bytes are out, before anything else can read."""
         if self._served:
             return b""
         data = self._reader._whole_small_member(
             self._small_member, hold_to_ratio=self._hold_to_ratio
         )
         if data is not None:
-            self._served = True
-            self._delivered = len(data)
+            with _BECOMING:
+                self._served = True
+                self._delivered = len(data)
+                if type(self) is not SmallMemberStream:
+                    _stand_at_end(self, self._reader, self._small_member)
         return data
 
     @override
@@ -154,6 +156,24 @@ class SmallMemberStream(ArchiveStreamImpl):
         # Nothing is open under it, and no read is owed a check.
         self._closing = True
         io.RawIOBase.close(self)
+
+
+def _stand_at_end(
+    stream: ArchiveStreamImpl, reader: BaseArchiveReader, member: ArchiveMember
+) -> None:
+    """Put ``stream``, unopened, at the end of ``member``, whose bytes the caller has.
+
+    Nothing is left to open, and nothing can read the bytes again (a pass's stream does
+    not seek), so zeros of their length stand in for them."""
+    assert member.size is not None and stream._inner is None
+    stream._open_fn = None
+    stream._inner = io.BytesIO(bytes(member.size))
+    stream._inner.seek(0, io.SEEK_END)
+    # The step counted the bytes toward the decode ratio itself.
+    stream._ratio = None
+    level = stream._level
+    level.checks_content = reader._SMALL_MEMBER_LEVEL is Verification.CHECKSUM
+    level.ended_from_start = True
 
 
 #: What ``ArchiveStreamImpl.__init__`` sets on every stream, and the class defaults
