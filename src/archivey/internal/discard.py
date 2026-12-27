@@ -28,6 +28,13 @@ from archivey.internal.spellings import TMP_PREFIX
 from archivey.terminal import display_path
 from archivey.types import ExtractionResult
 
+#: What a system or a filesystem without an exclusive rename answers. ``EPERM`` is how
+#: some sandboxes refuse a system call they don't know; where it means that the move
+#: itself is not allowed, the plain rename raises it again.
+_NO_EXCLUSIVE_RENAME = frozenset(
+    {errno.ENOSYS, errno.EINVAL, errno.ENOTSUP, errno.EOPNOTSUPP, errno.EPERM}
+)
+
 
 def check_empty(dest: Path) -> None:
     """Refuse a ``dest`` that holds anything.
@@ -57,6 +64,9 @@ class Staged:
     root: Path
     #: ``root`` with its symlinks resolved, as the run spells some of its paths.
     resolved_root: Path
+    #: The caller's dest, absolute, so that the output lands in the folder that was
+    #: checked when a callback changes the current directory. A ``..`` in it is kept.
+    dest: Path
     #: The caller's dest, as a run without staging spells the paths under it.
     shown_dest: Path
     #: Whether dest was there before the run. Its entries are then moved in one by one,
@@ -65,8 +75,9 @@ class Staged:
     existed: bool
 
     def shown(self, path: Path) -> Path:
-        """``path`` as the caller sees it: a staged path under their dest."""
-        for root in (self.root, self.resolved_root):
+        """``path`` as the caller sees it: a staged path, or one under the absolute
+        spelling of their dest, under the dest they gave."""
+        for root in (self.root, self.resolved_root, self.dest):
             with contextlib.suppress(ValueError):
                 return self.shown_dest / path.relative_to(root)
         return path
@@ -98,12 +109,12 @@ class Staged:
         was moved is moved back, to be removed with the rest."""
         if not self.existed:
             try:
-                _move_to_free_name(self.root, self.shown_dest)
+                _move_to_free_name(self.root, self.dest)
             except FileExistsError as exc:
                 raise self._taken() from exc
             return
         private = self.root.parent.name
-        with os.scandir(long_path(self.shown_dest)) as entries:
+        with os.scandir(long_path(self.dest)) as entries:
             if any(entry.name != private for entry in entries):
                 raise self._taken()
         with os.scandir(long_path(self.root)) as entries:
@@ -111,12 +122,12 @@ class Staged:
         moved: list[str] = []
         try:
             for name in names:
-                _move_to_free_name(self.root / name, self.shown_dest / name)
+                _move_to_free_name(self.root / name, self.dest / name)
                 moved.append(name)
         except BaseException as exc:
             for name in moved:
                 with contextlib.suppress(OSError):
-                    _move_back(self.shown_dest / name, self.root / name)
+                    _move_back(self.dest / name, self.root / name)
             if isinstance(exc, FileExistsError):
                 raise self._taken() from exc
             raise
@@ -188,10 +199,9 @@ def _rename_to_free_name(source: Path, target: Path) -> None:
 
         try:
             rename_exclusive(os.fspath(source), os.fspath(target))
-        except FileExistsError:
-            raise
-        except OSError:
-            pass  # Nothing was renamed. The plain rename below gives any real error.
+        except OSError as exc:
+            if exc.errno not in _NO_EXCLUSIVE_RENAME:
+                raise
         else:
             return
     try:
@@ -257,6 +267,7 @@ def staged_for(dest: Path) -> Generator[Staged, None, None]:
             yield Staged(
                 root=root,
                 resolved_root=resolve_or_raise_on_loop(private) / root.name,
+                dest=absolute,
                 shown_dest=dest,
                 existed=existed,
             )

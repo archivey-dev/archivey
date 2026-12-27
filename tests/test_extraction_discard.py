@@ -620,3 +620,59 @@ def test_a_missing_folder_and_its_parent(
     with archivey.open_archive(good) as reader, pytest.raises(ExtractionError):
         reader.extract_all("new/..", on_problem="discard")
     assert _tree(work) == {"mine.txt": b"mine"}
+
+
+@pytest.mark.parametrize("existing", [True, False])
+def test_a_callback_that_changes_the_current_directory(
+    good: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, existing: bool
+) -> None:
+    """The output lands in the destination that was checked, and the report spells it as
+    the caller did."""
+    here, elsewhere = tmp_path / "here", tmp_path / "elsewhere"
+    for folder in (here, elsewhere):
+        folder.mkdir()
+        if existing:
+            (folder / "out").mkdir()
+    monkeypatch.chdir(here)
+    with archivey.open_archive(good) as reader:
+        report = reader.extract_all(
+            "out", on_problem="discard", on_progress=lambda _: os.chdir(elsewhere)
+        )
+    assert [r.path for r in report] == [Path("out") / name for name in FILES]
+    assert _tree(here / "out") == {**FILES, "d": None, "d/e": None}
+    assert _tree(elsewhere) == ({"out": None} if existing else {})
+
+
+@pytest.mark.skipif(os.name == "nt", reason="a plain rename refuses a taken name there")
+@pytest.mark.parametrize("existing", [True, False])
+@pytest.mark.parametrize("code", [errno.EIO, errno.EOPNOTSUPP])
+def test_only_a_missing_exclusive_rename_is_replaced_by_a_plain_one(
+    good: Path,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    existing: bool,
+    code: int,
+) -> None:
+    monkeypatch.chdir(tmp_path)
+    dest = Path("out")
+    if existing:
+        dest.mkdir()
+
+    def fail(src: str, dst: str) -> None:
+        raise OSError(code, os.strerror(code), src, None, dst)
+
+    monkeypatch.setattr(exclusive_rename, "rename_exclusive", fail)
+    with archivey.open_archive(good) as reader:
+        if code == errno.EOPNOTSUPP:
+            reader.extract_all(dest, on_problem="discard")
+            assert _tree(dest) == {**FILES, "d": None, "d/e": None}
+            return
+        with pytest.raises(OSError) as caught:
+            reader.extract_all(dest, on_problem="discard")
+    moved = str(dest / "d" if existing else dest)
+    assert caught.value.errno == errno.EIO
+    assert (caught.value.filename, caught.value.filename2) == (moved, moved)
+    assert _tree(tmp_path) == {
+        "good.zip": good.read_bytes(),
+        **({"out": None} if existing else {}),
+    }
