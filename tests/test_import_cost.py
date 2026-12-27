@@ -12,11 +12,14 @@ import os
 import subprocess
 import sys
 import threading
+import zipfile
 from pathlib import Path
 from typing import Any, cast
 
 import pytest
 
+from archivey.internal.backends.rar.backend import RarReadBackend
+from archivey.internal.backends.rar.headers import RAR5_ID, RAR_ID
 from archivey.internal.format_table import CORE_FORMATS, HandlerEntry
 from tests.conftest import requires
 from tests.iso_minimal import minimal_iso
@@ -58,13 +61,48 @@ def _handler_modules() -> set[str]:
     }
 
 
-def test_the_registry_loads_only_core_s_own_readers_on_first_use() -> None:
-    """The first use imports the ``BaseArchiveReader`` modules (ZIP, TAR, 7z, RAR,
-    single-file, directory) and no module of a format written against
+_BACKENDS = "archivey.internal.backends"
+#: The readers that take a while to import, which only an open of their format does.
+_READERS = {f"{_BACKENDS}.{name}" for name in ("rar", "sevenzip", "tar", "zip")}
+
+
+def _readers_loaded(loaded: set[str]) -> set[str]:
+    """The formats of ``_READERS`` whose modules are loaded, but for the declarations
+    (``backend``) and what detection of a ZIP behind a stub reads (``zip.detect``)."""
+    light = {*_reader_modules(), f"{_BACKENDS}.zip.detect"}
+    return {
+        package
+        for package in _READERS
+        if any(m.startswith(f"{package}.") and m not in light for m in loaded)
+    }
+
+
+def test_the_rar_signatures_are_the_header_parsers() -> None:
+    """``rar.backend`` writes them out, so that it does not import that module."""
+    signatures = [magic.magic for magic in RarReadBackend.MAGIC]
+    assert signatures == [RAR5_ID, RAR_ID]
+
+
+def test_opening_a_zip_imports_the_zip_reader_only(tmp_path: Path) -> None:
+    path = tmp_path / "a.zip"
+    with zipfile.ZipFile(path, "w") as zf:
+        zf.writestr("a", b"hello")
+    loaded = _modules_after(
+        "from archivey import open_archive\n"
+        f"with open_archive({str(path)!r}) as reader:\n"
+        "    reader.read('a')\n"
+    )
+    assert _readers_loaded(loaded) == {f"{_BACKENDS}.zip"}
+
+
+def test_the_registry_loads_no_reader_on_first_use() -> None:
+    """The first use imports what core's formats declare (the ``backend`` modules), and
+    neither the readers of ZIP, TAR, 7z and RAR nor a module of a format written against
     ``archivey.formats``."""
     loaded = _modules_after(
-        "from archivey.core import list_supported_formats\nlist_supported_formats()"
+        "from archivey.internal.registry import get_registry\nget_registry()"
     )
+    assert _readers_loaded(loaded) == set()
     assert _reader_modules() - _handler_modules() <= loaded
     assert loaded & _handler_modules() == set()
 

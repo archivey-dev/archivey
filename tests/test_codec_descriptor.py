@@ -15,7 +15,7 @@ from contextlib import contextmanager
 from archivey import open_archive
 from archivey.internal.detection import DetectionConfidence, detect_format
 from archivey.internal.format_adapter import registration_scope
-from archivey.internal.registry import format_availability, get_registry
+from archivey.internal.registry import format_availability
 from archivey.internal.streams import codecs
 from archivey.internal.streams.codecs.registry import add_stream_codec
 from archivey.internal.streams.streamtools import ensure_binaryio
@@ -69,7 +69,6 @@ def _install_synthetic(
     # and the registry read the codec list when asked.
     with registration_scope():
         add_stream_codec(SyntheticCodec())
-        get_registry().codecs_changed()
         yield _FORMAT
 
 

@@ -5,7 +5,7 @@ install, whether or not its package is there and whatever providers a caller all
 most, signatures and extensions are enough, and those are data. A format with no
 signature strong enough to be data, that an outer format would otherwise be read in
 place of (a binary CPIO inside a ``.gz``), has a check here instead, which archivey runs
-itself (``openspec/changes/plugin-platform``, ruling R13).
+itself (``openspec/changes/archive/2026-12-26-plugin-platform``, ruling R13).
 
 The bar for one is high: arithmetic over the bytes detection already holds, in a few
 lines, with no decoding and no reading.

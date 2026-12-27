@@ -193,6 +193,7 @@ The other names are for one kind of format or one need each. Skip them until you
 | [Checksums](#what-archivey-checks) | `MemberDigest`, `Hasher`, `SpanningCheck` |
 | [Encrypted archives](#encrypted-archives) | `NeedsPassword`, `PasswordConfirmVerdict` |
 | [Member data stored as blocks or read in small pieces](#reading-member-data) | `block_stream`, `buffered_stream` |
+| [A stream you make yourself](#streams-of-your-own) | `ReadStream`, `WrapperStream`, `decoder_stream`, `read_at_stream`, `prefixed_stream`, `resolve_seek` |
 | Listing members from Unix or DOS fields | `unix_member_type`, `TimeField` |
 | Reading a file the plugin opens itself | `ReadProgress` |
 | [Data after the archive's end](#reporting-problems-that-do-not-stop-the-read) | `DEFAULT_TRAILING_SCAN` |
@@ -475,6 +476,64 @@ that class promises full reads until the end, and so are the streams archivey ha
 (a view, a `decompress()` result, `block_stream()`). For a raw stream whose reads cost more than a
 copy, such as one call into a library per read, return `buffered_stream(stream)`, which
 puts an `io.BufferedReader` in front of it. Closing that also closes the stream it wraps.
+
+### Streams of your own
+
+When no stream archivey hands out fits, `archivey.formats` has the parts to make one, so
+a reader does not write an `io.RawIOBase` subclass by hand.
+
+| You have | Use |
+|---|---|
+| bytes you produce yourself, a few at a time | a subclass of `ReadStream` |
+| another stream whose bytes you change, count or check | a subclass of `WrapperStream` |
+| a decoder object of your own and the stored bytes | `decoder_stream(data, decompressor)` |
+| a function that reads at an offset | `read_at_stream(read_at, size)` |
+| a stream whose first bytes you already read | `prefixed_stream(head, stream)` |
+
+**`ReadStream`.** A subclass writes one method, `read(n)`. It is called only with `n` of 1
+or more, and returns up to `n` bytes, or `b""` at the end. `read(-1)`, `readall()`,
+`readinto()` and the refusal to read a closed stream are built on it. A stream that can
+seek also writes `seekable()`, `seek()` and `tell()`; `resolve_seek(offset, whence,
+pos=..., end=...)` returns the position a seek asks for, by the rules of `io.BytesIO`.
+A stream that holds something open writes `close()` and calls `super().close()` in it.
+Python calls `close()` even on a stream whose `__init__` raised, so it can use only what
+`__init__` had set by then.
+
+**`WrapperStream`.** It is a `ReadStream` over one inner stream. `seek()`, `tell()` and
+`seekable()` go to the inner stream, and closing the wrapper closes it. Every read goes
+through your `read`. When your `read` keeps state, such as a checksum or a count, also
+write `seekable()` to return `False`. Then your `read` sees each byte once. Without it, a
+seek shows it the same bytes again, and a read to the end that fails part-way seeks back
+to where it started.
+
+```python
+class Xored(WrapperStream):
+    def __init__(self, inner: BinaryIO, key: int) -> None:
+        super().__init__(inner)
+        self._key = key
+
+    def read(self, n: int = -1, /) -> bytes:
+        return bytes(b ^ self._key for b in super().read(n))
+```
+
+**`decoder_stream`.** It drives a decoder with the interface of `bz2.BZ2Decompressor`
+(`archivey.formats.Decompressor`) over the member's stored bytes, usually a
+`ReaderSource.view()`. A read decodes no more than it returns, so reading a header's
+worth of a member costs only those bytes. Stored bytes that end before the decoder does
+raise `TruncatedError`. Closing the stream closes the stored bytes, and calls the
+decoder's `close()` if it has one.
+
+**`read_at_stream`.** It makes a seekable stream of `size` bytes from a function
+`read_at(offset, n)`, for data that is not one run of the archive, such as a file your
+reader finds through a table of extents.
+
+**`prefixed_stream`.** It gives back the whole stream after you read its first bytes to
+find out what it holds: `head`, then the rest. Closing it leaves `stream` open, so you
+can still read what the other reader left of it; pass `close_stream=True` to close both.
+
+The streams that `decoder_stream()` and `read_at_stream()` return give full reads until
+the end, and archivey takes them at their word. A `prefixed_stream()` and your own
+subclasses may return short reads, and archivey asks again for the rest.
 
 ### What archivey checks
 
@@ -2085,7 +2144,9 @@ Ask for the lowest version that has what you use. `"1.0"` is archivey 0.7.0. `"1
 archivey 0.8.0, and is for a package that uses one of these: a `refines` check's `inflate`,
 `ReaderContext.inflate()`, `ReaderSource.file_offset()`, `first_nonzero(archive_end=)`,
 `ForwardStream.take_watched()`, `CodecHandler.checks_before_output`, or, imported from
-`archivey.formats`, a diagnostic's context class or `raw_name_to_base64`.
+`archivey.formats`, a diagnostic's context class or `raw_name_to_base64`. `"1.2"` is also archivey
+0.8.0, and is for a package that uses `ReadStream`, `WrapperStream`, `decoder_stream()`,
+`read_at_stream()`, `prefixed_stream()` or `resolve_seek()`.
 
 The other keys of a format are optional:
 

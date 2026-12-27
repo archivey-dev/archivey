@@ -195,6 +195,7 @@ def _vacate(codec: Codec) -> None:
         del codec_registry._BY_STREAM_FORMAT[held.stream_format]
     if isinstance(held, PackagedCodec):
         del get_registry()._hinted_codecs[held.name]
+    codec_registry._codecs_changed()
 
 
 @pytest.fixture
@@ -390,6 +391,23 @@ def test_a_probe_that_did_not_import_is_tried_again(
     (site / "toz_condition.py").write_text("")
     importlib.invalidate_caches()
     assert detect_format(_named("x.tzz")).detected_by == "content_probe"
+
+
+@pytest.mark.usefixtures("stream_hint")
+@pytest.mark.parametrize("detect_first", [False, True])
+def test_a_package_that_fills_a_place_later_is_asked(
+    site: Path, detect_first: bool
+) -> None:
+    """The codec takes the place core kept for it, also after a detection has gone
+    through the codecs there were."""
+    source = io.BytesIO(b"\x01\x02 no magic here " * 50)
+    config = ArchiveyConfig(always_probe_content=True)
+    if detect_first:
+        with pytest.raises(FormatDetectionError):
+            detect_format(source, config=config)
+    probe = PROBE.replace("import toz_condition\n", "")
+    _install(site, _package(PROBE_MANIFEST, more={"toz_plugin/probe.py": probe}))
+    assert detect_format(source, config=config).detected_by == "content_probe"
 
 
 def test_a_probe_does_not_run_without_a_library_the_codec_needs(

@@ -25,12 +25,13 @@ from archivey import ArchiveReader
 from archivey.cli.common import (
     is_read_once,
     open_for_cli,
+    require_archive,
     salvage_finds,
     stdin_can_seek,
     write_whole,
 )
 from archivey.cli.errors import CliError
-from archivey.cli.exit_codes import EXIT_FAIL, EXIT_OK, EXIT_USAGE
+from archivey.cli.exit_codes import EXIT_FAIL, EXIT_OK
 from archivey.cli.filters import MemberSelection
 from archivey.cli.format import SalvageFind, escape_member_name, format_error_detail
 from archivey.cli.json_output import error_record, member_record, write_json_line
@@ -191,8 +192,7 @@ def run_hash(
     """
     out = out if out is not None else sys.stdout
     err = err if err is not None else sys.stderr
-    if archive == "-" and stdin is None:
-        raise CliError("no standard input to read the archive from", code=EXIT_USAGE)
+    require_archive(archive, stdin)
     pwd: PasswordInput = resolve_password(password)
     selection = MemberSelection(patterns, exclude, exact=exact)
     algorithms = list(dict.fromkeys(algorithms))
