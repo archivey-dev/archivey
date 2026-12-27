@@ -65,18 +65,8 @@ def _flip_inside_b(data: bytes) -> bytes:
     return bytes(damaged)
 
 
-class _UnseekableSink(io.BytesIO):
-    """An output ``zipfile`` cannot seek in, so it writes data descriptors."""
-
-    def seekable(self) -> bool:
-        return False
-
-    def seek(self, *_args: object) -> int:
-        raise io.UnsupportedOperation("seek")
-
-
-def _zip(method: int, *, pipe: bool = False) -> bytes:
-    sink = _UnseekableSink() if pipe else io.BytesIO()
+def _zip(method: int) -> bytes:
+    sink = io.BytesIO()
     with zipfile.ZipFile(sink, "w", compression=method) as zf:
         for name in _ABC:
             zf.writestr(name, _member_text(name))
@@ -87,8 +77,8 @@ def _zip_stored() -> bytes:
     return _flip_inside_b(_zip(zipfile.ZIP_STORED))
 
 
-def _zip_deflated(*, pipe: bool = False) -> bytes:
-    data = _zip(zipfile.ZIP_DEFLATED, pipe=pipe)
+def _zip_deflated() -> bytes:
+    data = _zip(zipfile.ZIP_DEFLATED)
     with zipfile.ZipFile(io.BytesIO(data)) as zf:
         info = zf.getinfo("b.txt")
     start = info.header_offset + 30 + len(info.filename.encode()) + len(info.extra)
@@ -145,7 +135,6 @@ _UNRAR = (requires_binary("unrar"),)
 _CASES = (
     _Case("zip-stored-crc", _zip_stored, _NON_SOLID),
     _Case("zip-deflate-stream", _zip_deflated, _NON_SOLID),
-    _Case("zip-deflate-pipe", lambda: _zip_deflated(pipe=True), _NON_SOLID, pipe=True),
     _Case("7z-copy-nonsolid-crc", _committed("7z_copy_nonsolid.7z"), _NON_SOLID),
     _Case("7z-lzma-nonsolid-stream", _committed("7z_lzma_nonsolid.7z"), _NON_SOLID),
     _Case("7z-lzma-solid-one-folder", _committed("7z_lzma_solid.7z"), _SOLID),
@@ -163,6 +152,7 @@ _CASES = (
     ),
     _Case("rar5-solid-stream", _committed("rar5_solid.rar"), _SOLID, marks=_UNRAR),
     _Case("tar-plain", _tar, _UNCHECKED),
+    _Case("tar-plain-pipe", _tar, _UNCHECKED, pipe=True),
     _Case("iso", _iso, _UNCHECKED, marks=(requires("pycdlib"),)),
 )
 

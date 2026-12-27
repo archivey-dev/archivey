@@ -1,4 +1,4 @@
-"""ZIP rewrites around data descriptors, for the forward-read tests."""
+"""ZIP builders and rewrites around data descriptors, for the ZIP tests."""
 
 from __future__ import annotations
 
@@ -6,8 +6,55 @@ import io
 import struct
 import zipfile
 import zlib
+from collections.abc import Callable
+
+from archivey.exceptions import CorruptionError
+from archivey.internal.backends.zip.parser import (
+    NO_END_RECORD_MSG,
+    EndRecord,
+    ReadAt,
+    SpannedPartsError,
+    locate_end_record,
+    read_end_record,
+    spanned_parts_missing,
+)
 
 _DESCRIPTOR_SIGNATURE = b"PK\x07\x08"
+
+
+class NonSeekableSink(io.RawIOBase):
+    """Where stdlib ``zipfile`` writes bit-3 members: it cannot seek back."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self._data = bytearray()
+
+    def writable(self) -> bool:
+        return True
+
+    def write(self, b: bytes | bytearray | memoryview) -> int:  # type: ignore[override]
+        self._data += b
+        return len(b)
+
+    def getvalue(self) -> bytes:
+        return bytes(self._data)
+
+
+def find_end_record(
+    read_at: ReadAt,
+    file_size: int,
+    *,
+    members_end: Callable[[], int | None] | None = None,
+) -> EndRecord:
+    """Locate and read the end record of one whole file, as the reader's open does
+    without salvage or volumes."""
+    found, _stopped = locate_end_record(read_at, file_size, members_end=members_end)
+    if found is None:
+        raise CorruptionError(NO_END_RECORD_MSG)
+    try:
+        return read_end_record(read_at, file_size, found)
+    except SpannedPartsError as exc:
+        raise spanned_parts_missing(exc) from None
 
 
 def without_descriptor_signatures(raw: bytes) -> bytes:

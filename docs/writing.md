@@ -78,9 +78,9 @@ with (
     archive.add_members(reader)
 ```
 
-`add_members` takes any archive archivey can read, except a ZIP read from a pipe. It takes `members`
-and `filter`, which work as in [`extract_all`](extracting.md#extracting-all-or-some-members). Names
-are kept exactly as they are. An unsafe or repeated one is [reported](#what-was-left-out).
+`add_members` takes any archive archivey can read. It takes `members` and `filter`, which work as in
+[`extract_all`](extracting.md#extracting-all-or-some-members). Names are kept exactly as they are.
+An unsafe or repeated one is [reported](#what-was-left-out).
 
 `on_problem="continue"` leaves out a member that can't be read, as it does for a file. Damage in a
 member of more than 1 MiB shows only after part of it was written, and then the new archive can't be

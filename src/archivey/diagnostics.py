@@ -34,7 +34,12 @@ from pathlib import Path
 from types import MappingProxyType
 from typing import ClassVar, Literal, NoReturn, TypeVar, overload
 
-from archivey.exceptions import ArchiveyError, _UsageTypeError, _UsageValueError
+from archivey.exceptions import (
+    ArchiveyError,
+    DiagnosticRaisedError,
+    _UsageTypeError,
+    _UsageValueError,
+)
 from archivey.internal.enum_args import coerce_enum_collection
 from archivey.internal.overrides import override
 from archivey.internal.resource_usage import ResourceUsage
@@ -186,11 +191,10 @@ class DiagnosticCode(StrEnum):
     stream, or fill padding the format says is zero, such as the rest of an ISO
     directory block after its last record."""
     ARCHIVE_UNLISTED_DATA = "archive_unlisted_data"
-    """A ZIP read from a pipe holds a member its central directory does not list. It
-    is left out of the listing, as a read from a file never sees it. Or a DMG disk
-    image holds a partition beside the volumes it lists whose contents archivey does
-    not read (an HFS volume, an APFS container it refuses, or no filesystem it knows),
-    or an APFS volume it refuses (encrypted or sealed) beside the volumes it lists."""
+    """A DMG disk image holds a partition beside the volumes it lists whose contents
+    archivey does not read (an HFS volume, an APFS container it refuses, or no
+    filesystem it knows), or an APFS volume it refuses (encrypted or sealed) beside
+    the volumes it lists."""
     ARCHIVE_UNREAD_SESSION = "archive_unread_session"
     """A disc image holds a later session or volume that its listing does not read,
     and another reading of the same file does: the image read with or without the
@@ -269,7 +273,7 @@ class DiagnosticCode(StrEnum):
     context's ``field`` says on what. ``"name"``: the member keeps the central
     directory's name, as unzip and 7-Zip read it, and a tool that trusts the local
     header shows the other one. ``"method"``: the member is decoded by the local
-    header's method, the one a read from a pipe uses. ``"offset"``: the local header
+    header's method, which sits next to the data. ``"offset"``: the local header
     is at the member's stored offset, not where the central directory's own position
     puts it, so bytes were lost from the archive (or added to it) between the member
     and the directory; the member is read from its stored offset, where a local header
@@ -812,14 +816,6 @@ class ArchiveEofContext(_JsonSafeContext):
 class UnlistedDataContext(_JsonSafeContext):
     """A member's data that no entry of the archive's index points to.
 
-    A ZIP read from a source that cannot seek finds members by their local headers,
-    and learns only from the central directory, after the last one, which of them the
-    archive lists. A local entry the directory does not list (an update appended
-    without rewriting it, or a planted member) is dropped from the listing, as the
-    seekable read never sees it. ``member_name`` and ``member_id`` are what the pass
-    gave it before then; ``offset`` is where its local header starts and
-    ``compressed_size`` the bytes of data after it.
-
     A DMG disk image (``format`` ``"dmg"``) reports a partition it does not list:
     ``member_name`` is the partition's name (its partition map entry, or its run
     table), ``member_id`` is ``None``, ``offset`` is where the partition starts on
@@ -1038,9 +1034,7 @@ class DirectoryDataContext(_JsonSafeContext):
     one (``None`` where the format does not record it). The directory is still
     created. A declared size is reachable through ``open()`` / ``read()`` and the
     stream ``stream_members()`` yields for the directory, where the backend can decode
-    the body (RAR delivers stored data only), except a bit-3 ZIP directory read from
-    a source that cannot seek: its size arrives after its data, so the pass yields
-    ``None`` for it and the message says so. A ``size`` of 0 over a non-empty body
+    the body (RAR delivers stored data only). A ``size`` of 0 over a non-empty body
     has nothing to read, so ``open()`` refuses it and the pass yields ``None``.
     """
 
@@ -1323,9 +1317,8 @@ class LocalHeaderContext(_JsonSafeContext):
 
     ``"method"``: the local header names another compression method (``local_method``)
     than the directory (``central_method``). The member is decoded by the local method,
-    which sits next to the data and is the one a read from a pipe uses, so a file and a
-    pipe read the same bytes; the CRC-32 still checks them. A tool that trusts the
-    directory decodes other bytes or fails, so ``STRICT`` refuses the member.
+    which sits next to the data; the CRC-32 still checks the bytes. A tool that trusts
+    the directory decodes other bytes or fails, so ``STRICT`` refuses the member.
 
     ``"offset"``: the local header is not where the central directory's position puts
     it (``central_offset``) but at the offset the entry stores (``local_offset``), both
@@ -1337,8 +1330,7 @@ class LocalHeaderContext(_JsonSafeContext):
 
     ``"size"``: the local header gives other sizes than the directory, and no data
     descriptor defers them. The directory's sizes are used, so a tool that trusts the
-    local header reads more or fewer bytes; ``STRICT`` refuses the member. A read from
-    a pipe has only the local sizes, and fails.
+    local header reads more or fewer bytes; ``STRICT`` refuses the member.
 
     ``"crc32"``: the central directory stores CRC-32 0 and the local header a non-zero
     value (``local_crc32``). The data is checked against the local value, as unzip
@@ -2347,8 +2339,14 @@ class Diagnostic:
     """The event's details as typed fields with raw values, such as the archive and
     member names. Its ``kind`` field says which context class it is."""
 
+    # Set on each instance. ClassVar only keeps dataclass from making it a field.
+    _raw_message: ClassVar[str]
+
     def __post_init__(self) -> None:
         # frozen dataclass — the escape has to go in through the back door.
+        # The unescaped text stays for an error made from this diagnostic, which escapes
+        # its own message. It is no field, so that repr, equality and to_dict skip it.
+        object.__setattr__(self, "_raw_message", self.message)
         object.__setattr__(self, "message", escape_control_chars(self.message))
 
     def to_dict(self) -> dict[str, object]:
@@ -2683,14 +2681,16 @@ class MemberListReport:
 class VerifyReport:
     """What :meth:`~archivey.ForwardArchiveReader.verify_all` found.
 
-    ``ok`` is the one answer to "did every check pass": no member failed and nothing
-    stopped the walk through the archive. The fields keep the detail. The report is
+    ``ok`` is the one answer to "is this archive whole": no member failed, nothing
+    stopped the walk through the archive, and nothing read so far shows a sign of
+    damage. The fields keep the detail. The report is
     not a sequence, and testing its truth raises ``TypeError``, so the 0.3.0 idiom
     ``if not reader.verify_all():`` fails loudly instead of quietly reading the report
-    as true: test ``ok``, or read ``failures`` and ``structure_error`` yourself.
+    as true: test ``ok``, or read the fields yourself.
 
-    Diagnostics do not count toward ``ok``: :class:`DiagnosticPolicy` already decides
-    which of them are errors, and a code it raises on stops ``verify_all()`` with
+    Of the diagnostics, only the codes in ``DiagnosticGroup.DAMAGE`` count toward
+    ``ok``. To accept one of them, put it in the ``ignore`` of the
+    :class:`DiagnosticPolicy`. A code the policy raises on stops ``verify_all()`` with
     :class:`~archivey.exceptions.DiagnosticRaisedError` instead of returning a report.
 
     Experimental, like ``verify_all()``: any release, a patch included, may change it.
@@ -2720,10 +2720,26 @@ class VerifyReport:
     skips a member that read already verified: what the read emitted (a ``.gz`` file's
     trailing data) is here only when the call reads the member again."""
 
+    damage: tuple[Diagnostic, ...] = ()
+    """Signs that the archive is damaged or incomplete though every check that ran
+    passed, such as a TAR with no end-of-archive marker: the first diagnostic of each
+    code in ``DiagnosticGroup.DAMAGE`` that the reader has recorded since the archive
+    was opened, an earlier read's included. ``reader.diagnostics.counts`` says how many
+    there were of each. A code the :class:`DiagnosticPolicy` ignores is not here.
+
+    A link that the archive records no target for
+    (``ArchiveMember.link_target_unrecorded``) is not here either: some writers store
+    Windows links that way. Nor is a file that is flagged as a Windows link but holds
+    ordinary data, and is listed as a file.
+
+    A sign is not proof. Some old or unusual writers leave out the end marker of a TAR,
+    and then the whole archive is still there."""
+
     @property
     def ok(self) -> bool:
-        """``True`` when no member failed and the walk reached the end of the archive."""
-        return not self.failures and self.structure_error is None
+        """``True`` when no member failed, the walk reached the end of the archive and
+        ``damage`` is empty."""
+        return not self.failures and self.structure_error is None and not self.damage
 
     def __bool__(self) -> NoReturn:
         raise TypeError(
@@ -2732,7 +2748,9 @@ class VerifyReport:
         )
 
     def raise_for_failure(self) -> None:
-        """Raise ``structure_error`` if there is one, else the first member's error.
+        """Raise ``structure_error`` if there is one, else the first member's error, else
+        a :class:`~archivey.exceptions.DiagnosticRaisedError` with the first of
+        ``damage``.
 
         Does nothing when ``ok`` is ``True``.
         """
@@ -2740,6 +2758,9 @@ class VerifyReport:
             raise self.structure_error
         if self.failures:
             raise self.failures[0][1]
+        if self.damage:
+            sign = self.damage[0]
+            raise DiagnosticRaisedError(sign._raw_message, diagnostic=sign)
 
 
 OnDiagnostic = Callable[[Diagnostic], None]

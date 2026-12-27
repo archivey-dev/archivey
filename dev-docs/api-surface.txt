@@ -101,7 +101,6 @@ property archivey.ArchiveMember.is_other: bool
 property archivey.ArchiveMember.is_reparse_point: bool
 property archivey.ArchiveMember.link_target_unrecorded: bool
 property archivey.ArchiveMember.member_id: int
-property archivey.ArchiveMember.member_state_final: bool
 method archivey.ArchiveMember.modified_utc(self, tz_for_naive: tzinfo | None = None) -> datetime | None
 method archivey.ArchiveMember.replace(self, **kwargs: object) -> ArchiveMember
 property archivey.ArchiveMember.verifiable: Verification
@@ -360,7 +359,7 @@ field archivey.UnsupportedFeatureError.report: ExtractionReport | None
 function archivey.detect_format(source: SourceItem, *, config: ArchiveyConfig | None = None, on_diagnostic: OnDiagnostic | None = None, follow_stub_volumes: bool = True) -> FormatInfo
 function archivey.format_availability(fmt: ArchiveFormat | str, *, check_programs: bool = True, config: ArchiveyConfig | None = None) -> FormatAvailability
 function archivey.open_archive(source: OpenSourceInput, *, format: ArchiveFormat | str | None = None, streaming: bool = False, pipe: bool = <_LeftOut>, seekable_members: bool = False, concurrent_operations: bool = False, password: PasswordInput = None, config: ArchiveyConfig | None = None, on_diagnostic: OnDiagnostic | None = None, on_source_read: OnSourceRead | None = None, source_read_step: int | None = None, parent: ForwardArchiveReader | None = None) -> ForwardArchiveReader
-function archivey.open_pipe(source: SourceItem, *, format: ArchiveFormat | str | None = None, password: PasswordInput = None, config: ArchiveyConfig | None = None, on_diagnostic: OnDiagnostic | None = None, on_source_read: OnSourceRead | None = None, source_read_step: int | None = None, parent: ForwardArchiveReader | None = None) -> ForwardArchiveReader
+function archivey.open_pipe(source: SourceItem, *, format: ArchiveFormat | str | None = None, password: PasswordInput = None, config: ArchiveyConfig | None = None, on_diagnostic: OnDiagnostic | None = None, on_source_read: OnSourceRead | None = None, source_read_step: int | None = None, parent: ForwardArchiveReader | None = None, allow_temp_copy: bool = False) -> ForwardArchiveReader
 function archivey.open_stream(source: SourceItem, *, format: StreamFormat | ArchiveFormat | str | None = None, seekable: bool = False, config: ArchiveyConfig | None = None, on_diagnostic: OnDiagnostic | None = None, on_source_read: OnSourceRead | None = None, source_read_step: int | None = None) -> ArchiveStream
 module archivey.core
 reexport archivey.core.detect_format = archivey.detect_format
@@ -1354,7 +1353,8 @@ field archivey.diagnostics.UnusedArgumentContext.kind: Literal['unused_argument'
 field archivey.diagnostics.UnusedArgumentContext.reason: str = ''
 method archivey.diagnostics.UnusedArgumentContext.to_dict(self) -> dict[str, object]
 class archivey.diagnostics.VerifyReport()
-init archivey.diagnostics.VerifyReport(failures: tuple[tuple[ArchiveMember, ArchiveyError], ...], structure_error: ArchiveyError | None, diagnostics: DiagnosticSummary) -> None
+init archivey.diagnostics.VerifyReport(failures: tuple[tuple[ArchiveMember, ArchiveyError], ...], structure_error: ArchiveyError | None, diagnostics: DiagnosticSummary, damage: tuple[Diagnostic, ...] = ()) -> None
+field archivey.diagnostics.VerifyReport.damage: tuple[Diagnostic, ...] = ()
 field archivey.diagnostics.VerifyReport.diagnostics: DiagnosticSummary
 field archivey.diagnostics.VerifyReport.failures: tuple[tuple[ArchiveMember, ArchiveyError], ...]
 field archivey.diagnostics.VerifyReport.structure_error: ArchiveyError | None
@@ -1378,8 +1378,7 @@ field archivey.formats.BlockStart.input_offset: int
 field archivey.formats.BlockStart.output_offset: int
 field archivey.formats.BlockStart.state: Hashable = None
 class archivey.formats.CodecCall()
-init archivey.formats.CodecCall(size: int | None = None, properties: bytes | None = None, limits: DecoderLimits = <factory>, probe_bound: int | None = None, restart: BlockStart | None = None, method_id: int | None = None, method_flags: int = 0, input_runs_on: bool = False) -> None
-field archivey.formats.CodecCall.input_runs_on: bool = False
+init archivey.formats.CodecCall(size: int | None = None, properties: bytes | None = None, limits: DecoderLimits = <factory>, probe_bound: int | None = None, restart: BlockStart | None = None, method_id: int | None = None, method_flags: int = 0) -> None
 field archivey.formats.CodecCall.limits: DecoderLimits = <factory>
 field archivey.formats.CodecCall.method_flags: int = 0
 field archivey.formats.CodecCall.method_id: int | None = None

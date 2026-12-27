@@ -302,16 +302,11 @@ def test_a_zip_and_a_tar_list_guessed_names(texts: list[str], codec: str) -> Non
 
 def test_a_pipe_and_a_file_give_the_same_names() -> None:
     raw_names = [text.encode("cp932") for text in _JAPANESE]
-    for data in (
-        _zip_with_raw_names(raw_names),
-        _tar_with_raw_names(raw_names, "cp932"),
-    ):
-        assert _streamed(data) == _listed(data)
+    data = _tar_with_raw_names(raw_names, "cp932")
+    assert _streamed(data) == _listed(data)
 
 
 def test_a_name_from_a_unicode_path_field_is_still_evidence() -> None:
-    # The field is in the central directory only, so a pipe guesses from the first
-    # name before it can know that the field names it.
     clear, short = "日本語の資料フォルダ説明書.txt", "メモ.txt"
     raw = clear.encode("cp932")
     data = _zip_with_raw_names([raw, short.encode("cp932")])
@@ -327,7 +322,6 @@ def test_a_name_from_a_unicode_path_field_is_still_evidence() -> None:
     struct.pack_into("<I", patched, end + 12, size + len(field))
 
     assert _listed(bytes(patched)) == [(clear, None), (short, "cp932")]
-    assert _streamed(bytes(patched)) == [(clear, "cp932"), (short, "cp932")]
 
 
 def test_a_listing_limit_does_not_change_a_name() -> None:
@@ -487,14 +481,12 @@ def test_an_archive_opened_inside_another_guesses_for_itself() -> None:
 
 def test_a_zip_directory_in_another_order_does_not_change_a_name() -> None:
     # The weak first name stays undecided only when it is met before the others, so the
-    # order shows. A file read uses the pipe's order, not the central directory's.
+    # order shows. The names are guessed in the order of the data, not of the directory.
     clear = "文件命名空间顶部的目录.txt"
     data = _zip_with_raw_names(
         ["呆.txt".encode("gbk"), clear.encode("gbk")], reverse_directory=True
     )
-    streamed = _streamed(data)
-    assert [codec for _, codec in streamed] == ["cp437", "gbk"]
-    assert _listed(data) == streamed
+    assert [codec for _, codec in _listed(data)] == ["cp437", "gbk"]
 
 
 @pytest.mark.parametrize("codec", ["cp1253", "cp737"])

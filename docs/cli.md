@@ -57,8 +57,11 @@ line for each member.
 It exits with `1` when a member fails, and also when a member couldn't be tested or its checksum
 couldn't be checked, even if nothing failed. That happens, for example, when the members after a
 damaged spot can't be reached, or when a gzip file's checksum sits past the point where archivey
-stops looking for it. The warning printed for each one says why. A member whose format stores no
-checksum at all, such as a Brotli or `.Z` file, passes once it reads to the end without an error.
+stops looking for it. Signs that the archive is damaged or cut short count too, such as a TAR with
+no end marker, which is what a cut between two members leaves. A few programs write TARs without
+that marker, so an archive that is whole can fail for it. The warning printed for each one says why.
+A member whose format stores no checksum at all, such as a Brotli or `.Z` file, passes once it reads
+to the end without an error.
 
 `--outer` checks only the compression layer, as `gzip -t` does. For a `.tar.gz`, archivey reads the
 whole decompressed tar and checks gzip's own checksum, without looking at the members inside. gzip,
@@ -387,12 +390,11 @@ cat backup.tar.gz | archivey list /dev/stdin
 ```
 
 A pipe can only be read once, from start to end, so archivey reads it in a single pass. That works
-for TAR (compressed or not), ZIP, cpio, ar, deb, RPM and makeself archives, single compressed files
-such as `.gz`, and RAR in one volume with RARLAB `unrar` 7.00 or later. 7z, ISO and the other
-formats need to jump around in the file, so from a pipe they fail with exit `1` and a message to
-copy the input to a file first. `extract --outer` and `test --outer` also need a file; for a pipe,
-use `archivey cat - --outer`. A redirect from a file, as in `archivey cat - < backup.7z`, isn't a
-pipe, so every format works that way.
+for TAR (compressed or not), cpio, ar, deb, RPM and makeself archives, and single compressed files
+such as `.gz`. ZIP, RAR, 7z, ISO and the other formats need to jump around in the file, so from a
+pipe they fail with exit `1` and a message to copy the input to a file first. `extract --outer` and
+`test --outer` also need a file; for a pipe, use `archivey cat - --outer`. A redirect from a file,
+as in `archivey cat - < backup.7z`, isn't a pipe, so every format works that way.
 
 ## Reading from a URL
 

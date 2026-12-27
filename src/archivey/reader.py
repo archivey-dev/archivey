@@ -675,20 +675,17 @@ class ForwardArchiveReader(ABC):
     ) -> MemberPass[tuple[ArchiveMember, ArchiveStream | None]]:
         """Yield ``(member, stream)`` pairs in archive order with bounded memory.
 
-        **A yielded member may not be final.** The pass hands it over before archivey
+        **A yielded member can still change.** The pass hands it over before archivey
         has read the rest of the archive, and it is updated in place when archivey
-        learns more: a ZIP read from a pipe gets its type, permissions and link target
-        from the index at its end, so a symlink is yielded with ``is_file`` ``True``,
-        and a directory whose name has no trailing ``/`` gets the ``/`` only then;
-        and in a pass that lists as it goes (every streaming reader, and TAR), a member
-        whose name a later member reuses is yielded with ``is_current`` set to ``True``.
-        While :attr:`~archivey.ArchiveMember.member_state_final` is ``False``, do not
-        act on those fields in a way you cannot take back (an upload, a database row,
-        an event sent on): check it first. The end of the pass settles the listing, but
-        a link target or size that nothing has read yet can still be pending then, so
-        the flag stays the check after the loop too. A pass left early, or one that
-        fails, settles nothing, and neither does closing the reader: its members can
-        stay provisional for good. ``extract_all`` already waits.
+        learns more. In a pass that lists as it goes (every streaming reader, and TAR),
+        a member whose name a later member reuses is yielded with ``is_current`` set to
+        ``True``, and gets ``False`` when the pass reaches the archive's end. So act on
+        ``is_current`` after the pass, not inside it, when you cannot take the action
+        back (an upload, a database row, an event sent on). ``link_target_member`` of a
+        link is set at the end too. A pass left early, or one
+        that fails, does not update it. ``extract_all`` already waits. A ``size`` or
+        ``link_target`` of ``None`` means that archivey does not know it, and a later
+        read can still fill it in, unless ``link_target_unrecorded`` is true.
 
         ``members`` is an optional selector: a predicate, any iterable of names or
         members (read once, so a generator works), or ``None`` for all. The yielded
@@ -701,9 +698,7 @@ class ForwardArchiveReader(ABC):
         special entries, tombstones and most directories. A directory that declares
         data (``MEMBER_DATA_IGNORED``, in ZIP, TAR and RAR) gets a stream
         with the bytes :meth:`~ArchiveReader.open` delivers for it, under the same
-        checks, so a forward-only reader reaches them too. The exception is a ZIP
-        directory written with a data descriptor, read from a source that cannot
-        seek: its size comes after its data, so it gets ``None``. Data archivey
+        checks, so a forward-only reader reaches them too. Data archivey
         cannot decode is refused on the first read, as ``open()`` refuses it. Test
         ``is_file``, not ``stream is not None``, to tell a file from such a
         directory.
@@ -787,9 +782,11 @@ class ForwardArchiveReader(ABC):
     def verify_all(self) -> VerifyReport:
         """Read every member's data to run its checks; report what failed.
 
-        Returns a :class:`~archivey.diagnostics.VerifyReport`. Its ``ok`` is ``True`` only when
-        every check passed: no member failed, and nothing stopped the walk through the
-        archive. ``report.raise_for_failure()`` raises the first problem instead.
+        Returns a :class:`~archivey.diagnostics.VerifyReport`. Its ``ok`` is ``True``
+        only when no member failed, nothing stopped the walk through the archive, and
+        nothing read since the archive was opened shows a sign of damage
+        (``report.damage``). ``report.raise_for_failure()`` raises the first problem
+        instead.
 
         Each member is read as :meth:`ArchiveStream.verify` reads one, with
         ``verifiable`` as the target, and a member that fails does not stop the call:
@@ -820,31 +817,18 @@ class ForwardArchiveReader(ABC):
         ``report.diagnostics`` holds the diagnostics the listing emitted, whether it ran
         before this call or during it, and the ones this call emitted. A member an
         earlier read already verified is not read again, so what that read emitted stays
-        on ``reader.diagnostics`` only. Diagnostics do not count toward ``ok``: the
-        :class:`~archivey.DiagnosticPolicy` decides which codes are errors, and a code
-        it raises on stops the call with
-        :class:`~archivey.exceptions.DiagnosticRaisedError`.
+        on ``reader.diagnostics`` only.
 
-        **``ok`` can be ``True`` for an archive that looks incomplete.** Archivey lists
-        a TAR cut off exactly between two members as a shorter, complete archive: every
-        member passes its checks, ``ok`` is ``True``, and only the diagnostic
-        ``ARCHIVE_EOF_MARKER_MISSING`` shows the cut. To reject such an archive, read
-        the counts in ``reader.diagnostics``, which hold every diagnostic since the
-        archive was opened, the listing's included::
-
-            report = reader.verify_all()
-            damaged = any(
-                code.group is DiagnosticGroup.DAMAGE
-                for code in reader.diagnostics.counts
-            )
-            if not report.ok or damaged:
-                ...  # damaged, or possibly incomplete
-
-        :class:`~archivey.diagnostics.DiagnosticGroup` is in ``archivey.diagnostics``.
-        To raise instead, open with
-        ``ArchiveyConfig(diagnostic_policy=DiagnosticPolicy.STRICT)``, which also
-        refuses unusual archives that are not damaged, such as a name that displays as a
-        different one.
+        Some damage fails no check. Archivey lists a TAR cut off exactly between two
+        members as a shorter archive whose members all pass, and only the diagnostic
+        ``ARCHIVE_EOF_MARKER_MISSING`` shows the cut. The first diagnostic of each code
+        in :class:`~archivey.diagnostics.DiagnosticGroup` ``DAMAGE`` is in
+        ``report.damage`` and makes ``ok`` ``False``. An intact TAR from a writer that
+        leaves out the end marker is not ``ok`` either: to accept those, open with
+        ``DiagnosticPolicy(ignore=[DiagnosticCode.ARCHIVE_EOF_MARKER_MISSING])`` as the
+        config's ``diagnostic_policy``. Diagnostics of other groups do not count toward
+        ``ok``. A code the :class:`~archivey.DiagnosticPolicy` raises on stops the call
+        with :class:`~archivey.exceptions.DiagnosticRaisedError`.
 
         On a random-access reader a second call reads again the members that failed
         (asking the password input again), the members whose ``verifiable`` is

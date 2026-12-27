@@ -249,56 +249,6 @@ class _Unseekable(io.RawIOBase):
         return len(b)
 
 
-def test_a_streaming_zip_counts_the_start_of_each_member_it_passes() -> None:
-    """A bit-3 member nobody reads is decoded only as far as a link target could be
-    (``MAX_LINK_TARGET_BYTES`` and the byte past it); the scan finds its end."""
-    from tests.streams_util import NonSeekableBytesIO
-
-    sink = _Unseekable()
-    with zipfile.ZipFile(sink, "w", zipfile.ZIP_DEFLATED) as zf:
-        for i in range(3):
-            with zf.open(f"m{i}", "w") as out:
-                out.write(bytes([i]) * _MEMBER)
-    data = bytes(sink.data)
-
-    def stream(cap: int | None) -> archivey.ArchiveReader:
-        return archivey.open_archive(
-            NonSeekableBytesIO(data), config=_config(cap), pipe=True
-        )
-
-    with stream(None) as reader:
-        assert len(list(reader.stream_members())) == 3
-    with stream(1 << 20) as reader:
-        for _member, _stream in reader.stream_members():
-            pass
-        assert reader._listing_decode.drawn == 3 * 4097  # type: ignore[attr-defined]
-    with (
-        stream(5000) as reader,
-        pytest.raises(ResourceLimitError, match="has decoded 5001 bytes"),
-    ):
-        for _member, _stream in reader.stream_members():
-            pass
-    # A spent nest total stops the pass too: the drain re-raises it, not skips the
-    # member.
-    with (
-        archivey.open_archive(
-            NonSeekableBytesIO(data),
-            config=_config(
-                None, decoder_limits=DecoderLimits(max_nest_decoded_bytes=1000)
-            ),
-            pipe=True,
-        ) as reader,
-        pytest.raises(ResourceLimitError, match="max_nest_decoded_bytes"),
-    ):
-        for _member, _stream in reader.stream_members():
-            pass
-    # Read by the caller, the members count nothing.
-    with stream(1) as reader:
-        for _member, member_stream in reader.stream_members():
-            assert member_stream is not None
-            assert len(member_stream.read()) == _MEMBER
-
-
 def test_a_decompress_layer_counts() -> None:
     """A format adapter ``decompress()`` layer counts what listing decodes."""
     from archivey.internal.format_adapter import registration_scope

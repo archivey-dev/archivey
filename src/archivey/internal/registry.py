@@ -809,6 +809,11 @@ class BackendRegistry:
             entries.extend(cls.TRAILER)
         return entries
 
+    def trailer_can_preempt(self, format: ArchiveFormat) -> bool:
+        """Whether a source whose start names ``format`` may be another format by its
+        trailer, which detection cannot read from a pipe."""
+        return any(format in entry.preempts for entry in self.trailer_entries())
+
     @_kept
     def content_probes(
         self,
