@@ -1735,6 +1735,20 @@ fabricated member, a full read raises, and up to 64 KiB of fabricated output may
 returned before the raise. It is never a silent success, and it carries
 `PROBE_FORMAT_UNCONFIRMED`. Public: [`docs/formats.md`](../docs/formats.md) §Detection.
 
+### A stored ZIP member from a pipe can plant the next one
+
+A ZIP written to a pipe can record a member's size after its data (bit 3). `open_pipe()`
+finds that end by looking for the record. The content of a STORED member can hold a
+false record with a whole member after it, CRC-32 included, and nothing before the
+directory tells the two apart. So the loop hands out the planted member, and the pass
+then ends with `CorruptionError`. Python's `zipfile` writes such members to a pipe by
+default, so they are read and not refused. A compressed member has a decoder, which must
+end where the record was found before the pass goes on. Public: [A ZIP from a
+pipe](../docs/reading.md#a-zip-from-a-pipe). `allow_temp_copy=True` reads by the
+directory. Tests:
+`tests/test_zip_pipe.py::test_a_member_planted_in_anothers_content_is_not_handed_out`,
+`::test_a_member_planted_in_stored_content_fails_the_pass_at_its_end`.
+
 ### The unar password is on its command line
 
 `unar` takes a password only on argv, so under `unar` it is visible to other local users

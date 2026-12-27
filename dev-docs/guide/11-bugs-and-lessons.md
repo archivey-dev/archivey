@@ -82,8 +82,8 @@ Facts in the header are settled there. Only facts that need the member's bytes w
 for those the docs say where streaming and random access differ.
 
 ZIP from a pipe had the same shape on a larger scale: a symlink was a `FILE` until the
-pass reached the central directory at the end. That is a large part of why 0.8.0 stopped
-reading a ZIP from a pipe ([page 7](07-pipes-and-files.md)).
+pass reached the central directory at the end. Since 0.8.0 its type raises until then
+([page 7](07-pipes-and-files.md)).
 
 **Lesson.** Before putting a check "after the listing", list every path that produces
 members and confirm each one reaches it.
