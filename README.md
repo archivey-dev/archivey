@@ -4,8 +4,8 @@
 
 Opening an archive in Python should be boring. archivey is a Python library that lists,
 reads and safely extracts archives through one interface, whatever the format: ZIP, TAR,
-7z, RAR, ISO and [many more](https://archivey-dev.github.io/archivey/formats/). It can't
-create or change archives yet.
+7z, RAR, ISO and [many more](https://archivey-dev.github.io/archivey/formats/). It can also
+create ZIP and TAR archives, which is new and experimental.
 
 ```python
 import hashlib
@@ -56,8 +56,11 @@ on Python 3.11 to 3.15 on Linux, and on 3.11 and 3.15 on macOS and Windows.
   [fsspec](https://filesystem-spec.readthedocs.io/) store without a full download.
   Listing a ZIP or 7z, or reading a member of a ZIP, fetches little more than the bytes
   it needs.
-- **Has a command line.** `archivey` lists, tests and extracts from the shell, and can
-  print JSON for scripts.
+- **Creates archives.** It packs files into ZIP and TAR archives and [converts other
+  archives into them](https://archivey-dev.github.io/archivey/writing/). This is
+  experimental, and it can't change an existing archive.
+- **Has a command line.** `archivey` lists, tests, extracts and creates archives from the
+  shell, and can print JSON for scripts.
 - **Can be extended.** A package can [add a
   format](https://archivey-dev.github.io/archivey/adding-a-format/), which then works
   with the same calls. This interface is experimental.
