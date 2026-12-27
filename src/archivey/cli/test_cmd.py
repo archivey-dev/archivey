@@ -399,10 +399,12 @@ def _test_member(
             # returned so that a pass ending on this fault gets the stop notice, not
             # a second count.
             result.untested_dirs += 1
-            verdict, status = "skip", "not_tested"
+            verdict = "skip"
+            status = "not_tested"
         else:
             result.failed += 1
-            verdict, status = "FAIL", "failed"
+            verdict = "FAIL"
+            status = "failed"
         record(member, status, error_record(exc))
         print(
             f"{verdict} {escape_member_name(member.name)}: {format_error_detail(exc)}",
