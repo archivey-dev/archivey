@@ -457,6 +457,22 @@ def test_a_crc_mismatch_raises(tmp_path: Path) -> None:
             reader.read("dir/blocks.bin")
 
 
+@pytest.mark.parametrize("streaming", [False, True])
+def test_a_crc_file_lists_at_the_checksum_it_can_reach(streaming: bool) -> None:
+    # The sum in a crc header is checked by a read to the end, so the listing says
+    # CHECKSUM before any read: ``verified`` never passes ``verifiable``.
+    level = archivey.types.Verification
+    with open_archive(DATA / "gnu-crc.cpio", streaming=streaming) as reader:
+        seen = []
+        for member, stream in reader.stream_members():
+            if stream is not None and member.is_file:
+                before = member.verifiable
+                stream.read()
+                seen.append((before, member.verified))
+    assert seen
+    assert set(seen) == {(level.CHECKSUM, level.CHECKSUM)}
+
+
 def _crc_link(name: bytes, check: int, data: bytes = b"") -> bytes:
     """A crc member with two links, its sum field ``check``."""
     header = bytearray(_newc((name, _FILE, 7, 2, data)))

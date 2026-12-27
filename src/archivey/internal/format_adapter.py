@@ -3981,6 +3981,11 @@ class SequentialReaderAdapter(_PluginAdapter):
         custom: CustomDigests | None = None
         if span.digests:
             expected, custom = self._member_digests(member, span.digests, "walk")
+            if custom:
+                # A checksum of the plugin's own kind is not in ``hashes``, so the
+                # listing says here that a read to the end checks the member, as
+                # ``ReaderContext.mark_checked`` does for an indexed reader.
+                member._listing_checksum = True
         unlocked = self._checked_verdict(span.unlocked)
         decoded: _Decoded | None = None
         if data is not None:
