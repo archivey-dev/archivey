@@ -12,7 +12,7 @@ import sys
 import tarfile
 import zipfile
 from pathlib import Path
-from typing import Any
+from typing import IO, Any
 
 import pytest
 
@@ -32,6 +32,16 @@ def _run(*argv: str) -> tuple[int, list[dict[str, Any]], dict[str, Any] | None]:
     assert records[-1] is summary
     assert list(summary) == ["summary"]
     return code, records[:-1], summary["summary"]
+
+
+def _redirected(*argv: str, stdin: IO[bytes]) -> subprocess.CompletedProcess[bytes]:
+    """Run ``archivey`` with an open file as its stdin, which can seek."""
+    return subprocess.run(
+        [sys.executable, "-m", "archivey", *argv],
+        stdin=stdin,
+        capture_output=True,
+        check=False,
+    )
 
 
 def _piped(*argv: str, stdin: Path, cwd: Path) -> subprocess.CompletedProcess[bytes]:
@@ -240,8 +250,7 @@ def test_a_compressed_file_on_stdin_gets_a_plain_name(
     path.write_bytes(gzip.compress(b"abc"))
     if redirected:
         with path.open("rb") as stdin:
-            argv = [sys.executable, "-m", "archivey", "extract", "-"]
-            run = subprocess.run(argv, stdin=stdin, capture_output=True, check=False)
+            run = _redirected("extract", "-", stdin=stdin)
     else:
         run = _piped("extract", "-", stdin=path, cwd=cwd)
     assert run.returncode == EXIT_OK, run.stderr
@@ -254,9 +263,8 @@ def test_a_compressed_file_on_stdin_gets_a_plain_name(
 def test_a_file_redirected_to_stdin_can_seek(
     cwd: Path, two_tops: Path, verb: str
 ) -> None:
-    argv = [sys.executable, "-m", "archivey", verb, "-", *_dest(verb)]
     with two_tops.open("rb") as stdin:
-        run = subprocess.run(argv, stdin=stdin, capture_output=True, check=False)
+        run = _redirected(verb, "-", *_dest(verb), stdin=stdin)
     expected = EXIT_POLICY if verb == "extract" else EXIT_OK
     assert run.returncode == expected, run.stderr
     if verb == "extract":
@@ -268,7 +276,6 @@ def _dest(verb: str) -> list[str]:
 
 
 def test_test_outer_of_a_redirected_file(one_top: Path) -> None:
-    argv = [sys.executable, "-m", "archivey", "test", "--outer", "-"]
     with one_top.open("rb") as stdin:
-        run = subprocess.run(argv, stdin=stdin, capture_output=True, check=False)
+        run = _redirected("test", "--outer", "-", stdin=stdin)
     assert run.returncode == EXIT_OK, run.stderr
