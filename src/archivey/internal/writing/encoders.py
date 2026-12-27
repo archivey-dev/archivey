@@ -184,7 +184,7 @@ class ZstdEncoder(_MagicOnAbandon):
 
     def __init__(self, level: int) -> None:
         super().__init__()
-        zstd = _zstd_module()
+        zstd = zstd_module()
         self._zstd = zstd.ZstdCompressor(
             options={
                 zstd.CompressionParameter.compression_level: level,
@@ -205,7 +205,7 @@ class ZstdEncoder(_MagicOnAbandon):
         )
 
 
-def _zstd_module() -> ModuleType:
+def zstd_module() -> ModuleType:
     zstd = deps.zstd.load()
     if zstd is None:
         from archivey.exceptions import PackageNotInstalledError

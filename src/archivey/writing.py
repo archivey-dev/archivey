@@ -84,6 +84,7 @@ from archivey.internal.writing.encoders import (
     StoredEncoder,
     resolve_level,
     stream_encoder,
+    zstd_module,
 )
 from archivey.internal.writing.names import checked_name
 from archivey.internal.writing.tar import TarWriteBackend
@@ -254,8 +255,11 @@ def create_archive(
                 f"{call} takes no block_size= for a ZIP: each member can already be "
                 f"read on its own."
             )
-        # Made and thrown away, to fail now on a level or a library that is not there.
-        METHODS[method][2](resolve_level(method, level, call=call))
+        # Fail now on a level or a library that is not there. Making a compressor to
+        # find out would cost LZMA's 674 MB, which PyPy keeps until its next collection.
+        resolve_level(method, level, call=call)
+        if method == CompressionAlgorithm.ZSTD:
+            zstd_module()
         encoder: Encoder = StoredEncoder()
     else:
         if compression is not None:
