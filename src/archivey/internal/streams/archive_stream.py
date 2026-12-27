@@ -755,35 +755,35 @@ class ArchiveStreamImpl(ArchiveStream):
                 open_fn = self._claim_open_fn()
         opened: object = None
         try:
-            opened = open_fn()
-            if isinstance(opened, MemberStreamParts):
-                # The opener of a lazy member handle is ``_open_member``: this handle
-                # serves the member itself.
-                opened = self._adopt(opened)
-            # An opener may also return another ``ArchiveStreamImpl`` (a codec stream,
-            # or a member a backend opened as a handle of its own). Collapse here so the
-            # public handle is a single wrapper — but adopt the nested
-            # translator/stamp/rewind_warning so codec errors stay typed.
-            while isinstance(opened, ArchiveStreamImpl):
-                opened = self._collapse_nested(opened)
-            if self._returns_failed_chunks:
-                # The open may have brought the verifier (``_adopt``, a collapse).
-                self.return_failed_chunks()
-        except Exception as e:  # noqa: BLE001 - re-raised via the translator
-            # _open_fn stays None (claimed above) so a retry raises rather than
-            # re-entering a half-open backend. It raises what this open raised.
-            self._fail_open(e)
-        except BaseException as e:
-            if self._calls is not None:
-                self._keep_open_failure(e)
-            else:
-                with self._open_lock:
+            try:
+                opened = open_fn()
+                if isinstance(opened, MemberStreamParts):
+                    # The opener of a lazy member handle is ``_open_member``: this
+                    # handle serves the member itself.
+                    opened = self._adopt(opened)
+                # An opener may also return another ``ArchiveStreamImpl`` (a codec
+                # stream, or a member a backend opened as a handle of its own). Collapse
+                # here so the public handle is a single wrapper — but adopt the nested
+                # translator/stamp/rewind_warning so codec errors stay typed.
+                while isinstance(opened, ArchiveStreamImpl):
+                    opened = self._collapse_nested(opened)
+                if self._returns_failed_chunks:
+                    # The open may have brought the verifier (``_adopt``, a collapse).
+                    self.return_failed_chunks()
+            except Exception as e:  # noqa: BLE001 - re-raised via the translator
+                # _open_fn stays None (claimed above) so a retry raises rather than
+                # re-entering a half-open backend. It raises what this open raised.
+                self._fail_open(e)
+            except BaseException as e:
+                if self._calls is not None:
                     self._keep_open_failure(e)
-            # An interrupt after ``open_fn`` returned: this open is spent, so
-            # what it opened goes now, with nobody else to close it.
-            _close_unpublished(opened)
-            raise
-        try:
+                else:
+                    with self._open_lock:
+                        self._keep_open_failure(e)
+                # An interrupt after ``open_fn`` returned: this open is spent, so
+                # what it opened goes now, with nobody else to close it.
+                _close_unpublished(opened)
+                raise
             if self._calls is not None:
                 inner = self._publish_inner(opened)
             else:
@@ -794,7 +794,8 @@ class ArchiveStreamImpl(ArchiveStream):
                     inner = self._publish_inner(opened)
         except BaseException:
             # An interrupt on a line around the publish (``_publish_inner`` handles
-            # the ones inside it).
+            # the ones inside it), or between the open and the publish: what this
+            # open made and nothing holds goes now. Closing it twice does no harm.
             if self._inner is None:
                 _close_unpublished(opened)
             raise
@@ -2344,13 +2345,20 @@ class ArchiveStreamImpl(ArchiveStream):
         # take every later call for one made from a callback.
         depth = len(stack)
         try:
-            stack.append(scope)
-            return fn(*args)
-        finally:
-            # Only what this call pushed: an interrupt before the push must not take
-            # an outer call's entry for the same scope.
+            try:
+                stack.append(scope)
+                return fn(*args)
+            finally:
+                # Only what this call pushed: an interrupt before the push must not
+                # take an outer call's entry for the same scope.
+                if len(stack) > depth:
+                    leave_scope(stack, scope, depth)
+        except BaseException:
+            # An interrupt on a line of the ``finally`` above, before
+            # ``leave_scope`` could answer it: one more try from here.
             if len(stack) > depth:
                 leave_scope(stack, scope, depth)
+            raise
 
     def _close_scoped(self) -> None:
         # Its own copy of ``_in_scope``: a half-built stream may lack the scope.
@@ -2361,11 +2369,16 @@ class ArchiveStreamImpl(ArchiveStream):
         stack = scope._collector.scope_stack()
         depth = len(stack)
         try:
-            stack.append(scope)
-            self._close()
-        finally:
+            try:
+                stack.append(scope)
+                self._close()
+            finally:
+                if len(stack) > depth:
+                    leave_scope(stack, scope, depth)
+        except BaseException:
             if len(stack) > depth:
                 leave_scope(stack, scope, depth)
+            raise
 
     def _close(self) -> None:
         try:
@@ -2563,6 +2576,10 @@ def compose_translators(
 
 def _close_unpublished(opened: object) -> None:
     """Close what an open made and could not publish; errors are not the caller's."""
+    if isinstance(opened, MemberStreamParts):
+        # Not adopted yet, or the interrupt stopped ``_adopt`` part way: the parts
+        # own their inner stream and have no ``close`` of their own.
+        opened = opened.inner
     close = getattr(opened, "close", None)
     if close is not None:
         with contextlib.suppress(Exception):

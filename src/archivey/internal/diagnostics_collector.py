@@ -200,7 +200,14 @@ class _ScopeBlock:
             raise
 
     def __exit__(self, *exc_info: object) -> None:
-        leave_scope(self._stack, self._scope, self._depth)
+        stack, depth = self._stack, self._depth
+        try:
+            leave_scope(stack, self._scope, depth)
+        except BaseException:
+            # An interrupt before ``leave_scope`` could answer it: one more try.
+            if depth is not None and len(stack) > depth:
+                leave_scope(stack, self._scope, depth)
+            raise
 
 
 def leave_scope(

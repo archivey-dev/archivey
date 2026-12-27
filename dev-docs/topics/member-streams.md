@@ -165,7 +165,9 @@ check over it) loses nothing, and the next read goes on. The same holds for the 
 check over a member whose stream cannot say where it stands (a member of a pass over a
 pipe), when the interrupt landed on a line of the check itself. An interrupt raised
 inside that member stream's own read gave the check no bytes, so the stream below
-answers for it.
+answers for it. The member's verifier follows the stream below by asking where it
+stands; over one that cannot say, an interrupt during a read makes every later read
+raise `ArchiveyUsageError` until a seek places the stream.
 
 None of these refusals answers for a stop of the caller's own. An exception that the
 caller's `on_source_read` callback raises is kept by the layer it passed through and

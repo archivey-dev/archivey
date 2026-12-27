@@ -62,8 +62,13 @@ from contextlib import suppress
 from typing import TYPE_CHECKING, BinaryIO, NamedTuple, NoReturn, Protocol
 
 from archivey.diagnostics import DiagnosticCode
-from archivey.exceptions import ArchiveyError, CorruptionError, TruncatedError
-from archivey.internal.caller_stop import is_interrupt
+from archivey.exceptions import (
+    ArchiveyError,
+    ArchiveyUsageError,
+    CorruptionError,
+    TruncatedError,
+)
+from archivey.internal.caller_stop import is_interrupt, lost_bytes_on_interrupt
 from archivey.internal.diagnostic_contexts import DigestContext
 from archivey.internal.diagnostics_collector import (
     DiagnosticCollector,
@@ -321,6 +326,9 @@ class MemberVerifier:
     _inner_needs_seek = False
     # An interrupt stopped a hasher update part way (``_hash_span``).
     _hash_torn = False
+    # An interrupt stopped a read over an inner that cannot say where it stands
+    # (``_follow_after_interrupt``): every read raises until a seek places the inner.
+    _position_lost = False
 
     @property
     def deferred(self) -> Exception | None:
@@ -1054,6 +1062,12 @@ class MemberVerifier:
         # The record of what is owed is not bound in this frame, nor in the frames
         # below that delegate: a verdict's traceback holds them, and the record may
         # hold bytes the raise withholds.
+        if self._position_lost:
+            raise ArchiveyUsageError(
+                "Cannot read on in this stream: an interrupt stopped a read part way, "
+                "and the stream below cannot say how many bytes that read took. Seek, "
+                "or open the stream again."
+            )
         try:
             if self._owed is not None:
                 return self._read_owed(inner, n)
@@ -1061,10 +1075,12 @@ class MemberVerifier:
         except BaseException as exc:
             self._inner_needs_seek = True
             if is_interrupt(exc):
-                self._follow_after_interrupt(inner)
+                self._follow_after_interrupt(inner, exc)
             raise
 
-    def _follow_after_interrupt(self, inner: BinaryIO) -> None:
+    def _follow_after_interrupt(
+        self, inner: BinaryIO, interrupt: BaseException
+    ) -> None:
         """Count from where ``inner`` stands, after an interrupt (Ctrl-C) stopped a
         read. It can land after the inner gave bytes and before they were recorded:
         the caller never got them, and the position here must not stay behind the
@@ -1075,12 +1091,21 @@ class MemberVerifier:
 
         Not while something is owed or after the conclusion, where the inner is
         knowingly somewhere else (``tell``).
+
+        An inner that cannot say where it stands (a pipe, a take of a forward walk)
+        leaves nothing to count from: every later read raises until a seek places
+        the inner, as the ratio check over such a stream does
+        (``bomb_tracker._RatioCheck._after_interrupt``). Not for a stop of the
+        caller's own (``lost_bytes_on_interrupt``), which the layer it passed
+        through raises again.
         """
         if self._owed is not None or self._concluded:
             return
         try:
             after = inner.tell()
         except Exception:  # noqa: BLE001 - the interrupt propagates
+            if lost_bytes_on_interrupt(interrupt):
+                self._position_lost = True
             return
         if after > self._pos:
             self._pos = after
@@ -1436,6 +1461,7 @@ class MemberVerifier:
         at conclusion (``_conclude``), so ``seek(declared_size)`` cannot silence
         truncation (short) or over-run (long) (ADR 0014).
         """
+        self._position_lost = False  # the inner placed itself
         if result == 0:
             self._rearm()
             return

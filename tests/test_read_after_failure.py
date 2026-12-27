@@ -11,6 +11,7 @@ import bz2
 import contextlib
 import functools
 import gzip
+import hashlib
 import io
 import linecache
 import lzma
@@ -24,7 +25,7 @@ import zlib
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from types import FrameType, ModuleType
-from typing import Any, BinaryIO
+from typing import Any, BinaryIO, cast
 
 import pytest
 
@@ -994,9 +995,8 @@ def test_an_interrupt_as_a_call_enters_its_scope_leaves_close_working(
     """A call on a member stream puts its scope on the thread's stack and takes it
     off as it returns. The scope went on before the ``try`` that takes it off: an
     interrupt between the two left it there for good, and every later ``close()`` of
-    the stream was refused as one made from a callback inside a call. Only the line
-    that takes the scope off can still leave it: an interrupt there has no later
-    line to answer it."""
+    the stream was refused as one made from a callback inside a call. An interrupt
+    on the lines that take the scope off is answered by one more try."""
     raw = _layer_tar("w")
     refused: list[str] = []
     for line in range(1, 100_000):
@@ -1020,7 +1020,7 @@ def test_an_interrupt_as_a_call_enters_its_scope_leaves_close_working(
                         tb = tb.tb_next
             if ran[0] < line:
                 break
-            if not interrupted or "leave_scope(" in where:
+            if not interrupted:
                 continue
             try:
                 stream.close()
@@ -1280,3 +1280,99 @@ def test_an_interrupt_while_a_member_opens_is_not_blamed_on_another_caller() -> 
                 assert "another caller" not in str(e), f"line {line}: {e}"
                 refused += "interrupted" in str(e)
     assert refused, "no line of the open made the stream refuse"
+
+
+@_in_its_own_thread
+@pytest.mark.parametrize("sized", [True, False], ids=["sized", "unsized"])
+def test_an_interrupt_in_a_verifier_over_a_stream_that_cannot_tell(sized: bool) -> None:
+    """The verifier follows its inner stream after an interrupt by asking where it
+    stands. Over an inner that cannot say (a pipe), bytes the interrupt took are gone
+    and nobody knows how many: the next read returns the whole data, when none were
+    lost, or raises ``ArchiveyUsageError``. It never gives a length or digest verdict
+    on sound data, and never returns the data short."""
+    data = random.Random(86).randbytes(20_000)
+    digest = {"sha256": hashlib.sha256(data).digest()}
+    wrong: list[str] = []
+    refused = 0
+    for line in range(1, 100_000):
+        stream = verify.VerifyingStream(
+            cast("BinaryIO", _LayerPipe(data)),
+            digest,
+            expected_size=len(data) if sized else None,
+        )
+        interrupted = False
+        with _interrupt_in(verify, line) as ran:
+            try:
+                stream.read(5_000)
+            except _Interrupt:
+                interrupted = True
+        if ran[0] < line:
+            break
+        if not interrupted:
+            continue
+        try:
+            rest = stream.read()
+        except ArchiveyUsageError:
+            refused += 1
+            continue
+        except ArchiveyError as e:
+            wrong.append(f"line {line}: {type(e).__name__}: {e}")
+            continue
+        if rest != data:
+            wrong.append(f"line {line}: {len(rest)} of {len(data)} bytes, no error")
+    assert not wrong, wrong
+    assert refused, "no line of the read made the stream refuse"
+
+
+@_in_its_own_thread
+@pytest.mark.parametrize(
+    "opened",
+    [
+        lambda: _member_of_pass(_layer_zip(), pipe=False),
+        lambda: _member_of_pass(_layer_tar("w:gz"), pipe=True),
+    ],
+    ids=["stored ZIP from a file", "gzipped TAR on a pipe"],
+)
+def test_an_interrupt_while_a_member_opens_closes_what_the_open_made(
+    opened: Callable[[], contextlib.AbstractContextManager[BinaryIO]],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The first read of a lazy member handle opens the member's data and takes it
+    over. An interrupt between the two leaves the data stream with no owner but the
+    interrupted open, which closes it: closing the handle afterwards cannot, since
+    the handle never held it."""
+    # The steps of the handle's own open. A line under the reader's opener, which
+    # still owns what it made, and the line that ends the call are other windows.
+    handoff = {"_ensure_open", "_adopt", "_publish_inner", "_keep_open_failure"}
+    made: list[BinaryIO] = []
+    init = archive_stream.MemberStreamParts.__init__
+
+    def recording(self: Any, inner: BinaryIO, *args: Any, **kwargs: Any) -> None:
+        made.append(inner)
+        init(self, inner, *args, **kwargs)
+
+    monkeypatch.setattr(archive_stream.MemberStreamParts, "__init__", recording)
+    left_open: list[int] = []
+    interrupts = 0
+    for line in range(1, 100_000):
+        made.clear()
+        with opened() as stream:
+            where = ""
+            with _interrupt_in(archive_stream, line) as ran:
+                try:
+                    stream.read(9_000)
+                except _Interrupt as e:
+                    tb = e.__traceback__
+                    while tb is not None:
+                        if tb.tb_frame.f_code.co_filename == archive_stream.__file__:
+                            where = tb.tb_frame.f_code.co_name
+                        tb = tb.tb_next
+            if ran[0] < line:
+                break
+            stream.close()
+            if where in handoff and made:
+                interrupts += 1
+                if not all(inner.closed for inner in made):
+                    left_open.append(line)
+    assert interrupts > 5, "no interrupt landed between the open and the handle"
+    assert not left_open, left_open
