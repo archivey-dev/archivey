@@ -23,6 +23,9 @@ class _TemporaryDirectory(io.RawIOBase):
     """A temporary directory whose removal is this object's ``close``, so a source can
     own it as it owns a file. Collected without a close, it is removed all the same."""
 
+    # None when making it failed: ``close`` still runs, from ``IOBase.__del__``.
+    _directory: tempfile.TemporaryDirectory[str] | None = None
+
     def __init__(self) -> None:
         super().__init__()
         self._directory = tempfile.TemporaryDirectory(
@@ -32,7 +35,7 @@ class _TemporaryDirectory(io.RawIOBase):
 
     @override
     def close(self) -> None:
-        if not self.closed:
+        if not self.closed and self._directory is not None:
             self._directory.cleanup()
         super().close()
 
