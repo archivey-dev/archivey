@@ -147,6 +147,8 @@ Limits always stop.
   GNU tar pads it with zeros, which makes damage look like data.
 - A filter sees the members in the source's order, once each, also one whose copy is
   written at the end. A filter can count or number them.
+- A ZIP read from a pipe is refused as a source. It says only at its end which members
+  are links or folders. With `allow_temp_copy=True` it is read from a file, so it works.
 - An indexed source is listed before the pass, because 7z keeps a link's target in the
   link's data. When the whole archive is converted, the listed sizes are held to the
   limits then, before any work.

@@ -24,7 +24,8 @@ finding too, except where the source decides by design (below).
 
 Known by-design differences that the targets leave out:
 
-- A ZIP is refused from a pipe, so only the forward comparison covers it.
+- A ZIP from a pipe does not know its members' types until its end, so only the forward
+  comparison covers it; ``zip`` reads one from a pipe.
 - A codec over a pipe cannot decode the bytes before damage again, so it raises at
   the read that meets the damage. From a seekable source the codec hands those bytes
   back first, and damage past the TAR's end-of-archive marker is only a warning (the

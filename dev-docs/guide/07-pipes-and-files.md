@@ -75,7 +75,7 @@ cannot fan out.
 ### No silent buffering (ADR 0010)
 
 `open_archive()` refuses a pipe at open. `open_pipe()` refuses a format that needs to
-seek. Archivey does not quietly copy the pipe to memory or a temp file "to make ZIP
+seek. Archivey does not quietly copy the pipe to memory or a temp file "to make 7z
 work". That copy has no bound, and a caller who thought they were streaming would never
 see it. The error says what to do: open with `open_pipe()`, or buffer it yourself (ADR
 [0010](../decisions/0010-no-silent-buffer-nonseekable.md)). The one place archivey does
@@ -92,7 +92,7 @@ the `ReadBackend`; `non_seekable_reason` on an indexed handler):
 | TAR, `.tar.gz` and every compressed TAR | Yes | Header, data, header, data: made for tapes |
 | CPIO, ar, RPM, deb | Yes | The same shape (sequential readers) |
 | Single compressed file (`.gz`, `.xz`, …) | Yes | One stream, decoded forward |
-| ZIP | No, since 0.8.0 | Its index is at the end of the file ([below](#why-not-zip-and-rar)) |
+| ZIP | Yes, with unknown fields raising until the end, and no `extract_all()` | A header is in front of each member, and the rest is in the index at the end ([below](#zip-and-rar)) |
 | 7z | No | Its index is at the end of the file |
 | RAR | No, since 0.8.0 | Archivey reads its headers first and then goes back for the data, and `unrar` reads only files |
 | ISO, SquashFS, CAB, XAR | No | Their directories point at data anywhere in the file |
@@ -119,20 +119,24 @@ The compromises:
 - **The size is unknown**, so checks that use it (the archive-wide ratio limit, the "is
   this ISO big enough" gate) fall back or wait.
 
-## Why not ZIP and RAR
+## ZIP and RAR
 
-Both have a header in front of each member, so both can be read front to back, and until
-0.8.0 `open_pipe()` did. The maintainer dropped it on 2026-12-26:
+Both have a header in front of each member, so both can be read front to back.
 
 - **ZIP.** The header in front of a member has no permissions and does not say that the
-  member is a symlink, and the index at the end can rename a member or leave it out. So
-  members changed after the loop had handled them. It took a second reader, a staging
-  step in extraction and a list of cases where a pipe and a file differ, and it was the
-  only format for which a one-pass API needed to say which fields were provisional.
+  member is a symlink, and the index at the end can rename a member or leave it out.
+  Until 0.8.0 archivey gave each member a guess (a file, no mode) and corrected it at
+  the end, which took a staging step in extraction and a list of cases where a pipe and
+  a file differ, and let a loop save a link's target as a file's content. Now the fields
+  the index decides raise in the loop, `extract_all()` is refused, and an index that
+  contradicts what the loop gave ends the pass with `CorruptionError` (the maintainer,
+  2026-12-27). What stays silent is a loop that uses only names and data, so the user
+  docs say, first of all, to test on a ZIP.
 - **RAR.** Reading one needed `unrar` 7.00, one volume and one password, refused file
   copies, and gave up the rest of the pass after a member that failed.
 
-A caller who copies the archive to a file first gets every feature and none of those
+RAR is refused since 0.8.0 (the maintainer, 2026-12-26). A caller who copies the archive
+to a file first, or passes `allow_temp_copy=True`, gets every feature and none of those
 limits, and the error says to do that (ADR
 [0010](../decisions/0010-no-silent-buffer-nonseekable.md)).
 
@@ -246,7 +250,7 @@ and bytes read per operation, and a PR that adds a seek to a common path fails i
 | Compromise | Where | Why it is acceptable |
 | --- | --- | --- |
 | A pipe with `streaming=False` is refused | `core.py` | The alternative is an unbounded hidden copy (ADR 0010) |
-| ZIP, RAR, 7z, ISO, SquashFS, CAB, XAR cannot come from a pipe | backend declarations | Their layouts need seeks (RAR's `unrar` needs files); the caller can copy the archive first |
+| RAR, 7z, ISO, SquashFS, CAB, XAR cannot come from a pipe | backend declarations | Their layouts need seeks (RAR's `unrar` needs files); the caller can copy the archive first |
 | Member streams do not seek by default | ADR 0003 | Seeking backwards in compressed data can be very costly; opting in is one keyword |
 | One live member stream by default | ADR 0003 | Overlap on a solid archive thrashes the decoder |
 | `stream_members()` streams never seek | ADR 0003 amendment | A pass reads forward; that is its whole point |
