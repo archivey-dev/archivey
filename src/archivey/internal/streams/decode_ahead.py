@@ -13,7 +13,9 @@ the pass:
 - **Limits, checksums, diagnostics, passwords.** They act on the bytes a pass reads.
 - **Errors of the source.** A read that raises one keeps it, and the pass raises it once
   it has read the bytes before it. Then the pass goes on without threads from there, so
-  a caller that reads again gets what it would have had.
+  a caller that reads again gets what it would have had. An error kept for a unit that
+  the pass reads without threads comes at the unit's start, or at its end if the unit
+  had already begun and failed on its data.
 - **Errors of the data.** A unit that does not decode to exactly its declared size,
   using exactly its input, gives no error of its own: :class:`AheadStream` decodes from
   there without threads, which raises what it always did.

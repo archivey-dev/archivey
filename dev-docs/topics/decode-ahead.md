@@ -67,10 +67,12 @@ with both sizes, each member goes to the one that suits it.
 The pass gives the bytes decoded from the reads before it, raises it as itself, and goes
 on with the ordinary decoder if the caller reads again. Leaving the error to that
 decoder would hide one that does not come twice. If the ordinary decoder has taken over
-before the pass reaches the unit, the error is raised where the unit starts. A pass that
-never reaches the unit does not raise it. Reads that only look for units (a ZIP member's
-local header, a 7z folder's chunk headers) are extra: when one fails, the member or
-folder is decoded without threads, which reads those bytes itself.
+before the pass reaches the unit, the error is raised where the unit starts. If the unit
+being read fails on its data and has such an error too, the ordinary decoder raises the
+data's error first, and the source's comes at the unit's end. A pass that never reaches
+the unit does not raise it. Reads that only look for units (a ZIP member's local header,
+a 7z folder's chunk headers) are extra: when one fails, the member or folder is decoded
+without threads, which reads those bytes itself.
 
 **Errors of the data.** A unit must decode to exactly its declared size with exactly its
 input. If it does not, the bytes decoded so far are given and
