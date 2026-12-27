@@ -246,7 +246,7 @@ def test_a_compressed_file_on_stdin_gets_a_plain_name(
         run = _piped("extract", "-", stdin=path, cwd=cwd)
     assert run.returncode == EXIT_OK, run.stderr
     (written,) = cwd.iterdir()
-    assert "%" not in written.name  # "<stdin>" would be written as %3Cstdin%3E
+    assert written.name == "data"
     assert written.read_bytes() == b"abc"
 
 

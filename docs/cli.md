@@ -283,7 +283,8 @@ archivey test a.zip --json | jq -e 'select(.summary) | .summary.ok'
   the archive in `diagnostics`, and in `error` what stopped the command before the end, or `null`.
   For `extract`, `dest` is the folder the files went into. An extraction that stopped early, as
   `--stop-on-error` does, prints only the summary, without the members written before the stop, and
-  the counts it doesn't know are `null`.
+  the counts it doesn't know are `null`. For `test`, `failed` can also count a stop that belongs to
+  no single member, which only `error` describes.
 
 If the command couldn't start, for example because the file isn't an archive or no member matched a
 pattern, there's no `summary`: the reason is on stderr.

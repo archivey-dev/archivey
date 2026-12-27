@@ -452,19 +452,17 @@ def _run_extract(args: argparse.Namespace, common: _Common) -> int:
     )
 
 
-class _NamedStdin(io.FileIO):
-    """Standard input under a name that can be part of a file's. A single compressed file
-    that stores no name is extracted under its archive's, and ``<stdin>`` is not one."""
-
-    name = "stdin"
-
-
 def _stdin_to_extract(stdin: BinaryIO | None) -> BinaryIO | None:
-    """``stdin`` as :class:`_NamedStdin`, or itself when it has no descriptor."""
+    """``stdin`` without its name, or itself when it has no descriptor.
+
+    A single compressed file that stores no name is extracted under its archive's, and
+    ``<stdin>``, the name of ``sys.stdin.buffer``, would be written as ``%3Cstdin%3E``. A
+    file opened on a descriptor has the number as its name, which the library takes as
+    none, so the file is called ``data``."""
     if stdin is None:
         return None
     try:
-        raw = _NamedStdin(stdin.fileno(), "rb", closefd=False)
+        raw = io.FileIO(stdin.fileno(), "rb", closefd=False)
     except (OSError, ValueError):
         return stdin
     return io.BufferedReader(raw)
