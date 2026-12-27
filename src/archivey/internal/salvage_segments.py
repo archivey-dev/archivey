@@ -34,6 +34,7 @@ from archivey.internal.salvage import (
     search_forward,
 )
 from archivey.internal.streams.callers_source import from_source_callback
+from archivey.internal.streams.codecs.registry import stream_codec_for_format
 from archivey.internal.streams.codecs.segmented import (
     SEGMENT_SPAN,
     SegmentedStream,
@@ -76,32 +77,35 @@ _KEPT_BYTES = 64 << 10
 _KEPT_PADDING = 16
 
 
-# The compression formats whose decoders hand out bytes before the check of the unit
-# that holds them, from a stream that does not state how many there are: a damaged byte
-# can change the count, and shifts every byte after it until the check fails. bzip2
-# hands a block out only once its CRC passes, and xz's LZMA2 chunk headers state each
-# chunk's size.
-_INEXACT_COUNTS = frozenset(
+# Core's compression formats whose decoders hand out every byte at its own offset in
+# the decoded stream, whatever the damage: bzip2 hands a block out only once its CRC
+# passes, xz's LZMA2 chunk headers state each chunk's size, and the text formats refuse
+# a character outside their alphabet, so a wrong one changes bytes and not their count.
+# The others hand out bytes before the check of the unit that holds them, from a stream
+# that does not state how many there are: a damaged byte can change the count, and
+# shifts every byte after it until the check fails.
+_EXACT_COUNTS = frozenset(
     {
-        StreamFormat.GZIP,
-        StreamFormat.ZLIB,
-        StreamFormat.LZIP,
-        StreamFormat.LZMA_ALONE,
-        StreamFormat.ZSTD,
-        StreamFormat("lz4"),
-        StreamFormat("br"),
-        StreamFormat("Z"),
+        StreamFormat.UNCOMPRESSED,
+        StreamFormat.BZIP2,
+        StreamFormat.XZ,
+        StreamFormat.UU,
+        StreamFormat.BASE64,
     }
 )
 
 
-def counts_exactly(stream_format: object) -> bool:
+def counts_exactly(stream_format: StreamFormat) -> bool:
     """Whether every byte ``stream_format``'s decoder hands out stands at its own
-    offset in the decoded stream, whatever the damage. Where it does not, a container's
-    headers after damage may lie at any offset, so a salvage walk searches every byte
-    (design §5 of ``openspec/changes/archive/2026-12-23-salvage-stream-segments``,
-    "the phase")."""
-    return stream_format not in _INEXACT_COUNTS
+    offset in the decoded stream, whatever the damage: for a package's codec, whether it
+    checks each byte first (``CodecHandler.checks_before_output``). Where it does not, a
+    container's headers after damage may lie at any offset, so a salvage walk searches
+    every byte (design §5 of
+    ``openspec/changes/archive/2026-12-23-salvage-stream-segments``, "the phase")."""
+    return (
+        stream_format in _EXACT_COUNTS
+        or stream_codec_for_format(stream_format).checks_before_output
+    )
 
 
 class SegmentSearch:

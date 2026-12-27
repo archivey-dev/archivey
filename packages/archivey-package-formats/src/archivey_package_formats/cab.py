@@ -42,7 +42,6 @@ import itertools
 import struct
 import threading
 import typing
-import zlib
 from collections.abc import Iterable, Iterator, Sequence
 from contextlib import suppress
 from typing import TYPE_CHECKING, NamedTuple
@@ -70,8 +69,6 @@ from archivey.formats import (
     ReaderContext,
     ReaderSource,
 )
-from archivey.internal.block_inflate import inflate_block
-from archivey.internal.sfx import data_after_program, file_offset
 from archivey.speedups import LzxDecompressor, LzxFactory
 from archivey.terminal import quoted
 from archivey.types import (
@@ -331,7 +328,7 @@ class CabReader(IndexedReader[_Location]):
         except TruncatedError:
             raise TruncatedError(
                 f"the cabinet ends inside {what} at offset "
-                f"{file_offset(self._source, pos)}"
+                f"{self._source.file_offset(pos)}"
             ) from None
 
     def _read_cabinets(self) -> tuple[_Cabinet, ...]:
@@ -556,8 +553,8 @@ class CabReader(IndexedReader[_Location]):
             return
         self._context.report(
             DiagnosticCode.ARCHIVE_TRAILING_DATA,
-            f"The cabinet ends at byte {file_offset(self._source, end)}, and a non-zero "
-            f"byte at {file_offset(self._source, found)} belongs to nothing it names "
+            f"The cabinet ends at byte {self._source.file_offset(end)}, and a non-zero "
+            f"byte at {self._source.file_offset(found)} belongs to nothing it names "
             "(this file may hold something appended to the cabinet)",
             ArchiveEofContext(
                 format="cab",
@@ -629,10 +626,13 @@ class CabReader(IndexedReader[_Location]):
         length = DEFAULT_TRAILING_SCAN
         if stop is not None:
             length = min(length, stop - start)
-        found = self._source.first_nonzero(start, length) if length else None
-        if found is not None:
-            found = data_after_program(self._source, end, found)
-        return None if found is None or (stop is not None and found >= stop) else found
+        if not length:
+            return None
+        found = self._source.first_nonzero(start, length, archive_end=end)
+        # Past the program, the position can lie past ``stop`` too.
+        if found is not None and stop is not None and found >= stop:
+            return None
+        return found
 
     def _read_folders(
         self, cabinet: int, pos: int, count: int, reserve: int, data_reserve: int
@@ -1236,9 +1236,6 @@ class _FolderStream:
         self._pending = b""
         # MSZIP: the last 32 KiB of output, the next block's deflate dictionary.
         self._history = b""
-        # Stands for this stream in ``inflate_block``. The pool of decoder children keeps
-        # it after the archive closes, so it is not the stream itself.
-        self._child_key = object()
         # Set when a decode raised, so the stream is not parked for the next member.
         self.failed = False
         self._lzx: LzxDecompressor | None = None
@@ -1406,15 +1403,13 @@ class _FolderStream:
                 "with CK"
             )
         try:
-            out, ended = inflate_block(
-                self._reader._context.config.process_isolation,
+            out, ended = self._reader._context.inflate(
                 data[2:],
                 block.decoded + 1,
                 wbits=-15,
-                zdict=self._history or None,
-                stream=self._child_key,
+                dictionary=self._history or None,
             )
-        except zlib.error as exc:
+        except CorruptionError as exc:
             raise CorruptionError(
                 f"MSZIP data block {number} of folder {self.index}: {exc}"
             ) from None

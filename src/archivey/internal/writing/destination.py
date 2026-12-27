@@ -13,6 +13,7 @@ import io
 import os
 import secrets
 import stat
+import unicodedata
 from typing import TYPE_CHECKING, Protocol, cast
 
 from archivey.exceptions import _UsageTypeError, _UsageValueError
@@ -38,8 +39,15 @@ class Destination:
     once, and not both."""
 
     name: str | None = None
+    #: ``(st_dev, st_ino)`` of the file the output is in, when it is one. Under no name
+    #: may it be packed into itself.
+    identity: tuple[int, int] | None = None
     #: Whether a failed write disappears, so that nothing has to be made unreadable.
     vanishes = False
+
+    def is_own(self, identity: tuple[int, int] | None, path: str) -> bool:
+        """Whether the file on disk at ``path`` is the output."""
+        return identity is not None and identity == self.identity
 
     def write(self, data: bytes, /) -> None:
         raise NotImplementedError
@@ -76,6 +84,10 @@ class StreamDestination(Destination):
         self._owned = owned
         name = getattr(stream, "name", None)
         self.name = name if isinstance(name, str) else None
+        try:
+            self.identity = _identity(stream.fileno())
+        except (AttributeError, OSError, ValueError, TypeError):
+            pass  # Not a file of this machine.
 
     @override
     def write(self, data: bytes, /) -> None:
@@ -124,6 +136,20 @@ class PathDestination(Destination):
             except FileExistsError:
                 continue
         self._file = os.fdopen(fd, "wb")
+        self.identity = _identity(fd)
+        self._old = _identity(self._path)
+
+    @override
+    def is_own(self, identity: tuple[int, int] | None, path: str) -> bool:
+        if super().is_own(identity, path):
+            return True
+        # The file that the output replaces. Another hard link to it keeps the old
+        # contents, so that one is a file like any other.
+        return (
+            identity is not None
+            and identity == self._old
+            and _same_entry(path, self._path)
+        )
 
     @override
     def write(self, data: bytes, /) -> None:
@@ -208,6 +234,36 @@ class PathDestination(Destination):
             self._file.close()
         with contextlib.suppress(OSError):
             os.unlink(self._tmp)
+
+
+def _identity(file: int | str) -> tuple[int, int] | None:
+    with contextlib.suppress(FileNotFoundError):
+        st = os.stat(file)
+        if st.st_ino:
+            return st.st_dev, st.st_ino
+    return None
+
+
+def _same_entry(listed: str, typed: str) -> bool:
+    """Whether ``typed`` reaches the entry of a folder that was ``listed``, given that
+    both are the same file. They can still be two hard links to it."""
+    folder, name = os.path.split(listed)
+    typed_folder, typed_name = os.path.split(typed)
+    try:
+        if not os.path.samefile(folder or ".", typed_folder or "."):
+            return False
+        if name == typed_name:
+            return True
+        # A file system that ignores case lists the one spelling it has.
+        return _folded(name) == _folded(typed_name) and typed_name not in os.listdir(
+            folder or "."
+        )
+    except OSError:  # The folder is gone.
+        return False
+
+
+def _folded(name: str) -> str:
+    return unicodedata.normalize("NFC", name).casefold()
 
 
 def _exists_error(path: str) -> FileExistsError:

@@ -71,8 +71,8 @@ from archivey.formats import (
     SequentialFormatHandler,
     SequentialReader,
     SpanningCheck,
+    WatchedTake,
 )
-from archivey.internal.watched_take import over_taken, take_watched
 from archivey.types import (
     ArchiveFormat,
     ArchiveInfoExtra,
@@ -293,14 +293,14 @@ class MakeselfReader(SequentialReader):
             # On a seekable source the TAR reader reads the file's own bytes, through
             # the layers below if any, with random access: a member opened out of order
             # is reached through the compression's restart points (``open_nested``).
-            watched = take_watched(
-                stream, size, digests.update, unread=len(pending.data)
+            watched = stream.take_watched(
+                size, digests.update, unread=len(pending.data)
             )
             payload: _Payload | None = None
             data: BinaryIO
             if watched is not None:
                 pending.data = b""
-                data = stored = watched[0]
+                data = stored = watched.stream
             else:
                 payload = _Payload(pending, stream, size, digests.hashers, index)
                 data = stored = io.BufferedReader(payload, _READ_SIZE)
@@ -319,7 +319,7 @@ class MakeselfReader(SequentialReader):
                     )
                     data = io.BufferedReader(top, _READ_SIZE)
                 if watched is not None and top is not None:
-                    data = top.under_tar(stored)
+                    data = top.under_tar(watched)
                 for span in self._context.open_nested(data, inner):
                     if check is not None:
                         # The digests cover the stored bytes: with them intact, the
@@ -353,7 +353,7 @@ class MakeselfReader(SequentialReader):
                 payload.drain()
             if check is not None:
                 if watched is not None:
-                    watched[1]()
+                    watched.finish()
                 self._conclude(check, header, index, digests)
         self._check_end(pending, stream)
 
@@ -1380,10 +1380,10 @@ class _DecodeLayer(io.RawIOBase):
         self._pos = offset
         return offset
 
-    def under_tar(self, stored: BinaryIO) -> BinaryIO:
+    def under_tar(self, stored: WatchedTake) -> BinaryIO:
         """This over ``stored``, for ``open_nested`` to read with random access."""
         self._ends_at_damage = True
-        return over_taken(stored, cast("BinaryIO", self), lambda: self.damage)
+        return stored.over(cast("BinaryIO", self), lambda: self.damage)
 
     def check_to_end(self) -> None:
         """Decode all that no read or seek decoded yet, and raise the damage in it."""

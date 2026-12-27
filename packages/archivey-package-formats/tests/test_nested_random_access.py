@@ -588,7 +588,11 @@ def test_a_jump_past_skipped_text_does_not_read_it_again() -> None:
 @pytest.mark.parametrize("kind", ["gz", ""])
 def test_a_damaged_openssl_end_is_found_by_the_listing(kind: str) -> None:
     stored = _encrypted(_tar(_members(FILES), kind))
-    data = _layered("openssl", stored[:-20] + b"\0" + stored[-19:], kind)
+    # In CBC, a byte of the block before the last one also changes the same byte of the
+    # last one: here its last byte, the padding's length, which is then over 16.
+    damaged = bytearray(stored)
+    damaged[-17] ^= 0xFF
+    data = _layered("openssl", bytes(damaged), kind)
     with (
         open_archive(io.BytesIO(data), password="secret") as reader,
         pytest.raises(CorruptionError, match="padding is damaged"),

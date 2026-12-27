@@ -48,6 +48,7 @@ from archivey.exceptions import (
     ResourceLimitError,
     TruncatedError,
 )
+from archivey.formats import ForwardStream
 from archivey.internal.backends.tar import parser as tar_parser
 from archivey.internal.backends.tar.parser import (
     BLOCKSIZE,
@@ -189,7 +190,7 @@ def _list_forward(source: bytes) -> _Listing:
     """``_list`` in salvage mode of a makeself archive whose TAR reader gets a stream
     that reads forward only, as a format's reader gives ``open_nested`` for data it
     decodes itself. The makeself reader gives one when ``take_watched`` has no view."""
-    with mock.patch("archivey_package_formats.makeself.take_watched", _no_view):
+    with mock.patch.object(ForwardStream, "take_watched", _no_view):
         return _list(source, salvage=True)
 
 
@@ -1118,9 +1119,9 @@ def test_a_deb_extracts_a_member_bigger_than_the_hold(tmp_path: Path) -> None:
 @requires("archivey_package_formats")
 def test_a_forward_only_walk_searches_back_inside_a_size_that_lies() -> None:
     """A trusted size that lies by more than the hold, on a forward-only walk (a
-    makeself payload, ``_list_forward``): the block where it ends is no header, so the search
-    goes back inside the last 4 MiB the walk's window kept, from where the read ended.
-    ``late``, whose header is in that span, and the members after it are listed;
+    makeself payload, ``_list_forward``): the block where it ends is no header, so the
+    search goes back inside the last 4 MiB the walk's window kept, from where the read
+    ended. ``late``, whose header is in that span, and the members after it are listed;
     ``early``, before the span, is lost. The plain tar, a deb on a file, a
     gzip tar and a makeself payload read with random access list every member."""
     data = _headers_after_a_liar()
