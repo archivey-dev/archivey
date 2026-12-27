@@ -736,8 +736,9 @@ one that can seek included, so the lists below hold for the function, not for th
 Whether a format can be read that way depends on where it keeps what archivey needs.
 
 - **Can be read from a pipe:** TAR and compressed TAR, CPIO, ar, Debian packages, RPM, makeself,
-  and every single-file compressor.
-- **Need a source that can seek:** ZIP, RAR, 7z, ISO 9660, SquashFS, DMG, XAR and macOS installer
+  and every single-file compressor. ZIP too, but in the loop its members have [no type, permissions
+  or comment](reading.md#a-zip-from-a-pipe), and `extract_all` needs a copy.
+- **Need a source that can seek:** RAR, 7z, ISO 9660, SquashFS, DMG, XAR and macOS installer
   packages, CAB, LHA and ARJ. Opening one with `open_pipe` raises `StreamNotSeekableError`, unless
   you pass `allow_temp_copy=True`, which reads it from [a temporary
   copy](reading.md#a-temporary-copy).
@@ -747,6 +748,13 @@ Some formats behave differently from a pipe:
 - **TAR** reads up to 1 MiB past the end of the archive (4 MiB through gzip, bzip2, xz, zstd, LZ4,
   lzip or zlib) to check for trailing data, so the listing ends only when the sender closes the
   pipe.
+- **ZIP** members are complete only after the loop, and links have no `link_target` even then. A
+  name written with backslashes becomes one with `/` at that point too. The index at the end must
+  agree with what was read: one that leaves out, renames or contradicts a member raises
+  `CorruptionError` at the end of the loop, where a file is read by its index. Of several passwords,
+  the first that passes the member's quick check is used. A member whose size comes after its data
+  can't be read when it uses WinZip AES, PPMd, Shrink, Reduce or Implode. `allow_temp_copy=True` has
+  none of these limits.
 - **Compressed files** are decoded from what has arrived. bzip2 and bzip3 decode only whole blocks
   (about 900 kB, and 16 MiB by default), mozlz4 decodes only once the whole file has arrived, and
   `open_pipe` on a file of a few KiB waits for the pipe to close. Close the sending side when

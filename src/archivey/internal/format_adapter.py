@@ -1216,7 +1216,10 @@ class _PluginAdapter(BaseArchiveReader):
             replacement=policy._replacement_for(fmt),
             excluded=policy._libraries_off,
         )
-        if not backend_cls.SUPPORTS_STREAMING_NON_SEEKABLE:
+        if not (
+            backend_cls.SUPPORTS_STREAMING_NON_SEEKABLE
+            and backend_cls.PIPE_MEMBERS_COMPLETE
+        ):
             raise UnsupportedFeatureError(
                 f"{fmt.display_name} cannot be read inside another archive: it needs "
                 "a seekable source",

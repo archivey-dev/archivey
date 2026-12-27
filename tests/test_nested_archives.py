@@ -96,7 +96,7 @@ STREAMS = ("gz", "bz2", "xz", "zst", "lz4", "lz", "zz", "br")
 FORMATS = CONTAINERS + STREAMS
 
 # Formats that cannot be read at all from a forward-only source.
-_NEEDS_SEEK = frozenset({"zip", "rar", "7z", "iso"})
+_NEEDS_SEEK = frozenset({"rar", "7z", "iso"})
 
 # Small, but past the 8 KiB and 64 KiB buffer and chunk sizes the stream layers use.
 LEAF = (
@@ -271,6 +271,16 @@ def _walk(
     if forward_only and _must_refuse_forward_only(fmt, config):
         with pytest.raises(StreamNotSeekableError):
             _open_level(source, fmt, seek=False, streaming=True, config=config)
+        return
+    if forward_only and fmt == "zip" and config.use_rapidgzip is AcceleratorMode.ON:
+        # A ZIP opens, and the accelerator that cannot seek refuses its first member.
+        with (
+            archivey.open_pipe(source, config=config) as reader,
+            pytest.raises(StreamNotSeekableError, match="use_rapidgzip"),
+        ):
+            for _, stream in reader.stream_members():
+                if stream is not None:
+                    stream.read()
         return
     opened = _open_level(source, fmt, seek=seek, streaming=forward_only, config=config)
     if fmt in STREAMS:

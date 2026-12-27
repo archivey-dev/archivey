@@ -1,0 +1,783 @@
+"""Read a ZIP from a source that cannot seek, one member after the other.
+
+A ZIP's index, the central directory, is at its end. In front of each member's data is a
+local header, which holds the name, the time, the method and often the sizes. It does
+not hold what the member is: a symlink, its permissions and a comment are in the index
+alone. :class:`ZipPipeReader` hands out each member as its local header arrives, reads
+the index after the last one, and completes the listing from it.
+
+**What the caller gets while the index is unread** is a :class:`PipeMember`, on which
+every field the index decides raises (maintainer, 2026-12-27). A default would be a
+wrong answer that most archives hide: code that publishes a symlink's target as a file's
+content passes its tests until an archive with a symlink comes. A raise fails on the
+first ZIP. The reader works on a member of its own, with provisional types, for as long
+as the pass is at it. Then the caller's object takes its place in the listing, and once
+the index has been read it becomes a plain :class:`~archivey.types.ArchiveMember` with
+every field. So code that keeps the loop's members sees them completed, as on every
+other format.
+
+**The index is checked, not merged.** The members have been handed out by the time it is
+read. When it names another member than the local headers did, leaves one out or
+contradicts a name, CRC-32 or size, the pass ends with ``CorruptionError``, and the
+listing keeps the fields unknown. The seekable reader reads such archives by the index
+and reports the difference.
+
+**Where a member's data ends** is known from its local header, or found by
+:class:`~archivey.internal.backends.zip.local_walk.DescriptorScan`, whatever its codec.
+So a member that fails to decode, or that nobody reads, does not lose the next one.
+
+What the seekable reader does with a second look at the data has no equivalent here: of
+several passwords, the first that passes the member's quick check is used; a link's
+target, which is its data, is not kept; and :data:`_NEEDS_SIZE` lists what cannot be
+read when the sizes come after the data.
+"""
+
+from __future__ import annotations
+
+import dataclasses
+import zlib
+from collections.abc import Generator, Iterator
+from contextlib import closing
+from dataclasses import replace
+from typing import TYPE_CHECKING, Any, BinaryIO, NoReturn, cast
+
+from archivey.cost import AccessCost, CostReceipt, ListingCost, StreamCapability
+from archivey.exceptions import (
+    ArchiveyError,
+    ArchiveyUsageError,
+    CorruptionError,
+    ResourceLimitError,
+    StreamNotSeekableError,
+    TruncatedError,
+    UnsupportedFeatureError,
+)
+from archivey.internal.backends.zip.local_headers import _local_crc_stands_in
+from archivey.internal.backends.zip.local_walk import (
+    DescriptorScan,
+    LocalEntry,
+    LocalHeaderWalk,
+    missing_end_record_error,
+)
+from archivey.internal.backends.zip.methods import _WINZIP_AES_METHOD
+from archivey.internal.backends.zip.parser import (
+    CENTRAL_HEADER_SIZE,
+    EOCD_SEARCH_WINDOW,
+    EOCD_SIZE,
+    NO_END_RECORD_MSG,
+    CentralDirectoryWalk,
+    CentralEntry,
+    EndRecord,
+    LocalHeader,
+    SpannedPartsError,
+    locate_end_record,
+    read_end_record,
+    spanned_parts_missing,
+)
+from archivey.internal.backends.zip.reader import ZipReader, _ZipLocator
+from archivey.internal.base_reader import (
+    DEFAULT_FILE_COPY_PASS,
+    _apply_last_entry_wins_is_current,
+)
+from archivey.internal.overrides import override
+from archivey.internal.streams.streamtools import ReadOnlyIOStream
+from archivey.terminal import quoted
+from archivey.types import ArchiveFormat, ArchiveInfo, ArchiveMember, MemberType
+
+if TYPE_CHECKING:
+    from archivey.diagnostics import ExtractionReport
+    from archivey.internal.base_reader import FileCopyPass, MemberStreamParts
+    from archivey.internal.source import ArchiveSource
+    from archivey.internal.streams.archive_stream import ArchiveStreamImpl
+    from archivey.types import MemberSelectorArg
+
+_ZIP_PIPE_COST = CostReceipt(
+    listing_cost=ListingCost.REQUIRES_SCANNING,  # members are found by their headers
+    access_cost=AccessCost.DIRECT,  # each member's data is independent
+    stream_capability=StreamCapability.FORWARD_ONLY,
+    solid_block_count=None,
+)
+_READ_CHUNK = 1 << 16
+# A compressed size larger than any member: what the decrypt stages are given when the
+# size comes after the data, whose end the scan finds.
+_UNKNOWN_LENGTH = 1 << 62
+# Methods with no end marker of their own that archivey relies on (Shrink, Reduce,
+# Implode, PPMd): only the member's size ends the decode.
+_NEEDS_SIZE = frozenset({1, 2, 3, 4, 5, 6, 98})
+_COPY_HINT = (
+    "archivey.open_pipe(allow_temp_copy=True) copies the archive to a temporary file "
+    "and reads it from there"
+)
+
+# --- The member a caller gets while the index is unread ---------------------------------
+
+# The fields the index decides. ``None`` or a default would read as an answer: ``mode``
+# is ``None`` for a member that records none, ``link_target`` for one that is no link.
+_FROM_INDEX = (
+    "type",
+    "mode",
+    "uid",
+    "gid",
+    "link_target",
+    "link_target_member",
+    "is_current",
+    "comment",
+    "create_system",
+    "windows_attrs",
+)
+_KNOWN = tuple(
+    f.name
+    for f in dataclasses.fields(ArchiveMember)
+    if f.name not in _FROM_INDEX and f.name != "_raw"
+)
+
+
+def _refuse_field(name: str) -> NoReturn:
+    raise ArchiveyUsageError(
+        f"member.{name} is not known while a ZIP is read from a pipe: the ZIP records it "
+        "in its index, which comes after the last member. Read it when the loop has "
+        "ended, or from members_report().members. To know it in the loop, open the "
+        "ZIP from a file, or pass allow_temp_copy=True to open_pipe()"
+    )
+
+
+def _from_index(name: str) -> Any:
+    def get(self: ArchiveMember) -> NoReturn:
+        _refuse_field(name)
+
+    return property(get, doc="Not known until the ZIP's index has been read.")
+
+
+class PipeMember(ArchiveMember):  # pyrefly: ignore[bad-class-definition]
+    """A ZIP member as its local header gives it. A field the index decides raises
+    ``ArchiveyUsageError`` rather than hold a default, and so does what is worked out
+    from one (``is_file``, ``is_link``).
+
+    ``ArchiveyUsageError`` and not an ``AttributeError``, which ``hasattr()`` and
+    ``getattr()`` with a default would hide. A subclass, so no other member pays for it,
+    with no slots of its own, so a member can change between the two classes.
+    """
+
+    __slots__ = ()
+
+    @classmethod
+    def of(cls, member: ArchiveMember) -> PipeMember:
+        """A copy of ``member`` without the fields the index decides."""
+        new = object.__new__(cls)
+        for name in _KNOWN:
+            setattr(new, name, getattr(member, name))
+        return new
+
+    # The one answer the base class works out from ``extra``, which holds it only once
+    # the index is read.
+    @property
+    @override
+    def is_reparse_point(self) -> bool:
+        _refuse_field("is_reparse_point")
+
+    @override
+    def replace(self, **kwargs: object) -> ArchiveMember:
+        for name in kwargs:
+            if name in _FROM_INDEX:
+                _refuse_field(name)
+            if name not in _KNOWN:
+                raise TypeError(f"ArchiveMember has no field {name!r}")
+        new = PipeMember.of(self)
+        for name, value in kwargs.items():
+            setattr(new, name, value)
+        return new
+
+    @override
+    def __repr__(self) -> str:
+        shown = ", ".join(
+            f"{f.name}={getattr(self, f.name)!r}"
+            for f in dataclasses.fields(self)
+            if f.repr and f.name in _KNOWN
+        )
+        return f"ArchiveMember({shown}, unknown until the ZIP's end: {', '.join(_FROM_INDEX)})"
+
+    @override
+    def __eq__(self, other: object) -> bool:
+        # A member whose type is unknown equals no member whose type is known.
+        if not isinstance(other, PipeMember):
+            return NotImplemented
+        return all(
+            getattr(self, f.name) == getattr(other, f.name)
+            for f in dataclasses.fields(self)
+            if f.compare and f.name in _KNOWN
+        )
+
+    __hash__ = None  # type: ignore[assignment]
+
+    @override
+    def __getstate__(self) -> tuple[dict[str, object] | None, dict[str, object]]:
+        return None, {name: getattr(self, name) for name in _KNOWN}
+
+
+for _name in _FROM_INDEX:
+    setattr(PipeMember, _name, _from_index(_name))
+
+
+# --- A member's data ----------------------------------------------------------------------
+
+
+class _EntryData:
+    """The stored bytes of the member the walk is at, up to their end.
+
+    :meth:`open` gives a stream over them. More than one can be opened while the
+    member's password is being looked for, each from the start: the bytes read are kept
+    until :meth:`settle_start`, and only the last stream opened may be read on.
+    """
+
+    def __init__(self, walk: LocalHeaderWalk, entry: LocalEntry) -> None:
+        self.entry = entry
+        self._source = walk.source
+        self._scan: DescriptorScan | None = walk.scan(entry) if entry.deferred else None
+        self._left = 0 if entry.deferred else entry.header.compressed_size
+        self._ahead = bytearray()
+        self._start: bytearray | None = bytearray()
+        #: The source ended inside the data.
+        self.cut = False
+
+    def open(self) -> BinaryIO:
+        if self._start is None:
+            raise ArchiveyUsageError("A ZIP member's data was opened twice in one pass")
+        self._ahead[:0] = self._start
+        self._start.clear()
+        return cast("BinaryIO", _EntryStream(self))
+
+    def settle_start(self) -> None:
+        """No other stream will be opened: stop keeping what is read."""
+        self._start = None
+
+    def read(self, n: int) -> bytes:
+        """Up to ``n`` bytes, fewer only at the end of the data."""
+        while len(self._ahead) < n:
+            piece = self._next(n - len(self._ahead))
+            if not piece:
+                break
+            self._ahead += piece
+        data = bytes(self._ahead[:n])
+        del self._ahead[:n]
+        if self._start is not None:
+            self._start += data
+        return data
+
+    def _next(self, n: int) -> bytes:
+        try:
+            if self._scan is not None:
+                return self._scan.next_piece()
+            piece = self._source.read(min(n, self._left))
+            self._left -= len(piece)
+            if not piece and self._left:
+                raise TruncatedError(
+                    f"ZIP stream ends inside member #{self.entry.index}'s data "
+                    f"({self._left} bytes short)"
+                )
+            return piece
+        except TruncatedError:
+            self.cut = True
+            raise
+
+    def finish(self) -> LocalHeader:
+        """Move past the rest of the data. Returns the member's header, with the CRC-32
+        and sizes from its data descriptor when they come after the data."""
+        self._ahead.clear()
+        self._start = None
+        while self._next(_READ_CHUNK):
+            pass
+        header = self.entry.header
+        if self._scan is None:
+            return header
+        descriptor = self._scan.descriptor
+        assert descriptor is not None
+        return replace(
+            header,
+            crc=descriptor.crc,
+            compressed_size=descriptor.compressed_size,
+            file_size=descriptor.file_size,
+        )
+
+
+class _EntryStream(ReadOnlyIOStream):
+    """A stream over an :class:`_EntryData`. Closing it leaves the data to the walk."""
+
+    def __init__(self, data: _EntryData) -> None:
+        super().__init__()
+        self._data = data
+
+    @override
+    def read(self, n: int = -1, /) -> bytes:
+        self._checkClosed()
+        if n is not None and n >= 0:
+            return self._data.read(n)
+        parts = []
+        while piece := self._data.read(_READ_CHUNK):
+            parts.append(piece)
+        return b"".join(parts)
+
+
+class _LateCheck(ReadOnlyIOStream):
+    """Decoded data whose CRC-32 and size come after it, checked by the read that finds
+    the end. Owns ``decoded``."""
+
+    def __init__(self, decoded: BinaryIO, data: _EntryData) -> None:
+        # Before anything that can raise, so close() can read it.
+        self._decoded = decoded
+        super().__init__()
+        self._data = data
+        self._crc = 0
+        self._size = 0
+        self._failed: CorruptionError | None = None
+
+    @override
+    def read(self, n: int = -1, /) -> bytes:
+        self._checkClosed()
+        if self._failed is not None:
+            raise CorruptionError(str(self._failed))
+        if n is None:
+            n = -1
+        data = self._decoded.read(n)
+        self._crc = zlib.crc32(data, self._crc)
+        self._size += len(data)
+        if n < 0 or (n and not data):
+            self._check()
+        return data
+
+    def _check(self) -> None:
+        header = self._data.finish()
+        if header.crc == self._crc and not (header.file_size ^ self._size) & 0xFFFFFFFF:
+            return
+        self._failed = CorruptionError(
+            f"ZIP member's data has CRC-32 {self._crc:08x} and {self._size} bytes, and "
+            f"the data descriptor after it says {header.crc:08x} and {header.file_size}"
+        )
+        raise self._failed
+
+    @override
+    def close(self) -> None:
+        if not self.closed:
+            try:
+                self._decoded.close()
+            finally:
+                super().close()
+
+
+# --- The reader -----------------------------------------------------------------------------
+
+
+class ZipPipeReader(ZipReader):
+    """The one pass over a ZIP from a source that cannot seek."""
+
+    _MEMBER_LIST_UPFRONT = False
+    # So of several passwords, the first the member's header accepts is used, and the
+    # end of the data judges it.
+    _REREADS_DATA = False
+
+    @override
+    def _open_index(
+        self, source: ArchiveSource, start_offset: int, end_offset: int | None
+    ) -> None:
+        self._walker = LocalHeaderWalk(cast("BinaryIO", source))
+        self._current: _EntryData | None = None
+        # Each member's header as its data left it, by the header's offset; dropped once
+        # the index has been checked against them.
+        self._headers: dict[int, tuple[ArchiveMember, LocalHeader]] = {}
+        self._end_found: EndRecord | None = None
+        # The bytes after the members, from ``_tail_at``.
+        self._tail = b""
+        self._tail_at = 0
+        # The index has been read and every listed member completed from it.
+        self._settled = False
+        # The caller's own copy of the member the pass is at.
+        self._handed: PipeMember | None = None
+        # This pass hands members to the caller, not to a method of the reader.
+        self._to_caller = False
+        try:
+            if self._walker.source.skip(start_offset) < start_offset:
+                raise TruncatedError(
+                    "ZIP stream ends inside the program in front of the archive"
+                )
+            self._first = self._walker.next_entry()
+        except ArchiveyError as exc:
+            self._stamp_error_context(exc)
+            raise
+
+    # -- the walk ----------------------------------------------------------------------
+
+    @override
+    def _iter_members(self) -> Iterator[ArchiveMember]:
+        entry = self._first
+        while entry is not None:
+            member = self._local_member(entry, entry.index)
+            data = self._current = _EntryData(self._walker, entry)
+            yield member
+            with self._translated_errors(member.name):
+                header = data.finish()
+            self._current = None
+            self._headers[entry.offset] = member, header
+            if entry.deferred:
+                self._set_deferred_fields(
+                    member, header.crc, header.compressed_size, header.file_size
+                )
+            handed, self._handed = self._handed, None
+            if handed is not None:
+                # The caller's object is the listed one from here on. It holds what the
+                # read proved, and gets what came after the data.
+                assert self._listed[-1] is member
+                self._listed[-1] = handed
+                self._headers[entry.offset] = handed, header
+                handed.size = member.size
+                handed.compressed_size = member.compressed_size
+                handed.hashes = member.hashes
+            entry = self._walker.next_entry()
+        self._read_index()
+
+    # -- the index ---------------------------------------------------------------------
+
+    def _read_index(self) -> None:
+        """Read the index, check it against the members handed out, and complete the
+        listed members from it."""
+        self._hold_tail()
+        size = self._tail_at + len(self._tail)
+        found, stopped = locate_end_record(
+            self._read_at, size, members_end=lambda: self._tail_at
+        )
+        if found is None:
+            raise missing_end_record_error(
+                self._read_at,
+                self._tail_at,
+                self._walker.where(),
+                self._tail_at if stopped is None else stopped,
+                file_size=size,
+            ) or CorruptionError(NO_END_RECORD_MSG)
+        try:
+            self._end = self._end_found = read_end_record(self._read_at, size, found)
+        except SpannedPartsError as exc:
+            raise spanned_parts_missing(exc) from None
+        self._refuse_declared_count_over_limit()
+        self._report_zip64_damage()
+        self._report_other_end_record()
+        self._report_end_record_conflicts(self._read_at)
+        walk = self._directory_walk()
+        placed = [
+            (self._matching(entry), entry) for entry in walk
+        ]  # the tail's bound holds these too
+        if len(placed) < len(self._headers):
+            matched = {id(member) for member, _ in placed}
+            left_out = next(
+                member
+                for member, _ in self._headers.values()
+                if id(member) not in matched
+            )
+            raise CorruptionError(
+                f"The ZIP's index leaves out {quoted(left_out.name)}, which was read from the "
+                f"archive before the index arrived. {_COPY_HINT}, by its index"
+            )
+        for member, entry in placed:
+            self._complete(member, entry)
+        # The index's order decides which copy of a name is current; the listing keeps
+        # the order of the data.
+        _apply_last_entry_wins_is_current([member for member, _ in placed])
+        self._report_duplicates()
+        for finding in walk.findings:
+            self._emit_walk_finding(finding)
+        end = self._end
+        after = self._tail[
+            end.eocd_offset + EOCD_SIZE + end.comment_declared - self._tail_at :
+        ]
+        if after.strip(b"\0"):
+            self._emit_trailing_data(len(after) - len(after.lstrip(b"\0")))
+        self._settled = True
+        self._headers = {}
+        self._tail = b""
+
+    def _hold_tail(self) -> None:
+        """Read everything after the members into memory, up to the most an index within
+        the listing limits takes, with room for the end records and their comment."""
+        limits = self._config.listing_limits
+        most = None
+        if limits.max_members is not None and limits.max_metadata_bytes is not None:
+            most = (
+                limits.max_members * CENTRAL_HEADER_SIZE
+                + limits.max_metadata_bytes
+                + 4 * EOCD_SEARCH_WINDOW
+            )
+        source = self._walker.source
+        self._tail_at = source.offset
+        tail = bytearray()
+        while piece := source.read(_READ_CHUNK):
+            tail += piece
+            if most is not None and len(tail) > most:
+                raise ResourceLimitError(
+                    f"More than {most} bytes follow the ZIP's last member, which is more "
+                    "than an index within ListingLimits.max_members and "
+                    "max_metadata_bytes takes"
+                )
+        self._tail = bytes(tail)
+
+    @override
+    def _read_at(self, offset: int, n: int) -> bytes:
+        """The bytes after the members, by their offset in the stream. The ones before
+        are gone, and read as zeros, which hold no ZIP record."""
+        at = offset - self._tail_at
+        if at >= 0:
+            return self._tail[at : at + n]
+        gone = min(-at, n)
+        return bytes(gone) + self._tail[: n - gone]
+
+    @override
+    def _directory_walk(self) -> CentralDirectoryWalk:
+        headers = self._headers
+
+        def name_at(offset: int) -> bytes | None:
+            found = headers.get(offset)
+            return None if found is None else found[1].name
+
+        def data_start_at(offset: int) -> int | None:
+            found = headers.get(offset)
+            return None if found is None else found[1].data_start
+
+        return CentralDirectoryWalk(
+            self._read_at,
+            self._end,
+            local_name_at=name_at,
+            local_data_start_at=data_start_at,
+            stored_header_at=self._stored_header_at,
+        )
+
+    def _matching(self, entry: CentralEntry) -> ArchiveMember:
+        """The member handed out for the index's ``entry``, once they agree."""
+        found = self._headers.get(entry.header_offset)
+        if found is None:
+            raise CorruptionError(
+                f"The ZIP's index places {self._entry_name(entry)} at offset "
+                f"{entry.header_offset}, where no member was read. {_COPY_HINT}, by its "
+                "index"
+            )
+        member, local = found
+        differ = [
+            what
+            for what, same in (
+                ("name", local.name == entry.name),
+                ("method", local.method == entry.method),
+                (
+                    "CRC-32",
+                    local.crc == entry.crc
+                    or _local_crc_stands_in(entry, local.flags, local.crc),
+                ),
+                # A descriptor may hold the low 32 bits alone.
+                ("size", not (local.file_size ^ entry.file_size) & 0xFFFFFFFF),
+                (
+                    "compressed size",
+                    not (local.compressed_size ^ entry.compressed_size) & 0xFFFFFFFF,
+                ),
+            )
+            if not same
+        ]
+        if differ:
+            raise CorruptionError(
+                f"The ZIP's index gives {quoted(member.name)} another {' and '.join(differ)} "
+                f"than it was read with. {_COPY_HINT}, by its index"
+            )
+        return member
+
+    def _entry_name(self, entry: CentralEntry) -> str:
+        return repr(entry.name.decode("utf-8", "backslashreplace"))
+
+    @override
+    def _local_crc_for(self, entry: CentralEntry) -> int | None:
+        _, local = self._headers[entry.header_offset]
+        return (
+            local.crc if _local_crc_stands_in(entry, local.flags, local.crc) else None
+        )
+
+    def _complete(self, member: ArchiveMember, entry: CentralEntry) -> None:
+        """Give the listed ``member`` everything the seekable reader takes from ``entry``.
+        In place: the listing holds it, and the caller may."""
+        member.__class__ = ArchiveMember
+        fresh = self._to_member(entry, member.member_id)
+        for f in dataclasses.fields(ArchiveMember):
+            if f.name[0] != "_":
+                setattr(member, f.name, getattr(fresh, f.name))
+        member._raw = fresh._raw
+        member._size_unread = fresh._size_unread
+        member._diagnostics += fresh._diagnostics
+        # The target was the member's data, which the caller has had.
+        member._link_target_unread = member.type is MemberType.SYMLINK
+
+    @override
+    def _earlier_same_name(self, member: ArchiveMember) -> ArchiveMember | None:
+        # What a duplicate is reported by, the two types, comes with the index
+        # (``_report_duplicates``).
+        return None
+
+    def _report_duplicates(self) -> None:
+        seen: dict[str, ArchiveMember] = {}
+        for member in self._listed:
+            key = member.name.removesuffix("/")
+            earlier = seen.get(key)
+            if earlier is not None and not (earlier.is_dir and member.is_dir):
+                self._emit_presentation_shapes(member, earlier, False)
+            seen[key] = member
+
+    @override
+    def _finalize_links(
+        self, *, error: ArchiveyError | None, child_scope: bool
+    ) -> None:
+        """Nothing to resolve: a ZIP's links are symlinks, whose targets are data the pass
+        has gone past. They stay unread, as with ``read_link_targets=False``."""
+
+    @override
+    def _mark_superseded(self) -> None:
+        if self._settled:
+            super()._mark_superseded()
+            return
+        # The index did not arrive, or contradicts what was read. What it decides stays
+        # unknown, on the members the caller was not given too.
+        for member in self._listed:
+            member.__class__ = PipeMember
+
+    # -- what the caller gets ----------------------------------------------------------
+
+    def _hand_out(self, member: ArchiveMember) -> PipeMember:
+        handed = self._handed = PipeMember.of(member)
+        return handed
+
+    @override
+    def _stream_members(
+        self,
+        members: MemberSelectorArg,
+        copies: FileCopyPass,
+        *,
+        hold_to_ratio: bool = False,
+        parent: Any = None,
+    ) -> Any:
+        # Only ``verify_all()`` runs a pass under one of its own; it reads the data by
+        # the reader's members and hands none of them out before the index is read.
+        self._to_caller = parent is None
+        return super()._stream_members(
+            members, copies, hold_to_ratio=hold_to_ratio, parent=parent
+        )
+
+    @override
+    def _iter_with_data(
+        self, copies: FileCopyPass = DEFAULT_FILE_COPY_PASS
+    ) -> Iterator[tuple[ArchiveMember, ArchiveStreamImpl | None]]:
+        # Closed with this one, and not when the collector finds it (PyPy).
+        with closing(cast("Generator[Any]", super()._iter_with_data(copies))) as pairs:
+            for member, stream in pairs:
+                yield (self._hand_out(member) if self._to_caller else member), stream
+
+    @override
+    def _iter_pass(self) -> Generator[ArchiveMember, None, None]:
+        with closing(super()._iter_pass()) as members:
+            for member in members:
+                yield self._hand_out(member)
+
+    @override
+    def extract_all(self, *args: Any, **kwargs: Any) -> ExtractionReport:
+        raise StreamNotSeekableError(
+            "extract_all() cannot extract a ZIP from a pipe: which members are links, and "
+            f"their permissions, are in the index at the ZIP's end. {_COPY_HINT}",
+            source_format=ArchiveFormat.ZIP,
+            archive_name=self._archive_name,
+        )
+
+    # -- a member's data ---------------------------------------------------------------
+
+    @override
+    def _raw_member_stream(self, loc: _ZipLocator, member: ArchiveMember) -> BinaryIO:
+        data = self._current
+        if data is None or data.entry.offset != loc.header_offset:
+            raise ArchiveyUsageError("The pass has moved past this ZIP member's data")
+        return data.open()
+
+    @override
+    def _open_member(self, member: ArchiveMember) -> MemberStreamParts:
+        parts = super()._open_member(member)
+        if self._current is not None:
+            self._current.settle_start()
+        return parts
+
+    @override
+    def _with_local_method(
+        self, loc: _ZipLocator, member: ArchiveMember
+    ) -> _ZipLocator:
+        # ``loc`` is the local header's. With the sizes still to come, the decrypt
+        # stages read to where the data ends.
+        if not self._is_late(loc):
+            return loc
+        method = loc.method if loc.aes is None else loc.aes.actual_method
+        if method in _NEEDS_SIZE or loc.method == _WINZIP_AES_METHOD:
+            what = "WinZip AES" if loc.aes is not None else f"method {method}"
+            raise UnsupportedFeatureError(
+                f"This ZIP member uses {what} and records its size after its data, "
+                f"which a pipe cannot read. {_COPY_HINT}",
+                archive_name=self._archive_name,
+                member_name=member.name,
+                source_format=ArchiveFormat.ZIP,
+            )
+        return replace(loc, compressed_size=_UNKNOWN_LENGTH)
+
+    def _is_late(self, loc: _ZipLocator) -> bool:
+        data = self._current
+        return data is not None and data.entry.deferred
+
+    @override
+    def _speculative_small_member(
+        self, loc: _ZipLocator, member: ArchiveMember
+    ) -> MemberStreamParts | None:
+        return None  # reads the data twice
+
+    @override
+    def _payload_is_complete(self, loc: _ZipLocator, member: ArchiveMember) -> bool:
+        return self._current is not None and not self._current.cut
+
+    @override
+    def _decode_body(self, loc: _ZipLocator, *args: Any, **kwargs: Any) -> Any:
+        # Every encrypted member decodes here. The check sits below the reader's own
+        # translation, so a mismatch reads as a password that may be wrong.
+        decoded = super()._decode_body(loc, *args, **kwargs)
+        if self._is_late(loc):
+            assert self._current is not None
+            return _LateCheck(cast("BinaryIO", decoded), self._current)
+        return decoded
+
+    @override
+    def _verified_member_parts(
+        self, decoded: BinaryIO, member: ArchiveMember, **kwargs: Any
+    ) -> MemberStreamParts:
+        data = self._current
+        if data is None or not data.entry.deferred:
+            return super()._verified_member_parts(decoded, member, **kwargs)
+        return self._member_parts(
+            cast("BinaryIO", _LateCheck(decoded, data)),
+            member.name,
+            verify_member=member,
+            checks_content=True,
+            **kwargs,
+        )
+
+    # -- the archive -------------------------------------------------------------------
+
+    @override
+    def _archive_comment(self) -> str | None:
+        """``None`` until the index has been read, then the comment."""
+        end = self._end_found
+        return (
+            self._decode_unflagged_comment(end.comment)
+            if end is not None and end.comment
+            else None
+        )
+
+    @override
+    def _known_member_count(self) -> int | None:
+        return len(self._listed) if self._settled else None
+
+    @override
+    def _cost_receipt(self) -> CostReceipt:
+        return _ZIP_PIPE_COST
+
+    @override
+    def _get_archive_info(self) -> ArchiveInfo:
+        return replace(super()._get_archive_info(), cost=_ZIP_PIPE_COST)

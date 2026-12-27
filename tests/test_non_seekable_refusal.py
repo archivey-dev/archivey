@@ -16,7 +16,6 @@ from __future__ import annotations
 
 import io
 import tarfile
-import zipfile
 from pathlib import Path
 
 import pytest
@@ -40,8 +39,6 @@ _FIXTURES = Path(__file__).parent / "fixtures"
 
 # Trailing index or offset-addressed: no forward-only pass exists for these.
 _NEEDS_SEEK = (
-    # Its directory, at the end, can change what the headers before it said.
-    ArchiveFormat.ZIP,
     # All its headers are read first, then the data they stand between.
     ArchiveFormat.RAR,
     ArchiveFormat("iso"),
@@ -56,6 +53,7 @@ _NEEDS_SEEK = (
 # skip through _skip_unless_registered rather than being left out of the list.
 _READS_FORWARD = (
     ArchiveFormat.TAR,
+    ArchiveFormat.ZIP,
     ArchiveFormat.TAR_GZ,
     ArchiveFormat.GZ,
     ArchiveFormat.BZ2,
@@ -118,51 +116,29 @@ def _proposes_only_the_copy(message: str) -> bool:
     )
 
 
-def _zip_bytes() -> bytes:
-    buffer = io.BytesIO()
-    with zipfile.ZipFile(buffer, "w") as zf:
-        zf.writestr("a.txt", b"hello")
-    return buffer.getvalue()
+_RAR = _FIXTURES / "damaged_member" / "rar5_stored.rar"
 
 
-_ZIP_AND_RAR = pytest.mark.parametrize(
-    ("fmt", "data"),
-    [
-        pytest.param(ArchiveFormat.ZIP, _zip_bytes(), id="zip"),
-        pytest.param(
-            ArchiveFormat.RAR,
-            (_FIXTURES / "damaged_member" / "rar5_stored.rar").read_bytes(),
-            id="rar",
-        ),
-    ],
-)
-
-
-@_ZIP_AND_RAR
 @pytest.mark.parametrize("explicit", [False, True], ids=["detected", "format="])
-def test_open_pipe_refuses_zip_and_rar_and_says_to_copy(
-    fmt: ArchiveFormat, data: bytes, explicit: bool
-) -> None:
+def test_open_pipe_refuses_rar_and_says_to_copy(explicit: bool) -> None:
     """The error of a real archive on a pipe names the way out: copy it, open that."""
     with pytest.raises(StreamNotSeekableError) as excinfo:
-        open_pipe(NonSeekableBytesIO(data), format=fmt if explicit else None)
+        open_pipe(
+            NonSeekableBytesIO(_RAR.read_bytes()),
+            format=ArchiveFormat.RAR if explicit else None,
+        )
     message = str(excinfo.value)
     assert "to a file or a BytesIO" in message
     assert _proposes_only_the_copy(message)
-    assert excinfo.value.source_format is fmt
+    assert excinfo.value.source_format is ArchiveFormat.RAR
 
 
-@_ZIP_AND_RAR
-def test_open_pipe_refuses_a_zip_or_rar_that_could_seek(
-    fmt: ArchiveFormat, data: bytes, tmp_path: Path
-) -> None:
+def test_open_pipe_refuses_a_rar_that_could_seek() -> None:
     """A file can seek, so nothing has to be copied: ``open_archive()`` reads it."""
-    path = tmp_path / "archive"
-    path.write_bytes(data)
     with pytest.raises(StreamNotSeekableError, match=r"open_archive\(\)") as excinfo:
-        open_pipe(path)
-    assert excinfo.value.source_format is fmt
-    with open_archive(path) as reader:
+        open_pipe(_RAR)
+    assert excinfo.value.source_format is ArchiveFormat.RAR
+    with open_archive(_RAR) as reader:
         assert reader.members()
 
 

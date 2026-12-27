@@ -1,6 +1,7 @@
 """The temporary copy behind ``open_pipe(allow_temp_copy=True)``.
 
-A format whose reader must seek (ZIP, RAR, 7z, ISO) cannot be read from a pipe. When the
+A format whose reader must seek (RAR, 7z, ISO) cannot be read from a pipe, and a ZIP can
+only with fields that are unknown until its end. When the
 caller allows it, :func:`copy_to_temporary_file` writes the rest of the pipe to a file,
 and the open goes on over that file as over any path.
 """

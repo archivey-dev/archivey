@@ -1,0 +1,574 @@
+"""``open_pipe()`` on a ZIP: members are read as they arrive, and what only the index at
+the end says raises until then."""
+
+from __future__ import annotations
+
+import copy
+import dataclasses
+import io
+import pickle
+import struct
+import zipfile
+import zlib
+from collections.abc import Callable
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+import archivey
+from archivey import (
+    ArchiveMember,
+    ArchiveyConfig,
+    ArchiveyUsageError,
+    CorruptionError,
+    DiagnosticCode,
+    EncryptionError,
+    MemberType,
+    ResourceLimitError,
+    TruncatedError,
+    UnsupportedFeatureError,
+)
+from archivey.config import ListingLimits
+from archivey.cost import StreamCapability
+from archivey.exceptions import StreamNotSeekableError
+from archivey.internal.backends.zip.pipe_reader import _FROM_INDEX
+from archivey.types import Verification
+from tests.conftest import requires
+from tests.streams_util import NonSeekableBytesIO
+from tests.zip_aes_fixture import build_aes_zip
+from tests.zip_descriptors import with_data_descriptor, without_descriptor_signatures
+from tests.zipcrypto import (
+    bit3_stored_zipcrypto,
+    build_stored_zipcrypto_zip,
+    build_zipcrypto_zip,
+    find_check_byte_collision,
+)
+
+METHODS = [
+    pytest.param(zipfile.ZIP_STORED, id="stored"),
+    pytest.param(zipfile.ZIP_DEFLATED, id="deflate"),
+    pytest.param(zipfile.ZIP_BZIP2, id="bzip2"),
+    pytest.param(zipfile.ZIP_LZMA, id="lzma"),
+]
+LONG = bytes(range(256)) * 1000
+
+
+def _entry(name: str, mode: int, **fields: Any) -> zipfile.ZipInfo:
+    info = zipfile.ZipInfo(name, date_time=(2026, 1, 2, 3, 4, 6))
+    info.create_system = 3
+    info.external_attr = mode << 16
+    for field, value in fields.items():
+        setattr(info, field, value)
+    return info
+
+
+class _PipeOut(io.RawIOBase):
+    """Cannot seek, so ``zipfile`` writes each member's sizes after its data."""
+
+    def __init__(self, out: io.BytesIO) -> None:
+        super().__init__()
+        self._out = out
+
+    def writable(self) -> bool:
+        return True
+
+    def write(self, data: Any, /) -> int:
+        return self._out.write(data)
+
+
+def _zip(
+    method: int = zipfile.ZIP_DEFLATED, *, late: bool = False, comment: bytes = b""
+) -> bytes:
+    """A folder, files, a symlink and a comment. ``late``: sizes after the data."""
+    out = io.BytesIO()
+    with zipfile.ZipFile(_PipeOut(out) if late else out, "w", method) as archive:
+        archive.writestr(_entry("dir/", 0o040755), b"")
+        for name, mode, data in (
+            ("dir/a.txt", 0o100640, b"hello\n" * 50),
+            ("dir/long.bin", 0o100755, LONG),
+            ("empty", 0o100644, b""),
+        ):
+            about = b"about " + name.encode()
+            info = _entry(name, mode, compress_type=method, comment=about)
+            archive.writestr(info, data)
+        archive.writestr(_entry("link", 0o120777), b"dir/a.txt")
+        archive.comment = comment
+    return out.getvalue()
+
+
+def _read(archive: archivey.ArchiveReader) -> list[tuple[str, bytes | None]]:
+    return [
+        (member.name, None if stream is None else stream.read())
+        for member, stream in archive.stream_members()
+    ]
+
+
+def _open_pipe(data: bytes, **kwargs: Any) -> archivey.ArchiveReader:
+    return archivey.open_pipe(NonSeekableBytesIO(data), **kwargs)
+
+
+def _fields(member: ArchiveMember) -> dict[str, object]:
+    return {
+        field.name: getattr(member, field.name)
+        for field in dataclasses.fields(member)
+        if field.name[0] != "_"
+        # The link's target is its data, which the pass has gone past.
+        and field.name not in ("link_target", "link_target_member")
+    }
+
+
+# --- The same archive, read as a file and from a pipe --------------------------------
+
+
+@pytest.mark.parametrize("late", [False, True], ids=["sized", "late"])
+@pytest.mark.parametrize("method", METHODS)
+def test_the_loop_and_the_final_list_match_the_file_read(
+    method: int, late: bool
+) -> None:
+    data = _zip(method, late=late, comment=b"the comment")
+    with archivey.open_archive(io.BytesIO(data)) as archive:
+        listed = [_fields(member) for member in archive.members()]
+        contents = [
+            (m.name, archive.read(m) if m.is_file else None) for m in archive.members()
+        ]
+        info = archive.info
+    with _open_pipe(data) as archive:
+        assert archive.info.comment is None
+        assert archive.cost.stream_capability is StreamCapability.FORWARD_ONLY
+        read = _read(archive)
+        report = archive.members_report()
+        assert archive.info.comment == info.comment == "the comment"
+    assert report.error is None
+    assert [_fields(member) for member in report.members] == listed
+    # A symlink's data is its target, handed out like any member's.
+    by_name = dict(read)
+    assert by_name.pop("link") == b"dir/a.txt"
+    assert by_name.pop("dir/") in (None, b"")
+    assert by_name == {
+        name: content for name, content in contents if name not in ("link", "dir/")
+    }
+
+
+def test_descriptors_without_a_signature() -> None:
+    data = without_descriptor_signatures(_zip(late=True))
+    with _open_pipe(data) as archive:
+        assert dict(_read(archive))["dir/long.bin"] == LONG
+
+
+def test_a_program_in_front_of_the_archive_is_skipped() -> None:
+    with _open_pipe(b"MZ" + bytes(5000) + _zip()) as archive:
+        assert dict(_read(archive))["dir/long.bin"] == LONG
+        assert archive.members_report().error is None
+
+
+def test_an_archive_with_no_members() -> None:
+    out = io.BytesIO()
+    zipfile.ZipFile(out, "w").close()
+    with _open_pipe(out.getvalue()) as archive:
+        assert _read(archive) == []
+        assert archive.members_report().members == ()
+
+
+def test_zip64_sizes_after_the_data() -> None:
+    out = io.BytesIO()
+    with (
+        zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED) as archive,
+        archive.open(_entry("big", 0o100644), "w", force_zip64=True) as stream,
+    ):
+        stream.write(LONG)
+    with _open_pipe(out.getvalue()) as archive:
+        assert _read(archive) == [("big", LONG)]
+        (member,) = archive.members_report().members
+    assert member.size == len(LONG)
+
+
+@pytest.mark.parametrize("late", [False, True], ids=["sized", "late"])
+def test_unread_and_partly_read_members_do_not_lose_the_next(late: bool) -> None:
+    names = []
+    with _open_pipe(_zip(late=late)) as archive:
+        for member, stream in archive.stream_members():
+            names.append(member.name)
+            if member.name == "dir/long.bin":
+                assert stream is not None
+                assert stream.read(10) == LONG[:10]
+        assert archive.members_report().error is None
+    assert names == ["dir/", "dir/a.txt", "dir/long.bin", "empty", "link"]
+
+
+def test_a_break_still_leaves_the_full_list() -> None:
+    with _open_pipe(_zip(late=True)) as archive:
+        for _ in archive.stream_members():
+            break
+        report = archive.members_report()
+    assert report.error is None
+    assert [member.type for member in report.members] == [
+        MemberType.DIRECTORY,
+        MemberType.FILE,
+        MemberType.FILE,
+        MemberType.FILE,
+        MemberType.SYMLINK,
+    ]
+
+
+def test_the_loops_members_are_completed_when_it_ends() -> None:
+    """What the docs tell a caller to do: sort out the links after the loop."""
+    with _open_pipe(_zip()) as archive:
+        kept = [member for member, _ in archive.stream_members()]
+        assert [member.is_link for member in kept] == [False] * 4 + [True]
+        listed = archive.members_report().members
+    assert all(a is b for a, b in zip(kept, listed, strict=True))
+    assert all(type(member) is ArchiveMember for member in kept)
+
+
+# --- What is unknown raises -----------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "name",
+    [*_FROM_INDEX, "is_file", "is_dir", "is_link", "is_other", "is_reparse_point"],
+)
+@pytest.mark.parametrize("loop", ["stream_members", "iter"])
+def test_a_field_the_index_decides_raises_in_the_loop(name: str, loop: str) -> None:
+    with _open_pipe(_zip()) as archive:
+        members = (
+            iter(archive)
+            if loop == "iter"
+            else (member for member, _ in archive.stream_members())
+        )
+        for member in members:
+            with pytest.raises(ArchiveyUsageError, match=r"members_report\(\)"):
+                getattr(member, name)
+            with pytest.raises(ArchiveyUsageError):  # not hidden as a missing field
+                hasattr(member, name)
+        getattr(member, name)
+
+
+def test_what_the_local_header_says_is_there_in_the_loop() -> None:
+    with _open_pipe(_zip()) as archive:
+        for member, stream in archive.stream_members():
+            if member.name == "dir/a.txt":
+                assert (member.size, member.modified.year) == (300, 2026)  # type: ignore[union-attr]
+                assert member.hashes
+                assert stream is not None and stream.read() == b"hello\n" * 50
+                assert member.verified is Verification.CHECKSUM
+
+
+def test_late_sizes_reach_the_callers_member_once_the_pass_moves_on() -> None:
+    seen = []
+    with _open_pipe(_zip(late=True)) as archive:
+        for member, _ in archive.stream_members():
+            seen.append((member, member.size))
+    long, size_in_the_loop = seen[2]
+    assert size_in_the_loop is None
+    assert long.size == len(LONG)
+
+
+def test_a_predicate_on_the_type_raises_and_one_on_the_name_works() -> None:
+    with (
+        _open_pipe(_zip()) as archive,
+        pytest.raises(ArchiveyUsageError, match=r"member\.type is not known"),
+    ):
+        list(archive.stream_members(lambda member: member.is_file))
+    with _open_pipe(_zip()) as archive:
+        got = [m.name for m, _ in archive.stream_members(lambda m: "a" in m.name)]
+    assert got == ["dir/a.txt"]
+
+
+def test_the_loops_member_prints_copies_and_compares() -> None:
+    with _open_pipe(_zip()) as archive:
+        kept = [
+            (member, copy.copy(member), member.replace(name=member.name))
+            for member, _ in archive.stream_members()
+        ]
+    (final, first, same), (_, second, _) = kept[:2]
+    assert "name='dir/'" in repr(first)
+    assert "unknown until the ZIP's end: type, mode" in repr(first)
+    assert first == same == copy.copy(first) == pickle.loads(pickle.dumps(first))
+    assert first != second
+    assert first != final
+    renamed = first.replace(name="x")
+    assert (renamed.name, first.name) == ("x", "dir/")
+    with pytest.raises(ArchiveyUsageError):
+        renamed.type  # noqa: B018
+    with pytest.raises(ArchiveyUsageError, match=r"member\.mode"):
+        first.replace(mode=0o644)
+    with pytest.raises(TypeError, match="nope"):
+        first.replace(nope=1)
+
+
+def test_extract_all_is_refused_and_a_copy_extracts(tmp_path: Path) -> None:
+    with (
+        _open_pipe(_zip()) as archive,
+        pytest.raises(StreamNotSeekableError, match="allow_temp_copy=True"),
+    ):
+        archive.extract_all(tmp_path / "out")
+    assert not (tmp_path / "out").exists()
+    with _open_pipe(_zip(), allow_temp_copy=True) as archive:
+        archive.extract_all(tmp_path / "out")
+    assert (tmp_path / "out/dir/long.bin").read_bytes() == LONG
+
+
+def test_members_of_a_copy_are_complete_in_the_loop() -> None:
+    with _open_pipe(_zip(), allow_temp_copy=True) as archive:
+        types = [member.type for member, _ in archive.stream_members()]
+    assert types[0] is MemberType.DIRECTORY
+    assert types[-1] is MemberType.SYMLINK
+
+
+def test_verify_all_reports_members_in_full() -> None:
+    data = bytearray(_zip(zipfile.ZIP_STORED))
+    data[data.index(b"hello")] ^= 1
+    with _open_pipe(bytes(data)) as archive:
+        report = archive.verify_all()
+    ((member, error),) = report.failures
+    assert (member.name, member.is_file) == ("dir/a.txt", True)
+    assert isinstance(error, CorruptionError)
+
+    with _open_pipe(bytes(data[:-10])) as archive:  # its index ends early
+        report = archive.verify_all()
+    assert report.structure_error is not None
+    ((member, _),) = report.failures
+    with pytest.raises(ArchiveyUsageError):
+        member.type  # noqa: B018
+
+
+# --- Damage -----------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("late", [False, True], ids=["sized", "late"])
+@pytest.mark.parametrize("method", METHODS)
+def test_a_damaged_member_fails_alone(method: int, late: bool) -> None:
+    data = bytearray(_zip(method, late=late))
+    at = data.index(b"dir/long.bin")
+    data[at + 200] ^= 0xFF
+    failed, good = [], []
+    with _open_pipe(bytes(data)) as archive:
+        for member, stream in archive.stream_members():
+            assert stream is not None or member.name == "dir/"
+            try:
+                content = None if stream is None else stream.read()
+            except CorruptionError:
+                failed.append(member.name)
+            else:
+                good.append((member.name, content))
+        assert archive.members_report().error is None
+    assert failed == ["dir/long.bin"]
+    assert [name for name, _ in good] == ["dir/", "dir/a.txt", "empty", "link"]
+
+
+def test_a_failed_late_check_fails_again() -> None:
+    data = bytearray(_zip(zipfile.ZIP_STORED, late=True))
+    data[data.index(b"hello")] ^= 1
+    with _open_pipe(bytes(data)) as archive:
+        for member, stream in archive.stream_members():
+            if member.name == "dir/a.txt":
+                assert stream is not None
+                for _ in range(2):
+                    with pytest.raises(CorruptionError):
+                        stream.read()
+
+
+@pytest.mark.parametrize("late", [False, True], ids=["sized", "late"])
+def test_a_stream_that_ends_early_is_truncated(late: bool) -> None:
+    data = _zip(zipfile.ZIP_STORED, late=late)
+    with _open_pipe(data[: data.index(b"dir/long.bin") + 5000]) as archive:
+        with pytest.raises(TruncatedError):
+            _read(archive)
+        report = archive.members_report()
+    assert isinstance(report.error, TruncatedError)
+    # Unknown stays unknown when the index never came.
+    with pytest.raises(ArchiveyUsageError):
+        report.members[0].type  # noqa: B018
+
+
+def _index_at(data: bytes) -> int:
+    return data.index(b"PK\x01\x02")
+
+
+def _index_names_another(data: bytes) -> bytes:
+    at = data.index(b"dir/a.txt", _index_at(data))
+    return data[:at] + b"dir/b.txt" + data[at + 9 :]
+
+
+def _index_says_another_crc(data: bytes) -> bytes:
+    at = data.index(b"dir/a.txt", _index_at(data)) - 46 + 16
+    return data[:at] + bytes([data[at] ^ 1]) + data[at + 1 :]
+
+
+def _index_leaves_out_the_first(data: bytes) -> bytes:
+    at = _index_at(data)
+    second = data.index(b"PK\x01\x02", at + 4)
+    end = data.rindex(b"PK\x05\x06")
+    record = bytearray(data[end:])
+    count, _, size = struct.unpack_from("<HHI", record, 8)
+    struct.pack_into("<HHI", record, 8, count - 1, count - 1, size - (second - at))
+    return data[:at] + data[second:end] + bytes(record)
+
+
+def _index_points_elsewhere(data: bytes) -> bytes:
+    at = data.index(b"dir/a.txt", _index_at(data)) - 46 + 42
+    (offset,) = struct.unpack_from("<I", data, at)
+    return data[:at] + struct.pack("<I", offset + 1) + data[at + 4 :]
+
+
+@pytest.mark.parametrize(
+    ("change", "message"),
+    [
+        pytest.param(_index_names_another, "another name", id="name"),
+        pytest.param(_index_says_another_crc, "another CRC-32", id="crc"),
+        pytest.param(_index_leaves_out_the_first, "leaves out 'dir/'", id="left-out"),
+        pytest.param(_index_points_elsewhere, "no member was read", id="offset"),
+        pytest.param(lambda data: data[:-22], None, id="no-end-record"),
+        pytest.param(lambda data: data[: _index_at(data)], None, id="no-index"),
+    ],
+)
+def test_an_index_that_does_not_fit_the_members_fails_the_pass(
+    change: Callable[[bytes], bytes], message: str | None
+) -> None:
+    names = []
+    with _open_pipe(change(_zip())) as archive:
+        with pytest.raises(CorruptionError, match=message):
+            for member, stream in archive.stream_members():
+                names.append(member.name)
+        report = archive.members_report()
+    assert len(names) == 5
+    assert isinstance(report.error, CorruptionError)
+    assert [member.name for member in report.members] == names
+    for member in report.members:
+        with pytest.raises(ArchiveyUsageError):
+            member.type  # noqa: B018
+
+
+def test_a_repeated_name_is_reported_and_its_last_copy_is_current() -> None:
+    out = io.BytesIO()
+    with zipfile.ZipFile(out, "w") as archive:
+        archive.writestr("a", b"old")
+        with pytest.warns(UserWarning, match="Duplicate name"):
+            archive.writestr("a", b"new")
+    with _open_pipe(out.getvalue()) as archive:
+        assert _read(archive) == [("a", b"old"), ("a", b"new")]
+        report = archive.members_report()
+        assert [member.is_current for member in report.members] == [False, True]
+        codes = archive.diagnostics.counts
+    assert codes.get(DiagnosticCode.MEMBER_NAME_DUPLICATE) == 1
+
+
+# --- Limits -----------------------------------------------------------------------------
+
+
+def test_max_members_is_counted_as_they_arrive() -> None:
+    config = ArchiveyConfig(listing_limits=ListingLimits(max_members=3))
+    names = []
+    with (
+        _open_pipe(_zip(), config=config) as archive,
+        pytest.raises(ResourceLimitError, match="max_members"),
+    ):
+        for member, _ in archive.stream_members():
+            names.append(member.name)
+    assert len(names) == 3
+
+
+def test_bytes_after_the_members_are_held_up_to_the_listing_limits() -> None:
+    config = ArchiveyConfig(
+        listing_limits=ListingLimits(max_members=10, max_metadata_bytes=10_000)
+    )
+    with (
+        _open_pipe(_zip() + bytes(2_000_000), config=config) as archive,
+        pytest.raises(ResourceLimitError, match="follow the ZIP's last member"),
+    ):
+        _read(archive)
+
+
+# --- Passwords --------------------------------------------------------------------------
+
+_AES = requires("cryptography")
+_TEXT = b"secret text " * 40
+_ENCRYPTED = [
+    pytest.param(
+        lambda: build_zipcrypto_zip(b"right", b"a.txt", _TEXT), id="zipcrypto"
+    ),
+    pytest.param(lambda: bit3_stored_zipcrypto(b"right", _TEXT), id="zipcrypto-late"),
+    pytest.param(
+        lambda: build_aes_zip([(b"a.txt", _TEXT)], password=b"right"),
+        id="aes",
+        marks=_AES,
+    ),
+    pytest.param(
+        lambda: build_aes_zip([(b"a.txt", _TEXT)], password=b"right", method=0),
+        id="aes-stored",
+        marks=_AES,
+    ),
+]
+
+
+@pytest.mark.parametrize("build", _ENCRYPTED)
+@pytest.mark.parametrize(
+    "password",
+    [
+        pytest.param(b"right", id="one"),
+        pytest.param([b"wrong", b"right"], id="several"),
+        pytest.param(lambda request: b"right", id="provider"),
+    ],
+)
+def test_an_encrypted_member_reads_with_its_password(
+    build: Callable[[], bytes], password: Any
+) -> None:
+    with _open_pipe(build(), password=password) as archive:
+        assert _read(archive) == [("a.txt", _TEXT)]
+        report = archive.members_report()
+    assert report.error is None
+    assert report.members[0].is_encrypted
+
+
+@pytest.mark.parametrize("build", _ENCRYPTED)
+@pytest.mark.parametrize("password", [None, b"wrong"], ids=["none", "wrong"])
+def test_without_the_password_the_member_fails_and_the_list_is_whole(
+    build: Callable[[], bytes], password: bytes | None
+) -> None:
+    with _open_pipe(build(), password=password) as archive:
+        for _, stream in archive.stream_members():
+            assert stream is not None
+            with pytest.raises(EncryptionError):
+                stream.read()
+        report = archive.members_report()
+    assert report.error is None
+    assert report.members[0].is_file
+
+
+def test_of_several_passwords_the_first_the_header_accepts_is_used() -> None:
+    """The data cannot be read again to try the next one, so the read fails."""
+    data = build_stored_zipcrypto_zip([(b"right", b"a.txt", _TEXT)])
+    collider = find_check_byte_collision(data, "a.txt", b"right")
+    with _open_pipe(data, password=[collider, b"right"]) as archive:
+        for _, stream in archive.stream_members():
+            assert stream is not None
+            with pytest.raises((EncryptionError, CorruptionError)):
+                stream.read()
+        assert archive.members_report().error is None
+
+
+@_AES
+def test_aes_with_sizes_after_the_data_is_refused_when_read() -> None:
+    data = with_data_descriptor(
+        build_aes_zip([(b"a.txt", _TEXT)], password=b"right", vendor_version=1)
+    )
+    with _open_pipe(data, password=b"right") as archive:
+        for _, stream in archive.stream_members():
+            assert stream is not None
+            with pytest.raises(UnsupportedFeatureError, match="allow_temp_copy=True"):
+                stream.read()
+
+
+def test_the_check_after_the_data_uses_the_descriptor() -> None:
+    """A descriptor that disagrees with the data fails the read, however it is read."""
+    data = bytearray(_zip(late=True))
+    crc = zlib.crc32(LONG).to_bytes(4, "little")
+    at = data.index(b"PK\x07\x08" + crc)
+    data[at + 4] ^= 1
+    with _open_pipe(bytes(data)) as archive, pytest.raises(CorruptionError):
+        for member, stream in archive.stream_members():
+            if member.name == "dir/long.bin":
+                assert stream is not None
+                while stream.read(1000):
+                    pass

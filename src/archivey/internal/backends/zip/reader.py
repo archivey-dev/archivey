@@ -927,6 +927,8 @@ class ZipReader(BaseArchiveReader):
 
     _MEMBER_LIST_UPFRONT = True
     _LINK_TARGETS_IN_DATA = True
+    # A member's data can be read more than once, to tell several passwords apart.
+    _REREADS_DATA = True
     # Where the archive starts in the source, set at open: nonzero behind a stub
     # whose ZIP offsets count from the archive's start (``_region``). Range hints and
     # the offsets a message names count from the source's start (``_at``).
@@ -4490,7 +4492,7 @@ class ZipReader(BaseArchiveReader):
         def payload_complete() -> bool:
             return self._payload_is_complete(loc, member)
 
-        if not self._passwords.is_ambiguous():
+        if not self._REREADS_DATA or not self._passwords.is_ambiguous():
             return self._open_encrypted_unconfirmed(
                 loc, member, cipher, decode_body, payload_complete=payload_complete
             )
@@ -5202,9 +5204,10 @@ class ZipReadBackend(ReadBackend):
         MagicSignature(0, b"\x50\x4b\x03\x04", ArchiveFormat.ZIP),
     )
     SFX_HIT_VALIDATOR = staticmethod(validate_zip_local_header)
-    # The directory, which gives the members' names and sizes, comes last.
-    SUPPORTS_STREAMING_NON_SEEKABLE = False
-    NON_SEEKABLE_REASON = "its index is at the end of the file"
+    # The local headers give the names and the data. What a member is comes last, in the
+    # directory (``zip.pipe_reader``).
+    SUPPORTS_STREAMING_NON_SEEKABLE = True
+    PIPE_MEMBERS_COMPLETE = False
     # Searches the bytes nothing listed accounts for (``zip.salvage``).
     SUPPORTS_SALVAGE = True
     SUPPORTS_PASSWORD = True  # per-member ZipCrypto/AES encryption
@@ -5229,7 +5232,14 @@ class ZipReadBackend(ReadBackend):
     ) -> ZipReader:
         # `format` is always ZIP here (single-format backend); accepted for the uniform
         # ReadBackend signature.
-        return ZipReader(
+        reader_cls = ZipReader
+        if not source.seekable():
+            # Only open_pipe() gets here with such a source. Imported here: that module
+            # builds on this one.
+            from archivey.internal.backends.zip.pipe_reader import ZipPipeReader
+
+            reader_cls = ZipPipeReader
+        return reader_cls(
             source,
             streaming,
             passwords,

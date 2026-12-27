@@ -504,10 +504,10 @@ class _NonSeekable(io.RawIOBase):
 # The documented table, written out rather than derived, so a backend that flips
 # SUPPORTS_STREAMING_NON_SEEKABLE has to change this list too instead of silently
 # agreeing with itself.
-# TAR, ar, deb, CPIO, RPM, makeself, ZIP, RAR (with RARLAB unrar 7.00 or later) and the
-# raw codecs read from a pipe.
+# TAR, ZIP, ar, deb, CPIO, RPM, makeself and the raw codecs read from a pipe.
 _FORWARD_ONLY_CONTAINERS = {
     ContainerFormat.TAR,
+    ContainerFormat.ZIP,
     ContainerFormat("ar"),
     ContainerFormat("deb"),
     ContainerFormat("cpio"),

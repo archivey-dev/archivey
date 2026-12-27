@@ -301,13 +301,15 @@ def _open(
 ) -> ForwardArchiveReader:
     try:
         if pipe:
-            return open_pipe(
-                archive,
-                format=format,
-                password=password,
-                config=config,
-                on_source_read=on_source_read,
-                on_diagnostic=on_diagnostic,
+            return refuse_incomplete_members(
+                open_pipe(
+                    archive,
+                    format=format,
+                    password=password,
+                    config=config,
+                    on_source_read=on_source_read,
+                    on_diagnostic=on_diagnostic,
+                )
             )
         return open_archive(
             archive,
@@ -324,6 +326,21 @@ def _open(
         if message is None:
             raise
         raise CliError(message) from exc
+
+
+def refuse_incomplete_members(reader: ForwardArchiveReader) -> ForwardArchiveReader:
+    """``reader`` over a pipe, or ``StreamNotSeekableError`` for a ZIP.
+
+    A ZIP says only at its end which members are links or folders, so ``member.type``
+    raises until then, and every verb needs it to choose or to print a member.
+    """
+    found = reader.format
+    if found.container is ContainerFormat.ZIP:
+        reader.close()
+        raise StreamNotSeekableError(
+            "a ZIP says what its members are only at its end", source_format=found
+        )
+    return reader
 
 
 def stdin_can_seek(stdin: BinaryIO) -> bool:

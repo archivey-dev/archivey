@@ -613,9 +613,8 @@ def _data_owner(member: ArchiveMember) -> ArchiveMember:
     """The member whose data a read of ``member`` decodes, for the per-member ratio:
     a RAR file copy's source (a copy is a ``FILE``, so the link follow does not reach
     it, and it stores no data of its own), else ``member``."""
-    copied = member.link_target_member
-    if copied is not None and member.extra.get(EXTRA_IS_FILE_COPY):
-        return copied
+    if member.extra.get(EXTRA_IS_FILE_COPY) and member.link_target_member is not None:
+        return member.link_target_member
     return member
 
 
@@ -829,12 +828,16 @@ class ReadBackend(ABC):
     # The ``UnsupportedFeatureError`` text when ``READ_IMPLEMENTED`` is false.
     UNSUPPORTED_MESSAGE: str | None = None
     # Whether open_pipe() may open a NON-SEEKABLE source: true for a format read front
-    # to back in one pass (TAR, CPIO, the single-file codecs), false for the others
-    # (ZIP, RAR, 7z, ISO). Each backend with it false says why in NON_SEEKABLE_REASON.
+    # to back in one pass (TAR, CPIO, the single-file codecs, ZIP), false for the others
+    # (RAR, 7z, ISO). Each backend with it false says why in NON_SEEKABLE_REASON.
     # Random access (streaming=False) always requires a seekable source (repeatable
     # open()/read() cannot be honored over one forward pass, and the library never
     # implicitly buffers), so that side needs no per-backend flag.
     SUPPORTS_STREAMING_NON_SEEKABLE: bool = False
+    # Whether a member read from a pipe has all its fields when the pass hands it out.
+    # False for ZIP, whose index comes last: open_pipe(allow_temp_copy=True) then makes
+    # the copy, and an archive inside another is not read.
+    PIPE_MEMBERS_COMPLETE: bool = True
     # Why a format with the flag above False cannot come from a non-seekable source,
     # as a clause for open_archive()'s StreamNotSeekableError. A backend whose reason
     # differs from this default says its own (7z: its index is at the end).
@@ -3226,6 +3229,10 @@ class BaseArchiveReader(ArchiveReader):
             self._stamp_error_context(changed)
             raise changed from cause
 
+    def _mark_superseded(self) -> None:
+        """Stamp ``is_current`` over what the walk listed, once it has ended."""
+        _apply_last_entry_wins_is_current(self._listed)
+
     def _end_walk(self, error: CorruptionError | None) -> None:
         """Record that the walk ended, and stamp last-entry-wins once, over what it listed.
 
@@ -3235,7 +3242,7 @@ class BaseArchiveReader(ArchiveReader):
         prefix would read every shadowed duplicate as current.
         """
         # First: an interrupt here leaves the walk unfinished, to be started over.
-        _apply_last_entry_wins_is_current(self._listed)
+        self._mark_superseded()
         self._walk = None
         if error is not None:
             # Asked here, where the walk stopped: a later read can move the streams.

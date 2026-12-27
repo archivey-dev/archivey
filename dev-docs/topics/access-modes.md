@@ -26,8 +26,9 @@ raise beside a running pass is with the rules for threads and passes.
 | With `streaming=True` or `open_pipe()` there is one pass, on every format: `stream_members()`, iteration or `extract_all()`. A second one raises `ArchiveyUsageError`, also after a `break`. `members()`, `get()`, `open()` and `read()` raise from the start, even where an index would make them cheap | The caller asked to be stopped when their code would read an archive twice, and a test on a ZIP must catch what would be slow on a `.tar.gz` |
 | `streaming=True` gives the same members, metadata and errors as the default. The one difference is a TAR with a damaged header, where the pass looks ahead 4 MiB for the next header and the default has no limit | It is a promise about the calling code, and not another way to understand the archive |
 | **A source that cannot seek opens only with `open_pipe()`.** Otherwise it raises `StreamNotSeekableError` before any member, and the message says what to do | A pipe can be read once, and only in some formats, so the caller chooses it. A socket passed by accident is found at once |
-| **Archivey never copies such a source to memory or disk behind the caller's back.** A ZIP, a RAR or a 7z from a pipe is refused, and the caller copies it to a file first or passes `open_pipe(allow_temp_copy=True)` | Someone who streams a large file does so to avoid a copy |
-| `open_pipe(allow_temp_copy=True)` opens every format the installed readers open. A format that reads from a pipe is not copied. Any other, and one not recognised from its start, is copied to a temporary file within `SpoolLimits.max_bytes`, read as a file is, and removed when the reader closes | One call can serve any archive a program is sent, and the caller has agreed to the disk space |
+| **Archivey never copies such a source to memory or disk behind the caller's back.** A RAR or a 7z from a pipe is refused, and the caller copies it to a file first or passes `open_pipe(allow_temp_copy=True)` | Someone who streams a large file does so to avoid a copy |
+| `open_pipe(allow_temp_copy=True)` opens every format the installed readers open. A format that reads from a pipe is not copied. Any other archive, a ZIP, and one not recognised from its start are copied to a temporary file within `SpoolLimits.max_bytes`, read as a file is, and the copy is removed when the reader closes | One call can serve any archive a program is sent, and the caller has agreed to the disk space |
+| In a loop over a ZIP from a pipe, a member's field that only the index at the ZIP's end decides raises `ArchiveyUsageError` (`type`, `is_file`, `mode`, `comment` and the rest). It never holds a guess. The same objects are filled in when the index has been read | A guess is right for most archives, so code that trusts it passes its tests. A raise fails on the first ZIP, whatever it holds |
 | With `open_pipe()` the result depends on the bytes, the name and the arguments, and not on whether the object can seek. Archivey never seeks the object | Code meant for a pipe can be tested with a file |
 | A format that cannot be read from a pipe says so, before it says that a package is missing | Installing the package would not help |
 | `open_pipe()` refuses a directory and a set of volumes, does not take `concurrent_operations`, and `streaming=True` refuses it | One stream cannot carry them, and one pass cannot serve two readers |
@@ -118,6 +119,9 @@ result, since it happens before there is an archive.
   is an argument of `open_pipe()` (the maintainer, in the project thread "Design a
   separate reader for pipes", 2026-12-26). It reuses
   `SpoolLimits.max_bytes` and has no limit of its own.
+- **A ZIP is read from a pipe with its unknown fields raising** (the maintainer,
+  2026-12-27; [ZIP handbook](../formats/zip.md)). `extract_all()` refuses it, since
+  links and modes are known too late, and `allow_temp_copy=True` copies it.
 - **Seeking and parallel streams are switched on by name**
   ([ADR 0003](../decisions/0003-member-streams-opt-in.md)).
 

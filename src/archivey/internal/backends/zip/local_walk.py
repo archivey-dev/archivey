@@ -12,7 +12,8 @@ A ZIP is laid out so that its local headers can be followed from the first one::
 The reader lists members from the directory. It walks the local headers when it finds
 no end record it can use, when the end record may be behind more trailing bytes than its
 search covers, or when the directory is damaged part way
-(``ZipReader._walk_local_headers``). :class:`LocalHeaderWalk` makes that walk:
+(``ZipReader._walk_local_headers``). ``ZipPipeReader`` reads a source that cannot seek
+by the same walk. :class:`LocalHeaderWalk` makes it:
 :meth:`LocalHeaderWalk.next_entry` returns one :class:`LocalEntry` per member, in file
 order, and :meth:`LocalHeaderWalk.skip_member` moves past its data without decoding it.
 
@@ -419,7 +420,7 @@ def _next_signature(buf: bytes | bytearray, at: int) -> int:
     return -1
 
 
-class _DescriptorScan:
+class DescriptorScan:
     """Finds where a bit-3 member's data ends by a scan for its data descriptor, on
     the bytes as stored, from the data's start.
 
@@ -450,21 +451,39 @@ class _DescriptorScan:
         self._search_from = 0
         # The bytes read from the stream most recently, for the end-of-stream verdict.
         self._tail = bytearray()
+        #: The member's descriptor, once its data has been read to the end.
+        self.descriptor: DataDescriptor | None = None
 
     def run(self) -> DataDescriptor:
-        """The member's descriptor. Raises ``TruncatedError`` or ``CorruptionError``
-        when the source ends with none found."""
-        while True:
+        """Move past the data and return the member's descriptor. Raises
+        ``TruncatedError`` or ``CorruptionError`` when the source ends with none
+        found."""
+        while self.next_piece():
+            pass
+        assert self.descriptor is not None
+        return self.descriptor
+
+    def next_piece(self) -> bytes:
+        """The data's next bytes, or ``b""`` at its end, with :attr:`descriptor` set.
+        Raises as :meth:`run` does."""
+        while self.descriptor is None:
             found = self._find_end()
             if found is not None:
-                pos, descriptor = found
-                self._source.unread(self._buf[pos + descriptor.length :])
-                return descriptor
+                pos, self.descriptor = found
+                piece = bytes(self._buf[:pos])
+                self._source.unread(self._buf[pos + self.descriptor.length :])
+                self._buf.clear()
+                return piece
             if self._eof:
                 self._raise_no_descriptor()
             # No descriptor starts in these: the signature after it would be in.
-            self._pass(max(len(self._buf) - _DESCRIPTOR_LOOKAHEAD + 1, 0))
+            clear = max(len(self._buf) - _DESCRIPTOR_LOOKAHEAD + 1, 0)
+            piece = bytes(self._buf[:clear])
+            self._pass(clear)
             self._pull()
+            if piece:
+                return piece
+        return b""
 
     def _pass(self, n: int) -> None:
         if self._check_crc:
@@ -868,15 +887,20 @@ class LocalHeaderWalk:
         self._index += 1
         return entry
 
+    def scan(self, entry: LocalEntry) -> DescriptorScan:
+        """The data of the bit-3 member ``entry``, which :meth:`next_entry` returned
+        last, read up to its descriptor."""
+        header = entry.header
+        encrypted = bool(header.flags & _ZIP_MASK_ENCRYPTED)
+        check_crc = header.method == _METHOD_STORED and not encrypted
+        return DescriptorScan(self.source, entry, check_crc=check_crc)
+
     def skip_member(self, entry: LocalEntry) -> DataDescriptor | None:
         """Move past the data and data descriptor of ``entry``, which
         :meth:`next_entry` returned last, without decoding them. Returns the data
         descriptor of a bit-3 member, ``None`` for any other."""
         if entry.deferred:
-            header = entry.header
-            encrypted = bool(header.flags & _ZIP_MASK_ENCRYPTED)
-            check_crc = header.method == _METHOD_STORED and not encrypted
-            return _DescriptorScan(self.source, entry, check_crc=check_crc).run()
+            return self.scan(entry).run()
         size = entry.header.compressed_size
         skipped = self.source.skip(size)
         if skipped < size:
@@ -975,6 +999,7 @@ def local_entry_at(
 __all__ = [
     "DATA_DESCRIPTOR_SIGNATURE",
     "DataDescriptor",
+    "DescriptorScan",
     "ForwardSource",
     "LocalEntry",
     "LocalHeaderWalk",

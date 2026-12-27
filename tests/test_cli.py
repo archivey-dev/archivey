@@ -873,7 +873,8 @@ def test_verbs_on_a_seek_only_fifo_say_to_copy_it_to_a_file(
     verb: str,
     fmt: str,
 ) -> None:
-    """ZIP, RAR, 7z and ISO need to seek, so no mode can read them from a pipe: the
+    """RAR, 7z and ISO need to seek, and a ZIP from a pipe does not say what its members
+    are, so no verb can read them from a pipe: the
     message must name the format as the user knows it (``7z``, not the enum's
     ``SEVEN_Z``) and what a CLI user can do, not a ``streaming=True`` they cannot pass.
     """
