@@ -215,7 +215,7 @@ def test_cat_salvage_reads_a_found_member(
     assert code == EXIT_FAIL
 
 
-@pytest.mark.parametrize("verb", ["list", "test", "extract", "info", "cat"])
+@pytest.mark.parametrize("verb", ["list", "test", "extract", "info", "cat", "hash"])
 def test_salvage_refuses_stdin(verb: str) -> None:
     code, _, err = _run([verb, "-", "--salvage"])
     assert code == EXIT_USAGE
@@ -232,12 +232,14 @@ def test_salvage_refuses_a_named_pipe(tmp_path: Path) -> None:
     assert "--salvage needs a file that can seek" in err
 
 
-def test_a_reserved_verb_with_salvage_stays_reserved(tmp_path: Path) -> None:
+def test_create_refuses_salvage(tmp_path: Path) -> None:
     path = tmp_path / "intact.tar"
     path.write_bytes(_build(2).data)
-    code, _, err = _run(["hash", str(path), "--salvage"])
+    out = tmp_path / "out.zip"
+    code, _, err = _run(["create", str(out), str(path), "--salvage"])
     assert code == EXIT_USAGE
-    assert "--salvage" not in err
+    assert "--salvage is for reading an archive" in err
+    assert not out.exists()
 
 
 def test_salvage_lists_and_extracts_the_segments_of_a_damaged_bz2(

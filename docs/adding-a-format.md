@@ -400,6 +400,15 @@ when it decodes a block; when the archive names one method for all its data (a
 SquashFS superblock's compressor), call `context.check_compression_allowed(method)` at
 open, so that the archive is refused when it opens.
 
+**A deflate block it does not take.** `context.inflate(data, max_size)` decodes a zlib
+stream, or raw deflate with `wbits=-15`, and returns `(output, ended)`: at most `max_size`
+bytes, and whether the stream ended there. Use it when bytes follow the stream, when you
+want only its start, or when each block refers back to the last one's output, which you
+pass as `dictionary` (CAB's MSZIP). Call it rather than `zlib` yourself: with
+`ProcessIsolation.NATIVE_DECODERS` the caller is promised that no native decoder, zlib
+included, reads archive data in their own process. It checks no limit, so bound
+`max_size` yourself.
+
 **Your own decoder.** For a method archivey does not decode, wrap the view in your
 library's decoder, or one of your own. archivey holds what the stream returns to
 `DecoderLimits.max_ratio`, as for any member, so your decoder needs no ratio check. Give the
@@ -598,7 +607,7 @@ the walk yielded before it.
 
 What archivey does with the spans:
 
-- **Pipes and passes.** Opened with `streaming=True` (or `pipe=True`, for a pipe), the
+- **Pipes and passes.** Opened with `streaming=True` (or `open_pipe()`, for a pipe), the
   walk is the reader's one forward pass, so `stream_members()`, iteration and
   `extract_all()` each read the archive once. The listing limits count members as they arrive.
 - **Random access on a file.** Opened from a file or a seekable stream without
@@ -757,6 +766,13 @@ def walk(self, stream: ForwardStream) -> Iterator[MemberSpan]:
   and yields the returned span. Its data is served from the bytes read, which count
   once toward `max_decoded_bytes`, not twice. Charge them with `charge_metadata`
   first.
+- **A digest over the inner archive as stored.** Wrapping the take to hash its bytes makes
+  it a stream archivey reads forward only. `stream.take_watched(size, digest.update)` gives
+  you the bytes and leaves the take as it is: hand `.stream` to `open_nested()`, and call
+  `.finish()` once the inner archive is read, which passes on the bytes nothing read. It
+  returns `None` when the source is read once: take the bytes and wrap them then. When you
+  decode the bytes first (decryption, base64), hand `open_nested()` what
+  `.over(data, damage)` returns, where `data` is your decoded stream, able to seek.
 - **Cost.** Inner members are decoded data, so the rules of the next section hold: a
   pass reads them once, and `open()` of one afterwards walks the archive again to it.
   When `data` is what `stream.take()` returned and the source can seek, that walk is
@@ -1031,6 +1047,11 @@ Define it on the handler to cover `open()` too, where there is no reader yet. Th
 plugin's `translate_exception()` is also asked about anything the reader's returns
 `None` for, so a translation that needs nothing from the open archive is written once,
 on the plugin.
+
+A message that names a place in the file should say `source.file_offset(pos)` rather than `pos`.
+The two differ for an archive behind the program of a self-extracting file: the `ReaderSource`
+starts at the archive, and the person reading the message sees the whole file. archivey finds such
+archives only for the formats of its own packages today, so for yours they are equal.
 
 When a plugin breaks the interface itself, archivey raises
 `archivey.exceptions.PluginError`: a walk that yields something else than a
@@ -1590,7 +1611,9 @@ the data follows the rules of archivey's own codecs:
 `eof` must become true only once the decoder has returned all its output: while a
 `max_length` holds output back, it stays false, as in the standard library's
 decoders. A decoder that checks every byte against a checksum the format requires sets
-`checks_content`, which a stream's verification level reads. A format whose check is
+`checks_content`, which a stream's verification level reads. One that also checks each
+block before it returns any of it sets `checks_before_output` too: what it returned before some
+later damage is then verified too. A format whose check is
 optional per frame, as LZ4's content checksum is, sets `frame_check` instead: a
 `FrameCheck(head, judge)`, where `judge` gets each frame's first `head` bytes and answers
 `True` (the frame carries a check its decoder verifies), `False` (it carries none) or
@@ -2024,6 +2047,11 @@ encoding = true
 for the same major version and a minor version no higher than its own. A change that breaks plugins
 raises the major version, so a package that works keeps working until then.
 
+Ask for the lowest version that has what you use. `"1.0"` is archivey 0.7.0. `"1.1"` is
+archivey 0.8.0, and is for a package that uses one of these: a `refines` check's `inflate`,
+`ReaderContext.inflate()`, `ReaderSource.file_offset()`, `first_nonzero(archive_end=)`,
+`ForwardStream.take_watched()`, or `CodecHandler.checks_before_output`.
+
 The other keys of a format are optional:
 
 | Key | Type | The handler's attribute |
@@ -2046,8 +2074,10 @@ has to come before it in the same manifest, and `check` is the path of a functio
 `(peek, name) -> bool`. `peek(end)` returns the first `end` bytes of the file, or fewer if it is
 short or can't seek, and `name` is the file's name or `None`. If both formats are `sequential`,
 the check also runs inside a compressed file (`.zoo.gz`), where `peek` returns at most the first 512
-decompressed bytes. It runs every time the wider format's
-signature matches, so keep what it reads small.
+decompressed bytes. A check that has to decode deflate data takes a third, keyword-only parameter
+named `inflate`, which works as `ReaderContext.inflate()` does. The manifest has to say
+`api = "1.1"` for that. The check runs every time the wider format's signature matches, so keep
+what it reads small.
 
 archivey goes by the manifest. The handler needs only `format`, and may leave the attributes in the
 table above at their defaults. If it does set one, the manifest has to say it too: archivey refuses

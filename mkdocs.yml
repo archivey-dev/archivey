@@ -10,6 +10,7 @@ nav:
   - Choosing how to read: reading.md
   - Remote archives: remote.md
   - Extracting: extracting.md
+  - Creating archives: writing.md
   - Security: security.md
   - Errors and diagnostics: errors-and-diagnostics.md
   - Command line: cli.md
@@ -85,6 +86,7 @@ plugins:
           - reading.md: Solid archives, streaming=True, seekable_members and concurrent_operations
           - remote.md: Reading an archive on S3, HTTP or another fsspec store by range requests, without downloading it, and the archivey:// file system over an archive's members
           - extracting.md: extract_all arguments, extraction policies, overwrite, limits, filters
+          - writing.md: Creating ZIP and TAR archives and compressed files, and converting other archives into them (experimental)
           - security.md: What safe extraction guarantees, where it stops, and resource limits
           - errors-and-diagnostics.md: The exception hierarchy, damaged archives, and non-fatal diagnostics
           - cli.md: The archivey command (list, test, extract, info) and its exit codes

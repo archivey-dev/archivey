@@ -1518,9 +1518,9 @@ class ArchiveMember:
     type: MemberType
     """What kind of entry this is (file, directory, symlink, …).
 
-    A ZIP member read under ``pipe=True`` gets its type from the index at the end of the
-    archive. Until a pass reaches that index, a symlink, a special entry or a directory
-    whose name has no trailing ``/`` is a ``FILE``. Check
+    A ZIP member read with ``open_pipe()`` gets its type from the index at the end of
+    the archive. Until a pass reaches that index, a symlink, a special entry or a
+    directory whose name has no trailing ``/`` is a ``FILE``. Check
     :attr:`~archivey.ArchiveMember.member_state_final` before you act on this field.
     """
 
@@ -1916,8 +1916,8 @@ class ArchiveMember:
     def is_file(self) -> bool:
         """``type`` is ``MemberType.FILE``.
 
-        A ZIP member read under ``pipe=True`` gets its type from the index at the end of
-        the archive. Until a pass reaches that index, a symlink, a special entry or a
+        A ZIP member read with ``open_pipe()`` gets its type from the index at the end
+        of the archive. Until a pass reaches that index, a symlink, a special entry or a
         directory whose name has no trailing ``/`` has ``type`` ``FILE``. Check
         :attr:`~archivey.ArchiveMember.member_state_final` before you act on this.
         """
@@ -1928,11 +1928,11 @@ class ArchiveMember:
         """``type`` is ``MemberType.DIRECTORY``.
 
         ``False`` for a ZIP directory whose name has no trailing ``/``, read under
-        ``pipe=True``, until a pass reaches the index; its ``name`` gains the ``/``
+        ``open_pipe()``, until a pass reaches the index; its ``name`` gains the ``/``
         then.
 
-        A ZIP member read under ``pipe=True`` gets its type from the index at the end of
-        the archive. Until a pass reaches that index, a symlink, a special entry or a
+        A ZIP member read with ``open_pipe()`` gets its type from the index at the end
+        of the archive. Until a pass reaches that index, a symlink, a special entry or a
         directory whose name has no trailing ``/`` has ``type`` ``FILE``. Check
         :attr:`~archivey.ArchiveMember.member_state_final` before you act on this.
         """
@@ -1942,8 +1942,8 @@ class ArchiveMember:
     def is_link(self) -> bool:
         """``type`` is ``MemberType.SYMLINK`` or ``MemberType.HARDLINK``.
 
-        A ZIP member read under ``pipe=True`` gets its type from the index at the end of
-        the archive. Until a pass reaches that index, a symlink, a special entry or a
+        A ZIP member read with ``open_pipe()`` gets its type from the index at the end
+        of the archive. Until a pass reaches that index, a symlink, a special entry or a
         directory whose name has no trailing ``/`` has ``type`` ``FILE``. Check
         :attr:`~archivey.ArchiveMember.member_state_final` before you act on this.
         """
@@ -1953,8 +1953,8 @@ class ArchiveMember:
     def is_other(self) -> bool:
         """``type`` is ``MemberType.OTHER`` (a device, FIFO or socket).
 
-        A ZIP member read under ``pipe=True`` gets its type from the index at the end of
-        the archive. Until a pass reaches that index, a symlink, a special entry or a
+        A ZIP member read with ``open_pipe()`` gets its type from the index at the end
+        of the archive. Until a pass reaches that index, a symlink, a special entry or a
         directory whose name has no trailing ``/`` has ``type`` ``FILE``. Check
         :attr:`~archivey.ArchiveMember.member_state_final` before you act on this.
         """
@@ -2075,7 +2075,7 @@ class ArchiveMember:
 
         Check this flag before you act on a member's fields in a way you cannot take
         back, such as an upload or a database row. While it is ``False``, archivey may
-        still change the member in place: under ``pipe=True`` a ZIP symlink can have
+        still change the member in place: with ``open_pipe()`` a ZIP symlink can have
         ``is_file`` ``True``, and an old copy of a repeated name can have
         ``is_current`` ``True``. The user docs ("Reading once") say when each
         field settles.
@@ -2089,7 +2089,7 @@ class ArchiveMember:
           ``get()``, or the end of a ``stream_members()`` pass or of iterating the
           reader. Until then a later member with the same name can still make this
           one ``is_current=False``, and links get ``link_target_member``. A ZIP read
-          under ``pipe=True`` also gets each member's type, permissions and link
+          with ``open_pipe()`` also gets each member's type, permissions and link
           target, and the ``/`` of a directory name, from its index, which the pass
           reaches at its end. A ``streaming=True`` pass yields every member before
           that point, in every format. A
@@ -2290,7 +2290,11 @@ class ExtractionPolicy(Enum):
     Files keep their permissions
     without the setuid, setgid and sticky bits and without write access for group and
     others, and a file its owner cannot execute is executable by nobody. Directories
-    are ``rwxr-xr-x``, and owners are not applied."""
+    keep their group and other permissions under the same limits and always give
+    their owner ``rwx``; they are ``rwxr-xr-x`` when the archive stores none. A
+    directory that already exists keeps its mode, and on Windows only a missing owner
+    write permission carries over, as the read-only attribute. Owners are not
+    applied."""
     STANDARD = "standard"
     """For archives you mostly trust, such as your own. As ``STRICT``, but trailing dots
     and spaces are kept (a folder named only dots or spaces, such as ``...``, is still

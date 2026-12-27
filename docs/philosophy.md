@@ -87,8 +87,8 @@ compression. [Everything else](install.md) is optional.
 
 ## What it doesn't do
 
-- **Write archives.** It may in the future, but reading comes first. Changing an archive in place
-  isn't planned.
+- **Change archives in place.** It can [create ZIP and TAR archives and convert others into
+  them](writing.md), which is new and experimental, but it can't edit an existing one.
 - **Imitate other libraries.** There is a [migration guide](migrating.md) for `zipfile`, `tarfile`
   and others, but no compatibility layer.
 - **Make backups.** A backup tool could use it to read archives.
@@ -96,8 +96,9 @@ compression. [Everything else](install.md) is optional.
 
 ## Where it's going
 
-Reading is close to complete, so expect fewer changes from here, and mostly fixes. The main open
-question is the plugin interface: which parts of it become stable has to be decided before 1.0.
+Reading is close to complete, so expect fewer changes from here, and mostly fixes. Two parts are
+still experimental: creating archives, and the plugin interface. Which parts of the plugin interface
+become stable has to be decided before 1.0.
 [Versioning](versioning.md) says what may change until then, and the [ideas
 page](https://github.com/archivey-dev/archivey/blob/main/dev-docs/IDEAS.md) lists what might come
 next.
