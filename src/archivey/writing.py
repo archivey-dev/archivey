@@ -412,9 +412,10 @@ class ArchiveWriter:
 
         ``name`` separates folders with ``/``. An absolute name, one with a ``..`` part
         and one already in the archive are refused. Without ``modified`` the archive
-        stores no time, rather than the current one. ``mode`` holds the permission bits,
-        0644 when left out. ``compression`` and ``level`` replace the archive's own for
-        this member, which only a ZIP can do.
+        stores no time, rather than the current one; a TAR, which can't leave it out,
+        says 1970-01-01. ``mode`` holds the permission bits, 0644 when left out.
+        ``compression`` and ``level`` replace the archive's own for this member, which
+        only a ZIP can do.
         """
         call = "add_bytes()"
         size, chunks = bytes_chunks(data, call=call)

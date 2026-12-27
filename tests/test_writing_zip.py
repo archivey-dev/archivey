@@ -113,7 +113,7 @@ def test_round_trip(method: str, known: bool, tmp_path: Path) -> None:
     if known or method != "stored":
         pipe: Any = io.BufferedReader(_Pipe(data))
         read = {}
-        with archivey.open_archive(pipe, pipe=True) as reader:
+        with archivey.open_pipe(pipe) as reader:
             for member, stream in reader.stream_members():
                 if stream is not None:
                     read[member.name] = stream.read()
@@ -414,7 +414,7 @@ def test_failed_output_is_refused(extra: bytes, tmp_path: Path) -> None:
     pipe: Any = io.BufferedReader(_Pipe(data))
     with (
         pytest.raises(ArchiveyError),
-        archivey.open_archive(pipe, pipe=True) as reader,
+        archivey.open_pipe(pipe) as reader,
     ):
         for _, stream in reader.stream_members():
             assert stream is None or stream.read() is not None

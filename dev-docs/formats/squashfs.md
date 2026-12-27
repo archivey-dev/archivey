@@ -44,7 +44,7 @@ the files §8 names explore each row's cases.
 | Guarantee | Why |
 | --- | --- |
 | Little-endian SquashFS 4.0 images are read, compressed with gzip, LZMA, LZO, xz, LZ4 or Zstandard, or not compressed. Zstandard needs what a `.zst` file needs, and LZ4 needs `lz4` (`[recommended]`); the others need no package | 4.0 is the only version written since 2009, and these are all the compressors `mksquashfs` offers, so an image it writes opens whatever its options were |
-| An image is read from a file or a stream that can seek. `pipe=True` raises `StreamNotSeekableError` | The tables a listing needs come after the file data (§1), so a pipe would have to be stored whole first. The error tells the caller to do that, before any work is done |
+| An image is read from a file or a stream that can seek. `open_pipe()` raises `StreamNotSeekableError` | The tables a listing needs come after the file data (§1), so a pipe would have to be stored whole first. The error tells the caller to do that, before any work is done |
 | Listing reads the index, not the file data: `cost.listing_cost` is `INDEXED` and `cost.access_cost` is `DIRECT` | A caller can list a large system image, or read one file from it, without decoding the rest (DR-10) |
 | `format_version` is `"4.0"`. `extra["squashfs.compressor"]` is `"gzip"`, `"lzma"`, `"lzo"`, `"xz"`, `"lz4"` or `"zstd"`, and `extra["squashfs.block_size"]` is the data block size in bytes. All three are set from the open | They tell a caller which kernel or tool options an image needs, and how to write a like one, without parsing the superblock. The names are `mksquashfs -comp`'s |
 | `is_sparse` is true for a file that has at least one block stored as a hole, and the hole reads as zeros | It means what it means for a TAR member. `mksquashfs` writes most sparse files with no other sign, so the reader looks for the holes itself (§6) |
@@ -302,7 +302,7 @@ offsets the image declares:
 
 | What you see | Where | More |
 | --- | --- | --- |
-| A pipe raises `StreamNotSeekableError`, also with `pipe=True` | **format** | The tables a listing needs come after the data (§1) |
+| A pipe raises `StreamNotSeekableError`, also with `open_pipe()` | **format** | The tables a listing needs come after the data (§1) |
 | A SquashFS 3 image raises `UnsupportedFeatureError` | **archivey** | Only version 4 is read (§6) |
 | An LZ4 image raises `PackageNotInstalledError` | **library** | Its blocks need `lz4` (`[recommended]`) |
 | A firmware image does not open | **format** | Vendor forks change the magic or the compressors (§3) |
