@@ -61,20 +61,17 @@ from collections.abc import Callable, Iterator
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 
-from archivey.diagnostics import (
-    DiagnosticCode,
-    DigestContext,
-    HeaderAmbiguityContext,
-    UnknownMemberTypeContext,
-)
+from archivey.diagnostics import DiagnosticCode
 from archivey.exceptions import (
     CorruptionError,
     ResourceLimitError,
     UnsupportedFeatureError,
 )
 from archivey.formats import (
+    DigestContext,
     ForwardStream,
     Hasher,
+    HeaderAmbiguityContext,
     Magic,
     MemberDigest,
     MemberSpan,
@@ -82,6 +79,7 @@ from archivey.formats import (
     ReaderContext,
     SequentialFormatHandler,
     SequentialReader,
+    UnknownMemberTypeContext,
     unix_member_type,
 )
 from archivey.terminal import quoted

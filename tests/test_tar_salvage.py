@@ -36,11 +36,7 @@ from archivey import (
     open_archive,
 )
 from archivey.config import DecoderLimits, ListingLimits, SalvageLimits
-from archivey.diagnostics import (
-    Diagnostic,
-    RegionSkippedContext,
-    SalvageScanContext,
-)
+from archivey.diagnostics import Diagnostic
 from archivey.exceptions import (
     ArchiveyError,
     CorruptionError,
@@ -60,6 +56,10 @@ from archivey.internal.backends.tar.parser import (
     tar_header_search,
 )
 from archivey.internal.callback_scope import own_refusal
+from archivey.internal.diagnostic_contexts import (
+    RegionSkippedContext,
+    SalvageScanContext,
+)
 from archivey.internal.diagnostics_collector import collector_from_config
 from archivey.internal.salvage import WINDOW_SIZE, SalvageState
 from tests.conftest import requires, requires_for, requires_zstd

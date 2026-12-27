@@ -1270,7 +1270,8 @@ def emit_source_change_undetectable(
         )
     else:
         return
-    from archivey.diagnostics import DiagnosticCode, SourceChangeContext
+    from archivey.diagnostics import DiagnosticCode
+    from archivey.internal.diagnostic_contexts import SourceChangeContext
 
     collector.emit(
         code=DiagnosticCode.SOURCE_CHANGE_UNDETECTABLE,

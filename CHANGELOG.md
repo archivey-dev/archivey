@@ -35,9 +35,21 @@ line. How to write the entry: see
   `docs`, now matches in every folder. It used to match only at the top of the archive.
   Write `/docs` for only the top one. The patterns that choose members, and
   `match_glob()`, did not change.
+- **Breaking:** `DiagnosticContext` is a class now, no longer a union of the 40. A type
+  checker sees only the fields that every context has. `archive_name`, `member_name` and
+  `member_id` read as `None` on a context without the field, where they raised
+  `AttributeError`. For a wrong extension (`format_conflict`), `archive_name` gives its
+  `source_name`. `to_dict()` still leaves them out.
+- **Breaking:** `from archivey.diagnostics import *` binds only the 12 names that the
+  module keeps (see Deprecated).
 
 ### Added
 
+- `archivey extract --json` and `archivey test --json` print an object for each member,
+  with what happened to it and where it was written, and then a summary.
+- Every command that reads an archive takes it from stdin when its name is `-`, not only
+  `cat` and `hash`. A single compressed file from stdin that stores no name is called
+  `data`, where `hash` and `cat` called it `<stdin>.uncompressed`.
 - Archivey writes archives: ZIP, and TAR plain or with gzip, bzip2, xz or zstd. The new
   module `archivey.writing` is experimental, so its names can still change.
   `create_archive()` packs files, folders, bytes and streams, and copies the members of
@@ -57,10 +69,18 @@ line. How to write the entry: see
 - New for formats that a package or a program adds: `ReaderContext.inflate()`,
   `ReaderSource.file_offset()`, `first_nonzero(archive_end=)`,
   `ForwardStream.take_watched()`, `CodecHandler.checks_before_output`, and an `inflate`
-  argument for a `refines` check. `archivey.formats.API_VERSION` is now `(1, 1)`.
+  argument for a `refines` check. Also the context classes a format reports with (see
+  Deprecated). `archivey.formats.API_VERSION` is now `(1, 1)`.
 
 ### Deprecated
 
+- `archivey.diagnostics` keeps 12 names. The 40 context classes, such as
+  `ScanRaceContext`, still work there with a warning, and go in 0.9.0. The fields of
+  `diagnostic.context` are the same: read them without the class, from the new
+  [table of fields](https://archivey-dev.github.io/archivey/api/#fields-of-each-code). A
+  format plugin imports the 14 classes it may create, and `raw_name_to_base64`, from
+  `archivey.formats`. `format_path_name` and `validate_code_context` go too, with no
+  replacement.
 - `open_archive(pipe=)` still works, with a `DeprecationWarning`, and 0.9.0 removes it.
   Use `open_pipe()` in place of `pipe=True`, and leave `pipe=False` out.
 
@@ -71,6 +91,9 @@ line. How to write the entry: see
   members or bytes after the end of the archive. The new `report.damage` lists them. An
   intact TAR from a program that leaves out the end marker fails too: from Python,
   ignore `ARCHIVE_EOF_MARKER_MISSING` in the `DiagnosticPolicy` to accept those.
+- `help(archivey)` starts with the main calls and the mistakes that are easy to make.
+- Printing a report from `extract_all()`, `verify_all()` or `members_report()` gives one
+  line with the counts and the first problem, instead of every field of every member.
 
 ### Performance
 
@@ -86,6 +109,8 @@ line. How to write the entry: see
   order, no longer decode everything before them each time: 20 files of a 100 MB installer
   in a random order went from 6.9 s to about 1.8 s (base64) and from 3.3 s to 0.7 s
   (encrypted). This needs archivey and `archivey-package-formats` from this release.
+- Opening an archive is faster, which shows with many small ones: about 0.45 ms instead
+  of 0.8 for a ZIP, and 1.3 ms instead of 1.7 for a `.tar.gz`.
 
 ## [0.7.0] - 2026-12-26
 

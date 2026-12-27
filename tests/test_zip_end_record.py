@@ -18,17 +18,15 @@ import pytest
 
 from archivey import ArchiveFormat, open_archive
 from archivey.config import ArchiveyConfig
-from archivey.diagnostics import (
-    ArchiveEofContext,
-    ArchiveStructureContext,
-    DiagnosticCode,
-    DiagnosticPolicy,
-    DiagnosticSummary,
-)
+from archivey.diagnostics import DiagnosticCode, DiagnosticPolicy, DiagnosticSummary
 from archivey.exceptions import ArchiveyError, CorruptionError, DiagnosticRaisedError
 from archivey.internal.backends.zip.parser import (
     EOCD_SEARCH_WINDOW,
     locate_classic_record,
+)
+from archivey.internal.diagnostic_contexts import (
+    ArchiveEofContext,
+    ArchiveStructureContext,
 )
 
 _STRICT = ArchiveyConfig(diagnostic_policy=DiagnosticPolicy.STRICT)

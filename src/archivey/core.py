@@ -52,11 +52,7 @@ from archivey.config import (
     PasswordInput,
 )
 from archivey.detection import FormatInfo as FormatInfo  # noqa: PLC0414
-from archivey.diagnostics import (
-    DiagnosticCode,
-    OnDiagnostic,
-    UnusedArgumentContext,
-)
+from archivey.diagnostics import DiagnosticCode, OnDiagnostic
 from archivey.exceptions import (
     ArchiveyError,
     CorruptionError,
@@ -92,6 +88,7 @@ from archivey.internal.detection import (
     directory_format_info,
     probe_config,
 )
+from archivey.internal.diagnostic_contexts import UnusedArgumentContext
 from archivey.internal.diagnostics_collector import collector_from_config
 from archivey.internal.format_adapter import replacement_backend
 from archivey.internal.format_args import (
@@ -645,7 +642,9 @@ def open_pipe(
     parent: ForwardArchiveReader | None = None,
     allow_temp_copy: bool = False,
 ) -> ForwardArchiveReader:
-    """Open an archive that can be read only once: a pipe, a socket, an HTTP response.
+    """Open an archive that can be read only once, such as a pipe or an HTTP response.
+
+    For a ``socket.socket``, pass its file object: ``makefile("rb")``.
 
     **Test your code on a ZIP.** A ZIP says only at its end what its members are. So in
     the loop over a ZIP, ``member.type``, ``is_file``, ``is_dir``, ``is_link``,

@@ -60,8 +60,7 @@ from archivey.detection_cost import BALANCED_BUDGET
 from archivey.diagnostics import (
     DiagnosticCode,
     DiagnosticContext,
-    SalvageScanContext,
-    validate_code_context,
+    _validate_code_context,
 )
 from archivey.exceptions import (
     ArchiveyError,
@@ -116,6 +115,7 @@ from archivey.internal.config import (
 )
 from archivey.internal.dataclass_copy import copy_with
 from archivey.internal.detection import INNER_CONTAINER_PROBE_BYTES
+from archivey.internal.diagnostic_contexts import SalvageScanContext
 from archivey.internal.diagnostics_collector import DiagnosticCollector
 from archivey.internal.discovery import PluginRefusedError
 from archivey.internal.format_args import (
@@ -908,7 +908,7 @@ class _PluginAdapter(BaseArchiveReader):
                 "ReaderContext.link_target_unavailable()"
             )
         try:
-            validate_code_context(code, details)
+            _validate_code_context(code, details)
         except ValueError as exc:
             raise self._plugin_error(f"ReaderContext.report(): {exc}") from None
         if self._walk_step == _REWALK and getattr(
@@ -958,9 +958,10 @@ class _PluginAdapter(BaseArchiveReader):
         """Emit one diagnostic, filling in the archive name and member id where the
         plugin left them ``None``."""
         fill: dict[str, object] = {}
-        if getattr(details, "archive_name", "") is None:
+        own = vars(details)  # without the shared fields this kind of context lacks
+        if own.get("archive_name", "") is None:
             fill["archive_name"] = self._archive_name
-        if getattr(details, "member_id", "") is None and member_id is not None:
+        if own.get("member_id", "") is None and member_id is not None:
             fill["member_id"] = member_id
         self._diagnostics_collector.emit(
             code=code,
@@ -2610,8 +2611,8 @@ def _with_fields(
     details: DiagnosticContext, fields: Mapping[str, object]
 ) -> DiagnosticContext:
     """``details`` with ``fields`` replaced: only fields the caller checked
-    ``details`` has (``getattr``). ``DiagnosticContext`` is a union of dataclasses,
-    some without those fields, so ``replace`` is called on it as ``Any``."""
+    ``details`` has. ``DiagnosticContext`` is the base of dataclasses and no dataclass
+    itself, so ``replace`` is called on it as ``Any``."""
     if not fields:
         return details
     return cast(DiagnosticContext, replace(cast(Any, details), **fields))
@@ -5750,6 +5751,5 @@ def registration_scope() -> Generator[None]:
         restore_registry()
         restore_codecs()
         restore_packages()
-        registry.codecs_changed()
         format_args._plugin_spellings.clear()
         format_args._plugin_spellings.update(spellings)

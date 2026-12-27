@@ -291,12 +291,6 @@ def test_cat_without_a_standard_input_says_so(tar_xz: Path) -> None:
     assert "/dev/stdin" not in err.getvalue()
 
 
-def test_the_stdin_token_stays_reserved_for_the_other_verbs(tar_xz: Path) -> None:
-    run = _Run(["list", "-"], stdin=tar_xz.read_bytes())
-    assert run.code == EXIT_USAGE
-    assert "'-' token for stdin is reserved" in run.stderr
-
-
 def test_cat_stops_at_a_damaged_member(tmp_path: Path) -> None:
     data = bytearray(gzip.compress(b"abc" * 1000))
     data[-8] ^= 1  # the CRC32 in the trailer

@@ -10,6 +10,7 @@ ended up.
 from __future__ import annotations
 
 import contextlib
+import errno
 import os
 import stat
 from collections.abc import Callable, Iterable, Iterator
@@ -29,13 +30,14 @@ from archivey.types import (
 class HoistResult:
     """Outcome of :func:`maybe_hoist_single_root` for reporting and exit code."""
 
-    # Where the content is: the wrapper when not hoisted. Read only by
-    # :func:`maybe_hoist_single_root`, for its own closing line.
+    # Where the content is: the wrapper when not hoisted, and what is left of it when
+    # the hoist stopped part-way.
     target: Path
     # Terminal-safe summary destination when the hoist decided it; ``None`` leaves it
     # to :func:`archivey.cli.extract_report._summary_dest_label`.
     dest_label: str | None = None
     ok: bool = True  # False → collision/failure; caller exits nonzero
+    error: OSError | None = None  # Why the hoist failed; set when ``ok`` is False.
     renamed: int = 0
     # What the move did to each entry, so the report can name each member where it is
     # now; ``None`` when nothing moved.
@@ -259,6 +261,54 @@ def _merge_move(
         file=err,
     )
     return free
+
+
+def _predict_merge(
+    name: str,
+    is_dir: bool,
+    dest: Path,
+    listing: Callable[[str], list[tuple[str, bool]]],
+    moved: dict[str, Path],
+    landed: dict[Path, bool],
+) -> int:
+    """Record in ``moved`` where :func:`_merge_move` would put the entry ``name``, and
+    return how many entries it would rename. For a merge that :func:`_first_clash`
+    let through, so every collision is one ``rename`` resolves.
+
+    The same walk, in the same order, with nothing moved. ``landed`` stands for what
+    the disk would hold by then: each path an earlier entry took, and whether it is a
+    directory. It goes by spelling, so on a case-insensitive filesystem another
+    spelling of such a path counts as free."""
+    if dest in landed or os.path.lexists(dest):
+        if is_dir and landed.get(dest, is_real_dir(dest)):
+            moved[name] = dest
+            return sum(
+                _predict_merge(
+                    f"{name}/{entry}",
+                    entry_is_dir,
+                    dest / entry,
+                    listing,
+                    moved,
+                    landed,
+                )
+                for entry, entry_is_dir in listing(name)
+            )
+        dest = free_name(dest, is_dir=is_dir, taken=landed)
+        renamed = 1
+    else:
+        renamed = 0
+    # The entry moves whole, so everything under it lands with it.
+    moved[name] = dest
+    pending = [(name, is_dir, dest)]
+    while pending:
+        inside, inside_is_dir, path = pending.pop()
+        landed[path] = inside_is_dir
+        if inside_is_dir:
+            pending.extend(
+                (f"{inside}/{entry}", entry_is_dir, path / entry)
+                for entry, entry_is_dir in listing(inside)
+            )
+    return renamed
 
 
 def _policy_resolves(overwrite: OverwritePolicy) -> bool:
@@ -593,7 +643,7 @@ def maybe_hoist_single_root(
             # The ``archivey: `` prefix: see main._parse_and_dispatch.
             print(f"archivey: hoist failed: {format_error_detail(exc)}", file=err)
             print(f"files left in {escape_path(wrapper)}/", file=err)
-            return HoistResult(wrapper, ok=False)
+            return HoistResult(wrapper, ok=False, error=exc)
         if clash is not None:
             reason = f"{escape_path(clash)} already exists"
         elif _is_merge(child, dest) and _holds_a_symlink(child):
@@ -665,12 +715,15 @@ def maybe_hoist_single_root(
             f"hoist stopped; remaining files left in {escape_path(left_in)}/",
             file=err,
         )
-        return _stopped_hoist(left_in, result, moved)
+        exists = FileExistsError(
+            errno.EEXIST, "Destination already exists", str(conflict.dest)
+        )
+        return _stopped_hoist(left_in, result, moved, exists)
     except OSError as exc:
         # The ``archivey: `` prefix: see main._parse_and_dispatch.
         print(f"archivey: hoist failed: {format_error_detail(exc)}", file=err)
         print(f"files left in {escape_path(left_in)}/", file=err)
-        return _stopped_hoist(left_in, result, moved)
+        return _stopped_hoist(left_in, result, moved, exc)
     if result.moves is None:
         result.moves = Moves({child.name: child.name})  # in place: name unchanged
     is_dir = is_real_dir(result.target)
@@ -686,13 +739,14 @@ def maybe_hoist_single_root(
 
 
 def _stopped_hoist(
-    left_in: Path, result: HoistResult, moved: dict[str, Path]
+    left_in: Path, result: HoistResult, moved: dict[str, Path], error: OSError
 ) -> HoistResult:
-    """The failed outcome of a hoist that stopped part-way, with the remainder in
+    """The failed outcome of a hoist that ``error`` stopped part-way, with the remainder in
     ``left_in``: what had moved by then is still reported where it is."""
     return HoistResult(
         left_in,
         ok=False,
+        error=error,
         renamed=result.renamed,
         moves=Moves.of(moved, left_in, stopped=True),
     )
@@ -712,10 +766,10 @@ def predict_hoist(
     there, and the report carries the entries it left at the top. A single entry is
     lifted to the wrapper's parent under its own name, as the hoist lifts it. Where that
     name exists already, the hoist would merge into it: the collisions the overwrite
-    policy resolves are not listed, but one it cannot resolve keeps the entry in the
-    wrapper, as it does in the hoist (:func:`_first_clash`, over the entries the scratch
-    tree held). The entry also stays in the wrapper for the hoist's other reasons,
-    judged from the symlinks the scratch tree held, and a line says why.
+    policy resolves are counted but not listed, and one it cannot resolve keeps the
+    entry in the wrapper, as it does in the hoist (:func:`_first_clash`, over the
+    entries the scratch tree held). The entry also stays in the wrapper for the hoist's
+    other reasons, judged from the symlinks the scratch tree held, and a line says why.
     """
     tops = dry_run_top_level(report)
     if len(tops) != 1:
@@ -758,11 +812,16 @@ def predict_hoist(
     if reason is not None:
         print(f"would keep in {escape_path(wrapper)}/: {reason}", file=err)
         return HoistResult(wrapper)
-    if not in_place and os.path.lexists(dest) and not (is_dir and is_real_dir(dest)):
-        # Not a merge: the check above let it through, so ``rename`` moves the root
-        # to the first free name, as the real hoist's ``_merge_move`` does. That
-        # rename is a collision the policy resolves, so it gets no line of its own.
-        dest = free_name(dest, is_dir=is_dir)
+    moved = {name: dest}
+    renamed = 0
+    if not in_place:
+        # The check above let the merge through, so ``rename`` moves each entry whose
+        # name is taken to the first free one. Such a rename gets no line of its own.
+        moved = {}
+        renamed = _predict_merge(
+            name, is_dir, dest, _recorded_listing(entries or ()), moved, {}
+        )
+        dest = moved[name]
     label = f"{escape_path(dest)}{'/' if is_dir else ''}"
     if in_place:
         print(f"would remove wrapper; content at {label}", file=err)
@@ -776,7 +835,9 @@ def predict_hoist(
         print(f"would move to {label}", file=err)
     # ``dest`` is where the root lands, a rename's free name included, as the real
     # hoist records it.
-    return HoistResult(dest, dest_label=label, moves=Moves({name: dest.name}))
+    return HoistResult(
+        dest, dest_label=label, renamed=renamed, moves=Moves.of(moved, wrapper)
+    )
 
 
 def dry_run_top_level(report: ExtractionReport) -> tuple[tuple[str, bool], ...]:

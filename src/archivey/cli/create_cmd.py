@@ -21,11 +21,7 @@ from archivey.cli.format import format_error_detail
 from archivey.cli.password import resolve_password
 from archivey.cli.progress import make_progress_callback
 from archivey.config import ArchiveyConfig
-from archivey.diagnostics import (
-    Diagnostic,
-    MemberNotWrittenContext,
-    MemberSourceGrewContext,
-)
+from archivey.diagnostics import Diagnostic, DiagnosticCode
 from archivey.exceptions import (
     ArchiveyUsageError,
     CorruptionError,
@@ -170,10 +166,10 @@ def _write(
 
     def count(diagnostic: Diagnostic) -> None:
         nonlocal failed
-        context = diagnostic.context
         # As in GNU tar, a file that grew makes the exit code 1 too.
-        failed += isinstance(context, MemberSourceGrewContext) or (
-            isinstance(context, MemberNotWrittenContext) and context.failed
+        failed += diagnostic.code is DiagnosticCode.MEMBER_SOURCE_GREW or (
+            diagnostic.code is DiagnosticCode.MEMBER_NOT_WRITTEN
+            and bool(diagnostic.context.to_dict()["failed"])
         )
 
     dest = _destination(output, options, sink)
@@ -290,6 +286,7 @@ def run_convert(
     password: str | None,
     exact: bool = False,
     max_size: MaxSize | None = None,
+    stdin: BinaryIO | None = None,
     track_io: bool = False,
     hide_progress: bool = False,
     config: ArchiveyConfig | None = None,
@@ -318,6 +315,7 @@ def run_convert(
         err = progress.guard(err)
     with open_for_cli(
         archive,
+        stdin=stdin,
         password=resolve_password(password),
         track_io=track_io,
         config=config,

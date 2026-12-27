@@ -110,6 +110,19 @@ _BY_CODEC: dict[CodecId, StreamCodec] = {c.codec: c for c in _STREAM_CODECS}
 _BY_STREAM_FORMAT: dict[StreamFormat, StreamCodec] = {
     c.stream_format: c for c in _STREAM_CODECS if c.stream_format is not None
 }
+_version = 0
+
+
+def codec_list_version() -> int:
+    """A number that is another one after every change of the codec list, for a caller
+    that keeps what it built from it (``BackendRegistry.derived``)."""
+    return _version
+
+
+def _codecs_changed() -> None:
+    """Call it last, once the whole change is in the tables above."""
+    global _version
+    _version += 1
 
 
 def stream_codecs() -> tuple[StreamCodec, ...]:
@@ -147,6 +160,7 @@ def add_stream_codec(
     _BY_CODEC[sc.codec] = sc
     if sc.stream_format is not None:
         _BY_STREAM_FORMAT[sc.stream_format] = sc
+    _codecs_changed()
 
 
 def replace_stream_codec(sc: StreamCodec) -> None:
@@ -157,6 +171,7 @@ def replace_stream_codec(sc: StreamCodec) -> None:
     _BY_CODEC[sc.codec] = sc
     if sc.stream_format is not None:
         _BY_STREAM_FORMAT[sc.stream_format] = sc
+    _codecs_changed()
 
 
 def save_codec_state() -> Callable[[], None]:
@@ -172,6 +187,7 @@ def save_codec_state() -> Callable[[], None]:
         _BY_CODEC.update(by_codec)
         _BY_STREAM_FORMAT.clear()
         _BY_STREAM_FORMAT.update(by_format)
+        _codecs_changed()
 
     return restore
 
