@@ -1021,10 +1021,16 @@ def test_an_interrupt_on_any_line_of_a_layer_above_the_decoder(layer: str) -> No
 def test_an_interrupt_in_the_zlib_end_check_does_not_lose_the_adler_check(
     call: Callable[[BinaryIO], object],
 ) -> None:
-    """rapidgzip does not check the Adler-32 of a zlib stream, so the end check does.
-    An interrupt in that layer must not make it pass damage: a read to the end that
-    follows raises (the check, or a refusal), from where the stream stands and after
-    a seek back to the start."""
+    """A zlib stream with a wrong Adler-32, decoded by rapidgzip, is refused after an
+    interrupt in the end check's module too: a read to the end that follows raises
+    (the check, or a refusal), from where the stream stands and after a seek back to
+    the start.
+
+    This guards the whole stack, not the end check alone. rapidgzip 0.17 checks each
+    stream's Adler-32 itself, so on this input its own error comes first and the read
+    goes to the standard library. That the end check still sums every byte after an
+    interrupt is shown by the layer table: a gap summed wrongly raises on sound data
+    there."""
     raw = bytearray(zlib.compress(_LAYER_DATA))
     raw[-1] ^= 0xFF
     with (

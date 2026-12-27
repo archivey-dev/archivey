@@ -138,10 +138,11 @@ class _ZlibFirstStreamEnds(Exception):
 
 
 class _ZlibAdlerCheckStream(_EndCheckStream):
-    """Check a zlib stream's Adler-32 after rapidgzip, which does not check it.
+    """Check a zlib stream's Adler-32 after rapidgzip, as a backstop to its own check.
 
-    rapidgzip decodes a zlib stream with a damaged body or a wrong Adler-32 without an
-    error: it can return the whole stream, or a shorter one, as good data. The standard
+    rapidgzip 0.16 decoded a zlib stream with a damaged body or a wrong Adler-32 without
+    an error: it could return the whole stream, or a shorter one, as good data. 0.17
+    checks each stream's own Adler-32, and this check stays behind it. The standard
     library raises on the same input, and an accelerator must not change whether a
     damaged source raises. This wrapper keeps an Adler-32 of the output from offset 0 up
     to a frontier, and when the frontier reaches the end compares it to the trailer (the
@@ -535,7 +536,7 @@ class _ZlibAdlerCheckStream(_EndCheckStream):
         if produced != self._sum.frontier or adler != self._sum.value:
             raise StreamChecksumError(
                 "zlib stream is damaged: the data does not match its Adler-32 "
-                "(the rapidgzip accelerator does not check it)"
+                "(found by the check after the rapidgzip accelerator)"
             )
 
 
