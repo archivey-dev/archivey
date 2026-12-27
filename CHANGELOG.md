@@ -70,6 +70,13 @@ line. How to write the entry: see
   `prefixed_stream()` and `resolve_seek()` cover the common cases.
   `archivey.formats.API_VERSION` is now `(1, 2)`.
 
+### Changed
+
+- RPM packages built before rpm 4.12 (CentOS 7 and older) are listed by decompressing
+  them, because their headers do not say in which order the files are stored. Files that
+  0.7.0 reported as missing from intact packages, such as those in CentOS 7's
+  `binutils`, now read, and so do packages from before 2000.
+
 ### Deprecated
 
 - `archivey.diagnostics` keeps 12 names. The 40 context classes, such as
