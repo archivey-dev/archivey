@@ -10,6 +10,7 @@ import importlib.util
 import json
 import pickle
 import tarfile
+import tomllib
 import warnings
 from pathlib import Path
 
@@ -27,6 +28,7 @@ assert _spec is not None and _spec.loader is not None
 diagnostic_fields = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(diagnostic_fields)
 
+_PACKAGES = Path(__file__).parents[1] / "packages"
 _CLASSES = DiagnosticContext.__subclasses__()
 
 
@@ -109,6 +111,30 @@ def test_a_type_checker_sees_every_old_name() -> None:
 def test_the_warning_names_the_new_place_of_a_plugin_name() -> None:
     for name, instead in archivey.diagnostics._LEFT_IN_0_8.items():
         assert (name in archivey.formats.__all__) == ("archivey.formats" in instead)
+
+
+def test_our_packages_ask_for_the_interface_that_has_the_context_classes() -> None:
+    """``archivey.formats`` has them from interface 1.1, so a package that imports one
+    and asks for 1.0 would be accepted by archivey 0.7 and fail to load."""
+    moved = {
+        name
+        for name, instead in archivey.diagnostics._LEFT_IN_0_8.items()
+        if "archivey.formats" in instead
+    }
+    asked: dict[str, str] = {}
+    for manifest in _PACKAGES.glob("*/src/*/archivey-manifest.toml"):
+        imported = {
+            alias.name
+            for source in manifest.parent.rglob("*.py")
+            for node in ast.walk(ast.parse(source.read_text(encoding="utf-8")))
+            if isinstance(node, ast.ImportFrom) and node.module == "archivey.formats"
+            for alias in node.names
+        }
+        if imported & moved:
+            document = tomllib.loads(manifest.read_text(encoding="utf-8"))
+            asked[manifest.parent.name] = document["api"]
+    assert len(asked) == 4
+    assert set(asked.values()) == {"1.1"}
 
 
 def test_an_unknown_name_is_an_attribute_error() -> None:
