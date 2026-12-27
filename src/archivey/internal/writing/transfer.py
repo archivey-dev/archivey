@@ -124,26 +124,33 @@ class Transfer:
                     return name
         return None
 
-    def put(self, key: DataKey, member: ArchiveMember, data: OpenData | None) -> bool:
-        """Write ``member``, whose data in the source is ``key``. ``data`` is ``None``
-        when it cannot be read here. Returns whether the filter kept the member."""
-        place = member._member_id or 0  # Before a filter returns a member of its own.
-        if self._filter is not None:
-            kept = self._filter(member)
-            if kept is None:
-                return False
-            if kept.name != member.name:
-                kept = kept.replace(name=self._renamed(kept))
-            member = kept
+    def choose(self, member: ArchiveMember) -> ArchiveMember | None:
+        """What the filter makes of ``member``: called once for each, in the source's
+        order, since a filter can count them."""
+        if self._filter is None:
+            return member
+        kept = self._filter(member)
+        if kept is not None and kept.name != member.name:
+            kept = kept.replace(name=self._renamed(kept))
+        return kept
+
+    def put(
+        self,
+        source: ArchiveMember,
+        member: ArchiveMember,
+        data: OpenData | None,
+    ) -> None:
+        """Write ``member``, which is what :meth:`choose` made of ``source``. ``data``
+        is ``None`` when it cannot be read here."""
         backend = self._writer.backend
         if member.type is MemberType.OTHER:
             # No choice of the caller's helps: the format has no place for it.
             refusal = backend.refusal(member)
             if refusal is not None:
                 self._report_skipped(member, refusal, failed=False)
-                return True
+                return
         try:
-            self._put(key, member, data, place)
+            self._put(data_key(source), member, data, source._member_id or 0)
         except (DiagnosticRaisedError, ResourceLimitError):
             raise
         except (ArchiveyError, OSError) as exc:
@@ -151,7 +158,6 @@ class Transfer:
             if not self._go_on or not self._writer.is_open:
                 raise
             self._report_skipped(member, str(exc))
-        return True
 
     def _renamed(self, member: ArchiveMember) -> str:
         """The name a filter chose. For the caller's own files it follows the rules of

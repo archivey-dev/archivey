@@ -141,8 +141,11 @@ taken in the new archive is left out and reported.
 Limits always stop.
 
 - A file that grows after it was listed is cut at the size it was listed with, and
-  reported with `MEMBER_SOURCE_GREW`. One that shrinks ends the archive. GNU tar pads
-  that one with zeros, which makes damage look like data.
+  reported with `MEMBER_SOURCE_GREW`. One that shrinks can't be stored. It ends the
+  archive once part of it is written, and until then it is a file that can't be read.
+  GNU tar pads it with zeros, which makes damage look like data.
+- A filter sees the members in the source's order, once each, also one whose copy is
+  written at the end. A filter can count or number them.
 - A ZIP read from a pipe is refused as a source. It says only at its end which members
   are links or folders.
 - An indexed source is listed before the pass, because 7z keeps a link's target in the

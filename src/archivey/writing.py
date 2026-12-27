@@ -594,9 +594,9 @@ class ArchiveWriter:
 
         ``on_problem`` says what a file or folder that cannot be read does. ``"stop"``
         raises its error. ``"continue"`` leaves it out and reports it in
-        ``diagnostics``. An error in the middle of a file always ends the archive, and
-        so does a file that gets shorter. One that grows, as a log does, is stored with
-        the size it had when it was listed, and is reported.
+        ``diagnostics``. An error once part of a file is written always ends the
+        archive, also when the file got shorter. A file that grows, as a log does, is
+        stored with the size it had when it was listed, and is reported.
         """
         call = "add_path()"
         source = destination_path(path, call=call)
@@ -609,14 +609,19 @@ class ArchiveWriter:
         reader = DiskReader(folder, self._config, self._collector, owners=owners)
         try:
             member = None if leaf is None else reader.single(leaf)
+            root = None
+            if member is None:
+                if leaf is not None:
+                    reader = DiskReader(
+                        source, self._config, self._collector, owners=owners
+                    )
+                root = reader.root_member()
         except OSError as exc:
             if not go_on:
                 raise
             shown = ArchiveMember(type=MemberType.OTHER, name=name or source)
             self._report_skipped(shown, str(exc))
             return
-        if leaf is not None and member is None:
-            reader = DiskReader(source, self._config, self._collector, owners=owners)
         if name is None:
             base = default_name(source)
         elif name == "" and member is None:
@@ -632,10 +637,12 @@ class ArchiveWriter:
             if member is not None:
                 self._put_file(reader, transfer, member, base)
                 return
-            if base and not transfer.put(
-                "", _named(reader.root_member(), prefix), None
-            ):
-                return
+            assert root is not None
+            if base:
+                top = transfer.choose(_named(root, prefix))
+                if top is None:
+                    return
+                transfer.put(root, top, None)
             if go_on:
                 reader.on_unreadable = lambda folder, exc: self._report_skipped(
                     ArchiveMember(
@@ -651,10 +658,14 @@ class ArchiveWriter:
     def _put_file(
         self, reader: DiskReader, transfer: Transfer, member: ArchiveMember, name: str
     ) -> bool:
+        """Returns whether the filter kept it."""
         named = _named(member, name)
         if self._is_own_output(reader, member):
             self._report_own_output(named)
             return True
+        kept = transfer.choose(named)
+        if kept is None:
+            return False
 
         def grown(size: int) -> None:
             with self._collector.inside(self._scope):
@@ -669,7 +680,8 @@ class ArchiveWriter:
                     ),
                 )
 
-        return transfer.put(data_key(member), named, lambda: reader.data(member, grown))
+        transfer.put(member, kept, lambda: reader.data(member, grown))
+        return True
 
     def add_members(
         self,
@@ -732,31 +744,32 @@ class ArchiveWriter:
         transfer = self._transfer(
             call, filter, go_on, names_from_archive=True, limits=limits
         )
-        late: list[ArchiveMember] = []
+        late: list[tuple[ArchiveMember, ArchiveMember]] = []
         with self._collector.inside(self._scope):
             for member, stream in reader.stream_members(members):
                 if self._is_own_output(reader, member):
                     self._report_own_output(member)
+                    continue
+                kept = transfer.choose(member)
+                if kept is None:
                     continue
                 if (
                     member.type is MemberType.HARDLINK
                     and random is not None
                     and not transfer.can_link(data_key(member))
                 ):
-                    late.append(member)
+                    late.append((member, kept))
                     continue
                 data = None
                 if stream is not None:
                     data = functools.partial(_stream_data, member, stream, call)
-                transfer.put(data_key(member), member, data)
-            for member in late:
+                transfer.put(member, kept, data)
+            for member, kept in late:
                 assert random is not None
-                # Opened only when the filter keeps it, and where a link to nothing is
-                # this member's problem alone.
+                # Opened by put(), where a link to nothing is this member's problem
+                # alone.
                 transfer.put(
-                    data_key(member),
-                    member,
-                    functools.partial(_open_data, random, member, call),
+                    member, kept, functools.partial(_open_data, random, member, call)
                 )
 
     def _transfer(

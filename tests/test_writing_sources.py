@@ -157,6 +157,15 @@ def test_a_file_that_changes_before_it_is_opened(tree: Path) -> None:
     with pytest.raises(OSError, match="changed size"):
         _build("tar", lambda a: a.add_path(tree, name="p", filter=cut))
 
+    # None of it is written yet, so it is left out like a file that can't be read.
+    (tree / "b.txt").write_bytes(old)
+    data, archive = _build(
+        "tar",
+        lambda a: a.add_path(tree, name="p", filter=cut, on_problem="continue"),
+    )
+    assert "p/b.txt" not in _read(data)
+    assert list(_skipped(archive)) == ["p/b.txt"]
+
 
 def test_names(tree: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     def names(fill: Callable[[ArchiveWriter], object]) -> list[str]:
@@ -391,6 +400,20 @@ def test_a_file_that_changes_while_it_is_read(
         archive.add_path(big, on_problem="continue")
     with pytest.raises(ArchiveyUsageError, match="failed while writing"):
         archive.close()
+
+
+@pytest.mark.parametrize("name", [None, "", "p"])
+@pytest.mark.parametrize("ending", ["", "/", "/."])
+def test_a_path_that_is_not_there(name: str | None, ending: str, tree: Path) -> None:
+    gone = f"{tree}/gone{ending}"
+    if name == "" and not ending:
+        name = "p"  # A file needs a name.
+    archive = create_archive(io.BytesIO(), "tar")
+    with pytest.raises(FileNotFoundError):
+        archive.add_path(gone, name=name)
+    archive.add_path(gone, name=name, on_problem="continue")
+    assert list(_skipped(archive)) == [name or gone]
+    archive.close()
 
 
 @posix
@@ -744,6 +767,26 @@ def test_a_copied_hard_link_does_not_take_a_name_back(fmt: str, tmp_path: Path) 
     )
     assert _contents(data)[-1] == ("h", MemberType.FILE, None, b"v1")
     assert not _skipped(archive)
+
+
+@pytest.mark.parametrize("fmt", FORMATS)
+def test_a_filter_sees_the_source_order(fmt: str, tmp_path: Path) -> None:
+    path = _linked_tar(
+        tmp_path / "x.tar", ("first", b"1"), ("alias", "first"), ("last", b"2")
+    )
+    seen: list[str] = []
+
+    def number(member: ArchiveMember) -> ArchiveMember:
+        seen.append(member.name)
+        return member.replace(name=f"{len(seen)}-{member.name}")
+
+    data, _ = _convert(path, fmt, filter=number)
+    assert seen == ["first", "alias", "last"]
+    assert {(name, got) for name, _, _, got in _contents(data)} == {
+        ("1-first", b"1"),
+        ("2-alias", b"1"),
+        ("3-last", b"2"),
+    }
 
 
 def test_selection_and_duplicates(tmp_path: Path) -> None:
