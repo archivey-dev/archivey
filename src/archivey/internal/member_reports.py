@@ -137,6 +137,7 @@ class MemberReports:
             ),
             member=member,
             attach_to_member=True,
+            logger=logger,
         )
 
     def name_fallback_encoding(
