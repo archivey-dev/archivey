@@ -642,7 +642,9 @@ def open_pipe(
     parent: ForwardArchiveReader | None = None,
     allow_temp_copy: bool = False,
 ) -> ForwardArchiveReader:
-    """Open an archive that can be read only once: a pipe, a socket, an HTTP response.
+    """Open an archive that can be read only once, such as a pipe or an HTTP response.
+
+    For a ``socket.socket``, pass its file object: ``makefile("rb")``.
 
     The source is read once, front to back, from its current position to its end, and
     never seeks. Archivey does not copy the whole of it to disk or memory to make up for
