@@ -75,6 +75,13 @@ HOOKS: Mapping[str, str] = MappingProxyType(
         "_run_spanning_passes": "Run the checks no member read reaches.",
         # --- Extraction -------------------------------------------------------------------
         "_check_extraction_dest": "Refuse a destination the reader's source reads back.",
+        # --- A listing that settles after its one pass (the ZIP pipe reader) --------------
+        "_iter_pass": "iter(reader), to hand out the reader's own copy of each member.",
+        "_stream_members": "stream_members() with the file-copy handling given whole.",
+        "_earlier_same_name": "The earlier member a duplicate name is reported against.",
+        "_mark_superseded": "Stamp is_current over what the walk listed, at its end.",
+        "_finalize_links": "Resolve link targets once the listing has ended.",
+        "_stored_size_so_far": "The stored bytes read of a member sized after its data.",
     }
 )
 
@@ -110,6 +117,7 @@ HELPERS: Mapping[str, str] = MappingProxyType(
         "_emit_special_file_has_data": "Report MEMBER_SPECIAL_FILE_HAS_DATA.",
         "_emit_name_fallback_encoding": "Report MEMBER_NAME_FALLBACK_ENCODING.",
         "_emit_name_encoding_mismatch": "Report MEMBER_NAME_ENCODING_MISMATCH.",
+        "_emit_presentation_shapes": "Report a duplicate name or a hard link to a symlink.",
         # --- Link targets stored as member data -------------------------------------------
         "_resolve_link_target": "Run _ensure_link_target at most once per member.",
         "_link_target_from_data": "Fill link_target from the member's data.",
@@ -130,6 +138,7 @@ HELPERS: Mapping[str, str] = MappingProxyType(
         "_raise_members_the_codec_checked": "Raise files the outer codec's check covered.",
         # --- The source, its counters and limits ------------------------------------------
         "_track_decompressed": "Count a stream's decoded bytes and draw them from the nest.",
+        "_member_ratio_check": "The ratio guard for data the reader decodes by itself.",
         "_budget_drawn": "Draw a decode stage's bytes from the nest account.",
         "_track_source_seeks": "Count the source's seeks when measurement is on.",
         "_seek_handle_wrapper": "The seek-counting wrapper for a SharedSource.",
