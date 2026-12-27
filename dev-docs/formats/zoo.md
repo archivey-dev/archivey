@@ -6,8 +6,8 @@ directory entries, each naming the offset of the next. There is no index, and ea
 member is compressed on its own. The reader is written against `archivey.formats` and
 ships in [`archivey-legacy-formats`](../../packages/archivey-legacy-formats/README.md).
 Without the package archivey still recognises a Zoo archive, and refuses it with
-`pip install archivey-legacy-formats`.
-`ZOO`, `ZooExtra` and `ZooOptions` are names of that package, not of `archivey.types`
+`pip install archivey-legacy-formats`. `ZOO`, `ZooExtra` and `ZooOptions` are names of
+that package, not of `archivey.types`
 ([DR-13](../design-rules.md#dr-13-a-public-name-earns-its-place)).
 
 It was first written as a plugin outside this repository, from the
@@ -99,9 +99,9 @@ found by the read past the last byte.
 
 ## 3. Generations and deleted members
 
-`zoo` does not rewrite an archive to change a member. It adds an entry at the end, and marks the
-one it replaces as deleted, or keeps it as an older generation when generations are on
-(`zoo gA+`). `zoo P` packs the archive and drops the deleted ones.
+`zoo` does not rewrite an archive to change a member. It adds an entry at the end, and
+marks the one it replaces as deleted, or keeps it as an older generation when
+generations are on (`zoo gA+`). `zoo P` packs the archive and drops the deleted ones.
 
 ## 4. Damage
 

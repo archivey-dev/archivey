@@ -2698,7 +2698,7 @@ class SequentialReader(FormatReader):
     :meth:`ReaderContext.decode_name` does. A longer one, or one that does not match the
     span's digests, is reported and left unset."""
 
-    data_on_demand: ClassVar[bool] = False
+    data_on_demand: bool = False
     """``True`` when the walk lists every member from a header at the start of the
     archive, and each span's :attr:`MemberSpan.data` reads the rest of the archive
     only when it is read (RPM: the file list is in the header, the data in a
@@ -2717,7 +2717,10 @@ class SequentialReader(FormatReader):
     layer it decompressed (:meth:`ForwardStream.decompress`), not decoded again:
     archivey counts a compressed layer's bytes against the decoded-bytes limits
     (``max_decoded_bytes``) as the layer decodes them, so it does not count the
-    data streams over that layer a second time."""
+    data streams over that layer a second time.
+
+    A reader that learns from the archive which way it is sets it on itself, before the
+    walk yields its first member."""
 
     @abstractmethod
     def walk(
@@ -3939,7 +3942,8 @@ def read_at_stream(read_at: Callable[[int, int], bytes], size: int) -> BinaryIO:
     A ``read_at`` that returns fewer bytes than asked is asked again for the rest,
     and ``b""`` from it ends the read; more bytes than asked is a fault in ``read_at``
     and raises. Nothing is asked for past ``size``. The stream
-    holds nothing open, so closing it closes nothing else. ``size`` below 0 raises
+    holds nothing open, so closing it closes nothing else. It is an
+    :class:`io.RawIOBase`, so ``io.BufferedReader`` takes it. ``size`` below 0 raises
     ``ValueError``.
     """
     if size < 0:

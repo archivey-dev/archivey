@@ -446,6 +446,7 @@ def test_readonly_stream_resume_offset_inventory() -> None:
     from archivey.internal.backends.zip import (
         aes as zip_aes,
         passwords as zip_passwords,
+        pipe_reader as zip_pipe_reader,
         reader as zip_reader,
         zipcrypto,
     )
@@ -546,6 +547,11 @@ def test_readonly_stream_resume_offset_inventory() -> None:
         # Decrypt stages below the codec: compressed-side offsets, no table.
         zip_aes.WinZipAesDecryptStream,
         zipcrypto.ZipCryptoDecryptStream,
+        # A ZIP member read from a pipe: its stored bytes, and the check of its decoded
+        # data against sizes that come after it. Both only read forward.
+        zip_pipe_reader._EntryStream,
+        zip_pipe_reader._LateCheck,
+        zip_pipe_reader._Lent,
         # Translates errors between the reader's unverified-read watch and the
         # member's verifier; like the watch, nothing above it asks it for a resume
         # offset.

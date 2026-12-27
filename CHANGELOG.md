@@ -15,9 +15,17 @@ line. How to write the entry: see
 
 ### Breaking changes
 
-- **Breaking:** ZIP and RAR archives can no longer be read from a source that cannot
-  seek. They raise `StreamNotSeekableError`, as 7z and ISO do. Copy the archive to a
-  file or an `io.BytesIO` first, or pass `allow_temp_copy=True` to `open_pipe()`.
+- **Breaking:** RAR archives can no longer be read from a source that cannot seek. They
+  raise `StreamNotSeekableError`, as 7z and ISO do. Copy the archive to a file or an
+  `io.BytesIO` first, or pass `allow_temp_copy=True` to `open_pipe()`.
+- **Breaking:** In the loop over a ZIP read from a pipe, the fields that only the index
+  at the ZIP's end decides now raise `ArchiveyUsageError`: `type`, `is_file`, `is_dir`,
+  `is_link`, `mode`, `comment` and a few more. They used to hold a guess that could
+  change later, so a symlink looked like a file. They are filled in when the loop ends.
+  `extract_all()` on such a ZIP raises `StreamNotSeekableError`, and an index that
+  contradicts the members already read is `CorruptionError`. With
+  `open_pipe(allow_temp_copy=True)` a ZIP is read from a copy, with none of these
+  limits. Test code that uses `open_pipe()` on a ZIP.
 - **Breaking:** `ArchiveMember.member_state_final` is gone. `is_current` and
   `link_target_member` are settled when the loop over the members ends.
 - **Breaking, for plugin authors:** `CodecCall.input_runs_on` is gone, and
@@ -59,8 +67,8 @@ line. How to write the entry: see
   source that cannot seek, once and from start to end. It replaces
   `open_archive(source, pipe=True)` and reads the same way.
 - `open_pipe(allow_temp_copy=True)` reads every format, plugins' included. A format that
-  needs to seek, such as ZIP, RAR, 7z or ISO, is copied to a temporary file first, up to
-  `SpoolLimits.max_bytes` (1 GiB by default).
+  needs to seek, such as RAR, 7z or ISO, is copied to a temporary file first, and so is
+  a ZIP, up to `SpoolLimits.max_bytes` (1 GiB by default).
 - New for formats that a package or a program adds: `ReaderContext.inflate()`,
   `ReaderSource.file_offset()`, `first_nonzero(archive_end=)`,
   `ForwardStream.take_watched()`, `CodecHandler.checks_before_output`, and an `inflate`
@@ -70,8 +78,15 @@ line. How to write the entry: see
   `prefixed_stream()` and `resolve_seek()` cover the common cases.
   `archivey.formats.API_VERSION` is now `(1, 2)`.
 - `archivey-legacy-formats` reads Zoo archives (`.zoo`): stored, LZW and LZH members,
-  generations, comments and time zones. Files marked deleted are counted, and listed with
-  `ZooOptions(include_deleted=True)`.
+  generations, comments and time zones. Files marked deleted are counted, and listed
+  with `ZooOptions(include_deleted=True)`.
+
+### Changed
+
+- RPM packages built before rpm 4.12 (CentOS 7 and older) are listed by decompressing
+  them, because their headers do not say in which order the files are stored. Files that
+  0.7.0 reported as missing from intact packages, such as those in CentOS 7's
+  `binutils`, now read, and so do packages from before 2000.
 
 ### Deprecated
 

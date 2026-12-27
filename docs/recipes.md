@@ -92,11 +92,12 @@ with urllib.request.urlopen(URL) as response:
         archive.extract_all("data/", overwrite="replace")
 ```
 
-This works for TAR, cpio, ar, deb, RPM and makeself archives and single compressed files. ZIP, RAR,
-7z, ISO, SquashFS, DMG, CAB, XAR, LHA, ARJ and Zoo archives and macOS installer packages need a
-source that can seek, so for them `open_pipe` raises `StreamNotSeekableError`. Pass
-`allow_temp_copy=True` to let archivey [save such a download to a temporary
-file](reading.md#a-temporary-copy) and read that, or save it yourself, as in the previous recipe.
+This works for TAR, cpio, ar, deb, RPM and makeself archives and single compressed files. RAR, 7z,
+ISO, SquashFS, DMG, CAB, XAR, LHA, ARJ and Zoo archives and macOS installer packages need a source
+that can seek, and a ZIP says only at its end which members are links. For them the code above
+raises `StreamNotSeekableError`. Pass `allow_temp_copy=True` to `open_pipe` to let archivey [save
+such a download to a temporary file](reading.md#a-temporary-copy) and read that, or save it
+yourself, as in the previous recipe.
 
 If the download stops partway, the call raises `TruncatedError` or another `CorruptionError`, and
 the members written before then stay in `data/`. [Reading from a
@@ -170,7 +171,8 @@ print(row_counts)
 a stream of its contents. The function passed to it chooses the members, and the others are skipped
 without being handed to you. Each stream works only until the loop moves on. Opened with
 `open_pipe(response)` instead, the same loop also reads from an HTTP response, as in [Extract while
-downloading](#extract-while-downloading). [Read everything in one
+downloading](#extract-while-downloading). It must not ask [a ZIP
+member](reading.md#a-zip-from-a-pipe) for its type. [Read everything in one
 pass](index.md#read-everything-in-one-pass) explains the loop.
 
 ### Hash an archive from a pipe
@@ -194,7 +196,7 @@ with archivey.open_pipe(sys.stdin.buffer) as archive:
     report.raise_for_failure()
 
 for member in report.members:
-    if member.is_current and id(member) in hashes:
+    if member.is_file and member.is_current and id(member) in hashes:
         print(hashes[id(member)], member.name)
 ```
 
@@ -202,8 +204,9 @@ The loop hashes every member that has a stream, and the listing after it decides
 print. An archive can hold two copies of a name, and extracting keeps the later one, but the loop
 gives you the earlier copy before archivey has seen the later. `members_report()` after the loop
 returns the same member objects the loop gave you, now updated, so checking `is_current` there skips
-the replaced copy. `raise_for_failure()` raises if the archive was cut off or damaged, so the script
-doesn't print a partial list as if it were the whole archive.
+the replaced copy. Checking `is_file` there skips the symlinks of a ZIP, which [the loop can't tell
+from files](reading.md#a-zip-from-a-pipe). `raise_for_failure()` raises if the archive was cut off
+or damaged, so the script doesn't print a partial list as if it were the whole archive.
 
 ## Checking uploaded archives
 
