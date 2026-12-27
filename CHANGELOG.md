@@ -105,6 +105,9 @@ line. How to write the entry: see
   `seekable` extra: a file of 256 KiB or less in about 1.5 ms instead of 2.5 to 4.5 ms.
   archivey now keeps its restart points at the starts of files. They take up to four
   times the memory, under the same 32 MiB limit per archive.
+- The first archive a program opens takes about a fifth less time to start: archivey
+  loads the code of the one format it opens, not of ZIP, TAR, 7z and RAR together. A
+  script that opens one ZIP took 0.05 to 0.1 s less of about 0.3 s on one machine.
 - Files of a makeself installer written with `--base64` or `--ssl-encrypt`, opened out of
   order, no longer decode everything before them each time: 20 files of a 100 MB installer
   in a random order went from 6.9 s to about 1.8 s (base64) and from 3.3 s to 0.7 s
