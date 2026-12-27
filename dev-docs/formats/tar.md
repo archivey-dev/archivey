@@ -731,8 +731,10 @@ with every case's result under each policy.
   the byte that ends it. For a size that is bytes other than NULs and blanks after the
   digits; for a name field (`prefix` only under the ustar magic, the one that joins
   it) it is any byte after the first NUL, the NUL padding aside, a blank included,
-  since a blank is a byte of a name. They are ignored, as GNU tar ignores them. A size
-  field of `000000 1000` is 0 to GNU tar and 512 to a reader that skips the blank,
+  since a blank is a byte of a name. They are ignored, as GNU tar ignores them. Two
+  times in the last 24 bytes of `prefix` are not a tail (`_STAR_TIMES`): star stores the
+  access and change times there, and so does node-tar, which packs npm's packages. A
+  size field of `000000 1000` is 0 to GNU tar and 512 to a reader that skips the blank,
   which then reads the next header as data (tar-minefield F12, N14); in an extended
   header that reader also reads other records or another long name. The walk checks
   the member fields inline for every member and calls `_field_tails` only when that

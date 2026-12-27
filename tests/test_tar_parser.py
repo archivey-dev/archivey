@@ -2185,6 +2185,19 @@ _AMBIGUOUS = {
         "dir/a",
         ("field_tail", "prefix"),
     ),
+    # star's two times are digits: anything else in their place is a tail.
+    "bytes that are not times at the end of the prefix": (
+        _block(b"a", prefix=b"dir", patch=_field(476, 500, b"14501125510\x00junk")),
+        "dir/a",
+        ("field_tail", "prefix"),
+    ),
+    "times at the end of the prefix, and a tail before them": (
+        _block(
+            b"a", prefix=b"dir\x00junk", patch=_field(476, 500, b"14501125510\x00" * 2)
+        ),
+        "dir/a",
+        ("field_tail", "prefix"),
+    ),
     # A reader that skips the blank reads 512 bytes, the member header among them,
     # as the long name.
     "digits after the blank that ends an L header's size": (
@@ -2229,6 +2242,32 @@ _AMBIGUITY_WORDS = {
 
 def test_every_ambiguity_has_its_words() -> None:
     assert set(_AMBIGUITY_WORDS) == {a.value for a in Ambiguity}
+
+
+@pytest.mark.parametrize("streaming", [False, True])
+@pytest.mark.parametrize("prefix", [b"", b"dir", b"d" * 130])
+@pytest.mark.parametrize(
+    "times",
+    [
+        b"14501125510\x00" * 2,  # node-tar, as npm packed babel-types 7.0.12
+        b"14501125510 " * 2,  # star
+        b"\x00" * 12 + b"14501125510\x00",  # the change time alone
+        b"14501125510\x00" + b"\x00" * 12,  # the access time alone
+    ],
+    ids=["npm", "star", "ctime", "atime"],
+)
+def test_times_at_the_end_of_the_prefix_are_not_ambiguous(
+    times: bytes, prefix: bytes, streaming: bool
+) -> None:
+    """star and npm store the access and change times in the last 24 bytes of the
+    prefix field. Every reader ends the prefix at its NUL, so nothing is reported."""
+    data = _block(b"a", prefix=prefix, patch=_field(476, 500, times)) + _END
+    with open_archive(
+        io.BytesIO(data), format=ArchiveFormat.TAR, streaming=streaming
+    ) as ar:
+        names = [m.name for m, _ in ar.stream_members()]
+        assert not ar.diagnostics.counts
+    assert names == [(prefix + b"/a" if prefix else b"a").decode()]
 
 
 @pytest.mark.parametrize("streaming", [False, True])
