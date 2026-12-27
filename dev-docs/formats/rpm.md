@@ -168,8 +168,8 @@ receipt is right from the open. The metadata still comes from the header. A pack
 names no version, or one that is not a version, is another builder's and lists from the
 header, unless it has no `PAYLOADFORMAT`. A hard link with an empty entry is held until
 the set's data comes. A package with no `FILEINODES` (before rpm 2.4) has its sets told
-by the inode numbers of the CPIO entries. The entries' numbers are not used
-when the header has its own.
+by the inode numbers of the CPIO entries. The entries' numbers are not used when the
+header has its own.
 
 `ArchiveInfo`:
 
