@@ -82,7 +82,7 @@ def test_inject_default_list() -> None:
     ]
     assert _inject_default_list(["x", "a.zip"]) == ["x", "a.zip"]
     assert _inject_default_list(["create", "a.zip"]) == ["create", "a.zip"]
-    # Bare "-" is a positional (reserved stdin), not an option.
+    # Bare "-" is a positional (stdin), not an option.
     assert _inject_default_list(["-"]) == ["list", "-"]
 
 
@@ -434,17 +434,13 @@ def test_dash_prefixed_verb_rejected(sample_zip: Path) -> None:
     assert main(["-x", str(sample_zip)]) == EXIT_USAGE
 
 
-def test_stdin_token_reserved(capsys: pytest.CaptureFixture[str]) -> None:
-    assert main(["list", "-"]) == EXIT_USAGE
-    assert main(["-"]) == EXIT_USAGE
-    err = capsys.readouterr().err
-    if sys.platform == "win32":
-        # Windows has no /dev/stdin, so the message names the action that works there.
-        assert "/dev/stdin" not in err
-        assert "copy the archive to a regular file" in err
-    else:
-        # The token is reserved, but a piped archive is readable through /dev/stdin.
-        assert "/dev/stdin" in err
+@pytest.mark.parametrize("verb", ["list", "test", "info", "extract", "hash"])
+def test_stdin_token_without_a_standard_input(
+    verb: str, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.setattr(sys, "stdin", None)
+    assert main([verb, "-"]) == EXIT_USAGE
+    assert "no standard input to read the archive from" in capsys.readouterr().err
 
 
 @pytest.mark.parametrize("verb", ["list", "test", "info", "extract", "hash"])
@@ -519,7 +515,7 @@ def test_top_level_errors_share_one_prefix(
     not_an_archive = tmp_path / "plain.bin"
     not_an_archive.write_bytes(b"not an archive at all\n" * 8)
     runs = {
-        "CliError": ["list", "-"],
+        "CliError": ["test", "--outer", str(tmp_path)],
         "ArchiveyError": ["list", str(not_an_archive)],
         "OSError": ["list", str(tmp_path / "missing.zip")],
     }
@@ -3046,6 +3042,7 @@ def test_a_failure_without_a_stderr_keeps_its_exit_code(
 ) -> None:
     monkeypatch.setattr(sys, "stdout", None)
     monkeypatch.setattr(sys, "stderr", None)
+    monkeypatch.setattr(sys, "stdin", None)
     assert main(["test", str(tmp_path / "missing.zip")]) == EXIT_FAIL
     assert main(["list", "-"]) == EXIT_USAGE
     assert main([]) == EXIT_USAGE
@@ -5591,6 +5588,7 @@ def test_a_broken_pipe_while_checking_a_link_is_not_a_link_failure(
         test_cmd._verify_links(
             None,  # type: ignore[arg-type]
             [_a_link()],
+            record=test_cmd._no_record,
             verbose=False,
             err=io.StringIO(),
         )
@@ -5609,6 +5607,7 @@ def test_an_http_error_while_checking_a_link_is_a_link_failure(
     failed = test_cmd._verify_links(
         None,  # type: ignore[arg-type]
         [_a_link()],
+        record=test_cmd._no_record,
         verbose=False,
         err=err,
     )

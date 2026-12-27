@@ -1,4 +1,5 @@
-"""``--json``: the objects ``list``, ``hash`` and ``info`` print, one per line.
+"""``--json``: the objects ``list``, ``hash``, ``test``, ``extract`` and ``info`` print,
+one per line.
 
 The keys are the field names of the library's own types
 (:class:`~archivey.ArchiveMember`, :class:`~archivey.types.ArchiveInfo`,
@@ -18,6 +19,7 @@ import re
 from collections.abc import Mapping, Sequence
 from datetime import datetime
 from enum import Enum
+from pathlib import Path
 from typing import TextIO
 
 from archivey.cli.format import (
@@ -29,7 +31,12 @@ from archivey.cli.sources import redact, shown_archive
 from archivey.detection import FormatInfo
 from archivey.diagnostics import Diagnostic
 from archivey.exceptions import ArchiveyError
-from archivey.types import ArchiveFormat, ArchiveInfo, ArchiveMember
+from archivey.types import (
+    ArchiveFormat,
+    ArchiveInfo,
+    ArchiveMember,
+    ExtractionResult,
+)
 
 _SURROGATE = re.compile("[\ud800-\udfff]")
 
@@ -104,7 +111,8 @@ def _json_time(value: datetime) -> str:
     return text.removesuffix("+00:00") + "Z" if text.endswith("+00:00") else text
 
 
-def _diagnostics(diagnostics: Sequence[Diagnostic]) -> list[object]:
+def diagnostic_records(diagnostics: Sequence[Diagnostic]) -> list[object]:
+    """The ``code`` and ``message`` of each diagnostic."""
     return [
         {"code": d.code.value, "message": json_value(redact(d.message))}
         for d in diagnostics
@@ -161,11 +169,39 @@ def member_record(
         "windows_attrs": member.windows_attrs,
         "hashes": json_value(member.hashes),
         "extra": json_value(member.extra),
-        "diagnostics": _diagnostics(member.diagnostics),
+        "diagnostics": diagnostic_records(member.diagnostics),
         "found_by_salvage": None
         if salvaged is None
         else {"method": salvaged.method, "name_unknown": salvaged.name_unknown},
     }
+
+
+def extraction_record(
+    result: ExtractionResult,
+    *,
+    paths: Mapping[str, Path | None],
+    found: Mapping[int, SalvageFind] | None = None,
+) -> dict[str, object]:
+    """The object ``extract --json`` prints for ``result``: its member's, with the
+    result's own fields after it.
+
+    ``paths`` holds the result's ``path``, ``requested_path`` and ``collided_with`` as
+    they are once the command is done: the move out of the new folder changes them.
+    """
+    record = member_record(result.member, found=found)
+    record["status"] = result.status.value
+    record["path"] = json_value(paths["path"])
+    record["requested_path"] = json_value(paths["requested_path"])
+    record["presented_name"] = json_value(result.presented_name)
+    record["rewrites"] = sorted(rewrite.value for rewrite in result.rewrites)
+    record["collided_with"] = json_value(paths["collided_with"])
+    record["failure_group_id"] = result.failure_group_id
+    record["failure_group_size"] = result.failure_group_size
+    record["kept_mode"] = (
+        None if result.kept_mode is None else f"{result.kept_mode:04o}"
+    )
+    record["error"] = None if result.error is None else error_record(result.error)
+    return record
 
 
 def archive_record(
@@ -209,5 +245,5 @@ def archive_record(
             "notes": json_value(info.cost.notes),
         },
         "extra": None if info is None else json_value(info.extra),
-        "diagnostics": None if diagnostics is None else _diagnostics(diagnostics),
+        "diagnostics": None if diagnostics is None else diagnostic_records(diagnostics),
     }

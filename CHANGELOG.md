@@ -13,6 +13,13 @@ line. How to write the entry: see
 
 ## [Unreleased]
 
+### Added
+
+- `archivey extract --json` and `archivey test --json` print an object for each member,
+  with what happened to it and where it was written, and then a summary.
+- Every command reads the archive from stdin when its name is `-`, not only `cat` and
+  `hash`.
+
 ### Changed
 
 - **Breaking:** `verify_all().ok` is `False`, and `archivey test` exits with 1, when the

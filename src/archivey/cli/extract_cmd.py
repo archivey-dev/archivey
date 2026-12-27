@@ -20,7 +20,7 @@ from __future__ import annotations
 import os
 import sys
 from pathlib import Path
-from typing import TextIO
+from typing import BinaryIO, TextIO
 
 from archivey import ExtractionPolicy
 from archivey.cli.choices import from_cli_choice
@@ -28,12 +28,21 @@ from archivey.cli.common import (
     open_for_cli,
     outer_format_for,
     reject_empty_path,
+    require_archive,
+    salvage_finds,
 )
 from archivey.cli.exit_codes import EXIT_FAIL, EXIT_OK, EXIT_POLICY
-from archivey.cli.extract_report import report_extraction
+from archivey.cli.extract_report import ExtractCounts, final_paths, report_extraction
 from archivey.cli.filters import MemberSelection
 from archivey.cli.format import escape_path, format_error_detail
 from archivey.cli.hoist import HoistResult, maybe_hoist_single_root, predict_hoist
+from archivey.cli.json_output import (
+    diagnostic_records,
+    error_record,
+    extraction_record,
+    json_value,
+    write_json_line,
+)
 from archivey.cli.logging_config import member_skips_reported_elsewhere
 from archivey.cli.password import resolve_password
 from archivey.cli.progress import ProgressCallback, make_progress_callback
@@ -128,6 +137,8 @@ def run_extract(
     stop_on_error: bool = False,
     dry_run: bool = False,
     outer: bool = False,
+    json_lines: bool = False,
+    stdin: BinaryIO | None = None,
     out: TextIO | None = None,
     err: TextIO | None = None,
 ) -> int:
@@ -135,14 +146,14 @@ def run_extract(
 
     The string options are the command-line spellings (``policy``,
     ``overwrite``); ``dest`` is ``-d``, or ``None`` for the default destination. Every
-    line goes to ``err``: the extracted files are the output.
+    line goes to ``err``: the extracted files are the output. ``json_lines`` adds JSON
+    on ``out``: an object for each member processed, then one with the summary.
     """
-    del out  # extract reports to stderr; files go to the filesystem
-    # On the strings, before Path() turns "" into ".". The stdin token "-" is
-    # refused by open_for_cli below.
-    reject_empty_path(archive, arg="archive")
+    # On the strings, before Path() turns "" into ".".
+    require_archive(archive, stdin)
     if dest is not None:
         reject_empty_path(dest, arg="--dest")
+    out = out if out is not None else sys.stdout
     err = err if err is not None else sys.stderr
     pwd: PasswordInput = resolve_password(password)
     selection = MemberSelection(patterns, exclude, exact=exact)
@@ -162,7 +173,9 @@ def run_extract(
     # --outer opens the compression layer as a one-file archive: its member is the
     # tar of a .tar.gz, so the extraction writes that file, as gunzip -k would.
     fmt = (
-        outer_format_for(archive, patterns, exclude, config=config, verb="extract")
+        outer_format_for(
+            archive, patterns, exclude, stdin=stdin, config=config, verb="extract"
+        )
         if outer
         else None
     )
@@ -172,17 +185,21 @@ def run_extract(
     if base_progress is not None:
         # Every stderr line clears the status line and the bar first.
         err = base_progress.guard(err)
+    found, note_found = salvage_finds()
 
     with open_for_cli(
         archive,
         password=pwd,
         track_io=track_io,
         config=config,
+        stdin=stdin,
         err=err,
         format=fmt,
         # The reads of the archive's file: a status line until the first member, and
         # the bar's position when the members' total size is unknown.
         progress=base_progress,
+        on_diagnostic=note_found,
+        reopens=True,
     ) as reader:
         # A complete free index settles the patterns before anything is written.
         # Without one, or with one that ends in damage, the extraction's own pass
@@ -202,7 +219,7 @@ def run_extract(
             named: Path | UrlName = (
                 UrlName(url_file_name(archive, resolve_archive(archive)))
                 if is_remote(archive)
-                else Path(archive)
+                else Path("stdin" if archive == "-" else archive)
             )
             plan = resolve_smart_dest(reader, named, pred=pred)
             if plan.target != Path("."):
@@ -214,6 +231,33 @@ def run_extract(
         # many members were extracted / blocked before the stop via progress.
         members_extracted = 0
         members_blocked = 0
+
+        def print_summary(
+            *,
+            ok: bool,
+            dest: Path,
+            counts: ExtractCounts | None,
+            error: BaseException | None = None,
+        ) -> None:
+            """The last object of ``--json``. ``counts`` is ``None`` after a stop, which
+            leaves no report: only what the progress counted is known."""
+            write_json_line(
+                {
+                    "summary": {
+                        "ok": ok,
+                        "dest": json_value(dest),
+                        "dry_run": dry_run,
+                        "extracted": counts.extracted if counts else members_extracted,
+                        "renamed": counts.renamed if counts else None,
+                        "skipped": counts.skipped if counts else None,
+                        "blocked": counts.blocked if counts else members_blocked,
+                        "failed": counts.failed if counts else None,
+                        "error": None if error is None else error_record(error),
+                        "diagnostics": diagnostic_records(reader.diagnostics.retained),
+                    }
+                },
+                out,
+            )
 
         # The directories the extraction may create; removed again when it turns
         # out the patterns selected nothing.
@@ -258,6 +302,8 @@ def run_extract(
                     dry_run=dry_run,
                     err=err,
                 )
+                if json_lines:
+                    print_summary(ok=False, dest=target, counts=None, error=exc)
                 return EXIT_FAIL
             if base_progress is not None:
                 # The pass is over: the bar goes before the report lines, so it is
@@ -279,7 +325,7 @@ def run_extract(
                 hoist = maybe_hoist_single_root(
                     target, overwrite=overwrite_enum, err=err
                 )
-            blocked, failed = report_extraction(
+            counts = report_extraction(
                 report,
                 target=target,
                 verbose=verbose,
@@ -289,7 +335,21 @@ def run_extract(
                 moves=hoist.moves,
                 dry_run=dry_run,
             )
-            return _exit_for_outcomes(blocked=blocked, failed=failed, hoist_ok=hoist.ok)
+            code = _exit_for_outcomes(
+                blocked=counts.blocked, failed=counts.failed, hoist_ok=hoist.ok
+            )
+            if json_lines:
+                for result in report:
+                    paths = final_paths(result, target, hoist.moves)
+                    write_json_line(
+                        extraction_record(result, paths=paths, found=found), out
+                    )
+                print_summary(
+                    ok=code == EXIT_OK,
+                    dest=target if hoist.moves is None else target.parent,
+                    counts=counts,
+                )
+            return code
         finally:
             if base_progress is not None:
                 base_progress.close()

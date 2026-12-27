@@ -4,14 +4,15 @@ from __future__ import annotations
 
 import os
 import sys
-from typing import TextIO
+from typing import Any, BinaryIO, TextIO
 
 from archivey import detect_format, open_archive
 from archivey.cli.common import (
     is_read_once,
     read_once_refusal,
-    reject_stdin_token,
+    require_archive,
     source_read,
+    stdin_can_seek,
 )
 from archivey.cli.exit_codes import EXIT_FAIL, EXIT_OK
 from archivey.cli.format import (
@@ -112,10 +113,11 @@ def run_info(
     hide_progress: bool = False,
     json_line: bool = False,
     config: ArchiveyConfig | None = None,
+    stdin: BinaryIO | None = None,
     out: TextIO | None = None,
     err: TextIO | None = None,
 ) -> int:
-    reject_stdin_token(archive)
+    require_archive(archive, stdin)
     out = out if out is not None else sys.stdout
     err = err if err is not None else sys.stderr
     if track_io:
@@ -125,9 +127,14 @@ def run_info(
     identity_printed = False
     # A read-once path opens in pipe mode, as in the other verbs: nothing below
     # needs random access, and only pipe mode reads a pipe.
-    source = resolve_archive(archive)
-    remote = is_remote(archive)
-    pipe = not remote and is_read_once(archive)
+    source: Any
+    from_stdin = archive == "-" and stdin is not None
+    if from_stdin:
+        source, remote, pipe = stdin, False, not stdin_can_seek(stdin)
+    else:
+        source = resolve_archive(archive)
+        remote = is_remote(archive)
+        pipe = not remote and is_read_once(archive)
     # A status line while the open reads the file, cleared before the first line.
     progress = make_progress_callback(hide_progress=hide_progress, stream=err)
     if progress is not None:
@@ -204,7 +211,9 @@ def run_info(
         # that never comes.
         # A URL is read with range requests, so it always rereads; local existence
         # says nothing about it.
-        if not identity_printed and (remote or _can_reread(archive)):
+        # Standard input is not detected again either: the failed open moved it.
+        rereads = not from_stdin and (remote or _can_reread(archive))
+        if not identity_printed and rereads:
             detected = detect_format(source, config=config)
             if json_line:
                 # What detection can still say; the error itself goes to stderr.
@@ -216,10 +225,10 @@ def run_info(
                 )
             else:
                 _print_identity(archive, detected, out)
-        elif json_line and not identity_printed and pipe and exc.source_format:
-            # Read once, so detection can't run again: the error has the format.
+        elif json_line and not identity_printed and exc.source_format:
+            # Detection can't run again: the error has the format.
             write_json_line(archive_record(archive, exc.source_format, None, None), out)
-        refusal = read_once_refusal(archive, exc, pipe=pipe)
+        refusal = read_once_refusal("stdin" if from_stdin else archive, exc, pipe=pipe)
         if refusal is not None:
             _field("open", escape_control_chars(refusal), err)
         else:

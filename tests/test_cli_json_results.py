@@ -1,0 +1,274 @@
+"""``extract --json`` and ``test --json``, and ``-`` for stdin in every command."""
+
+from __future__ import annotations
+
+import dataclasses
+import gzip
+import io
+import json
+import os
+import subprocess
+import sys
+import tarfile
+import zipfile
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+from archivey.cli.exit_codes import EXIT_FAIL, EXIT_OK, EXIT_POLICY
+from archivey.cli.main import main
+from archivey.types import ExtractionResult
+
+
+def _run(*argv: str) -> tuple[int, list[dict[str, Any]], dict[str, Any] | None]:
+    """The exit code, the member objects and the summary."""
+    out, err = io.StringIO(), io.StringIO()
+    code = main(list(argv), out=out, err=err)
+    records = [json.loads(line) for line in out.getvalue().splitlines()]
+    if not records:
+        return code, [], None
+    (summary,) = (r for r in records if "summary" in r)
+    assert records[-1] is summary
+    assert list(summary) == ["summary"]
+    return code, records[:-1], summary["summary"]
+
+
+def _piped(*argv: str, stdin: Path, cwd: Path) -> subprocess.CompletedProcess[bytes]:
+    """Run with ``stdin``'s bytes on a real pipe."""
+    return subprocess.run(
+        [sys.executable, "-m", "archivey", *argv],
+        input=stdin.read_bytes(),
+        capture_output=True,
+        cwd=cwd,
+        check=False,
+    )
+
+
+@pytest.fixture
+def cwd(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    work = tmp_path / "work"
+    work.mkdir()
+    monkeypatch.chdir(work)
+    return work
+
+
+@pytest.fixture
+def two_tops(tmp_path: Path) -> Path:
+    path = tmp_path / "two.zip"
+    with zipfile.ZipFile(path, "w") as zf:
+        zf.writestr("a.txt", b"one")
+        zf.writestr("sub/", b"")
+        zf.writestr("../evil.txt", b"no")
+    return path
+
+
+@pytest.fixture
+def one_top(tmp_path: Path) -> Path:
+    path = tmp_path / "one.tar.gz"
+    with tarfile.open(path, "w:gz") as tf:
+        for name in ("top/a.txt", "top/b.txt"):
+            info = tarfile.TarInfo(name)
+            info.size = 3
+            tf.addfile(info, io.BytesIO(b"abc"))
+    return path
+
+
+def _damage_first(path: Path) -> Path:
+    raw = path.read_bytes()
+    path.write_bytes(raw.replace(b"one", b"0ne", 1))
+    return path
+
+
+def test_extract_json_says_what_happened_to_each_member(
+    cwd: Path, two_tops: Path
+) -> None:
+    code, members, summary = _run("extract", "--json", str(two_tops))
+    assert code == EXIT_POLICY
+    status = {m["name"]: (m["status"], m["path"]) for m in members}
+    assert status == {
+        "a.txt": ("extracted", str(Path("two/a.txt"))),
+        "sub/": ("extracted", str(Path("two/sub"))),
+        "../evil.txt": ("blocked", None),
+    }
+    assert members[-1]["error"]["type"] == "FilterRejectionError"
+    assert summary is not None
+    assert (summary["ok"], summary["dest"]) == (False, "two")
+    assert (summary["extracted"], summary["blocked"], summary["failed"]) == (2, 1, 0)
+
+
+def test_every_public_result_field_is_a_key(cwd: Path, two_tops: Path) -> None:
+    _, members, _ = _run("extract", "--json", str(two_tops))
+    fields = {f.name for f in dataclasses.fields(ExtractionResult)} - {"member"}
+    listed = io.StringIO()
+    main(["list", "--json", str(two_tops)], out=listed, err=io.StringIO())
+    of_member = json.loads(listed.getvalue().splitlines()[0]).keys()
+    assert members[0].keys() == of_member | fields
+
+
+def test_the_paths_are_those_after_the_move_out_of_the_new_folder(
+    cwd: Path, one_top: Path
+) -> None:
+    code, members, summary = _run("extract", "--json", str(one_top))
+    assert code == EXIT_OK
+    assert summary is not None and summary["dest"] == "."
+    for member in members:
+        assert Path(member["path"]).read_bytes() == b"abc"
+        assert member["path"] == member["requested_path"]
+
+    # A second run finds the names taken, so its files get others.
+    _, members, summary = _run("extract", "--json", str(one_top))
+    assert summary is not None and summary["renamed"] == 2
+    for member in members:
+        assert Path(member["path"]).read_bytes() == b"abc"
+        assert member["requested_path"] == str(Path(member["name"]))
+        assert member["path"] != member["requested_path"]
+
+
+def test_a_dry_run_says_where_the_files_would_go(cwd: Path, two_tops: Path) -> None:
+    _, members, summary = _run("extract", "--json", "--dry-run", str(two_tops))
+    assert members[0]["path"] == str(Path("two/a.txt"))
+    assert summary is not None and summary["dry_run"]
+    assert list(cwd.iterdir()) == []
+
+
+def test_a_stopped_extraction_prints_the_summary_alone(
+    cwd: Path, two_tops: Path
+) -> None:
+    code, members, summary = _run("extract", "--json", "--stop-on-error", str(two_tops))
+    assert code == EXIT_FAIL
+    assert members == []
+    assert summary is not None
+    assert summary["error"]["type"] == "FilterRejectionError"
+    assert summary["failed"] is None
+
+
+def test_test_json(two_tops: Path) -> None:
+    code, members, summary = _run("test", "--json", str(two_tops))
+    assert code == EXIT_OK
+    assert [m["status"] for m in members] == ["ok", "no_data", "ok"]
+    assert summary is not None
+    assert (summary["ok"], summary["passed"], summary["failed"]) == (True, 2, 0)
+
+
+def test_test_json_names_the_damaged_member(two_tops: Path) -> None:
+    code, members, summary = _run("test", "--json", str(_damage_first(two_tops)))
+    assert code == EXIT_FAIL
+    (failed,) = (m for m in members if m["status"] == "failed")
+    assert failed["name"] == "a.txt"
+    assert failed["error"]["type"] == "CorruptionError"
+    assert summary is not None
+    assert (summary["ok"], summary["passed"], summary["failed"]) == (False, 1, 1)
+
+
+def test_test_json_of_a_tar_cut_between_members(tmp_path: Path) -> None:
+    # No member is to blame, so only the summary can say it.
+    path = tmp_path / "cut.tar"
+    with tarfile.open(path, "w", format=tarfile.USTAR_FORMAT) as tf:
+        for name in ("a", "b"):
+            info = tarfile.TarInfo(name)
+            info.size = 3
+            tf.addfile(info, io.BytesIO(b"abc"))
+    path.write_bytes(path.read_bytes()[:1024])
+    code, members, summary = _run("test", "--json", str(path))
+    assert code == EXIT_FAIL
+    assert [m["status"] for m in members] == ["ok"]
+    assert summary is not None
+    assert (summary["ok"], summary["damage_signs"]) == (False, 1)
+    assert [d["code"] for d in summary["diagnostics"]] == ["archive_eof_marker_missing"]
+
+
+def test_test_json_of_a_tar_cut_inside_a_member(tmp_path: Path) -> None:
+    path = tmp_path / "cut.tar"
+    with tarfile.open(path, "w", format=tarfile.USTAR_FORMAT) as tf:
+        info = tarfile.TarInfo("a")
+        info.size = 5000
+        tf.addfile(info, io.BytesIO(b"x" * 5000))
+    path.write_bytes(path.read_bytes()[:2000])
+    code, members, summary = _run("test", "--json", str(path))
+    assert code == EXIT_FAIL
+    assert [m["status"] for m in members] == ["failed"]
+    assert summary is not None
+    assert summary["failed"] == 1
+    assert summary["error"]["type"] == "TruncatedError"
+
+
+@pytest.mark.parametrize("verb", ["extract", "test"])
+def test_no_summary_when_no_member_matches(
+    cwd: Path, two_tops: Path, verb: str
+) -> None:
+    assert _run(verb, "--json", str(two_tops), "nope") == (EXIT_FAIL, [], None)
+
+
+@pytest.mark.parametrize("verb", ["list", "test", "info"])
+def test_a_pipe_on_stdin(cwd: Path, one_top: Path, verb: str) -> None:
+    piped = _piped(verb, "-", stdin=one_top, cwd=cwd)
+    assert piped.returncode == EXIT_OK, piped.stderr
+    if verb != "info":
+        named = _run_text(verb, str(one_top))
+        assert (piped.stdout + piped.stderr).decode().splitlines() == named
+
+
+def _run_text(*argv: str) -> list[str]:
+    out, err = io.StringIO(), io.StringIO()
+    assert main(list(argv), out=out, err=err) == EXIT_OK
+    return (out.getvalue() + err.getvalue()).splitlines()
+
+
+def test_extract_a_pipe_on_stdin(cwd: Path, one_top: Path) -> None:
+    piped = _piped("extract", "-", stdin=one_top, cwd=cwd)
+    assert piped.returncode == EXIT_OK, piped.stderr
+    assert sorted(os.listdir(cwd / "top")) == ["a.txt", "b.txt"]
+    assert os.listdir(cwd) == ["top"]
+
+
+def test_a_new_folder_for_stdin_is_called_stdin(cwd: Path, tmp_path: Path) -> None:
+    path = tmp_path / "x.tar"
+    with tarfile.open(path, "w") as tf:
+        for name in ("a", "b"):
+            tf.addfile(tarfile.TarInfo(name))
+    piped = _piped("extract", "-", stdin=path, cwd=cwd)
+    assert piped.returncode == EXIT_OK, piped.stderr
+    assert sorted(os.listdir(cwd / "stdin")) == ["a", "b"]
+
+
+@pytest.mark.parametrize("redirected", [False, True])
+def test_a_compressed_file_on_stdin_gets_a_plain_name(
+    cwd: Path, tmp_path: Path, redirected: bool
+) -> None:
+    path = tmp_path / "x.gz"
+    path.write_bytes(gzip.compress(b"abc"))
+    if redirected:
+        with path.open("rb") as stdin:
+            argv = [sys.executable, "-m", "archivey", "extract", "-"]
+            run = subprocess.run(argv, stdin=stdin, capture_output=True, check=False)
+    else:
+        run = _piped("extract", "-", stdin=path, cwd=cwd)
+    assert run.returncode == EXIT_OK, run.stderr
+    (written,) = cwd.iterdir()
+    assert "%" not in written.name  # "<stdin>" would be written as %3Cstdin%3E
+    assert written.read_bytes() == b"abc"
+
+
+@pytest.mark.parametrize("verb", ["list", "test", "info", "extract"])
+def test_a_file_redirected_to_stdin_can_seek(
+    cwd: Path, two_tops: Path, verb: str
+) -> None:
+    argv = [sys.executable, "-m", "archivey", verb, "-", *_dest(verb)]
+    with two_tops.open("rb") as stdin:
+        run = subprocess.run(argv, stdin=stdin, capture_output=True, check=False)
+    expected = EXIT_POLICY if verb == "extract" else EXIT_OK
+    assert run.returncode == expected, run.stderr
+    if verb == "extract":
+        assert (cwd / "out" / "a.txt").read_bytes() == b"one"
+
+
+def _dest(verb: str) -> list[str]:
+    return ["-d", "out"] if verb == "extract" else []
+
+
+def test_test_outer_of_a_redirected_file(one_top: Path) -> None:
+    argv = [sys.executable, "-m", "archivey", "test", "--outer", "-"]
+    with one_top.open("rb") as stdin:
+        run = subprocess.run(argv, stdin=stdin, capture_output=True, check=False)
+    assert run.returncode == EXIT_OK, run.stderr
