@@ -192,6 +192,7 @@ from archivey.internal.streams.decode_ahead import (
     AheadStream,
     AheadUnit,
     DecodeAhead,
+    SerialSource,
 )
 from archivey.internal.streams.decompressor_stream import retire_decoder_children
 from archivey.internal.streams.kept_errors import without_frames
@@ -1233,16 +1234,17 @@ class _FoldersAhead:
                 ends[raw.folder_index] = raw.folder_prefix + size
         return ends
 
-    def over(self, index: int, serial: BinaryIO) -> BinaryIO:
-        """``serial``, the folder's decode without threads, read ahead if it can be."""
-        try:
-            units = self._folder(index)
-        except BaseException:
-            serial.close()
-            raise
-        if units is None:
-            return serial
-        return AheadStream(self._ahead, [unit.key for unit in units], serial)
+    def source(self, index: int, views: list[BinaryIO]) -> SerialSource | None:
+        """What the folder's decode without threads reads, if it is read ahead too."""
+        if self._folder(index) is None:
+            return None
+        (view,) = views
+        return SerialSource(view)
+
+    def over(self, index: int, serial: BinaryIO, source: SerialSource) -> BinaryIO:
+        """``serial``, the folder's decode without threads of ``source``, read ahead."""
+        keys = [unit.key for unit in self._folder(index) or ()]
+        return AheadStream(self._ahead, keys, serial, source)
 
     def close(self) -> None:
         self._ahead.close()
@@ -2264,6 +2266,7 @@ class SevenZipReader(BaseArchiveReader):
                     ),
                     # The last one ends in the stream's own end byte.
                     tail=b"" if end == packed_size else b"\x00",
+                    packed_start=start,
                 )
             )
         return opened
@@ -2731,8 +2734,10 @@ class SevenZipReader(BaseArchiveReader):
         if ahead is not None:
             ahead.enter(folder_index)  # First, since trying a password decodes too.
         password = self._password_for_folder(folder_index, member)
+        views = self._folder_pack_views(folder_index)
+        source = None if ahead is None else ahead.source(folder_index, views)
         stream = open_folder_pipeline(
-            self._folder_pack_views(folder_index),
+            views if source is None else [source],
             folder,
             password=password,
             key_cache=self._key_cache,
@@ -2742,8 +2747,8 @@ class SevenZipReader(BaseArchiveReader):
             seekable=seekable or start > 0 or ahead is not None,
             restarts=self._folder_restarts(folder_index),
         )
-        if ahead is not None:
-            stream = ahead.over(folder_index, stream)
+        if ahead is not None and source is not None:
+            stream = ahead.over(folder_index, stream, source)
         if start:
             # Below the counters: the bytes before it are never decoded. It decodes
             # nothing itself, since the codec has a seek point there.
