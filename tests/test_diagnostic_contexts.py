@@ -113,16 +113,21 @@ def test_the_warning_names_the_new_place_of_a_plugin_name() -> None:
         assert (name in archivey.formats.__all__) == ("archivey.formats" in instead)
 
 
-def test_our_packages_ask_for_the_interface_that_has_the_context_classes() -> None:
-    """``archivey.formats`` has them from interface 1.1, so a package that imports one
-    and asks for 1.0 would be accepted by archivey 0.7 and fail to load. A package
-    that also uses a later name asks for a later interface."""
-    moved = {
-        name
-        for name, instead in archivey.diagnostics._LEFT_IN_0_8.items()
-        if "archivey.formats" in instead
-    }
-    asked: dict[str, str] = {}
+# The names ``archivey.formats`` has from interface 1.2.
+_STREAM_HELPERS = {
+    "ReadStream",
+    "WrapperStream",
+    "decoder_stream",
+    "read_at_stream",
+    "prefixed_stream",
+    "resolve_seek",
+}
+
+
+def _asked_by_importers(names: set[str]) -> dict[str, tuple[int, ...]]:
+    """The interface each of our packages that imports one of ``names`` from
+    ``archivey.formats`` asks for in its manifest."""
+    asked: dict[str, tuple[int, ...]] = {}
     for manifest in _PACKAGES.glob("*/src/*/archivey-manifest.toml"):
         imported = {
             alias.name
@@ -131,13 +136,30 @@ def test_our_packages_ask_for_the_interface_that_has_the_context_classes() -> No
             if isinstance(node, ast.ImportFrom) and node.module == "archivey.formats"
             for alias in node.names
         }
-        if imported & moved:
+        if imported & names:
             document = tomllib.loads(manifest.read_text(encoding="utf-8"))
-            asked[manifest.parent.name] = document["api"]
+            asked[manifest.parent.name] = tuple(map(int, document["api"].split(".")))
+    return asked
+
+
+def test_our_packages_ask_for_the_interface_that_has_the_context_classes() -> None:
+    """``archivey.formats`` has them from interface 1.1, so a package that imports one
+    and asks for 1.0 would be accepted by archivey 0.7 and fail to load."""
+    moved = {
+        name
+        for name, instead in archivey.diagnostics._LEFT_IN_0_8.items()
+        if "archivey.formats" in instead
+    }
+    asked = _asked_by_importers(moved)
     assert len(asked) == 4
-    assert all(tuple(map(int, api.split("."))) >= (1, 1) for api in asked.values()), (
-        asked
-    )
+    assert all(api >= (1, 1) for api in asked.values()), asked
+
+
+def test_our_packages_ask_for_the_interface_that_has_the_stream_helpers() -> None:
+    """The same for the stream helpers, which ``archivey.formats`` has from 1.2."""
+    asked = _asked_by_importers(_STREAM_HELPERS)
+    assert asked
+    assert all(api >= (1, 2) for api in asked.values()), asked
 
 
 def test_an_unknown_name_is_an_attribute_error() -> None:
