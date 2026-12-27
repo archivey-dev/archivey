@@ -23,7 +23,6 @@ import struct
 import subprocess
 import sys
 import textwrap
-import time
 import weakref
 import zlib
 from collections.abc import Callable, Iterator, Sequence
@@ -47,6 +46,7 @@ from archivey.internal.backends.sevenzip.parser import SevenZipCoder, SevenZipFo
 from archivey.internal.backends.sevenzip.pipeline import decode_folder_to_bytes
 from archivey.internal.backends.sevenzip.reader import _ReadAheadStream
 from archivey.internal.config import StreamConfig
+from archivey.internal.streams import child_process
 from archivey.internal.streams.child_process import is_crash, is_no_verdict
 from archivey.internal.streams.codecs import (
     Codec,
@@ -918,8 +918,12 @@ def test_without_sys_executable_a_member_is_refused(
         stream.read(10)
 
 
-def test_close_with_an_unread_reply_does_not_wait_for_the_timeout() -> None:
-    """A child blocked writing a reply nobody reads is ended at once by ``close``."""
+def test_close_with_an_unread_reply_does_not_wait_for_the_timeout(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A child blocked writing a reply nobody reads is ended at once by ``close``: a
+    wait for the timeout, an hour here, would run into the test's time limit."""
+    monkeypatch.setattr(child_process, "REAP_TIMEOUT", 3600)
     data = b"hello child " * 200_000
     packed = _encode_ppmd7(data)
     child = open_ppmd_child(variant=7, order=_ORDER, mem_size=_MEM)
@@ -927,9 +931,7 @@ def test_close_with_an_unread_reply_does_not_wait_for_the_timeout() -> None:
     _process(child).send(CALL, len(header), header, packed)
     # A request is never left in flight but by an interrupt, which retires the child.
     child.spoil()
-    started = time.monotonic()
     child.close()
-    assert time.monotonic() - started < 2.0
 
 
 def test_an_interrupted_reply_leaves_the_decoder_unusable(

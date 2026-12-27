@@ -9,7 +9,6 @@ from __future__ import annotations
 import io
 import random
 import struct
-import time
 from collections.abc import Callable
 
 import pytest
@@ -31,6 +30,7 @@ from archivey.internal.sfx import (
     iter_magic_in_prefix,
     scan_for_magic,
 )
+from tests.memory_util import assert_linear
 
 _NEEDLES = (ScanNeedle(RAR5_ID), ScanNeedle(RAR_ID), ScanNeedle(MAGIC_7Z))
 
@@ -106,17 +106,17 @@ def test_iter_magic_in_prefix_is_linear_in_decoys() -> None:
 
     On the from-scratch search this took about 75 s at 1 MiB (0.47 s at 64 KiB).
     """
-    data = b"MZ" + RAR5_ID * (1024 * 1024 // len(RAR5_ID))
-    started = time.perf_counter()
-    count = sum(
-        1
-        for _ in iter_magic_in_prefix(
-            lambda n: data[:n], [RAR5_ID, RAR_ID, MAGIC_7Z], limit=len(data)
+
+    def scan(data: bytes) -> None:
+        count = sum(
+            1
+            for _ in iter_magic_in_prefix(
+                lambda n: data[:n], [RAR5_ID, RAR_ID, MAGIC_7Z], limit=len(data)
+            )
         )
-    )
-    elapsed = time.perf_counter() - started
-    assert count == 1024 * 1024 // len(RAR5_ID)
-    assert elapsed < 10, f"scan took {elapsed:.1f}s"
+        assert count == len(data) // len(RAR5_ID)
+
+    assert_linear(lambda n: b"MZ" + RAR5_ID * n, scan, small=5_000)
 
 
 def test_iter_magic_in_prefix_stops_reading_once_every_needle_is_dropped() -> None:

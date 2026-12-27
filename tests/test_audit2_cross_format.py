@@ -15,7 +15,6 @@ import os
 import struct
 import subprocess
 import tarfile
-import time
 import zipfile
 import zlib
 from collections.abc import Callable
@@ -52,6 +51,7 @@ from archivey.internal.password import is_wrong_password
 from archivey.reader import ForwardArchiveReader
 from archivey.types import ArchiveMember, MemberType
 from tests.conftest import requires, requires_binary
+from tests.memory_util import assert_costs_at_most
 from tests.sample_archives import CORPUS, corpus_archive_path
 
 _RAR_FIXTURES = Path(__file__).parent / "fixtures" / "rar"
@@ -1464,15 +1464,18 @@ def test_lzip_listing_cost_does_not_scale_with_declared_sizes() -> None:
     # One real member, then 400 trailer-only members (header + trailer, 26 bytes)
     # each declaring 2**62 bytes. The backward index scan reads only trailers and
     # member magics, so these parse; nothing is decoded.
-    fake = b"LZIP\x01\x0c" + struct.pack("<IQQ", 0, 1 << 62, 26)
-    blob = _lzip_member(b"hello\n") + fake * 400  # 10 KiB
-    start = time.perf_counter()
-    with open_archive(io.BytesIO(blob)) as reader:
-        reader.members()
-    elapsed = time.perf_counter() - start
-    # Linear work over 10 KiB of trailers is milliseconds (it was ~1.8 s when
-    # crc32_combine rebuilt its GF(2) matrices per call).
-    assert elapsed < 0.5, f"listing a 10 KiB .lz took {elapsed:.2f} s"
+    def listing(declared: int) -> Callable[[], None]:
+        fake = b"LZIP\x01\x0c" + struct.pack("<IQQ", 0, declared, 26)
+        blob = _lzip_member(b"hello\n") + fake * 400  # 10 KiB
+
+        def run() -> None:
+            with open_archive(io.BytesIO(blob)) as reader:
+                reader.members()
+
+        return run
+
+    # It took 1.8 s, not 0.04 s, when crc32_combine rebuilt its GF(2) matrices per call.
+    assert_costs_at_most(5, listing(1 << 62), listing(1))
 
 
 # ---------------------------------------------------------------------------

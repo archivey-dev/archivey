@@ -60,6 +60,9 @@ line. How to write the entry: see
 - `ArchiveReader.read(member, max_bytes=...)` raises `ResourceLimitError` for a member
   that holds more, instead of reading it all into memory. It never returns part of a
   member.
+- `extract_all(dest, on_problem="discard")` extracts the whole archive or nothing: when
+  a member fails or is refused, or anything else ends the call with an error, everything
+  it wrote is removed. `dest` must be missing or an empty folder.
 - `archivey.open_pipe(source)` reads an archive from a pipe, a socket or any other
   source that cannot seek, once and from start to end. It replaces
   `open_archive(source, pipe=True)` and reads the same way.
@@ -97,10 +100,15 @@ line. How to write the entry: see
 
 ### Performance
 
+- Reading a file line by line (`for line in stream`, `readline()`) no longer reads one
+  byte at a time: a 1 MB text file in a ZIP takes about 0.1 seconds, not several. The
+  lines are read in steps of 8 KiB, so in a file whose checksum fails, the lines of the
+  last step are not returned, as with `read(8192)`.
 - Small files (64 KiB or less) of a ZIP or an uncompressed TAR are read in one step,
-  with the same checks as before. Reading 25,000 files of under 1 KB one by one takes
-  about a quarter of the time for a ZIP and half for a TAR. Listing a ZIP takes a third
-  less time, and half for one that the `zip` command wrote.
+  with the same checks as before, and so are files of up to 1 MiB when a program asks
+  for the whole file. Reading 25,000 files of under 1 KB one by one takes about a
+  quarter of the time for a ZIP and half for a TAR. Listing a ZIP takes a third less
+  time, and half for one that the `zip` command wrote.
 - Files of a `.tar.gz` opened out of order after a listing open faster without the
   `seekable` extra: a file of 256 KiB or less in about 1.5 ms instead of 2.5 to 4.5 ms.
   archivey now keeps its restart points at the starts of files. They take up to four
