@@ -534,9 +534,9 @@ class RpmReader(SequentialReader):
         follows its entry.
 
         A file of a hard-link set whose entry is empty waits for the one that carries
-        the set's data. One stored with data of its own is a file of its own. A package
-        with no inode numbers in its header (rpm before 2.4) tells its sets only by
-        those of the CPIO entries.
+        the set's data; in a set of empty files, the first entry is the file. One stored
+        with data of its own is a file of its own. A package with no inode numbers in
+        its header (rpm before 2.4) tells its sets only by those of the CPIO entries.
         """
         seen: set[int] = set()
         # Both by the set: its first file, or the CPIO entries' device and inode.
