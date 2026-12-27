@@ -316,27 +316,18 @@ def test_a_folder_the_pass_leaves_out_can_be_damaged(
             stream.read()
 
 
-def _pass_with_retries(
+def _read_members(
     source: BinaryIO, threads: int, members: list[str] | None = None
-) -> tuple[dict[str, bytes], list[Exception]]:
-    """What a caller that reads again after each error gets, and the errors."""
-    raised: list[Exception] = []
+) -> dict[str, bytes]:
+    """Each member's bytes. An error that reaches the caller ends the test."""
     got: dict[str, bytes] = {}
     with open_archive(source, config=ArchiveyConfig(decode_threads=threads)) as reader:
         for member, stream in reader.stream_members(members):
             assert stream is not None
-            data = b""
-            while True:
-                try:
-                    chunk = stream.read(300_000)
-                except OSError as exc:
-                    raised.append(exc)
-                    continue
-                if not chunk:
-                    break
-                data += chunk
-            got[member.name] = data
-    return got, raised
+            got[member.name] = b"".join(
+                iter(functools.partial(stream.read, 300_000), b"")
+            )
+    return got
 
 
 @pytest.mark.parametrize("past", [128 << 10, 512 << 10])
@@ -352,9 +343,8 @@ def test_an_error_past_the_selected_members_does_not_reach_the_caller(
     data = write_7z(files, solid=True, block_size=4 * _MIB)
     # In the second segment, whose first 100 bytes are all that the pass needs.
     source = _Fails(data, len(data) // 2 + past, OSError("damaged"))
-    got, raised = _pass_with_retries(source, threads, ["a", "b"])
+    got = _read_members(source, threads, ["a", "b"])
     assert bool(source.raised) == (threads > 1)
-    assert raised == []
     assert got == {name: files[name] for name in ("a", "b")}
 
 
@@ -448,10 +438,9 @@ def test_an_error_of_the_source_that_passes_costs_no_bytes(
     archive: bytes, part: float
 ) -> None:
     source = _Fails(archive, int(len(archive) * part), OSError("stalled"), times=1)
-    got, raised = _pass_with_retries(source, threads=3)
-    assert source.raised == 1
+    got = _read_members(source, threads=3)
     # The threads met it, and the decode without them read those bytes.
-    assert raised == []
+    assert source.raised == 1
     assert got == _FILES
 
 
