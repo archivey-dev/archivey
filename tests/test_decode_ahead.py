@@ -229,8 +229,8 @@ def test_nothing_past_the_last_selected_member_of_a_block_is_decoded(
         for member, stream in reader.stream_members(["m0"]):
             assert stream is not None
             assert stream.read() == _FILES[member.name]
-    # Segments of 2.5 MB, and m0 is 3 MiB.
-    assert started == [(0, 0), (0, 1)]
+    # Segments of 2.5 MB, and m0 is 3 MiB: the rest of it is decoded without threads.
+    assert started == [(0, 0)]
 
 
 @pytest.mark.parametrize(
@@ -355,9 +355,11 @@ def test_two_errors_of_the_source_in_one_folder_both_reach_the_caller(
     assert got == {"x": content}
 
 
+@pytest.mark.parametrize("past", [128 << 10, 512 << 10])
+@pytest.mark.parametrize("retried", [False, True])
 @pytest.mark.parametrize("threads", [1, 3])
 def test_an_error_past_the_selected_members_does_not_reach_the_caller(
-    threads: int,
+    threads: int, retried: bool, past: int
 ) -> None:
     files = {
         "a": _content("a", 4 * _MIB),
@@ -367,12 +369,12 @@ def test_an_error_past_the_selected_members_does_not_reach_the_caller(
     data = write_7z(files, solid=True, block_size=4 * _MIB)
     errors = [OSError("first"), OSError("second")]
     # In the second segment, whose first 100 bytes are all that the pass needs.
-    second = _StallsOnce(data, len(data) // 2 + (512 << 10), errors[1])
-    source = _StallsOnce(data, int(len(data) * 0.45), errors[0], then=second)
+    source = second = _StallsOnce(data, len(data) // 2 + past, errors[1])
+    if retried:  # After which the pass goes on without threads.
+        source = _StallsOnce(data, int(len(data) * 0.45), errors[0], then=second)
     got, raised = _pass_with_retries(source, threads, ["a", "b"])
-    # The threads met it, and the pass did not need those bytes.
-    assert (second.error is None) == (threads > 1)
-    assert raised == errors[:1]
+    assert second.error is errors[1]
+    assert raised == errors[: int(retried)]
     assert got == {name: files[name] for name in ("a", "b")}
 
 

@@ -68,10 +68,12 @@ The pass gives the bytes decoded from the reads before it, raises it as itself, 
 on with the ordinary decoder if the caller reads again. Leaving the error to that
 decoder would hide one that does not come twice. If the ordinary decoder has taken over
 by then, its own read of the same packed bytes raises the kept error instead
-(`SerialSource`), so the pass meets it only if it needs those bytes. A pass that never
-reaches the unit does not raise it. Reads that only look for units (a ZIP member's local
-header, a 7z folder's chunk headers) are extra: when one fails, the member or folder is
-decoded without threads, which reads those bytes itself.
+(`SerialSource`). A pass that never reaches the unit does not raise it. The threads read
+256 KiB at a time and the ordinary decoder less, so a caller that stops inside a member,
+or skips one, can meet an error up to one such read past the bytes it took. Reads that
+only look for units (a ZIP member's local header, a 7z folder's chunk headers) are
+extra: when one fails, the member or folder is decoded without threads, which reads
+those bytes itself.
 
 **Errors of the data.** A unit must decode to exactly its declared size with exactly its
 input. If it does not, the bytes decoded so far are given and
@@ -81,7 +83,9 @@ and it raises what it always raised. No error is worded here. If a worker thread
 dies, the others stop and the rest of the pass goes on the same way, without threads.
 
 **Selected members.** `members=` says up front which members a pass yields, so the
-others are not units, and a 7z folder ends at the last one it needs. A collection of
+others are not units. Nor is the part of a 7z folder that the pass leaves part-way,
+which the ordinary decoder reads: a failed read does not say which of its bytes failed,
+so the threads could report an error past the bytes the pass needs. A collection of
 names is asked as it is. `stream_members()` asks a predicate about every member at its
 first step (`BaseArchiveReader._ask_ahead`), as `extract_all()` already does with or
 without threads when the reader has a listing. In a streaming reader, or a 7z with a
