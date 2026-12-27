@@ -31,7 +31,12 @@ import pytest
 
 import archivey
 from archivey import ArchiveyConfig, ArchiveyUsageError, open_archive, open_stream
-from archivey.exceptions import ArchiveyError, CorruptionError, TruncatedError
+from archivey.exceptions import (
+    ArchiveyError,
+    CorruptionError,
+    StreamChecksumError,
+    TruncatedError,
+)
 from archivey.internal import bomb_tracker, diagnostics_collector, walk_handoff
 from archivey.internal.backends.tar import parser as tar_parser
 from archivey.internal.source import ArchiveSource
@@ -44,6 +49,7 @@ from archivey.internal.streams import (
     readahead,
     verify,
 )
+from archivey.internal.streams.codecs import zlib_codec
 from archivey.internal.streams.codecs.deflate_decoder import GzipDecompressorStream
 from archivey.internal.streams.codecs.framed_decoder import FramedDecoder
 from archivey.internal.streams.codecs.xz_decoder import XzDecoder
@@ -750,9 +756,14 @@ def _whole_stream(raw: bytes) -> Iterator[BinaryIO]:
 
 
 @contextmanager
-def _held_stream(raw: bytes) -> Iterator[BinaryIO]:
+def _held_stream(
+    raw: bytes, format: str | None = None, *, seekable: bool = False
+) -> Iterator[BinaryIO]:
     with open_stream(
-        io.BytesIO(raw), config=ArchiveyConfig(use_rapidgzip="on")
+        io.BytesIO(raw),
+        format=format,
+        seekable=seekable,
+        config=ArchiveyConfig(use_rapidgzip="on"),
     ) as stream:
         yield stream
 
@@ -824,6 +835,23 @@ _LAYERS: dict[
         binaryio,
         lambda: _held_stream(zlib.compress(_LAYER_DATA)),
         [lambda s: s.read(), lambda s: (s.read(9_000), s.read())],
+    ),
+    # The end check takes bytes from rapidgzip and then counts them, in reads and in
+    # the read-through of a seek forward.
+    "end check of a zlib stream (rapidgzip)": (
+        zlib_codec,
+        lambda: _held_stream(zlib.compress(_LAYER_DATA)),
+        [lambda s: (s.read(9_000), s.read()), lambda s: s.read()],
+    ),
+    "end check of a zlib stream that seeks (rapidgzip)": (
+        zlib_codec,
+        lambda: _held_stream(zlib.compress(_LAYER_DATA), seekable=True),
+        [
+            lambda s: (s.read(9_000), s.read()),
+            lambda s: s.read(),
+            lambda s: (s.read(9_000), s.seek(20_000), s.read(100)),
+            lambda s: (s.read(9_000), s.seek(0, io.SEEK_END)),
+        ],
     ),
     "read buffer of a TAR pass": (
         readahead,
@@ -977,6 +1005,86 @@ def test_an_interrupt_on_any_line_of_a_layer_above_the_decoder(layer: str) -> No
                     wrong.append(f"line {line}: wrong bytes after a seek to 0")
         assert line > 5, "the call never ran the module"
     assert not wrong, wrong
+
+
+@_in_its_own_thread
+@requires("rapidgzip")
+@pytest.mark.parametrize(
+    "call",
+    [
+        lambda s: (s.read(9_000), s.read()),
+        lambda s: s.read(),
+        lambda s: (s.read(9_000), s.seek(0, io.SEEK_END)),
+    ],
+    ids=["two reads", "one read", "a seek to the end"],
+)
+def test_an_interrupt_in_the_zlib_end_check_does_not_lose_the_adler_check(
+    call: Callable[[BinaryIO], object],
+) -> None:
+    """rapidgzip does not check the Adler-32 of a zlib stream, so the end check does.
+    An interrupt in that layer must not make it pass damage: a read to the end that
+    follows raises (the check, or a refusal), from where the stream stands and after
+    a seek back to the start."""
+    raw = bytearray(zlib.compress(_LAYER_DATA))
+    raw[-1] ^= 0xFF
+    with (
+        _held_stream(bytes(raw), "zlib", seekable=True) as stream,
+        pytest.raises(StreamChecksumError),
+    ):
+        stream.read()
+    passed: list[str] = []
+    for line in range(1, 100_000):
+        with _held_stream(bytes(raw), "zlib", seekable=True) as stream:
+            interrupted = False
+            with _interrupt_in(zlib_codec, line) as ran:
+                try:
+                    call(stream)
+                except _Interrupt:
+                    interrupted = True
+                except StreamChecksumError:
+                    pass
+            if ran[0] < line:
+                break
+            if not interrupted:
+                continue
+            for back in (False, True):
+                try:
+                    if back:
+                        stream.seek(0)
+                    rest = stream.read()
+                except (StreamChecksumError, ArchiveyUsageError):
+                    continue
+                passed.append(
+                    f"line {line}: {len(rest)} bytes and no error"
+                    + (" after a seek to 0" if back else "")
+                )
+    assert line > 5, "the call never ran the module"
+    assert not passed, passed
+
+
+@requires("rapidgzip")
+def test_the_zlib_end_check_refuses_when_the_decoder_cannot_say_where_it_stands(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """After an interrupt the end check takes its position from the decoder. When the
+    decoder cannot give one, a read would return bytes from a position nobody knows:
+    the reads refuse until a seek places the decoder again."""
+    with _held_stream(zlib.compress(_LAYER_DATA), seekable=True) as stream:
+        assert stream.read(9_000) == _LAYER_DATA[:9_000]
+        layer: Any = stream
+        while not hasattr(layer, "_held_from"):
+            layer = layer._inner
+
+        def no_tell() -> int:
+            raise OSError("no position")
+
+        with monkeypatch.context() as patched:
+            patched.setattr(layer._inner, "tell", no_tell)
+            layer._after_interrupt()
+        with pytest.raises(ArchiveyUsageError, match="interrupt stopped a read"):
+            layer.read(100)
+        assert stream.seek(0) == 0
+        assert stream.read() == _LAYER_DATA
 
 
 @requires("rapidgzip")

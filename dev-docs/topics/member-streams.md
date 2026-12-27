@@ -189,11 +189,12 @@ until a seek places the stream. An interrupt inside a digest's update leaves has
 that may hold a part of a piece, so no digest of that pass can be given: every later
 read raises `ArchiveyUsageError` until a seek to 0 starts them again.
 
-One window is left open, in the end check of a zlib stream that rapidgzip decodes
-(`use_rapidgzip="on"`). That layer takes its bytes from the decoder and then counts
-them. An interrupt between the two leaves its position and its Adler-32 behind the
-decoder: the next read can return `b""` at the wrong position, or raise
-`StreamChecksumError` on sound data.
+The end check of a zlib stream that rapidgzip decodes (`use_rapidgzip="on"`) keeps a
+position and an Adler-32 of its own, and takes its bytes from the decoder before it
+counts them. After an interrupt it takes its position from the decoder, as the ratio
+check does. Bytes that were taken and not summed then lie between the sum's frontier
+and the position: the next read or seek reads them again before it goes on, so the
+check at the end still covers the whole output and judges it as it would have.
 
 None of these refusals answers for a stop of the caller's own. An exception that the
 caller's `on_source_read` callback raises is kept by the layer it passed through and

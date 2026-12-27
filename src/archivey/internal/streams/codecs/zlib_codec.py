@@ -13,6 +13,7 @@ from typing import BinaryIO
 from archivey.config import DecoderLimits, ProcessIsolation
 from archivey.exceptions import (
     ArchiveyError,
+    ArchiveyUsageError,
     exception_detail,
 )
 from archivey.internal.config import StreamConfig
@@ -205,6 +206,12 @@ class _ZlibAdlerCheckStream(_EndCheckStream):
 
     The check runs on the call that reaches the end (ADR 0014: never from ``close()``),
     and a verdict once raised is raised again at every later end of data.
+
+    A read, and the read-through of a seek, take bytes from the decoder and then count
+    them. An interrupt (Ctrl-C) between the two is answered by taking the position from
+    the decoder (:meth:`_after_interrupt`) and reading the bytes that were not summed
+    again before the next read (:meth:`_cover_gap`), so the check still covers the
+    whole output.
     """
 
     readinto_passthrough = False
@@ -236,12 +243,28 @@ class _ZlibAdlerCheckStream(_EndCheckStream):
         self._sum = _OutputChecksum(zlib.adler32, 1)
         self._checked = False
         self._verdict: KeptError | None = None
+        # An interrupt stopped a call and the decoder could not say where it stood
+        # (``_after_interrupt``). A seek that the decoder serves places it again.
+        self._position_lost: KeptError | None = None
 
     @override
     def _read(self, size: int, /) -> bytes:
         self._checkClosed()
         if size == 0:
             return b""
+        if self._position_lost is not None:
+            self._position_lost.raise_again()
+        try:
+            return self._read_counted(size)
+        except BaseException as e:
+            if not isinstance(e, Exception):
+                self._after_interrupt()
+            raise
+
+    def _read_counted(self, size: int) -> bytes:
+        """:meth:`_read`, which follows the decoder if an interrupt stops this."""
+        if not self._checked and self._pos > self._sum.frontier:
+            self._cover_gap()
         start = self._pos
         data = self._inner.read(size)
         if data:
@@ -283,11 +306,16 @@ class _ZlibAdlerCheckStream(_EndCheckStream):
         if whence == io.SEEK_CUR:
             # Absolute before any read-through moves the position it is relative to.
             offset, whence = self._pos + offset, io.SEEK_SET
-        if not self._checked:
-            if whence == io.SEEK_END:
-                self._read_through(None)
-            elif offset > self._sum.frontier:
-                self._read_through(offset)
+        try:
+            if not self._checked:
+                if whence == io.SEEK_END:
+                    self._read_through(None)
+                elif offset > self._sum.frontier:
+                    self._read_through(offset)
+        except BaseException as e:
+            if not isinstance(e, Exception):
+                self._after_interrupt()
+            raise
         self._seek_inner(offset, whence)
         return self._pos
 
@@ -304,6 +332,55 @@ class _ZlibAdlerCheckStream(_EndCheckStream):
             # ``_pos``.
             with suppress(Exception):
                 self._pos = self._inner.tell()
+            raise
+        self._position_lost = None  # the decoder placed itself
+
+    def _after_interrupt(self) -> None:
+        """Stand where the decoder stands, after an interrupt (Ctrl-C) stopped a read
+        or the read-through of a seek.
+
+        Each takes bytes from the decoder and then counts them (:meth:`_count`). An
+        interrupt between the two leaves ``_pos`` behind the decoder, and the next
+        read would return the decoder's bytes as the ones at ``_pos``. The bytes of
+        the stopped call are lost to the caller, as after any interrupt; the position
+        says where the next read starts. The Adler-32 is not lost: bytes that were
+        taken and not summed lie between the frontier and the position, and the next
+        read or seek reads them again first (:meth:`_cover_gap`, :meth:`seek`).
+        """
+        try:
+            self._pos = self._inner.tell()
+        except ArchiveyUsageError as refusal:
+            # The decoder refuses for a reason of its own (the interrupt stopped it
+            # part way): every read here raises that until a seek places it.
+            self._position_lost = KeptError.of(refusal)
+        except Exception:  # noqa: BLE001 - whatever the reason, the position is unknown
+            self._lose_position()
+
+    def _lose_position(self) -> None:
+        self._position_lost = KeptError.of(
+            ArchiveyUsageError(
+                "Cannot read on in this stream: an interrupt stopped a read part "
+                "way, and the stream cannot say how many bytes that read took. Seek, "
+                "or open it again."
+            )
+        )
+
+    def _cover_gap(self) -> None:
+        """Sum the bytes between the frontier and the position, which an interrupted
+        call took from the decoder and did not count, and come back to the position.
+
+        Without this the frontier would stay behind for good: no later piece would
+        continue it, and the check at the end would judge a prefix of the output.
+        """
+        target = self._pos
+        try:
+            self._read_through(target)
+        except BaseException:
+            # The layers above still count from ``target``.
+            with suppress(Exception):
+                self._seek_inner(target)
+            if self._pos != target:
+                self._lose_position()
             raise
 
     @override
