@@ -90,7 +90,7 @@ The last entry has a next offset of 0 and names no member.
 - **2**, LZH: the layout of LHA's `-lh5-`, which `lzh_decoder.py` reads as it is. Zoo
   ends it with an empty block, 16 zero bits and the padding of its byte. A match before
   the first byte of output copies spaces; no writer makes one, and the CRC-16 refuses
-  the result. About 9 MB/s, also with archivey-speedups: its `lzh` kernel does not tell
+  the result. About 10 MB/s, also with archivey-speedups: its `lzh` kernel does not tell
   where in the input it stopped, which the check below needs.
 
 A member that decodes to more than its size is `CorruptionError`. So is one with a set
