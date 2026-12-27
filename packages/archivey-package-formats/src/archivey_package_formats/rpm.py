@@ -551,19 +551,20 @@ class RpmReader(SequentialReader):
                 continue
             seen.add(file.index)
             member = self._member(package, file)
-            if member.type is MemberType.SYMLINK:
-                cursor.compare_target(file, size)
-                yield MemberSpan(member)
-                continue
             if member.type is not MemberType.FILE:
-                payload.skip(size)
+                expected = self._expected_size(file)
+                if size != expected:
+                    raise _wrong_size(file, size, expected)
+                if member.type is MemberType.SYMLINK:
+                    cursor.compare_target(file, size)
                 yield MemberSpan(member)
                 continue
             if package.has_inodes:
                 links = file.links[0] if file.links else None
             else:
                 links = linked
-            if links is not None and size == 0 and file.size:
+            # In a set of empty files, the first entry stands for the data.
+            if links is not None and size == 0 and (file.size or links in carriers):
                 if links in carriers:
                     yield self._link(package, (file, member), carriers[links])
                 else:

@@ -1959,6 +1959,50 @@ def test_the_listing_cost_of_an_old_package(
         assert reader.info.cost.listing_cost is cost
 
 
+@pytest.mark.parametrize("in_header", [True, False])
+def test_an_empty_hard_link_set_of_an_old_package(in_header: bool) -> None:
+    inode, entry_inode = (7, 0) if in_header else (0, 9)
+    files = [
+        _F(name, inode=inode, entry_inode=entry_inode) for name in (b"/a", b"/b", b"/c")
+    ]
+    tags: dict[int, tuple[int, object]] = {1064: (_STRING, b"4.4.2")}
+    drop = () if in_header else (1095, 1096)
+    data = _build(_Package(files, extra_tags=tags, drop_tags=drop))
+    with _open(data) as reader:
+        assert [(m.name, m.type, m.link_target) for m in reader.members()] == [
+            ("a", MemberType.FILE, None),
+            ("b", MemberType.HARDLINK, "a"),
+            ("c", MemberType.HARDLINK, "a"),
+        ]
+        assert reader.verify_all().ok
+
+
+@pytest.mark.parametrize("version", [b"4.4.2", b"4.16.1"])
+@pytest.mark.parametrize(
+    ("odd", "expected"),
+    [
+        (_F(b"/odd", mode=0o040755, data=b"1234"), 0),
+        (_F(b"/odd", mode=0o010644, data=b"1234"), 0),
+        (_F(b"/odd", mode=0o120777, link=b"file"), 6),
+    ],
+    ids=["directory", "fifo", "symlink"],
+)
+def test_an_entry_of_another_size_than_rpm_reads_is_damage(
+    version: bytes, odd: _F, expected: int
+) -> None:
+    files = [odd, _F(b"/z", data=b"alpha")]
+    tags: dict[int, tuple[int, object]] = {
+        1064: (_STRING, version),
+        1028: (_INT32, [expected, 5]),
+    }
+    match = f"'/odd' gives 4 bytes; the header gives {expected}"
+    with (
+        pytest.raises(CorruptionError, match=match),
+        _open(_build(_Package(files, extra_tags=tags))) as reader,
+    ):
+        reader.read("z")
+
+
 def test_a_link_stored_after_its_data_in_an_old_package() -> None:
     package = _Package(_old_tree(), order=[2, 0, 1, 3, 4], **_OLD["rpm-4.11"])
     with _open(_build(package)) as reader:
