@@ -2447,11 +2447,11 @@ class IndexedReader(_FormatReader, Generic[LocatorT]):
     reader are open, each by one thread at a time.
 
     archivey serializes your reader's methods and the reads of the streams it returns
-    with one lock per reader; you need no lock of your own. archivey never
-    calls a stream's ``close()`` while one of its reads runs, and never tears your
-    reader down while one of its methods runs. :meth:`translate_exception` is the
-    one method called without that lock: map the exception you are given, and read no
-    state of the reader or its library there."""
+    with one lock per reader; you need no lock of your own. archivey never calls a
+    stream's ``close()`` while one of its reads runs, and never tears your reader down
+    while one of its methods runs. :meth:`translate_exception` is the one method called
+    without that lock: map the exception you are given, and read no state of the reader
+    or its library there."""
 
     listing_cost: ClassVar[ListingCost] = ListingCost.INDEXED
     """What :meth:`iter_members` does to find the members, for the cost receipt:
@@ -2509,11 +2509,11 @@ class SequentialReader(_FormatReader):
        open, each by one thread at a time.
 
     archivey serializes your reader's methods and the reads of the streams it returns
-    with one lock per reader; you need no lock of your own. In both modes archivey
-    never calls a stream's ``close()`` while one of its reads runs, and never tears
-    your reader down while one of its methods runs. :meth:`translate_exception` is the
-    one method called without that lock: map the exception you are given, and read no
-    state of the reader or its library there."""
+    with one lock per reader; you need no lock of your own. archivey never calls a
+    stream's ``close()`` while one of its reads runs, and never tears your reader down
+    while one of its methods runs. :meth:`translate_exception` is the one method called
+    without that lock: map the exception you are given, and read no state of the reader
+    or its library there."""
 
     link_target_in_data: ClassVar[bool] = False
     """``True`` when a symlink's target is its data (CPIO). archivey reads it while
