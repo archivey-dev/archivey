@@ -41,11 +41,7 @@ from archivey import (
     open_archive,
 )
 from archivey.detection import DetectionConfidence
-from archivey.diagnostics import (
-    DiagnosticCode,
-    MemberTimestampContext,
-    SymlinkTargetContext,
-)
+from archivey.diagnostics import DiagnosticCode
 from archivey.exceptions import PluginError
 from archivey.formats import (
     FormatHandler,
@@ -63,6 +59,10 @@ from archivey.formats import (
     register_format,
 )
 from archivey.internal import format_args
+from archivey.internal.diagnostic_contexts import (
+    MemberTimestampContext,
+    SymlinkTargetContext,
+)
 from archivey.internal.format_adapter import registration_scope
 from archivey.internal.listing_limits import member_metadata_bytes
 from archivey.internal.registry import get_registry

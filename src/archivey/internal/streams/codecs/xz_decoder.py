@@ -35,7 +35,7 @@ from collections.abc import Callable, Iterable, Iterator
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, BinaryIO
 
-from archivey.diagnostics import DiagnosticCode, DigestContext, SeekIndexContext
+from archivey.diagnostics import DiagnosticCode
 from archivey.exceptions import (
     ArchiveyError,
     CorruptionError,
@@ -50,6 +50,7 @@ from archivey.internal.config import (
     probe_dictionary_origin,
     probe_lzma_dictionary,
 )
+from archivey.internal.diagnostic_contexts import DigestContext, SeekIndexContext
 from archivey.internal.diagnostics_collector import (
     DiagnosticCollector,
     resolve_collector,

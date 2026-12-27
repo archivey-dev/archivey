@@ -18,8 +18,8 @@ import pytest
 import archivey
 from archivey.cli.exit_codes import EXIT_OK
 from archivey.cli.main import main
-from archivey.diagnostics import (
-    DiagnosticCode,
+from archivey.diagnostics import DiagnosticCode
+from archivey.internal.diagnostic_contexts import (
     MemberNameControlsContext,
     SymlinkTargetContext,
 )

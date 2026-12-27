@@ -25,7 +25,8 @@ from archivey import (
     detect_format,
     open_archive,
 )
-from archivey.diagnostics import DiagnosticCode, DigestContext
+from archivey.diagnostics import DiagnosticCode
+from archivey.formats import DigestContext
 from archivey.types import ExtractionStatus, HashAlgorithm, Verification
 from tests.conftest import requires_zstd
 from tests.deb_samples import (

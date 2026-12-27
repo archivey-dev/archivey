@@ -50,13 +50,7 @@ from typing import (
     cast,
 )
 
-from archivey.diagnostics import (
-    ArchiveEofContext,
-    DiagnosticCode,
-    DiagnosticContext,
-    SeekIndexContext,
-    SeekTableThinnedContext,
-)
+from archivey.diagnostics import DiagnosticCode, DiagnosticContext
 from archivey.exceptions import (
     ArchiveyUsageError,
     CorruptionError,
@@ -67,6 +61,11 @@ from archivey.exceptions import (
     exception_detail,
 )
 from archivey.internal.caller_stop import is_interrupt
+from archivey.internal.diagnostic_contexts import (
+    ArchiveEofContext,
+    SeekIndexContext,
+    SeekTableThinnedContext,
+)
 from archivey.internal.diagnostics_collector import (
     DiagnosticCollector,
     nothing_held,
