@@ -170,11 +170,11 @@ class _ZlibAdlerCheckStream(_EndCheckStream):
     ``read()``, which the readers' ``read`` without ``max_bytes`` uses, and a seek past
     the frontier. A layer above that makes a completing ``read()`` in bounded steps, as
     the ratio check does, says so (:meth:`hold_output`), and gets the same end. A reader
-    that took the rest in bounded reads of its own already has bytes from past the first
-    stream when the end shows up, which cannot be taken back; there the decode goes on,
-    one zlib stream after another, until it has as many bytes as rapidgzip delivered,
-    and that output is accepted. Every decode must succeed and reproduce the delivered
-    length and Adler-32; otherwise the read or seek that reached the end raises
+    that took the rest in bounded reads of its own already has bytes from past
+    the first stream when the end shows up, which cannot be taken back; there the decode
+    goes on, one zlib stream after another, until it has as many bytes as rapidgzip
+    delivered, and that output is accepted. Every decode must succeed and reproduce the
+    delivered length and Adler-32; otherwise the read or seek that reached the end raises
     :class:`StreamChecksumError`. The second decode runs only on a mismatch, so a last
     trailer that matches the Adler-32 of several streams (forged, or after empty ones)
     is accepted, and every stream is content (an accepted difference, handbook
