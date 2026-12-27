@@ -141,6 +141,32 @@ class ReadAtStream(ReadOnlyIOStream):
         return parts[0] if len(parts) == 1 else b"".join(parts)
 
     @override
+    def readinto(self, b: Any, /) -> int:
+        self._checkClosed()
+        # Straight into the caller's buffer: a buffered reader over this stream
+        # passes its own for a large read, and joining the parts first would copy
+        # them twice. The views are released before the return, since the caller
+        # may resize the buffer next.
+        with memoryview(b) as outer, outer.cast("B") as view:
+            pos = self._pos
+            want = min(len(view), max(0, self._size - pos))
+            filled = 0
+            while filled < want:
+                data = self._read_at(pos, want - filled)
+                if not data:
+                    break
+                if len(data) > want - filled:
+                    raise OverReadError(
+                        f"read_at returned {len(data)} bytes for {want - filled} at "
+                        f"offset {pos}"
+                    )
+                view[filled : filled + len(data)] = data
+                pos += len(data)
+                filled += len(data)
+        self._pos = pos
+        return filled
+
+    @override
     def seekable(self) -> bool:
         return True
 

@@ -67,9 +67,6 @@ from typing import (
     cast,
 )
 
-if TYPE_CHECKING:
-    from _typeshed import WriteableBuffer
-
 from archivey.config import ListingLimits
 from archivey.diagnostics import DiagnosticCode
 from archivey.exceptions import (
@@ -94,9 +91,11 @@ from archivey.formats import (
     ReaderContext,
     ReaderDisagreementContext,
     ReaderSource,
+    ReadStream,
     SpecialFileDataContext,
     UnreadSessionContext,
     raw_name_to_base64,
+    resolve_seek,
     str_retained_bytes,
     unix_member_type,
 )
@@ -558,7 +557,7 @@ def _inflate_zisofs_block(context: ReaderContext, packed: bytes, most: int) -> b
     )
 
 
-class _ZisofsStream(io.RawIOBase):
+class _ZisofsStream(ReadStream):
     """Seekable decoded view of one zisofs-compressed file.
 
     ``inner`` is the file's data as stored. Each read inflates the block it lands in,
@@ -607,10 +606,6 @@ class _ZisofsStream(io.RawIOBase):
         self._cached = b""
 
     @override
-    def readable(self) -> bool:
-        return True
-
-    @override
     def seekable(self) -> bool:
         return True
 
@@ -620,46 +615,30 @@ class _ZisofsStream(io.RawIOBase):
 
     @override
     def seek(self, offset: int, whence: int = io.SEEK_SET, /) -> int:
-        # A relative seek to before the start clamps to 0, as io.BytesIO and the other
-        # member streams do. ArchiveStream.seek rejects a negative SEEK_SET and a bad
-        # whence before they reach here.
-        if whence == io.SEEK_SET:
-            if offset < 0:
-                raise ValueError(f"negative seek position {offset}")
-            position = offset
-        elif whence == io.SEEK_CUR:
-            position = max(0, self._position + offset)
-        elif whence == io.SEEK_END:
-            position = max(0, self._size + offset)
-        else:
-            raise ValueError(f"invalid whence ({whence})")
-        self._position = position
-        return position
+        self._position = resolve_seek(
+            offset, whence, pos=self._position, end=lambda: self._size
+        )
+        return self._position
 
     @override
-    def readinto(self, b: WriteableBuffer, /) -> int:
-        # Views released on return: see try_readinto. Full-count (ADR 0014): archivey
-        # takes a short read from its own stream as the member's end, so a read goes
-        # on past a block's end until the buffer is full or the file ends.
-        with memoryview(b) as outer, outer.cast("B") as view:
-            filled = 0
-            # Kept once every block is read: a read that raises returns no bytes, so
-            # the next one starts where this one did.
-            position = self._position
-            while filled < len(view) and position < self._size:
-                index = position >> self._log2
-                block = self._block(index)
-                start = position - (index << self._log2)
-                count = min(len(view) - filled, len(block) - start)
-                # _block returns exactly the block's bytes (it raises otherwise) and
-                # start is inside it, so each turn copies at least one byte. A short
-                # count here would end the member early (ADR 0014).
-                assert count > 0, (count, start, len(block))
-                view[filled : filled + count] = block[start : start + count]
-                position += count
-                filled += count
-            self._position = position
-            return filled
+    def read(self, n: int = -1, /) -> bytes:
+        # Goes on past a block's end until it has ``n`` bytes or the file ends. The
+        # position moves once every block is read: a read that raises returns no
+        # bytes, so the next one starts where this one did.
+        position = self._position
+        parts = []
+        while n > 0 and position < self._size:
+            index = position >> self._log2
+            start = position - (index << self._log2)
+            part = self._block(index)[start : start + n]
+            # _block returns exactly the block's bytes (it raises otherwise) and
+            # start is inside it, so each turn takes at least one byte.
+            assert part, (start, n)
+            parts.append(part)
+            position += len(part)
+            n -= len(part)
+        self._position = position
+        return parts[0] if len(parts) == 1 else b"".join(parts)
 
     def _block(self, index: int) -> bytes:
         if index == self._cached_index:

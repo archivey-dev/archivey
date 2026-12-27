@@ -693,6 +693,40 @@ def test_a_read_at_stream_stays_where_a_read_that_raised_started() -> None:
     assert stream.read(180) == data[:180]
 
 
+def test_a_read_at_stream_fills_a_buffer_as_it_reads(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """``readinto()`` follows the rules of ``read()``: short answers are asked again,
+    nothing past the size, an over-long answer is refused, and a call that raises
+    leaves the position. Its views of the buffer are released before it returns."""
+    held = hold_views(monkeypatch, helper_streams)
+    data = bytes(range(200))
+    fails: list[BaseException] = []
+
+    def read_at(offset: int, n: int) -> bytes:
+        if fails and offset >= 100:
+            raise fails.pop()
+        return data[offset : offset + min(n, 50)]
+
+    stream = read_at_stream(read_at, 180)
+    buffer = bytearray(120)
+    assert stream.readinto(buffer) == 120  # type: ignore[attr-defined]
+    del buffer[100:]  # BufferError while a view of it is alive
+    assert buffer == data[:100]
+    assert len(held) == 2
+    fails.append(OSError("transient"))
+    with pytest.raises(OSError, match="transient"):
+        stream.readinto(bytearray(10))  # type: ignore[attr-defined]
+    assert stream.tell() == 120
+    buffer = bytearray(100)
+    assert stream.readinto(buffer) == 60  # type: ignore[attr-defined]
+    assert buffer[:60] == data[120:180]
+    long = read_at_stream(lambda offset, n: b"x" * (n + 1), 10)
+    with pytest.raises(binaryio.OverReadError):
+        long.readinto(bytearray(4))  # type: ignore[attr-defined]
+    assert long.tell() == 0
+
+
 def test_a_read_at_stream_refuses_a_negative_size() -> None:
     with pytest.raises(ValueError, match="size of 0 or more"):
         read_at_stream(lambda offset, n: b"", -1)

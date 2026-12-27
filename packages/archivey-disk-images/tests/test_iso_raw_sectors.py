@@ -27,7 +27,6 @@ from tests.iso_util import (
     raw_image as _image,
     to_raw,
 )
-from tests.streams_util import hold_views
 
 _CASES = [
     pytest.param(
@@ -243,26 +242,29 @@ def test_raw_ranges_cover_whole_sectors() -> None:
     assert layout.raw_range(4096, 4096) == (4704, 4704)
 
 
-def test_a_cooked_view_releases_its_views_of_the_buffer(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """``RawIOBase.read`` resizes the buffer after ``readinto`` returns. PyPy frees a
-    dropped view only at a collection, so a view still alive makes the resize raise
-    ``BufferError``. ``hold_views`` keeps every view alive, the cast one included,
-    which shows that on CPython too."""
+def test_a_cooked_view_reads_and_seeks_within_its_length() -> None:
+    """The view is archivey's ``read_at_stream`` over runs of sectors: it starts at its
+    offset, ends at its length, and loads a run only when a read leaves the last."""
     from archivey_disk_images import cd_sectors
 
-    held = hold_views(monkeypatch, cd_sectors)
-    data = bytes(range(256)) * 8
-    view = cd_sectors._CookedView(
-        lambda first, end: data[first * 2048 : end * 2048], len(data), 2040, None
-    )
-    for want in (data[2040:], b""):
-        buffer = bytearray(16)
-        n = view.readinto(buffer)
-        del buffer[n:]  # BufferError while a view of it is alive
-        assert buffer == want
-    assert len(held) == 4  # the view and its cast, for each of the two calls
+    data = bytes(range(256)) * 32  # four sectors of user data
+    loads: list[tuple[int, int]] = []
+
+    def load(first: int, end: int) -> bytes:
+        loads.append((first, end))
+        return data[first * 2048 : (first + 1) * 2048]  # one sector a call
+
+    view, read_at = cd_sectors.cooked_access(load, len(data))
+    with view(2040, 4000) as stream:
+        assert stream.read(16) == data[2040:2056]
+        assert stream.seek(-4, io.SEEK_END) == 3996
+        assert stream.read() == data[6036:6040]
+        assert stream.seek(0) == 0
+        assert stream.read() == data[2040:6040]
+    assert all(end <= 3 for _first, end in loads)  # nothing past the view's end
+    assert read_at(len(data) - 3, 10) == data[-3:]
+    with view(len(data) + 5, None) as stream:
+        assert stream.read() == b""
 
 
 @requires("pycdlib")
