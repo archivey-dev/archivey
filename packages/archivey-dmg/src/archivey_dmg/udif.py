@@ -393,7 +393,9 @@ class RangeSource(ReaderSource):
 
         def view(offset: int, n: int | None) -> BinaryIO:
             span = length - offset if n is None else min(n, length - offset)
-            raw = read_at_stream(lambda at, n: read_at(offset + at, n), max(0, span))
+            raw = read_at_stream(
+                lambda at, count: read_at(offset + at, count), max(0, span)
+            )
             return io.BufferedReader(cast(io.RawIOBase, raw), buffer_size=64 << 10)
 
         super().__init__(view, length, None, read_at)

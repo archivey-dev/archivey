@@ -252,7 +252,7 @@ def test_a_cooked_view_reads_and_seeks_within_its_length() -> None:
 
     def load(first: int, end: int) -> bytes:
         loads.append((first, end))
-        return data[first * 2048 : (first + 1) * 2048]  # one sector a call
+        return data[first * 2048 : end * 2048]
 
     view, read_at = cd_sectors.cooked_access(load, len(data))
     with view(2040, 4000) as stream:
@@ -261,7 +261,8 @@ def test_a_cooked_view_reads_and_seeks_within_its_length() -> None:
         assert stream.read() == data[6036:6040]
         assert stream.seek(0) == 0
         assert stream.read() == data[2040:6040]
-    assert all(end <= 3 for _first, end in loads)  # nothing past the view's end
+    # One run, up to the view's end: every later read and seek stayed inside it.
+    assert loads == [(0, 3)]
     assert read_at(len(data) - 3, 10) == data[-3:]
     with view(len(data) + 5, None) as stream:
         assert stream.read() == b""

@@ -3939,7 +3939,8 @@ def read_at_stream(read_at: Callable[[int, int], bytes], size: int) -> BinaryIO:
     A ``read_at`` that returns fewer bytes than asked is asked again for the rest,
     and ``b""`` from it ends the read; more bytes than asked is a fault in ``read_at``
     and raises. Nothing is asked for past ``size``. The stream
-    holds nothing open, so closing it closes nothing else. ``size`` below 0 raises
+    holds nothing open, so closing it closes nothing else. It is an
+    :class:`io.RawIOBase`, so ``io.BufferedReader`` takes it. ``size`` below 0 raises
     ``ValueError``.
     """
     if size < 0:
