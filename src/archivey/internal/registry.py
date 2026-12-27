@@ -39,7 +39,7 @@ import functools
 import importlib
 import os
 import threading
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from types import ModuleType
 from typing import TYPE_CHECKING, Any, Protocol, TypeVar, cast
 
@@ -93,6 +93,7 @@ from archivey.internal.streams.codecs import (
     single_file_codecs,
     stream_codecs,
 )
+from archivey.internal.streams.codecs.registry import codec_list_version
 from archivey.internal.streams.lazy_optional import warn_import_failed
 from archivey.types import (
     ArchiveFormat,
@@ -278,7 +279,7 @@ class BackendRegistry:
 
     def derived(self, key: object, build: Callable[[], T]) -> T:
         """What ``build`` returns, kept under ``key`` until a backend or a codec is
-        registered or removed.
+        registered, replaced or removed.
 
         For the tables detection reads on every open. ``build`` must depend on nothing
         but the registered backends and codecs, and its result is shared, so nobody may
@@ -286,8 +287,10 @@ class BackendRegistry:
         part of it.
         """
         # A registration replaces the dict. A table that another thread began to build
-        # before it goes into the old one, and is not seen again.
+        # before it goes into the old one, and is not seen again. A change of the codec
+        # list changes the key instead, with the same effect.
         kept = self._derived
+        key = (codec_list_version(), key)
         if key not in kept:
             kept[key] = build()
         return cast("T", kept[key])
@@ -368,10 +371,6 @@ class BackendRegistry:
         return autoload.missing_package(
             backend_cls.READS_FOR, backend_cls.FORMATS[0].container
         )
-
-    def codecs_changed(self) -> None:
-        """Drop what is cached from the codec list: a codec was registered."""
-        self._tables_changed()
 
     def _backend_for(self, fmt: ArchiveFormat) -> type[ReadBackend] | None:
         """The backend that reads ``fmt``, or ``None``.
@@ -602,7 +601,7 @@ class BackendRegistry:
     # Every open reads most of them, so they are built once (`_kept`).
 
     @_kept
-    def magic_entries(self) -> list[MagicSignature]:
+    def magic_entries(self) -> Sequence[MagicSignature]:
         """All exact magic signals across registered backends and the stream codecs.
 
         Detection takes the first one that matches. Among the built-in ones a
@@ -659,7 +658,7 @@ class BackendRegistry:
         return [sig for own in by_owner.values() for sig in _order_longer_first(own)]
 
     @_kept
-    def inner_magic_entries(self) -> list[MagicSignature]:
+    def inner_magic_entries(self) -> Sequence[MagicSignature]:
         """Magic the inner-container probe matches in decoded bytes (``INNER_MAGIC``).
 
         Built-in backends first, so TAR's ``ustar`` is tried before any plugin's magic.
@@ -682,7 +681,9 @@ class BackendRegistry:
         return entries
 
     @_kept
-    def magic_prefix_walks(self) -> list[tuple[ArchiveFormat, Callable[[bytes], bool]]]:
+    def magic_prefix_walks(
+        self,
+    ) -> Sequence[tuple[ArchiveFormat, Callable[[bytes], bool]]]:
         """(format, walk) pairs for magic that may sit behind a format's own prefix frames.
 
         ``walk(prefix)`` answers "is my exact magic in there, behind structural frames I
@@ -697,7 +698,7 @@ class BackendRegistry:
         ]
 
     @_kept
-    def header_checks(self) -> list[tuple[ArchiveFormat, Callable[[bytes], bool]]]:
+    def header_checks(self) -> Sequence[tuple[ArchiveFormat, Callable[[bytes], bool]]]:
         """(format, check) pairs for formats whose first block checks itself.
 
         ``check(prefix)`` answers "does the source open with my header?" for a format
@@ -784,7 +785,7 @@ class BackendRegistry:
     @_kept
     def magic_refinements(
         self,
-    ) -> dict[ArchiveFormat, list[tuple[ArchiveFormat, RefinementCheck | None]]]:
+    ) -> Mapping[ArchiveFormat, Sequence[tuple[ArchiveFormat, RefinementCheck | None]]]:
         """For a format whose magic matched, the narrower formats that may claim the
         file instead, with each one's check (``ReadBackend.MAGIC_REFINEMENTS``)."""
         refinements: dict[
@@ -796,7 +797,7 @@ class BackendRegistry:
         return refinements
 
     @_kept
-    def trailer_entries(self) -> list[TrailerSignature]:
+    def trailer_entries(self) -> Sequence[TrailerSignature]:
         """Trailer magic declared by registered backends.
 
         Exact magic at the start of a fixed-length block at EOF. The detector
@@ -811,7 +812,7 @@ class BackendRegistry:
     @_kept
     def content_probes(
         self,
-    ) -> list[tuple[ArchiveFormat, ContentProbe]]:
+    ) -> Sequence[tuple[ArchiveFormat, ContentProbe]]:
         """(format, probe) pairs for formats recognized by a content probe.
 
         Drawn from the backends and from the stream codecs that override the no-op base
@@ -834,7 +835,7 @@ class BackendRegistry:
         return probes
 
     @_kept
-    def extension_map(self) -> dict[str, ArchiveFormat]:
+    def extension_map(self) -> Mapping[str, ArchiveFormat]:
         """The merged ``extension -> format`` map across backends and the stream codecs."""
         merged: dict[str, ArchiveFormat] = {}
         codecs = single_file_codecs()

@@ -86,7 +86,7 @@ judge arbitrary bytes will sometimes say yes:
 from __future__ import annotations
 
 import functools
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Mapping, Sequence
 from contextlib import closing
 from dataclasses import dataclass, replace
 from enum import Enum
@@ -367,7 +367,7 @@ class _BoundedPeekReader(ReadOnlyIOStream):
 
 def _match_trailer(
     workspace: PrefixWorkspace,
-    entries: list[TrailerSignature],
+    entries: Sequence[TrailerSignature],
 ) -> ArchiveFormat | None:
     """Return the format whose trailer magic matches the end of the source.
 
@@ -443,7 +443,7 @@ def _barred_owners(
 
 def _match_magic(
     data: bytes,
-    magic_entries: list[MagicSignature],
+    magic_entries: Sequence[MagicSignature],
 ) -> ArchiveFormat | None:
     """Return the format of the first exact magic signature matching ``data``."""
     for entry in magic_entries:
@@ -454,7 +454,7 @@ def _match_magic(
 
 def _near_magic_settled(
     head: bytes,
-    magic_entries: list[MagicSignature],
+    magic_entries: Sequence[MagicSignature],
     preempted: frozenset[ArchiveFormat],
 ) -> bool:
     """Whether :func:`_match_magic` gives the same answer for every longer prefix.
@@ -482,7 +482,7 @@ def _near_magic_settled(
 
 def _match_magic_behind_prefix(
     data: bytes,
-    walks: list[tuple[ArchiveFormat, Callable[[bytes], bool]]],
+    walks: Sequence[tuple[ArchiveFormat, Callable[[bytes], bool]]],
 ) -> ArchiveFormat | None:
     """Return the format whose exact magic sits behind its own structural prefix frames.
 
@@ -499,7 +499,7 @@ def _match_magic_behind_prefix(
 class _Extensions:
     """The file name extensions of the formats, for :meth:`match`."""
 
-    by_ending: dict[str, tuple[ArchiveFormat, str]]
+    by_ending: Mapping[str, tuple[ArchiveFormat, str]]
     """An extension in lower case, to its format and the extension as declared."""
     longest: int
     """The length of the longest one."""
@@ -765,7 +765,7 @@ class _InnerCandidates:
     header_checks: list[tuple[ArchiveFormat, Callable[[bytes], bool]]]
     """Self-checking first headers (``ReadBackend.HEADER_CHECKS``)."""
 
-    probes: list[tuple[ArchiveFormat, ContentProbe]]
+    probes: Sequence[tuple[ArchiveFormat, ContentProbe]]
     """Content probes of containers with no reliable magic (binary CPIO)."""
 
     refinements: _Refinements
@@ -1421,7 +1421,7 @@ def _executable_head(
 
 
 def _scan_for_sfx_payload(
-    entries: list[MagicSignature],
+    entries: Sequence[MagicSignature],
     peek_more: Callable[[int], bytes],
     workspace: PrefixWorkspace,
     *,
@@ -1584,7 +1584,7 @@ class _SfxNeedleIndex:
 
 
 def _sfx_needle_index(
-    entries: list[MagicSignature], validators: dict[ArchiveFormat, HitValidator]
+    entries: Sequence[MagicSignature], validators: dict[ArchiveFormat, HitValidator]
 ) -> _SfxNeedleIndex:
     formats = list(dict.fromkeys(entry.format for entry in entries))
     by_needle = {
@@ -1745,7 +1745,7 @@ _OUT_OF_REACH = _OutOfReach()
 
 def _judge_overlay_start(
     layout: ExecutableLayout,
-    entries: list[MagicSignature],
+    entries: Sequence[MagicSignature],
     index: _SfxNeedleIndex,
     workspace: PrefixWorkspace,
     scan_limit: int,
@@ -2250,19 +2250,19 @@ def _detect_format_body(
 class _MagicTiers:
     """Exact magic by where it lives and whose it is, each in the registry's order."""
 
-    all_near: list[MagicSignature]
+    all_near: Sequence[MagicSignature]
     """Those that end within ``DETECTION_LIMIT``, the default window."""
-    all_far: list[MagicSignature]
+    all_far: Sequence[MagicSignature]
     """The others (ISO's CD001 at 32 769), which need an extended peek."""
-    near: list[MagicSignature]
+    near: Sequence[MagicSignature]
     """``all_near`` without the plugins' own."""
-    far: list[MagicSignature]
+    far: Sequence[MagicSignature]
     """``all_far`` without the plugins' own."""
-    plugins: list[MagicSignature]
+    plugins: Sequence[MagicSignature]
     """The plugins' own, near and far."""
 
     @classmethod
-    def of(cls, entries: list[MagicSignature]) -> _MagicTiers:
+    def of(cls, entries: Sequence[MagicSignature]) -> _MagicTiers:
         all_near: list[MagicSignature] = []
         all_far: list[MagicSignature] = []
         near: list[MagicSignature] = []
@@ -2289,7 +2289,7 @@ class _CandidateTables:
 
     magic: _MagicTiers
     extensions: _Extensions
-    probes: list[tuple[ArchiveFormat, ContentProbe]]
+    probes: Sequence[tuple[ArchiveFormat, ContentProbe]]
 
     off_tiers: tuple[str, ...]
     """The tiers that lost an entry to the policy, to record as
@@ -2390,9 +2390,9 @@ def _candidate_tables(
 def _read_near_window(
     workspace: PrefixWorkspace,
     budget: DetectionBudget,
-    all_near: list[MagicSignature],
-    near: list[MagicSignature],
-    trailers: list[TrailerSignature],
+    all_near: Sequence[MagicSignature],
+    near: Sequence[MagicSignature],
+    trailers: Sequence[TrailerSignature],
 ) -> bytes:
     """Peek the default window that every step up to the content probes matches
     against: :data:`DETECTION_LIMIT` bytes, or more when a near signature ends further
@@ -2436,7 +2436,7 @@ class _DetectionPass:
     budget: DetectionBudget
     name: str | None
     ext_match: tuple[ArchiveFormat, str] | None
-    trailers: list[TrailerSignature]
+    trailers: Sequence[TrailerSignature]
     always_probe: bool
     formats: FormatPolicy
 
@@ -2587,7 +2587,7 @@ def _script_stream_payload(detection: _DetectionPass, found: FormatInfo) -> Form
     return replace(found, format=resolved.format)
 
 
-def _record_far_limit(detection: _DetectionPass, far: list[MagicSignature]) -> None:
+def _record_far_limit(detection: _DetectionPass, far: Sequence[MagicSignature]) -> None:
     """Record the far tier as not enabled (a zero ``max_far_bytes``) or as cut short:
     a signature that ends past ``max_far_bytes`` cannot match in the clamped window, the
     same rule the near tier follows. A source provably too short to hold the signature
@@ -2610,7 +2610,7 @@ def _record_far_limit(detection: _DetectionPass, far: list[MagicSignature]) -> N
 
 
 def _far_magic(
-    detection: _DetectionPass, far: list[MagicSignature]
+    detection: _DetectionPass, far: Sequence[MagicSignature]
 ) -> ArchiveFormat | None:
     """Steps 3 and 4a: exact magic past the default window, from an extended peek.
 
@@ -2637,7 +2637,7 @@ def _far_magic(
 
 
 def _plugin_magic(
-    detection: _DetectionPass, entries: list[MagicSignature]
+    detection: _DetectionPass, entries: Sequence[MagicSignature]
 ) -> ArchiveFormat | None:
     """Step 4a: the first of the plugins' ``entries`` that matches, in the registry's
     order (:meth:`BackendRegistry.magic_entries`), whether it ends in the near window or
@@ -2704,7 +2704,7 @@ def _self_checking_header(detection: _DetectionPass) -> FormatInfo | None:
 
 def _content_probes(
     detection: _DetectionPass,
-    probes: list[tuple[ArchiveFormat, ContentProbe]],
+    probes: Sequence[tuple[ArchiveFormat, ContentProbe]],
     stopped_by: str | None,
 ) -> FormatInfo | None:
     """Step 6: the content probes of formats with no reliable magic.

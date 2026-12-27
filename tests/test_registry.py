@@ -52,7 +52,11 @@ from archivey.internal.open_names import core_names
 from archivey.internal.registry import BackendRegistry, get_registry
 from archivey.internal.streams import codecs as codecs_module
 from archivey.internal.streams.codecs import Codec
-from archivey.internal.streams.codecs.registry import stream_codec
+from archivey.internal.streams.codecs.registry import (
+    replace_stream_codec,
+    stream_codec,
+    stream_codecs,
+)
 from archivey.types import (
     CompressionAlgorithm,
     ContainerFormat,
@@ -237,13 +241,17 @@ def test_detection_tables_are_built_once_until_a_format_is_added() -> None:
     assert ".later" not in registry.extension_map()
 
 
-def test_a_table_begun_before_a_registration_is_not_kept() -> None:
+@pytest.mark.parametrize("what", ["format", "codec"])
+def test_a_table_begun_before_a_registration_is_not_kept(what: str) -> None:
     registry = get_registry()
     with registration_scope():
 
         def build() -> str:
-            # Another thread registers a codec meanwhile.
-            registry.codecs_changed()
+            # Another thread registers one meanwhile.
+            if what == "format":
+                registry.set_provider(ContainerFormat("later"), None)
+            else:
+                replace_stream_codec(stream_codecs()[0])
             return "stale"
 
         assert registry.derived("test", build) == "stale"
