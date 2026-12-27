@@ -719,6 +719,14 @@ def _cases(archive: Path, dest: Path) -> list[_Case]:
                     lambda b=bad, f=flag: open_archive(archive, **{f: b}),
                 )
             )
+        rows.append(
+            _case(
+                "open_pipe",
+                "allow_temp_copy",
+                bad,
+                lambda b=bad: open_pipe(archive, allow_temp_copy=b),
+            )
+        )
         rows += [
             _case(
                 "open_stream",

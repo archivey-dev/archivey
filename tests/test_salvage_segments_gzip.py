@@ -25,15 +25,15 @@ import pytest
 
 from archivey import ArchiveFormat, ArchiveyConfig, DiagnosticCode, open_archive
 from archivey.config import AcceleratorMode, ProcessIsolation, SalvageLimits
-from archivey.diagnostics import (
-    Diagnostic,
-    RegionSkippedContext,
-    SalvageScanContext,
-)
+from archivey.diagnostics import Diagnostic
 from archivey.exceptions import (
     CorruptionError,
     ResourceLimitError,
     UnsupportedFeatureError,
+)
+from archivey.internal.diagnostic_contexts import (
+    RegionSkippedContext,
+    SalvageScanContext,
 )
 from archivey.internal.salvage import SalvageState
 from archivey.internal.streams.codecs import Codec

@@ -29,7 +29,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Literal, NamedTuple
 
-from archivey.diagnostics import DiagnosticCode, UnconfirmedFormatContext
+from archivey.diagnostics import DiagnosticCode
 from archivey.exceptions import (
     ArchiveyError,
     CorruptionError,
@@ -37,6 +37,7 @@ from archivey.exceptions import (
     ResourceUnavailableError,
     _set_message,
 )
+from archivey.internal.diagnostic_contexts import UnconfirmedFormatContext
 from archivey.internal.streams.callers_source import from_source_callback
 
 if TYPE_CHECKING:

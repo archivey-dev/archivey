@@ -782,9 +782,11 @@ class ForwardArchiveReader(ABC):
     def verify_all(self) -> VerifyReport:
         """Read every member's data to run its checks; report what failed.
 
-        Returns a :class:`~archivey.diagnostics.VerifyReport`. Its ``ok`` is ``True`` only when
-        every check passed: no member failed, and nothing stopped the walk through the
-        archive. ``report.raise_for_failure()`` raises the first problem instead.
+        Returns a :class:`~archivey.diagnostics.VerifyReport`. Its ``ok`` is ``True``
+        only when no member failed, nothing stopped the walk through the archive, and
+        nothing read since the archive was opened shows a sign of damage
+        (``report.damage``). ``report.raise_for_failure()`` raises the first problem
+        instead.
 
         Each member is read as :meth:`ArchiveStream.verify` reads one, with
         ``verifiable`` as the target, and a member that fails does not stop the call:
@@ -815,31 +817,18 @@ class ForwardArchiveReader(ABC):
         ``report.diagnostics`` holds the diagnostics the listing emitted, whether it ran
         before this call or during it, and the ones this call emitted. A member an
         earlier read already verified is not read again, so what that read emitted stays
-        on ``reader.diagnostics`` only. Diagnostics do not count toward ``ok``: the
-        :class:`~archivey.DiagnosticPolicy` decides which codes are errors, and a code
-        it raises on stops the call with
-        :class:`~archivey.exceptions.DiagnosticRaisedError`.
+        on ``reader.diagnostics`` only.
 
-        **``ok`` can be ``True`` for an archive that looks incomplete.** Archivey lists
-        a TAR cut off exactly between two members as a shorter, complete archive: every
-        member passes its checks, ``ok`` is ``True``, and only the diagnostic
-        ``ARCHIVE_EOF_MARKER_MISSING`` shows the cut. To reject such an archive, read
-        the counts in ``reader.diagnostics``, which hold every diagnostic since the
-        archive was opened, the listing's included::
-
-            report = reader.verify_all()
-            damaged = any(
-                code.group is DiagnosticGroup.DAMAGE
-                for code in reader.diagnostics.counts
-            )
-            if not report.ok or damaged:
-                ...  # damaged, or possibly incomplete
-
-        :class:`~archivey.diagnostics.DiagnosticGroup` is in ``archivey.diagnostics``.
-        To raise instead, open with
-        ``ArchiveyConfig(diagnostic_policy=DiagnosticPolicy.STRICT)``, which also
-        refuses unusual archives that are not damaged, such as a name that displays as a
-        different one.
+        Some damage fails no check. Archivey lists a TAR cut off exactly between two
+        members as a shorter archive whose members all pass, and only the diagnostic
+        ``ARCHIVE_EOF_MARKER_MISSING`` shows the cut. The first diagnostic of each code
+        in :class:`~archivey.diagnostics.DiagnosticGroup` ``DAMAGE`` is in
+        ``report.damage`` and makes ``ok`` ``False``. An intact TAR from a writer that
+        leaves out the end marker is not ``ok`` either: to accept those, open with
+        ``DiagnosticPolicy(ignore=[DiagnosticCode.ARCHIVE_EOF_MARKER_MISSING])`` as the
+        config's ``diagnostic_policy``. Diagnostics of other groups do not count toward
+        ``ok``. A code the :class:`~archivey.DiagnosticPolicy` raises on stops the call
+        with :class:`~archivey.exceptions.DiagnosticRaisedError`.
 
         On a random-access reader a second call reads again the members that failed
         (asking the password input again), the members whose ``verifiable`` is

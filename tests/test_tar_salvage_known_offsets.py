@@ -17,8 +17,9 @@ from tarfile import BLOCKSIZE
 
 from archivey import ArchiveFormat
 from archivey.config import ArchiveyConfig, SalvageLimits
-from archivey.diagnostics import Diagnostic, SalvageScanContext
+from archivey.diagnostics import Diagnostic
 from archivey.exceptions import CorruptionError
+from archivey.internal.diagnostic_contexts import SalvageScanContext
 from tests.test_tar_salvage_segments import _found, _open, _regions, _tar
 
 

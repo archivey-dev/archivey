@@ -128,14 +128,15 @@ def test_cat_skips_and_test_reads_a_directory_that_declares_data(
 ) -> None:
     # stream_members() yields a stream for such a directory. Its bytes are not file
     # content, so cat writes the files only; test is the integrity check, so it reads
-    # them and counts the directory with the files.
+    # them and counts the directory with the files. The bytes themselves are a sign of
+    # damage: extraction leaves them out.
     path = _zip_with_directory_data(tmp_path / "dirdata.zip")
     run = _Run(["cat", str(path)])
     assert run.code == EXIT_OK, run.stderr
     assert run.stdout == b"visible"
     run = _Run(["test", str(path)])
-    assert run.code == EXIT_OK, run.stderr
-    assert "2 OK, 0 failed" in run.stderr
+    assert run.code == EXIT_FAIL
+    assert "2 OK, 0 failed, 1 sign of damage" in run.stderr
 
 
 def test_test_fails_a_directory_whose_data_fails_its_checksum(tmp_path: Path) -> None:
