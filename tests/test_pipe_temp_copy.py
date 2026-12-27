@@ -34,7 +34,7 @@ from archivey.exceptions import (
     StreamNotSeekableError,
 )
 from archivey.format_policy import FormatPolicy
-from archivey.internal.backends.zip.reader import ZipReadBackend
+from archivey.internal.backends.zip.backend import ZipReadBackend
 from archivey.types import SourceProgress
 from tests.conftest import requires_for, requires_unrar_cli
 from tests.iso_minimal import minimal_iso
@@ -142,9 +142,17 @@ def test_a_format_that_reads_from_a_pipe_is_not_copied(copies: Path) -> None:
         assert [row[-1] for row in _read(archive)] == [b"hello"]
 
 
-def test_nothing_is_copied_unless_asked() -> None:
+def test_nothing_is_copied_unless_asked(copies: Path) -> None:
     with pytest.raises(StreamNotSeekableError, match="allow_temp_copy=True"):
-        archivey.open_pipe(NonSeekableBytesIO(_zip(a=b"one")))
+        archivey.open_pipe(NonSeekableBytesIO(minimal_iso()))
+    # A ZIP reads as it arrives, without its members' types.
+    with archivey.open_pipe(NonSeekableBytesIO(_zip(a=b"one"))) as archive:
+        for member, stream in archive.stream_members():
+            assert stream is not None and stream.read() == b"one"
+            with pytest.raises(ArchiveyUsageError):
+                member.type  # noqa: B018
+            break
+        assert list(copies.iterdir()) == []
 
 
 def test_a_source_that_could_seek_is_copied_too(tmp_path: Path, copies: Path) -> None:

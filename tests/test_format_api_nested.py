@@ -53,13 +53,11 @@ from archivey.formats import (
     SequentialReader,
     register_format,
 )
-from archivey.internal import format_adapter
 from archivey.internal.diagnostics_collector import DiagnosticCollector
 from archivey.internal.format_adapter import (
     MAX_NESTED_DEPTH,
     _NestedData,
     _outer_copy,
-    _Primed,
     registration_scope,
 )
 from archivey.internal.listing_limits import ListingLimitTracker
@@ -67,7 +65,6 @@ from archivey.internal.nesting import NestAccount, NestDraws
 from archivey.types import CompressionAlgorithm, SourceProgress
 from tests.streams_util import (
     NonSeekableBytesIO,
-    hold_views,
     lzma_alone_with_filter,
     open_mode,
 )
@@ -1075,31 +1072,6 @@ def test_member_decoders_liblzma_checks_count_against_one_budget(
                 _names(data, CodecBoxesHandler.format, config)
         else:
             assert _names(data, CodecBoxesHandler.format, config) == ["0/0/0/a"]
-
-
-def test_a_primed_stream_gives_its_head_then_the_rest() -> None:
-    primed = _Primed(b"ab", io.BytesIO(b"cdef"))
-    assert primed.read(1) == b"a"
-    assert primed.read(3) == b"b"
-    assert primed.read() == b"cdef"
-    assert primed.read() == b""
-
-
-def test_a_primed_stream_releases_its_views_of_the_buffer(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """``RawIOBase.read`` resizes the buffer after ``readinto`` returns. PyPy frees a
-    dropped view only at a collection, so a view still alive makes the resize raise
-    ``BufferError``. ``hold_views`` keeps every view alive, the cast one included,
-    which shows that on CPython too."""
-    held = hold_views(monkeypatch, format_adapter)
-    primed = _Primed(b"ab", io.BytesIO(b"cdef"))
-    for want in (b"ab", b"cdef", b""):
-        buffer = bytearray(8)
-        n = primed.readinto(buffer)
-        del buffer[n:]  # BufferError while a view of it is alive
-        assert buffer == want
-    assert len(held) == 6  # the view and its cast, for each of the three calls
 
 
 class PaddedBoxesReader(BoxesReader):

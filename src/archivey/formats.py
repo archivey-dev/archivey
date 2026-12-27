@@ -133,7 +133,19 @@ from archivey.internal.reader_state import closed_reader_error
 from archivey.internal.resource_usage import ResourceUsageRecorder
 from archivey.internal.salvage import WalkSalvage
 from archivey.internal.streams.blocks import BlockStream
-from archivey.internal.streams.streamtools import ensure_bufferedio
+from archivey.internal.streams.helper_streams import (
+    DecoderStream,
+    PrefixedStream,
+    ReadAtStream,
+)
+from archivey.internal.streams.streamtools import (
+    ReadOnlyIOStream,
+    ensure_bufferedio,
+    is_seekable,
+    resolve_seek as _resolve_seek,
+)
+from archivey.internal.streams.streamtools.binaryio import read_blocking, try_readinto
+from archivey.internal.streams.streamtools.kept import KeptBytes, read_keeping
 from archivey.internal.timestamps import dos_to_datetime, unix_to_datetime
 from archivey.internal.trailing_scan import MAX_TRAILING_SCAN
 from archivey.internal.unix_mode import special_file_type
@@ -195,6 +207,7 @@ __all__ = [
     "ProviderInfo",
     "ProviderStatus",
     "ReadProgress",
+    "ReadStream",
     "ReaderArchiveInfo",
     "ReaderContext",
     "ReaderDisagreementContext",
@@ -212,17 +225,22 @@ __all__ = [
     "UnlistedDataContext",
     "UnreadSessionContext",
     "WatchedTake",
+    "WrapperStream",
     "block_stream",
     "buffered_stream",
     "collision_key",
+    "decoder_stream",
     "disable_autoload",
     "extracted_segments",
     "is_callback_error",
     "list_providers",
     "load_provider",
+    "prefixed_stream",
     "raw_name_to_base64",
+    "read_at_stream",
     "register_codec",
     "register_format",
+    "resolve_seek",
     "str_retained_bytes",
     "unix_member_type",
 ]
@@ -2734,7 +2752,7 @@ class SequentialReader(FormatReader):
     :meth:`ReaderContext.decode_name` does. A longer one, or one that does not match the
     span's digests, is reported and left unset."""
 
-    data_on_demand: ClassVar[bool] = False
+    data_on_demand: bool = False
     """``True`` when the walk lists every member from a header at the start of the
     archive, and each span's :attr:`MemberSpan.data` reads the rest of the archive
     only when it is read (RPM: the file list is in the header, the data in a
@@ -2753,7 +2771,10 @@ class SequentialReader(FormatReader):
     layer it decompressed (:meth:`ForwardStream.decompress`), not decoded again:
     archivey counts a compressed layer's bytes against the decoded-bytes limits
     (``max_decoded_bytes``) as the layer decodes them, so it does not count the
-    data streams over that layer a second time."""
+    data streams over that layer a second time.
+
+    A reader that learns from the archive which way it is sets it on itself, before the
+    walk yields its first member."""
 
     @abstractmethod
     def walk(
@@ -3769,6 +3790,266 @@ def buffered_stream(stream: BinaryIO | io.RawIOBase) -> BinaryIO:
     Closing the result closes ``stream``.
     """
     return cast(BinaryIO, ensure_bufferedio(stream, owns=True))
+
+
+# The most one step of ``ReadStream.readall()`` asks ``read`` for.
+_READ_ALL_STEP = 1 << 20
+
+
+def _sized_reads(read: Callable[[Any, int], bytes]) -> Callable[..., bytes]:
+    """``read``, a subclass's own, behind what every ``read`` has to do first, so the
+    subclass is called only for 1 byte or more of an open stream."""
+
+    @functools.wraps(read)
+    def sized(self: ReadStream, n: int | None = -1, /) -> bytes:
+        if type(self).read is not sized:
+            # ``super().read(n)`` from a subclass's ``read``, which was asked first.
+            return read(self, cast(int, n))
+        self._checkClosed()
+        if n is None or n < 0:
+            return self.readall()
+        if n == 0:
+            return b""
+        kept = self._kept
+        if kept is not None and kept.owed:
+            # What a failed ``readall()`` took comes first.
+            return read_keeping(kept, n, functools.partial(read, self), _READ_ALL_STEP)
+        return read(self, n)
+
+    return sized
+
+
+class ReadStream(ReadOnlyIOStream):
+    """A read-only stream of your own: subclass it and write ``read(n)``.
+
+    Your ``read`` is called only with ``n`` of 1 or more, on a stream that is not
+    closed. It returns up to ``n`` bytes, and ``b""`` only at the end; fewer than
+    ``n`` before the end is fine, and archivey asks again for the rest. ``read(-1)``,
+    ``read(0)``, ``readall()`` and ``readinto()`` are built on it, and a read of a
+    closed stream raises ``ValueError``, so write none of those. When your ``read``
+    raises part-way through a read to the end, the bytes read so far are not lost:
+    a stream that seeks is put back where the read started, and any other returns
+    them first on the next read.
+
+    The stream does not seek unless you write ``seekable()``, ``seek()`` and
+    ``tell()`` (:func:`resolve_seek` works out a seek's target). Write ``close()``
+    when the stream holds something to release, and call ``super().close()`` in it.
+    ``close()`` is also called on a stream whose ``__init__`` raised, so it may read
+    only what ``__init__`` had set by then.
+
+    It is an :class:`io.RawIOBase`, so :func:`buffered_stream` and
+    ``io.BufferedReader`` take it.
+    """
+
+    def __init_subclass__(cls, **kwargs: Any) -> None:
+        super().__init_subclass__(**kwargs)
+        read = cls.__dict__.get("read")
+        if read is not None:
+            # Each class's own ``read`` is wrapped once, ``WrapperStream``'s too, so
+            # ``super().read(n)`` in a subclass works.
+            cls.read = _sized_reads(read)  # type: ignore[method-assign]  # pyrefly: ignore[bad-assignment]  # ty: ignore[invalid-assignment]
+
+    @abstractmethod
+    @override
+    def read(self, n: int = -1, /) -> bytes:
+        """Up to ``n`` bytes; ``b""`` only at the end. The subclass writes it."""
+        # Python 3.12 and later refuse to build a subclass without a ``read``.
+        # Python 3.11 builds it, and this is what its reads raise.
+        raise NotImplementedError(f"{type(self).__name__} has no read()")
+
+    # What a read to the end took before it failed, for a stream that cannot seek
+    # back. A class attribute, so a subclass need not call ``__init__``.
+    _kept: KeptBytes | None = None
+
+    @override
+    def readall(self) -> bytes:
+        """Every byte to the end, read in steps through ``read``."""
+        self._checkClosed()
+        if not self.seekable():
+            kept = self._kept
+            if kept is None:
+                kept = self._kept = KeptBytes()
+            return read_keeping(kept, -1, self.read, _READ_ALL_STEP)
+        start = self.tell()
+        chunks = []
+        try:
+            while chunk := self.read(_READ_ALL_STEP):
+                chunks.append(chunk)
+        except BaseException:
+            self.seek(start)
+            raise
+        return b"".join(chunks)
+
+
+class WrapperStream(ReadStream):
+    """A stream that changes what another one, ``inner``, returns: subclass it and
+    write ``read(n)``, which gets the inner bytes from ``super().read(n)`` or
+    :attr:`inner`.
+
+    Your ``read`` follows the rules of :class:`ReadStream`'s, and every read goes
+    through it, ``readinto()`` included. ``seek()``, ``tell()`` and ``seekable()`` go to
+    ``inner``; override them when the bytes you return are not at the same offsets. When
+    your ``read`` keeps state (a checksum, a count, a cipher's position), write
+    ``seekable()`` to return ``False``: a seek would show it the same bytes again, and a
+    failed read to the end seeks back by itself on a stream that can. ``seek()`` then
+    raises ``io.UnsupportedOperation``. The wrapper owns ``inner``: closing it closes
+    ``inner``. For a stream that must stay open, pass one whose ``close()`` leaves it
+    open, as :func:`prefixed_stream` returns.
+
+    A subclass with an ``__init__`` of its own calls ``super().__init__(inner)``.
+    ``close()`` also works when that was not reached.
+    """
+
+    inner: BinaryIO | io.RawIOBase
+    """The stream this one reads."""
+
+    def __init__(self, inner: BinaryIO | io.RawIOBase) -> None:
+        super().__init__()
+        self.inner = inner
+        # Last: it can raise, and close() needs ``inner``.
+        self._seekable = is_seekable(inner)
+
+    @override
+    def read(self, n: int = -1, /) -> bytes:
+        """Up to ``n`` bytes of ``inner``, as one read of it gives them."""
+        return read_blocking(self.inner, n)
+
+    @override
+    def readinto(self, b: Any, /) -> int:
+        self._checkClosed()
+        # Straight into the caller's buffer only while ``read`` is this class's own.
+        # A subclass's ``read`` changes or counts the bytes, so it must see them all,
+        # and what a failed ``readall()`` kept comes before anything read below.
+        kept = self._kept
+        if type(self).read is WrapperStream.read and (kept is None or not kept.owed):
+            n = try_readinto(self.inner, b)
+            if n is not None:
+                return n
+        return super().readinto(b)
+
+    @override
+    def seekable(self) -> bool:
+        return getattr(self, "_seekable", False)
+
+    @override
+    def seek(self, offset: int, whence: int = io.SEEK_SET, /) -> int:
+        self._checkClosed()
+        if not self.seekable():
+            # A subclass that says it cannot seek is not moved through ``inner``.
+            raise io.UnsupportedOperation("seek")
+        return self.inner.seek(offset, whence)
+
+    @override
+    def tell(self) -> int:
+        self._checkClosed()
+        return self.inner.tell()
+
+    @override
+    def close(self) -> None:
+        if self.closed:
+            return
+        try:
+            # Not set when ``__init__`` raised before it got here.
+            inner = getattr(self, "inner", None)
+            if inner is not None:
+                inner.close()
+        finally:
+            super().close()
+
+
+def decoder_stream(
+    data: BinaryIO | io.RawIOBase, decompressor: Decompressor
+) -> BinaryIO:
+    """A member stream of what your own decoder makes of ``data``, the stored bytes.
+
+    ``decompressor`` is a :class:`Decompressor`, driven as that class says: fed from
+    ``data`` while it ``needs_input``, told with ``end_input()``, when it has one,
+    that ``data`` ended, and read until ``eof``. ``data`` that ends before ``eof``
+    raises ``TruncatedError``; what the decompressor raises passes through, for your
+    ``translate_exception``, and every later read raises it again: the bytes it was
+    given are gone, so decoding on would skip them. After an interrupt
+    (``KeyboardInterrupt``) or a ``MemoryError`` anywhere in a read, every later
+    read raises ``ArchiveyUsageError`` instead. Bytes of ``data`` after the
+    stream's end are not read back out of the decompressor.
+
+    A read decodes no more output than it returns, so a probe that reads a header's
+    worth and stops pays for those bytes only. It returns ``n`` bytes unless the
+    stream ends. The stream is forward only. Closing it closes ``data``, and calls
+    the decompressor's ``close()`` when it has one.
+
+    It takes no options. A size bound is not needed: archivey holds a member to its
+    listed size and to the caller's limits. Input is read 64 KiB at a time; ``data``
+    is the member's stored bytes and nothing else (a :meth:`ReaderSource.view`), so
+    reading ahead in it costs nothing. To change the stored bytes first (decrypt
+    them), pass a :class:`WrapperStream` over them as ``data``. When callers read a
+    few bytes at a time and each call into the decoder is slow, put
+    :func:`buffered_stream` around the result.
+    """
+    return cast(BinaryIO, DecoderStream(data, decompressor))
+
+
+def read_at_stream(read_at: Callable[[int, int], bytes], size: int) -> BinaryIO:
+    """A seekable stream of ``size`` bytes over ``read_at(offset, n)``, which returns
+    up to ``n`` bytes from ``offset``: :meth:`ReaderSource.read_at`, or a function
+    of your own over data that is not one run of the archive (a table of extents).
+
+    A ``read_at`` that returns fewer bytes than asked is asked again for the rest,
+    and ``b""`` from it ends the read; more bytes than asked is a fault in ``read_at``
+    and raises. Nothing is asked for past ``size``. The stream
+    holds nothing open, so closing it closes nothing else. It is an
+    :class:`io.RawIOBase`, so ``io.BufferedReader`` takes it. ``size`` below 0 raises
+    ``ValueError``.
+    """
+    if size < 0:
+        raise ValueError(f"read_at_stream() takes a size of 0 or more, got {size}")
+    return cast(BinaryIO, ReadAtStream(read_at, size))
+
+
+def prefixed_stream(
+    head: bytes,
+    stream: BinaryIO | io.RawIOBase | ForwardStream,
+    *,
+    close_stream: bool = False,
+) -> BinaryIO:
+    """``head``, the bytes already read from ``stream``, then the rest of it: the
+    whole data again, for a reader that needs it from the start, after you read its
+    first bytes to tell what it is.
+
+    The result reads forward only. Once ``head`` is used up, each read is one read of
+    ``stream`` (its ``read1`` when it has one), so it can be shorter than asked before
+    the end, and the bytes ahead of a cut are handed on before the cut is met.
+
+    Closing the result leaves ``stream`` open, so you can read what the other reader
+    left, or check a checksum over all of it. Pass ``close_stream=True`` to close
+    ``stream`` with it, when nothing else reads it afterwards; a
+    :class:`ForwardStream` has no ``close()`` and raises ``TypeError`` then.
+    """
+    check_bool(close_stream, call="prefixed_stream(close_stream=…)")
+    close = None
+    if close_stream:
+        close = getattr(stream, "close", None)
+        if close is None:
+            raise TypeError(
+                f"prefixed_stream(close_stream=True) needs a stream with a close(), "
+                f"not {type(stream).__name__}"
+            )
+    return cast(BinaryIO, PrefixedStream(bytes(head), stream, close=close))
+
+
+def resolve_seek(offset: int, whence: int, *, pos: int, end: Callable[[], int]) -> int:
+    """The position a ``seek(offset, whence)`` asks for, by the rules of
+    ``io.BytesIO``: what a seekable stream of your own stores and returns from
+    ``seek()``.
+
+    ``pos`` is the stream's position now, used for ``SEEK_CUR``. ``end`` returns its
+    size and is called only for ``SEEK_END``, so a size that is costly to find is
+    found only when asked for. A target before the start is 0 for ``SEEK_CUR`` and
+    ``SEEK_END``; a negative offset with ``SEEK_SET`` and an unknown ``whence`` raise
+    ``ValueError``, and an offset or ``whence`` that is not an integer raises
+    ``TypeError``. A target past the end is returned as it is: reads there return
+    nothing.
+    """
+    return _resolve_seek(offset, whence, pos=pos, end=end)
 
 
 def _bind_policy_hint() -> None:

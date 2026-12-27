@@ -1109,7 +1109,10 @@ class MemberRatioCheck(_RatioCheck):
     Two rules, the same two ``BombTracker`` applies on write. The member's own output
     against its recorded compressed size (where the archive records one) fails this
     member only: a plain :exc:`~archivey.exceptions.ResourceLimitError`, so a pass can
-    go on to the next member. The output of all the reader's member reads together
+    go on to the next member. Where that size comes after the data, ``stored_size``
+    gives what has been read of it. That is judged as a recorded size once it is all
+    there, and until then only past ``live_ratio_activation_threshold``, as an archive
+    of unknown size is. The output of all the reader's member reads together
     (:class:`ReadRatioTally`) against the archive's size raises
     ``AlwaysStopResourceLimitError``.
 
@@ -1131,6 +1134,7 @@ class MemberRatioCheck(_RatioCheck):
         static_size: int | None,
         consumed: Callable[[], int | None] | None,
         nest: NestDraws | None = None,
+        stored_size: Callable[[], tuple[int, bool]] | None = None,
     ) -> None:
         # The decoder, set when the member stream opens it (``attach``). Every caller
         # attaches before the first read: ``_hold_ratio`` when the stream is already
@@ -1142,6 +1146,7 @@ class MemberRatioCheck(_RatioCheck):
         # The member the caller asked for, which errors name.
         self._member_name = member_name
         self._compressed_size = member.compressed_size
+        self._stored_size = stored_size
         # Bounds a seek's target (``_decode_to``): past it the decoder only notes the
         # position. The end itself is found from the decoder (``_find_end``), since a
         # member can decode past its recorded size.
@@ -1162,9 +1167,24 @@ class MemberRatioCheck(_RatioCheck):
         if max_ratio is not None and compressed_size and compressed_size > 0:
             self._member_safe = max(floor, max_ratio * compressed_size)
 
-    def attach(self, inner: BinaryIO) -> None:
-        """Check the reads of ``inner``, the decoder the member stream opened."""
+    def attach(self, inner: BinaryIO, *, at: int = 0) -> None:
+        """Check the reads of ``inner``, the decoder the member stream opened, which has
+        given ``at`` bytes already."""
         self._inner = inner
+        self._pos = at
+
+    def _member_rule(self) -> tuple[float, int | None]:
+        """The most output the member's own rule never judges, and the compressed size
+        it judges by."""
+        if self._stored_size is None:
+            return self._member_safe, self._compressed_size
+        stored, complete = self._stored_size()
+        limits = self._limits
+        floor = limits.ratio_activation_threshold
+        if not complete:
+            floor = max(floor, limits.live_ratio_activation_threshold)
+        assert limits.max_ratio is not None  # no check runs otherwise
+        return max(floor, limits.max_ratio * stored), stored
 
     def close(self) -> None:
         inner = self._inner
@@ -1183,6 +1203,8 @@ class MemberRatioCheck(_RatioCheck):
     @override
     def _limit(self) -> float:
         safe = self._member_safe
+        if self._stored_size is not None and self._max_ratio is not None:
+            safe, _ = self._member_rule()
         if self._archive_safe != math.inf:
             safe = min(safe, self._archive_safe - self._tally.others(self._key))
         return safe
@@ -1192,12 +1214,8 @@ class MemberRatioCheck(_RatioCheck):
         limits = self._limits
         max_ratio = limits.max_ratio
         assert max_ratio is not None  # _check returns first otherwise
-        compressed_size = self._compressed_size
-        if (
-            position > limits.ratio_activation_threshold
-            and compressed_size
-            and compressed_size > 0
-        ):
+        unjudged, compressed_size = self._member_rule()
+        if position > unjudged and compressed_size:
             ratio = position / compressed_size
             if ratio > max_ratio:
                 raise own_refusal(

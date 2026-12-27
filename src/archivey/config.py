@@ -124,9 +124,9 @@ class ProcessIsolation(Enum):
     A decoder in a child process whose process crashes raises
     :class:`~archivey.CorruptionError`; one killed from outside raises
     :class:`~archivey.exceptions.ResourceUnavailableError` (SIGKILL, most often the
-    out-of-memory killer) or :class:`~archivey.exceptions.ReadError`. Checksums and AES
-    decryption always run in the caller's process, and no setting bounds how long a
-    decoder takes.
+    out-of-memory killer) or :class:`~archivey.exceptions.ReadError`. Checksums, and AES
+    and ZipCrypto decryption, always run in the caller's process, and no setting bounds
+    how long a decoder takes.
     """
 
     KNOWN_CRASHES = "known_crashes"
@@ -148,9 +148,11 @@ class ProcessIsolation(Enum):
     under ``AUTO`` falls back to the standard library."""
     NATIVE_DECODERS = "native_decoders"
     """Every native decoder runs in a child process: zlib, bz2, lzma, zstd, lz4, brotli,
-    inflate64, pyppmd, libbzip3, rapidgzip and compress-utils, including the trial
-    decodes format detection runs. LZO without compress-utils decodes in Python, in the
-    caller's process.
+    inflate64, pyppmd, libbzip3, rapidgzip, compress-utils and archivey-speedups,
+    including the trial decodes format detection runs. archivey's own decoders written
+    in Python stay in the caller's process: the ones it uses where archivey-speedups is
+    not installed, too old or turned off, or where no child process can be started, and
+    always 7z's BCJ2.
 
     Each open decoder has a process of its own, and processes are reused for later
     decoders. Measured on one Linux machine
@@ -483,10 +485,10 @@ class ListingLimits:
 
     Some archives can only be listed by decoding them: a ``.tar.gz`` (or any
     compressed TAR or cpio) is one compressed stream, and its member
-    headers sit between the members' data, so listing it decodes all of it. A
-    streaming ZIP decodes the start of each compressed member it passes over (up to
-    about 4 KiB, in case the directory makes it a link), so it counts about 4 KiB a
-    member. A solid 7z decodes its folder up to the last symlink whose target it reads
+    headers sit between the members' data, so listing it decodes all of it. A ZIP read
+    from a pipe decodes each compressed member it passes over that records its size
+    after its data, since only the decoder shows where that data ends. A solid 7z
+    decodes its folder up to the last symlink whose target it reads
     (``read_link_targets``). That work happens on ``open_archive`` and the first
     listing call, before the caller has read anything, so this caps it. Each reader's
     listing counts from zero, and so does a walk started over after a failure; a reader
@@ -779,7 +781,9 @@ class DecoderLimits:
     it; in an extraction, :attr:`ExtractionLimits.max_extracted_bytes` still bounds the
     total.
     Lower it to stop such a bomb sooner; raise it for piped archives with longer blank
-    starts. A value below :attr:`ratio_activation_threshold` has no effect. It cannot be
+    starts. A member of a piped ZIP that records its compressed size after its data is
+    checked the same way until all of its data has been read.
+    A value below :attr:`ratio_activation_threshold` has no effect. It cannot be
     ``None``; set :attr:`max_ratio` to ``None`` to turn the ratio guard off.
     """
 
@@ -852,8 +856,9 @@ class SpoolLimits:
     from and ``unrar`` needs for an explicit list of volumes it would not find by name,
     are copied there when the system can make neither a symlink nor a hard link.
 
-    ``open_pipe(allow_temp_copy=True)`` copies a whole archive of any format that needs
-    to seek. ``unrar`` and ``unar`` then read a RAR from that copy, as from a path.
+    ``open_pipe(allow_temp_copy=True)`` copies a whole ZIP, or an archive of any format
+    that needs to seek. ``unrar`` and ``unar`` then read a RAR from that copy, as from a
+    path.
 
     Applied from the reader's open :attr:`ArchiveyConfig.spool_limits` for its lifetime.
     ``None`` on a field disables that guard. :attr:`UNLIMITED` disables it.
