@@ -97,7 +97,9 @@ def test_a_zeroed_start_header_opens_and_is_flagged(data: bytes) -> None:
     with open_archive(io.BytesIO(damaged)) as reader:
         got = {m.name: reader.read(m) for m in reader.members() if m.is_file}
         assert got == expected
-        assert reader.verify_all().ok
+        report = reader.verify_all()
+        assert report.failures == ()
+        assert not report.ok
         reports = _structure_reports(reader)
         counts = reader.diagnostics.counts
     start, _ = next_header_span(data)

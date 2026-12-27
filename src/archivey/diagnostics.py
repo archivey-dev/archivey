@@ -45,7 +45,12 @@ from typing import (
     overload,
 )
 
-from archivey.exceptions import ArchiveyError, _UsageTypeError, _UsageValueError
+from archivey.exceptions import (
+    ArchiveyError,
+    DiagnosticRaisedError,
+    _UsageTypeError,
+    _UsageValueError,
+)
 from archivey.internal.enum_args import coerce_enum_collection
 from archivey.internal.overrides import override
 from archivey.internal.resource_usage import ResourceUsage
@@ -1086,8 +1091,14 @@ class Diagnostic:
     """The event's details as typed fields with raw values, such as the archive and
     member names. Its ``kind`` field says which context class it is."""
 
+    # Set on each instance. ClassVar only keeps dataclass from making it a field.
+    _raw_message: ClassVar[str]
+
     def __post_init__(self) -> None:
         # frozen dataclass — the escape has to go in through the back door.
+        # The unescaped text stays for an error made from this diagnostic, which escapes
+        # its own message. It is no field, so that repr, equality and to_dict skip it.
+        object.__setattr__(self, "_raw_message", self.message)
         object.__setattr__(self, "message", escape_control_chars(self.message))
 
     def to_dict(self) -> dict[str, object]:
@@ -1422,14 +1433,16 @@ class MemberListReport:
 class VerifyReport:
     """What :meth:`~archivey.ForwardArchiveReader.verify_all` found.
 
-    ``ok`` is the one answer to "did every check pass": no member failed and nothing
-    stopped the walk through the archive. The fields keep the detail. The report is
+    ``ok`` is the one answer to "is this archive whole": no member failed, nothing
+    stopped the walk through the archive, and nothing read so far shows a sign of
+    damage. The fields keep the detail. The report is
     not a sequence, and testing its truth raises ``TypeError``, so the 0.3.0 idiom
     ``if not reader.verify_all():`` fails loudly instead of quietly reading the report
-    as true: test ``ok``, or read ``failures`` and ``structure_error`` yourself.
+    as true: test ``ok``, or read the fields yourself.
 
-    Diagnostics do not count toward ``ok``: :class:`DiagnosticPolicy` already decides
-    which of them are errors, and a code it raises on stops ``verify_all()`` with
+    Of the diagnostics, only the codes in ``DiagnosticGroup.DAMAGE`` count toward
+    ``ok``. To accept one of them, put it in the ``ignore`` of the
+    :class:`DiagnosticPolicy`. A code the policy raises on stops ``verify_all()`` with
     :class:`~archivey.exceptions.DiagnosticRaisedError` instead of returning a report.
 
     Experimental, like ``verify_all()``: any release, a patch included, may change it.
@@ -1459,10 +1472,26 @@ class VerifyReport:
     skips a member that read already verified: what the read emitted (a ``.gz`` file's
     trailing data) is here only when the call reads the member again."""
 
+    damage: tuple[Diagnostic, ...] = ()
+    """Signs that the archive is damaged or incomplete though every check that ran
+    passed, such as a TAR with no end-of-archive marker: the first diagnostic of each
+    code in ``DiagnosticGroup.DAMAGE`` that the reader has recorded since the archive
+    was opened, an earlier read's included. ``reader.diagnostics.counts`` says how many
+    there were of each. A code the :class:`DiagnosticPolicy` ignores is not here.
+
+    A link that the archive records no target for
+    (``ArchiveMember.link_target_unrecorded``) is not here either: some writers store
+    Windows links that way. Nor is a file that is flagged as a Windows link but holds
+    ordinary data, and is listed as a file.
+
+    A sign is not proof. Some old or unusual writers leave out the end marker of a TAR,
+    and then the whole archive is still there."""
+
     @property
     def ok(self) -> bool:
-        """``True`` when no member failed and the walk reached the end of the archive."""
-        return not self.failures and self.structure_error is None
+        """``True`` when no member failed, the walk reached the end of the archive and
+        ``damage`` is empty."""
+        return not self.failures and self.structure_error is None and not self.damage
 
     def __bool__(self) -> NoReturn:
         raise TypeError(
@@ -1471,7 +1500,9 @@ class VerifyReport:
         )
 
     def raise_for_failure(self) -> None:
-        """Raise ``structure_error`` if there is one, else the first member's error.
+        """Raise ``structure_error`` if there is one, else the first member's error, else
+        a :class:`~archivey.exceptions.DiagnosticRaisedError` with the first of
+        ``damage``.
 
         Does nothing when ``ok`` is ``True``.
         """
@@ -1479,6 +1510,9 @@ class VerifyReport:
             raise self.structure_error
         if self.failures:
             raise self.failures[0][1]
+        if self.damage:
+            sign = self.damage[0]
+            raise DiagnosticRaisedError(sign._raw_message, diagnostic=sign)
 
 
 OnDiagnostic = Callable[[Diagnostic], None]

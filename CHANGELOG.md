@@ -17,7 +17,7 @@ line. How to write the entry: see
 
 - **Breaking:** ZIP and RAR archives can no longer be read from a source that cannot
   seek. They raise `StreamNotSeekableError`, as 7z and ISO do. Copy the archive to a
-  file or an `io.BytesIO` first.
+  file or an `io.BytesIO` first, or pass `allow_temp_copy=True` to `open_pipe()`.
 - **Breaking:** `ArchiveMember.member_state_final` is gone. `is_current` and
   `link_target_member` are settled when the loop over the members ends.
 - **Breaking, for plugin authors:** `CodecCall.input_runs_on` is gone, and
@@ -50,6 +50,9 @@ line. How to write the entry: see
 - `archivey.open_pipe(source)` reads an archive from a pipe, a socket or any other
   source that cannot seek, once and from start to end. It replaces
   `open_archive(source, pipe=True)` and reads the same way.
+- `open_pipe(allow_temp_copy=True)` reads every format, plugins' included. A format that
+  needs to seek, such as ZIP, RAR, 7z or ISO, is copied to a temporary file first, up to
+  `SpoolLimits.max_bytes` (1 GiB by default).
 - New for formats that a package or a program adds: `ReaderContext.inflate()`,
   `ReaderSource.file_offset()`, `first_nonzero(archive_end=)`,
   `ForwardStream.take_watched()`, `CodecHandler.checks_before_output`, and an `inflate`
@@ -72,6 +75,14 @@ line. How to write the entry: see
   now lists the ten names a first format needs apart from the others.
 - `open_archive(pipe=)` still works, with a `DeprecationWarning`, and 0.9.0 removes it.
   Use `open_pipe()` in place of `pipe=True`, and leave `pipe=False` out.
+
+### Changed
+
+- **Breaking:** `verify_all().ok` is `False`, and `archivey test` exits with 1, when the
+  archive shows signs of damage that failed no check, such as a TAR cut between two
+  members or bytes after the end of the archive. The new `report.damage` lists them. An
+  intact TAR from a program that leaves out the end marker fails too: from Python,
+  ignore `ARCHIVE_EOF_MARKER_MISSING` in the `DiagnosticPolicy` to accept those.
 
 ### Performance
 
