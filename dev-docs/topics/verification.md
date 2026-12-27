@@ -348,7 +348,8 @@ once. Detection's findings, notices about unused arguments, and what an earlier 
 a member emitted stay on `reader.diagnostics` only. `damage` holds the first diagnostic
 of each `DiagnosticGroup.DAMAGE` code that anything on the reader has emitted since it
 was opened, without the codes the policy ignores and without a link whose target the
-archive never recorded, which 7-Zip writes for some Windows links. It is kept apart from
+archive never recorded, which 7-Zip writes for some Windows links, or a file flagged as
+a Windows link that holds ordinary data. It is kept apart from
 the retained diagnostics, whose budget can run out. `ok` is `True` only when `failures`,
 `structure_error` and `damage` are all empty, and it is the one answer to "is this
 archive whole". `raise_for_failure()` raises `structure_error`, else the first failure,
