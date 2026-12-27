@@ -35,7 +35,7 @@ from types import MappingProxyType
 from typing import TYPE_CHECKING, BinaryIO, cast
 
 from archivey.config import ArchiveyConfig, ListingLimits
-from archivey.core import detect_format, open_archive
+from archivey.core import detect_format, open_archive, open_pipe
 from archivey.exceptions import (
     ArchiveyError,
     FormatDetectionError,
@@ -231,9 +231,7 @@ def _check_pipe(sample: FormatSample) -> None:
     for most in (None, 1):
         source = _source(sample.data, most=most, seekable=False)
         try:
-            archive = open_archive(
-                source, format=sample.format, password=sample.password, pipe=True
-            )
+            archive = open_pipe(source, format=sample.format, password=sample.password)
         except StreamNotSeekableError:
             return
         with archive:

@@ -279,7 +279,7 @@ def test_format_policies() -> None:
 def test_a_pipe_is_refused() -> None:
     raw = io.BytesIO((SAMPLES / "methods.zoo").read_bytes())
     with pytest.raises(StreamNotSeekableError, match="directory entries and comments"):
-        archivey.open_archive(raw, pipe=True)
+        archivey.open_pipe(raw)
 
 
 def test_every_one_bit_damage_is_refused_or_harmless() -> None:

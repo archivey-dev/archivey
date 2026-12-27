@@ -195,7 +195,9 @@ def test_what_the_enums_did_still_works_and_warns() -> None:
     for message, (use, expected) in uses.items():
         with pytest.warns(DeprecationWarning, match=re.escape(message)) as caught:
             assert use() == expected
-        assert {w.filename for w in caught} == {__file__}
+        # A file an earlier test left open can add its ResourceWarning here.
+        ours = [w for w in caught if w.category is DeprecationWarning]
+        assert {w.filename for w in ours} == {__file__}
     with pytest.warns(DeprecationWarning), pytest.raises(KeyError):
         ContainerFormat["ACE"]
     assert ContainerFormat  # true without counting the constants
