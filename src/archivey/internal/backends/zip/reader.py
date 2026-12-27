@@ -65,6 +65,7 @@ import stat
 import struct
 import threading
 import unicodedata
+import zlib
 from array import array
 from collections.abc import Callable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, replace
@@ -125,6 +126,7 @@ from archivey.internal.backends.zip.aes import (
 )
 from archivey.internal.backends.zip.detect import (
     LOCAL_HEADER_SIGNATURE,
+    LOCAL_HEADER_SIZE,
     ZIP_LONE_PART_MSG,
     is_zip_split_segment_name,
     validate_zip_local_header,
@@ -205,6 +207,7 @@ from archivey.internal.backends.zip.parser import (
     SpannedPartsError,
     WalkFinding,
     local_header_at,
+    local_header_fields,
     locate_end_record,
     read_end_record,
     read_local_header,
@@ -302,6 +305,7 @@ from archivey.internal.streams.codecs import (
     open_codec_stream,
 )
 from archivey.internal.streams.crypto import note_crypto_use
+from archivey.internal.streams.small_member_stream import SmallMemberOpenError
 from archivey.internal.streams.streamtools import (
     DelegatingStream,
     SharedView,
@@ -919,6 +923,11 @@ def _member_typing(
         special,
         directory_by_attribute,
     )
+
+
+#: The flag bits a member read in one step may set: the deflate level (bits 1 and 2),
+#: a data descriptor and a UTF-8 name. None changes how its bytes are decoded.
+_PLAIN_FLAGS = 0x6 | _ZIP_MASK_USE_DATA_DESCRIPTOR | _ZIP_MASK_UTF8
 
 
 class ZipReader(BaseArchiveReader):
@@ -5028,6 +5037,97 @@ class ZipReader(BaseArchiveReader):
             return fast
         return self._open_codec_member(loc, member)
 
+    @override
+    def _small_members_supported(self) -> bool:
+        source = self._source
+        return (
+            # Only members the directory lists, where it says they are.
+            self._salvage is None
+            and self._found is None
+            and self._past_damage_found is None
+            and self._data_bounds().moved is None
+            and self._member_decoder_config.use_rapidgzip is not AcceleratorMode.ON
+            and not self._member_decoder_config.natives.isolated
+            and source is not None
+            and source.size is not None
+            and not source.seek_is_expensive
+        )
+
+    @override
+    def _small_member_data(self, member: ArchiveMember) -> bytes | None:
+        """The local header and the data, in the reads the ordinary open and read make
+        of them. So a source that fails fails in the same one, and no byte past the data
+        is read, whatever lengths the directory gives. With the checks
+        of :meth:`_checked_local_header`, :meth:`_with_local_method` and the verifier.
+
+        ``None`` whenever one of those would refuse the member or report on it: the
+        two headers differ in anything but the times, the CRC-32 and the versions
+        (which no read compares), or the data is not what the directory says."""
+        loc = member._raw
+        if (
+            type(loc) is not _ZipLocator
+            or loc.method not in (_METHOD_STORED, _METHOD_DEFLATE)
+            or not 0 <= loc.compressed_size <= SMALL_MEMBER_MAX
+            or not 0 <= loc.file_size <= SMALL_MEMBER_MAX
+            or loc.file_size != member.size
+            or loc.size_unknown is not None
+            or loc.flags & ~_PLAIN_FLAGS
+            or loc.header_offset < 0
+            # No CRC-32 to check, which the ordinary open reports.
+            or type(member.hashes) is not _ZipHashes
+        ):
+            return None
+        start = loc.header_offset
+        room = self._data_bounds().end_for(loc) - start
+        name_end = LOCAL_HEADER_SIZE + len(loc.name)
+        assert self._source is not None and self._source.size is not None
+        if room < name_end or start >= self._source.size:
+            # An offset past the end may be past what a seek takes, too.
+            return None
+        with self._lock:
+            fp = self._fp
+            if fp is None:
+                return None
+            try:
+                fp.seek(start)
+                fixed = fp.read(LOCAL_HEADER_SIZE)
+                if len(fixed) < LOCAL_HEADER_SIZE:
+                    return None
+                flags, method, stored_sizes, name_len, extra_len = local_header_fields(
+                    fixed
+                )
+                if (
+                    not fixed.startswith(LOCAL_HEADER_SIGNATURE)
+                    or method != loc.method
+                    or flags & ~_PLAIN_FLAGS
+                    or name_len != len(loc.name)
+                    # The data runs into the next member (the overlap guard).
+                    or name_end + extra_len + loc.compressed_size > room
+                    or (
+                        not flags & _ZIP_MASK_USE_DATA_DESCRIPTOR
+                        and stored_sizes != (loc.compressed_size, loc.file_size)
+                    )
+                ):
+                    return None
+                names = fp.read(name_len + extra_len)
+                if (
+                    len(names) < name_len + extra_len
+                    or not names.startswith(loc.name)
+                    or _UNICODE_PATH_TAG in names[name_len:]
+                ):
+                    return None
+                # The ordinary open reads the data of a member of this size, too
+                # (:meth:`_speculative_small_member`).
+                raw = fp.read(loc.compressed_size)
+            except Exception as exc:
+                raise SmallMemberOpenError(exc) from exc
+        if len(raw) < loc.compressed_size:
+            return None
+        data = inflate_whole(raw, method, loc.file_size)
+        if data is None or zlib.crc32(data) != loc.crc:
+            return None
+        return data
+
     def _speculative_small_member(
         self, loc: _ZipLocator, member: ArchiveMember
     ) -> MemberStreamParts | None:
@@ -5074,17 +5174,20 @@ class ZipReader(BaseArchiveReader):
             fp = self._fp
             if fp is None:
                 return None
+            failed: Exception | None = None
+            raw = b""
             # The local header check usually leaves the handle at the data's start:
             # a seek there would cost a request on a remote source for nothing.
             try:
                 if fp.tell() != loc.data_start:
                     fp.seek(loc.data_start)
                 raw = read_exact(fp, loc.compressed_size)
-            except _LOCAL_HEADER_ERRORS:
-                # An error from the source is a doubt like any other: the general path
-                # reads again and raises it where it raises it, translated and stamped
-                # with the member. ``OSError`` propagates as it does there.
-                return None
+            except _LOCAL_HEADER_ERRORS as exc:
+                failed = exc
+        if failed is not None:
+            # An error from the source is no doubt about the data. Reading again could
+            # hide it. ``OSError`` propagates by itself.
+            self._reraise_member_error(failed, member.name)
         if len(raw) != loc.compressed_size:
             return None
         # The CRC is left to the member's verifier, which checks it as the caller's

@@ -954,6 +954,20 @@ class ReadRatioTally:
                 self._total += position - before
             return self._total
 
+    def try_advance(self, key: int, position: int, cap: float) -> int | None:
+        """:meth:`advance`, only if the new total stays within ``cap``: judged and
+        counted under one lock, so racing reads cannot both fit in the same room.
+        ``None``, with nothing counted, when it does not."""
+        with self._lock:
+            before = self._furthest.get(key, 0)
+            total = self._total + max(0, position - before)
+            if total > cap:
+                return None
+            if position > before:
+                self._furthest[key] = position
+                self._total = total
+            return total
+
     def forget(self, key: int) -> None:
         """Drop what member ``key`` counted at its recorded size, which turned out to
         be more than the archive may hold (``BaseArchiveReader._end_walk``). The total
