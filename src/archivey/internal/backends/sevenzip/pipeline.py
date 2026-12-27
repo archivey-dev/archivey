@@ -52,6 +52,7 @@ from archivey.exceptions import (
 )
 from archivey.internal.backends.sevenzip.aes import SevenZipKeyCache
 from archivey.internal.backends.sevenzip.methods import (
+    METHOD_COPY,
     METHOD_DELTA,
     METHOD_LZMA,
     METHOD_LZMA2,
@@ -73,6 +74,7 @@ from archivey.internal.backends.sevenzip.parser import (
     check_packed_indices,
     encoded_header_slice,
     folder_is_encrypted,
+    folder_unpack_size,
 )
 from archivey.internal.config import (
     DEFAULT_STREAM_CONFIG,
@@ -1225,6 +1227,49 @@ def is_plain_lzma2(folder: SevenZipFolder) -> bool:
         and isinstance(chain.stages[0], _LzmaChainStage)
         and chain.stages[0].cap_size is None
     )
+
+
+#: How much longer than its content the LZMA2 data of a member that
+#: :func:`decode_whole` decodes may be. LZMA2 adds 3 bytes to each 64 KiB it stores.
+LZMA2_GROWTH = 1024
+
+
+def decode_whole(
+    folder: SevenZipFolder, packed: bytes, *, config: StreamConfig
+) -> bytes | None:
+    """The output of a folder whose only coder is LZMA2 or Copy, from all of its packed
+    bytes, or ``None`` on any doubt, for :func:`open_folder_pipeline` to decode it.
+
+    Checked as that one checks it: data that ends with its end marker and at the end of
+    ``packed``, and the declared size. A dictionary over ``max_decoder_memory`` is a
+    doubt too, so the refusal is the ordinary one's.
+    """
+    (coder,) = folder.coders
+    size = folder_unpack_size(folder)
+    if lookup(coder.method) is METHOD_COPY:
+        data = packed
+    else:
+        try:
+            lzma_filter = _lzma_filter(coder)
+        except ArchiveyError:
+            return None
+        dictionary = lzma_filter.get("dict_size")
+        what = f"{LZMA_DICTIONARY_FILTERS[lzma.FILTER_LZMA2]} dictionary size"
+        cap = config.decoder_limits.max_decoder_memory
+        if dictionary is None or (cap is not None and dictionary > cap):
+            return None
+        if config.usage is not None:
+            config.usage.note_decoder_memory(dictionary, what)
+        decoder = config.natives.lzma_decompressor(
+            format=lzma.FORMAT_RAW, filters=[lzma_filter]
+        )
+        try:
+            data = decoder.decompress(packed, size + 1)
+        except lzma.LZMAError:
+            return None
+        if not decoder.eof or decoder.unused_data:
+            return None
+    return data if len(data) == size else None
 
 
 def _declared_decoder_memory(chain: _Chain, sources: Sequence[BinaryIO]) -> list[int]:

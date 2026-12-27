@@ -6559,7 +6559,9 @@ class BaseArchiveReader(ArchiveReader):
         floor = limits.ratio_activation_threshold
         archive = self._trusted_source_size()
         if archive is None:
-            return -1, -1
+            # No size to compare with, so only the member's own rule applies: nothing
+            # counts the bytes read instead (:attr:`_reads_small_members_whole`).
+            return floor, math.inf
         return floor, max(floor, limits.max_ratio * archive)
 
     def _read_small_member(

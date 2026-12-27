@@ -61,7 +61,12 @@ from archivey.internal.backends.sevenzip.aes import SevenZipKeyCache
 from archivey.internal.backends.sevenzip.detect import (
     validate_sevenzip_signature_header,
 )
-from archivey.internal.backends.sevenzip.methods import is_aes, lookup
+from archivey.internal.backends.sevenzip.methods import (
+    METHOD_COPY,
+    METHOD_LZMA2,
+    is_aes,
+    lookup,
+)
 from archivey.internal.backends.sevenzip.parser import (
     MAGIC_7Z,
     MAX_NEXT_HEADER_SIZE,
@@ -91,9 +96,11 @@ from archivey.internal.backends.sevenzip.parser import (
     unpack_signature_header,
 )
 from archivey.internal.backends.sevenzip.pipeline import (
+    LZMA2_GROWTH,
     aes_tail_confirms,
     check_aes_tail_sizes,
     decode_encoded_header,
+    decode_whole,
     encoded_header_needs_password,
     folder_aes_tail,
     is_plain_lzma2,
@@ -2034,6 +2041,18 @@ class SevenZipReader(BaseArchiveReader):
                 return self._member_stream(self._empty_member_parts(member))
             _enter_folder(raw.folder_index)
             folder_index = raw.folder_index
+            if self._reads_small_members_whole and self._is_one_step_folder(
+                folder_index
+            ):
+                return self._pass_member_stream(
+                    member,
+                    lambda member: self._folder_member_parts(
+                        folder.get(folder_index, member).open_member(
+                            0, _member_stream_size(member), lazy=True
+                        ),
+                        member,
+                    ),
+                )
             return self._member_stream_from_solid(
                 lambda: folder.get(folder_index, member), member
             )
@@ -3309,6 +3328,56 @@ class SevenZipReader(BaseArchiveReader):
         except BaseException:
             inner.close()
             raise
+
+    @override
+    def _small_members_supported(self) -> bool:
+        return (
+            self._salvaged is None
+            and self._source is not None
+            and not self._stream_config.natives.isolated
+        )
+
+    def _is_one_step_folder(self, folder_index: int) -> bool:
+        """Whether the folder may be decoded by :meth:`_small_member_data`: one file with
+        a CRC-32, packed by LZMA2 or stored, and nothing else. A folder of several files
+        is read through the decoder they share."""
+        members = self._folder_members.get(folder_index, ())
+        folder = self._archive.folders[folder_index]
+        return (
+            len(members) == 1
+            and members[0].is_file
+            and len(folder.coders) == 1
+            and len(folder.packed_indices) == 1
+            and lookup(folder.coders[0].method) in (METHOD_LZMA2, METHOD_COPY)
+            and _member_crc(members[0]) is not None
+            and self._folder_pack_starts[folder_index] < len(self._archive.pack_sizes)
+        )
+
+    @override
+    def _small_member_data(self, member: ArchiveMember) -> bytes | None:
+        raw = member._raw
+        size = member.size
+        if (
+            type(raw) is not _MemberRaw
+            or raw.folder_index is None
+            or size is None
+            or not self._is_one_step_folder(raw.folder_index)
+        ):
+            return None
+        folder = self._archive.folders[raw.folder_index]
+        pack_index = self._folder_pack_starts[raw.folder_index]
+        packed_size = self._archive.pack_sizes[pack_index]
+        if folder_unpack_size(folder) != size or packed_size > size + LZMA2_GROWTH:
+            return None
+        start = self._archive.pack_pos + self._archive.pack_positions[pack_index]
+        with self._view(start, packed_size) as view:
+            packed = view.read(packed_size)
+        if len(packed) != packed_size:
+            return None
+        data = decode_whole(folder, packed, config=self._stream_config)
+        if data is None or zlib.crc32(data) != _member_crc(member):
+            return None
+        return data
 
     @override
     def _get_archive_info(self) -> ArchiveInfo:

@@ -68,6 +68,7 @@ from archivey.types import (
     MemberExtra,
     MemberStreams,
     MemberType,
+    Verification,
 )
 
 
@@ -654,6 +655,27 @@ class DirectoryReader(BaseArchiveReader):
             self._open_listed_file(member.name, member.size, identity), "rb"
         )
         return self._member_parts(raw, member.name, size=member.size)
+
+    # A folder stores no checksum of its files.
+    _SMALL_MEMBER_LEVEL = Verification.LENGTH
+
+    @override
+    def _small_members_supported(self) -> bool:
+        return True
+
+    @override
+    def _small_member_data(self, member: ArchiveMember) -> bytes | None:
+        size = member.size
+        if size is None:
+            return None
+        identity = member._raw if isinstance(member._raw, _Identity) else None
+        fd = self._open_listed_file(member.name, size, identity)
+        try:
+            data = os.read(fd, size + 1)
+        finally:
+            os.close(fd)
+        # Short of the size, or past it: the file changed since the check of its size.
+        return data if len(data) == size else None
 
     def _open_listed_file(
         self, name: str, listed_size: int | None, expected: _Identity | None

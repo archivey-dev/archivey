@@ -18,6 +18,7 @@ import random
 import shutil
 import struct
 import zlib
+from collections.abc import Collection
 from pathlib import Path
 
 import pytest
@@ -76,6 +77,7 @@ def source_files(count: int = 12, *, long_names: bool = False) -> dict[str, byte
 
 _LZMA2 = b"\x21"
 _LZMA1 = b"\x03\x01\x01"
+_COPY = b"\x01\x00"  # a whole coder: a one-byte id, no properties
 _DICT = 1 << 20
 
 
@@ -180,19 +182,25 @@ def write_7z(
     mtime: int | None = None,
     block_size: int | None = None,
     crcs: bool = True,
+    stored: Collection[str] = (),
 ) -> bytes:
     """A 7z of ``files``, LZMA2, laid out as 7-Zip lays it out. ``empty`` names
     empty files listed after them, and ``mtime`` gives every member that time.
     ``block_size`` resets the dictionary every so many bytes, as 7-Zip's
-    multi-threaded encoder does. Without ``crcs`` no member has a checksum."""
+    multi-threaded encoder does. Without ``crcs`` no member has a checksum.
+    The files in ``stored`` are not compressed; not with ``solid``."""
     empty = empty or []
     names = list(files)
     groups = [names] if solid else [[name] for name in names]
     packed: list[bytes] = []
     for group in groups:
         data = b"".join(files[n] for n in group)
-        packed.append(lzma2_blocks(data, block_size or len(data) or 1))
+        if group[0] in stored:
+            packed.append(data)
+        else:
+            packed.append(lzma2_blocks(data, block_size or len(data) or 1))
     coder = _coder(_LZMA2, _lzma2_props(_DICT))
+    coders = [_COPY if group[0] in stored else coder for group in groups]
     listed = names + empty
     name_blob = b"".join((n + "\0").encode("utf-16le") for n in listed)
     properties = b""
@@ -209,7 +217,7 @@ def write_7z(
         + _streams_info(
             0,
             [len(p) for p in packed],
-            [coder] * len(groups),
+            coders,
             [sum(len(files[n]) for n in group) for group in groups],
             None,
             [[files[n] for n in group] for group in groups],
