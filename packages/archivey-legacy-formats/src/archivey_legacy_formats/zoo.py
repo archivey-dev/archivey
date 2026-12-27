@@ -517,8 +517,12 @@ class _ZooLzhStream(LzhStream):
     @override
     def readinto(self, b: WriteableBuffer, /) -> int:
         count = super().readinto(b)
-        if not count and memoryview(b).nbytes:
-            self._check_rest()
+        if not count:
+            # Released at once: PyPy would keep the caller's buffer locked.
+            with memoryview(b) as view:
+                asked = view.nbytes
+            if asked:
+                self._check_rest()
         return count
 
     def _check_rest(self) -> None:
