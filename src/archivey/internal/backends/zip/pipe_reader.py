@@ -880,6 +880,17 @@ class ZipPipeReader(ZipReader):
                 yield (self._hand_out(member) if self._to_caller else member), stream
 
     @override
+    def _pass_member_stream(
+        self,
+        member: ArchiveMember,
+        open_member: Callable[[ArchiveMember], MemberStreamParts] | None = None,
+    ) -> ArchiveStreamImpl:
+        # Not the stream that reads a small member in one step: a pipe never takes that
+        # step, and that stream records what it checked on ``member``, not on the
+        # caller's ``PipeMember``.
+        return self._lazy_member_stream(member, open_member, register=False)
+
+    @override
     def _iter_pass(self) -> Generator[ArchiveMember, None, None]:
         with closing(super()._iter_pass()) as members:
             for member in members:
