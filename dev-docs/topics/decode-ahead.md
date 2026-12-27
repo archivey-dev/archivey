@@ -19,7 +19,9 @@ Each numbered rule is a promise.
 
 1. A pass gives the same members, bytes, errors and diagnostics with any
    `decode_threads`. How many bytes a read returns before it meets damage can differ, by
-   less than one decoder call's output.
+   less than one decoder call's output. One exception: a read error of the source that
+   does not come again when the same bytes are read a second time is not reported. The
+   bytes are right then too (maintainer, 2026-12-27).
 2. The source, `on_source_read`, `on_diagnostic`, the password provider and
    `on_progress` run on the thread that reads the pass, never on a worker. The source is
    read ahead, so `on_source_read` can fire for a later member's bytes.
@@ -63,17 +65,14 @@ data or more that compresses 3:1 or less. The threads take the smaller members, 
 starting its child process does not pay, and LZMA2, which it does not decode. In a ZIP
 with both sizes, each member goes to the one that suits it.
 
-**Errors of the source.** When a read for a unit raises, the unit keeps the exception.
-The pass gives the bytes decoded from the reads before it, raises it as itself, and goes
-on with the ordinary decoder if the caller reads again. Leaving the error to that
-decoder would hide one that does not come twice. If the ordinary decoder has taken over
-by then, its own read of the same packed bytes raises the kept error instead
-(`SerialSource`). A pass that never reaches the unit does not raise it. The threads read
-256 KiB at a time and the ordinary decoder less, so a caller that stops inside a member,
-or skips one, can meet an error up to one such read past the bytes it took. Reads that
-only look for units (a ZIP member's local header, a 7z folder's chunk headers) are
-extra: when one fails, the member or folder is decoded without threads, which reads
-those bytes itself.
+**Errors of the source.** When a read for a unit raises, the unit fails, and the error
+is dropped. `AheadStream` gives the bytes decoded before it and goes on with the
+ordinary decoder, which reads the same packed bytes again. If that read fails too, it
+raises the error at the place, and only if the pass needs those bytes. If it succeeds,
+nobody hears of the first failure (rule 1). Keeping the error for the caller was tried
+and removed: a failed read does not say which of its bytes failed, so an error kept
+could be lost, or raised for a member that did not need those bytes. An exception that
+the caller's own `on_source_read` raises is a stop, and is raised at once.
 
 **Errors of the data.** A unit must decode to exactly its declared size with exactly its
 input. If it does not, the bytes decoded so far are given and
@@ -83,9 +82,7 @@ and it raises what it always raised. No error is worded here. If a worker thread
 dies, the others stop and the rest of the pass goes on the same way, without threads.
 
 **Selected members.** `members=` says up front which members a pass yields, so the
-others are not units. Nor is the part of a 7z folder that the pass leaves part-way,
-which the ordinary decoder reads: a failed read does not say which of its bytes failed,
-so the threads could report an error past the bytes the pass needs. A collection of
+others are not units, and a 7z folder ends at the last one it needs. A collection of
 names is asked as it is. `stream_members()` asks a predicate about every member at its
 first step (`BaseArchiveReader._ask_ahead`), as `extract_all()` already does with or
 without threads when the reader has a listing. In a streaming reader, or a 7z with a
@@ -116,8 +113,8 @@ either: the bytes read so far are the ratio guard's denominator there. Not under
 | Rule | Test |
 | --- | --- |
 | 1 | `test_a_pass_gives_the_same_bytes`, `test_damage_gives_the_same_errors` and `test_a_pass_that_skips_members_gives_the_same_bytes` in `tests/test_decode_ahead.py` |
-| 1, an error of the source | `test_an_error_of_the_source_reaches_the_caller_who_can_retry`, `test_a_source_error_comes_after_the_bytes_before_it`, `test_two_errors_of_the_source_in_one_folder_both_reach_the_caller`, `test_a_source_error_is_kept_for_the_decoder_without_threads`, `test_an_error_past_the_selected_members_does_not_reach_the_caller` |
-| 1, beside a member or folder that is not a unit | `test_a_member_that_is_not_ahead_leaves_the_ones_after_it`, `test_an_error_after_a_member_that_is_not_ahead_reaches_the_caller`, `test_a_folder_that_is_not_ahead_opens_as_without_threads` |
+| 1, an error of the source | `test_an_error_of_the_source_that_lasts_is_raised_as_without_threads`, `test_an_error_of_the_source_that_passes_costs_no_bytes`, `test_a_unit_whose_source_raises_goes_serial`, `test_an_error_past_the_selected_members_does_not_reach_the_caller` |
+| 1, beside a member or folder that is not a unit | `test_a_member_that_is_not_ahead_leaves_the_ones_after_it`, `test_a_folder_that_is_not_ahead_opens_as_without_threads` |
 | 1, a damaged folder left out | `test_a_folder_the_pass_leaves_out_can_be_damaged` |
 | 1, when a worker dies | `test_a_worker_that_dies_makes_the_pass_go_serial`, `test_the_window_changes_only_under_the_lock` |
 | 2 | `test_the_source_is_read_on_the_callers_thread` |

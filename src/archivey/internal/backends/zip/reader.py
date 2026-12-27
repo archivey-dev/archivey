@@ -321,7 +321,6 @@ from archivey.internal.streams.decode_ahead import (
     AheadUnit,
     DecodeAhead,
     InflateAhead,
-    SerialSource,
 )
 from archivey.internal.streams.streamtools import (
     DelegatingStream,
@@ -4405,9 +4404,8 @@ class ZipReader(BaseArchiveReader):
         codec = self._member_codec(loc.method, member.name)
         body = self._open_raw_payload(loc, member)
         ahead = self._ahead
-        source = None
-        if ahead is not None and self._decodes_ahead(loc, member):
-            body = source = SerialSource(body)
+        # Before the open, which can set what the answer depends on.
+        is_ahead = ahead is not None and self._decodes_ahead(loc, member)
         opened = self._open_decoder(
             loc,
             member,
@@ -4430,10 +4428,10 @@ class ZipReader(BaseArchiveReader):
         # demand, would have answered: seekable only with that demand set and a
         # decoder that can seek, and with a rewind warning only under that demand.
         seek_demand = self._seek_declared()
-        if ahead is not None and source is not None:
+        if ahead is not None and is_ahead:
             # The id, not the directory's index: the pass goes in listing order.
             key = (member.member_id, loc.data_start)
-            decoded = AheadStream(ahead, [key], decoded, source)
+            decoded = AheadStream(ahead, [key], decoded)
         return self._verified_member_parts(
             decoded,
             member,

@@ -1315,8 +1315,9 @@ class ArchiveyConfig:
     next independent parts of the archive while your code handles this one: large
     deflated ZIP members, and the solid blocks of a 7z archive, with one large block
     split at its restart points. The order, the bytes and the errors are the same, and
-    every callback still runs on the thread that reads the pass. ``open()`` and
-    ``read()`` do not use it.
+    every callback still runs on the thread that reads the pass. A read of your file
+    that fails for a thread is made again, so an error that does not come back is not
+    raised. ``open()`` and ``read()`` do not use it.
 
     It holds up to about 128 MiB of decoded data, and for each thread one more decoder
     and about 2 MiB of compressed data; the threads' LZMA dictionaries together stay

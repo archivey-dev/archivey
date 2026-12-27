@@ -74,7 +74,6 @@ from archivey.internal.streams.crypto import AesDecryptStream, AesParams
 from archivey.internal.streams.decode_ahead import (
     AheadStream,
     DecodeAhead,
-    SerialSource,
 )
 from archivey.internal.streams.decompressor_stream import DecompressorStream
 from archivey.internal.streams.kept_ranges import KeptRangesStream
@@ -155,7 +154,6 @@ _FACTORIES: dict[type, Factory] = {
         lambda: io.BytesIO(DATA), inner, size=None, what="member"
     ),
     SeekCountingStream: lambda inner: SeekCountingStream(inner, SeekCounter()),
-    SerialSource: SerialSource,
     SegmentedStream: SegmentedStream,
     SharedView: lambda inner: SharedView(inner, 2, 100, lock=threading.Lock()),
     SlicingStream: lambda inner: SlicingStream(inner, 2, 100, owns_inner=True),

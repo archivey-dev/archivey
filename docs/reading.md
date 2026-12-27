@@ -100,10 +100,11 @@ with archivey.open_archive("backup.7z", config=config) as archive:
     archive.extract_all("out/")
 ```
 
-While your code handles one member, archivey decompresses the next parts of the archive on
-other threads. Members still come one at a time, in the same order, with the same errors, and your
-callbacks still run on your own thread. On four cores, a 7z archive made with 7-Zip's defaults or
-a ZIP of large files reads about three times faster.
+While your code handles one member, archivey decompresses the next parts of the archive on other
+threads. Members still come one at a time, in the same order, with the same errors, and your
+callbacks still run on your own thread. If reading the file fails for one of the threads, archivey
+reads that part again itself, so you only see the error if it happens again. On four cores, a 7z
+archive made with 7-Zip's defaults or a ZIP of large files reads about three times faster.
 
 `decode_threads="auto"` uses one thread for each CPU your program may run on. In a container with a
 CPU quota, such as `docker run --cpus`, give a number instead, because archivey can't see the quota.

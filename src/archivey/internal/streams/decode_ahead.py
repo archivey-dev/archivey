@@ -11,14 +11,10 @@ the pass:
   so no lock is needed, ``on_source_read`` fires where it does without threads, and a
   worker never holds a file that ``close()`` wants to close.
 - **Limits, checksums, diagnostics, passwords.** They act on the bytes a pass reads.
-- **Errors of the source.** A read that raises one keeps it, and the pass raises it once
-  it has read the bytes before it. Then the pass goes on without threads from there, so
-  a caller that reads again gets what it would have had. An error kept for bytes
-  that the pass then reads without threads is raised by that read
-  (:class:`SerialSource`).
-- **Errors of the data.** A unit that does not decode to exactly its declared size,
-  using exactly its input, gives no error of its own: :class:`AheadStream` decodes from
-  there without threads, which raises what it always did.
+- **Errors.** A unit whose source raises, or that does not decode to exactly its
+  declared size, using exactly its input, gives no error of its own:
+  :class:`AheadStream` decodes from there without threads. That reads the same bytes
+  again and raises what it always did, if they fail again and the pass needs them.
 """
 
 from __future__ import annotations
@@ -31,14 +27,8 @@ from dataclasses import dataclass, field
 from typing import Any, BinaryIO, Protocol
 
 from archivey.internal.overrides import override
-from archivey.internal.streams.callers_source import (
-    from_source_callback,
-    from_source_read,
-)
-from archivey.internal.streams.streamtools.base import (
-    DelegatingStream,
-    ReadOnlyIOStream,
-)
+from archivey.internal.streams.callers_source import from_source_callback
+from archivey.internal.streams.streamtools.base import ReadOnlyIOStream
 
 # The most decoded bytes held for units the pass has not read. The unit it reads now can
 # go past it by two steps, so a full buffer never stops the pass. Not in the config: it
@@ -105,10 +95,8 @@ class InflateAhead:
 class AheadUnit:
     """One unit: ``packed_size`` bytes of ``open_packed()``, then ``tail``, decode to
     exactly ``size`` bytes. ``key`` names it to :meth:`DecodeAhead.read`, and keys
-    compare in the order the pass meets their bytes. One that the
-    pass is known to leave part-way is not a unit.
-    ``packed_start`` is where its packed bytes start in what the decoder without threads
-    reads (:class:`SerialSource`)."""
+    compare in the order the pass meets their bytes. ``read_whole`` is false for one
+    that the pass is known to leave part-way."""
 
     key: AheadKey
     open_packed: Callable[[], BinaryIO]
@@ -116,7 +104,7 @@ class AheadUnit:
     size: int
     new_decompressor: Callable[[], AheadDecompressor]
     tail: bytes = b""
-    packed_start: int = 0
+    read_whole: bool = True
 
 
 @dataclass(eq=False)
@@ -138,8 +126,8 @@ class _Active:
     produced: int = 0
     done: bool = False
     failed: bool = False
-    source_error: Exception | None = None  # What the read after ``packed`` raised.
     dropped: bool = False
+    read: bool = False
 
 
 class DecodeAhead:
@@ -180,10 +168,10 @@ class DecodeAhead:
 
         Units before it are dropped. Raises :class:`AheadFailed` once every byte decoded
         before the failure has been returned, and for a ``key`` that is not ahead, which
-        leaves the units after it as they are. An
-        error of the source is raised as itself, once, and is that failure.
+        leaves the units after it as they are.
         """
         head = self._reach(key)
+        head.read = True
         self._open_more()
         while True:
             self._feed()
@@ -192,39 +180,10 @@ class DecodeAhead:
                     return self._take(head, n)
                 if head.done:
                     return b""
-                if head.failed:
+                if head.failed or self._broken:
                     raise AheadFailed
-                if head.source_error is not None and (
-                    self._broken or self._starved(head)
-                ):
-                    error, head.source_error = head.source_error, None
-                    head.failed = True
-                    raise error
-                if self._broken:
-                    raise AheadFailed
-                # With an error to raise, ``_feed`` feeds nobody.
-                if head.source_error is not None or not any(
-                    self._hungry(active) for active in self._window
-                ):
+                if not any(self._hungry(active) for active in self._window):
                     self._ready.wait()
-
-    def take_source_errors(
-        self, keys: Iterable[AheadKey]
-    ) -> list[tuple[int, Exception]]:
-        """The errors of the source kept for the units ``keys``, the first of which is
-        the one being read, for a caller that decodes them itself from here. Each comes
-        with the start of the read that raised it, in that caller's packed bytes."""
-        errors = []
-        for active, key in zip(self._window, keys, strict=False):
-            if active.unit.key != key:
-                break
-            error, active.source_error = active.source_error, None
-            if error is not None:
-                unit = active.unit
-                errors.append(
-                    (unit.packed_start + unit.packed_size - active.left, error)
-                )
-        return errors
 
     def drain(self) -> None:
         """Drop every unit, and return once no decoder of one is left. That waits for
@@ -266,7 +225,9 @@ class DecodeAhead:
         """The pass is done with the first unit of the window, read or not."""
         with self._ready:
             passed = self._window.popleft()
-            finished = passed.done and not passed.out
+            finished = (passed.done and not passed.out) or (
+                passed.read and not passed.unit.read_whole
+            )
             self._drop(passed)
         self._release(passed)
         self._size = min(self._full_window, self._size * 2) if finished else 1
@@ -300,19 +261,8 @@ class DecodeAhead:
         return (
             not active.fed
             and not active.failed
-            and active.source_error is None
             and not self._broken
             and active.packed_held < _FEED_AHEAD
-        )
-
-    @staticmethod
-    def _starved(active: _Active) -> bool:
-        """Whether every step that the unit's input so far allows was taken."""
-        decompressor = active.decompressor
-        return (
-            not active.busy
-            and not active.packed
-            and (decompressor is None or decompressor.needs_input)
         )
 
     def _feed(self) -> None:
@@ -325,11 +275,6 @@ class DecodeAhead:
                     data = active.source.read(min(_FEED, active.left))
                 except BaseException as exc:
                     if isinstance(exc, Exception) and not from_source_callback(exc):
-                        if from_source_read(exc):
-                            # Not left to the decode without threads: its read of the
-                            # same bytes may succeed, and nobody would learn of this.
-                            active.source_error = exc
-                            break
                         # The decode without threads meets it again, and raises it.
                         data = b""
                     else:
@@ -350,8 +295,6 @@ class DecodeAhead:
                     self._ready.notify_all()
                 if active is self._window[0] and (active.out or active.failed):
                     return  # The caller has bytes to take first.
-            if active is self._window[0] and active.source_error is not None:
-                return  # The caller hears of it before the source is read again.
 
     def _take(self, active: _Active, n: int) -> bytes:
         data = active.out[0]
@@ -487,39 +430,12 @@ class DecodeAhead:
             active.decompressor = None
 
 
-class SerialSource(DelegatingStream):
-    """The packed bytes that the decoder without threads reads. A read of bytes that
-    already raised an error of the source, for a unit, raises that error, once."""
-
-    readinto_passthrough = False
-    peel_for_source_size = True
-
-    def __init__(self, inner: BinaryIO) -> None:
-        self._errors: deque[tuple[int, Exception]] = deque()
-        super().__init__(inner)
-
-    def replay(self, errors: Iterable[tuple[int, Exception]]) -> None:
-        self._errors.extend(errors)
-
-    @override
-    def read(self, n: int = -1, /) -> bytes:
-        if self._errors and n and not self.closed:
-            start, error = self._errors[0]
-            if n < 0 or self._inner.tell() + n > start:
-                self._errors.popleft()
-                raise error
-        return super().read(n)
-
-
 class AheadStream(ReadOnlyIOStream):
-    """The bytes of consecutive units, named by ``keys``, as one forward stream. With
-    ``all_ahead`` false, the bytes after the units follow.
+    """The bytes of consecutive units, named by ``keys``, as one forward stream.
 
-    ``serial`` decodes all these bytes without threads. It is opened with the stream, so
-    that everything an open checks or raises is done there. It is read from the position
-    reached to the end, once a unit fails or the units are used up with more bytes to
-    come. Owned, and closed here. ``source`` is what it reads, where the errors kept for
-    units go then.
+    ``serial`` decodes the same bytes without threads. It is opened with the stream, so
+    that everything an open checks or raises is done there, and it is read only once a
+    unit fails: from the position reached, to the end. Owned, and closed here.
 
     ``read(n)`` is full-count, as ``ArchiveStream`` requires of its inner stream. A read
     that raises keeps the bytes it had, for a retry with a smaller ``n``.
@@ -530,16 +446,11 @@ class AheadStream(ReadOnlyIOStream):
         ahead: DecodeAhead,
         keys: Iterable[AheadKey],
         serial: BinaryIO,
-        source: SerialSource | None = None,
-        *,
-        all_ahead: bool = True,
     ) -> None:
         super().__init__()
         self._serial = serial
-        self._source = source
         self._ahead = ahead
         self._keys = deque(keys)
-        self._all_ahead = all_ahead
         self._on_serial = False
         self._position = 0  # Of the next byte not read from a unit or ``serial``.
         self._skipped = 0  # Bytes read from ``serial`` to reach ``_position``.
@@ -581,15 +492,10 @@ class AheadStream(ReadOnlyIOStream):
             if data:
                 return data
             self._keys.popleft()
-        if not self._on_serial and not self._all_ahead:
-            self._go_serial()
         return self._serial.read(n) if self._on_serial else b""
 
     def _go_serial(self) -> None:
         serial = self._serial
-        if self._source is not None:
-            # First, since getting to the position can read the bytes of one.
-            self._source.replay(self._ahead.take_source_errors(self._keys))
         if serial.seekable():
             serial.seek(self._position)
         else:
