@@ -189,6 +189,7 @@ The other names are for one kind of format or one need each. Skip them until you
 | For | Names |
 | --- | --- |
 | [A format read in one pass](#formats-read-in-one-pass) | `SequentialFormatHandler`, `SequentialReader`, `MemberSpan`, `ForwardStream` |
+| [A digest over an archive inside the archive](#an-archive-inside-the-archive) | `WatchedTake` |
 | [Checksums](#what-archivey-checks) | `MemberDigest`, `Hasher`, `SpanningCheck` |
 | [Encrypted archives](#encrypted-archives) | `NeedsPassword`, `PasswordConfirmVerdict` |
 | [Member data stored as blocks or read in small pieces](#reading-member-data) | `block_stream`, `buffered_stream` |
