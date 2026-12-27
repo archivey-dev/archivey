@@ -664,9 +664,11 @@ def open_pipe(
     format. Then nothing is read from the archive until all of it has arrived. A format
     that needs no copy is still read as it arrives. An archive archivey does not
     recognise from its start is copied as well, because some formats, such as DMG, are
-    recognised only at their end. ``on_source_read`` reports the reads of the source, so
-    with a copy it runs only while the copy is made: raising there cannot stop a read of
-    the members.
+    recognised only at their end. So are ``.bz2`` and ``.xz`` files (not ``.tar.bz2`` or
+    ``.tar.xz``) when a reader for DMG is installed, since a disk image can start like
+    one: pass ``format=`` to read such a file as it arrives. ``on_source_read`` reports
+    the reads of the source, so with a copy it runs only while the copy is made: raising
+    there cannot stop a read of the members.
 
     The copy goes to the platform's temporary directory (``tempfile.gettempdir()``) and
     is removed when the reader closes. An archive larger than
@@ -941,8 +943,10 @@ def _copy_if_it_must_seek(
     The format is found here only to decide that: what this detection reports goes
     nowhere, and the open detects again, over the pipe (which replays what detection
     read) or over the copy, where it can read the whole file. A pipe whose start names
-    no format is copied too, since some formats are named only by their end. What this
-    open would refuse whatever the source is refused before the copy.
+    no format is copied too, since some formats are named only by their end, and so is
+    one whose start names a format that a marker at the end can overrule (a disk image
+    starts with its first bzip2 or xz block). For any other format, what this open would
+    refuse whatever the source is refused before the copy.
     """
     probe = probe_config(config)
     try:
@@ -959,14 +963,19 @@ def _copy_if_it_must_seek(
         found = ArchiveFormat.UNKNOWN
     else:
         found = decision.format
-        replacement = config.formats._replacement_for(found)
-        _refuse_unopenable_format(config, decision, slot.current, replacement)
-        if not _needs_seek(found, replacement):
-            return resolved
-        # Raises when the package that reads the format is missing.
-        get_registry().reader_for_format(
-            found, replacement=replacement, excluded=config.formats._libraries_off
-        )
+        if format is None and get_registry().trailer_can_preempt(found):
+            # Before the refusals below, which are about ``found``: the archive may be
+            # of a format that this open does read.
+            found = ArchiveFormat.UNKNOWN
+        else:
+            replacement = config.formats._replacement_for(found)
+            _refuse_unopenable_format(config, decision, slot.current, replacement)
+            if not _needs_seek(found, replacement):
+                return resolved
+            # Raises when the package that reads the format is missing.
+            get_registry().reader_for_format(
+                found, replacement=replacement, excluded=config.formats._libraries_off
+            )
     copied = copy_to_temporary_file(
         slot.current, limits=config.spool_limits, format=found
     )
