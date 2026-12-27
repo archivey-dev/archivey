@@ -25,8 +25,13 @@ from archivey import (
     UnsupportedFeatureError,
 )
 from archivey.config import SpoolLimits
-from archivey.exceptions import EncryptionError, StreamNotSeekableError
+from archivey.exceptions import (
+    EncryptionError,
+    PackageNotInstalledError,
+    StreamNotSeekableError,
+)
 from archivey.format_policy import FormatPolicy
+from archivey.internal.backends.zip.reader import ZipReadBackend
 from archivey.types import SourceProgress
 from tests.conftest import requires_for, requires_unrar_cli
 from tests.iso_minimal import minimal_iso
@@ -212,7 +217,7 @@ def test_a_reader_nobody_closes_removes_its_copy(copies: Path) -> None:
 
 
 def test_what_cannot_be_opened_is_refused_before_the_copy(
-    copies: Path, monkeypatch: pytest.MonkeyPatch
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     def no_copy(*args: object, **kwargs: object) -> None:
         raise AssertionError("copied")
@@ -223,6 +228,10 @@ def test_what_cannot_be_opened_is_refused_before_the_copy(
         archivey.open_pipe(
             NonSeekableBytesIO(_zip(a=b"one")), allow_temp_copy=True, config=config
         )
+    # As if ZIP needed a package that is not installed.
+    monkeypatch.setattr(ZipReadBackend, "OPTIONAL_DEPENDENCY", "no_such_package_xyz")
+    with pytest.raises(PackageNotInstalledError):
+        archivey.open_pipe(NonSeekableBytesIO(_zip(a=b"one")), allow_temp_copy=True)
 
 
 def test_the_pipe_reports_its_reads_once() -> None:
