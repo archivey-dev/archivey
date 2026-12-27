@@ -9025,7 +9025,7 @@ def test_an_anti_item_removing_a_directory_forgets_its_results(
 
     assert not (dest / "d").exists()
     assert coordinator._state.written_dirs == {}
-    assert coordinator._state.results[0].status is ExtractionStatus.EXTRACTED
+    assert coordinator._state.results.recorded[0].status is ExtractionStatus.EXTRACTED
 
 
 def test_anti_no_op_leaves_an_unrelated_claim_alone(tmp_path: Path) -> None:

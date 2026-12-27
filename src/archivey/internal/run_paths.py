@@ -202,10 +202,9 @@ class RunPaths:
         return self.dest / rel
 
     def physical_key(self, path: Path) -> str:
-        """The key of the directory at ``path`` in the coordinator's ``run_dirs`` and
-        ``pending_dirs`` (fields of ``_RunState``): where it physically is, with case
-        and Unicode normalization folded and a trailing dot or space trimmed under every
-        policy.
+        """The key of the directory at ``path`` in the two maps of ``RunDirectories``:
+        where it physically is, with case and Unicode normalization folded and a
+        trailing dot or space trimmed under every policy.
 
         ``ExtractionCoordinator._collision_key`` folds only under ``STRICT`` and
         ``STANDARD``, because it decides which member's result a name reaches. These
