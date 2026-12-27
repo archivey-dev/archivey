@@ -10,6 +10,7 @@ ended up.
 from __future__ import annotations
 
 import contextlib
+import errno
 import os
 import stat
 from collections.abc import Callable, Iterable, Iterator
@@ -29,13 +30,14 @@ from archivey.types import (
 class HoistResult:
     """Outcome of :func:`maybe_hoist_single_root` for reporting and exit code."""
 
-    # Where the content is: the wrapper when not hoisted. Read only by
-    # :func:`maybe_hoist_single_root`, for its own closing line.
+    # Where the content is: the wrapper when not hoisted, and what is left of it when
+    # the hoist stopped part-way.
     target: Path
     # Terminal-safe summary destination when the hoist decided it; ``None`` leaves it
     # to :func:`archivey.cli.extract_report._summary_dest_label`.
     dest_label: str | None = None
     ok: bool = True  # False → collision/failure; caller exits nonzero
+    error: OSError | None = None  # Why the hoist failed; set when ``ok`` is False.
     renamed: int = 0
     # What the move did to each entry, so the report can name each member where it is
     # now; ``None`` when nothing moved.
@@ -641,7 +643,7 @@ def maybe_hoist_single_root(
             # The ``archivey: `` prefix: see main._parse_and_dispatch.
             print(f"archivey: hoist failed: {format_error_detail(exc)}", file=err)
             print(f"files left in {escape_path(wrapper)}/", file=err)
-            return HoistResult(wrapper, ok=False)
+            return HoistResult(wrapper, ok=False, error=exc)
         if clash is not None:
             reason = f"{escape_path(clash)} already exists"
         elif _is_merge(child, dest) and _holds_a_symlink(child):
@@ -713,12 +715,15 @@ def maybe_hoist_single_root(
             f"hoist stopped; remaining files left in {escape_path(left_in)}/",
             file=err,
         )
-        return _stopped_hoist(left_in, result, moved)
+        exists = FileExistsError(
+            errno.EEXIST, "Destination already exists", str(conflict.dest)
+        )
+        return _stopped_hoist(left_in, result, moved, exists)
     except OSError as exc:
         # The ``archivey: `` prefix: see main._parse_and_dispatch.
         print(f"archivey: hoist failed: {format_error_detail(exc)}", file=err)
         print(f"files left in {escape_path(left_in)}/", file=err)
-        return _stopped_hoist(left_in, result, moved)
+        return _stopped_hoist(left_in, result, moved, exc)
     if result.moves is None:
         result.moves = Moves({child.name: child.name})  # in place: name unchanged
     is_dir = is_real_dir(result.target)
@@ -734,13 +739,14 @@ def maybe_hoist_single_root(
 
 
 def _stopped_hoist(
-    left_in: Path, result: HoistResult, moved: dict[str, Path]
+    left_in: Path, result: HoistResult, moved: dict[str, Path], error: OSError
 ) -> HoistResult:
-    """The failed outcome of a hoist that stopped part-way, with the remainder in
+    """The failed outcome of a hoist that ``error`` stopped part-way, with the remainder in
     ``left_in``: what had moved by then is still reported where it is."""
     return HoistResult(
         left_in,
         ok=False,
+        error=error,
         renamed=result.renamed,
         moves=Moves.of(moved, left_in, stopped=True),
     )

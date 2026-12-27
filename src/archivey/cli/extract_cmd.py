@@ -344,10 +344,18 @@ def run_extract(
                     write_json_line(
                         extraction_record(result, paths=paths, found=found), out
                     )
+                if not hoist.ok:
+                    # What did not move is here; a member that did has its own path.
+                    final_dest = hoist.target
+                elif hoist.moves is not None:
+                    final_dest = target.parent
+                else:
+                    final_dest = target
                 print_summary(
                     ok=code == EXIT_OK,
-                    dest=target if hoist.moves is None else target.parent,
+                    dest=final_dest,
                     counts=counts,
+                    error=hoist.error,
                 )
             return code
         finally:

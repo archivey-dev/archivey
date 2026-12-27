@@ -1005,23 +1005,51 @@ def _dispatch(args: argparse.Namespace, *, out: TextIO, err: TextIO) -> int:
     return cast(_Runner, run)(args, common)
 
 
-def _nameless_stdin() -> BinaryIO | None:
-    """stdin without its name, itself when it has no descriptor, or ``None`` when it is
-    closed.
+class _NamelessStdin(io.BufferedIOBase):
+    """``stdin`` without its ``name``, read through the same buffer.
 
     A single compressed file that stores no name takes its archive's. From
     ``<stdin>``, the name of ``sys.stdin.buffer``, ``list`` would show
-    ``<stdin>.uncompressed`` and ``extract`` would write ``%3Cstdin%3E``. A file opened
-    on a descriptor has the number as its name, which the library takes as none, so
-    every command calls the file ``data``."""
+    ``<stdin>.uncompressed`` and ``extract`` would write ``%3Cstdin%3E``. Without a
+    name, every command calls the file ``data``.
+
+    A caller of ``main()`` can have read the start of stdin already, so the buffer can
+    hold bytes that its descriptor no longer gives: reads and seeks go to the buffer.
+    Closing this object leaves stdin open."""
+
+    def __init__(self, stdin: BinaryIO) -> None:
+        self._stdin = stdin
+
+    def readable(self) -> bool:
+        return True
+
+    def seekable(self) -> bool:
+        return self._stdin.seekable()
+
+    def read(self, size: int | None = -1, /) -> bytes:
+        return self._stdin.read(-1 if size is None else size)
+
+    def read1(self, size: int = -1, /) -> bytes:
+        read1 = getattr(self._stdin, "read1", self._stdin.read)
+        return cast(bytes, read1(size))
+
+    def seek(self, offset: int, whence: int = os.SEEK_SET, /) -> int:
+        return self._stdin.seek(offset, whence)
+
+    def tell(self) -> int:
+        return self._stdin.tell()
+
+    def fileno(self) -> int:
+        return self._stdin.fileno()
+
+
+def _nameless_stdin() -> BinaryIO | None:
+    """stdin's bytes without its name (:class:`_NamelessStdin`), or ``None`` when it is
+    closed."""
     stdin = getattr(sys.stdin, "buffer", None)
-    if stdin is None:
+    if stdin is None or getattr(stdin, "closed", False):
         return None
-    try:
-        raw = io.FileIO(stdin.fileno(), "rb", closefd=False)
-    except (OSError, ValueError):
-        return stdin
-    return io.BufferedReader(raw)
+    return cast(BinaryIO, _NamelessStdin(stdin))
 
 
 def _config(*, probe_content: bool, salvage: bool) -> ArchiveyConfig | None:

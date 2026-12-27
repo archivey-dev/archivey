@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import dataclasses
+import errno
 import gzip
 import io
 import json
@@ -264,6 +265,98 @@ def test_no_summary_when_no_member_matches(
     cwd: Path, two_tops: Path, verb: str
 ) -> None:
     assert _run(verb, "--json", str(two_tops), "nope") == (EXIT_FAIL, [], None)
+
+
+def _tar(path: Path, *names: str) -> Path:
+    with tarfile.open(path, "w") as tf:
+        for name in names:
+            info = tarfile.TarInfo(name)
+            info.size = 3
+            tf.addfile(info, io.BytesIO(b"abc"))
+    return path
+
+
+@pytest.mark.parametrize("moved", [False, True])
+def test_a_failed_move_out_of_the_new_folder_is_in_the_summary(
+    cwd: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, moved: bool
+) -> None:
+    """``foo.tar`` holds ``foo/``, and the move into an existing ``foo/`` is refused, at
+    the first file or after one has moved."""
+    (cwd / "foo").mkdir()
+    archive = _tar(tmp_path / "foo.tar", "foo/a.txt", "foo/b.txt")
+    refused = "b.txt" if moved else "a.txt"
+    real_rename = Path.rename
+
+    def rename(self: Path, target: str | os.PathLike[str]) -> Path:
+        if self.name == refused:
+            raise PermissionError(errno.EACCES, "Permission denied", str(self))
+        return real_rename(self, target)
+
+    monkeypatch.setattr(Path, "rename", rename)
+    code, members, summary = _run("extract", "--json", str(archive))
+    assert code == EXIT_FAIL
+    assert summary is not None
+    assert summary["ok"] is False
+    assert summary["failed"] == 0
+    assert summary["error"]["type"] == "PermissionError"
+    assert "Permission denied" in summary["error"]["message"]
+    assert summary["dest"] == "foo (1)"
+    first = "foo/a.txt" if moved else "foo (1)/foo/a.txt"
+    paths = [m["path"] for m in members]
+    assert paths == [first, "foo (1)/foo/b.txt"]
+    assert all(Path(path).read_bytes() == b"abc" for path in paths)
+
+
+def test_a_collision_that_stops_the_move_is_in_the_summary(
+    cwd: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The working directory changed after the check that comes before the move."""
+    from archivey.cli import hoist
+
+    (cwd / "foo").mkdir()
+    (cwd / "foo" / "a.txt").write_bytes(b"mine")
+    monkeypatch.setattr(hoist, "_first_clash", lambda *args: None)
+    archive = _tar(tmp_path / "foo.tar", "foo/a.txt")
+    code, _, summary = _run("extract", "--json", "--overwrite", "error", str(archive))
+    assert code == EXIT_FAIL
+    assert summary is not None
+    assert summary["error"]["type"] == "FileExistsError"
+    assert summary["dest"] == "foo (1)"
+    assert (cwd / "foo" / "a.txt").read_bytes() == b"mine"
+
+
+_AFTER_A_PREFIX = """
+import sys
+from archivey.cli.main import main
+
+assert sys.stdin.buffer.read(7) == b"header\\n"
+code = main(sys.argv[1:])
+assert not sys.stdin.buffer.closed
+raise SystemExit(code)
+"""
+
+
+@pytest.mark.parametrize("piped", [False, True])
+@pytest.mark.parametrize("verb", ["list", "test", "extract", "cat", "hash"])
+def test_stdin_after_the_caller_read_its_start(
+    cwd: Path, tmp_path: Path, verb: str, piped: bool
+) -> None:
+    """The caller's buffer holds the archive by then, and the descriptor is at its end."""
+    path = tmp_path / "in.bin"
+    path.write_bytes(b"header\n" + gzip.compress(b"abc"))
+    argv = ["-c", _AFTER_A_PREFIX, verb, "-"]
+    with path.open("rb") as source:
+        stdin: dict[str, Any] = {"input": source.read()} if piped else {"stdin": source}
+        run = subprocess.run(
+            [sys.executable, *argv], **stdin, capture_output=True, check=False
+        )
+    assert run.returncode == EXIT_OK, run.stderr
+    if verb == "cat":
+        assert run.stdout == b"abc"
+    elif verb == "extract":
+        assert (cwd / "data").read_bytes() == b"abc"
+    elif verb != "test":
+        assert b"data" in run.stdout
 
 
 @pytest.mark.parametrize("verb", ["list", "test", "info"])
