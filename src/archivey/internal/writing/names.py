@@ -15,6 +15,15 @@ from archivey.terminal import quoted
 _DRIVE = re.compile(r"[A-Za-z]:[/\\]")
 
 
+def unsafe_name(name: str) -> str | None:
+    """Why ``name`` would lead out of the folder an archive is unpacked in."""
+    if name.startswith("/") or _DRIVE.match(name):
+        return "it is an absolute path"
+    if ".." in name.split("/"):
+        return "it holds a '..' part"
+    return None
+
+
 def checked_name(name: object, *, is_dir: bool, call: str, what: str = "name") -> str:
     """``name`` as it is stored: no ``./`` or doubled slash, and a folder's ends in ``/``.
 
@@ -26,13 +35,7 @@ def checked_name(name: object, *, is_dir: bool, call: str, what: str = "name") -
         raise _UsageTypeError(
             f"{call} takes a str name, but got {describe_value(name)}."
         )
-    problem = None
-    if "\0" in name:
-        problem = "it holds a NUL character"
-    elif name.startswith("/") or _DRIVE.match(name):
-        problem = "it is an absolute path"
-    elif ".." in name.split("/"):
-        problem = "it holds a '..' part"
+    problem = "it holds a NUL character" if "\0" in name else unsafe_name(name)
     parts = [p for p in name.split("/") if p not in ("", ".")]
     if problem is None and not parts:
         problem = "it names nothing"
