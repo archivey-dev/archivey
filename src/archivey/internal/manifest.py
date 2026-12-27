@@ -48,7 +48,7 @@ from archivey.types import (
     StreamFormat,
 )
 
-API_VERSION = (1, 1)
+API_VERSION = (1, 2)
 """The plugin interface this archivey offers, as ``(major, minor)``. It has numbers of
 its own: within a major it only grows, and a minor counts what was added. A manifest's
 ``api = "1.2"`` runs on major 1 from minor 2."""

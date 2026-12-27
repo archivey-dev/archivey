@@ -65,7 +65,10 @@ line. How to write the entry: see
   `ReaderSource.file_offset()`, `first_nonzero(archive_end=)`,
   `ForwardStream.take_watched()`, `CodecHandler.checks_before_output`, and an `inflate`
   argument for a `refines` check. Also the context classes a format reports with (see
-  Deprecated). `archivey.formats.API_VERSION` is now `(1, 1)`.
+  Deprecated). For a stream of the format's own, `ReadStream` and `WrapperStream` are
+  bases that need only a `read(n)`, and `decoder_stream()`, `read_at_stream()`,
+  `prefixed_stream()` and `resolve_seek()` cover the common cases.
+  `archivey.formats.API_VERSION` is now `(1, 2)`.
 
 ### Deprecated
 
