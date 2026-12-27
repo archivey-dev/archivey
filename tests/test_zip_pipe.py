@@ -11,6 +11,7 @@ import lzma
 import pickle
 import random
 import struct
+import tracemalloc
 import zipfile
 import zlib
 from collections.abc import Callable
@@ -23,6 +24,7 @@ import archivey
 from archivey import (
     ArchiveMember,
     ArchiveyConfig,
+    ArchiveyError,
     ArchiveyUsageError,
     CorruptionError,
     DiagnosticCode,
@@ -35,7 +37,7 @@ from archivey import (
 from archivey.config import DecoderLimits, FormatPolicy, ListingLimits
 from archivey.cost import StreamCapability
 from archivey.exceptions import StreamNotSeekableError
-from archivey.internal.backends.zip.pipe_reader import _FROM_INDEX
+from archivey.internal.backends.zip.pipe_reader import _FROM_INDEX, _sizes_agree
 from archivey.internal.bomb_tracker import AlwaysStopResourceLimitError
 from archivey.types import CompressionAlgorithm, Verification
 from tests.conftest import requires
@@ -193,6 +195,70 @@ def test_zip64_sizes_after_the_data() -> None:
         assert _read(archive) == [("big", LONG)]
         (member,) = archive.members_report().members
     assert member.size == len(LONG)
+
+
+_4_GIB = 1 << 32
+
+
+def _zip64_member(*, late: bool, local: int, descriptor: str = "<4sLQQ") -> bytes:
+    """A member of 5 bytes. Its index entry says 4 GiB more, in a ZIP64 field, its local
+    header (or its descriptor, when ``late``) says ``local``."""
+    text = b"hello"
+    packer = zlib.compressobj(wbits=-15)
+    body = packer.compress(text) + packer.flush()
+    crc, flags = zlib.crc32(text), 8 if late else 0
+    listed = struct.pack("<HHQ", 1, 8, _4_GIB + len(text))
+    sizes = (0, 0, 0) if late else (crc, len(body), local)
+    data = struct.pack(
+        "<4s5H3L2H", b"PK\x03\x04", 45, flags, 8, 0, 0x21, *sizes, 1, 0
+    ) + (b"a" + body)
+    if late:
+        data += struct.pack(descriptor, b"PK\x07\x08", crc, len(body), local)
+    entry = struct.pack(
+        "<4s6H3L5H2L",
+        b"PK\x01\x02",
+        *(45, 45, flags, 8, 0, 0x21, crc, len(body), 0xFFFFFFFF),
+        *(1, len(listed), 0, 0, 0, 0, 0),
+    ) + (b"a" + listed)
+    end = struct.pack("<4s4H2LH", b"PK\x05\x06", 0, 0, 1, 1, len(entry), len(data), 0)
+    return data + entry + end
+
+
+_LOCAL_SIZE = _zip64_member(late=False, local=5)
+_WIDE_DESCRIPTOR = _zip64_member(late=True, local=_4_GIB + 5)
+_DESCRIPTOR = _zip64_member(late=True, local=5, descriptor="<4sLLL")
+
+
+@pytest.mark.parametrize(
+    ("data", "read"),
+    [
+        pytest.param(_LOCAL_SIZE, True, id="local-header"),
+        pytest.param(_LOCAL_SIZE, False, id="local-header-skipped"),
+        # Index and descriptor agree, so, as in a file, only a read tells.
+        pytest.param(_WIDE_DESCRIPTOR, True, id="wide-descriptor"),
+        pytest.param(_DESCRIPTOR, True, id="descriptor"),
+        pytest.param(_DESCRIPTOR, False, id="descriptor-skipped"),
+    ],
+)
+def test_a_size_wrong_by_4_gib_is_refused(data: bytes, read: bool) -> None:
+    with (
+        archivey.open_archive(io.BytesIO(data)) as archive,
+        pytest.raises(TruncatedError),
+    ):
+        archive.read("a")
+    with _open_pipe(data) as archive, pytest.raises(CorruptionError):
+        for _, stream in archive.stream_members():
+            if read:
+                assert stream is not None
+                stream.read()
+
+
+def test_the_index_may_hold_the_low_32_bits_of_a_size() -> None:
+    assert _sizes_agree(5, 5)
+    assert _sizes_agree(5, _4_GIB + 5)
+    assert _sizes_agree(_4_GIB + 5, _4_GIB + 5)
+    assert not _sizes_agree(_4_GIB + 5, 5)
+    assert not _sizes_agree(_4_GIB + 5, 2 * _4_GIB + 5)
 
 
 @pytest.mark.parametrize("late", [False, True], ids=["sized", "late"])
@@ -734,6 +800,48 @@ def test_max_members_is_counted_as_they_arrive() -> None:
         for member, _ in archive.stream_members():
             names.append(member.name)
     assert len(names) == 3
+
+
+def _with_local_extra(name: bytes, extra: bytes) -> bytes:
+    """An empty member whose local header alone has ``extra``."""
+    return struct.pack(
+        "<4s5H3L2H", b"PK\x03\x04", 20, 0, 0, 0, 0, 0, 0, 0, len(name), len(extra)
+    ) + (name + extra)
+
+
+def test_local_extra_fields_are_not_kept() -> None:
+    limit = 200_000
+    config = ArchiveyConfig(listing_limits=ListingLimits(max_metadata_bytes=limit))
+    field = struct.pack("<HH", 0x9999, 60_000) + bytes(60_000)
+    data = b"".join(_with_local_extra(b"%03d" % i, field) for i in range(200))
+    archive = _open_pipe(data, config=config)
+    tracemalloc.start()
+    try:
+        with archive:
+            for _ in archive.stream_members():
+                held, _peak = tracemalloc.get_traced_memory()
+                assert held < 3_000_000
+    except ArchiveyError:
+        pass  # no index
+    finally:
+        tracemalloc.stop()
+
+
+def test_a_local_name_a_unicode_path_field_replaces_is_counted() -> None:
+    config = ArchiveyConfig(listing_limits=ListingLimits(max_metadata_bytes=200_000))
+    data = b""
+    for i in range(10):
+        name = b"%060000d" % i
+        path = struct.pack("<BI", 1, zlib.crc32(name)) + b"%d" % i
+        data += _with_local_extra(name, struct.pack("<HH", 0x7075, len(path)) + path)
+    names = []
+    with (
+        _open_pipe(data, config=config) as archive,
+        pytest.raises(ResourceLimitError, match="local header"),
+    ):
+        for member, _ in archive.stream_members():
+            names.append(member.name)
+    assert names == ["0", "1", "2", "3"]
 
 
 def test_bytes_after_the_members_are_held_up_to_the_listing_limits() -> None:

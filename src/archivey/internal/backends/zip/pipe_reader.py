@@ -106,7 +106,13 @@ from archivey.internal.overrides import override
 from archivey.internal.streams.kept_errors import KeptError
 from archivey.internal.streams.streamtools import ReadOnlyIOStream
 from archivey.terminal import quoted
-from archivey.types import ArchiveFormat, ArchiveInfo, ArchiveMember, MemberType
+from archivey.types import (
+    EXTRA_SIZE_MOD_2_32,
+    ArchiveFormat,
+    ArchiveInfo,
+    ArchiveMember,
+    MemberType,
+)
 
 if TYPE_CHECKING:
     from archivey.diagnostics import ExtractionReport
@@ -122,6 +128,10 @@ _ZIP_PIPE_COST = CostReceipt(
     solid_block_count=None,
 )
 _READ_CHUNK = 1 << 16
+_U32_MAX = (1 << 32) - 1
+# The bytes of the shortest data descriptor with 8-byte sizes. The longest with 4-byte
+# sizes has 16.
+_WIDE_DESCRIPTOR = 20
 _NONZERO = re.compile(rb"[^\0]")
 # A compressed size larger than any member: what the decrypt stages are given when the
 # size comes after the data, whose end the scan finds.
@@ -272,6 +282,9 @@ class _EntryData:
         #: The decoder opened last, and the error that stopped it.
         self.decoder: _LateCheck | None = None
         self.failed: KeptError | None = None
+        #: How many bytes the data decoded to, once a decoder has reached its end and
+        #: agreed with the descriptor.
+        self.decoded_size: int | None = None
         self._passed = 0
 
     def open(self) -> BinaryIO:
@@ -341,8 +354,43 @@ class _EntryData:
             header,
             crc=descriptor.crc,
             compressed_size=descriptor.compressed_size,
-            file_size=descriptor.file_size,
+            file_size=(
+                descriptor.file_size if self.decoded_size is None else self.decoded_size
+            ),
         )
+
+    @property
+    def low_size_only(self) -> bool:
+        """After :meth:`finish`: its ``file_size`` is the size modulo 2**32, because the
+        descriptor has 4-byte sizes and nothing measured the data."""
+        descriptor = None if self._scan is None else self._scan.descriptor
+        return (
+            descriptor is not None
+            and self.decoded_size is None
+            and descriptor.length < _WIDE_DESCRIPTOR
+            # A STORED member's is the measured one, in full.
+            and (
+                self.entry.header.method != _METHOD_STORED
+                or bool(self.entry.header.flags & _ZIP_MASK_ENCRYPTED)
+            )
+        )
+
+
+@dataclasses.dataclass(slots=True)
+class _ReadMember:
+    """What the index is checked against, for each member read. Not the local header:
+    its extra field would stay in memory, outside ``ListingLimits``."""
+
+    member: ArchiveMember
+    name: bytes
+    data_start: int
+    method: int
+    flags: int
+    crc: int
+    compressed_size: int
+    file_size: int
+    #: ``file_size`` is the size modulo 2**32.
+    low_size_only: bool
 
 
 class _EntryStream(ReadOnlyIOStream):
@@ -399,7 +447,9 @@ class _LateCheck(ReadOnlyIOStream):
 
     def _check(self) -> None:
         header = self._data.finish()
-        if header.crc == self._crc and not (header.file_size ^ self.size) & 0xFFFFFFFF:
+        size = self.size & _U32_MAX if self._data.low_size_only else self.size
+        if header.crc == self._crc and header.file_size == size:
+            self._data.decoded_size = self.size
             return
         self._failed = CorruptionError(
             f"ZIP member's data has CRC-32 {self._crc:08x} and {self.size} bytes, and "
@@ -431,6 +481,13 @@ class _Lent(ReadOnlyIOStream):
         return self._decoder.read(n)
 
 
+def _sizes_agree(listed: int, read: int) -> bool:
+    """Whether the index may give a member of ``read`` bytes the size ``listed``: that
+    size, or its low 32 bits, which macOS writes past 4 GiB. Never one more than was
+    read."""
+    return listed in (read, read & _U32_MAX)
+
+
 # --- The reader -----------------------------------------------------------------------------
 
 
@@ -448,9 +505,9 @@ class ZipPipeReader(ZipReader):
     ) -> None:
         self._walker = LocalHeaderWalk(cast("BinaryIO", source))
         self._current: _EntryData | None = None
-        # Each member's header as its data left it, by the header's offset; dropped once
-        # the index has been checked against them.
-        self._headers: dict[int, tuple[ArchiveMember, LocalHeader]] = {}
+        # Each member read, by its header's offset; dropped once the index has been
+        # checked against them.
+        self._read: dict[int, _ReadMember] = {}
         self._end_found: EndRecord | None = None
         # The bytes after the members, from ``_tail_at``.
         self._tail = bytearray()
@@ -488,7 +545,21 @@ class ZipPipeReader(ZipReader):
             finally:
                 data.release()
             self._current = None
-            self._headers[entry.offset] = member, header
+            if header.name != member.raw_name:  # a Unicode Path field gave another
+                self._listing_tracker.charge_walk(
+                    len(header.name), "a ZIP member's name in its local header"
+                )
+            read = self._read[entry.offset] = _ReadMember(
+                member,
+                header.name,
+                header.data_start,
+                header.method,
+                header.flags,
+                header.crc,
+                header.compressed_size,
+                header.file_size,
+                data.low_size_only,
+            )
             if entry.deferred:
                 self._set_deferred_fields(
                     member, header.crc, header.compressed_size, header.file_size
@@ -499,7 +570,7 @@ class ZipPipeReader(ZipReader):
                 # read proved, and gets what came after the data.
                 assert self._listed[-1] is member
                 self._listed[-1] = handed
-                self._headers[entry.offset] = handed, header
+                read.member = handed
                 handed.size = member.size
                 handed.compressed_size = member.compressed_size
                 handed.hashes = member.hashes
@@ -585,8 +656,8 @@ class ZipPipeReader(ZipReader):
             placed[entry.header_offset] = member, entry
         left_out = next(
             (
-                member
-                for offset, (member, _) in self._headers.items()
+                read.member
+                for offset, read in self._read.items()
                 if offset not in placed
             ),
             None,
@@ -597,7 +668,7 @@ class ZipPipeReader(ZipReader):
                 f"archive before the index arrived. {_COPY_HINT}, by its index"
             )
         for member, entry in placed.values():
-            self._complete(member, entry)
+            self._complete(member, entry, self._read[entry.header_offset])
         # The index's order decides which copy of a name is current; the listing keeps
         # the order of the data.
         _apply_last_entry_wins_is_current([member for member, _ in placed.values()])
@@ -609,7 +680,7 @@ class ZipPipeReader(ZipReader):
         if junk := _NONZERO.search(self._tail, archive_end):
             self._emit_trailing_data(junk.start() - archive_end)
         self._settled = True
-        self._headers = {}
+        self._read = {}
         self._tail = bytearray()
 
     def _hold_tail(self) -> None:
@@ -647,15 +718,15 @@ class ZipPipeReader(ZipReader):
 
     @override
     def _directory_walk(self) -> CentralDirectoryWalk:
-        headers = self._headers
+        read = self._read
 
         def name_at(offset: int) -> bytes | None:
-            found = headers.get(offset)
-            return None if found is None else found[1].name
+            found = read.get(offset)
+            return None if found is None else found.name
 
         def data_start_at(offset: int) -> int | None:
-            found = headers.get(offset)
-            return None if found is None else found[1].data_start
+            found = read.get(offset)
+            return None if found is None else found.data_start
 
         return CentralDirectoryWalk(
             self._read_at,
@@ -667,14 +738,14 @@ class ZipPipeReader(ZipReader):
 
     def _matching(self, entry: CentralEntry) -> ArchiveMember:
         """The member handed out for the index's ``entry``, once they agree."""
-        found = self._headers.get(entry.header_offset)
-        if found is None:
+        local = self._read.get(entry.header_offset)
+        if local is None:
             raise CorruptionError(
                 f"The ZIP's index places {self._entry_name(entry)} at offset "
                 f"{entry.header_offset}, where no member was read. {_COPY_HINT}, by its "
                 "index"
             )
-        member, local = found
+        member = local.member
         # The bytes the listing takes the name from. A Unicode Path field in the index
         # alone would rename a member the caller has had.
         name = entry.name
@@ -691,11 +762,17 @@ class ZipPipeReader(ZipReader):
                     local.crc == entry.crc
                     or _local_crc_stands_in(entry, local.flags, local.crc),
                 ),
-                # A descriptor may hold the low 32 bits alone.
-                ("size", not (local.file_size ^ entry.file_size) & 0xFFFFFFFF),
+                (
+                    "size",
+                    _sizes_agree(entry.file_size, local.file_size)
+                    or (
+                        local.low_size_only
+                        and entry.file_size & _U32_MAX == local.file_size
+                    ),
+                ),
                 (
                     "compressed size",
-                    not (local.compressed_size ^ entry.compressed_size) & 0xFFFFFFFF,
+                    _sizes_agree(entry.compressed_size, local.compressed_size),
                 ),
             )
             if not same
@@ -712,12 +789,14 @@ class ZipPipeReader(ZipReader):
 
     @override
     def _local_crc_for(self, entry: CentralEntry) -> int | None:
-        _, local = self._headers[entry.header_offset]
+        local = self._read[entry.header_offset]
         return (
             local.crc if _local_crc_stands_in(entry, local.flags, local.crc) else None
         )
 
-    def _complete(self, member: ArchiveMember, entry: CentralEntry) -> None:
+    def _complete(
+        self, member: ArchiveMember, entry: CentralEntry, read: _ReadMember
+    ) -> None:
         """Give the listed ``member`` everything the seekable reader takes from ``entry``.
         In place: the listing holds it, and the caller may."""
         member.__class__ = ArchiveMember
@@ -728,6 +807,12 @@ class ZipPipeReader(ZipReader):
         member._raw = fresh._raw
         member._size_unread = fresh._size_unread
         member._diagnostics += fresh._diagnostics
+        member.compressed_size = read.compressed_size
+        if not read.low_size_only:
+            # The index may hold the size modulo 2**32 (:func:`_sizes_agree`).
+            member.size = read.file_size
+            member._size_unread = False
+            member.extra.pop(EXTRA_SIZE_MOD_2_32, None)
         # The target was the member's data, which the caller has had.
         member._link_target_unread = member.type is MemberType.SYMLINK
 
