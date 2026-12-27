@@ -48,13 +48,7 @@ from archivey import (
 from archivey.config import DecoderLimits, SpoolLimits
 from archivey.cost import AccessCost, ListingCost, StreamCapability
 from archivey.detection import DetectionConfidence
-from archivey.diagnostics import (
-    Diagnostic,
-    DiagnosticCode,
-    DigestContext,
-    MemberTimestampContext,
-    SymlinkTargetContext,
-)
+from archivey.diagnostics import Diagnostic, DiagnosticCode
 from archivey.exceptions import PluginError
 from archivey.formats import (
     ForwardStream,
@@ -67,6 +61,11 @@ from archivey.formats import (
     SequentialFormatHandler,
     SequentialReader,
     register_format,
+)
+from archivey.internal.diagnostic_contexts import (
+    DigestContext,
+    MemberTimestampContext,
+    SymlinkTargetContext,
 )
 from archivey.internal.format_adapter import registration_scope
 from archivey.internal.listing_limits import member_metadata_bytes

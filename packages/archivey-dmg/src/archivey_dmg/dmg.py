@@ -33,10 +33,7 @@ from collections.abc import Callable, Iterator
 from typing import TYPE_CHECKING, Any, NamedTuple
 
 import archivey_dmg.disk_partitions as partitions
-from archivey.diagnostics import (
-    DiagnosticCode,
-    UnlistedDataContext,
-)
+from archivey.diagnostics import DiagnosticCode
 from archivey.exceptions import (
     ArchiveyError,
     CorruptionError,
@@ -56,6 +53,7 @@ from archivey.formats import (
     ReaderArchiveInfo,
     ReaderContext,
     ReaderSource,
+    UnlistedDataContext,
     block_stream,
     is_callback_error,
     str_retained_bytes,

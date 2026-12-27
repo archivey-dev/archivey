@@ -35,11 +35,6 @@ from archivey.cost import ListingCost
 from archivey.diagnostics import (
     DiagnosticCode,
     DiagnosticSummary,
-    MemberMetadataDroppedContext,
-    MemberNameUnsafeContext,
-    MemberNotWrittenContext,
-    MemberSourceGrewContext,
-    NameDuplicateContext,
     OnDiagnostic,
 )
 from archivey.exceptions import (
@@ -58,6 +53,13 @@ from archivey.internal.arg_checks import (
 )
 from archivey.internal.backends.directory_reader import DirectoryReader
 from archivey.internal.base_reader import BaseArchiveReader
+from archivey.internal.diagnostic_contexts import (
+    MemberMetadataDroppedContext,
+    MemberNameUnsafeContext,
+    MemberNotWrittenContext,
+    MemberSourceGrewContext,
+    NameDuplicateContext,
+)
 from archivey.internal.diagnostics_collector import DiagnosticCollector, DiagnosticScope
 from archivey.internal.enum_args import coerce_enum
 from archivey.internal.format_args import (

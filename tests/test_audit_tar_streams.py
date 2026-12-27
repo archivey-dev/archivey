@@ -30,7 +30,7 @@ from archivey import (
     open_archive,
 )
 from archivey.config import AcceleratorMode, DecoderLimits, ListingLimits
-from archivey.diagnostics import Diagnostic, DiagnosticCode, DigestContext
+from archivey.diagnostics import Diagnostic, DiagnosticCode
 from archivey.exceptions import (
     ArchiveyError,
     ArchiveyUsageError,
@@ -41,6 +41,7 @@ from archivey.exceptions import (
     TruncatedError,
     UnsupportedFeatureError,
 )
+from archivey.internal.diagnostic_contexts import DigestContext
 from tests import moved_formats
 from tests.conftest import requires, requires_for, requires_zstd
 from tests.memory_util import traced_peak

@@ -16,12 +16,9 @@ import pytest
 
 from archivey import open_archive
 from archivey.config import ArchiveyConfig
-from archivey.diagnostics import (
-    DiagnosticCode,
-    DiagnosticPolicy,
-    ReaderDisagreementContext,
-)
+from archivey.diagnostics import DiagnosticCode, DiagnosticPolicy
 from archivey.exceptions import DiagnosticRaisedError
+from archivey.formats import ReaderDisagreementContext
 from tests.conftest import requires
 
 pytestmark = requires("pycdlib")

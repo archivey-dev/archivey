@@ -91,20 +91,7 @@ from archivey.cost import (
     ListingCost,
     StreamCapability,
 )
-from archivey.diagnostics import (
-    ArchiveEofContext,
-    ArchiveStructureContext,
-    DiagnosticCode,
-    DigestContext,
-    HeaderAmbiguityContext,
-    LocalHeaderContext,
-    MemberHeaderRecordContext,
-    OffsetWrapContext,
-    ReaderDisagreementContext,
-    SalvageScanContext,
-    SizeWrapContext,
-    raw_name_to_base64,
-)
+from archivey.diagnostics import DiagnosticCode
 from archivey.exceptions import (
     ArchiveyError,
     ArchiveyUsageError,
@@ -263,6 +250,19 @@ from archivey.internal.config import (
     stream_config_from_archivey,
 )
 from archivey.internal.dataclass_copy import copy_with
+from archivey.internal.diagnostic_contexts import (
+    ArchiveEofContext,
+    ArchiveStructureContext,
+    DigestContext,
+    HeaderAmbiguityContext,
+    LocalHeaderContext,
+    MemberHeaderRecordContext,
+    OffsetWrapContext,
+    ReaderDisagreementContext,
+    SalvageScanContext,
+    SizeWrapContext,
+    raw_name_to_base64,
+)
 from archivey.internal.diagnostics_collector import DiagnosticCollector
 from archivey.internal.format_provenance import confirm_format, format_confirmed
 from archivey.internal.hashing import crc32_digest

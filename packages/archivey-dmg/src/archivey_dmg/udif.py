@@ -39,11 +39,7 @@ from collections import OrderedDict
 from collections.abc import Callable, Generator, Iterable
 from typing import TYPE_CHECKING, BinaryIO, Literal, NamedTuple, NoReturn
 
-from archivey.diagnostics import (
-    ArchiveEofContext,
-    ArchiveStructureContext,
-    DiagnosticCode,
-)
+from archivey.diagnostics import DiagnosticCode
 from archivey.exceptions import (
     ArchiveyError,
     ArchiveyUsageError,
@@ -53,7 +49,13 @@ from archivey.exceptions import (
     TruncatedError,
     UnsupportedFeatureError,
 )
-from archivey.formats import ReaderContext, ReaderSource, str_retained_bytes
+from archivey.formats import (
+    ArchiveEofContext,
+    ArchiveStructureContext,
+    ReaderContext,
+    ReaderSource,
+    str_retained_bytes,
+)
 from archivey.terminal import quoted
 
 if TYPE_CHECKING:

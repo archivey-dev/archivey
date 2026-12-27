@@ -20,12 +20,7 @@ from archivey.cli.format import SalvageFind, format_format_label
 from archivey.cli.progress import ProgressCallback
 from archivey.cli.sources import is_remote, resolve_archive, shown_archive
 from archivey.config import DEFAULT_ARCHIVEY_CONFIG, ArchiveyConfig, PasswordInput
-from archivey.diagnostics import (
-    Diagnostic,
-    DiagnosticCode,
-    OnDiagnostic,
-    SalvageScanContext,
-)
+from archivey.diagnostics import Diagnostic, DiagnosticCode, OnDiagnostic
 from archivey.exceptions import StreamNotSeekableError
 
 # The one internal import in the CLI, allowlisted in tests/test_cli_uses_public_api.py:
@@ -60,15 +55,11 @@ def salvage_finds() -> tuple[dict[int, SalvageFind], OnDiagnostic]:
 
     def note_found(diagnostic: Diagnostic) -> None:
         context = diagnostic.context
-        if (
-            diagnostic.code in _FOUND_CODES
-            and isinstance(context, SalvageScanContext)
-            and context.member_id is not None
-        ):
+        if diagnostic.code in _FOUND_CODES and context.member_id is not None:
             found.setdefault(
                 context.member_id,
                 SalvageFind(
-                    context.method,
+                    str(context.to_dict()["method"]),
                     name_unknown=diagnostic.code is DiagnosticCode.MEMBER_NAME_UNKNOWN,
                 ),
             )
