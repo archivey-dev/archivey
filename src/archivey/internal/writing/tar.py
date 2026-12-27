@@ -8,7 +8,6 @@ ordinary member is an ordinary ustar header that any tool reads.
 
 from __future__ import annotations
 
-from datetime import datetime
 from typing import TYPE_CHECKING, Any, Final
 
 from archivey.internal.overrides import override
@@ -157,8 +156,8 @@ class TarWriteBackend(WriteBackend):
                 field
                 for field, kept in zip(_FILE_FIELDS, self._file_of(member), strict=True)
                 if field != "accessed"
-                and self._stored(getattr(member, field))
-                not in (None, self._stored(kept))
+                and (own := getattr(member, field)) is not None
+                and self._stored(field, own) != self._stored(field, kept)
             ]
         quiet = _QUIET_ATTRIBUTES
         if member.type is MemberType.SYMLINK:
@@ -167,9 +166,17 @@ class TarWriteBackend(WriteBackend):
             fields.append("windows_attrs")
         return tuple(fields)
 
-    def _stored(self, value: object) -> object:
-        """``value`` for comparing: one moment can be given with a zone or without."""
-        return self.microseconds(value) if isinstance(value, datetime) else value
+    def _stored(self, field: str, value: Any) -> Any:
+        """What the header of a file says for ``value`` of a ``_FILE_FIELDS`` field.
+
+        TAR has no "unknown owner"; 0 is what bsdtar writes for one."""
+        if field == "mode":
+            return (0o644 if value is None else value) & 0o7777
+        if field in ("uid", "gid"):
+            return value or 0
+        if field in ("uname", "gname"):
+            return value or ""
+        return self.microseconds(value)
 
     def _file_of(self, link: ArchiveMember) -> tuple[Any, ...]:
         """The ``_FILE_FIELDS`` of the file that the hard link ``link`` names."""
@@ -254,9 +261,9 @@ class TarWriteBackend(WriteBackend):
             fields[157, 100] = target[:100]
 
         mode = member.mode
-        if mode is None:
-            mode = 0o755 if member.type is MemberType.DIRECTORY else 0o644
-        fields[100, 8] = b"%07o\0" % (mode & 0o7777)
+        if mode is None and member.type is MemberType.DIRECTORY:
+            mode = 0o755
+        fields[100, 8] = b"%07o\0" % self._stored("mode", mode)
 
         def number(key: str, offset: int, width: int, value: int) -> None:
             field = _octal(value, width)
@@ -265,16 +272,15 @@ class TarWriteBackend(WriteBackend):
                 field = b"%0*o\0" % (width - 1, 0)
             fields[offset, width] = field
 
-        # TAR has no "unknown owner"; 0 is what bsdtar writes for one.
-        number("uid", 108, 8, member.uid or 0)
-        number("gid", 116, 8, member.gid or 0)
+        number("uid", 108, 8, self._stored("uid", member.uid))
+        number("gid", 116, 8, self._stored("gid", member.gid))
         number("size", 124, 12, size)
 
         for key, offset, owner in (
             ("uname", 265, member.uname),
             ("gname", 297, member.gname),
         ):
-            value = encode_name(owner or "", what=key)
+            value = encode_name(self._stored(key, owner), what=key)
             if len(value) > 31 or not value.isascii():
                 records[key] = value
                 value = b""
