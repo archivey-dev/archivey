@@ -26,7 +26,7 @@ from archivey import (
 from archivey.diagnostics import DiagnosticCode
 from archivey.internal.streams.codecs import deps
 from archivey.internal.writing import zip as zip_writer
-from archivey.types import EXTRA_SPECIAL_FILE_TYPE, CompressionAlgorithm
+from archivey.types import EXTRA_SPECIAL_FILE_TYPE, CompressionAlgorithm, TarExtra
 from archivey.writing import ArchiveWriter, create_archive
 from tests.conftest import run_7z
 
@@ -284,6 +284,26 @@ def test_metadata() -> None:
     # The numbers stand for the names, and no tool can restore a ctime. Reported, they
     # would hide every other loss of a packed folder.
     assert not archive.diagnostics.counts
+
+
+@pytest.mark.parametrize(("attrs", "reported"), [(0x27, False), (0x820, True)])
+def test_windows_attributes(attrs: int, reported: bool) -> None:
+    member = ArchiveMember(type=MemberType.FILE, name="a", windows_attrs=attrs)
+    out = io.BytesIO()
+    with create_archive(out, "zip") as archive:
+        archive.add_member(member, b"")
+    assert bool(archive.diagnostics.counts) is reported
+    (info,) = zipfile.ZipFile(io.BytesIO(out.getvalue())).infolist()
+    assert info.external_attr & 0xFFFF == attrs & 0xFF
+
+
+def test_a_tar_members_comment_is_kept() -> None:
+    headers = {TarExtra.PAX_HEADERS: {"comment": "note"}}
+    member = ArchiveMember(type=MemberType.FILE, name="a", extra=headers)  # ty: ignore[invalid-argument-type]
+    out = io.BytesIO()
+    with create_archive(out, "zip") as archive:
+        archive.add_member(member, b"")
+    assert _one(out.getvalue()).comment == "note"
 
 
 def test_an_owner_of_names_alone_is_reported() -> None:
