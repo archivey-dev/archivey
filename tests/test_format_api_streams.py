@@ -11,7 +11,7 @@ from typing import Any
 
 import pytest
 
-from archivey.exceptions import PluginError, TruncatedError
+from archivey.exceptions import ArchiveyUsageError, PluginError, TruncatedError
 from archivey.formats import (
     ForwardStream,
     ReadStream,
@@ -452,6 +452,68 @@ def test_a_decoder_that_makes_no_progress_is_a_plugin_error() -> None:
         decoder_stream(io.BytesIO(b"abc"), Stuck()).read(1)
 
 
+class _Stored:
+    """Passes its input through, 4 bytes a call at most, and raises ``fails`` on its
+    second call that is given input."""
+
+    eof = False
+    unused_data = b""
+
+    def __init__(self, fails: BaseException) -> None:
+        self._fails = fails
+        self._fed = 0
+        self._held = b""
+
+    @property
+    def needs_input(self) -> bool:
+        return not self._held
+
+    def decompress(self, data: bytes, max_length: int = -1) -> bytes:
+        if data:
+            self._fed += 1
+            if self._fed == 2:
+                raise self._fails
+        self._held += data
+        out, self._held = self._held[:max_length], self._held[max_length:]
+        return out
+
+    def end_input(self) -> None:
+        self.eof = True
+
+
+class _FourAtATime(io.BytesIO):
+    def read(self, n: int | None = -1, /) -> bytes:
+        return super().read(4)
+
+
+@pytest.mark.parametrize(
+    ("fails", "later"),
+    [
+        (OSError("decoder broke"), OSError),
+        (KeyboardInterrupt(), ArchiveyUsageError),
+    ],
+    ids=["error", "interrupt"],
+)
+def test_a_decoder_stream_whose_decompressor_raised_returns_nothing_after_the_gap(
+    fails: BaseException, later: type[BaseException]
+) -> None:
+    stream = decoder_stream(_FourAtATime(b"aaaabbbbcccc"), _Stored(fails))
+    assert stream.read(4) == b"aaaa"
+    with pytest.raises(type(fails)):
+        stream.read(4)
+    # ``bbbb`` left the data and never came out: no later read returns ``cccc``.
+    for _ in range(2):
+        with pytest.raises(later):
+            stream.read(4)
+
+
+def test_a_decoder_stream_goes_on_after_its_data_raised_an_error() -> None:
+    stream = decoder_stream(_FailsOnce(b"aaaabbbbcccc", 8), _NoEndMark())
+    with pytest.raises(OSError, match="transient"):
+        stream.read()
+    assert stream.read() == b"".join(bytes([b, b]) for b in b"aaaabbbbcccc")
+
+
 def test_closing_a_decoder_stream_closes_its_data_and_its_decompressor() -> None:
     data = io.BytesIO(lzma.compress(_PLAIN))
     watched = _Watched(lzma.LZMADecompressor())
@@ -521,6 +583,24 @@ def test_a_read_at_stream_refuses_more_bytes_than_it_asked_for() -> None:
     assert stream.tell() == 0
 
 
+def test_a_read_at_stream_stays_where_a_read_that_raised_started() -> None:
+    data = bytes(range(200))
+    calls = 0
+
+    def read_at(offset: int, n: int) -> bytes:
+        nonlocal calls
+        calls += 1
+        if calls == 3:
+            raise OSError("transient")
+        return data[offset : offset + min(n, 50)]
+
+    stream = read_at_stream(read_at, 200)
+    with pytest.raises(OSError, match="transient"):
+        stream.read(180)
+    assert stream.tell() == 0
+    assert stream.read(180) == data[:180]
+
+
 def test_a_read_at_stream_refuses_a_negative_size() -> None:
     with pytest.raises(ValueError, match="size of 0 or more"):
         read_at_stream(lambda offset, n: b"", -1)
@@ -538,6 +618,11 @@ def test_a_prefixed_stream_gives_its_head_then_the_rest() -> None:
     assert stream.read() == b"cdef"
     assert stream.read() == b""
     assert prefixed_stream(b"ab", io.BytesIO(b"cdef")).read() == b"abcdef"
+
+
+def test_a_prefixed_stream_reads_to_the_end_for_none() -> None:
+    stream = prefixed_stream(b"ab", io.BytesIO(b"cdef"))
+    assert stream.read(None) == b"abcdef"  # type: ignore[arg-type]  # pyrefly: ignore[bad-argument-type]  # ty: ignore[invalid-argument-type]
 
 
 def test_a_prefixed_stream_makes_one_read_of_its_stream_per_read() -> None:

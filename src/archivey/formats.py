@@ -3906,8 +3906,9 @@ def decoder_stream(
     ``data`` while it ``needs_input``, told with ``end_input()``, when it has one,
     that ``data`` ended, and read until ``eof``. ``data`` that ends before ``eof``
     raises ``TruncatedError``; what the decompressor raises passes through, for your
-    ``translate_exception``. Bytes of ``data`` after the stream's end are not read
-    back out of the decompressor.
+    ``translate_exception``, and every later read raises it again: the bytes it was
+    given are gone, so decoding on would skip them. Bytes of ``data`` after the
+    stream's end are not read back out of the decompressor.
 
     A read decodes no more output than it returns, so a probe that reads a header's
     worth and stops pays for those bytes only. It returns ``n`` bytes unless the

@@ -16,8 +16,10 @@ import io
 from collections.abc import Callable
 from typing import Any, Protocol
 
-from archivey.exceptions import PluginError, TruncatedError
+from archivey.exceptions import ArchiveyUsageError, PluginError, TruncatedError
+from archivey.internal.caller_stop import is_interrupt
 from archivey.internal.overrides import override
+from archivey.internal.streams.kept_errors import KeptError
 from archivey.internal.streams.streamtools import ReadOnlyIOStream, resolve_seek
 from archivey.internal.streams.streamtools.binaryio import (
     OverReadError,
@@ -74,7 +76,9 @@ class PrefixedStream(ReadOnlyIOStream):
     @override
     def read(self, n: int = -1, /) -> bytes:
         self._checkClosed()
-        if n is None or n < 0 or self._kept.owed:
+        if n is None:
+            n = -1
+        if n < 0 or self._kept.owed:
             return read_keeping(self._kept, n, self._read_one, _READ_STEP)
         return self._read_one(n)
 
@@ -116,21 +120,24 @@ class ReadAtStream(ReadOnlyIOStream):
     @override
     def read(self, n: int = -1, /) -> bytes:
         self._checkClosed()
-        left = max(0, self._size - self._pos)
+        # The position moves once, after the last ``read_at``: a read that raises
+        # leaves the stream where it started, so a retry reads the same bytes.
+        pos = self._pos
+        left = max(0, self._size - pos)
         want = left if n is None or n < 0 else min(n, left)
         parts = []
         while want:
-            data = self._read_at(self._pos, want)
+            data = self._read_at(pos, want)
             if not data:
                 break
             if len(data) > want:
                 raise OverReadError(
-                    f"read_at returned {len(data)} bytes for {want} at offset "
-                    f"{self._pos}"
+                    f"read_at returned {len(data)} bytes for {want} at offset {pos}"
                 )
             parts.append(data)
-            self._pos += len(data)
+            pos += len(data)
             want -= len(data)
+        self._pos = pos
         return parts[0] if len(parts) == 1 else b"".join(parts)
 
     @override
@@ -155,6 +162,11 @@ class DecoderStream(ReadOnlyIOStream):
 
     A read decodes no more output than it returns, so nothing is decoded for a caller
     that stops early.
+
+    A read of ``data`` that raises an ordinary error took nothing from the decoder,
+    so the next read goes on, and returns first what the failed one had decoded. Once
+    the decompressor raises, or an interrupt lands in a read of ``data``, the bytes
+    it was fed cannot be fed again: every later read raises (:meth:`_fail`).
     """
 
     # close() reads these, even after a failed __init__.
@@ -169,10 +181,14 @@ class DecoderStream(ReadOnlyIOStream):
         self._input_ended = False
         # Output a read decoded before it raised: the next read returns it first.
         self._kept = b""
+        # Set once the decoder cannot go on: what every later read raises.
+        self._spent: KeptError | None = None
 
     @override
     def read(self, n: int = -1, /) -> bytes:
         self._checkClosed()
+        if self._spent is not None:
+            self._spent.raise_again()
         if n is None:
             n = -1
         kept, self._kept = self._kept, b""
@@ -186,7 +202,8 @@ class DecoderStream(ReadOnlyIOStream):
                 parts.append(data)
                 got += len(data)
         except BaseException:
-            self._kept = b"".join(parts)
+            if self._spent is None:
+                self._kept = b"".join(parts)
             raise
         out = parts[0] if len(parts) == 1 else b"".join(parts)
         if 0 <= n < len(out):
@@ -199,7 +216,7 @@ class DecoderStream(ReadOnlyIOStream):
         decompressor = self._decompressor
         while not decompressor.eof:
             if not decompressor.needs_input:
-                out = decompressor.decompress(b"", want)
+                out = self._decompress(b"", want)
                 if not out and not decompressor.eof:
                     if self._input_ended:
                         raise TruncatedError(_ENDS_INSIDE)
@@ -213,14 +230,47 @@ class DecoderStream(ReadOnlyIOStream):
                 raise TruncatedError(_ENDS_INSIDE)
             else:
                 assert self._data is not None
-                chunk = read_blocking(self._data, _INPUT_CHUNK)
+                try:
+                    chunk = read_blocking(self._data, _INPUT_CHUNK)
+                except BaseException as exc:
+                    if is_interrupt(exc):
+                        # Nothing tells whether ``data`` had given its bytes.
+                        self._fail(exc)
+                    raise
                 if chunk:
-                    out = decompressor.decompress(chunk, want)
+                    out = self._decompress(chunk, want)
                 else:
                     out = self._end_input(want)
             if out:
                 return out
         return b""
+
+    def _decompress(self, chunk: bytes, want: int) -> bytes:
+        try:
+            return self._decompressor.decompress(chunk, want)
+        except BaseException as exc:
+            self._fail(exc)
+            raise
+
+    def _fail(self, exc: BaseException) -> None:
+        """Keep what every later read raises, after ``exc`` from the decompressor or
+        an interrupt in a read of ``data``.
+
+        The chunk the decompressor was given has left ``data``, and nothing tells how
+        much of it the decompressor used, so decoding on would return output from
+        after a gap. Its own error is raised again. After an interrupt, which says
+        nothing about the data, later reads raise :class:`ArchiveyUsageError`, as an
+        interrupted ``DecompressorStream`` over a source that cannot seek does.
+        """
+        self._kept = b""
+        if is_interrupt(exc):
+            refusal = ArchiveyUsageError(
+                "this stream cannot continue: a read of it was interrupted, and what "
+                "its decoder had taken cannot be decoded again"
+            )
+            refusal.__cause__ = exc
+            exc = refusal
+        self._spent = KeptError.of(exc)
 
     def _end_input(self, want: int) -> bytes:
         """Tell the decompressor that the input ended, and return what it then has."""
@@ -230,8 +280,12 @@ class DecoderStream(ReadOnlyIOStream):
             # Only a format with no end mark can end where its input does, and its
             # decompressor has an ``end_input()`` to say so.
             raise TruncatedError(_ENDS_INSIDE)
-        end_input()
-        out = self._decompressor.decompress(b"", want)
+        try:
+            end_input()
+        except BaseException as exc:
+            self._fail(exc)
+            raise
+        out = self._decompress(b"", want)
         if not out and not self._decompressor.eof:
             raise TruncatedError(_ENDS_INSIDE)
         return out
