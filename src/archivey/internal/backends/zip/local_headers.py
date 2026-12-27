@@ -110,7 +110,7 @@ def _shifted_bound(bounds: _DataBounds, listed: int, index: int, end: EndRecord)
     if bounds.moved is not None:
         # The bounds are where the headers are, stored offsets included.
         return bounds.end_after(listed - end.base, index)
-    return min(bounds.end_after(listed, index) - end.base, end.cd_start)
+    return min(bounds.next_after(listed, index) - end.base, end.cd_start)
 
 
 def _bound_offset(offset: int) -> int:
@@ -212,16 +212,21 @@ class _DataBounds:
 
         A header at or past :meth:`last_end` has no room, whatever offsets another
         entry lists above it: no member's data is there."""
+        if header_offset >= self.last_end(index):
+            return _bound_offset(header_offset)
+        return self.next_after(header_offset, index)
+
+    def next_after(self, header_offset: int, index: int) -> int:
+        """:meth:`end_after` without its rule for a header past the directory: only the
+        next offset listed above. For a member read from its stored offset, whose
+        listed one can be anywhere (:func:`_shifted_bound`)."""
         offset = _bound_offset(header_offset)
-        last_end = self.last_end(index)
-        if offset >= last_end:
-            return offset
         first = self._first_at.get(offset)
         if first is not None and first != index:
             return offset
         ordered = self._sorted
         above = bisect_right(ordered, offset)
-        return ordered[above] if above < len(ordered) else last_end
+        return ordered[above] if above < len(ordered) else self.last_end(index)
 
     def last_end(self, index: int) -> int:
         """The offset the local header of the member at position ``index`` is before,
