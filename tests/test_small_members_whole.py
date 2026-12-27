@@ -11,10 +11,12 @@ from __future__ import annotations
 import gzip
 import io
 import random
+import struct
 import sys
 import tarfile
 import threading
 import zipfile
+import zlib
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
@@ -85,10 +87,8 @@ def _served(m: pytest.MonkeyPatch) -> list[str]:
     names: list[str] = []
     real = BaseArchiveReader._whole_small_member
 
-    def spy(
-        self: BaseArchiveReader, member: ArchiveMember, *, hold_to_ratio: bool
-    ) -> bytes | None:
-        data = real(self, member, hold_to_ratio=hold_to_ratio)
+    def spy(self: BaseArchiveReader, member: ArchiveMember, **how: Any) -> bytes | None:
+        data = real(self, member, **how)
         if data is not None:
             names.append(member.name)
         return data
@@ -303,19 +303,23 @@ def test_a_read_with_a_cap_is_the_same(
 
 
 class _FailsOnce(io.BytesIO):
-    """Raises ``error`` for the next read once it is set."""
+    """Raises ``error``, once it is set, for the first read that takes the byte
+    ``at``."""
 
     error: Exception | None = None
+    at = 0
 
     def read(self, size: int | None = -1, /) -> bytes:
-        error, self.error = self.error, None
-        if error is not None:
+        size = -1 if size is None else size
+        if self.error is not None and (size < 0 or self.tell() + size > self.at):
+            error, self.error = self.error, None
             raise error
         return super().read(size)
 
 
 @pytest.mark.parametrize("kind", _KINDS)
-@pytest.mark.parametrize("how", ["read", "pass"])
+@pytest.mark.parametrize("how", ["read", "pass", "pass, by size"])
+@pytest.mark.parametrize("where", ["header", "name", "data"])
 @pytest.mark.parametrize(
     "error",
     [
@@ -326,25 +330,37 @@ class _FailsOnce(io.BytesIO):
     ],
 )
 def test_a_source_that_fails_once_is_not_read_again_unasked(
-    kind: str, how: str, error: Callable[[], Exception], monkeypatch: pytest.MonkeyPatch
+    kind: str,
+    how: str,
+    where: str,
+    error: Callable[[], Exception],
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """The error reaches the caller, as the ordinary read words it. The step does not
-    take it for a doubt, read again and hide it. A later read may go on."""
-    data = _archive(kind)
+    take it for a doubt, read again and hide it. A later read of the stream raises it
+    again or goes on as the ordinary stream does."""
+    # Stored in the ZIP too, so that the place of the data is known.
+    content = random.Random(3).randbytes(300)
+    data = _archive(kind, {"a.txt": content, "b": b"more"})
+    # The first local header is the first thing in the ZIP.
+    at = {"header": 0, "name": 32, "data": data.index(content) + 10}[where]
 
     def outcome() -> object:
         source = _FailsOnce(data)
+        source.at = at
         with open_archive(source) as ar:
             ar.members()
             if how == "read":
                 source.error = error()
                 failed = _attempt(lambda: ar.read("a.txt"))
-                assert ar.read("a.txt") == _FILES["a.txt"]
+                assert ar.read("a.txt") == content
                 return failed
-            for _, stream in ar.stream_members():
+            n = -1 if how == "pass" else len(content)
+            for member, stream in ar.stream_members():
                 assert stream is not None
                 source.error = error()
-                return _attempt(stream.read)
+                seen = [_attempt(lambda s=stream: s.read(n)) for _ in range(3)]
+                return *seen, _attempt(stream.tell), member.verified, stream.verified
         return None
 
     fast = outcome()
@@ -353,10 +369,26 @@ def test_a_source_that_fails_once_is_not_read_again_unasked(
     assert fast == outcome()
 
 
+def _with_listed_name(data: bytes, name: bytes) -> bytes:
+    """``data`` with the first directory entry's name, one byte long, replaced."""
+    entry, end = data.index(b"PK\x01\x02"), data.index(b"PK\x05\x06")
+    more = len(name) - 1
+    out = bytearray(data)
+    size = int.from_bytes(out[end + 12 : end + 16], "little") + more
+    out[end + 12 : end + 16] = size.to_bytes(4, "little")
+    out[entry + 28 : entry + 30] = len(name).to_bytes(2, "little")
+    out[entry + 46 : entry + 47] = name
+    return bytes(out)
+
+
+@pytest.mark.parametrize("listed", [b"a", b"a-long"])
 @pytest.mark.parametrize("extra", [b"", b"\xfe\xca\x04\x00abcd"])
-def test_bytes_after_a_zip_member_need_not_be_readable(extra: bytes) -> None:
+def test_bytes_after_a_zip_member_need_not_be_readable(
+    extra: bytes, listed: bytes
+) -> None:
     """The step reads up to the data's last byte and no further: here a data descriptor
-    follows it, and the source fails there."""
+    follows it, and the source fails there. Also when the directory's name is longer
+    than the local header's."""
 
     class _Pipe(io.BytesIO):
         def seekable(self) -> bool:
@@ -384,11 +416,13 @@ def test_bytes_after_a_zip_member_need_not_be_readable(extra: bytes) -> None:
         zf.writestr(info, b"hello")
         zf.writestr("b", b"world")
     data = buf.getvalue()
+    if listed != b"a":
+        data = _with_listed_name(data, listed)
     source = _BadAfter(data)
     with open_archive(source) as ar:
         ar.members()
         source.end = data.index(b"hello") + 5
-        assert ar.read("a") == b"hello"
+        assert ar.read(listed.decode()) == b"hello"
         for _, stream in ar.stream_members():
             assert stream is not None
             assert stream.read() == b"hello"
@@ -589,6 +623,99 @@ def test_a_compressed_tar_is_left_to_the_ordinary_stream(
         assert ar.read("a.txt") == _FILES["a.txt"]
         assert [s.read() for _, s in ar.stream_members() if s is not None]
     assert served == []
+
+
+def _with_unicode_path_fields(size: int, count: int) -> bytes:
+    """A stored ZIP whose local headers each send the member to the ordinary open: the
+    field Info-ZIP writes beside a name that is not ASCII."""
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w") as zf:
+        for i in range(count):
+            name = f"{i}.bin"
+            field = struct.pack("<BI", 1, zlib.crc32(name.encode())) + name.encode()
+            info = zipfile.ZipInfo(name)
+            info.extra = struct.pack("<HH", 0x7075, len(field)) + field
+            zf.writestr(info, random.Random(i).randbytes(size))
+    return buf.getvalue()
+
+
+@pytest.mark.parametrize("call", ["read", "open", "pass"])
+def test_a_compressed_source_is_not_decoded_again_for_a_member_in_doubt(
+    call: str,
+) -> None:
+    back: list[int] = []
+
+    class Source(gzip.GzipFile):
+        def seek(self, offset: int, whence: int = io.SEEK_SET) -> int:
+            if whence == io.SEEK_SET and offset < self.tell():
+                back.append(offset)
+            return super().seek(offset, whence)
+
+    data = gzip.compress(_with_unicode_path_fields(5_000, 40), 1)
+    with open_archive(Source(fileobj=io.BytesIO(data))) as ar:
+        members = ar.members()
+        back.clear()
+        if call == "pass":
+            for _, stream in ar.stream_members():
+                assert stream is not None
+                assert len(stream.read()) == 5_000
+        else:
+            for member in members:
+                if call == "read":
+                    assert len(ar.read(member)) == 5_000
+                else:
+                    with ar.open(member) as opened:
+                        assert len(opened.read()) == 5_000
+    # To the first member, after the directory at the end was read.
+    assert len(back) <= 2
+
+
+def test_a_small_member_of_a_compressed_source_skips_the_codec_layer(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    opened: list[str] = []
+    real = ZipReader._open_codec_member
+
+    def spy(self: ZipReader, loc: Any, member: ArchiveMember) -> Any:
+        opened.append(member.name)
+        return real(self, loc, member)
+
+    monkeypatch.setattr(ZipReader, "_open_codec_member", spy)
+    data = gzip.compress(_archive("zip"))
+    with open_archive(gzip.GzipFile(fileobj=io.BytesIO(data))) as ar:
+        for member in ar.members():
+            assert ar.read(member) == _FILES[member.name]
+            with ar.open(member) as stream:
+                assert stream.read() == _FILES[member.name]
+        for member, passed in ar.stream_members():
+            assert passed is not None
+            assert passed.read() == _FILES[member.name]
+    assert opened == ["large"] * 3
+
+
+def test_a_remote_member_in_doubt_is_requested_once(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    pytest.importorskip("fsspec")
+    from fsspec.core import OpenFile
+
+    from benchmarks.remote import CountingFileSystem
+
+    path = tmp_path / "a.zip"
+    path.write_bytes(_with_unicode_path_fields(60_000, 60))
+
+    def requested() -> list[tuple[str, int, int]]:
+        fs = CountingFileSystem()
+        with open_archive(OpenFile(fs, str(path))) as ar:
+            for member in ar.members():
+                with ar.open(member) as stream:
+                    assert len(stream.read()) == 60_000
+        return fs.log.ranges
+
+    with_step = requested()
+    with monkeypatch.context() as m:
+        _without(m)
+        assert with_step == requested()
 
 
 @pytest.mark.parametrize("kind", _KINDS)
@@ -866,9 +993,9 @@ def test_a_stream_another_thread_turned_ordinary_is_read_once(
     streams: list[ArchiveStreamImpl] = []
 
     def meanwhile(
-        self: BaseArchiveReader, member: ArchiveMember, *, hold_to_ratio: bool
+        self: BaseArchiveReader, member: ArchiveMember, **how: Any
     ) -> bytes | None:
-        data = real(self, member, hold_to_ratio=hold_to_ratio)
+        data = real(self, member, **how)
         other = threading.Thread(target=lambda: streams[-1].name)
         other.start()
         other.join()

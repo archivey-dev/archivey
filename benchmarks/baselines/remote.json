@@ -944,7 +944,7 @@
       "metadata_requests": 1,
       "operation": "read_last",
       "overfetch": 0.061,
-      "range_requests": 6
+      "range_requests": 7
     },
     "zip_deflate_read_last_planner": {
       "archive_size": 511121,
@@ -1076,7 +1076,7 @@
       "metadata_requests": 1,
       "operation": "extract_all",
       "overfetch": 1.02,
-      "range_requests": 53
+      "range_requests": 54
     },
     "zip_stored_extract_all_planner": {
       "archive_size": 510881,
@@ -1241,7 +1241,7 @@
       "metadata_requests": 1,
       "operation": "read_last",
       "overfetch": 0.061,
-      "range_requests": 6
+      "range_requests": 7
     },
     "zip_stored_read_last_planner": {
       "archive_size": 510881,
@@ -1307,7 +1307,7 @@
       "metadata_requests": 1,
       "operation": "stream_members",
       "overfetch": 1.02,
-      "range_requests": 53
+      "range_requests": 54
     },
     "zip_stored_stream_members_planner": {
       "archive_size": 510881,
