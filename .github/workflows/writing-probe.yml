@@ -14,7 +14,5 @@ jobs:
       - uses: actions/checkout@v4
       - uses: astral-sh/setup-uv@v5
       - run: uv sync --python 3.15 --group dev --extra all
-      - shell: bash
-        run: |
-          7z 2>&1 | head -4 || true
+      - run: |
           uv run --no-sync pytest -q --no-cov -n auto tests/test_writing*.py tests/test_cli_create.py
