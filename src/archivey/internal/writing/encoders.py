@@ -330,10 +330,10 @@ class EncodedOutput:
 
     def abandon(self) -> None:
         """Leave a path as it was, and a stream with output no decompressor takes for
-        complete. Never raises for a destination that is itself broken."""
+        complete. Raises no ``Exception``: the destination's or the compressor's own
+        failure is likely why the write is abandoned. A compressor that fails here too,
+        before any output went out, leaves the stream empty."""
         try:
-            # The destination's own failure, or a compressor that already failed, is
-            # likely why the write is abandoned.
             with contextlib.suppress(Exception):
                 if not self.destination.vanishes:
                     self._put(self._encoder.abandon())
