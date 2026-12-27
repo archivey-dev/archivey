@@ -78,11 +78,13 @@ def _one(data: bytes) -> ArchiveMember:
 
 def _check_with_tools(path: Path, method: str) -> None:
     if method in ("stored", "deflate", "bzip2") and shutil.which("unzip"):
-        subprocess.run(["unzip", "-tq", path], check=True, capture_output=True)
+        run = subprocess.run(["unzip", "-tq", path], check=False, capture_output=True)
+        # 81: this build doesn't know the method. The unzip of macOS has no bzip2.
+        assert run.returncode == 0 or (run.returncode, method) == (81, "bzip2")
     seven = shutil.which("7zz") or shutil.which("7z")
     if seven and method != "zstd":
-        run = run_7z(["t", str(path)], check=True, text=True, program=seven)
-        assert "Warning" not in run.stdout
+        listed = run_7z(["t", str(path)], check=True, text=True, program=seven)
+        assert "Warning" not in listed.stdout
 
 
 @pytest.mark.parametrize("known", [True, False])
