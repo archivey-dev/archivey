@@ -129,13 +129,9 @@ def test_fast_budget_overlay_judgement_reads_the_candidate_only(overlay: str) ->
 
 def test_fast_budget_on_a_pipe_does_not_answer_from_inside_the_image() -> None:
     # A pipe cannot seek to the overlay start, and reading on to it would pass the
-    # budget. Answering with the decoy before it would list what the default budget
-    # and a forced open do not, so the FAST scan gives up and says so.
+    # budget. Answering with the decoy before it would name what the default budget
+    # does not, so the FAST scan gives up and says so.
     data = _with_image(_zip("in_image.txt"), _zip("overlay.txt"))
-    assert _names(NonSeekableBytesIO(data), streaming=True) == ["overlay.txt"]
-    assert _names(NonSeekableBytesIO(data), ArchiveFormat.ZIP, streaming=True) == [
-        "overlay.txt"
-    ]
     with pytest.raises(FormatDetectionError):
         detect_format(NonSeekableBytesIO(data), config=_FAST)
 

@@ -88,6 +88,27 @@ describes how it is done today and may change.
   does not pass `-1` down. The cap is what stops an over-long member from filling
   memory.
 
+### Small files in one step
+
+These layers cost several times the decode of a file of a few hundred bytes. So a
+random-access ZIP or a plain TAR reads a file of up to 64 KiB in one step when the
+caller asks for all of it: by `read()` on the reader, or by a first `read()` of the
+whole file on a pass's stream (`SmallMemberStream`). The backend's `_small_member_data`
+reads the bytes and makes every check that the layers would make. It returns `None` on
+any doubt, and then the layers read the file from the start. So it never raises for
+damage and never reports anything: every error and diagnostic comes from the layers
+above.
+
+A pass's stream that is asked for anything else becomes an ordinary `ArchiveStreamImpl`,
+class included. Readers whose streams carry more than those checks do not use the step
+(`_reads_small_members_whole`): seekable streams, archives inside archives, a cap on
+decoded bytes, `recover_partial_data=ALL` and excluded packages or methods. A file near
+a decode limit does not use it either.
+
+ZIP has a second, older shortcut for small files inside the ordinary open
+(`_speculative_small_member`). It serves the reads that do not take this one, such as
+`open()`. Both decode through `inflate_whole`.
+
 One internal stream opts out of repeating its verdict: the codec stream under a
 random-access compressed TAR (`repeat_verdict=False`). No caller reads it. The reader's
 own views seek before each read, and repeating would drop the start of a cut member.
@@ -141,17 +162,10 @@ of that walk raise `ArchiveyUsageError`. The walk does not ask the stream below 
 stands: a layer that lost bytes between its read and its count answers with a position
 that looks right. An interrupt above the walk's read (in the member's own stream, in a
 check over it) loses nothing, and the next read goes on. The same holds for the ratio
-check over a member whose stream has no position of its own (a ZIP member of a pass over
-a pipe), when the interrupt landed on a line of the check itself. An interrupt raised
+check over a member whose stream cannot say where it stands (a member of a pass over a
+pipe), when the interrupt landed on a line of the check itself. An interrupt raised
 inside that member stream's own read gave the check no bytes, so the stream below
-answers for it. The ZIP pipe reader keeps a chunk that it was stopped from counting, and
-the next read goes on. It gives up the rest of the pass, so that the next step of
-`stream_members()` raises the same `ArchiveyUsageError`, in two cases. One is an
-interrupt during the check at the end of a member's data (its data descriptor, its AES
-code): the check reads past the data to find the next member and cannot run twice. The
-other is an interrupt raised under the member's decoder, where the decoder, the walk or
-the read of the pipe may have taken bytes that it did not pass on. Reading on there
-would call sound data cut or damaged.
+answers for it.
 
 None of these refusals answers for a stop of the caller's own. An exception that the
 caller's `on_source_read` callback raises is kept by the layer it passed through and

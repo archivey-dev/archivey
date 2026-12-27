@@ -1893,7 +1893,7 @@ class ReaderContext:
         a :class:`~archivey.types.CompressionAlgorithm` ``exclude`` lists. ``only`` and
         the format entries of ``exclude`` check only the file the call opens, and a
         method entry holds for the inner reader's members too. A format that needs a
-        seekable source (7z, or RAR without RARLAB ``unrar`` 7.00 or later) raises
+        seekable source (such as ZIP, RAR or 7z) raises
         ``UnsupportedFeatureError``, and so does an
         archive nested more than 8 deep (an inner reader calling ``open_nested`` in
         turn). What the inner reader attaches to a member while its data is read
@@ -3139,13 +3139,6 @@ class CodecCall:
     """For a ZIP member: its general-purpose flags, whose bits 1 and 2 hold settings of
     some methods (Implode's window and trees). ``0`` where :attr:`method_id` is
     ``None``."""
-
-    input_runs_on: bool = False
-    """Whether the input goes on after the codec's data: a ZIP member read from a pipe,
-    with its sizes stored after it, is followed by the rest of the archive. A codec
-    whose data has no end marker cannot find its end there without :attr:`size`, and
-    refuses
-    it with ``UnsupportedFeatureError``."""
 
     # What ``speedup()`` needs, set by archivey (``codec_adapter``): the caller's
     # excluded libraries and isolation, and the lease of what it hands out. Internal.

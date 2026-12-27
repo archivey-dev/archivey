@@ -258,9 +258,6 @@ _CLOSE_STATE_FIRST = {
     "archivey_legacy_formats.arj._Degarbled": (
         "__init__ only assigns _view and _key, so it cannot raise before close() reads them"
     ),
-    "archivey.internal.backends.rar.forward_reader._ForwardMemberStream": (
-        "assigns its callback before DelegatingStream.__init__; close uses only the base state"
-    ),
     "archivey.internal.streams.streamtools.base.DelegatingStream": (
         "assigns _inner and _subclass_closes_inner before is_seekable()"
     ),
@@ -349,9 +346,6 @@ _CLOSE_STATE_FIRST = {
     "archivey.internal.backends.zip.zipcrypto.ZipCryptoDecryptStream": (
         "assigns _source before RawIOBase.__init__; nothing after it can raise"
     ),
-    "archivey.internal.backends.zip.aes.WinZipAesForwardStream": (
-        "assigns _source, all close() reads, before ReadOnlyIOStream.__init__"
-    ),
     "archivey.internal.password_confirm.UnverifiedPasswordReadWatch": (
         "assigns every field close() reads before DelegatingStream.__init__"
     ),
@@ -360,9 +354,6 @@ _CLOSE_STATE_FIRST = {
     ),
     "archivey.internal.backends.rar.reader._RollingUnrarStream": (
         "assigns every field close() reads before DelegatingStream.__init__"
-    ),
-    "archivey.internal.backends.rar.forward_reader._ForwardUnrarStream": (
-        "assigns _fpass, then the parent's fields, before DelegatingStream.__init__"
     ),
     "archivey.internal.streams.respawn.RespawnStream": "plain assignments only",
     "archivey.internal.backends.rar.copy_sources._TeeBlock": "plain assignments only",

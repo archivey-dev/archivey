@@ -126,10 +126,7 @@ A plugin never sees `password=`. It hands over a `NeedsPassword`, and
   not mixed up.
 - **A library that is found but broken** is remembered for each place it can run in, the
   caller's process or a decoder child, because it can fail in one and work in the other.
-- **What a call says about a ZIP member**: its method number and flags, and in
-  `input_runs_on` that the input goes on after a member whose size is not known (a
-  pipe). A method that cannot find its own end, such as Shrink, refuses such a member
-  with `UnsupportedFeatureError`.
+- **What a call says about a ZIP member**: its method number and flags.
 - **A probe that decodes** is charged to detection's budget before the read. A
   `ResourceLimitError` from its `ProbeContext` means "cannot tell"
   ([detection](detection.md)).

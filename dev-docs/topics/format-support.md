@@ -82,9 +82,7 @@ Detection decides what a file is and the registry only looks the result up.
   `unar` does not count, because it reads fewer archives. `list_supported_formats()` and
   opening do not run it: a missing program never makes RAR `NONE`. With `config=`,
   `RarOptions.unrar_path` picks the program to look for.
-- `required_source` comes from the same declaration that the open checks. For RAR it
-  says "a pipe", since RAR can be read from one with `unrar` 7.00. The open says so when
-  that is not there.
+- `required_source` comes from the same declaration that the open checks.
 - `ArchiveFormat.UNKNOWN` answers `NONE` with nothing missing, and opening with it is a
   usage error.
 - `list_supported_formats()` has everything that is not `NONE`, also a format that the

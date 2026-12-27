@@ -33,11 +33,6 @@ from archivey import ArchiveyConfig, ArchiveyUsageError, open_archive, open_stre
 from archivey.exceptions import ArchiveyError, CorruptionError, TruncatedError
 from archivey.internal import bomb_tracker, diagnostics_collector, walk_handoff
 from archivey.internal.backends.tar import parser as tar_parser
-from archivey.internal.backends.zip import (
-    forward_reader as zip_forward_reader,
-    local_walk as zip_local_walk,
-)
-from archivey.internal.caller_stop import raised_in_call_of
 from archivey.internal.source import ArchiveSource
 from archivey.internal.streams import (
     archive_stream,
@@ -368,16 +363,11 @@ def _pipe_bytes(kind: str, data: bytes) -> bytes:
     out = io.BytesIO()
     if kind == "gz":
         return gzip.compress(data)
-    if kind.startswith("tar"):
-        with tarfile.open(fileobj=out, mode="w") as tar:
-            info = tarfile.TarInfo("a")
-            info.size = len(data)
-            tar.addfile(info, io.BytesIO(data))
-        return gzip.compress(out.getvalue()) if kind == "tar.gz" else out.getvalue()
-    method = zipfile.ZIP_DEFLATED if kind == "zip deflated" else zipfile.ZIP_STORED
-    with zipfile.ZipFile(out, "w", method) as zf:
-        zf.writestr("a", data)
-    return out.getvalue()
+    with tarfile.open(fileobj=out, mode="w") as tar:
+        info = tarfile.TarInfo("a")
+        info.size = len(data)
+        tar.addfile(info, io.BytesIO(data))
+    return gzip.compress(out.getvalue()) if kind == "tar.gz" else out.getvalue()
 
 
 @contextmanager
@@ -392,7 +382,7 @@ def _one_content(kind: str, source: Any) -> Iterator[Any]:
             return  # the rest of the pipe is not asked for
 
 
-_PIPE_KINDS = ["gz", "tar", "tar.gz", "zip", "zip deflated"]
+_PIPE_KINDS = ["gz", "tar", "tar.gz"]
 
 
 @pytest.mark.parametrize("error", [TransientSourceError, BlockingIOError])
@@ -824,51 +814,26 @@ _LAYERS: dict[
         lambda: _member_of_pass(_layer_tar("w"), pipe=True),
         [lambda s: [s.read(3_000) for _ in range(6)]],
     ),
-    "ZIP on a pipe": (
-        zip_forward_reader,
-        lambda: _member_of_pass(_layer_zip(), pipe=True),
-        [lambda s: (s.read(9_000), s.read(20))],
-    ),
-    "deflated ZIP on a pipe": (
-        zip_forward_reader,
-        lambda: _member_of_pass(_layer_zip(zipfile.ZIP_DEFLATED), pipe=True),
-        [lambda s: (s.read(9_000), s.read(20)), lambda s: s.read()],
-    ),
     # The ratio guard above a member stream that cannot say where it is.
-    "ratio guard of a ZIP on a pipe": (
+    "ratio guard of a gzipped TAR on a pipe": (
         bomb_tracker,
-        lambda: _member_of_pass(_layer_zip(), pipe=True),
+        lambda: _member_of_pass(_layer_tar("w:gz"), pipe=True),
         [lambda s: (s.read(9_000), s.read(20)), lambda s: s.read()],
     ),
-    "ratio guard of a deflated ZIP on a pipe": (
-        bomb_tracker,
-        lambda: _member_of_pass(_layer_zip(zipfile.ZIP_DEFLATED), pipe=True),
-        [lambda s: (s.read(9_000), s.read(20)), lambda s: s.read()],
-    ),
-    "blocking read under the ratio guard of a ZIP on a pipe": (
+    "blocking read under the ratio guard of a gzipped TAR on a pipe": (
         binaryio,
-        lambda: _member_of_pass(_layer_zip(zipfile.ZIP_DEFLATED), pipe=True),
+        lambda: _member_of_pass(_layer_tar("w:gz"), pipe=True),
         [lambda s: (s.read(9_000), s.read(20)), lambda s: s.read()],
     ),
-    "blocking read of a stored ZIP on a pipe": (
+    "blocking read of a TAR on a pipe": (
         binaryio,
-        lambda: _member_of_pass(_layer_zip(), pipe=True),
+        lambda: _member_of_pass(_layer_tar("w"), pipe=True),
         [lambda s: (s.read(9_000), s.read(20)), lambda s: s.read()],
     ),
-    # The layers under the ZIP pipe reader cannot ask the pipe again either.
-    "walk under a ZIP on a pipe": (
-        zip_local_walk,
-        lambda: _member_of_pass(_layer_zip(), pipe=True),
-        [lambda s: (s.read(9_000), s.read(20)), lambda s: s.read()],
-    ),
-    "walk under a deflated ZIP on a pipe": (
-        zip_local_walk,
-        lambda: _member_of_pass(_layer_zip(zipfile.ZIP_DEFLATED), pipe=True),
-        [lambda s: (s.read(9_000), s.read(20)), lambda s: s.read()],
-    ),
-    "byte count under a deflated ZIP on a pipe": (
+    # The layers under a pipe's walk cannot ask the pipe again either.
+    "byte count under a gzipped TAR on a pipe": (
         counting,
-        lambda: _member_of_pass(_layer_zip(zipfile.ZIP_DEFLATED), pipe=True),
+        lambda: _member_of_pass(_layer_tar("w:gz"), pipe=True),
         [lambda s: (s.read(9_000), s.read(20)), lambda s: s.read()],
     ),
     "kept ranges of a compressed TAR": (
@@ -917,9 +882,9 @@ _LAYERS: dict[
         ],
     ),
     # A whole read() keeps the chunks it has when a later one raises.
-    "kept chunks of a whole read of a ZIP on a pipe": (
+    "kept chunks of a whole read of a CPIO on a pipe": (
         kept,
-        lambda: _member_of_pass(_layer_zip(), pipe=True),
+        lambda: _member_of_pass(_layer_cpio(), pipe=True),
         [lambda s: s.read()],
     ),
     # The read buffer above a source that seeks: the layers under it lose the bytes
@@ -938,7 +903,15 @@ _LAYERS: dict[
 
 
 @_in_its_own_thread
-@pytest.mark.parametrize("layer", _LAYERS)
+@pytest.mark.parametrize(
+    "layer",
+    [
+        pytest.param(layer, marks=requires("archivey_package_formats"))
+        if "CPIO" in layer
+        else layer
+        for layer in _LAYERS
+    ],
+)
 def test_an_interrupt_on_any_line_of_a_layer_above_the_decoder(layer: str) -> None:
     """Each layer between the decoder and the caller counts the bytes it passed on. An
     interrupt between its read of the layer below and that count must not leave it
@@ -1064,76 +1037,12 @@ def test_an_interrupt_while_the_ratio_check_takes_the_decoder_leaves_close_worki
     """The first read of a member opens its decoder and hands it to the ratio check.
     An interrupt at that hand-over must leave a stream that closes without an error
     and refuses later reads."""
-    with _member_of_pass(_layer_zip(zipfile.ZIP_DEFLATED), pipe=True) as stream:
+    with _member_of_pass(_layer_tar("w:gz"), pipe=True) as stream:
         with _interrupt_in(bomb_tracker, 1), pytest.raises(_Interrupt):
             stream.read(9_000)
         with pytest.raises(ArchiveyUsageError):
             stream.read(1)
         stream.close()
-
-
-@_in_its_own_thread
-@pytest.mark.parametrize("module", [zip_forward_reader, bomb_tracker])
-def test_a_zip_pipe_member_that_refuses_after_an_interrupt_raises_a_usage_error(
-    module: ModuleType,
-) -> None:
-    """member-streams.md, section 3: on a pipe, a read after one that may have taken
-    bytes with it raises ``ArchiveyUsageError``. An interrupt that a layer cannot
-    recover from is such a read, whichever layer refuses."""
-    refused = 0
-    for line in range(1, 100_000):
-        raw = _layer_zip(zipfile.ZIP_DEFLATED)
-        with _member_of_pass(raw, pipe=True) as stream:
-            interrupted = False
-            with _interrupt_in(module, line) as ran:
-                try:
-                    stream.read()
-                except _Interrupt:
-                    interrupted = True
-            if ran[0] < line:
-                break
-            if not interrupted:
-                continue
-            try:
-                stream.read()
-            except ArchiveyUsageError:
-                refused += 1
-    assert refused, "no line of the module made the member refuse"
-
-
-@_in_its_own_thread
-@pytest.mark.parametrize("method", [zipfile.ZIP_STORED, zipfile.ZIP_DEFLATED])
-def test_a_zip_pipe_member_reads_on_after_an_interrupt_in_its_own_reader(
-    method: int,
-) -> None:
-    """The ZIP pipe reader keeps the chunk an interrupt stopped it from counting, so
-    the next read goes on from ``tell()``. The ratio check above it must not refuse
-    for it: an interrupt raised inside the member's own read gave that check no
-    bytes to lose. Only the lines of the end check, and of the read under the
-    decoder, give the member up."""
-    read_on = refused = 0
-    for line in range(1, 100_000):
-        with _member_of_pass(_layer_zip(method), pipe=True) as stream:
-            interrupted = False
-            with _interrupt_in(zip_forward_reader, line) as ran:
-                try:
-                    stream.read(9_000)
-                    stream.read(20)
-                except _Interrupt:
-                    interrupted = True
-            if ran[0] < line:
-                break
-            if not interrupted:
-                continue
-            at = stream.tell()
-            try:
-                rest = stream.read()
-            except ArchiveyUsageError:
-                refused += 1
-                continue
-            assert rest == _LAYER_DATA[at:], f"line {line}: wrong bytes from {at}"
-            read_on += 1
-    assert read_on > 4 * refused > 0, (read_on, refused)
 
 
 def _layer_cpio() -> bytes:
@@ -1175,6 +1084,18 @@ _PASS_ARCHIVES: dict[str, Any] = {
     "ar": _layer_ar,
     "cpio.gz": lambda: gzip.compress(_layer_cpio()),
 }
+# A ZIP is not read from a pipe: its pass reads the directory at the end of a file.
+_PASS_CASES = [
+    pytest.param(
+        kind,
+        pipe,
+        marks=_PACKAGE_FORMATS if kind.startswith(("cpio", "ar")) else (),
+        id=f"{kind}-{'pipe' if pipe else 'file'}",
+    )
+    for kind in _PASS_ARCHIVES
+    for pipe in (True, False)
+    if not (pipe and kind.startswith("zip"))
+]
 _ARCHIVEY_ROOT = os.path.dirname(os.path.abspath(archivey.__file__))
 
 
@@ -1208,16 +1129,7 @@ def _interrupt_anywhere(line: int) -> Iterator[tuple[list[int], list[str]]]:
 
 
 @_in_its_own_thread
-@pytest.mark.parametrize("pipe", [True, False], ids=["pipe", "file"])
-@pytest.mark.parametrize(
-    "kind",
-    [
-        pytest.param(kind, marks=_PACKAGE_FORMATS)
-        if kind.startswith(("cpio", "ar"))
-        else kind
-        for kind in _PASS_ARCHIVES
-    ],
-)
+@pytest.mark.parametrize(("kind", "pipe"), _PASS_CASES)
 def test_an_interrupt_on_any_line_under_a_pass_member_never_gives_a_wrong_answer(
     kind: str, pipe: bool
 ) -> None:
@@ -1279,16 +1191,7 @@ def test_an_interrupt_on_any_line_under_a_pass_member_never_gives_a_wrong_answer
     assert refused > 20, (read_on, refused)
 
 
-@pytest.mark.parametrize("pipe", [True, False], ids=["pipe", "file"])
-@pytest.mark.parametrize(
-    "kind",
-    [
-        pytest.param(kind, marks=_PACKAGE_FORMATS)
-        if kind.startswith(("cpio", "ar"))
-        else kind
-        for kind in _PASS_ARCHIVES
-    ],
-)
+@pytest.mark.parametrize(("kind", "pipe"), _PASS_CASES)
 def test_a_callers_interrupt_from_its_callback_holds_under_a_pass_member(
     kind: str, pipe: bool, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -1351,43 +1254,6 @@ def test_a_callers_interrupt_from_its_callback_holds_under_a_pass_member(
     assert stopped
 
 
-class _Reads:
-    def __init__(self, on_read: Callable[[], bytes]) -> None:
-        self._on_read = on_read
-
-    def read(self, n: int = -1, /) -> bytes:
-        return self._on_read()
-
-
-def _as_a_handler_raises(signum: int, frame: object) -> None:
-    raise _Interrupt
-
-
-def test_an_interrupt_is_placed_inside_the_call_or_on_the_callers_line() -> None:
-    """``raised_in_call_of`` tells an interrupt raised while the stream's own method
-    ran, which gave the caller no bytes, from one on the caller's own line. A signal
-    handler written in Python adds a frame on that line, and is not the call."""
-
-    def raises() -> bytes:
-        raise _Interrupt
-
-    inside = _Reads(raises)
-    deeper = _Reads(lambda: inside.read())
-    for stream, expected in ((inside, True), (deeper, True)):
-        try:
-            stream.read()
-        except _Interrupt as e:
-            assert raised_in_call_of(e, stream) is expected
-    try:
-        raise _Interrupt
-    except _Interrupt as e:
-        assert not raised_in_call_of(e, inside)
-    try:
-        _as_a_handler_raises(2, None)
-    except _Interrupt as e:
-        assert not raised_in_call_of(e, inside)
-
-
 @_in_its_own_thread
 def test_an_interrupt_while_a_member_opens_is_not_blamed_on_another_caller() -> None:
     """The first read of a member opens its decoder. An interrupt on any line of
@@ -1396,7 +1262,7 @@ def test_an_interrupt_while_a_member_opens_is_not_blamed_on_another_caller() -> 
     it" is never the reason."""
     refused = 0
     for line in range(1, 100_000):
-        raw = _layer_zip(zipfile.ZIP_DEFLATED)
+        raw = _layer_tar("w:gz")
         with _member_of_pass(raw, pipe=True) as stream:
             interrupted = False
             with _interrupt_in(archive_stream, line) as ran:

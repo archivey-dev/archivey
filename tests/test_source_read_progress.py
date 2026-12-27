@@ -17,11 +17,10 @@ from typing import Any, BinaryIO, cast
 import pytest
 
 from archivey import ArchiveyConfig, CorruptionError, open_archive, open_stream
-from archivey.config import RarOptions, SpoolLimits
 from archivey.internal.read_progress import LOCAL_REPORT_STEP, SourceReadReporter
 from archivey.types import SourceProgress
 from tests.caller_stop_util import raises_carried
-from tests.conftest import requires, requires_unrar_cli
+from tests.conftest import requires
 
 _RAR_FIXTURES = Path(__file__).parent / "fixtures" / "rar"
 
@@ -71,17 +70,25 @@ def test_local_archive_reports_its_reads(tmp_path: Path) -> None:
     assert seen.calls[-1].bytes_read >= 3 * LOCAL_REPORT_STEP
 
 
+def _tar_of(payload: bytes) -> bytes:
+    """A TAR of one member, ``x.bin``, which a source that cannot seek can hold."""
+    out = io.BytesIO()
+    with tarfile.open(fileobj=out, mode="w") as tar:
+        info = tarfile.TarInfo("x.bin")
+        info.size = len(payload)
+        tar.addfile(info, io.BytesIO(payload))
+    return out.getvalue()
+
+
 def test_a_nested_reader_reports_at_its_nest_level(tmp_path: Path) -> None:
-    inner = io.BytesIO()
-    with zipfile.ZipFile(inner, "w") as zf:
-        zf.writestr("x.bin", os.urandom(2 * LOCAL_REPORT_STEP))
+    inner = _tar_of(os.urandom(2 * LOCAL_REPORT_STEP))
     path = tmp_path / "outer.zip"
     with zipfile.ZipFile(path, "w", compression=zipfile.ZIP_STORED) as zf:
-        zf.writestr("inner.zip", inner.getvalue())
+        zf.writestr("inner.tar", inner)
     seen = _Recorder()
     with (
         open_archive(path, on_source_read=seen) as outer,
-        outer.open("inner.zip") as member,
+        outer.open("inner.tar") as member,
     ):
         before = len(seen.calls)
         with (
@@ -101,23 +108,21 @@ def test_a_nested_reader_reports_at_its_nest_level(tmp_path: Path) -> None:
 
 
 def test_a_nested_reader_reports_the_member_size(tmp_path: Path) -> None:
-    inner = io.BytesIO()
-    with zipfile.ZipFile(inner, "w") as zf:
-        zf.writestr("x.bin", os.urandom(2 * LOCAL_REPORT_STEP))
+    inner = _tar_of(os.urandom(2 * LOCAL_REPORT_STEP))
     path = tmp_path / "outer.zip"
     with zipfile.ZipFile(path, "w", compression=zipfile.ZIP_STORED) as zf:
-        zf.writestr("inner.zip", inner.getvalue())
+        zf.writestr("inner.tar", inner)
     seen = _Recorder()
     with (
         open_archive(path, on_source_read=seen, seekable_members=True) as outer,
-        outer.open("inner.zip") as member,
+        outer.open("inner.tar") as member,
         open_archive(member, parent=outer) as nested,
     ):
         nested.read("x.bin")
     # The member's size is known, so a caller can draw a bar for the nested archive.
     nested_calls = [c for c in seen.calls if c.nest_level == 1]
     assert nested_calls
-    assert all(c.size == len(inner.getvalue()) for c in nested_calls)
+    assert all(c.size == len(inner) for c in nested_calls)
 
 
 class _HintedPipe(io.RawIOBase):
@@ -174,16 +179,14 @@ def test_a_size_hint_is_reported_but_does_not_set_the_report_step(
 
 
 def test_a_nested_reader_with_its_own_callback_reports_there(tmp_path: Path) -> None:
-    inner = io.BytesIO()
-    with zipfile.ZipFile(inner, "w") as zf:
-        zf.writestr("x.bin", os.urandom(2 * LOCAL_REPORT_STEP))
+    inner = _tar_of(os.urandom(2 * LOCAL_REPORT_STEP))
     path = tmp_path / "outer.zip"
     with zipfile.ZipFile(path, "w", compression=zipfile.ZIP_STORED) as zf:
-        zf.writestr("inner.zip", inner.getvalue())
+        zf.writestr("inner.tar", inner)
     outer_seen, inner_seen = _Recorder(), _Recorder()
     with (
         open_archive(path, on_source_read=outer_seen) as outer,
-        outer.open("inner.zip") as member,
+        outer.open("inner.tar") as member,
         open_archive(
             member, parent=outer, on_source_read=inner_seen, pipe=True
         ) as nested,
@@ -461,10 +464,7 @@ class _Pipe(io.RawIOBase):
 
 @pytest.mark.parametrize("size", [100, 2 * LOCAL_REPORT_STEP + 1000])
 def test_a_pipe_reports_its_last_bytes(size: int) -> None:
-    buf = io.BytesIO()
-    with zipfile.ZipFile(buf, "w") as zf:
-        zf.writestr("x.bin", os.urandom(size))
-    data = buf.getvalue()
+    data = _tar_of(os.urandom(size))
     seen = _Recorder()
     with (
         open_archive(_Pipe(data), on_source_read=seen, pipe=True) as reader,
@@ -1054,40 +1054,6 @@ def test_a_stop_on_the_read_of_the_last_bytes_holds_on_the_next_read(
                     stream.read()
         stopped += 1
     assert stopped
-
-
-@requires_unrar_cli()
-def test_a_rar_from_a_pipe_reports_what_the_feeder_thread_read() -> None:
-    # The forward pass: a RAR from a pipe, under a spool limit smaller than the
-    # archive, goes to unrar as rolling volumes that archivey's own thread writes
-    # from the pipe. Its reports reach the caller on reads of unrar's output.
-    from archivey.internal.backends.rar.unrar import unrar_reads_rolling_volumes
-
-    if not unrar_reads_rolling_volumes():
-        pytest.skip("this unrar is older than the one rolling volumes were measured on")
-    data = (_RAR_FIXTURES / "encryption_large__rar4.rar").read_bytes()
-    seen = _Recorder()
-    config = ArchiveyConfig(
-        spool_limits=SpoolLimits(max_bytes=40_000),
-        format_options=[RarOptions(decompressor="unrar")],
-    )
-    with (
-        open_archive(
-            _Pipe(data),
-            config=config,
-            on_source_read=seen,
-            pipe=True,
-            password="password",
-        ) as reader,
-        reader.stream_members() as members,
-    ):
-        for _, stream in members:
-            if stream is not None:
-                while stream.read(1 << 12):
-                    pass
-    assert seen.calls
-    assert seen.threads == {threading.get_ident()}
-    assert seen.calls[-1].bytes_read == len(data)
 
 
 def test_step_zero_reports_every_read_as_a_range(tmp_path: Path) -> None:
