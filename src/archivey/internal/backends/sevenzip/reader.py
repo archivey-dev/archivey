@@ -1172,6 +1172,8 @@ class _FoldersAhead:
         self._room = room
         self._entered = -1  # The folder the pass is in.
         self._segments: dict[int, list[AheadUnit] | None] = {}
+        self._ends: dict[int, int] | None = None
+        self._ends_known = False
         self._ahead = DecodeAhead(self._units(), threads)
 
     def _folder(self, index: int) -> list[AheadUnit] | None:
@@ -1197,10 +1199,8 @@ class _FoldersAhead:
             self._ahead.drain()
 
     def _units(self) -> Iterator[AheadUnit | None]:
-        ends = self._wanted_ends()
         for index in range(len(self._reader._archive.folders)):
-            left = None if ends is None else ends.get(index, 0)
-            if left is not None and left <= 0:
+            if self._wanted_end(index) == 0:
                 continue
             if self._decodes_alone(index):
                 # Nothing after it is decoded before the pass is past it.
@@ -1208,18 +1208,35 @@ class _FoldersAhead:
                     yield None
                 continue
             # A pass reads folders in order, so the units of one before it are gone.
-            if left is None:
-                yield from self._folder(index) or ()
-                continue
-            for unit in self._folder(index) or ():
-                yield unit if left >= unit.size else replace(unit, read_whole=False)
-                left -= unit.size
-                if left <= 0:
-                    break
+            yield from self._read_whole(index)
+
+    def _read_whole(self, index: int) -> list[AheadUnit]:
+        """The units of the folder that the pass reads to their end. The one it leaves
+        part-way is decoded without threads: an error of the source past the bytes the
+        pass needs is not the caller's, and a failed read does not say which byte of it
+        failed."""
+        units = self._folder(index) or []
+        left = self._wanted_end(index)
+        if left is None:
+            return units
+        whole: list[AheadUnit] = []
+        for unit in units:
+            left -= unit.size
+            if left < 0:
+                break
+            whole.append(unit)
+        return whole
+
+    def _wanted_end(self, index: int) -> int | None:
+        """Where the last member the pass reads of the folder ends, 0 if it reads none;
+        ``None`` when the pass cannot say up front which it reads."""
+        if not self._ends_known:
+            self._ends = self._wanted_ends()
+            self._ends_known = True
+        return None if self._ends is None else self._ends.get(index, 0)
 
     def _wanted_ends(self) -> dict[int, int] | None:
-        """Where the last member the pass reads ends in each folder that has one;
-        ``None`` when the pass cannot say up front which it reads."""
+        """:meth:`_wanted_end` of each folder that has one."""
         if self._copies.wanted is None:
             return None
         ends: dict[int, int] = {}
@@ -1243,8 +1260,9 @@ class _FoldersAhead:
 
     def over(self, index: int, serial: BinaryIO, source: SerialSource) -> BinaryIO:
         """``serial``, the folder's decode without threads of ``source``, read ahead."""
-        keys = [unit.key for unit in self._folder(index) or ()]
-        return AheadStream(self._ahead, keys, serial, source)
+        keys = [unit.key for unit in self._read_whole(index)]
+        all_ahead = len(keys) == len(self._folder(index) or ())
+        return AheadStream(self._ahead, keys, serial, source, all_ahead=all_ahead)
 
     def close(self) -> None:
         self._ahead.close()

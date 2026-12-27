@@ -98,8 +98,8 @@ class InflateAhead:
 @dataclass(frozen=True)
 class AheadUnit:
     """One unit: ``packed_size`` bytes of ``open_packed()``, then ``tail``, decode to
-    exactly ``size`` bytes. ``key`` names it to :meth:`DecodeAhead.read`.
-    ``read_whole`` is false for one that the pass is known to leave part-way.
+    exactly ``size`` bytes. ``key`` names it to :meth:`DecodeAhead.read`. One that the
+    pass is known to leave part-way is not a unit.
     ``packed_start`` is where its packed bytes start in what the decoder without threads
     reads (:class:`SerialSource`)."""
 
@@ -109,7 +109,6 @@ class AheadUnit:
     size: int
     new_decompressor: Callable[[], AheadDecompressor]
     tail: bytes = b""
-    read_whole: bool = True
     packed_start: int = 0
 
 
@@ -134,7 +133,6 @@ class _Active:
     failed: bool = False
     source_error: Exception | None = None  # What the read after ``packed`` raised.
     dropped: bool = False
-    read: bool = False
 
 
 class DecodeAhead:
@@ -178,7 +176,6 @@ class DecodeAhead:
         error of the source is raised as itself, once, and is that failure.
         """
         head = self._reach(key)
-        head.read = True
         self._open_more()
         while True:
             self._feed()
@@ -258,9 +255,7 @@ class DecodeAhead:
         """The pass is done with the first unit of the window, read or not."""
         with self._ready:
             passed = self._window.popleft()
-            finished = (passed.done and not passed.out) or (
-                passed.read and not passed.unit.read_whole
-            )
+            finished = passed.done and not passed.out
             self._drop(passed)
         self._release(passed)
         self._size = min(self._full_window, self._size * 2) if finished else 1
@@ -511,6 +506,7 @@ class AheadStream(ReadOnlyIOStream):
     ``serial`` decodes the same bytes without threads. It is opened with the stream, so
     that everything an open checks or raises is done there, and it is read only once a
     unit fails: from the position reached, to the end. Owned, and closed here.
+    ``all_ahead`` is false when it has more bytes than the units: those come from it.
     ``source`` is what it reads, where the errors kept for units go then.
 
     ``read(n)`` is full-count, as ``ArchiveStream`` requires of its inner stream. A read
@@ -523,12 +519,15 @@ class AheadStream(ReadOnlyIOStream):
         keys: Iterable[object],
         serial: BinaryIO,
         source: SerialSource | None = None,
+        *,
+        all_ahead: bool = True,
     ) -> None:
         super().__init__()
         self._serial = serial
         self._source = source
         self._ahead = ahead
         self._keys = deque(keys)
+        self._all_ahead = all_ahead
         self._on_serial = False
         self._position = 0  # Of the next byte not read from a unit or ``serial``.
         self._skipped = 0  # Bytes read from ``serial`` to reach ``_position``.
@@ -570,6 +569,8 @@ class AheadStream(ReadOnlyIOStream):
             if data:
                 return data
             self._keys.popleft()
+        if not self._on_serial and not self._all_ahead:
+            self._go_serial()
         return self._serial.read(n) if self._on_serial else b""
 
     def _go_serial(self) -> None:
