@@ -631,7 +631,9 @@ def zip_general_path(monkeypatch: pytest.MonkeyPatch) -> None:
     open (``ZipReader._speculative_small_member``).
     For tests that inject faults into, or count, what that layer builds."""
     from archivey.internal.backends.zip import reader as zip_reader
+    from archivey.internal.base_reader import BaseArchiveReader
 
+    monkeypatch.setattr(BaseArchiveReader, "_SMALL_MEMBER_SIZE", -1)
     monkeypatch.setattr(zip_reader, "SMALL_MEMBER_MAX", -1)
 
 
