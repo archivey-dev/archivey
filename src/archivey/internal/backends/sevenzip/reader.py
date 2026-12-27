@@ -1142,10 +1142,16 @@ _AHEAD_DOUBTS = (ArchiveyError, OSError, ValueError)
 
 def _ahead_dictionary(folder: SevenZipFolder) -> int | None:
     """The dictionary size of a folder that threads may decode ahead: one plain LZMA2
-    stream, large enough to gain from it. ``None`` for any other."""
-    if folder_unpack_size(folder) < MIN_UNIT_SIZE or not is_plain_lzma2(folder):
+    stream, large enough to gain from it. ``None`` for any other, and for one whose
+    coder properties are damaged: its own open raises that, if the pass reads it."""
+    if folder_unpack_size(folder) < MIN_UNIT_SIZE:
         return None
-    return plain_lzma2_filters(folder)[0]["dict_size"]
+    try:
+        if not is_plain_lzma2(folder):
+            return None
+        return plain_lzma2_filters(folder)[0]["dict_size"]
+    except ArchiveyError:
+        return None
 
 
 class _FoldersAhead:

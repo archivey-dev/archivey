@@ -1322,8 +1322,9 @@ class ArchiveyConfig:
     and about 2 MiB of compressed data; the threads' LZMA dictionaries together stay
     within :attr:`DecoderLimits.max_decoder_memory`, with fewer threads if need be.
     Members left out with ``members=`` are not decoded ahead: a predicate is then asked
-    about every member at the start of ``stream_members()``. A member skipped in the
-    caller's loop may have been decoded already.
+    about every member at the start of ``stream_members()``. In a 7z with links whose
+    targets are not read yet it is asked as each member comes, and a member it leaves
+    out may have been decoded already, as one skipped in the caller's loop may.
 
     It is ignored for other data, for a pipe or another source that cannot seek or whose
     size is unknown, for archives read from a remote file or from inside another

@@ -117,8 +117,9 @@ members, pipes, remote files and archives inside another archive. A ZIP opened w
 `seekable_members=True` or `use_rapidgzip="on"` doesn't use the threads either. They need up to
 about 128 MiB more memory, plus one more decompressor and about 2 MiB for each thread. If you only
 want some of the members, choose them with `members=`, as names or a function: archivey then
-decompresses only those ahead, and calls the function for all of them before the pass starts. A
-member you skip inside your loop may have been decompressed for nothing.
+decompresses only those ahead, and calls the function for all of them before the pass starts. In a
+7z with symlinks, archivey calls the function as it reaches each member instead, unless you
+called `members()` first. A member you skip inside your loop may have been decompressed for nothing.
 
 ### Members that aren't final
 
