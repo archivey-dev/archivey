@@ -984,10 +984,17 @@ class MemberVerifier:
         """
         assert self._expected_size is not None
         chunks: list[bytes] = []
+        start = self._pos
+        piece = b""
+        count = 0
         try:
             while self._pos < self._expected_size:
                 remaining = self._expected_size - self._pos
                 want = min(_SIZED_DRAIN_CHUNK, remaining)
+                # Cleared, then the count taken, before the read: the handler below
+                # tells a piece that was read and not collected by these two.
+                piece = b""
+                count = len(chunks)
                 # An error from the inner propagates as itself: the translator above
                 # this verifier classifies it, as on the bounded path in read().
                 # Relabelling every raw error as TruncatedError here would make a
@@ -996,21 +1003,52 @@ class MemberVerifier:
                 piece = inner.read(want)
                 if not piece:
                     break
-                self._record_read(piece)
                 chunks.append(piece)
+                self._record_read(piece)
             # EOF verdict in this complete-stream call — raise withholds the body.
             if not self._concluded:
                 self._conclude(inner)
+            # Inside the ``try``: an interrupt here would lose the whole read.
+            return b"".join(chunks)
         except BaseException as exc:
             # The raise withholds these bytes. A verdict on them withholds them for
             # good; any other error keeps them for the retry (``_Owed.held``). Either
             # way its traceback keeps this frame alive for as long as the caller keeps
             # the error: let the list and the last piece go.
-            self._hold_unless_verdict(exc, b"".join(chunks))
+            taken = self._taken_through_interrupt(start, chunks, piece, count)
             chunks.clear()
             piece = b""
+            self._hold_unless_verdict(exc, taken)
+            del taken
             raise
-        return b"".join(chunks)
+
+    def _taken_through_interrupt(
+        self, start: int, chunks: list[bytes], piece: bytes, count: int
+    ) -> bytes:
+        """Every byte a loop of reads took from the inner since the position was
+        ``start``, recorded: what the raise that stopped the loop withholds.
+
+        An interrupt (Ctrl-C) can stop the loop after the inner gave ``piece`` and
+        before it was collected in ``chunks``, or after it was collected and before
+        it was recorded. The bytes held for the retry must be all that the inner
+        gave, or the retry returns bytes from another place, with a digest that
+        passes (the hashers saw every piece), or calls sound data short. ``count``
+        is the length of ``chunks`` taken before the read, with ``piece`` cleared
+        before that: a piece and a list still that long is a piece not collected.
+        ``_pos`` moves in one store (``_record_read``), so it says whether the last
+        piece was recorded.
+        """
+        if piece and len(chunks) == count:
+            chunks.append(piece)
+        taken = b"".join(chunks)
+        end = start + len(taken)
+        if self._pos < end:
+            self._record_read(taken[self._pos - start :])
+        else:
+            # Recorded, perhaps stopped between the lines of the record.
+            self._furthest_read_pos = max(self._furthest_read_pos, end)
+            self._hash_span(start, taken)
+        return taken
 
     def _read_toward_kept_verdict(
         self, inner: BinaryIO, n: int, kept: KeptError
@@ -1158,9 +1196,14 @@ class MemberVerifier:
                 # is a header's word, not a size to hand to one read.
                 pieces: list[bytes] = []
                 end = self._expected_size
-                at = self._pos
+                start = at = self._pos
+                piece = b""
+                count = 0
                 try:
                     while at < end:
+                        # As ``_read_sized_all`` tells a piece not collected.
+                        piece = b""
+                        count = len(pieces)
                         piece = inner.read(min(_SIZED_DRAIN_CHUNK, end - at))
                         if not piece:
                             break
@@ -1168,9 +1211,9 @@ class MemberVerifier:
                         at += len(piece)
                 except BaseException as exc:
                     # As ``_read_sized_all``: the steps already read are the retry's.
-                    taken = b"".join(pieces)
+                    taken = self._taken_through_interrupt(start, pieces, piece, count)
                     pieces.clear()
-                    self._record_read(taken)
+                    piece = b""
                     self._hold_unless_verdict(exc, taken)
                     del taken
                     raise
@@ -1184,16 +1227,23 @@ class MemberVerifier:
                 except BaseException:
                     del data  # withheld: the raise's traceback must not pin it
                     raise
-            if data:
-                self._record_read(data)
-            if not self._concluded:
-                try:
+            before = self._pos
+            try:
+                if data:
+                    self._record_read(data)
+                if not self._concluded:
                     self._conclude(inner)
-                except BaseException as exc:
-                    self._hold_unless_verdict(exc, data)
-                    del data  # withheld: the kept traceback must not pin it
-                    raise
-            return data
+                # Inside the ``try``: an interrupt here would lose the whole read.
+                return data
+            except BaseException as exc:
+                # Recorded here when an interrupt stopped the record above.
+                taken = self._taken_through_interrupt(
+                    before, [data] if data else [], b"", 0
+                )
+                del data  # withheld: the kept traceback must not pin it
+                self._hold_unless_verdict(exc, taken)
+                del taken
+                raise
 
         # Bounded full-count read.
         if self._concluded:

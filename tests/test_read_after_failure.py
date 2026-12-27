@@ -1324,6 +1324,139 @@ def test_an_interrupt_in_a_verifier_over_a_stream_that_cannot_tell(sized: bool) 
     assert refused, "no line of the read made the stream refuse"
 
 
+_WHOLE_READ_STEP = 4096
+# Three steps of a whole read and a short last one.
+_WHOLE_READ_DATA = random.Random(88).randbytes(3 * _WHOLE_READ_STEP + 100)
+
+
+def _verifier_over(source: type, *, sized: bool) -> BinaryIO:
+    data = _WHOLE_READ_DATA
+    return verify.VerifyingStream(
+        cast("BinaryIO", source(data)),
+        {"sha256": hashlib.sha256(data).digest()},
+        expected_size=len(data) if sized else None,
+    )
+
+
+@contextmanager
+def _zip_member_opened(method: int) -> Iterator[BinaryIO]:
+    out = io.BytesIO()
+    with zipfile.ZipFile(out, "w", method) as archive:
+        archive.writestr("m", _WHOLE_READ_DATA)
+    with (
+        open_archive(io.BytesIO(out.getvalue()), config=_NO_ACCELERATOR) as reader,
+        reader.open("m") as stream,
+    ):
+        yield stream
+
+
+_WHOLE_READS: dict[str, Callable[[], contextlib.AbstractContextManager[BinaryIO]]] = {
+    "verifier over a pipe, sized": lambda: contextlib.closing(
+        _verifier_over(_LayerPipe, sized=True)
+    ),
+    "verifier over a pipe, unsized": lambda: contextlib.closing(
+        _verifier_over(_LayerPipe, sized=False)
+    ),
+    "verifier over a file, sized": lambda: contextlib.closing(
+        _verifier_over(io.BytesIO, sized=True)
+    ),
+    "verifier over a file, unsized": lambda: contextlib.closing(
+        _verifier_over(io.BytesIO, sized=False)
+    ),
+    "stored ZIP member": lambda: _zip_member_opened(zipfile.ZIP_STORED),
+    "deflated ZIP member": lambda: _zip_member_opened(zipfile.ZIP_DEFLATED),
+}
+
+
+@_in_its_own_thread
+@pytest.mark.parametrize("kind", _WHOLE_READS)
+def test_an_interrupt_in_a_whole_read_of_several_steps_keeps_every_piece(
+    kind: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A whole ``read()`` of a sized member takes the data in steps and collects the
+    pieces. An interrupt between "take a piece" and "collect it", or between "collect"
+    and "count", must not leave the bytes held for the retry short of what the stream
+    below gave: the next read returns the bytes at ``tell()``, or the whole data
+    where the stream cannot say where it stands, or raises ``ArchiveyUsageError``. It
+    never gives a length verdict on sound data, and never returns bytes from another
+    place with a digest that passes."""
+    monkeypatch.setattr(verify, "_SIZED_DRAIN_CHUNK", _WHOLE_READ_STEP)
+    data = _WHOLE_READ_DATA
+    wrong: list[str] = []
+    read_on = 0
+    for line in range(1, 100_000):
+        with _WHOLE_READS[kind]() as stream:
+            interrupted = False
+            with _interrupt_in(verify, line) as ran:
+                try:
+                    stream.read()
+                except _Interrupt:
+                    interrupted = True
+            if ran[0] < line:
+                break
+            if not interrupted:
+                continue
+            try:
+                at = stream.tell()
+            except (OSError, ValueError):
+                at = 0  # the interrupted read returned nothing
+            try:
+                rest = stream.read()
+            except ArchiveyUsageError:
+                continue
+            except ArchiveyError as e:
+                wrong.append(f"line {line}: {type(e).__name__}: {e}")
+                continue
+            if rest != data[at:]:
+                wrong.append(f"line {line}: {len(rest)} bytes that are not data[{at}:]")
+            read_on += 1
+    assert not wrong, wrong
+    assert read_on > 20, read_on
+
+
+@_in_its_own_thread
+def test_an_interrupt_in_a_whole_read_after_an_over_run_keeps_every_piece(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """After an over-run verdict and a seek, a whole ``read()`` takes the bytes up to
+    the declared size in steps (and raises the verdict again at the end). An
+    interrupt between two of its lines must leave the next read returning the bytes
+    at ``tell()``."""
+    monkeypatch.setattr(verify, "_SIZED_DRAIN_CHUNK", _WHOLE_READ_STEP)
+    data = _WHOLE_READ_DATA
+    wrong: list[str] = []
+    read_on = 0
+    for line in range(1, 100_000):
+        stream = verify.VerifyingStream(
+            io.BytesIO(data + b"x" * 500), {}, expected_size=len(data)
+        )
+        with pytest.raises(CorruptionError):
+            stream.read()
+        stream.seek(10)
+        interrupted = False
+        with _interrupt_in(verify, line) as ran:
+            try:
+                stream.read()
+            except _Interrupt:
+                interrupted = True
+            except CorruptionError:
+                pass  # the verdict again, at the end
+        if ran[0] < line:
+            break
+        if not interrupted:
+            continue
+        try:
+            at = stream.tell()
+            rest = stream.read(2_000)
+        except (ArchiveyUsageError, CorruptionError):
+            continue
+        if rest != data[at : at + 2_000]:
+            wrong.append(f"line {line}: {len(rest)} bytes that are not data[{at}:]")
+        read_on += 1
+    assert not wrong, wrong
+    assert read_on > 20, read_on
+
+
 @_in_its_own_thread
 @pytest.mark.parametrize(
     "opened",

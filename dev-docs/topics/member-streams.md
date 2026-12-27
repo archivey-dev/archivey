@@ -167,7 +167,9 @@ pipe), when the interrupt landed on a line of the check itself. An interrupt rai
 inside that member stream's own read gave the check no bytes, so the stream below
 answers for it. The member's verifier follows the stream below by asking where it
 stands; over one that cannot say, an interrupt during a read makes every later read
-raise `ArchiveyUsageError` until a seek places the stream.
+raise `ArchiveyUsageError` until a seek places the stream. A whole `read()` that takes
+the data in steps does not need to ask: it keeps every piece the stream below gave,
+also the one in flight when the interrupt landed, and the next read returns them first.
 
 None of these refusals answers for a stop of the caller's own. An exception that the
 caller's `on_source_read` callback raises is kept by the layer it passed through and
