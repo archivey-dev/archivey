@@ -26,7 +26,8 @@ import io
 import random
 import zlib
 from collections.abc import Callable
-from typing import BinaryIO
+from pathlib import Path
+from typing import BinaryIO, cast
 
 import pytest
 
@@ -36,6 +37,7 @@ from archivey.diagnostics import DiagnosticCode
 from archivey.exceptions import CorruptionError, TruncatedError
 from archivey.internal.config import AcceleratorMode, StreamConfig
 from archivey.internal.streams import codecs
+from archivey.internal.streams.archive_stream import ArchiveStreamImpl
 from archivey.internal.streams.codecs import (
     Codec,
     open_codec_stream,
@@ -46,6 +48,10 @@ from archivey.internal.streams.codecs.rapidgzip_child import (
 from archivey.internal.streams.codecs.rapidgzip_select import (
     _deflate_family_uses_accelerator,
     _translate_rapidgzip,
+)
+from archivey.internal.streams.streamtools.binaryio import (
+    hold_output,
+    read_held_to_end,
 )
 from archivey.types import ArchiveFormat
 from tests.conftest import requires
@@ -1008,21 +1014,67 @@ def test_a_forged_trailer_after_several_zlib_streams_reads_the_first(
 
 
 @requires("rapidgzip")
-def test_a_second_zlib_stream_is_reported_as_trailing_data(tmp_path) -> None:
+@pytest.mark.parametrize(
+    "limits",
+    [
+        pytest.param(DecoderLimits(max_ratio=None), id="no-ratio"),
+        # The ratio check turns the whole read into bounded reads of the decoder.
+        pytest.param(DecoderLimits(), id="defaults"),
+    ],
+)
+@pytest.mark.parametrize("seekable", [False, True], ids=["forward", "seekable"])
+@pytest.mark.parametrize(
+    "first",
+    [
+        pytest.param(b"short", id="one-step"),
+        # The first stream ends inside a later step of the ratio check.
+        pytest.param(bytes(range(256)) * 10_000, id="several-steps"),
+        # It ends where a step does.
+        pytest.param(bytes(range(256)) * 4096, id="at-a-step"),
+    ],
+)
+def test_a_second_zlib_stream_is_reported_as_trailing_data(
+    tmp_path: Path, limits: DecoderLimits, first: bytes, seekable: bool
+) -> None:
     path = tmp_path / "two.zz"
-    path.write_bytes(_two_zlib_streams())
+    path.write_bytes(zlib.compress(first) + zlib.compress(b"second " * 300_000))
     for mode in (_OFF, _ON):
-        # The completing read() this is about. With max_ratio on, the ratio guard
-        # hands the decoder bounded reads, and rapidgzip's bounded reads keep the
-        # second stream's bytes (``_ZlibAdlerCheckStream``); tracked internally.
-        config = ArchiveyConfig(
-            use_rapidgzip=mode, decoder_limits=DecoderLimits(max_ratio=None)
-        )
+        config = ArchiveyConfig(use_rapidgzip=mode, decoder_limits=limits)
         with open_archive(
-            path, format=ArchiveFormat.ZLIB, config=config, seekable_members=True
+            path, format=ArchiveFormat.ZLIB, config=config, seekable_members=seekable
         ) as reader:
-            assert reader.read(reader.members()[0]) == _payload()
+            member = reader.members()[0]
+            assert reader.read(member) == first
             assert reader.diagnostics.counts[DiagnosticCode.ARCHIVE_TRAILING_DATA] == 1
+            with reader.open(member) as stream:
+                # Bounded reads that stay in the first stream do not change the end.
+                assert stream.read(2) == first[:2]
+                assert stream.read() == first[2:]
+                assert stream.tell() == len(first)
+                assert stream.read() == b""
+
+
+@requires("rapidgzip")
+def test_a_held_read_to_the_end_drops_the_steps_past_the_first_zlib_stream() -> None:
+    """The last step of a held read may be unbounded and start past the first stream's
+    end, which lies in a step before it."""
+    _require_the_accelerator_in_use()
+    first = b"first" * 100
+    blob = zlib.compress(first) + zlib.compress(b"second" * 100)
+    with open_codec_stream(Codec.ZLIB, io.BytesIO(blob), config=_config(_ON)) as s:
+        assert s.read(1) == first[:1]
+        inner = cast("ArchiveStreamImpl", s)._inner
+        assert inner is not None
+
+        def steps() -> bytes:
+            start = inner.read(len(first) + 10)
+            assert inner.read() == b""
+            return start
+
+        assert hold_output(inner, True)
+        assert read_held_to_end(inner, steps) == first[1:]
+        assert inner.tell() == len(first)
+        assert inner.read() == b""
 
 
 # --- a cut raw DEFLATE or gzip stream with a declared size -----------------------------

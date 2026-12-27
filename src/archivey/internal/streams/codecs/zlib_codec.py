@@ -168,7 +168,9 @@ class _ZlibAdlerCheckStream(_EndCheckStream):
     ``read()`` returns only the bytes before it, and a seek to the end lands there, as
     with the accelerator off. The cases that reach the end that way are a completing
     ``read()``, which the readers' ``read`` of a whole member uses, and a seek past the
-    frontier. A reader that took the rest in bounded reads already has bytes from past
+    frontier. A layer above that makes a completing ``read()`` in bounded steps, as the
+    ratio check does, says so (:meth:`hold_output`), and gets the same end. A reader
+    that took the rest in bounded reads of its own already has bytes from past
     the first stream when the end shows up, which cannot be taken back; there the decode
     goes on, one zlib stream after another, until it has as many bytes as rapidgzip
     delivered, and that output is accepted. Every decode must succeed and reproduce the
@@ -227,6 +229,9 @@ class _ZlibAdlerCheckStream(_EndCheckStream):
         # The end of the furthest bytes read() has returned. A seek's read-through
         # moves the frontier, not this.
         self._returned = 0
+        # Where the reads whose bytes the layer above holds back started, while they
+        # last (``hold_output``): ``_returned`` stays there.
+        self._held_from: int | None = None
         # Output bytes [0, frontier) are covered by the Adler-32 (1 for the empty string).
         self._sum = _OutputChecksum(zlib.adler32, 1)
         self._checked = False
@@ -252,13 +257,25 @@ class _ZlibAdlerCheckStream(_EndCheckStream):
                 # and this is the end of data. Bytes of this read past that point (a
                 # second zlib stream) are dropped.
                 handover = self._pos - len(tail)
-                del buf[handover - start :]
+                # The end can lie before this read, in the reads held before it.
+                del buf[max(0, handover - start) :]
                 buf += tail
                 data = bytes(buf)
         else:
             data = self._at_end(size, start)
-        self._returned = max(self._returned, start + len(data))
+        if self._held_from is None:
+            self._returned = max(self._returned, start + len(data))
         return data
+
+    def hold_output(self, held: bool) -> bool:
+        if held:
+            self._held_from = self._pos
+        else:
+            # Also after a failed read, whose bytes the holder keeps for a retry: they
+            # count as the caller's then, as before bounded reads of its own.
+            self._held_from = None
+            self._returned = max(self._returned, self._pos)
+        return True
 
     @override
     def seek(self, offset: int, whence: int = io.SEEK_SET, /) -> int:
@@ -353,6 +370,8 @@ class _ZlibAdlerCheckStream(_EndCheckStream):
         except _ZlibStoppedShort:
             return self._hand_to_stdlib(size)
         except _ZlibFirstStreamEnds as first:
+            if self._held_from is not None:
+                start = self._held_from
             self._pos = max(first.end, start)
             return self._hand_to_stdlib(size, at=self._pos)
         except (StreamChecksumError, DataAfterEndError) as exc:

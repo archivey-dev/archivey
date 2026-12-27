@@ -56,6 +56,7 @@ from archivey.internal.streams.resume import ask_seek_resume_offset
 from archivey.internal.streams.streamtools import DelegatingStream
 from archivey.internal.streams.streamtools.binaryio import (
     ask_resume_offset,
+    hold_output,
     read_blocking,
     resolve_seek,
     source_byte_size,
@@ -383,6 +384,17 @@ class KeptRangesStream(DelegatingStream):
         """At least ``need`` bytes unless the member ends first: ``read(n)`` here."""
         del need
         return self.read(n)
+
+    def hold_output(self, held: bool) -> bool:
+        """The decoder's, until this layer keeps bytes: a kept byte could not be taken
+        back at an earlier end."""
+        if self._keeping:
+            return False
+        told = hold_output(self._inner, held)
+        if told and not held and self._inner_pos is not None:
+            # The end may lie before what the reads returned.
+            self._inner_pos = self._inner.tell()
+        return told
 
     def _read_to_end(self) -> bytes:
         start = self._pos
