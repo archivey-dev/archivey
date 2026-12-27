@@ -3804,7 +3804,10 @@ class WrapperStream(ReadStream):
     Your ``read`` follows the rules of :class:`ReadStream`'s, and every read goes
     through it, ``readinto()`` included. ``seek()``, ``tell()`` and ``seekable()``
     go to ``inner``; override them when the bytes you return are not at the same
-    offsets. The wrapper owns ``inner``: closing it closes ``inner``. For a stream
+    offsets. When your ``read`` keeps state (a checksum, a count, a cipher's
+    position), write ``seekable()`` to return ``False``: a seek would show it the
+    same bytes again, and a failed read to the end seeks back by itself on a stream
+    that can. The wrapper owns ``inner``: closing it closes ``inner``. For a stream
     that must stay open, pass one whose ``close()`` leaves it open, as
     :func:`prefixed_stream` returns.
 
@@ -3830,8 +3833,10 @@ class WrapperStream(ReadStream):
     def readinto(self, b: Any, /) -> int:
         self._checkClosed()
         # Straight into the caller's buffer only while ``read`` is this class's own.
-        # A subclass's ``read`` changes or counts the bytes, so it must see them all.
-        if type(self).read is WrapperStream.read:
+        # A subclass's ``read`` changes or counts the bytes, so it must see them all,
+        # and what a failed ``readall()`` kept comes before anything read below.
+        kept = self._kept
+        if type(self).read is WrapperStream.read and (kept is None or not kept.owed):
             n = try_readinto(self.inner, b)
             if n is not None:
                 return n
@@ -3898,7 +3903,8 @@ def read_at_stream(read_at: Callable[[int, int], bytes], size: int) -> BinaryIO:
     of your own over data that is not one run of the archive (a table of extents).
 
     A ``read_at`` that returns fewer bytes than asked is asked again for the rest,
-    and ``b""`` from it ends the read. Nothing is asked for past ``size``. The stream
+    and ``b""`` from it ends the read; more bytes than asked is a fault in ``read_at``
+    and raises. Nothing is asked for past ``size``. The stream
     holds nothing open, so closing it closes nothing else. ``size`` below 0 raises
     ``ValueError``.
     """

@@ -239,6 +239,58 @@ def test_a_wrapper_with_no_read_of_its_own_fills_the_buffer_directly() -> None:
     assert inner.into == 1
 
 
+class _ForwardFailsOnce(io.RawIOBase):
+    """Cannot seek, gives 4 bytes a read, and raises once before the third read."""
+
+    def __init__(self, data: bytes) -> None:
+        super().__init__()
+        self._inner = io.BytesIO(data)
+        self._reads = 0
+
+    def readable(self) -> bool:
+        return True
+
+    def readinto(self, buffer: Any, /) -> int:
+        self._reads += 1
+        if self._reads == 3:
+            raise OSError("transient")
+        data = self._inner.read(min(len(buffer), 4))
+        buffer[: len(data)] = data
+        return len(data)
+
+
+@pytest.mark.parametrize(
+    "retry",
+    [
+        lambda s: s.read(100),
+        lambda s: bytes(b[: s.readinto(b)]) if (b := bytearray(100)) else b"",
+        lambda s: io.BufferedReader(s).read(100),
+    ],
+    ids=["read", "readinto", "buffered"],
+)
+def test_a_plain_wrapper_gives_the_kept_bytes_first_however_it_is_read(
+    retry: Any,
+) -> None:
+    stream = WrapperStream(_ForwardFailsOnce(b"aaaabbbbcccc"))
+    with pytest.raises(OSError, match="transient"):
+        stream.readall()
+    assert retry(stream).startswith(b"aaaabbbb")
+
+
+def test_a_wrapper_that_keeps_state_and_says_it_cannot_seek_sees_each_byte_once() -> (
+    None
+):
+    class Summed(_Counting):
+        def seekable(self) -> bool:
+            return False
+
+    stream = Summed(_FailsOnce(b"abcdefgh", 4))
+    with pytest.raises(OSError, match="transient"):
+        stream.readall()
+    assert stream.readall() == b"abcdefgh"
+    assert stream.count == 8
+
+
 def test_a_wrapper_over_a_stream_that_cannot_seek_cannot_seek() -> None:
     stream = WrapperStream(_Pieces(b"abc"))
     assert not stream.seekable()
@@ -460,6 +512,13 @@ def test_a_read_at_stream_asks_a_short_read_at_again() -> None:
     assert (
         read_at_stream(lambda offset, n: data[offset : offset + n], 20).read() == data
     )
+
+
+def test_a_read_at_stream_refuses_more_bytes_than_it_asked_for() -> None:
+    stream = read_at_stream(lambda offset, n: b"x" * (n + 5), 10)
+    with pytest.raises(binaryio.OverReadError):
+        stream.read(4)
+    assert stream.tell() == 0
 
 
 def test_a_read_at_stream_refuses_a_negative_size() -> None:

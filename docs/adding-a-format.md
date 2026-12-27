@@ -464,7 +464,10 @@ Python calls `close()` even on a stream whose `__init__` raised, so it can use o
 
 **`WrapperStream`.** It is a `ReadStream` over one inner stream. `seek()`, `tell()` and
 `seekable()` go to the inner stream, and closing the wrapper closes it. Every read goes
-through your `read`, so a checksum you update there sees each byte once.
+through your `read`. When your `read` keeps state, such as a checksum or a count, also
+write `seekable()` to return `False`. Then your `read` sees each byte once. Without it, a
+seek shows it the same bytes again, and a read to the end that fails part-way seeks back
+to where it started.
 
 ```python
 class Xored(WrapperStream):

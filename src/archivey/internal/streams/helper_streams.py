@@ -19,7 +19,10 @@ from typing import Any, Protocol
 from archivey.exceptions import PluginError, TruncatedError
 from archivey.internal.overrides import override
 from archivey.internal.streams.streamtools import ReadOnlyIOStream, resolve_seek
-from archivey.internal.streams.streamtools.binaryio import read_blocking
+from archivey.internal.streams.streamtools.binaryio import (
+    OverReadError,
+    read_blocking,
+)
 from archivey.internal.streams.streamtools.kept import KeptBytes, read_keeping
 
 # The most one step of a read to the end asks for.
@@ -99,8 +102,9 @@ class ReadAtStream(ReadOnlyIOStream):
     """A seekable stream over ``read_at(offset, n)``, which is ``size`` bytes long.
 
     ``read_at`` may return fewer bytes than asked; it is asked again for the rest, and
-    ``b""`` from it ends the read. Nothing is read past ``size``. The stream owns
-    nothing, so closing it closes nothing else.
+    ``b""`` from it ends the read. More bytes than asked raise ``OverReadError``.
+    Nothing is read past ``size``. The stream owns nothing, so closing it closes nothing
+    else.
     """
 
     def __init__(self, read_at: Callable[[int, int], bytes], size: int) -> None:
@@ -119,6 +123,11 @@ class ReadAtStream(ReadOnlyIOStream):
             data = self._read_at(self._pos, want)
             if not data:
                 break
+            if len(data) > want:
+                raise OverReadError(
+                    f"read_at returned {len(data)} bytes for {want} at offset "
+                    f"{self._pos}"
+                )
             parts.append(data)
             self._pos += len(data)
             want -= len(data)
