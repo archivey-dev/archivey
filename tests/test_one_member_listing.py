@@ -663,11 +663,13 @@ def test_a_peek_racing_members_shares_one_walk(
         original = cls._iter_members
         calls = [0]
 
-        def slow(self: BaseArchiveReader) -> Iterator[ArchiveMember]:
+        def slow(
+            self: BaseArchiveReader,
+        ) -> Iterator[ArchiveMember | list[ArchiveMember]]:
             calls[0] += 1
-            for member in original(self):
-                time.sleep(0.002)
-                yield member
+            for pulled in original(self):
+                time.sleep(0.002 * (len(pulled) if isinstance(pulled, list) else 1))
+                yield pulled
 
         monkeypatch.setattr(cls, "_iter_members", slow)
         results: dict[str, object] = {}

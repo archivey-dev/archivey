@@ -1532,7 +1532,9 @@ class BaseArchiveReader(ArchiveReader):
         A backend with an index to read ahead in may yield a run of plain members as one
         list, of at most ``_walk_run_length`` (read before each run), which costs less
         per member. Plain means a file or directory about which the backend emits
-        nothing, building the run included, and that is current and no link.
+        nothing, building the run included, and that is current and no link. A run is
+        registered without :meth:`_register_member`, so a backend that overrides that
+        one must not yield runs.
 
         The base calls this once per reader for a walk that completes, and every listing
         method and pass reads what it yielded (see ``_pull_member``), so a member is typed
@@ -3131,11 +3133,12 @@ class BaseArchiveReader(ArchiveReader):
             return self._pull_members_locked(1)
 
     def _pull_members_locked(self, count: int) -> ArchiveMember | None:
-        """Pull ``count`` members (at least one), as ``_pull_member`` describes, and
-        return the last one pulled, or ``None`` once the walk has ended. A run
-        (``_iter_members``) that passes ``count`` is taken whole. One hook
-        call, one guard and one ``try`` cover them all: draining a listing of many small
-        members pulls each one through this loop, not through a call each. Called under
+        """Pull ``count`` members (at least one), or fewer when the walk ends, as
+        ``_pull_member`` describes, and return the last one pulled, or ``None`` once the
+        walk has ended. A run (``_iter_members``) that passes ``count`` is taken whole.
+        One hook call, one guard and one ``try`` cover them all: draining a listing of
+        many small members pulls each one through this loop, not through a call each.
+        Called under
         ``_walk_lock``."""
         assert count >= 1, count
         if self._walk_stop is not None:
@@ -3247,9 +3250,10 @@ class BaseArchiveReader(ArchiveReader):
         position the failed walk was part way through, so each finding is recorded
         once. Once the backend has built the member, the log keeps only its codes: the
         object built first is the one kept, and it carries its attachments itself. A
-        position that emitted nothing keeps no log. So until the walk ends it holds a
-        code per emit, bounded by the listing limits like the member list, and a
-        diagnostic only for the member being typed.
+        position that emitted nothing keeps no log. A run (:meth:`_iter_members`) comes
+        back as the members already built for its positions, then the new ones. So until
+        the walk ends it holds a code per emit, bounded by the listing limits like the
+        member list, and a diagnostic only for the member being typed.
         """
         assert self._walk is not None
         log = self._walk_emits.get(position)
