@@ -17,10 +17,10 @@ every field. So code that keeps the loop's members sees them completed, as on ev
 other format.
 
 **The index is checked, not merged.** The members have been handed out by the time it is
-read. When it names another member than the local headers did, leaves one out or
-contradicts a name, CRC-32 or size, the pass ends with ``CorruptionError``, and the
-listing keeps the fields unknown. The seekable reader reads such archives by the index
-and reports the difference.
+read. When it names another member than the local headers did, leaves one out, lists
+one twice or contradicts a name, CRC-32 or size, the pass ends with
+``CorruptionError``, and the listing keeps the fields unknown. The seekable reader
+reads such archives by the index and reports the difference.
 
 **Where a member's data ends** is known from its local header, or found by
 :class:`~archivey.internal.backends.zip.local_walk.DescriptorScan`, whatever its codec.
@@ -35,6 +35,7 @@ read when the sizes come after the data.
 from __future__ import annotations
 
 import dataclasses
+import re
 import zlib
 from collections.abc import Generator, Iterator
 from contextlib import closing
@@ -97,6 +98,7 @@ _ZIP_PIPE_COST = CostReceipt(
     solid_block_count=None,
 )
 _READ_CHUNK = 1 << 16
+_NONZERO = re.compile(rb"[^\0]")
 # A compressed size larger than any member: what the decrypt stages are given when the
 # size comes after the data, whose end the scan finds.
 _UNKNOWN_LENGTH = 1 << 62
@@ -384,7 +386,7 @@ class ZipPipeReader(ZipReader):
         self._headers: dict[int, tuple[ArchiveMember, LocalHeader]] = {}
         self._end_found: EndRecord | None = None
         # The bytes after the members, from ``_tail_at``.
-        self._tail = b""
+        self._tail = bytearray()
         self._tail_at = 0
         # The index has been read and every listed member completed from it.
         self._settled = False
@@ -459,37 +461,45 @@ class ZipPipeReader(ZipReader):
         self._report_other_end_record()
         self._report_end_record_conflicts(self._read_at)
         walk = self._directory_walk()
-        placed = [
-            (self._matching(entry), entry) for entry in walk
-        ]  # the tail's bound holds these too
-        if len(placed) < len(self._headers):
-            matched = {id(member) for member, _ in placed}
-            left_out = next(
+        # Each member handed out gets exactly one entry. By offset and not by count: an
+        # index that lists one member twice may leave another out.
+        placed: dict[int, tuple[ArchiveMember, CentralEntry]] = {}
+        for entry in walk:  # the tail's bound holds these too
+            member = self._matching(entry)
+            if entry.header_offset in placed:
+                raise CorruptionError(
+                    f"The ZIP's index lists the member at offset {entry.header_offset}, "
+                    f"{quoted(member.name)}, twice. {_COPY_HINT}, by its index"
+                )
+            placed[entry.header_offset] = member, entry
+        left_out = next(
+            (
                 member
-                for member, _ in self._headers.values()
-                if id(member) not in matched
-            )
+                for offset, (member, _) in self._headers.items()
+                if offset not in placed
+            ),
+            None,
+        )
+        if left_out is not None:
             raise CorruptionError(
                 f"The ZIP's index leaves out {quoted(left_out.name)}, which was read from the "
                 f"archive before the index arrived. {_COPY_HINT}, by its index"
             )
-        for member, entry in placed:
+        for member, entry in placed.values():
             self._complete(member, entry)
         # The index's order decides which copy of a name is current; the listing keeps
         # the order of the data.
-        _apply_last_entry_wins_is_current([member for member, _ in placed])
+        _apply_last_entry_wins_is_current([member for member, _ in placed.values()])
         self._report_duplicates()
         for finding in walk.findings:
             self._emit_walk_finding(finding)
         end = self._end
-        after = self._tail[
-            end.eocd_offset + EOCD_SIZE + end.comment_declared - self._tail_at :
-        ]
-        if after.strip(b"\0"):
-            self._emit_trailing_data(len(after) - len(after.lstrip(b"\0")))
+        archive_end = end.eocd_offset + EOCD_SIZE + end.comment_declared - self._tail_at
+        if junk := _NONZERO.search(self._tail, archive_end):
+            self._emit_trailing_data(junk.start() - archive_end)
         self._settled = True
         self._headers = {}
-        self._tail = b""
+        self._tail = bytearray()
 
     def _hold_tail(self) -> None:
         """Read everything after the members into memory, up to the most an index within
@@ -504,7 +514,7 @@ class ZipPipeReader(ZipReader):
             )
         source = self._walker.source
         self._tail_at = source.offset
-        tail = bytearray()
+        tail = self._tail
         while piece := source.read(_READ_CHUNK):
             tail += piece
             if most is not None and len(tail) > most:
@@ -513,7 +523,6 @@ class ZipPipeReader(ZipReader):
                     "than an index within ListingLimits.max_members and "
                     "max_metadata_bytes takes"
                 )
-        self._tail = bytes(tail)
 
     @override
     def _read_at(self, offset: int, n: int) -> bytes:
@@ -521,9 +530,9 @@ class ZipPipeReader(ZipReader):
         are gone, and read as zeros, which hold no ZIP record."""
         at = offset - self._tail_at
         if at >= 0:
-            return self._tail[at : at + n]
+            return bytes(memoryview(self._tail)[at : at + n])
         gone = min(-at, n)
-        return bytes(gone) + self._tail[: n - gone]
+        return bytes(gone) + bytes(memoryview(self._tail)[: n - gone])
 
     @override
     def _directory_walk(self) -> CentralDirectoryWalk:

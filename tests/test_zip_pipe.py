@@ -406,6 +406,20 @@ def _index_leaves_out_the_first(data: bytes) -> bytes:
     return data[:at] + data[second:end] + bytes(record)
 
 
+def _index_lists_one_twice(data: bytes) -> bytes:
+    """The first member's record again over the third's: the count still fits."""
+    at = _index_at(data)
+    starts = [at]
+    for _ in range(3):
+        starts.append(data.index(b"PK\x01\x02", starts[-1] + 4))
+    first, third = data[at : starts[1]], data[starts[2] : starts[3]]
+    end = data.rindex(b"PK\x05\x06")
+    record = bytearray(data[end:])
+    (size,) = struct.unpack_from("<I", record, 12)
+    struct.pack_into("<I", record, 12, size + len(first) - len(third))
+    return data[: starts[2]] + first + data[starts[3] : end] + bytes(record)
+
+
 def _index_points_elsewhere(data: bytes) -> bytes:
     at = data.index(b"dir/a.txt", _index_at(data)) - 46 + 42
     (offset,) = struct.unpack_from("<I", data, at)
@@ -418,6 +432,7 @@ def _index_points_elsewhere(data: bytes) -> bytes:
         pytest.param(_index_names_another, "another name", id="name"),
         pytest.param(_index_says_another_crc, "another CRC-32", id="crc"),
         pytest.param(_index_leaves_out_the_first, "leaves out 'dir/'", id="left-out"),
+        pytest.param(_index_lists_one_twice, "'dir/', twice", id="twice"),
         pytest.param(_index_points_elsewhere, "no member was read", id="offset"),
         pytest.param(lambda data: data[:-22], None, id="no-end-record"),
         pytest.param(lambda data: data[: _index_at(data)], None, id="no-index"),
@@ -438,6 +453,10 @@ def test_an_index_that_does_not_fit_the_members_fails_the_pass(
     for member in report.members:
         with pytest.raises(ArchiveyUsageError):
             member.type  # noqa: B018
+    with _open_pipe(change(_zip())) as archive:
+        verified = archive.verify_all()
+    with pytest.raises(CorruptionError, match=message):
+        verified.raise_for_failure()
 
 
 def test_a_repeated_name_is_reported_and_its_last_copy_is_current() -> None:

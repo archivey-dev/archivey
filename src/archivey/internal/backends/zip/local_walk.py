@@ -136,9 +136,10 @@ _DESCRIPTOR_LOOKAHEAD = 4 + 4 + 8 + 8 + 4
 # Each descriptor shape's length (signature or none, 4- or 8-byte sizes), longest
 # first: a scan that knows where one ends tries them from the earliest start. The
 # order is policy: when two shapes fit, the member ends earlier, as a planted prefix
-# descriptor ends it. Nothing checks that against a directory: the walk then reads on
-# from inside the member's data. A ZIP with an end record that can be used is listed
-# from its directory, so only the listing of one without shows it.
+# descriptor ends it, and the walk then reads on from inside the member's data. From a
+# pipe the index at the end contradicts that. From a file nothing checks it, and a
+# listing shows it only where it takes members from the walk: a ZIP with no end record
+# that can be used, and the members past a directory damaged part way.
 _DESCRIPTOR_LENGTHS = (24, 20, 16, 12)
 _DESCRIPTOR_LONGEST = _DESCRIPTOR_LENGTHS[0]
 _U32_MAX = (1 << 32) - 1
