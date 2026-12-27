@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import bz2
 import contextlib
+import dataclasses
 import gzip
 import io
 import lzma
@@ -510,6 +511,17 @@ def test_a_tar_cut_between_members_is_not_ok(tmp_path: Path, streaming: bool) ->
     with pytest.raises(DiagnosticRaisedError) as raised:
         report.raise_for_failure()
     assert raised.value.diagnostic is sign
+
+
+def test_the_error_for_a_sign_of_damage_escapes_its_text_once(tmp_path: Path) -> None:
+    with open_archive(_tar(tmp_path, keep=512 * 33)) as reader:
+        report = reader.verify_all()
+    sign = dataclasses.replace(report.damage[0], message="bad name 'a\x1b.txt'")
+    assert sign.message == "bad name 'a\\x1b.txt'"
+    with pytest.raises(DiagnosticRaisedError) as raised:
+        dataclasses.replace(report, damage=(sign,)).raise_for_failure()
+    assert raised.value.message == sign.message
+    assert raised.value.raw_message == "bad name 'a\x1b.txt'"
 
 
 def test_an_ignored_sign_of_damage_leaves_the_report_ok(tmp_path: Path) -> None:
