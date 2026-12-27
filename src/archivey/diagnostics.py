@@ -2608,20 +2608,6 @@ class VerifyReport:
     reached. ``None`` when the walk reached the end. The same error as
     ``members_report().error``."""
 
-    damage: tuple[Diagnostic, ...]
-    """Signs that the archive is damaged or incomplete though every check that ran
-    passed, such as a TAR with no end-of-archive marker: the first diagnostic of each
-    code in ``DiagnosticGroup.DAMAGE`` that the reader has recorded since the archive
-    was opened, an earlier read's included. ``reader.diagnostics.counts`` says how many
-    there were of each. A code the :class:`DiagnosticPolicy` ignores is not here.
-
-    A link that the archive records no target for
-    (``ArchiveMember.link_target_unrecorded``) is not here either: some writers store
-    Windows links that way.
-
-    A sign is not proof. Some old or unusual writers leave out the end marker of a TAR,
-    and then the whole archive is still there."""
-
     diagnostics: DiagnosticSummary
     """The diagnostics the listing emitted and the ones this ``verify_all()`` call
     emitted, each counted once. The listing's are here whether it ran before the call or
@@ -2634,6 +2620,20 @@ class VerifyReport:
     only. A member's read before the call is not part of the listing, and the call
     skips a member that read already verified: what the read emitted (a ``.gz`` file's
     trailing data) is here only when the call reads the member again."""
+
+    damage: tuple[Diagnostic, ...] = ()
+    """Signs that the archive is damaged or incomplete though every check that ran
+    passed, such as a TAR with no end-of-archive marker: the first diagnostic of each
+    code in ``DiagnosticGroup.DAMAGE`` that the reader has recorded since the archive
+    was opened, an earlier read's included. ``reader.diagnostics.counts`` says how many
+    there were of each. A code the :class:`DiagnosticPolicy` ignores is not here.
+
+    A link that the archive records no target for
+    (``ArchiveMember.link_target_unrecorded``) is not here either: some writers store
+    Windows links that way.
+
+    A sign is not proof. Some old or unusual writers leave out the end marker of a TAR,
+    and then the whole archive is still there."""
 
     @property
     def ok(self) -> bool:
