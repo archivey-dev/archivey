@@ -19,10 +19,12 @@ from archivey import (
     ArchiveyConfig,
     ArchiveyUsageError,
     CorruptionError,
+    EncryptionError,
     ResourceLimitError,
 )
 from archivey.config import PartialDataRecovery
 from archivey.internal.streams.archive_stream import ArchiveStreamImpl
+from tests.zipcrypto import build_zipcrypto_zip
 
 DATA = bytes(range(256)) * 40
 
@@ -112,6 +114,18 @@ def test_a_recorded_size_over_the_cap_is_refused_before_the_source_is_read(
         assert raised.value.member_name == name
         assert reads == []
         assert len(reader.read(name)) == size
+
+
+@pytest.mark.parametrize("password", [None, b"wrong"])
+def test_a_recorded_size_over_the_cap_is_refused_before_the_password_is_tried(
+    password: bytes | None,
+) -> None:
+    data = build_zipcrypto_zip(b"pw", b"a.bin", b"x" * 5000)
+    with archivey.open_archive(io.BytesIO(data), password=password) as reader:
+        with pytest.raises(ResourceLimitError, match="5000 bytes"):
+            reader.read("a.bin", max_bytes=10)
+        with pytest.raises(EncryptionError):
+            reader.read("a.bin", max_bytes=5000)
 
 
 def test_a_cap_of_zero_reads_an_empty_member(tmp_path: Path) -> None:
