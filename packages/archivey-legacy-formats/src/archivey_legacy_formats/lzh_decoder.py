@@ -38,7 +38,6 @@ archivey-speedups' ``lzh`` kernel, and Zoo's over :class:`LzhDecoder` alone, for
 
 from __future__ import annotations
 
-import io
 import typing
 from collections import deque
 from collections.abc import Callable
@@ -46,10 +45,9 @@ from itertools import compress
 from typing import TYPE_CHECKING, BinaryIO, NamedTuple, Protocol
 
 from archivey.exceptions import ArchiveyUsageError, CorruptionError, TruncatedError
+from archivey.formats import ReadStream
 
 if TYPE_CHECKING:
-    from _typeshed import WriteableBuffer
-
     from archivey.speedups import LzhFactory
 
 # ``typing.override`` (Python 3.12) where there is one. A format written outside
@@ -766,7 +764,7 @@ class LzhReads:
         return b""
 
 
-class LzhStream(io.RawIOBase):
+class LzhStream(ReadStream):
     """The decoded bytes of one member of ``size`` bytes, whose stored bytes are
     ``view``. ``make`` is :func:`decompressor`, or the ``lzh`` kernel's factory."""
 
@@ -792,17 +790,8 @@ class LzhStream(io.RawIOBase):
         return self._decoder.read_head(n)
 
     @override
-    def readable(self) -> bool:
-        return True
-
-    @override
-    def readinto(self, b: WriteableBuffer, /) -> int:
-        with memoryview(b) as outer, outer.cast("B") as view:
-            if not len(view):
-                return 0
-            data = self._decoder.read(len(view))
-            view[: len(data)] = data
-            return len(data)
+    def read(self, n: int = -1, /) -> bytes:
+        return self._decoder.read(n)
 
     @override
     def close(self) -> None:

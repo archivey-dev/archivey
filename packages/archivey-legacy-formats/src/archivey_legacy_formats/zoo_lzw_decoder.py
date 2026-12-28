@@ -11,14 +11,11 @@ each change of width.
 
 from __future__ import annotations
 
-import io
 import typing
 from typing import TYPE_CHECKING, BinaryIO
 
 from archivey.exceptions import CorruptionError, TruncatedError
-
-if TYPE_CHECKING:
-    from _typeshed import WriteableBuffer
+from archivey.formats import ReadStream
 
 # ``typing.override`` (Python 3.12) where there is one. A format written outside
 # archivey carries the same lines, so the module imports no internal name for it.
@@ -40,7 +37,7 @@ _DECODE = 1 << 16
 _REFILL = 32
 
 
-class ZooLzwStream(io.RawIOBase):
+class ZooLzwStream(ReadStream):
     """The decoded bytes of one member of ``size`` bytes, whose stored bytes are
     ``view``. A member that decodes to more than ``size`` is damaged, and so is one
     with anything but zero bits after its end code."""
@@ -154,24 +151,16 @@ class ZooLzwStream(io.RawIOBase):
         raise CorruptionError("the Zoo LZW data goes on after its end code")
 
     @override
-    def readable(self) -> bool:
-        return True
-
-    @override
-    def readinto(self, b: WriteableBuffer, /) -> int:
-        with memoryview(b) as outer, outer.cast("B") as view:
-            if not len(view):
-                return 0
-            while self._out_at >= len(self._out):
-                if self._ended:
-                    self._check_rest()
-                    return 0
-                self._out = self._decode(min(len(view), _DECODE))
-                self._out_at = 0
-            data = self._out[self._out_at : self._out_at + len(view)]
-            self._out_at += len(data)
-            view[: len(data)] = data
-            return len(data)
+    def read(self, n: int = -1, /) -> bytes:
+        while self._out_at >= len(self._out):
+            if self._ended:
+                self._check_rest()
+                return b""
+            self._out = self._decode(min(n, _DECODE))
+            self._out_at = 0
+        data = self._out[self._out_at : self._out_at + n]
+        self._out_at += len(data)
+        return data
 
     @override
     def close(self) -> None:
