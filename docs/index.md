@@ -1,13 +1,14 @@
 # Archivey
 
-Archivey reads ZIP, TAR, 7z, RAR, ISO, SquashFS, CPIO, ar, RPM, makeself, CAB, XAR, macOS installer
-packages and disk images (`.dmg`), LHA, ARJ, Zoo and single compressed files from Python, with one
-simple API. Untrusted archives extract safely by default. Archive formats hide some slow and
-error-prone ways of reading, and archivey's defaults steer around them whenever possible. The [cheat
-sheet](cheat-sheet.md) has the main calls on one page, with the zipfile and tarfile equivalents.
-Coding agents can read these docs as Markdown, starting from
-[llms.txt](https://archivey-dev.github.io/archivey/llms.txt), or all in one file from
-[llms-full.txt](https://archivey-dev.github.io/archivey/llms-full.txt).
+Archivey lists, reads and extracts archives with one simple API, whatever the format: ZIP, TAR, 7z,
+RAR, ISO, SquashFS, CPIO, ar, RPM, makeself, CAB, XAR, macOS installer packages and disk images
+(`.dmg`), LHA, ARJ, Zoo and single compressed files. By default, extraction refuses anything unsafe
+in the archive.
+
+The [cheat sheet](cheat-sheet.md) has the main calls on one page, with the zipfile and tarfile
+equivalents. [Why archivey](philosophy.md) says what it's for. Coding agents can read these docs as
+Markdown, starting from [llms.txt](https://archivey-dev.github.io/archivey/llms.txt), or all in one
+file from [llms-full.txt](https://archivey-dev.github.io/archivey/llms-full.txt).
 
 ## Install
 
@@ -126,10 +127,29 @@ the underlying library would stop quietly and hand back short data.
 If archivey reads, lists or extracts an archive wrongly, please
 [open a bug report](https://github.com/archivey-dev/archivey/issues/new/choose).
 
+## From the command line
+
+With [uv](https://docs.astral.sh/uv/), you can check an archive without installing anything for
+good:
+
+```bash
+uvx archivey-cli photos.zip                  # list the members
+uvx archivey-cli test photos.zip             # read everything and verify the checksums
+uvx archivey-cli extract photos.zip -d out   # extract safely into out/
+```
+
+[Command line](cli.md) lists everything it can do.
+
+## Building on archivey
+
+Archivey can be the part of a larger tool that reads archives: `archivey list --json` serves scripts
+in any language, and [fsspec](remote.md) users can open an archive's members as files. If archivey
+doesn't know a format, a package can [add it](adding-a-format.md). That interface is experimental.
+
 ## What archivey doesn't do
 
-- **Write archives.** Archivey reads archives and extracts them. It can't create an archive yet,
-  or add, remove or replace members in an existing one.
+- **Change an existing archive.** Archivey can't add, remove or replace members in one. It can
+  [create ZIP and TAR archives and convert others into them](writing.md), which is experimental.
 - **Check signatures.** Signed RPM, Debian and macOS installer packages, and code-signed Windows
   programs, are read without checking the signature. Use `rpm -K`, `debsig-verify`,
   `pkgutil --check-signature` or `signtool verify` for that.
