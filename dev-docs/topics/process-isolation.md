@@ -119,7 +119,7 @@ A few decodes happen outside the codec layer, and follow the same setting:
   `ReaderContext.inflate`, or the `inflate` a `refines` check is given, both of them
   `inflate_block` (`internal/block_inflate.py`): the XAR table of contents, the look
   into it that tells a macOS package from a plain XAR, and a cabinet's MSZIP blocks.
-- The ZIP shortcut that inflates a small member in one call is not used under
+- The ZIP and 7z shortcuts that decode a small member in one call are not used under
   `NATIVE_DECODERS`. The member takes the normal path.
 - The trial decodes of the 7z salvage search take their decoders from
   `natives_for_trials`, which keeps one child for the whole search (§2.2).

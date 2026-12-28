@@ -95,13 +95,13 @@ describes how it is done today and may change.
 ### Small files in one step
 
 These layers cost several times the decode of a file of a few hundred bytes. So a
-random-access ZIP or a plain TAR reads a file of up to 1 MiB in one step when the
-caller asks for all of it: by `read()` on the reader, or by a first `read()` of the
-whole file on a pass's stream (`SmallMemberStream`). The backend's `_small_member_data`
-reads the bytes and makes every check that the layers would make. It returns `None` on
-any doubt, and then the layers read the file from the start. So it never raises for
-damage and never reports anything: every error and diagnostic comes from the layers
-above.
+random-access ZIP, a plain TAR, a folder on disk, or a 7z file packed on its own by
+LZMA2 or stored reads a file of up to 1 MiB in one step when the caller asks for all of
+it: by `read()` on the reader, or by a first `read()` of the whole file on a pass's
+stream (`SmallMemberStream`). The backend's `_small_member_data` reads the bytes and
+makes every check that the layers would make. It returns `None` on any doubt, and then
+the layers read the file from the start. So it never raises for damage and never reports
+anything: every error and diagnostic comes from the layers above.
 
 A pass's stream that is asked for anything else becomes an ordinary `ArchiveStreamImpl`,
 class included. Readers whose streams carry more than those checks do not use the step
@@ -111,7 +111,8 @@ a decode limit does not use it either.
 
 Every stream of the default pass starts as a `SmallMemberStream`, whatever the format
 and the size. For a file the step cannot read, it becomes the ordinary stream on the
-first read.
+first read. 7z's own pass does so only for a file alone in a folder that the step can
+decode: the files of a solid folder share its decoder and get the ordinary stream.
 
 ZIP has a second, older shortcut for files of up to 64 KiB inside the ordinary open
 (`_speculative_small_member`). It serves the reads that do not take this one, such as
