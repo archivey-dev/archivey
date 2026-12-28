@@ -654,12 +654,10 @@ jobs:
     needs: scope
     if: ${{ !cancelled() && (github.event_name != 'pull_request' || (needs.scope.outputs.full != 'false' && github.event.pull_request.base.ref == 'main')) }}
     runs-on: ${{ github.event_name == 'merge_group' && matrix.os == 'ubuntu-latest' && 'ubuntu-26.04' || matrix.os }}
-    # 45 for Windows: between 2026-12-14 and 24 its 3.15 leg took 25 minutes (median of
-    # 122 passing runs) and up to 29.9, and on 2026-12-24 a 30-minute limit cut one off
-    # after its main test step had passed in 28. The runners differ that much: about the
-    # same tests took 16 minutes there on the same day. A merge group usually
-    # waits longer for the macOS leg in `test-queue` (36 minutes, median).
-    timeout-minutes: ${{ matrix.os == 'windows-latest' && 45 || 30 }}
+    # 55 for Windows: its 3.15 leg took 34 to 40 minutes in the daily and dispatched runs
+    # of 2026-12-26 to 28, up from 25 (median) in the two weeks before. The runners differ
+    # that much: about the same tests took 16 minutes there on 2026-12-24.
+    timeout-minutes: ${{ matrix.os == 'windows-latest' && 55 || 30 }}
     env: *test-env
     strategy:
       fail-fast: false
@@ -803,10 +801,10 @@ jobs:
     name: ${{ matrix.os }} / py${{ matrix.python-version }} / ${{ matrix.install }}
     if: ${{ github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' }}
     runs-on: ${{ matrix.os }}
-    # macOS: see `test-queue`. Windows and Linux had grown close to their old limits in
-    # the daily runs of 2026-12-20 to 22: Windows 3.11 took 21 to 29m36s of 30 minutes,
-    # and Linux up to 18m55s of 20.
-    timeout-minutes: ${{ matrix.os == 'windows-latest' && 40 || matrix.os == 'macos-latest' && 35 || 30 }}
+    # macOS: see `test-queue`. Linux had grown to 18m55s of its old 20 minutes by
+    # 2026-12-22. 55 for Windows: from 2026-12-26 to 28 its legs took 25 to 39 minutes,
+    # and a 40-minute limit cut one off after its main test step had passed.
+    timeout-minutes: ${{ matrix.os == 'windows-latest' && 55 || matrix.os == 'macos-latest' && 35 || 30 }}
     # Prerelease legs (matrix.prerelease) report but cannot fail the run: a CPython
     # release candidate, or a dependency with no wheel for it yet, is not a regression.
     # A row without the key compares null to true, which GitHub evaluates as false, so
