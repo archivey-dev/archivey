@@ -2846,7 +2846,7 @@ class SevenZipReader(BaseArchiveReader):
             self._keep_folder(_KeptFolder(folder_index, stream, position))
 
         def on_stop(position: int) -> None:
-            self._solid.stopped(folder_index, prefix, end, position)
+            self._solid_opens.stopped(folder_index, prefix, end, position)
 
         return _LentFolder(stream, position, give_back, on_stop)
 
@@ -2857,7 +2857,7 @@ class SevenZipReader(BaseArchiveReader):
         # Where the open was judged to start (``_solid_run``). Another thread's stream
         # can give a decoder back since: taking that one would leave a reported restart
         # that never happened.
-        judged = self._solid.starts(folder_index, prefix)
+        judged = self._solid_opens.starts(folder_index, prefix)
         with self._kept_folder_lock:
             kept = self._kept_folder
             if kept is None or kept.index != folder_index:

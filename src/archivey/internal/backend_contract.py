@@ -172,7 +172,7 @@ STATE: Mapping[str, str] = MappingProxyType(
         # --- Diagnostics, salvage and usage -----------------------------------------------
         "_diagnostics_collector": "Where the reader emits diagnostics.",
         "_reports": "The findings about one member that every format words alike.",
-        "_solid": "What open() decoded of each solid run (SolidOpens).",
+        "_solid_opens": "What open() decoded of each solid run (SolidOpens).",
         "_listing_scope": "The scope the listing's emits belong to.",
         "_salvage_mode": "Whether the reader searches past damage, and its caps.",
         "_usage": "How close the reader came to each lifetime limit.",

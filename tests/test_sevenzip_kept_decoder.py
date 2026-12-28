@@ -413,7 +413,9 @@ def test_the_report_counts_the_bytes_decoded_before(seed: int) -> None:
             assert run is not None
             start = kept if kept <= offset else 0
             assert run.start == start
-            again = real._solid._decoded.get(run.key, _SolidDecoded()).bytes_again(run)
+            again = real._solid_opens._decoded.get(
+                run.key, _SolidDecoded()
+            ).bytes_again(run)
             own = skipped.count(1, offset, offset + size)
             assert again == max(0, min(offset, end) - start) + own
             wanted = rng.choice((0, 5, size - 1, size))
@@ -422,8 +424,8 @@ def test_the_report_counts_the_bytes_decoded_before(seed: int) -> None:
             skipped[start:offset] = b"\1" * (offset - start)
             kept = offset + wanted
             end = max(end, kept)
-            record = real._solid._decoded[run.key]
+            record = real._solid_opens._decoded[run.key]
             assert record.decoded.count(0, size * _COUNT) == end
-            assert real._solid._claims == {}
+            assert real._solid_opens._claims == {}
             if kept > (_COUNT - 1) * size:
                 kept = 0  # nothing further on: the decoder is closed

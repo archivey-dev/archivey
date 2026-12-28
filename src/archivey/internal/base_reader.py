@@ -1029,7 +1029,7 @@ class BaseArchiveReader(ArchiveReader):
         self._reports = MemberReports(self._diagnostics_collector, archive_name)
         # What open() has decoded of each solid run (``_solid_run``), for the
         # SOLID_OPEN_REDECOMPRESSES report.
-        self._solid = SolidOpens(self._diagnostics_collector, self._archive_name)
+        self._solid_opens = SolidOpens(self._diagnostics_collector, self._archive_name)
         # A reader made while an outer reader reads its inner archive
         # (``ReaderContext.open_nested``) knows its depth from the start, so the checks
         # its open makes already skip what the outer listing checks.
@@ -5665,7 +5665,7 @@ class BaseArchiveReader(ArchiveReader):
                     self._report_member_read(target)
                 run = self._solid_run(target)
                 if run is not None:
-                    self._solid.note(target, run)
+                    self._solid_opens.note(target, run)
                     judged.append(run)
 
             try:
@@ -5682,7 +5682,7 @@ class BaseArchiveReader(ArchiveReader):
                 # The open succeeded: its run counts as decoded through the member's
                 # end, or until the stream closes and says how far it got.
                 if judged:
-                    self._solid.settle(judged[0], decoded=True)
+                    self._solid_opens.settle(judged[0], decoded=True)
                     judged.clear()
                 if hold_kept:
                     self._hold_kept_ranges(stream, member=opened[0])
@@ -5700,7 +5700,7 @@ class BaseArchiveReader(ArchiveReader):
                     pending = sys.exception()
                     if judged:
                         # The open failed: see ``SolidOpens.settle``.
-                        self._solid.settle(judged[0], decoded=False)
+                        self._solid_opens.settle(judged[0], decoded=False)
                     if stream is not None:
                         try:
                             # open() owns the unbound stream: the reader's shutdown

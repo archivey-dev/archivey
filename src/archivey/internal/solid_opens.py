@@ -1,11 +1,11 @@
 """What ``open()`` has decoded of each solid run, so that a second decode is reported.
 
-Opening one member of a solid run (a 7z folder, a solid RAR archive) decodes the
-members before it. An ``open()`` that decodes again bytes an earlier one decoded is
-reported as ``SOLID_OPEN_REDECOMPRESSES``. :class:`SolidOpens` is the reader's record
-of that: per run, what finished opens decoded and skipped, which opens are still
-being judged, and which streams are still open on a member. A backend says where an
-open starts (:class:`SolidRun`, from ``BaseArchiveReader._solid_run``); the reader's
+Opening one member of a solid run (a 7z folder, a solid RAR archive) decodes the members
+before it. An ``open()`` that decodes again bytes an earlier one decoded is reported as
+``SOLID_OPEN_REDECOMPRESSES``. :class:`SolidOpens` is the reader's record of that: per
+run, what finished opens decoded and skipped, which opens have been judged and are still
+running, and which streams are still open on a member. A backend says where an open
+starts (:class:`SolidRun`, from ``BaseArchiveReader._solid_run``); the reader's
 ``open()`` calls :meth:`SolidOpens.note` before the open and :meth:`SolidOpens.settle`
 after it.
 """
