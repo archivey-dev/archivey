@@ -43,12 +43,11 @@ from archivey.internal.backends.sevenzip.pipeline import _DecodedPastSizeCheck
 from archivey.internal.backends.sevenzip.reader import (
     _FolderChecks,
     _FolderEndCheck,
+    _HeadThenRestStream,
     _LentFolder,
-    _ReadAheadStream,
 )
 from archivey.internal.backends.tar.reader import _DecodeThroughSkips
 from archivey.internal.backends.zip.passwords import _UnconfirmedZipCryptoStream
-from archivey.internal.backends.zip.reader import _ClosesPayload
 from archivey.internal.backends.zip.zipcrypto import ZipCryptoDecryptStream, new_keys
 from archivey.internal.bomb_tracker import (
     DecodeRatioGuard,
@@ -85,6 +84,7 @@ from archivey.internal.streams.readahead import ReadAheadStream
 from archivey.internal.streams.respawn import RespawnStream
 from archivey.internal.streams.small_member_stream import SmallMemberStream
 from archivey.internal.streams.streamtools.binaryio import OverReadError
+from archivey.internal.streams.streamtools.close_also import CloseAlsoStream
 from archivey.internal.streams.streamtools.fullcount import FullCountStream
 from archivey.internal.streams.streamtools.kept import KeptBytes, read_exact_keeping
 from archivey.internal.streams.streamtools.locked import LockedStream
@@ -164,6 +164,7 @@ _FACTORIES: dict[type, Factory] = {
         lambda: inner, translate=lambda _e: None
     ),
     BlockStream: _blocks,
+    CloseAlsoStream: lambda inner: CloseAlsoStream(inner, lambda: None),
     CountingReader: CountingReader,
     DecodeRatioGuard: lambda inner: DecodeRatioGuard(
         inner, limits=DecoderLimits(), static_size=None, consumed=None
@@ -201,14 +202,13 @@ _FACTORIES: dict[type, Factory] = {
     ZipCryptoDecryptStream: lambda inner: ZipCryptoDecryptStream(
         inner, new_keys(b"pw"), length=len(DATA)
     ),
-    _ClosesPayload: lambda inner: _ClosesPayload(inner, io.BytesIO()),
     _DecodeThroughSkips: _DecodeThroughSkips,
     _DecodedPastSizeCheck: lambda inner: _DecodedPastSizeCheck(
         inner, size=len(DATA), label="folder"
     ),
     _FolderEndCheck: _FolderEndCheck,
     _ForwardInput: _ForwardInput,
-    _ReadAheadStream: lambda inner: _ReadAheadStream(b"ab", inner),
+    _HeadThenRestStream: lambda inner: _HeadThenRestStream(b"ab", inner),
     _LentFolder: lambda inner: _LentFolder(
         inner, 0, lambda kept, _at: kept.close(), lambda _at: None
     ),
@@ -228,7 +228,6 @@ _NOT_BUILT: dict[str, str] = {
     "_RollingUnrarStream": "a running unrar process and its volume feeder",
     "_UnrarOwnedStream": "a running unrar process",
     "_CheckedRun": "a RAR non-solid batch",
-    "_ClosesSyntheticFile": "a RAR synthetic-read handle",
     "_SolidPassPipe": "a RAR solid pass run supplier",
     "_FolderChecks": "a 7z folder with CRC anchors and callbacks",
     "_ForwardSlice": "a TAR walker",
@@ -1590,7 +1589,7 @@ def test_a_7z_read_ahead_keeps_its_head_when_the_rest_raises() -> None:
                 raise OSError("transient")
             return super().read(n)
 
-    stream = _ReadAheadStream(b"HEAD", _FailsFirst(DATA))
+    stream = _HeadThenRestStream(b"HEAD", _FailsFirst(DATA))
     with pytest.raises(OSError, match="transient"):
         stream.read(10)
     assert stream.read(10) == b"HEAD" + DATA[:6]

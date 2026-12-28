@@ -59,7 +59,6 @@ from archivey.internal.streams.decompressor_stream import (
     zlib_error,
 )
 from archivey.internal.streams.kept_errors import KeptError
-from archivey.internal.streams.resume import ask_resume_offset
 from archivey.internal.streams.streamtools.binaryio import decode_to
 from archivey.types import StreamFormat
 
@@ -414,10 +413,6 @@ class _ZlibAdlerCheckStream(_EndCheckStream):
                     self._lose_position()
             raise
 
-    @override
-    def nearest_resume_offset(self, target: int) -> int | None:
-        return ask_resume_offset(self._inner, target)
-
     def _count(self, data: bytes) -> None:
         end = self._pos + len(data)
         if not self._checked:
@@ -687,10 +682,6 @@ class _DeflateEndCheckStream(_EndCheckStream):
         if result < target and self._hands_over_at_end():
             return decode_to(self._inner, target)
         return result
-
-    @override
-    def nearest_resume_offset(self, target: int) -> int | None:
-        return ask_resume_offset(self._inner, target)
 
     def _hands_over_at_end(self) -> bool:
         """Check the end of rapidgzip's output, once; return whether the standard

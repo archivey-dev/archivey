@@ -39,7 +39,7 @@ from archivey.internal.streams.decompressor_stream import (
     redecodes_before_damage,
     redecoding_before_damage,
 )
-from archivey.internal.streams.resume import ResumeReachedStreamEnd, ask_resume_offset
+from archivey.internal.streams.resume import ResumeReachedStreamEnd
 from archivey.internal.streams.streamtools import (
     DelegatingStream,
     OverReadError,
@@ -230,6 +230,7 @@ class _StdlibOnAcceleratorError(DelegatingStream):
     decode costs nothing that matters: the stream produced no output.
     """
 
+    forwards_resume_offset = True
     readinto_passthrough = False
 
     def __init__(
@@ -370,9 +371,6 @@ class _StdlibOnAcceleratorError(DelegatingStream):
                 self._position = self._restarting(inner_decode)
         return self._position
 
-    def nearest_resume_offset(self, target: int) -> int | None:
-        return ask_resume_offset(self._inner, target)
-
     def keep_failed_units(self) -> None:
         """Have the standard library's stream keep the unit that failed, once it takes
         over (``DecompressorStream.keep_failed_units``)."""
@@ -476,6 +474,7 @@ class _EndCheckStream(DelegatingStream):
     own error to propagate.
     """
 
+    forwards_resume_offset = True
     # The read to the end seeks back on a failure; readinto goes through it.
     readinto_passthrough = False
 
@@ -500,11 +499,6 @@ class _EndCheckStream(DelegatingStream):
 
     def _read(self, size: int, /) -> bytes:
         raise NotImplementedError
-
-    def nearest_resume_offset(self, target: int) -> int | None:
-        # Each subclass defines its own as well: the resume-offset inventory
-        # (tests/test_stream_bases.py) wants every forwarding class to opt in.
-        return ask_resume_offset(self._inner, target)
 
 
 class _TypedAfterSwitch:

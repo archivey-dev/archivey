@@ -113,7 +113,6 @@ from archivey.internal.streams.decompressor_stream import (
     retire_decoder_children,
 )
 from archivey.internal.streams.kept_errors import KeptError
-from archivey.internal.streams.resume import ask_resume_offset
 from archivey.internal.streams.streamtools import SlicingStream, read_exact
 from archivey.internal.streams.streamtools.base import DelegatingStream
 from archivey.internal.streams.streamtools.binaryio import (
@@ -866,6 +865,8 @@ class _DecodedPastSizeCheck(DelegatingStream):
     its last byte must not be added to :data:`_CODEC_LABELS` without revisiting this.
     """
 
+    forwards_resume_offset = True
+
     def __init__(self, inner: BinaryIO, *, size: int, label: str) -> None:
         super().__init__(inner)
         self._size = size
@@ -988,9 +989,6 @@ class _DecodedPastSizeCheck(DelegatingStream):
         self._checked = False
         self._held = b""
         self._verdict = None
-
-    def nearest_resume_offset(self, target: int) -> int | None:
-        return ask_resume_offset(self._inner, target)
 
 
 def _execute_stage(

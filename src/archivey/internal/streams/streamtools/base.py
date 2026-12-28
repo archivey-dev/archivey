@@ -38,6 +38,7 @@ from typing import TYPE_CHECKING, BinaryIO, Never
 
 from archivey.internal.overrides import override
 from archivey.internal.streams.streamtools.binaryio import (
+    ask_resume_offset,
     is_seekable,
     read_blocking,
     readinto_via_read,
@@ -191,7 +192,13 @@ class DelegatingStream(ReadOnlyIOStream):
     Subclasses override only the method whose behavior they change (e.g. just ``seek`` to add a
     warning, or just ``close`` to add a cleanup guard).
 
-    All three flags are a class default with a constructor override. Production
+    ``forwards_resume_offset`` is an opt-in for a wrapper whose offsets are its inner's:
+    :meth:`nearest_resume_offset` then passes the inner's answer on. It is off by
+    default because a wrapper that moves offsets, or that sits where nothing below it
+    keeps a seek-point table, must not hand on an offset in another space. It is set on
+    the class only.
+
+    The other three flags are a class default with a constructor override. Production
     subclasses set the class flag and omit the kwarg; ad-hoc construction may
     pass the kwarg. ``__init__`` uses the class value when the kwarg is omitted.
     ``peel_for_source_size`` reports the resolved instance value under the same
@@ -254,6 +261,9 @@ class DelegatingStream(ReadOnlyIOStream):
     # Class-level close contract. True: the subclass closes ``_inner`` itself.
     # Inventory test reads this; ``__init__`` uses it when the kwarg is omitted.
     _SUBCLASS_CLOSES_INNER: bool = False
+    # True: this class's offsets are the inner's, so ``nearest_resume_offset`` asks it.
+    # Inventory test reads this.
+    forwards_resume_offset: bool = False
 
     def __init__(
         self,
@@ -331,6 +341,13 @@ class DelegatingStream(ReadOnlyIOStream):
     def tell(self, /) -> int:
         self._checkClosed()
         return self._inner.tell()
+
+    def nearest_resume_offset(self, target: int) -> int | None:
+        """Where a seek to ``target`` would resume decoding, as the inner answers it,
+        or ``None``, which means no answer, unless ``forwards_resume_offset`` is set."""
+        if self.forwards_resume_offset:
+            return ask_resume_offset(self._inner, target)
+        return None
 
     @override
     def seekable(self) -> bool:

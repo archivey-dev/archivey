@@ -183,6 +183,7 @@ from archivey.internal.streams.read_hints import mark_read_span, read_span_hint
 from archivey.internal.streams.readahead import ReadAheadStream
 from archivey.internal.streams.respawn import RespawnStream
 from archivey.internal.streams.streamtools import (
+    CloseAlsoStream,
     FullCountStream,
     HandleLock,
     LockedStream,
@@ -1326,7 +1327,10 @@ class _PluginAdapter(BaseArchiveReader):
             # What the inner reader attaches while the data is read reaches the
             # member the caller holds.
             found.attach_to(listed)
-        stream = _ParkOnClose(found, functools.partial(self._park_nest_walk, walk))
+        # Once closed, the inner archive's walk is free for the next member.
+        stream = CloseAlsoStream(
+            cast(BinaryIO, found), functools.partial(self._park_nest_walk, walk)
+        )
         return iter((span._replace(data=stream),))
 
     def _park_nest_walk(self, walk: _NestWalk) -> None:
@@ -2440,45 +2444,6 @@ class _NestWalk:
 
     def close(self) -> None:
         cast(Generator[MemberSpan, None, None], self.spans).close()
-
-
-class _ParkOnClose(io.RawIOBase):
-    """A reopened inner member's data (``_reopen_nested``): once closed, its inner
-    archive's walk is free for the next member."""
-
-    # What close() reads, set before __init__ runs.
-    _stream: io.RawIOBase | BinaryIO | None = None
-    _park: Callable[[], None] | None = None
-
-    def __init__(
-        self, stream: io.RawIOBase | BinaryIO, park: Callable[[], None]
-    ) -> None:
-        self._stream = stream
-        self._park = park
-
-    @override
-    def readable(self) -> bool:
-        return True
-
-    @override
-    def readinto(self, buffer: Any) -> int:
-        assert self._stream is not None
-        data = self._stream.read(len(buffer)) or b""
-        buffer[: len(data)] = data
-        return len(data)
-
-    @override
-    def close(self) -> None:
-        if self.closed:
-            return
-        try:
-            if self._stream is not None:
-                self._stream.close()
-        finally:
-            super().close()
-            park, self._park = self._park, None
-            if park is not None:
-                park()
 
 
 class _Walk:

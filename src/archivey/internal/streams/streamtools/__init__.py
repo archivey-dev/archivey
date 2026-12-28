@@ -9,12 +9,14 @@ shim (``archivey.internal.overrides``), which stands in for ``typing.override``.
 too. Do not put archivey types, the error hierarchy, or codec internals in the *API*
 of this package (call-site examples in "when to use" comments can stay).
 
-Named exception: ``SlicingStream.nearest_resume_offset`` translates a
-contiguous window into the inner's offset space, and ``ask_resume_offset`` in
-``binaryio`` is the duck-typing helper it uses. That is generic offset
-arithmetic, not the seek-point table — the table stays outside this package.
-The method name is archivey-specific; this may move later if the package is
-lifted out.
+Named exception: the resume-offset query (``nearest_resume_offset``: from where a seek
+to a target would decode). ``ask_resume_offset`` in ``binaryio`` is the duck-typing
+helper that asks a stream for it. A layer that does not move offsets passes the inner's
+answer on unchanged: ``DelegatingStream.nearest_resume_offset``, for a subclass that
+sets ``forwards_resume_offset``. ``SlicingStream.nearest_resume_offset`` translates its
+contiguous window into the inner's offset space and back. That is generic offset
+arithmetic, not the seek-point table: the table stays outside this package. The method
+name is archivey-specific; this may move later if the package is lifted out.
 
 Module map:
 
@@ -27,6 +29,7 @@ Module map:
 - :mod:`.slice` — ``SlicingStream`` / ``SharedView`` bound views + ``fix_stream_start_position``
 - :mod:`.shared` — ``SharedSource`` (concurrent independent views over one handle)
 - :mod:`.fullcount` — ``FullCountStream`` (full-count reads with no buffer)
+- :mod:`.close_also` — ``CloseAlsoStream`` (a close that also ends what is read from)
 - :mod:`.locked` — ``LockedStream`` (whole-op lock wrapper)
 - :mod:`.kept` — ``KeptBytes`` / ``read_keeping`` / ``read_exact_keeping`` (a failed
   read's bytes, kept for the retry)
@@ -84,6 +87,7 @@ from archivey.internal.streams.streamtools.binaryio import (
     source_size_fact,
     underlying_stream,
 )
+from archivey.internal.streams.streamtools.close_also import CloseAlsoStream
 from archivey.internal.streams.streamtools.fullcount import FullCountStream
 from archivey.internal.streams.streamtools.locked import HandleLock, LockedStream
 from archivey.internal.streams.streamtools.shared import SharedSource
@@ -101,6 +105,7 @@ from archivey.internal.streams.streamtools.sparse import SparseStream
 __all__ = [
     "DEFAULT_UNKNOWN_LENGTH_READ_STEP",
     "BinaryIOWrapper",
+    "CloseAlsoStream",
     "DelegatingStream",
     "FullCountStream",
     "HandleLock",
