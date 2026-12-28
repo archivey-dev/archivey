@@ -150,7 +150,7 @@ resolve through it back into the destination.
   inode). On POSIX it is opened without following a symlink and changed through that
   descriptor, so a later member that put a link there cannot aim the change elsewhere.
 - A hard link is made only from a path that still is the regular file this run wrote,
-  asked just before `os.link` (`_source_path_current`), since `os.link` follows a
+  asked just before `os.link` (`HardlinkSources.is_current`), since `os.link` follows a
   symlink that a later member put there.
 - An empty file that holds a hard link's place is filled only while it is still that
   file (`_holds_placeholder`: regular, empty, same device and inode), at the place where

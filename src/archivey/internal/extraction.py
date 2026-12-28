@@ -60,7 +60,7 @@ import posixpath
 import re
 import stat
 import uuid
-from collections.abc import Callable, Generator, Iterator
+from collections.abc import Callable, Generator, Iterator, Mapping
 from dataclasses import dataclass, field
 from enum import Enum
 from pathlib import Path
@@ -104,6 +104,7 @@ from archivey.internal.filters import (
     resolves_through_itself,
     trimmed_on_windows,
 )
+from archivey.internal.hardlink_sources import HardlinkSources, HeldLink as _HeldLink
 from archivey.internal.link_watch import LinkWatch
 from archivey.internal.logs import extraction as logger
 from archivey.internal.long_paths import (
@@ -465,7 +466,7 @@ def _open_new_file(path: Path, mode: int) -> int:
     return os.open(os.fspath(long_path(path)), _NEW_FILE_FLAGS, mode)
 
 
-def _recorded_as_spelled(path: Path, recorded: dict[Path, str]) -> bool:
+def _recorded_as_spelled(path: Path, recorded: Mapping[Path, str]) -> bool:
     """Whether ``recorded`` holds ``path`` under the same spelling.
 
     A Windows path compares and hashes case-insensitively, so ``A`` is found where
@@ -592,53 +593,12 @@ def _closing_pass(passing: _Closable) -> Generator[None, None, None]:
 
 
 @dataclass
-class _HeldLink:
-    """A selected hardlink the first pass made as a placeholder: an empty file at its
-    place in archive order, which the second pass fills (``_fill_held_sources``).
-
-    ``transformed`` is the policy/filter-transformed copy from the first pass: it supplies
-    the on-disk identity (mode, timestamps) when the source's content lands at this
-    link's path (see ``dev-docs/topics/extraction.md`` §4).
-    ``path`` is the name it landed on, as the run records it (``source_paths``),
-    ``physical`` where that is, its parents resolved, and ``identity`` the file's
-    ``(st_dev, st_ino)``. ``live`` turns False once anything else goes to ``path``
-    (``_forget_source_path``). The second pass fills the name only while it is live and
-    still holds that file (``_holds_placeholder``), so a later member that replaced it,
-    or replaced a caller's symlink on its way, keeps what it put there. One found
-    stale only because ``path`` stopped reaching it (a directory on the way became a
-    file) stays live but leaves ``placeholder_at`` (``_forget_stale_source_path``):
-    from then on the identity-and-empty check alone guards its fill. ``spelled_from``
-    is ``transformed`` before its disk spelling, when that differs, so an error names it
-    as the first pass would (``_MemberState.spelled_from``).
-    """
-
-    result_index: int
-    source_id: int
-    original: ArchiveMember
-    transformed: ArchiveMember
-    path: Path
-    physical: Path
-    identity: tuple[int, int]
-    spelled_from: ArchiveMember | None = None
-    live: bool = True
-
-
-@dataclass
 class _HeldSource:
     """A hardlink source with no written copy on disk, and the links made to it as
     placeholders, in archive order (``_HeldLink``)."""
 
     source: ArchiveMember
     links: list[_HeldLink] = field(default_factory=list)
-
-
-@dataclass
-class _SupersededBytes:
-    """The size of a superseded FILE's content, and whether it counts toward the byte
-    cap (``_RunState.superseded_bytes``)."""
-
-    size: int
-    counted: bool
 
 
 @dataclass
@@ -669,29 +629,6 @@ class _RunState:
     # Result index -> output bytes counted for it, for each member counted as an entry
     # (``_count_entry``): what a streaming take-back refunds.
     counted: dict[int, int] = field(default_factory=dict)
-    # Source member id -> the bytes of a FILE a take-back superseded, and whether they
-    # count toward the byte cap now: while a path of ``source_paths`` holds them. The
-    # last one going refunds them (``_forget_source_path``), and a hard link that
-    # adopts the parked file counts them again (``_record_source_path``).
-    superseded_bytes: dict[int, _SupersededBytes] = field(default_factory=dict)
-    # Source member id -> the on-disk paths holding that source's content, oldest
-    # first. A dict used as an ordered set: a hardlink checks and drops a path in
-    # constant time, so an archive of many links to one file stays linear. Each value
-    # is the key's spelling: a Windows path compares case-insensitively, so the key
-    # found can be a case variant (``_recorded_as_spelled``).
-    source_paths: dict[int, dict[Path, str]] = field(default_factory=dict)
-    # The reverse of ``source_paths``: path -> the one source whose content it holds,
-    # so forgetting a path is one lookup however many sources the run has.
-    source_of: dict[Path, int] = field(default_factory=dict)
-    # Path -> ``(st_dev, st_ino)`` of the file recorded there, where the filesystem
-    # reports an inode: a later member can replace that file under another spelling (a
-    # case variant on a case-insensitive filesystem), which ``_forget_source_path``,
-    # keyed by spelling, does not see (``_drop_replaced_source_paths``).
-    source_identity: dict[Path, tuple[int, int]] = field(default_factory=dict)
-    # Path -> the source it held when it was forgotten, until it is recorded again. A
-    # replaced or parked path is forgotten before the Windows read-only clear looks for
-    # its other names, and those names are still on this source.
-    forgotten_source: dict[Path, int] = field(default_factory=dict)
     # The entries this run has written under ``dest``.
     written_paths: set[Path] = field(default_factory=set)
     # O2 collision claims (``Placements``): which result owns each non-directory
@@ -730,11 +667,6 @@ class _RunState:
     # disk, by source member id, in archive order of each source's first link
     # (``_write_hardlink``): the second pass fills them (``_fill_held_sources``).
     held: dict[int, _HeldSource] = field(default_factory=dict)
-    # Each placeholder name, as recorded in ``source_paths``, -> its link, so the
-    # first thing that replaces it marks the link no longer live. A placeholder whose
-    # name stopped reaching it leaves this map but stays live while its file is
-    # intact (``_forget_stale_source_path``); ``_is_placeholder_file`` alone guards it.
-    placeholder_at: dict[Path, _HeldLink] = field(default_factory=dict)
     # Superseded copies the filesystem refused to remove, by archive name, as in
     # ``_MemberState.parked``: the next member of that name parks them again.
     unremoved: dict[str, dict[Path, int]] = field(default_factory=dict)
@@ -818,9 +750,13 @@ class _RunState:
     # Where each path physically is, the symlinks the run created, and the one
     # spelling the run uses for each entry the disk keeps under several.
     paths: RunPaths = field(init=False, repr=False)
+    # Which paths on disk hold each hardlink source's content, the placeholders made
+    # for held links, and the bytes of superseded files that still count.
+    sources: HardlinkSources = field(init=False, repr=False)
 
     def __post_init__(self) -> None:
         self.paths = RunPaths(self.dest, self.dest_root, self.links)
+        self.sources = HardlinkSources(self.tracker)
 
 
 class _OldEntry(Enum):
@@ -1610,7 +1546,7 @@ class ExtractionCoordinator:
             # member replaced a caller's symlink on its way.
             physical = claim.physical if claim is not None else path
             self._release_claim(path)
-            self._forget_source_path(path)
+            self._state.sources.forget(path)
             state.written_paths.discard(path)
             if claim is None or claim.result_index != index:
                 # Parked only while the entry still holds this copy's claim.
@@ -1639,9 +1575,9 @@ class ExtractionCoordinator:
             # hardlink made to it before the later copy arrived, even where a member
             # of another name has replaced the copy itself since (``c``, ``hard h ->
             # c``, ``C``, ``c``). A held link's placeholder holds none.
-            kept = source_id in state.source_paths and source_id not in state.held
+            kept = state.sources.has_path(source_id) and source_id not in state.held
             if prior.member.type is MemberType.FILE:
-                state.superseded_bytes[source_id] = _SupersededBytes(member_bytes, kept)
+                state.sources.supersede(source_id, member_bytes, counted=kept)
             state.tracker.refund(0 if kept else member_bytes)
 
     def _take_back_directory(self, index: int, path: Path) -> None:
@@ -1742,7 +1678,7 @@ class ExtractionCoordinator:
                 state.unremoved.setdefault(name, {})[path] = index
             else:
                 self._off_disk(path)
-                self._forget_source_path(path)
+                self._state.sources.forget(path)
 
     # --- selection / transform -----------------------------------------------------
 
@@ -3006,7 +2942,7 @@ class ExtractionCoordinator:
                 self._note_link_change(dest_path)
         self._off_disk(dest_path)
         self._release_claim(dest_path)
-        self._forget_source_path(dest_path)
+        self._state.sources.forget(dest_path)
         return ExtractionResult(original, dest_path, ExtractionStatus.EXTRACTED, None)
 
     def _release_claim(self, path: Path) -> None:
@@ -3060,7 +2996,7 @@ class ExtractionCoordinator:
 
         # Record this FILE's path under the ORIGINAL member id so later hardlinks whose
         # link_target_member is this member can os.link against it.
-        self._record_source_path(original.member_id, dest_path)
+        self._state.sources.record(original.member_id, dest_path)
         return ExtractionResult(
             original,
             dest_path,
@@ -3155,7 +3091,7 @@ class ExtractionCoordinator:
             or source.size != original.size
         ):
             return None
-        for path in self._state.source_paths.get(source.member_id, ()):
+        for path in self._state.sources.paths_of(source.member_id):
             expected = self._state.written_files.get((source.member_id, path))
             # Never the copy's own destination: the atomic write would replace the
             # file it is reading.
@@ -3539,8 +3475,8 @@ class ExtractionCoordinator:
             # `link_target_member` is the end of the link chain, so anything but a
             # file here (a directory, a device) cannot share an inode. A hard link to
             # a symlink whose target is known never gets here: `_as_written` writes it
-            # as a symlink. Only a FILE source is recorded in `source_paths`, so the
-            # branches below would report this source as excluded.
+            # as a symlink. Only a FILE source is recorded in ``HardlinkSources``, so
+            # the branches below would report this source as excluded.
             reason = (
                 "a directory, and a hard link to a directory cannot be created"
                 if source.type is MemberType.DIRECTORY
@@ -3553,16 +3489,16 @@ class ExtractionCoordinator:
             )
 
         state = self._state
-        if source.member_id not in state.source_paths and state.reader._streaming:
+        if not state.sources.has_path(source.member_id) and state.reader._streaming:
             # A streaming pass that meets a later copy of a name parks the earlier
             # copy until the later one is handled (``_park_earlier_copies``). A link
             # to that earlier copy (``file c``, then ``hard c -> c``) finds its
             # content there, as random access finds it in the archive.
             parked = self._parked_copy_of(source.member_id)
             if parked is not None:
-                self._record_source_path(source.member_id, parked)
-        self._drop_replaced_source_paths(source.member_id)
-        if source.member_id in state.source_paths:
+                self._state.sources.record(source.member_id, parked)
+        self._state.sources.drop_replaced(source.member_id)
+        if state.sources.has_path(source.member_id):
             declined = self._make_room(original, transformed, dest_path, atomic=True)
             if declined is not None:
                 return declined
@@ -3607,8 +3543,8 @@ class ExtractionCoordinator:
             return declined
         dest_path = self._write_placeholder(dest_path, transformed)
         # The second pass decodes the source again and counts its bytes then.
-        state.superseded_bytes.pop(source.member_id, None)
-        self._record_source_path(source.member_id, dest_path)
+        state.sources.drop_superseded(source.member_id)
+        self._state.sources.record(source.member_id, dest_path)
         self._hold(source, result_index, original, transformed, dest_path)
         return ExtractionResult(original, dest_path, ExtractionStatus.EXTRACTED, None)
 
@@ -3629,9 +3565,11 @@ class ExtractionCoordinator:
     def _parked_copy_of(self, source_id: int) -> Path | None:
         """The parked earlier copy of the current name that holds ``source_id``'s
         content (``_take_back_written`` forgot it as a source), or ``None``."""
-        forgotten = self._state.forgotten_source
+        sources = self._state.sources
         for path in self._current.parked:
-            if forgotten.get(path) == source_id and _is_regular_file(path):
+            if sources.forgotten_source_at(path) == source_id and _is_regular_file(
+                path
+            ):
                 return path
         return None
 
@@ -3655,7 +3593,7 @@ class ExtractionCoordinator:
             # (``_handling``): the empty file it landed is removed and no longer
             # offered as the source's path, so no empty file stands for it and no
             # later link is made to it unfilled.
-            self._forget_source_path(landed)
+            self._state.sources.forget(landed)
             with contextlib.suppress(OSError):
                 os.unlink(long_path(physical))
             self._off_disk(landed)
@@ -3672,30 +3610,17 @@ class ExtractionCoordinator:
             spelled_from=self._current.spelled_from,
         )
         held.links.append(link)
-        self._state.placeholder_at[landed] = link
+        self._state.sources.note_placeholder(link)
 
     def _holds_placeholder(self, link: _HeldLink) -> bool:
         """Whether ``link``'s name still holds the placeholder it was made as: a later
         member has not replaced it, nor taken it back. Both checks are needed. Every
-        replacement forgets the name as a source (``_forget_source_path``), which
+        replacement forgets the name as a source (``HardlinkSources.forget``), which
         ends ``live``, but a member spelled through a caller's symlink that a later
         member replaced does not name it. The identity alone can match a new file that
         reused the inode of a placeholder removed since; that file is then not
         empty, unless its content is."""
-        return link.live and self._is_placeholder_file(link)
-
-    @staticmethod
-    def _is_placeholder_file(link: _HeldLink) -> bool:
-        """Whether ``link.physical`` is the empty file made as ``link``'s placeholder."""
-        try:
-            st = os.lstat(long_path(link.physical))
-        except OSError:
-            return False
-        return (
-            stat.S_ISREG(st.st_mode)
-            and (st.st_dev, st.st_ino) == link.identity
-            and st.st_size == 0
-        )
+        return link.live and link.is_placeholder_file()
 
     def _fill_held_sources(self, reader: BaseArchiveReader) -> None:
         """The second pass: read each held source once and put its bytes in every
@@ -3813,7 +3738,7 @@ class ExtractionCoordinator:
                 self._state.tracker.check_recorded_size()
             source_fails = False
             for link in pending:
-                self._forget_source_path(link.path)
+                self._state.sources.forget(link.path)
             landed: Path | None = None
             while landed is None and pending and source_error is None:
                 first = pending[0]
@@ -3828,7 +3753,7 @@ class ExtractionCoordinator:
                         first.transformed,
                         copy_begins=copy_begins,
                     )
-                    self._record_source_path(source.member_id, landed)
+                    self._state.sources.record(source.member_id, landed)
                     pending.pop(0)
             if source_error is not None:
                 self._fail_held_source(held, source_error, live=pending)
@@ -3890,7 +3815,7 @@ class ExtractionCoordinator:
         """Remove ``link``'s empty placeholder, if its name still holds it, and give
         the name back: the link was not made."""
         state = self._state
-        if not self._is_placeholder_file(link):
+        if not link.is_placeholder_file():
             # Something else is there now: it is not this link's to remove.
             return
         try:
@@ -3904,7 +3829,7 @@ class ExtractionCoordinator:
                 exc,
             )
             return
-        self._forget_source_path(link.path)
+        self._state.sources.forget(link.path)
         self._off_disk(link.physical)
         prior = state.results[link.result_index].path
         if prior is not None:
@@ -4060,13 +3985,14 @@ class ExtractionCoordinator:
             # recorded under its source. Only a path never recorded as a source looks
             # at every recorded path.
             identity = (st.st_dev, st.st_ino)
-            source_id = state.source_of.get(path)
+            sources = state.sources
+            source_id = sources.source_at(path)
             if source_id is None:
-                source_id = state.forgotten_source.get(path)
+                source_id = sources.forgotten_source_at(path)
             candidates: Iterator[Path] = (
-                reversed(state.source_paths.get(source_id, {}))
+                reversed(sources.paths_of(source_id))
                 if source_id is not None
-                else (p for paths in state.source_paths.values() for p in paths)
+                else sources.all_paths()
             )
             for other in candidates:
                 with contextlib.suppress(OSError):
@@ -4095,7 +4021,7 @@ class ExtractionCoordinator:
         it was.
 
         The entry stops being offered as a hardlink source, and a held link's
-        placeholder there stops being live (``_forget_source_path``). The member's
+        placeholder there stops being live (``HardlinkSources.forget``). The member's
         ``old_entry`` says what happened, for ``_write_member`` to revise the earlier
         member's result and claim if the write then fails. A copy this run parked
         (``_park_earlier_copies``) does not count: its result is already
@@ -4109,7 +4035,7 @@ class ExtractionCoordinator:
         if how is _OldEntry.REMOVED:
             current.entry_removed = True
             self._state.paths.spellings.entry_gone(path)
-        self._forget_source_path(path)
+        self._state.sources.forget(path)
         owner = current.owner
         if (
             owner is not None
@@ -4124,44 +4050,13 @@ class ExtractionCoordinator:
             # ``owner`` is then the claim the member avoided, and a landing on a free
             # name leaves it alone. The claim names one directory entry, so other
             # hard-link names of the file stay recorded.
-            self._forget_source_path(owner.path)
+            self._state.sources.forget(owner.path)
 
     def _off_disk(self, path: Path) -> None:
         """Record that the entry this run wrote at ``path`` is no longer on disk, so
         its spelling is free for the next member that uses another one."""
         self._state.written_paths.discard(path)
         self._state.paths.spellings.entry_gone(path)
-
-    def _forget_source_path(self, path: Path) -> None:
-        """Stop offering ``path`` as a hardlink source: something else is going there.
-
-        ``source_paths`` records where each source member's content was written, and a
-        later hardlink to that member is made against it. Once another member replaces
-        the entry at that path, it holds that member's content (or is a symlink that
-        ``os.link`` would follow), so a link made against it would get the wrong bytes.
-        A source left with no path is re-read by the second pass where the source is
-        seekable, as an excluded one is. When it held the content of a superseded
-        FILE, that content is off the disk now, and stops counting toward the byte cap
-        (``superseded_bytes``).
-        """
-        state = self._state
-        placeholder = state.placeholder_at.pop(path, None)
-        if placeholder is not None:
-            placeholder.live = False
-        state.source_identity.pop(path, None)
-        source_id = state.source_of.pop(path, None)
-        if source_id is None:
-            return
-        state.forgotten_source[path] = source_id
-        paths = state.source_paths[source_id]
-        del paths[path]
-        if paths:
-            return
-        del state.source_paths[source_id]
-        superseded = state.superseded_bytes.get(source_id)
-        if superseded is not None and superseded.counted:
-            superseded.counted = False
-            state.tracker.refund(superseded.size, entry=False)
 
     def _note_link_change(self, path: Path) -> None:
         """Report a symlink or directory at ``path`` replaced or removed this member."""
@@ -4890,16 +4785,16 @@ class ExtractionCoordinator:
         self, source_id: int, new_path: Path, member: ArchiveMember
     ) -> Path:
         """Create ``new_path`` as a hardlink to the source's content, trying the
-        source's recorded on-disk paths (``source_paths``) newest first; when none takes
-        the link for a reason of its own (see ``_link_refused_here``), copy from an
-        existing path. ``_make_room`` leaves every one of those paths recorded, as it
+        source's recorded on-disk paths (``HardlinkSources``) newest first; when none
+        takes the link for a reason of its own (see ``_link_refused_here``), copy from
+        an existing path. ``_make_room`` leaves every one of those paths recorded, as it
         removes no file for an atomic landing (``_OldEntry.KEPT``), so they are read
         live rather than copied for each link, which would make a fan-out of n links
         cost n² steps. Records ``new_path`` under ``source_id`` so a later same-device
         link can reuse it — which is what keeps a fan-out across one device boundary to
         a single copy per device rather than one per link, and a fan-out past the
-        link-count limit to one copy per full file. ``_record_source_path`` keeps each
-        path once, as the newest.
+        link-count limit to one copy per full file. ``HardlinkSources.record`` keeps
+        each path once, as the newest.
 
         The first path at the link-count limit ends the search with a copy. The paths
         recorded before it are older names of the same file, of a file that filled up
@@ -4923,8 +4818,8 @@ class ExtractionCoordinator:
         the link landed on, which under RENAME can be another free name
         (``_land_on_free_name``); that is the name recorded."""
         if _recorded_as_spelled(
-            new_path, self._state.source_paths.get(source_id, {})
-        ) and self._source_path_current(new_path):
+            new_path, self._state.sources.paths_of(source_id)
+        ) and self._state.sources.is_current(new_path):
             # The link lands, under the same spelling (``_recorded_as_spelled``), on
             # a path that already holds its source's content (a link onto its
             # source's own name, such as ``hard s -> s`` when streaming). The callers'
@@ -4936,11 +4831,11 @@ class ExtractionCoordinator:
             # records go as for a swap: a held link's placeholder there now belongs
             # to this link, and the earlier link's is no longer live.
             self._old_entry_gone(new_path, _OldEntry.REPLACED)
-            self._record_source_path(source_id, new_path)
+            self._state.sources.record(source_id, new_path)
             return new_path
-        # Each path was a regular file this run wrote. ``_forget_source_path`` drops
+        # Each path was a regular file this run wrote. ``HardlinkSources.forget`` drops
         # one once another member replaces it under the same spelling;
-        # ``_drop_replaced_source_paths`` and the check below catch one replaced under
+        # ``HardlinkSources.drop_replaced`` and the check below catch one replaced under
         # another spelling (a case variant), by its recorded inode. ``new_path`` can be
         # stale too: the check above takes it only while it is still the recorded file,
         # and the check below forgets it when it is not. The check also matters because
@@ -4956,11 +4851,11 @@ class ExtractionCoordinator:
             linked = False
             at_link_limit = False
             copy_from: Path | None = None
-            # Nothing below changes ``source_paths`` before the loop ends: a path
+            # Nothing below changes the recorded paths before the loop ends: a path
             # found replaced is forgotten after it.
             stale: list[Path] = []
-            for candidate in reversed(self._state.source_paths.get(source_id, {})):
-                if not self._source_path_current(candidate):
+            for candidate in reversed(self._state.sources.paths_of(source_id)):
+                if not self._state.sources.is_current(candidate):
                     stale.append(candidate)
                     continue
                 if copy_from is None:
@@ -4978,7 +4873,7 @@ class ExtractionCoordinator:
                 linked_from = candidate
                 break
             for path in stale:
-                self._forget_stale_source_path(path)
+                self._state.sources.forget_stale(path)
             if not linked:
                 if copy_from is None:
                     raise ExtractionError(
@@ -5010,88 +4905,8 @@ class ExtractionCoordinator:
             with contextlib.suppress(OSError):
                 _remove_temp(tmp, shares_with=linked_from)
             raise
-        self._record_source_path(source_id, landed)
+        self._state.sources.record(source_id, landed)
         return landed
-
-    def _record_source_path(self, source_id: int, path: Path) -> None:
-        """Record ``path`` as the newest on-disk path holding ``source_id``'s content.
-
-        A path holds one file, so it belongs to one source: recorded again, it moves
-        to the newest place, and recorded under another source, it leaves the first.
-        The bytes of a superseded source that had stopped counting toward the byte cap
-        count again, as ``path`` keeps them on disk (``superseded_bytes``).
-        """
-        state = self._state
-        superseded = state.superseded_bytes.get(source_id)
-        if superseded is not None and not superseded.counted:
-            state.tracker.recount(superseded.size)
-            superseded.counted = True
-        if state.source_of.get(path, source_id) != source_id:
-            self._forget_source_path(path)
-        paths = state.source_paths.setdefault(source_id, {})
-        paths.pop(path, None)
-        paths[path] = os.fspath(path)
-        state.source_of[path] = source_id
-        state.forgotten_source.pop(path, None)
-        try:
-            st = os.lstat(long_path(path))
-        except OSError:
-            st = None
-        if st is not None and st.st_ino:
-            state.source_identity[path] = (st.st_dev, st.st_ino)
-        else:
-            state.source_identity.pop(path, None)
-
-    def _drop_replaced_source_paths(self, source_id: int) -> None:
-        """Forget the newest paths of ``source_id`` whose file a later member replaced
-        without ``_forget_source_path`` seeing it: under another spelling of the same
-        entry, as ``a`` replaces ``A`` on a case-insensitive filesystem. Such a path now
-        holds another member's bytes, or a directory.
-
-        Walks newest first, the order ``_place_link`` tries, and stops at the first path
-        that still holds the recorded file: a fan-out of n links to one source checks
-        one path per link, not n. A source left with no path takes the route of one not
-        on disk. ``_place_link`` checks each older path it reaches the same way."""
-        state = self._state
-        paths = state.source_paths.get(source_id)
-        if not paths:
-            return
-        stale: list[Path] = []
-        for path in reversed(paths):
-            if self._source_path_current(path):
-                break
-            stale.append(path)
-        for path in stale:
-            self._forget_stale_source_path(path)
-
-    def _forget_stale_source_path(self, path: Path) -> None:
-        """Forget ``path`` as a source path once ``_source_path_current`` finds it
-        stale. A placeholder made there stays to be filled while its own file is still
-        in place: its spelling can stop reaching it (a directory on the way became a
-        file) with the file left where it was made. One replaced under another
-        spelling fails ``_is_placeholder_file`` and is not filled."""
-        placeholder = self._state.placeholder_at.get(path)
-        source_id = self._state.source_of.get(path)
-        if source_id is not None:
-            # The file may still be on disk where ``path`` no longer leads, so bytes
-            # of it that count toward the byte cap go on counting.
-            self._state.superseded_bytes.pop(source_id, None)
-        self._forget_source_path(path)
-        if placeholder is not None and self._is_placeholder_file(placeholder):
-            placeholder.live = True
-
-    def _source_path_current(self, path: Path) -> bool:
-        """Whether ``path`` is still the regular file ``_record_source_path`` recorded.
-        Where the filesystem reports inode 0 a replaced file cannot be told from the
-        recorded one, so a regular file there counts as current."""
-        try:
-            st = os.lstat(long_path(path))
-        except OSError:
-            return False
-        if not stat.S_ISREG(st.st_mode):
-            return False
-        identity = self._state.source_identity.get(path)
-        return identity is None or (st.st_dev, st.st_ino) == identity
 
     def _already_exists(self, dest: Path, member: ArchiveMember) -> ExtractionError:
         """The error ``OverwritePolicy.ERROR`` raises for an entry at ``dest``, from the
