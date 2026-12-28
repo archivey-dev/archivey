@@ -175,12 +175,12 @@ after that point are missing.
 What a pipe gives isn't always what a file gives, and that is why archivey doesn't switch to it on
 its own. TAR, cpio, ar, deb, RPM and makeself archives and single compressed files can come from a
 pipe. So can ZIP, with [less known about each member](#a-zip-from-a-pipe). RAR, 7z, ISO, SquashFS,
-DMG, CAB, XAR, LHA and ARJ archives and macOS installer packages need a file or another source that
-can seek. [A temporary copy](#a-temporary-copy) lets `open_pipe` read those too. A set of volumes
-needs a file as well, such as a TAR split into several parts, because a pipe carries one stream:
-open the set with `open_archive`. `archivey.format_availability(format).required_source` says which
-a format needs. [Reading from a pipe](formats.md#reading-from-a-pipe) lists what changes for each
-format.
+DMG, CAB, XAR, LHA, ARJ and Zoo archives and macOS installer packages need a file or another source
+that can seek. [A temporary copy](#a-temporary-copy) lets `open_pipe` read those too. A set of
+volumes needs a file as well, such as a TAR split into several parts, because a pipe carries one
+stream: open the set with `open_archive`. `archivey.format_availability(format).required_source`
+says which a format needs. [Reading from a pipe](formats.md#reading-from-a-pipe) lists what changes
+for each format.
 
 A compressed file or a compressed tar from a pipe that the sender keeps open is decompressed from
 what has arrived. A short one can still wait at open, and a read past its last byte waits for the

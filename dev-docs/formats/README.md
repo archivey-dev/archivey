@@ -29,6 +29,8 @@ Formats:
   `archivey-package-formats`.
 - [`arj.md`](arj.md) — ARJ archives: methods 0 to 4 (1 to 3 share LHA's decoder),
   Unix links, garbled and split members refused.
+- [`zoo.md`](zoo.md) — Zoo archives: a chain of directory entries, stored, LZW and LZH
+  members, generations and deleted members.
 - [`lha.md`](lha.md) — LHA and LZH archives: header levels 0 to 3, stored members and
   the static-Huffman LZ77 methods, with archivey's own decoder.
 - [`cab.md`](cab.md) — Microsoft cabinets: stored, MSZIP and LZX folders, with

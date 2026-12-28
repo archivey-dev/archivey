@@ -85,6 +85,9 @@ line. How to write the entry: see
   bases that need only a `read(n)`, and `decoder_stream()`, `read_at_stream()`,
   `prefixed_stream()` and `resolve_seek()` cover the common cases.
   `archivey.formats.API_VERSION` is now `(1, 2)`.
+- `archivey-legacy-formats` reads Zoo archives (`.zoo`): stored, LZW and LZH members,
+  generations, comments and time zones. Files marked deleted are counted, and listed
+  with `ZooOptions(include_deleted=True)`.
 
 ### Changed
 
