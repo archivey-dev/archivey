@@ -132,13 +132,14 @@ def apply_reparse_data(
     type is what we inferred, and discarding the former for the latter would cost
     the caller a readable member.
 
-    That trade only pays when ``fallback_type`` is a FILE. Re-typing to DIRECTORY
-    buys nothing and costs twice over: :meth:`open` refuses a directory, so the data
-    this exists to preserve becomes unreachable anyway, and the entry has already
-    lost the trailing slash that made it a directory in the first place (the backend
-    suppresses that rename's diagnostic because a *link* stored with the directory
-    convention is the format's own spelling). A directory-shaped entry therefore
-    stays a targetless link, which is what the archive said it was.
+    That trade only pays when ``fallback_type`` is a FILE. Re-typing to DIRECTORY buys
+    nothing and costs twice over:
+    :meth:`ArchiveReader.open <archivey.reader.ArchiveReader.open>` refuses a directory,
+    so the data this exists to preserve becomes unreachable anyway, and the entry has
+    already lost the trailing slash that made it a directory in the first place (the
+    backend suppresses that rename's diagnostic because a *link* stored with the
+    directory convention is the format's own spelling). A directory-shaped entry
+    therefore stays a targetless link, which is what the archive said it was.
 
     A member with no data at all has nothing to reinterpret and stays a link with no
     target. That is the case every Windows archiver actually produces for a junction:
@@ -165,7 +166,7 @@ def _apply_parsed_reparse_data(
     fallback_type: MemberType,
     member_id: int | None,
 ) -> None:
-    """What :meth:`_apply_reparse_data` sets and reports, before the lookup is
+    """What :func:`apply_reparse_data` sets and reports, before the lookup is
     marked done."""
     parsed = parse_reparse_data(data)
     if parsed is not None and parsed.is_junction:
