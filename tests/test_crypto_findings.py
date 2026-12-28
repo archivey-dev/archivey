@@ -49,6 +49,7 @@ from archivey.internal.diagnostics_collector import DiagnosticCollector
 from archivey.internal.external.cli import terminate_process
 from archivey.internal.hashing import crc32_digest
 from archivey.internal.hashing.blake2sp import Blake2sp
+from archivey.internal.member_reports import MemberReports
 from archivey.internal.streams.verify import VerifyingStream
 from archivey.types import HashAlgorithm
 from tests.conftest import requires, requires_binary
@@ -297,6 +298,7 @@ def test_f2_no_anchor_encrypted_member_emits_diagnostic() -> None:
     reader = object.__new__(SevenZipReader)
     reader._archive_name = "no-anchor.7z"
     reader._diagnostics_collector = collector
+    reader._reports = MemberReports(collector, "no-anchor.7z")
     folder = SevenZipFolder(
         coders=[
             SevenZipCoder(
