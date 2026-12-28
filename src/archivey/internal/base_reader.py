@@ -296,6 +296,7 @@ from archivey.internal.streams.verification import (
     raise_member_level,
 )
 from archivey.internal.streams.verify import CustomDigests
+from archivey.internal.unreached_streams import UnreachedStreams
 from archivey.reader import ArchiveReader, MemberPass
 from archivey.terminal import quoted
 from archivey.types import (
@@ -1239,24 +1240,12 @@ class BaseArchiveReader(ArchiveReader):
         # The id of the last member a walk listed before it ended on damage, whose
         # recorded size nothing vouches for (``_end_walk``); ``None`` otherwise.
         self._size_unvouched: int | None = None
-        # The positions in ``_stream_checks_unreached`` whose report has gone through
-        # (``_judge_found_by_name``).
-        self._found_in_damage_reported: set[int] = set()
         # The compressed streams the members sit in that a walk which ended on damage
-        # had not read to their end (``_end_walk``), so their checks never ran, each
-        # with its codec stream.
-        self._stream_checks_unreached: tuple[
-            tuple[StreamFormat, BinaryIO | None], ...
-        ] = ()
-        # By member id, the positions in ``_stream_checks_unreached`` of the streams a
-        # lookup of that member reads through, its chain of links included
-        # (``_chain_unreached_streams``).
-        self._found_in_damage_streams: dict[int, frozenset[int]] = {}
-        # The same for a chain that stops at a link with no target: the streams so
-        # far, and that link. Read only while the link still has no target.
-        self._found_in_damage_waiting: dict[
-            int, tuple[frozenset[int], ArchiveMember]
-        ] = {}
+        # had not read to their end (``_end_walk``), so their checks never ran, with
+        # what a lookup by name has worked out and reported about them
+        # (``_judge_found_by_name``). Internal state: nothing outside the reader and
+        # this record may change it.
+        self._unreached_streams: UnreachedStreams = UnreachedStreams(())
         # The published listing (``_publish_materialized``); ``None`` until then.
         self._materialized: _Materialized | None = None
         self._listing_tracker = ListingLimitTracker(
@@ -3212,14 +3201,15 @@ class BaseArchiveReader(ArchiveReader):
         self._walk = None
         if error is not None:
             # Asked here, where the walk stopped: a later read can move the streams.
-            self._stream_checks_unreached = tuple(
-                (stream, codec)
-                for stream, codec in self._streams_members_sit_in()
-                if stream in STREAMS_WITH_CHECKSUM
-                and not (codec is not None and ask_verification_proofs(codec).ended)
+            self._unreached_streams = UnreachedStreams(
+                reported=self._unreached_streams.reported,
+                streams=tuple(
+                    (stream, codec)
+                    for stream, codec in self._streams_members_sit_in()
+                    if stream in STREAMS_WITH_CHECKSUM
+                    and not (codec is not None and ask_verification_proofs(codec).ended)
+                ),
             )
-            self._found_in_damage_streams = {}
-            self._found_in_damage_waiting = {}
         if error is not None and self._listed:
             # The walk went past the data of every member but the last one it listed,
             # so only that one's recorded size can pass the bytes the archive has: a
@@ -3293,152 +3283,44 @@ class BaseArchiveReader(ArchiveReader):
         ``members_report()`` returns the members with the error, and a member from that
         report opens. Any other damage goes to :meth:`_found_in_damaged_listing`, for
         each stream that ``found``, a link on the way from it, or the member the chain
-        ends at sits in (``_unreached_streams_a_name_reads_through``,
+        ends at sits in (``UnreachedStreams.a_name_reads_through``,
         ``_stream_holds_member``):
         a member outside a stream is read as it is."""
         if self._walk_error is None:
             return
         if isinstance(self._walk_error, StreamChecksumError):
             self._raise_listing_error()
-        if not self._stream_checks_unreached:
+        unreached = self._unreached_streams
+        if unreached.all_reported():
+            # No stream, or every report has gone through: nothing is left to say
+            # for any name.
             return
-        unreached = self._stream_checks_unreached
-        if len(self._found_in_damage_reported) == len(unreached):
-            # Every report has gone through: nothing is left to say for any name.
-            return
-        for at in sorted(self._unreached_streams_a_name_reads_through(found)):
-            if at in self._found_in_damage_reported:
+        for at in sorted(
+            unreached.a_name_reads_through(
+                found,
+                holds=self._stream_holds_member,
+                find_target=self._find_link_target,
+                lock=self._walk_lock,
+            )
+        ):
+            if at in unreached.reported:
                 continue
-            stream = unreached[at][0]
+            stream = unreached.streams[at][0]
             with (
                 self._diagnostics_collector.inside(self._listing_scope),
                 self._walk_lock,
             ):
-                if at not in self._found_in_damage_reported:
+                if at not in unreached.reported:
                     self._record_once(
                         _FOUND_IN_DAMAGE_KEY - at,
                         lambda stream=stream: self._found_in_damaged_listing(stream),
                     )
                     # After the report went through: a policy or a callback that
                     # raised there refuses every later lookup too (``_record_once``).
-                    self._found_in_damage_reported.add(at)
+                    unreached.reported.add(at)
             # The report ran the caller's callback, after the listing's own closed
             # check: one that closed the reader there cancels this lookup.
             self._state.check_open("a lookup by name")
-
-    def _unreached_streams_holding(self, member: ArchiveMember) -> frozenset[int]:
-        """The positions in ``_stream_checks_unreached`` of the streams ``member``
-        sits in (``_stream_holds_member``)."""
-        return frozenset(
-            at
-            for at, (_stream, codec) in enumerate(self._stream_checks_unreached)
-            if self._stream_holds_member(codec, member)
-        )
-
-    def _unreached_streams_a_name_reads_through(
-        self, found: ArchiveMember
-    ) -> frozenset[int]:
-        """The positions in ``_stream_checks_unreached`` of the streams that ``found``,
-        a link its chain passes through, or the member the chain ends at sits in.
-
-        A link's target text chooses which bytes a read by name returns, so a link in a
-        stream whose check was not reached counts as much as the member read at the
-        end: ``link_target_member`` alone names only that end. A cycle or a dead end
-        stops the walk where it is; the read that follows raises for those.
-
-        The answer for a chain is kept by member id (``_found_in_damage_streams``), for
-        every member on it: a walk depends only on the node it is at, and the names it
-        looks up are fixed once the listing has ended, as in :meth:`_resolve_link`. So
-        a lookup follows each link of the archive once, however many lookups there are
-        and however long the chain: a report that a policy refuses is made again on
-        every lookup, and a chain outside every unreached stream is never reported, so
-        neither can end the question by itself.
-
-        A chain that stops at a link with no target is kept as well, with that link
-        (``_found_in_damage_waiting``): most such links never get one (an empty or
-        refused target), and a lookup then costs one check of the link. One whose
-        target arrives later, read from member data, is followed from there on the
-        next lookup, so no answer worked out without the target outlives it."""
-        streams = self._chain_unreached_streams(found)
-        end = found.link_target_member
-        if end is not None:
-            streams |= self._unreached_streams_holding(end)
-        return streams
-
-    def _chain_unreached_streams(self, found: ArchiveMember) -> frozenset[int]:
-        """:meth:`_unreached_streams_a_name_reads_through` without the chain's recorded
-        end: the streams of ``found`` and of each member its links lead to in turn."""
-        kept = self._found_in_damage_streams
-        waiting = self._found_in_damage_waiting
-        if found._member_id is not None:
-            known = kept.get(found._member_id)
-            if known is not None:
-                return known
-        # Under the walk lock: a ``CONCURRENT`` reader's threads share what is kept.
-        with self._walk_lock:
-            path: list[ArchiveMember] = []
-            # Beside ``path``: the streams of the members a step from that member
-            # passed over, when it went straight to the link a kept answer waited on.
-            passed: list[frozenset[int]] = []
-            on_path: dict[int, int] = {}
-            streams: frozenset[int] = frozenset()
-            cycle_from: int | None = None
-            # The link the chain stops at for want of a target. One stored as member
-            # data may still get it on a later read, so the answer is kept with the
-            # link (``_found_in_damage_waiting``) and holds while that has no target.
-            waits_on: ArchiveMember | None = None
-            current = found
-            while True:
-                member_id = current._member_id
-                held = None
-                if member_id is not None:
-                    known = kept.get(member_id)
-                    if known is not None:
-                        streams = known
-                        break
-                    held = waiting.get(member_id)
-                    if held is not None and not held[1].link_target:
-                        streams, waits_on = held
-                        break
-                on_path[id(current)] = len(path)
-                path.append(current)
-                passed.append(frozenset())
-                if held is not None and held[1] is not current:
-                    # The link this answer waited on has its target now: what was
-                    # kept still covers the way to it, and the walk goes on from it.
-                    passed[-1] = held[0]
-                    target = held[1]
-                else:
-                    if not current.is_link:
-                        break
-                    if not current.link_target:
-                        waits_on = current
-                        break
-                    target = self._find_link_target(current)
-                    if target is None:
-                        break
-                cycle_from = on_path.get(id(target))
-                if cycle_from is not None:
-                    break
-                current = target
-            if cycle_from is not None:
-                # From any member of a cycle the walk passes every other one.
-                for at in range(cycle_from, len(path)):
-                    streams |= self._unreached_streams_holding(path[at]) | passed[at]
-            for at in range(len(path) - 1, -1, -1):
-                member = path[at]
-                if cycle_from is None or at < cycle_from:
-                    own = self._unreached_streams_holding(member) | passed[at]
-                    if not own <= streams:
-                        streams |= own
-                if member._member_id is None:
-                    continue
-                if waits_on is None:
-                    kept[member._member_id] = streams
-                    waiting.pop(member._member_id, None)
-                else:
-                    waiting[member._member_id] = (streams, waits_on)
-            return streams
 
     def _stream_holds_member(
         self, codec: BinaryIO | None, member: ArchiveMember
