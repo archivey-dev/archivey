@@ -573,6 +573,15 @@ def test_registration_refuses_a_taken_spelling(
         register_format(plugin)
 
 
+def test_a_plugin_may_take_the_name_of_a_removed_constant(clean_registry: None) -> None:
+    """``ArchiveFormat.BROTLI`` is gone, so ``"brotli"`` is free. ``"br"`` is not."""
+    plugin = _plugin_with("brotli", extensions=(".toya",))
+    assert format_availability("brotli").format == plugin.format
+    assert format_availability("br").format == ArchiveFormat(
+        ContainerFormat.RAW_STREAM, StreamFormat("br")
+    )
+
+
 def test_unknown_format_message_lists_plugins(
     toya: ArchiveFormat, tmp_path: Path
 ) -> None:

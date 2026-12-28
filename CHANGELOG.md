@@ -23,7 +23,8 @@ line. How to write the entry: see
   | constants of methods that only a package decodes, such as `CompressionAlgorithm.LZ4` | `CompressionAlgorithm("lz4")` |
   | `format="brotli"`, `"bzip3"`, `"lzop"`, `"snappy"` and `"unix_compress"`, the names of such constants | `"br"`, `"bz3"`, `"lzo"`, `"sz"`, `"Z"` |
   | `FormatPolicy(plugins=False)`, `FormatPolicy.plugins` | `providers={"archivey"}`, `FormatPolicy.providers` |
-  | iterating over `ContainerFormat`, `StreamFormat`, `OptionalLibrary` or `CompressionAlgorithm`, `len()`, `X["NAME"]`, `X.__members__` | `archivey.core.list_known_formats()`, `list_known_libraries()` |
+  | iterating over `ContainerFormat`, `StreamFormat` or `OptionalLibrary`, `len()`, `X["NAME"]`, `X.__members__` | `archivey.core.list_known_formats()`, `list_known_libraries()` |
+  | the same on `CompressionAlgorithm` | the names in its documentation |
 
 - **Breaking:** RAR archives can no longer be read from a source that cannot seek. They
   raise `StreamNotSeekableError`, as 7z and ISO do. Copy the archive to a file or an
