@@ -2068,6 +2068,21 @@ def test_a_seek_of_a_full_count_stream_counts_from_the_callers_position() -> Non
     assert stream.tell() == 6
     assert stream.read(2) == b"gh"
 
+    # The same for an error held: a seek that raised without moving keeps it, and one
+    # that moved drops it.
+    inner, stream = failed(holds=lambda exc: True)
+    assert stream.read(6) == b"abcd"
+    with pytest.raises(ValueError, match="egative"):
+        stream.seek(-1)
+    with pytest.raises(CorruptionError):
+        stream.read(1)
+    inner, stream = failed(holds=lambda exc: True)
+    assert stream.read(6) == b"abcd"
+    inner.seek_moves_then_raises = True
+    with pytest.raises(OSError, match="seek"):
+        stream.seek(6)
+    assert stream.read(2) == b"gh"
+
 
 def test_an_exact_read_keeping_refuses_an_over_long_read() -> None:
     source = io.BytesIO(b"abcdef")
@@ -2135,7 +2150,7 @@ def test_an_interrupt_on_any_line_of_a_keeping_read_loses_nothing(
     if sys.implementation.name != "cpython":
         pytest.skip("the line trace needs CPython")
     data = b"abcdefghijkl"
-    code = (read_exact_keeping if exact else read_keeping).__code__
+    file = read_keeping.__code__.co_filename
 
     def interrupted_at(line: int) -> bool:
         """Whether the read has a ``line``-th line, which is then interrupted."""
@@ -2153,7 +2168,7 @@ def test_an_interrupt_on_any_line_of_a_keeping_read_loses_nothing(
 
         def trace(frame: Any, event: str, _arg: object) -> Any:
             nonlocal ran
-            if frame.f_code is not code:
+            if frame.f_code.co_filename != file:
                 return None
             if event == "line":
                 ran += 1
@@ -2182,6 +2197,87 @@ def test_an_interrupt_on_any_line_of_a_keeping_read_loses_nothing(
     assert line > 3
 
 
+@pytest.mark.parametrize("exact", [False, True], ids=["keeping", "exact"])
+@pytest.mark.parametrize("held", [b"", b"ab"], ids=["none-kept", "kept"])
+def test_an_interrupt_while_an_error_is_held_back_loses_no_bytes_before_it(
+    exact: bool, held: bytes
+) -> None:
+    """Ctrl-C on each line of a sized read that meets damage: the reads after it return
+    the bytes before the damage, then its error. (``read_keeping`` holds an error only
+    behind bytes already kept, so all four are.) Fails when the handler queues the
+    error before the bytes are safe, or a queued error comes before kept bytes."""
+    import sys
+
+    from archivey.internal.streams.streamtools.kept import read_keeping
+
+    if sys.implementation.name != "cpython":
+        pytest.skip("the line trace needs CPython")
+    file = read_keeping.__code__.co_filename
+
+    class _Damaged(_TwoAtATime):
+        """Raises at offset 4, every time."""
+
+        def read(self, n: int | None = -1, /) -> bytes:
+            if self.tell() == 4:
+                raise CorruptionError("damage")
+            return super().read(n)
+
+    def interrupted_at(line: int) -> bool:
+        source = _Damaged(b"abcdefgh")
+        source.seek(len(held) if exact else 4)
+        kept = KeptBytes()
+        kept.data = held if exact else b"abcd"
+
+        def read(size: int) -> bytes:
+            if exact:
+                return read_exact_keeping(kept, source, size, holds=lambda exc: True)
+            return read_keeping(kept, size, source.read, 5)
+
+        ran = 0
+
+        def trace(frame: Any, event: str, _arg: object) -> Any:
+            nonlocal ran
+            if frame.f_code.co_filename != file:
+                return None
+            if event == "line":
+                ran += 1
+                if ran == line:
+                    raise KeyboardInterrupt
+            return trace
+
+        got = b""
+        before = sys.gettrace()
+        sys.settrace(trace)
+        try:
+            got = read(6)
+        except KeyboardInterrupt:
+            pass
+        finally:
+            sys.settrace(before)
+        assert source.tell() - len(kept.data) == len(got), line
+        with pytest.raises(CorruptionError):
+            while True:
+                part = read(6)
+                assert part, line
+                got += part
+        assert got == b"abcd", line
+        return ran >= line
+
+    line = 1
+    while interrupted_at(line):
+        line += 1
+    assert line > 10
+
+
+def test_a_read_to_the_end_raises_an_error_queued_behind_kept_bytes() -> None:
+    kept = KeptBytes()
+    kept.data = b"ab"
+    kept.error = CorruptionError("damage")
+    with pytest.raises(CorruptionError):
+        read_exact_keeping(kept, io.BytesIO(b"cd"), -1)
+    assert read_exact_keeping(kept, io.BytesIO(b"cd"), -1) == b"abcd"
+
+
 def test_an_interrupt_in_a_tar_read_the_kept_bytes_fill_loses_nothing() -> None:
     """The same for the TAR member stream's own copy of that path. Fails when it takes
     the bytes out of the kept ones with no ``try`` around the return."""
@@ -2189,6 +2285,7 @@ def test_an_interrupt_in_a_tar_read_the_kept_bytes_fill_loses_nothing() -> None:
     from types import SimpleNamespace
 
     from archivey.internal.backends.tar.parser import _ForwardSlice
+    from archivey.internal.streams.streamtools import kept as kept_module
 
     if sys.implementation.name != "cpython":
         pytest.skip("the line trace needs CPython")
@@ -2203,7 +2300,9 @@ def test_an_interrupt_in_a_tar_read_the_kept_bytes_fill_loses_nothing() -> None:
 
         def trace(frame: Any, event: str, _arg: object) -> Any:
             nonlocal ran
-            if frame.f_code is not code:
+            if frame.f_code is not code and (
+                frame.f_code.co_filename != kept_module.__file__
+            ):
                 return None
             if event == "line":
                 ran += 1

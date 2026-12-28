@@ -64,24 +64,26 @@ class FullCountStream(DelegatingStream):
     def seek(self, offset: int, whence: int = io.SEEK_SET, /) -> int:
         self._checkClosed()
         kept = self._kept
-        ahead = len(kept.data)
-        if not ahead:
-            position = self._inner.seek(offset, whence)
-            kept.error = None
-            return position
+        if not kept.owed:
+            return self._inner.seek(offset, whence)
         # ``inner`` is past the caller by the bytes kept.
+        ahead = len(kept.data)
         before = self._inner.tell()
         try:
             position = self._inner.seek(
                 offset - ahead if whence == io.SEEK_CUR else offset, whence
             )
+            self._drop_kept()
+            return position
         except BaseException:
             if self._inner.tell() != before:
-                # They are no longer the bytes just before ``inner``.
-                kept.data = b""
+                # They, and the error, are no longer what comes next.
+                self._drop_kept()
             raise
-        kept.data = b""
-        return position
+
+    def _drop_kept(self) -> None:
+        self._kept.data = b""
+        self._kept.error = None
 
     @override
     def tell(self, /) -> int:

@@ -32,19 +32,45 @@ class KeptBytes:
     them.
     """
 
-    __slots__ = ("data", "error")
+    __slots__ = ("_parts", "error")
 
     def __init__(self) -> None:
-        self.data = b""
+        # In pieces: a read adds each chunk here as it comes and :meth:`take` is what
+        # removes them, so an error or an interrupt between the two finds them kept.
+        self._parts: list[bytes] = []
         # The error a sized read met after the kept bytes, which it returned
-        # instead: the next read raises it.
+        # instead: the next read raises it, after any bytes still here.
         self.error: Exception | None = None
+
+    @property
+    def data(self) -> bytes:
+        """The kept bytes as one piece."""
+        parts = self._parts
+        if len(parts) > 1:
+            parts[:] = [b"".join(parts)]
+        return parts[0] if parts else b""
+
+    @data.setter
+    def data(self, data: bytes) -> None:
+        self._parts[:] = [data] if data else []
 
     @property
     def owed(self) -> bool:
         """Whether the next read owes kept bytes or a held error: it must then go
         through :func:`read_keeping`, not read below directly (a fast path)."""
-        return bool(self.data) or self.error is not None
+        return bool(self._parts) or self.error is not None
+
+    def take(self, n: int = -1) -> bytes:
+        """The first ``n`` kept bytes, or all of them, which are then no longer kept.
+        An interrupt before they are returned leaves them kept."""
+        data = self.data
+        rest = data[n:] if 0 <= n < len(data) else b""
+        try:
+            self.data = rest
+            return data[:n] if rest else data
+        except BaseException:
+            self.data = data
+            raise
 
 
 def read_keeping(
@@ -60,23 +86,16 @@ def read_keeping(
     bytes: an ``Exception`` from below returns them, and the next read raises it, as a
     sized read before an error returns the bytes before it (full count). So a reader
     in sized steps reaches every byte before the error.
+
+    The chunks go into ``kept`` as they come, so ``read`` must not look there.
     """
-    if kept.error is not None:
-        _raise_held(kept)
-    held = kept.data
-    if held:
-        if 0 <= n <= len(held):
-            try:
-                kept.data = held[n:]
-                return held[:n]
-            except BaseException:
-                kept.data = held
-                raise
-        parts = [held]
-        want = n - len(held) if n >= 0 else -1
+    parts = kept._parts
+    if parts or kept.error is not None:
+        if _kept_alone_answer(kept, n):
+            return kept.take(n)
+        got = len(kept.data)
     else:
-        parts = []
-        want = n
+        got = 0
     # The chunk a read below returned, until it is in ``parts``: an interrupt (Ctrl-C)
     # between the two must not drop it, because the layer below counted it as given.
     # Whether it is there is told by the list's length, not by identity: CPython
@@ -84,12 +103,12 @@ def read_keeping(
     part = b""
     count = len(parts)
     try:
-        # Inside the guard: ``parts`` has them, and an interrupt puts them back.
-        kept.data = b""
-        if want >= 0:
-            part = read(want)
-            parts.append(part)
-            part = b""
+        if n >= 0:
+            part = read(n - got)
+            if not got:
+                return part
+            if part:
+                parts.append(part)
         else:
             while True:
                 count = len(parts)
@@ -98,24 +117,16 @@ def read_keeping(
                     break
                 parts.append(part)
                 part = b""
-        # Inside the guard: an interrupt after the last read keeps what was taken.
-        return parts[0] if len(parts) == 1 else b"".join(parts)
     except BaseException as exc:
-        # ``parts`` is still only the kept bytes: the read below raised.
-        failed_below = isinstance(exc, Exception) and not part and len(parts) == 1
-        if want >= 0 and held and failed_below:
-            kept.error = exc
-            # The error's traceback keeps this frame: it must not hold the
-            # bytes returned, which the caller may drop before the next read.
-            del held
-            return parts.pop()
         if part and len(parts) == count:
             parts.append(part)
-        kept.data = b"".join(parts)
-        # The frame's own list goes first: the raise's traceback keeps the frame.
-        parts.clear()
-        del part
-        raise
+        # The raise's traceback keeps the frame.
+        part = b""
+        if n < 0 or not got or not isinstance(exc, Exception):
+            raise
+        kept.error = exc
+    part = b""
+    return kept.take()
 
 
 def read_exact_keeping(
@@ -136,67 +147,60 @@ def read_exact_keeping(
     ``holds``, when given, picks the errors that are held back: a bounded read that
     took bytes before one returns them, short, and the next read raises the error.
     """
-    if kept.error is not None:
-        _raise_held(kept)
-    # The chunk that is not in ``parts`` yet, as in :func:`read_keeping`: first the
-    # kept bytes, then each one a read returned. All that takes bytes is inside the
-    # guard, so an interrupt on any line of it puts them back.
-    part = kept.data
-    if 0 <= n <= len(part):
-        try:
-            kept.data = part[n:]
-            return part[:n]
-        except BaseException:
-            kept.data = part
-            raise
-    parts: list[bytes] = []
-    got = count = 0
+    parts = kept._parts
+    if parts or kept.error is not None:
+        if _kept_alone_answer(kept, n):
+            return kept.take(n)
+        got = len(kept.data)
+    else:
+        got = 0
+    # The chunk that is not in ``parts`` yet, as in :func:`read_keeping`.
+    part = b""
+    count = len(parts)
     try:
-        if part:
-            kept.data = b""
-        else:
-            # One read is enough nearly always, and one that raises took nothing.
-            part = read_blocking(stream, n)
-            if n < 0 or len(part) == n or not part:
+        while got != n:
+            count = len(parts)
+            part = read_blocking(stream, -1 if n < 0 else n - got)
+            if not parts and (n < 0 or len(part) == n):
+                # One read is enough nearly always.
                 return part
-        while part:
+            if not part:
+                break
+            parts.append(part)
             if 0 <= n - got < len(part):
                 raise OverReadError(
                     f"inner returned {len(part)} bytes for read({n - got}): {stream!r}"
                 )
-            parts.append(part)
             got += len(part)
             part = b""
-            if got == n:
-                break
-            count = len(parts)
-            part = read_blocking(stream, -1 if n < 0 else n - got)
-        return b"".join(parts)
     except BaseException as exc:
         if part and len(parts) == count:
             parts.append(part)
-        data = b"".join(parts)
         # As in :func:`read_keeping`: the raise's traceback keeps the frame.
-        parts.clear()
-        del part
+        part = b""
         if (
-            n >= 0
-            and data
-            and holds is not None
-            and isinstance(exc, Exception)
+            n < 0
+            or not parts
+            or holds is None
+            or not isinstance(exc, Exception)
             # What was taken is then more than ``n`` bytes.
-            and not isinstance(exc, OverReadError)
-            and holds(exc)
+            or isinstance(exc, OverReadError)
+            or not holds(exc)
         ):
-            kept.error = exc
-            try:
-                return data
-            finally:
-                # The held error's traceback has this frame.
-                del data
-        kept.data = data
-        del data
-        raise
+            raise
+        kept.error = exc
+    return kept.take()
+
+
+def _kept_alone_answer(kept: KeptBytes, n: int) -> bool:
+    """Whether ``read(n)`` returns kept bytes only. Raises the error ``kept`` holds when
+    nothing is before it, and for a read to the end, whose caller expects every byte
+    from that one call."""
+    if kept.error is None:
+        return 0 <= n <= len(kept.data)
+    if n < 0 or not kept.data:
+        _raise_held(kept)
+    return True
 
 
 def _raise_held(kept: KeptBytes) -> NoReturn:

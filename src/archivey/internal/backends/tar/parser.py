@@ -4344,8 +4344,9 @@ class _ForwardSlice(ReadOnlyIOStream):
         if self.closed:
             raise ValueError("read from a closed TAR member stream")
         kept = self._kept
+        whole = size is None or size < 0
         error = kept.error
-        if error is not None:
+        if error is not None and (whole or not kept.data):
             kept.error = None
             try:
                 raise error
@@ -4360,16 +4361,9 @@ class _ForwardSlice(ReadOnlyIOStream):
             raise ValueError(
                 "TAR member data is no longer readable: the walk has moved on"
             )
-        whole = size is None or size < 0
         held = kept.data
-        if held and not whole and size <= len(held):
-            # As in ``read_keeping``: an interrupt between the two loses nothing.
-            try:
-                kept.data = held[size:]
-                return held[:size]
-            except BaseException:
-                kept.data = held
-                raise
+        if held and not whole and (size <= len(held) or error is not None):
+            return kept.take(size)
         left = self._length - self._done
         want = left if whole else min(size - len(held), left)
         # The kept bytes stay kept until this read has its data: ``_give_back`` adds
@@ -4387,13 +4381,11 @@ class _ForwardSlice(ReadOnlyIOStream):
             # A sized read returns the kept bytes and the next read raises, as a
             # sized read returns the bytes before an error (full count), so a reader
             # in sized steps reaches every byte before the error.
-            data = kept.data
-            kept.data = b""
             kept.error = exc
             # The error's traceback keeps this frame: it must not hold the bytes
             # returned, which the caller may drop before the next read.
             del held
-            return data
+            return kept.take()
         except BaseException as exc:
             if data is not None:
                 # An interrupt after the read returned: its bytes are kept behind

@@ -3880,8 +3880,14 @@ class ReadStream(ReadOnlyIOStream):
         if not self.seekable():
             kept = self._kept
             if kept is None:
-                kept = self._kept = KeptBytes()
-            return read_keeping(kept, -1, self.read, _READ_ALL_STEP)
+                kept = KeptBytes()
+            try:
+                # Out of the way while the steps run: they go through ``read``, which
+                # returns kept bytes first.
+                self._kept = None
+                return read_keeping(kept, -1, self.read, _READ_ALL_STEP)
+            finally:
+                self._kept = kept
         start = self.tell()
         chunks = []
         try:
