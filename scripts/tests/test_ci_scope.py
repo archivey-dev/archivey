@@ -548,7 +548,13 @@ def test_the_daily_only_legs_run_on_the_daily_run_and_a_dispatch_only() -> None:
         ("ubuntu-latest", "3.13", "all"),
         ("ubuntu-latest", "3.14", "all"),
         ("macos-latest", "3.11", "all"),
+        ("macos-latest", "3.12", "all"),
+        ("macos-latest", "3.13", "all"),
+        ("macos-latest", "3.14", "all"),
         ("windows-latest", "3.11", "all"),
+        ("windows-latest", "3.12", "all"),
+        ("windows-latest", "3.13", "all"),
+        ("windows-latest", "3.14", "all"),
         ("ubuntu-latest", "3.15", "core-only"),
         ("ubuntu-latest", "3.16", "core-only"),
     }
