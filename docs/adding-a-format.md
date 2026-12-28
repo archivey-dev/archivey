@@ -533,7 +533,14 @@ can still read what the other reader left of it; pass `close_stream=True` to clo
 
 The streams that `decoder_stream()` and `read_at_stream()` return give full reads until
 the end, and archivey takes them at their word. A `prefixed_stream()` and your own
-subclasses may return short reads, and archivey asks again for the rest.
+subclasses may return short reads, and archivey asks again for the rest. When one of
+those later reads raises, archivey keeps the bytes that the earlier ones returned, so
+your stream never has to take them back. Bytes that the failing `read` itself took from
+its input are yours to keep.
+
+A sized read that meets an error in the data returns the bytes before it, and the next
+read raises the error. An error from the caller's own source or callback, an interrupt,
+and a `read()` to the end raise at once.
 
 ### What archivey checks
 

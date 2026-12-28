@@ -164,7 +164,11 @@ from archivey.internal.sfx import (
 from archivey.internal.source import ArchiveSource, seeks_to_end_are_cheap
 from archivey.internal.streams.archive_stream import MemberStreamParts, RewindWarning
 from archivey.internal.streams.blocks import BlockStream
-from archivey.internal.streams.callers_source import from_source_callback
+from archivey.internal.streams.callers_source import (
+    from_callers_source,
+    from_source_callback,
+    from_source_read,
+)
 from archivey.internal.streams.codecs import (
     Codec,
     CodecId,
@@ -2018,8 +2022,7 @@ class IndexedReaderAdapter(_PluginAdapter):
         stream = cast(BinaryIO, data.stream)
         if not data.bounded and _bounded(stream, member.size):
             data = data._replace(bounded=True)
-        if not _reads_full(stream):
-            stream = FullCountStream(stream)
+        stream = _full_count(stream)
         if self._handle_lock is not None:
             stream = LockedStream(stream, self._handle_lock)
         return data, stream
@@ -2566,7 +2569,21 @@ def _listed_name(span: MemberSpan) -> str:
 def _full_count(data: BinaryIO | io.RawIOBase) -> BinaryIO:
     """``data`` as archivey reads a reader's stream: full-count."""
     stream = cast(BinaryIO, data)
-    return stream if _reads_full(stream) else FullCountStream(stream)
+    if _reads_full(stream):
+        return stream
+    return FullCountStream(stream, holds=_may_wait)
+
+
+def _may_wait(exc: Exception) -> bool:
+    """Whether ``exc``, from a reader's stream, may wait behind the bytes read before
+    it: every error except one from the caller's own source or callback, a stream with
+    nothing ready, and a stream that cannot go on after an interrupt. The caller is
+    told of those at once."""
+    return not (
+        isinstance(exc, (BlockingIOError, ArchiveyUsageError))
+        or from_source_read(exc)
+        or from_callers_source(exc)
+    )
 
 
 class _Decoded:
