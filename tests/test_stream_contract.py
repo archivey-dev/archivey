@@ -70,6 +70,10 @@ from archivey.internal.streams.counting import (
     SeekCountingStream,
 )
 from archivey.internal.streams.crypto import AesDecryptStream, AesParams
+from archivey.internal.streams.decode_ahead import (
+    AheadStream,
+    DecodeAhead,
+)
 from archivey.internal.streams.decompressor_stream import DecompressorStream
 from archivey.internal.streams.helper_streams import (
     DecoderStream,
@@ -131,6 +135,11 @@ def _blocks(_inner: BinaryIO) -> io.IOBase:
     return BlockStream(len(DATA), 64, lambda i: DATA[i * 64 : (i + 1) * 64])
 
 
+def _ahead(inner: BinaryIO) -> io.IOBase:
+    # Nothing is ahead, so the stream reads ``inner``.
+    return AheadStream(DecodeAhead([], 1), ["unit"], inner)
+
+
 def _member_data_view(inner: BinaryIO) -> io.IOBase:
     view = SharedView(inner, 0, len(DATA), lock=threading.Lock())
     return MemberDataView(view, 0, 100, what="member")
@@ -150,6 +159,7 @@ def _small_member(_inner: BinaryIO) -> io.IOBase:
 
 
 _FACTORIES: dict[type, Factory] = {
+    AheadStream: _ahead,
     ArchiveStreamImpl: lambda inner: ArchiveStreamImpl(
         lambda: inner, translate=lambda _e: None
     ),

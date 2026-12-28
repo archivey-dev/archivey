@@ -180,11 +180,13 @@ def write_7z(
     mtime: int | None = None,
     block_size: int | None = None,
     crcs: bool = True,
+    dict_sizes: list[int] | None = None,
 ) -> bytes:
     """A 7z of ``files``, LZMA2, laid out as 7-Zip lays it out. ``empty`` names
     empty files listed after them, and ``mtime`` gives every member that time.
     ``block_size`` resets the dictionary every so many bytes, as 7-Zip's
-    multi-threaded encoder does. Without ``crcs`` no member has a checksum."""
+    multi-threaded encoder does. Without ``crcs`` no member has a checksum.
+    ``dict_sizes`` are what the folders declare, one each."""
     empty = empty or []
     names = list(files)
     groups = [names] if solid else [[name] for name in names]
@@ -192,7 +194,10 @@ def write_7z(
     for group in groups:
         data = b"".join(files[n] for n in group)
         packed.append(lzma2_blocks(data, block_size or len(data) or 1))
-    coder = _coder(_LZMA2, _lzma2_props(_DICT))
+    coders = [
+        _coder(_LZMA2, _lzma2_props(size))
+        for size in dict_sizes or [_DICT] * len(groups)
+    ]
     listed = names + empty
     name_blob = b"".join((n + "\0").encode("utf-16le") for n in listed)
     properties = b""
@@ -209,7 +214,7 @@ def write_7z(
         + _streams_info(
             0,
             [len(p) for p in packed],
-            [coder] * len(groups),
+            coders,
             [sum(len(files[n]) for n in group) for group in groups],
             None,
             [[files[n] for n in group] for group in groups],

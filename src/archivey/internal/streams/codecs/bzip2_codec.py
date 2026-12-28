@@ -24,6 +24,7 @@ from archivey.internal.config import (
     AcceleratorMode,
     StreamConfig,
 )
+from archivey.internal.cpus import usable_cpus
 from archivey.internal.dataclass_copy import copy_with
 from archivey.internal.excluded_libraries import LibrariesOff
 from archivey.internal.overrides import override
@@ -111,25 +112,6 @@ def _bzip2_wanted(config: StreamConfig, *, available: bool) -> bool:
     )
 
 
-def _usable_cpus() -> int:
-    """The CPUs this process may run on: ``os.process_cpu_count()`` (Python 3.13), else
-    its affinity where the platform says, else every CPU.
-
-    None of these sees a cgroup CPU quota: a container limited to one CPU's time but
-    allowed on every core counts every core.
-    """
-    process_cpu_count = getattr(os, "process_cpu_count", None)
-    if process_cpu_count is not None:
-        return process_cpu_count() or 1
-    affinity = getattr(os, "sched_getaffinity", None)
-    if affinity is not None:
-        try:
-            return len(affinity(0))
-        except OSError:
-            pass
-    return os.cpu_count() or 1
-
-
 def _bzip2_sequential_read_pays(config: StreamConfig) -> bool:
     """Whether ``AUTO`` takes a bzip2 read with no declared seek demand through rapidgzip.
 
@@ -150,7 +132,7 @@ def _bzip2_sequential_read_pays(config: StreamConfig) -> bool:
     """
     if not (_sequential_gates_pass(config) and config.source_is_file):
         return False
-    return _usable_cpus() >= 2
+    return usable_cpus() >= 2
 
 
 def _sequential_gates_pass(config: StreamConfig) -> bool:
