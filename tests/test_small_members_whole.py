@@ -11,6 +11,7 @@ from __future__ import annotations
 import gzip
 import io
 import random
+import shutil
 import struct
 import sys
 import tarfile
@@ -34,6 +35,7 @@ from archivey import (
 )
 from archivey.config import AcceleratorMode, DecoderLimits, PartialDataRecovery
 from archivey.exceptions import SourceChangedError
+from archivey.internal.backends.sevenzip.reader import SevenZipReader
 from archivey.internal.backends.zip.reader import ZipReader
 from archivey.internal.base_reader import BaseArchiveReader
 from archivey.internal.streams.archive_stream import ArchiveStreamImpl
@@ -42,6 +44,7 @@ from archivey.internal.streams.small_member_stream import (
     SmallMemberStream,
 )
 from archivey.types import SourceProgress
+from tests.sevenzip_salvage_util import write_7z
 
 _FILES = {
     "a.txt": b"hello " * 50,
@@ -51,10 +54,12 @@ _FILES = {
     "large": random.Random(8).randbytes(1_050_000),
     "last": b"the last file",
 }
-_KINDS = ["zip", "tar"]
+_KINDS = ["zip", "tar", "7z"]
 
 
 def _archive(kind: str, files: dict[str, bytes] = _FILES) -> bytes:
+    if kind == "7z":
+        return write_7z(files, stored=("d/one", "last"))
     buf = io.BytesIO()
     if kind == "zip":
         with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as zf:
@@ -72,6 +77,8 @@ def _archive(kind: str, files: dict[str, bytes] = _FILES) -> bytes:
 def _without(m: pytest.MonkeyPatch) -> None:
     """Leave every member to the ordinary open."""
     m.setattr(BaseArchiveReader, "_SMALL_MEMBER_SIZE", -1)
+    # 7z's own pass picks its stream by the folder, whatever the size limit.
+    m.setattr(SevenZipReader, "_is_one_step_folder", lambda self, index: False)
 
 
 def _served(m: pytest.MonkeyPatch) -> list[str]:
@@ -546,6 +553,137 @@ def test_a_member_past_the_directory_is_refused_by_every_read(
     assert fast == _outcome(data)
 
 
+def test_a_7z_folder_of_several_files_is_left_to_the_ordinary_stream(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Its files share one decoder: a read of each from the start would decode the ones
+    before it again."""
+    served = _served(monkeypatch)
+    with open_archive(io.BytesIO(write_7z(_FILES, solid=True))) as ar:
+        assert [s.read() for _, s in ar.stream_members() if s] == list(_FILES.values())
+        assert [ar.read(name) for name in _FILES] == list(_FILES.values())
+    assert served == []
+
+
+def test_a_7z_file_alone_ends_the_decode_another_folder_left(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A read of a file in a folder of its own closes the decoder kept for a solid one,
+    however it is read: the next file of the solid folder starts it over, and says so."""
+    files = {name: random.Random(name).randbytes(20_000) for name in ("a1", "a2")}
+    data = write_7z({**files, "y": b"alone"}, solid=True, alone=("y",))
+
+    def outcome() -> tuple[list[bytes], dict[str, int]]:
+        with open_archive(io.BytesIO(data)) as ar:
+            read = [ar.read(name) for name in ("a1", "y", "a2")]
+            return read, {c.value: n for c, n in ar.diagnostics.counts.items()}
+
+    served = _served(monkeypatch)
+    fast = outcome()
+    assert served == ["y"]
+    assert fast[1] == {"solid_open_redecompresses": 1}
+    _without(monkeypatch)
+    assert fast == outcome()
+
+
+@pytest.mark.parametrize("stored", [(), ("a",)], ids=["lzma2", "stored"])
+def test_a_7z_coder_with_two_outputs_is_refused_by_every_read(
+    stored: tuple[str, ...], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    data = write_7z(
+        {"a": b"hello"}, encode_header=False, stored=stored, odd_wiring=True
+    )
+    fast = _outcome(data)
+    assert "multi-output coders are not supported" in str(fast)
+    assert b"hello" not in fast
+    _without(monkeypatch)
+    assert fast == _outcome(data)
+
+
+def test_a_7z_dictionary_over_the_limit_is_refused_by_every_read(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    config = ArchiveyConfig(decoder_limits=DecoderLimits(max_decoder_memory=1 << 16))
+    # An encoded header has a dictionary of its own, which the open would refuse.
+    data = write_7z({"a": b"hello", "b": b"stored"}, encode_header=False, stored=("b",))
+    fast = _outcome(data, config)
+    assert "max_decoder_memory=65536" in str(fast)
+    assert b"stored" in fast
+    _without(monkeypatch)
+    assert fast == _outcome(data, config)
+
+
+def test_a_folder_stream_whose_open_failed_stays_failed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    path = tmp_path / "f.txt"
+
+    def outcome() -> list[object]:
+        path.write_bytes(b"hello world")
+        seen: list[object] = []
+        with open_archive(tmp_path) as ar:
+            ar.members()
+            for _, stream in ar.stream_members():
+                assert stream is not None
+                path.write_bytes(b"longer than it was")
+                seen.append(_attempt(stream.read))
+                path.write_bytes(b"hello world")
+                seen.append(_attempt(stream.read))
+        return seen
+
+    fast = outcome()
+    assert [error[0] for error in fast if isinstance(error, tuple)] == ["OSError"] * 2
+    _without(monkeypatch)
+    assert fast == outcome()
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        pytest.param(lambda path: None, id="nothing"),
+        pytest.param(lambda path: path.write_bytes(b"new"), id="shorter"),
+        pytest.param(lambda path: path.write_bytes(bytes(400)), id="longer"),
+        pytest.param(lambda path: path.write_bytes(bytes(300)), id="same size"),
+        pytest.param(lambda path: path.unlink(), id="gone"),
+        pytest.param(lambda path: (path.unlink(), path.mkdir()), id="now a folder"),
+    ],
+)
+def test_a_folder_reads_the_same_when_a_file_changes_after_the_listing(
+    tmp_path: Path, change: Callable[[Path], object], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # One path for both runs, because the errors name it.
+    root = tmp_path / "folder"
+
+    def outcome() -> list[object]:
+        if root.exists():
+            shutil.rmtree(root)
+        for name, data in _FILES.items():
+            (root / name).parent.mkdir(parents=True, exist_ok=True)
+            (root / name).write_bytes(data)
+        seen: list[object] = []
+        with open_archive(root) as ar:
+            members = [m for m in ar.members() if m.is_file]
+            change(root / "a.txt")
+            for member in members:
+                seen.append(_attempt(lambda m=member: ar.read(m)))
+                seen.append((member.name, member.verified, member.verifiable))
+            for member, stream in ar.stream_members():
+                if stream is not None:
+                    seen.append(_attempt(lambda s=stream: s.read(5)))
+                    seen.append(_attempt(stream.read))
+                    seen.append((member.name, member.verified, member.verifiable))
+            for _, stream in ar.stream_members():
+                if stream is not None:
+                    seen.append(_attempt(stream.read))
+        return seen
+
+    served = _served(monkeypatch)
+    fast = outcome()
+    assert "last" in served and "large" not in served
+    _without(monkeypatch)
+    assert fast == outcome()
+
+
 def test_a_compressed_tar_is_left_to_the_ordinary_stream(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -870,11 +1008,14 @@ def test_progress_after_each_file_is_the_same(
     kind: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """The step makes fewer calls of the source, but reads the same bytes of it."""
+    # The step reads the end marker of an empty LZMA2 stream, and the ordinary read of
+    # no bytes does not. 7-Zip gives an empty file no stream at all.
+    files = {name: data for name, data in _FILES.items() if data or kind != "7z"}
 
     def outcome() -> list[tuple[str, int, int]]:
         reports: list[SourceProgress] = []
         seen: list[tuple[str, int, int]] = []
-        data = io.BytesIO(_archive(kind))
+        data = io.BytesIO(_archive(kind, files))
         with open_archive(
             data, on_source_read=reports.append, source_read_step=0
         ) as ar:

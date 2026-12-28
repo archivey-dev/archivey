@@ -159,7 +159,7 @@ VISION's other priorities still rank findings, below those two:
 - **One uniform interface** with honest cost / capability signals (no silent per-format
   guesses).
 - **Damaged input is first-class** — recoverable members + an honest error beat a bare
-  exception at open (salvage mode is not built; don’t invent it in a PR review).
+  exception at open (salvage mode, which searches past the damage, is opt-in).
 - **The performance bands** (≤ ~1.3× stdlib on common decompression-dominated paths, up
   to ~2× when safety/correctness justifies it), which VISION calls aspirational. Track
   **bytes decompressed and seeks**, not only wall time — silent solid-block re-decode

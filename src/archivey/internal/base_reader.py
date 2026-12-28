@@ -1859,9 +1859,9 @@ class BaseArchiveReader(ArchiveReader):
         """The caller's predicate asked about every member now, once each and in archive
         order, so that no thread decodes a member the pass leaves out. ``None`` when
         nothing is decoded ahead, or the members are not listed yet: the pass then asks
-        as each member comes. It does so too if a link's target is unread: its data, which
-        the pass reads, can show that it is a file, and the predicate must see what the
-        pass yields.
+        as each member comes. It does so too if a link's target is unread: its data,
+        which the pass reads, can show that it is a file, and the predicate must see
+        what the pass yields.
         """
         if (
             not self._DECODES_AHEAD
@@ -5756,7 +5756,9 @@ class BaseArchiveReader(ArchiveReader):
         floor = limits.ratio_activation_threshold
         archive = self._trusted_source_size()
         if archive is None:
-            return -1, -1
+            # No size to compare with, so only the member's own rule applies: nothing
+            # counts the bytes read instead (:attr:`_reads_small_members_whole`).
+            return floor, math.inf
         return floor, max(floor, limits.max_ratio * archive)
 
     def _read_small_member(

@@ -9,6 +9,10 @@ salvage off and then on. Besides the typed-error contract, a target fails with
 - a listing ends in an error with salvage exactly when it does without, or, for a single
   file, when reading it does: without salvage its listing does not decode it.
 
+One difference is by design: a unit past the damage that asks for more memory than
+``max_decoder_memory`` ends salvage's listing with that error, and the default listing
+never reaches it.
+
 An input is a few units of the codec, some of them damaged, so the search for the next
 unit runs from the first iteration. A magic number is a few bytes long, so a mutation
 rarely makes a second unit out of a seed that has one.
@@ -32,6 +36,7 @@ from archivey import (
     ArchiveyConfig,
     ArchiveyError,
     ContainerFormat,
+    ResourceLimitError,
     StreamFormat,
     open_archive,
 )
@@ -86,6 +91,19 @@ def _listing(
         return None
 
 
+def _memory_limit_ends_the_search(data: bytes, format: ArchiveFormat) -> bool:
+    try:
+        with open_archive(
+            io.BytesIO(data), format=format, config=_SALVAGE_CONFIG
+        ) as reader:
+            reader.members_report()
+    except ResourceLimitError as exc:
+        return "max_decoder_memory" in str(exc)
+    except ArchiveyError:
+        pass
+    return False
+
+
 def make_salvage_one(stream: StreamFormat) -> Callable[[bytes], None]:
     def salvage_one(data: bytes) -> None:
         for container in (ContainerFormat.RAW_STREAM, ContainerFormat.TAR):
@@ -93,6 +111,8 @@ def make_salvage_one(stream: StreamFormat) -> Callable[[bytes], None]:
             plain = _listing(data, format, _CONFIG)
             salvaged = _listing(data, format, _SALVAGE_CONFIG)
             if plain is None:
+                continue
+            if salvaged is None and _memory_limit_ends_the_search(data, format):
                 continue
             assert salvaged is not None, f"{container}: salvage does not open"
             rows, failed = plain

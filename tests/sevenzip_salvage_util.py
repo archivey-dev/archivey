@@ -18,6 +18,7 @@ import random
 import shutil
 import struct
 import zlib
+from collections.abc import Collection
 from pathlib import Path
 
 import pytest
@@ -76,6 +77,7 @@ def source_files(count: int = 12, *, long_names: bool = False) -> dict[str, byte
 
 _LZMA2 = b"\x21"
 _LZMA1 = b"\x03\x01\x01"
+_COPY = b"\x01\x00"  # a whole coder: a one-byte id, no properties
 _DICT = 1 << 20
 
 
@@ -92,6 +94,13 @@ def _num(value: int) -> bytes:
 
 def _coder(method: bytes, props: bytes) -> bytes:
     return bytes([len(method) | 0x20]) + method + _num(len(props)) + props
+
+
+def _with_second_stream(coder: bytes) -> bytes:
+    """``coder`` with 2 inputs and 2 outputs, and the bind pair input 1, output 1."""
+    method_end = 1 + (coder[0] & 0x0F)
+    head = bytes([coder[0] | 0x10]) + coder[1:method_end]
+    return head + _num(2) + _num(2) + coder[method_end:] + _num(1) + _num(1)
 
 
 def lzma2_stream(data: bytes, *, dict_size: int = _DICT) -> bytes:
@@ -180,24 +189,44 @@ def write_7z(
     mtime: int | None = None,
     block_size: int | None = None,
     crcs: bool = True,
+    stored: Collection[str] = (),
+    odd_wiring: bool = False,
+    alone: Collection[str] = (),
     dict_sizes: list[int] | None = None,
 ) -> bytes:
     """A 7z of ``files``, LZMA2, laid out as 7-Zip lays it out. ``empty`` names
     empty files listed after them, and ``mtime`` gives every member that time.
     ``block_size`` resets the dictionary every so many bytes, as 7-Zip's
     multi-threaded encoder does. Without ``crcs`` no member has a checksum.
-    ``dict_sizes`` are what the folders declare, one each."""
+    The files in ``stored`` are not compressed; not with ``solid``. ``odd_wiring``
+    gives each coder a second input and output, tied to each other, as no program
+    writes; not with ``solid``. With ``solid``, the last files may be ``alone``, each
+    in a folder of its own. ``dict_sizes`` are what the folders
+    declare, one each."""
     empty = empty or []
     names = list(files)
-    groups = [names] if solid else [[name] for name in names]
+    if solid:
+        together = [name for name in names if name not in alone]
+        assert names[: len(together)] == together, "the files alone come last"
+        groups = [together, *([name] for name in names[len(together) :])]
+    else:
+        groups = [[name] for name in names]
     packed: list[bytes] = []
     for group in groups:
         data = b"".join(files[n] for n in group)
-        packed.append(lzma2_blocks(data, block_size or len(data) or 1))
+        if group[0] in stored:
+            packed.append(data)
+        else:
+            packed.append(lzma2_blocks(data, block_size or len(data) or 1))
     coders = [
-        _coder(_LZMA2, _lzma2_props(size))
-        for size in dict_sizes or [_DICT] * len(groups)
+        _COPY if group[0] in stored else _coder(_LZMA2, _lzma2_props(size))
+        for group, size in zip(groups, dict_sizes or [_DICT] * len(groups), strict=True)
     ]
+    # A folder lists one size per output.
+    unpack_sizes = [sum(len(files[n]) for n in group) for group in groups]
+    if odd_wiring:
+        coders = [_with_second_stream(coder) for coder in coders]
+        unpack_sizes = [size for size in unpack_sizes for _ in range(2)]
     listed = names + empty
     name_blob = b"".join((n + "\0").encode("utf-16le") for n in listed)
     properties = b""
@@ -215,7 +244,7 @@ def write_7z(
             0,
             [len(p) for p in packed],
             coders,
-            [sum(len(files[n]) for n in group) for group in groups],
+            unpack_sizes,
             None,
             [[files[n] for n in group] for group in groups],
             crcs=crcs,
