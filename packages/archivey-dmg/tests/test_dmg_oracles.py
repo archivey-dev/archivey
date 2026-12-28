@@ -13,9 +13,9 @@ comparison grows with the reader.
 - Both list the HFS+ private folders that a mount hides, and list a FIFO as an empty
   file.
 - dpp reads every path of an HFS+ file hard link as an empty file (its README: hard
-  links are not supported), refuses ADC runs, reads decmpfs type 12 as an error, gives
-  APFS plain-key (case-sensitive) volumes no entries, and before 0.6.0 reads the
-  builder's sparse APFS file wrongly.
+  links are not supported), reads decmpfs type 12 as an error, and gives APFS plain-key
+  (case-sensitive) volumes no entries. Before 0.8.0 it refuses ADC runs, and before
+  0.6.0 it reads the builder's sparse APFS file wrongly.
 - libyal has no xz runs, fails on some bzip2 runs (``invalid run length`` / ``invalid
   origin pointer``), reads no file or symlink of the bzip2 HFS+ fixture (only its
   directories), and refuses the builder's sparse APFS file and decmpfs type 12.
@@ -57,10 +57,6 @@ _HIDDEN = (
 
 # Whole images the other reader cannot read: (reader, image id) -> its error, matched.
 _REFUSED = {
-    ("dpp", "hfs-UDCO.dmg"): "ADC",
-    **{
-        ("dpp", f"hfs-builder-{layout}-adc"): "ADC" for layout in ("gpt", "apm", "none")
-    },
     ("libyal", "hfs-ULMO.dmg"): "LZMA",
     ("libyal", "apfs-ULMO.dmg"): "LZMA",
     ("libyal", "apfs-UDBZ.dmg"): "bzip",
@@ -87,8 +83,23 @@ def _dpp_before(version: tuple[int, int]) -> bool:
 
 # dpp-py 0.6.0 reads the builder's sparse APFS file.
 _DPP_SPARSE = {"sparse.bin"} if _dpp_before((0, 6)) else set()
+# dpp-py 0.8.0 reads ADC.
+if _dpp_before((0, 8)):
+    _REFUSED |= {
+        ("dpp", image): "ADC"
+        for image in (
+            "hfs-UDCO.dmg",
+            "hfs-builder-gpt-adc",
+            "hfs-builder-apm-adc",
+            "hfs-builder-none-adc",
+        )
+    }
 _WRONG = {
-    ("dpp", "hfs-U"): {"hello.txt", "sub dir/hardlink.txt"},
+    # Not hfs-UDCO.dmg, which has no hard links.
+    **{
+        ("dpp", prefix): {"hello.txt", "sub dir/hardlink.txt"}
+        for prefix in ("hfs-UDZO", "hfs-UDBZ", "hfs-UDRO", "hfs-UL")
+    },
     ("dpp", "hfs-builder"): _HFS_BUILDER_LINKS | {"comp/t12.txt", "comp/big12.bin"},
     ("dpp", "apfs-builder"): _DPP_SPARSE | {"comp/t12.txt"},
     ("libyal", "apfs-builder"): {"sparse.bin", "comp/t12.txt"},
