@@ -67,6 +67,8 @@ HOOKS: Mapping[str, str] = MappingProxyType(
         "_pass_member_stream": "The stream a data pass yields for one member.",
         "_pass_reads_through_walk": "Whether a random-access pass reads through the walk.",
         "_open_member_in_walk": "A member's data for a pass that reads through the walk.",
+        "_pass_listing": "The members a random-access data pass will yield, listed now.",
+        "_decode_ahead_threads": "How many threads this pass may decode ahead on.",
         # --- verify_all() and checks that span members ------------------------------------
         "_outer_codec": "The codec stream the whole archive is read from, or None.",
         "_codec_covers": "Whether the outer codec's checksum covers a member.",
@@ -104,6 +106,7 @@ HELPERS: Mapping[str, str] = MappingProxyType(
         "_drive_pass_streams": "The close-previous, open, yield loop of a data pass.",
         "_listed_members": "The listed members, for a reader's own data pass.",
         "_read_pass_link_target": "Read a link's target when a pass reaches it.",
+        "_ensure_walked": "Finish the walk without resolving link targets.",
         # --- Listing ----------------------------------------------------------------------
         "_listing_work": "Count a block's decodes and emits as the listing's.",
         "_listed_named": "The members listed so far under one name.",
@@ -156,6 +159,7 @@ FLAGS: Mapping[str, str] = MappingProxyType(
     {
         "_MEMBER_LIST_UPFRONT": "The full member list needs no further scan.",
         "_LINK_TARGETS_IN_DATA": "A symlink's target can be stored as member data.",
+        "_DECODES_AHEAD": "The reader's passes use _decode_ahead_threads.",
         "_SMALL_MEMBER_LEVEL": "What _small_member_data's checks prove of a member.",
         "_STREAM_HOLDS": "What a compressed stream is around, for a damage report.",
     }
