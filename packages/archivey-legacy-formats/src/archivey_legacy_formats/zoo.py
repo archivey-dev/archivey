@@ -68,9 +68,6 @@ from archivey_legacy_formats.lha import RunningCrc16, crc16
 from archivey_legacy_formats.lzh_decoder import LzhDecoder, LzhStream, is_zeros
 from archivey_legacy_formats.zoo_lzw_decoder import ZooLzwStream
 
-if TYPE_CHECKING:
-    from _typeshed import WriteableBuffer
-
 # ``typing.override`` (Python 3.12) where there is one. A format written outside
 # archivey carries the same lines, so the module imports no internal name for it.
 if TYPE_CHECKING:
@@ -515,15 +512,11 @@ class _ZooLzhStream(LzhStream):
         super().__init__(view, "-lh5-", size, lambda method, size: self._lzh)
 
     @override
-    def readinto(self, b: WriteableBuffer, /) -> int:
-        count = super().readinto(b)
-        if not count:
-            # Released at once: PyPy would keep the caller's buffer locked.
-            with memoryview(b) as view:
-                asked = view.nbytes
-            if asked:
-                self._check_rest()
-        return count
+    def read(self, n: int = -1, /) -> bytes:
+        data = super().read(n)
+        if not data:
+            self._check_rest()
+        return data
 
     def _check_rest(self) -> None:
         clean = self._clean and self._lzh.ends_clean()

@@ -184,8 +184,8 @@ the import error.
 
 ## Python versions and platforms
 
-Archivey needs Python 3.11 or later. Every release is tested on Linux with CPython 3.11 to 3.15
-and PyPy 3.11, and on macOS and Windows with CPython 3.11 and 3.15. Each change runs part of that
+Archivey needs Python 3.11 or later. Every release is tested with CPython 3.11 to 3.15 on
+Linux, macOS and Windows, and with PyPy 3.11 on Linux. Each change runs part of that
 set before it merges, and the whole set runs every day. Other platforms aren't
 tested, and PyPy has some limits ([PyPy](#pypy) lists them). [How it is built](how-it-is-built.md) has the full test
 setup.

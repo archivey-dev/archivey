@@ -41,6 +41,9 @@ src/archivey/
     ├── hardlink_sources.py  which paths on disk hold each hardlink source's content
     ├── run_paths.py     where each path of a run physically is, and which paths go
     │                    through a symlink the run made
+    ├── run_directories.py  the directories a run made, and the directory metadata that
+    │                    waits for the end of the run
+    ├── run_results.py   a run's results in order, with the counts progress reports
     ├── spellings.py     which names the disk makes one entry, and the one spelling a run
     │                    uses for each
     ├── bomb_tracker.py  decompression-bomb tracker: byte, ratio and entry-count limits
