@@ -45,7 +45,10 @@ def _flip(data: bytes, offset: int) -> bytes:
 
 
 def _without_directory(data: bytes) -> bytes:
-    return data[: data.index(b"PK\x01\x02")]
+    # Where the end record says the directory starts: a member's data can hold the
+    # directory's signature too.
+    end = data.rindex(b"PK\x05\x06")
+    return data[: int.from_bytes(data[end + 16 : end + 20], "little")]
 
 
 def _pass(
@@ -137,7 +140,10 @@ def test_a_damaged_header_with_a_size_no_zip64_field_holds_is_not_followed() -> 
 def test_the_walk_follows_a_damaged_header_only_within_its_hold(
     size: int, followed: bool
 ) -> None:
-    contents = [b"a" * 10, os.urandom(size), b"c" * 10]
+    # Four million random bytes hold a directory signature once in about 1,000 runs, so
+    # these always start with one.
+    body = b"PK\x01\x02" + os.urandom(size - 4)
+    contents = [b"a" * 10, body, b"c" * 10]
     data, offsets = _build(contents, zipfile.ZIP_STORED)
     seen, error = _pass(_without_directory(_flip(data, offsets[1] + 1)))
     names = [name for name, _ in seen]
