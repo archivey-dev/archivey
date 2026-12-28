@@ -1,9 +1,9 @@
 # Archivey
 
-Opening an archive in Python should be boring. Archivey lists, reads and extracts archives with one
-simple API, whatever the format: ZIP, TAR, 7z, RAR, ISO, SquashFS, CPIO, ar, RPM, makeself, CAB,
-XAR, macOS installer packages and disk images (`.dmg`), LHA, ARJ, Zoo and single compressed files.
-By default, extraction refuses anything unsafe in the archive.
+Archivey lists, reads and extracts archives with one simple API, whatever the format: ZIP, TAR, 7z,
+RAR, ISO, SquashFS, CPIO, ar, RPM, makeself, CAB, XAR, macOS installer packages and disk images
+(`.dmg`), LHA, ARJ, Zoo and single compressed files. By default, extraction refuses anything unsafe
+in the archive.
 
 The [cheat sheet](cheat-sheet.md) has the main calls on one page, with the zipfile and tarfile
 equivalents. [Why archivey](philosophy.md) says what it's for. Coding agents can read these docs as

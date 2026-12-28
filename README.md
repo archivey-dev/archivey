@@ -26,7 +26,7 @@ with archivey.open_archive("untrusted.zip") as reader:
 ## Install
 
 ```bash
-pip install archivey                 # ZIP, TAR and common 7z, with no other packages
+pip install archivey                 # ZIP, TAR, common 7z and more; no other packages
 pip install "archivey[recommended]"  # every format and codec that installs everywhere
 ```
 
