@@ -1094,38 +1094,10 @@ class _SplitStream(ReadStream):
         self._index = 0
         self._crc = 0
         self._left = 0
-        # Bytes a read took before a later step of it raised: the next one returns
-        # them first. They are already in ``_crc`` and ``_left``.
-        self._unread = b""
 
     @override
     def read(self, n: int = -1, /) -> bytes:
-        """``n`` bytes across parts, or fewer at the end. The loop is here because
-        archivey's own loop over a plugin's short reads drops what it took when a
-        later step raises."""
-        chunks: list[bytes] = []
-        got = 0
-        while got < n:
-            try:
-                data = self._read_some(n - got)
-            except ArchiveyError:
-                if got:
-                    break  # hand back what came before; the next read raises it
-                raise
-            except BaseException:
-                self._unread = b"".join(chunks)
-                raise
-            if not data:
-                break
-            chunks.append(data)
-            got += len(data)
-        return b"".join(chunks)
-
-    def _read_some(self, n: int) -> bytes:
         """Up to ``n`` bytes of the current part, or of the next one with any."""
-        if self._unread:
-            data, self._unread = self._unread[:n], self._unread[n:]
-            return data
         while self._index < len(self._parts):
             location = self._parts[self._index]
             if self._part is None:

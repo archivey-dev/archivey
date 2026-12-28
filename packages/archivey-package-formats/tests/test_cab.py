@@ -737,6 +737,30 @@ def test_a_read_repeated_after_the_source_failed_goes_on_where_it_was(
     assert failed > 1
 
 
+@pytest.mark.parametrize("method", ["none", "mszip", "lzx"])
+def test_the_blocks_before_a_damaged_one_are_read_first(method: str) -> None:
+    """One read that spans the damage returns the bytes before it, as reads of one
+    block each do, and the next read raises."""
+    data = random.Random(7).randbytes(3 * FRAME)
+    raw = bytearray(_cab(CabFolder(method), [CabFile("a", data)]))
+    # The last block's bytes: its checksum fails.
+    raw[-100] ^= 0x55
+
+    def read(n: int) -> bytes:
+        got = b""
+        with open_archive(io.BytesIO(bytes(raw))) as reader, reader.open("a") as stream:
+            with pytest.raises(CorruptionError):
+                while True:
+                    got += stream.read(n)
+        return got
+
+    before = read(100)
+    assert before == data[: len(before)]
+    # The LZX decoder reads a block ahead of the frame it returns.
+    assert len(before) == (1 if method == "lzx" else 2) * FRAME
+    assert read(3 * FRAME - 1) == before
+
+
 @pytest.mark.parametrize("damaged", [False, True], ids=["cut", "cut-and-damaged"])
 def test_after_a_failed_lzx_read_a_seek_reads_on_and_the_error_comes_again(
     damaged: bool,

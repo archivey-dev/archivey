@@ -61,10 +61,11 @@ These modules know nothing about archives and raise only standard-library except
 - **`SparseStream`** presents a sparse TAR member's holes as zeros.
 - **`binaryio.py`** classifies whatever the caller passed (path, file object, almost-a-file
   object) and adapts it to one `BinaryIO` shape.
-- **`FullCountStream`** handles the "a short read means the end" rule (below), with
-  **`ReadAheadStream`**. That one lives outside `streamtools/`, in
-  `internal/streams/readahead.py`, because it knows archivey's kept errors and the
-  caller's-source mark.
+- **`FullCountStream`** handles the "a short read means the end" rule (below) for a
+  plugin's raw stream, and keeps the bytes of a read that failed part-way, so a plugin's
+  `read` needs no loop of its own. **`ReadAheadStream`** handles it over a decoder. That
+  one lives outside `streamtools/`, in `internal/streams/readahead.py`, because it knows
+  archivey's kept errors and the caller's-source mark.
 
 ### The full-count rule
 

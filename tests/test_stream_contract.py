@@ -37,6 +37,7 @@ from _pytest.mark import ParameterSet
 
 from archivey import open_archive
 from archivey.config import DecoderLimits
+from archivey.exceptions import CorruptionError
 from archivey.formats import WrapperStream
 from archivey.internal.backends.rar.copy_sources import _TeeBlock
 from archivey.internal.backends.sevenzip.pipeline import _DecodedPastSizeCheck
@@ -1908,6 +1909,138 @@ def test_an_exact_read_that_raised_keeps_the_chunks_it_took(n: int) -> None:
     else:
         assert read_exact_keeping(kept, source, n) == b"abcdefghijkl"
     assert read_exact_keeping(kept, source, n) == b""
+
+
+class _Steps(io.RawIOBase):
+    """A raw stream that gives ``steps`` one a read, raising those that are errors."""
+
+    def __init__(self, *steps: bytes | BaseException) -> None:
+        self._steps = list(steps)
+        self._pos = 0
+
+    def readable(self) -> bool:
+        return True
+
+    def tell(self) -> int:
+        return self._pos
+
+    def readinto(self, buffer: Any) -> int:
+        step = self._steps.pop(0) if self._steps else b""
+        if isinstance(step, BaseException):
+            raise step
+        assert len(step) <= len(buffer)
+        buffer[: len(step)] = step
+        self._pos += len(step)
+        return len(step)
+
+
+@pytest.mark.parametrize("n", [10, -1], ids=["sized", "to-end"])
+@pytest.mark.parametrize("error", [OSError, KeyboardInterrupt])
+def test_a_full_count_read_that_raised_loses_nothing_it_took(
+    n: int, error: type[BaseException]
+) -> None:
+    """The bytes of the short reads before the error are the next read's first, and
+    ``tell()`` is not past them. Fails when the loop drops what it gathered."""
+    inner = _Steps(b"abc", b"de", error("one"), error("two"), b"fgh", b"ij")
+    stream = FullCountStream(cast("BinaryIO", inner))
+    for message in ("one", "two"):
+        with pytest.raises(error, match=message):
+            stream.read(n)
+        assert stream.tell() == 0
+    assert stream.read(1) == b"a"
+    assert stream.tell() == 1
+    assert stream.read(n) == b"bcdefghij"
+    assert stream.read(n) == b""
+
+
+def test_a_full_count_read_returns_the_bytes_before_an_error_that_waits() -> None:
+    """An error ``holds`` picks comes on the next read, once. A read to the end raises
+    it at once, and one it does not pick never waits."""
+
+    def stream(*steps: bytes | BaseException) -> FullCountStream:
+        return FullCountStream(
+            cast("BinaryIO", _Steps(*steps)),
+            holds=lambda exc: isinstance(exc, CorruptionError),
+        )
+
+    damage = CorruptionError("damage")
+    sized = stream(b"abc", b"de", damage, b"x")
+    assert sized.read(10) == b"abcde"
+    assert sized.tell() == 5
+    with pytest.raises(CorruptionError):
+        sized.read(10)
+    assert sized.read(10) == b"x"
+
+    first = stream(damage, b"x")
+    with pytest.raises(CorruptionError):
+        first.read(10)
+    assert first.read(10) == b"x"
+
+    whole = stream(b"abc", damage)
+    with pytest.raises(CorruptionError):
+        whole.read()
+    assert whole.read(10) == b"abc"
+
+    other = stream(b"abc", OSError("source"), b"de")
+    with pytest.raises(OSError, match="source"):
+        other.read(10)
+    assert other.read(10) == b"abcde"
+
+
+class _TwoAtATime(io.BytesIO):
+    """At most two bytes a read; raises ``fails``'s errors at offset 4."""
+
+    def __init__(self, data: bytes, *fails: Exception) -> None:
+        super().__init__(data)
+        self._fails = list(fails)
+        self.seek_moves_then_raises = False
+
+    def read(self, n: int | None = -1, /) -> bytes:
+        if self._fails and self.tell() == 4:
+            raise self._fails.pop(0)
+        return super().read(2 if n is None or n < 0 else min(n, 2))
+
+    def seek(self, offset: int, whence: int = 0, /) -> int:
+        position = super().seek(offset, whence)
+        if self.seek_moves_then_raises:
+            self.seek_moves_then_raises = False
+            raise OSError("seek")
+        return position
+
+
+def test_a_seek_of_a_full_count_stream_counts_from_the_callers_position() -> None:
+    def failed(**kwargs: Any) -> tuple[_TwoAtATime, FullCountStream]:
+        inner = _TwoAtATime(b"abcdefgh", CorruptionError("damage"))
+        return inner, FullCountStream(inner, **kwargs)
+
+    # Bytes kept: a relative seek starts at tell(), and the kept bytes are dropped.
+    for offset, whence in ((3, io.SEEK_CUR), (3, io.SEEK_SET), (-5, io.SEEK_END)):
+        _, stream = failed()
+        with pytest.raises(CorruptionError):
+            stream.read(6)
+        assert stream.tell() == 0
+        assert stream.seek(offset, whence) == 3
+        assert stream.read(3) == b"def"
+
+    # An error held: the seek drops it.
+    _, stream = failed(holds=lambda exc: True)
+    assert stream.read(6) == b"abcd"
+    assert stream.seek(-1, io.SEEK_CUR) == 3
+    assert stream.read(3) == b"def"
+
+    # A seek that raises keeps the bytes only when it did not move the inner stream.
+    inner, stream = failed()
+    with pytest.raises(CorruptionError):
+        stream.read(6)
+    with pytest.raises(ValueError, match="egative"):
+        stream.seek(-1)
+    assert stream.read(3) == b"abc"
+    assert stream.tell() == 3
+    inner.seek_moves_then_raises = True
+    with pytest.raises(OSError, match="seek"):
+        stream.seek(6)
+    assert stream.tell() == 6
+    assert stream.read(2) == b"gh"
 
 
 def test_an_exact_read_keeping_refuses_an_over_long_read() -> None:

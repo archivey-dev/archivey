@@ -1430,11 +1430,6 @@ class _FolderStream:
         self.position += len(data)
         return data
 
-    def unread(self, data: bytes) -> None:
-        """Take back ``data``, the last bytes :meth:`read` returned."""
-        self._pending = data + self._pending
-        self.position -= len(data)
-
     def skip(self, n: int) -> None:
         """Pass ``n`` bytes of output. A compressed folder decodes them, and draws
         them from the reader's budget here: a member's own stream draws only what
@@ -1476,26 +1471,13 @@ class _MemberStream(ReadStream):
 
     @override
     def read(self, n: int = -1, /) -> bytes:
-        # Full-count (ADR 0014): archivey takes a short read from its own stream as
-        # the member's end, and a folder read stops at the end of each data block (at
-        # most 32 KiB) or LZX frame, so read on until ``n`` bytes or the member's end.
-        parts: list[bytes] = []
-        got = 0
-        while got < n and self._left > 0 and self._folder is not None:
-            try:
-                data = self._folder.read(min(n - got, self._left))
-            except BaseException:
-                # The caller gets none of this call's bytes: the next read starts
-                # with them again.
-                self._folder.unread(b"".join(parts))
-                self._left += got
-                raise
-            if not data:
-                break
-            parts.append(data)
-            got += len(data)
-            self._left -= len(data)
-        return parts[0] if len(parts) == 1 else b"".join(parts)
+        # No further than the end of a data block (at most 32 KiB) or an LZX frame:
+        # archivey asks again for the rest.
+        if self._folder is None or self._left == 0:
+            return b""
+        data = self._folder.read(min(n, self._left))
+        self._left -= len(data)
+        return data
 
     @override
     def close(self) -> None:

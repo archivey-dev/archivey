@@ -622,23 +622,16 @@ class _ZisofsStream(ReadStream):
 
     @override
     def read(self, n: int = -1, /) -> bytes:
-        # Goes on past a block's end until it has ``n`` bytes or the file ends. The
-        # position moves once every block is read: a read that raises returns no
-        # bytes, so the next one starts where this one did.
-        position = self._position
-        parts = []
-        while n > 0 and position < self._size:
-            index = position >> self._log2
-            start = position - (index << self._log2)
-            part = self._block(index)[start : start + n]
-            # _block returns exactly the block's bytes (it raises otherwise) and
-            # start is inside it, so each turn takes at least one byte.
-            assert part, (start, n)
-            parts.append(part)
-            position += len(part)
-            n -= len(part)
-        self._position = position
-        return parts[0] if len(parts) == 1 else b"".join(parts)
+        # No further than the end of a block: archivey asks again for the rest.
+        if self._position >= self._size:
+            return b""
+        index = self._position >> self._log2
+        start = self._position - (index << self._log2)
+        # _block returns exactly the block's bytes (it raises otherwise) and start is
+        # inside it, so this takes at least one byte.
+        data = self._block(index)[start : start + n]
+        self._position += len(data)
+        return data
 
     def _block(self, index: int) -> bytes:
         if index == self._cached_index:
