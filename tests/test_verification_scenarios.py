@@ -54,14 +54,12 @@ def _aes_no_crc(*, missing: int = 0) -> bytes:
 # --- the levels on a member ---------------------------------------------------------
 
 
-def test_a_final_member_still_rises() -> None:
+def test_a_listed_member_still_rises() -> None:
     with open_archive(io.BytesIO(_zip())) as reader:
         member = reader.get("a.txt")
         assert member is not None
-        assert member.member_state_final
         assert member.verified is UNLOCKED
         assert reader.read(member) == _DATA
-        assert member.member_state_final
         assert member.verified is CHECKSUM
 
 

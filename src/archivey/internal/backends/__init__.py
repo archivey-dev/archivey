@@ -2,18 +2,21 @@
 
 No module here registers itself, and importing this package imports none of them. The
 registry registers every format of core's table (``internal/format_table.py``) on its
-first use (``registry.get_registry``). It imports a module written against
-``BaseArchiveReader`` then, for its ``*ReadBackend`` class. A module written against
+first use (``registry.get_registry``). For a format written against
+``BaseArchiveReader`` it imports the module of its ``*ReadBackend`` class then: what
+the format declares to detection and to an open. For ZIP, TAR, 7z and RAR that is the
+small ``backend`` module of their package, and the first open of the format imports the
+reader, which takes a while to load. A module written against
 ``archivey.formats`` loads later, on the first open, probe or check of its format: the
 table entry carries what the registry needs before that.
 
 Module map. These are written against ``BaseArchiveReader``. A reading backend usually
-has a ``*ReadBackend`` (registry / ``open_read``) and a ``*Reader``. The extra modules
-on a bullet are that reader's helpers:
+has a ``*ReadBackend`` (registry / ``open_read``; ``zip.backend`` and so on) and a
+``*Reader``. The extra modules on a bullet are that reader's helpers:
 
 - :mod:`.zip.reader` / ``zip.parser`` — ZIP (native central-directory parser;
-  codecs/crypto for member data); ``zip.local_walk`` / ``zip.forward_reader`` read a
-  ZIP front to back from a source that cannot seek
+  codecs/crypto for member data); ``zip.local_walk`` walks the local headers of a ZIP
+  whose end record is missing
 - :mod:`.tar.reader` — TAR / compressed TAR (native :mod:`.tar.parser`)
 - :mod:`.directory_reader` — filesystem directory as a pseudo-archive
 - :mod:`.single_file_reader` — bare ``.gz`` / ``.xz`` / … as a one-member archive

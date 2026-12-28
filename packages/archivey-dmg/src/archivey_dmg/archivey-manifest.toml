@@ -2,7 +2,7 @@
 # archivey itself holds the same data, to recognise an image where this package is
 # missing; tests/test_format_packages.py keeps the two equal. archivey also knows the
 # trailers of an image (`koly`, and `cdsaencr` for an encrypted one) by itself.
-api = "1.0"
+api = "1.2"
 
 [[format]]
 name = "dmg"

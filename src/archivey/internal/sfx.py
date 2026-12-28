@@ -10,8 +10,8 @@ to agree on how far forward to look for it:
 * ``rar.headers._find_sfx_header`` — the RAR parser's own scan, which is what makes
   forced ``format=RAR`` work on an SFX file;
 * ``sevenzip.parser.find_signature_offset`` — the 7z equivalent;
-* ``zip.local_walk.LocalHeaderWalk`` — the forward ZIP walk's scan for its first local
-  header, for a ZIP read from a stream it cannot seek.
+* ``zip.local_walk.LocalHeaderWalk`` — the local-header walk's scan for the first one,
+  for a ZIP with no end record.
 
 They share :data:`SFX_MAX` rather than each carrying a bound of its own: separate
 limits drift, and a stub the RAR parser accepts but the detector does not would be a

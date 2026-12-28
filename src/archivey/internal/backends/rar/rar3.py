@@ -16,7 +16,6 @@ from __future__ import annotations
 
 import io
 import struct
-from collections.abc import Iterator
 from datetime import datetime
 from typing import TYPE_CHECKING, BinaryIO, Literal, NamedTuple
 
@@ -39,7 +38,6 @@ from archivey.internal.backends.rar.headers import (
     RAR3_UOW_NAME,
     RAR_ID,
     DamagedServiceHeader,
-    ForwardMember,
     RarArchive,
     RarFound,
     RarMemberInfo,
@@ -56,7 +54,6 @@ from archivey.internal.backends.rar.headers import (
     _damaged_header,
     _emit_walked_member,
     _followed_damaged_header,
-    _forward_hold_note,
     _header_failure,
     _load_byte,
     _load_bytes,
@@ -828,9 +825,6 @@ class _Rar3Walk:
         self.main_seen = False
         self.end_block_damaged_at: int | None = None
         self.trailing_at: TrailingData | None = None
-        #: Yield each FILE member from :meth:`walk` before its data is skipped.
-        self.yield_files = False
-        self.pending: ForwardMember | None = None
         # Salvage mode (``ArchiveyConfig(salvage=...)``); see the class docstring.
         self.salvage = salvage
         if salvage is not None:
@@ -864,8 +858,7 @@ class _Rar3Walk:
 
     def run(self) -> RarArchive:
         """Walk the blocks after the signature and return what they describe."""
-        for _ in self.walk():
-            pass
+        self.walk()
         return self.result()
 
     @property
@@ -1084,7 +1077,7 @@ class _Rar3Walk:
             self._list_unconfirmed(found)
             start = found + 1
 
-    def walk(self) -> Iterator[ForwardMember]:
+    def walk(self) -> None:
         """Walk the blocks after the signature; see :meth:`_Rar5Walk.walk`."""
         source = self.source
         if self.prefound:
@@ -1175,19 +1168,7 @@ class _Rar3Walk:
                             self._on_parsed_file_header(
                                 damaged, member, crc_pos, damaged=True
                             )
-                            pending, self.pending = self.pending, None
-                            if pending is not None:
-                                yield pending
-                                _seek_after_packed(
-                                    source, pending.data_offset, pending.data_size
-                                )
                         continue
-                    pending, self.pending = self.pending, None
-                    if pending is not None:
-                        yield pending
-                        _seek_after_packed(
-                            source, pending.data_offset, pending.data_size
-                        )
                     continue
                 # A block the walk does not read. Its CRC16 is still checked: the
                 # type was read from unverified bytes, so a FILE header with one
@@ -1519,9 +1500,6 @@ class _Rar3Walk:
                 max_members=self.max_members,
                 max_metadata_bytes=self.max_metadata_bytes,
             )
-            if self.yield_files:
-                self.pending = ForwardMember(member, block.data_offset, packed_size)
-                return
         elif self.pending_lost is not None and not self._own_comment:
             # A service header right after lost bytes: the member before it is not
             # the one it describes, and its comment may be a nested archive's.
@@ -1565,8 +1543,7 @@ class _Rar3Walk:
             else:
                 self.damaged = _add_damage(
                     self.damaged,
-                    self._damage_text(exc, block.start)
-                    + (_forward_hold_note(self.source) if chain is not None else ""),
+                    self._damage_text(exc, block.start),
                 )
             return None
         # A parse error leaves it unset only with a CRC that fails, raised above.
@@ -1577,7 +1554,7 @@ class _Rar3Walk:
         self, first: _Rar3Block, member: RarMemberInfo, crc_pos: int
     ) -> list[tuple[_Rar3Block, RarMemberInfo, int]] | None:
         """The damaged headers to list or skip, from ``first`` on, when their sizes
-        lead to two headers that pass their CRCs; otherwise ``None`` or ``[]``.
+        lead to two headers that pass their CRCs; otherwise ``None``.
 
         :meth:`_Rar5Walk._follow_damage` with the RAR 1.5-4 confirmation: the header
         CRC is 16 bits, so one header passing by chance has odds 2⁻¹⁶, too weak for a
@@ -1588,9 +1565,8 @@ class _Rar3Walk:
         follows it; :data:`_MAX_DAMAGED_HEADER_CHAIN` bounds the damaged headers one
         check reads. Each damaged header is a ``FILE`` or ``SUB`` whose fields parse;
         the next position is its data offset plus its packed size, as ``unrar`` reads
-        it. Encrypted headers are not followed. ``[]``: confirmed, but the source no
-        longer holds the first header's data (a pipe); on success the source is at
-        that data.
+        it. Encrypted headers are not followed. On success the source is at
+        the first header's data.
         """
         if self.has_header_encryption:
             return None
@@ -1617,10 +1593,7 @@ class _Rar3Walk:
         except CorruptionError:
             # A size past the seekable range: not confirmed.
             return None
-        try:
-            _seek_to(source, first.data_offset)
-        except CorruptionError:
-            return []
+        _seek_to(source, first.data_offset)
         return chain
 
     def _second_confirms(self, pos: int, budget: int) -> bool:

@@ -3191,7 +3191,7 @@ def test_an_out_of_range_filetime_is_none_and_reported(
     the member field it would have filled."""
     from dataclasses import replace
 
-    from archivey.diagnostics import MemberTimestampContext
+    from archivey.internal.diagnostic_contexts import MemberTimestampContext
 
     record = replace(_created_slot_record(attributes), creation_time=None)
     record = replace(record, **{slot: 2**64 - 1})

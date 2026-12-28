@@ -58,6 +58,8 @@ class RpmFile:
     inode: int = 0
     # The FILEINODES value as stored, when it must be one a set would not use (0).
     raw_inode: int | None = None
+    # A hard-link set only the CPIO entries tell, by their inode: data with the last.
+    entry_inode: int = 0
 
 
 @dataclass
@@ -181,12 +183,30 @@ def build_rpm(package: RpmPackage) -> bytes:
         linked = sets.get(f.inode, [])
         if i in linked and linked[-1] != i:
             data = b""
+        entry_set = [j for j in order if files[j].entry_inode == f.entry_inode]
+        if f.entry_inode and entry_set[-1] != i:
+            data = b""
         pad()
         if package.stripped:
             payload.write(b"07070X" + b"%08x" % i)
         else:
             name = b"." + f.path + b"\0"
-            fields = [i + 1, f.mode, 0, 0, 1, 0, len(data), 0, 0, 0, 0, len(name), 0]
+            inode, links = (f.entry_inode, 2) if f.entry_inode else (i + 1, 1)
+            fields = [
+                inode,
+                f.mode,
+                0,
+                0,
+                links,
+                0,
+                len(data),
+                0,
+                0,
+                0,
+                0,
+                len(name),
+                0,
+            ]
             payload.write(b"070701" + b"".join(b"%08x" % v for v in fields) + name)
         pad()
         payload.write(data)

@@ -423,6 +423,7 @@ def test_readonly_stream_resume_offset_inventory() -> None:
     import archivey.internal.source as source_mod
     import archivey.internal.streams.codecs.bcj2_filter as bcj2
     import archivey.internal.streams.streamtools.slice as slice_mod
+    from archivey import formats
     from archivey.internal import (
         bomb_tracker,
         detection,
@@ -432,8 +433,6 @@ def test_readonly_stream_resume_offset_inventory() -> None:
     )
     from archivey.internal.backends.rar import (
         copy_sources as rar_copy_sources,
-        forward as rar_forward,
-        forward_reader as rar_forward_reader,
         reader as rar_reader,
     )
     from archivey.internal.backends.sevenzip import (
@@ -446,9 +445,8 @@ def test_readonly_stream_resume_offset_inventory() -> None:
     )
     from archivey.internal.backends.zip import (
         aes as zip_aes,
-        forward_reader as zip_forward_reader,
-        local_walk as zip_local_walk,
         passwords as zip_passwords,
+        pipe_reader as zip_pipe_reader,
         reader as zip_reader,
         zipcrypto,
     )
@@ -460,9 +458,11 @@ def test_readonly_stream_resume_offset_inventory() -> None:
         counting,
         crypto,
         decompressor_stream,
+        helper_streams,
         kept_ranges,
         readahead,
         respawn,
+        small_member_stream,
         verify,
     )
     from archivey.internal.streams.codecs import rapidgzip_child
@@ -521,11 +521,6 @@ def test_readonly_stream_resume_offset_inventory() -> None:
         counting.SeekCountingStream,
         rar_reader._UnrarOwnedStream,
         rar_reader._RollingUnrarStream,  # the unrar pipe fed rolling volumes
-        rar_forward_reader._ForwardUnrarStream,  # the same, for a pipe source
-        rar_forward_reader._ForwardMemberStream,  # forward-only decoded member slice
-        # A pipe RAR walk's archive source: archive offsets under the header walk
-        # and the rolling volumes, never under a member's decompressed chain.
-        rar_forward.ForwardSource,
         respawn.RespawnStream,
         # Subprocess stdout, like the unrar pipe: nothing below it has a table.
         unar.UnarOutputStream,
@@ -551,8 +546,12 @@ def test_readonly_stream_resume_offset_inventory() -> None:
         source_mod.PipeView,
         # Decrypt stages below the codec: compressed-side offsets, no table.
         zip_aes.WinZipAesDecryptStream,
-        zip_aes.WinZipAesForwardStream,
         zipcrypto.ZipCryptoDecryptStream,
+        # A ZIP member read from a pipe: its stored bytes, and the check of its decoded
+        # data against sizes that come after it. Both only read forward.
+        zip_pipe_reader._EntryStream,
+        zip_pipe_reader._LateCheck,
+        zip_pipe_reader._Lent,
         # Translates errors between the reader's unverified-read watch and the
         # member's verifier; like the watch, nothing above it asks it for a resume
         # offset.
@@ -591,32 +590,20 @@ def test_readonly_stream_resume_offset_inventory() -> None:
         # (``ForwardStream.decompress``): the walk's buffer read forward, below the
         # codec, which keeps no table over it.
         format_adapter._ForwardInput,
-        # A ZIP member's compressed bytes, read forward from the local-header walk's
-        # stream in one pass, below any codec: compressed offsets, no table.
-        zip_local_walk.MemberData,
-        zip_local_walk._SizedData,
-        zip_local_walk._CodecData,
-        zip_local_walk._ScannedData,
-        # The bytes a pipe ZIP pass kept after its members, read forward once by a
-        # walk over a member the directory places there: the stream under the
-        # walk, archive offsets, no table.
-        zip_local_walk._HeldBytes,
-        # A pipe ZIP pass's member stream, over the codec stream the pass reads
-        # once: forward-only, so nothing seeks it or asks it for a resume offset.
-        zip_forward_reader._PassStream,
-        # The member's data under a pipe pass's decrypt stage: compressed offsets,
-        # read forward once.
-        zip_forward_reader._WatchedData,
-        # Kept ciphertext, read once from the start for a link target.
-        zip_forward_reader._KeptData,
-        # A password candidate's view of the spooled member data, and the winner's
-        # replay of that spool before the rest of the data: compressed offsets,
-        # read forward once, below any codec.
-        zip_forward_reader._SpoolView,
-        zip_forward_reader._Replay,
         # A 7z pass's member stream, forward-only like the folder decode under it:
         # nothing seeks it, so nothing asks it for a resume offset.
         sevenzip_reader._ReadAheadStream,
+        # The plugin API's streams: the bases a plugin's own stream is made from,
+        # and the helpers' streams, over the plugin's data. A plugin decodes there,
+        # so no archivey codec below them keeps a table.
+        formats.ReadStream,
+        formats.WrapperStream,
+        helper_streams.DecoderStream,
+        helper_streams.PrefixedStream,
+        helper_streams.ReadAtStream,
+        # A pass's stream for a small member: forward-only, and once it needs a
+        # decoder it holds the ordinary stream's state.
+        small_member_stream.SmallMemberStream,
     }
 
     found = _readonly_stream_subclasses()
@@ -734,7 +721,6 @@ def test_delegating_stream_close_inventory() -> None:
     from archivey.internal import bomb_tracker, password_confirm, walk_handoff
     from archivey.internal.backends.rar import (
         copy_sources as rar_copy_sources,
-        forward_reader as rar_forward_reader,
         reader as rar_reader,
     )
     from archivey.internal.backends.sevenzip import (
@@ -777,7 +763,6 @@ def test_delegating_stream_close_inventory() -> None:
         rar_reader._ClosesSyntheticFile,
         zip_aes.WinZipAesCodecEnd,
         zip_reader._ClosesPayload,
-        rar_forward_reader._ForwardMemberStream,
         sparse.SparseStream,
         readahead.ReadAheadStream,
         walk_handoff.MemberDataView,
@@ -788,7 +773,6 @@ def test_delegating_stream_close_inventory() -> None:
         cli.ProcessOutputStream,
         rar_reader._UnrarOwnedStream,
         rar_reader._RollingUnrarStream,
-        rar_forward_reader._ForwardUnrarStream,
         unar.UnarOutputStream,
         # Hands its decoder back to the reader, or closes a spent one.
         sevenzip_reader._LentFolder,

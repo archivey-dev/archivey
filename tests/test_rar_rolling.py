@@ -235,13 +235,11 @@ def test_a_member_that_fits_one_volume_starts_the_next_whole() -> None:
     )
     try:
         one = volumes.write_next().read_bytes()
-        assert not volumes.splitting
         two = volumes.write_next().read_bytes()
         assert first in one and b"b" not in one
         assert second in two
         # The third does not fit a volume: it fills the rest of this one.
         assert b"c" in two
-        assert volumes.splitting
     finally:
         volumes.close()
 
@@ -322,6 +320,17 @@ def test_a_non_last_rar5_part_drops_only_the_hash_record() -> None:
     last = rl.part_header(5, header, data_size=6, before=True, after=False)
     assert first.endswith(time + owner) and digest not in first
     assert last.endswith(time + digest + owner)
+    assert rs.parse_stored_header(5, first).split
+
+
+@pytest.mark.parametrize("hashed", [False, True], ids=["crc32", "blake2sp"])
+def test_a_byte_of_padding_ends_a_split_parts_extra_area(hashed: bool) -> None:
+    """The last byte of an extra area may be padding, which is no record."""
+    time = _extra_record(3, rs._vint(0x3) + b"\x01\x02\x03\x04")
+    digest = _extra_record(2, rs._vint(0) + bytes(range(32))) if hashed else b""
+    header = _rar5_header(10, time + digest + b"\x00")
+    first = rl.part_header(5, header, data_size=4, before=False, after=True)
+    assert first.endswith(time + b"\x00")
     assert rs.parse_stored_header(5, first).split
 
 
@@ -458,26 +467,6 @@ def test_the_feeder_answers_a_translated_prompt_by_the_volume_name() -> None:
         assert volumes.count == 2
         assert proc.stdin.getvalue() == b"\n"
         assert not proc.killed and feeder.error is None
-    finally:
-        volumes.close()
-
-
-def test_the_feeder_stops_quietly_when_the_reader_closed_unrar_s_input() -> None:
-    """A reader that closes ``unrar``'s stdin while the feeder writes the volume a
-    prompt asked for: ``unrar`` ends at the end of its input, so the answer is not
-    needed, and the closed stdin is no failure of the feeder that a close reports."""
-    data = b"z" * 10
-    volumes = rl.RollingVolumes(
-        5, [_member(_rar5_header(10), data)] * 3, solid=False, volume_bytes=80
-    )
-    try:
-        volumes.write_next()
-        proc = _FakeProc(b"\nInsert disk with /t/v.part000002.rar [C]ontinue ")
-        proc.stdin.close()
-        feeder = rl.VolumeFeeder(proc, volumes)  # type: ignore[arg-type]
-        feeder.join()
-        assert feeder.error is None
-        assert not proc.killed
     finally:
         volumes.close()
 

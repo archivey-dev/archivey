@@ -81,9 +81,8 @@ So the report moved to the one moment every path shares: when the member is type
 Facts in the header are settled there. Only facts that need the member's bytes wait, and
 for those the docs say where streaming and random access differ.
 
-ZIP from a pipe has the same shape on a larger scale: a symlink is a `FILE` until the pass
-reaches the central directory at the end, which is why `member_state_final` exists and why
-extraction places a pipe ZIP's members only once the directory is read
+ZIP from a pipe had the same shape on a larger scale: a symlink was a `FILE` until the
+pass reached the central directory at the end. Since 0.8.0 its type raises until then
 ([page 7](07-pipes-and-files.md)).
 
 **Lesson.** Before putting a check "after the listing", list every path that produces

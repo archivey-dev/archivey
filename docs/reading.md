@@ -39,8 +39,8 @@ If your code needs to know whether an archive is solid, `archive.cost` tells you
 anything. Its `access_cost` is `AccessCost.SOLID` when reaching a member means decompressing others
 first, and `AccessCost.DIRECT` when a member can be reached directly. Its `listing_cost` says what
 listing the members takes. It's `ListingCost.INDEXED` when the archive keeps a list of its members,
-as ZIP and 7z do when read from a file. It's `ListingCost.REQUIRES_SCANNING` when listing requires
-jumping from one member's header to the next, as in a plain `.tar`, a RAR, or a ZIP read from a pipe.
+as ZIP and 7z do. It's `ListingCost.REQUIRES_SCANNING` when listing requires
+jumping from one member's header to the next, as in a plain `.tar` or a RAR.
 It's `ListingCost.REQUIRES_DECOMPRESSION` when the headers are inside compressed data, as in a
 `.tar.gz`. Its `stream_capability` is `StreamCapability.SEEKABLE` when the source you opened can
 seek, and `StreamCapability.FORWARD_ONLY` when it can only be read forward, as a pipe.
@@ -49,18 +49,13 @@ costs, but it never allows or refuses one: the options below do that.
 
 ## Reading once
 
-!!! warning "A member from a pass may not be final yet"
+!!! warning "A member can change until the loop ends"
     A `stream_members` loop gives you each member as soon as archivey reaches it, before it has
-    read the rest of the archive, and archivey updates that same object when it learns more. A ZIP
-    from a pipe keeps permissions and symlinks in an index at its end, so until the pass gets
-    there a symlink looks like a file. A member whose name a later member reuses can have
-    `is_current` set to `True` until the loop ends. Check `member.member_state_final` before you do
-    something with a member that you can't take back, such as uploading it or recording it in a
-    database. The end of the loop settles the listing, but a link target or size that nothing has
-    read yet can still be pending then, so check the flag after the loop too. Leaving the loop
-    early, an error inside it, or closing the archive settles nothing: a member can stay `False`
-    for good. `extract_all` already waits. [Members that aren't final](#members-that-arent-final)
-    has an example.
+    read the rest of the archive. If a later member has the same name, `is_current` can stay `True`
+    on the old one until the loop ends, and archivey then updates the object you hold. So wait for
+    the end of the loop before you use `is_current` for something you can't take back, such as
+    recording the member in a database. `extract_all` already waits.
+    [Members that change later](#members-that-change-later) has an example.
 
 ```python
 import sys
@@ -90,13 +85,18 @@ of the block, and `with iter(archive) as members:` does the same for a loop over
 member stream that nothing refers to any more never blocks the next call, on any Python: when a call
 finds the archive held, archivey runs a garbage collection and tries once more before it raises.
 
-### Members that aren't final
+### Members that change later
 
-`member.member_state_final` is `True` once archivey has finished working out the member's
-metadata: no field of it will change, and you can store it as it is. Only archivey finishing that
-work makes it `True`. A member can stay provisional for good if the work it waited on never
-finished: you left the loop before the end, the loop raised, the pass failed or hit a limit, or
-you closed the archive. Closing the archive doesn't fill in what it never read.
+Archivey updates the members it gave you when it learns more. These fields can change after you
+get a member, and [a ZIP from a pipe](#a-zip-from-a-pipe) fills in more when the loop ends:
+
+- `is_current` becomes `False` on an old copy of a name when the loop reaches the end.
+- `link_target_member` is set on a link when the loop reaches the end.
+- `link_target` is `None` for a symlink whose target nothing has read yet, as with
+  `ArchiveyConfig(read_link_targets=False)`. `archive.open(member)` reads it. An entry marked as a
+  Windows link whose data turns out not to be one gets the `type` `FILE` then.
+- `size` is `None` for a member whose size the archive doesn't record, such as a `.bz2` file's. A
+  read from the start to the end fills it in.
 
 ```python
 with archivey.open_pipe(sys.stdin.buffer) as archive:
@@ -104,26 +104,21 @@ with archivey.open_pipe(sys.stdin.buffer) as archive:
     for member, stream in archive.stream_members():
         data = stream.read() if stream is not None else None
         pending.append((member, data))
-    # After the loop, most members are final. Check each one anyway.
+    # The loop reached the end, so is_current and is_file are right on every member.
     for member, data in pending:
-        if member.member_state_final:
+        if member.is_current and member.is_file:
             save_to_database(member, data)
-        else:
-            set_aside(member, data)  # metadata may be incomplete or wrong
 ```
 
-Three things are worth telling apart:
+If you leave the loop early, or it raises, the members you kept aren't updated. A listing that
+stopped on damage can't know about a later copy in the part it lost:
+`archive.members_report().error` says whether that happened, and it's `None` when the listing is
+complete.
 
-- **Is this member's metadata final?** `member.member_state_final`.
-- **Did the listing reach the end of the archive?** `archive.members_report().error` is `None`,
-  or a pass ended without raising. A listing that stopped on damage leaves every member it
-  listed provisional, because the part it lost could hold a later copy of the same name.
-- **Is the member's data intact?** `member.verified`, or `archive.verify_all()`.
-  `member_state_final` says nothing about the data: an ordinary ZIP member is final from the
-  listing, before anything reads it.
+None of this is about the member's data. `member.verified` and `archive.verify_all()` say whether
+that is intact.
 
-A copy made with `member.replace(...)` keeps the value its member had when you copied it, and
-nothing settles the copy later. Copy a member after it is final if you want a final copy.
+A copy made with `member.replace(...)` isn't updated later, so copy a member after the loop.
 
 ### Reading from a pipe
 
@@ -145,20 +140,14 @@ reason, the loop is over: calling `next()` on it again ends it without an error,
 after that point are missing.
 
 What a pipe gives isn't always what a file gives, and that is why archivey doesn't switch to it on
-its own. TAR, ZIP, cpio, ar, deb, RPM and makeself archives and single compressed files can come
-from a pipe, and so can a RAR archive when RARLAB `unrar` 7.00 or later is installed
-([RAR](formats.md#rar)), in one volume. 7z, ISO, SquashFS, DMG, CAB, XAR, LHA and ARJ archives and
-macOS installer packages need a file or another source that can seek. So does a set of volumes, such
-as a split ZIP or a RAR in several parts, because a pipe carries one stream: open the set with
-`open_archive`. `archivey.format_availability(format).required_source` says which a format
-needs. [Reading from a pipe](formats.md#reading-from-a-pipe) lists what changes for each format.
-
-A ZIP keeps the full details of its members, such as permissions, symlinks and comments, in an
-index at its end. From a pipe, archivey finds each member by the short header in front of it, and
-gives you the member with what that header says: no permissions, and a symlink looks like a file.
-When the pass reaches the index, archivey fills in the rest on the members you already have.
-Until then `member.member_state_final` is `False`. From a pipe, the pass reaches a ZIP's index only
-when the sender closes the pipe, so the loop doesn't finish while the sender keeps it open.
+its own. TAR, cpio, ar, deb, RPM and makeself archives and single compressed files can come from a
+pipe. So can ZIP, with [less known about each member](#a-zip-from-a-pipe). RAR, 7z, ISO, SquashFS,
+DMG, CAB, XAR, LHA, ARJ and Zoo archives and macOS installer packages need a file or another source
+that can seek. [A temporary copy](#a-temporary-copy) lets `open_pipe` read those too. A set of
+volumes needs a file as well, such as a TAR split into several parts, because a pipe carries one
+stream: open the set with `open_archive`. `archivey.format_availability(format).required_source`
+says which a format needs. [Reading from a pipe](formats.md#reading-from-a-pipe) lists what changes
+for each format.
 
 A compressed file or a compressed tar from a pipe that the sender keeps open is decompressed from
 what has arrived. A short one can still wait at open, and a read past its last byte waits for the
@@ -177,11 +166,88 @@ from a pipe can make the open fail with no members listed, where the same bytes 
 members before the damage first.
 
 ??? note "Why can't the others come from a pipe?"
-    7z keeps its index at the end of the file, and reading an ISO means jumping between places in
-    it. RAR stores a header before each member, as ZIP does, so archivey reads it as it arrives.
+    7z keeps its index at the end of the file, and nothing before it says where a member starts.
+    Reading an ISO means jumping between places in it. RAR has a full header before each member,
+    but archivey reads them all first, and then goes back for the data.
 
-If you have one of those archives in a pipe, copying it to a file or to an `io.BytesIO` first lets
-archivey read it.
+#### A ZIP from a pipe
+
+**Test any code that uses `open_pipe` on a ZIP.** A ZIP can be read as it arrives, but it says only
+at its end what its members are. Until then archivey doesn't guess: in the loop, asking a ZIP member
+for its `type`, `is_file`, `is_dir`, `is_link`, `mode`, `comment` or another field that comes from
+the index at the end raises `ArchiveyUsageError`. `extract_all` raises `StreamNotSeekableError`.
+Code tested only on a TAR can break on a ZIP, and it breaks on every ZIP, so one test finds the
+mistake.
+
+`member.name`, `member.modified` and the member's data are there. So is `member.size`, unless the
+ZIP was itself written to a pipe: then it's `None` until the loop moves on. `modified` can change
+when the loop ends, because the index can hold a more exact time, or another one. At that point
+archivey also fills in the members it gave you:
+
+```python
+import sys
+
+import archivey
+
+files = {}
+with archivey.open_pipe(sys.stdin.buffer) as archive:
+    read = []
+    for member, stream in archive.stream_members():
+        if stream is not None:
+            read.append((member, stream.read()))
+    archive.members_report().raise_for_failure()
+    for member, data in read:
+        if member.is_file and member.is_current:
+            files[member.name] = data
+```
+
+This works on every format `open_pipe` reads. The check of `is_file` after the loop matters,
+because **one mistake doesn't raise**. A symlink in a ZIP is stored as a small file that holds the
+path it points to, and that's how the loop gives it to you. Code that uses only names and data would
+save it as a file.
+
+If you need to know more in the loop, or want `extract_all`, pass `allow_temp_copy=True`. A ZIP is
+then read from [a temporary copy](#a-temporary-copy), and its members are complete.
+
+**Nothing the loop gives you is confirmed until it ends without an error.** The index can contradict
+the loop, by leaving a member out or naming it differently, and then the loop ends with
+`CorruptionError`. That matters most when a ZIP written to a pipe stores a member uncompressed, as
+Python's `zipfile` does by default. The content of such a member can be made to look like its own
+end with another member after it. The loop then gives you that false member, and fails only at the
+end. So don't act on a member inside the loop if other people choose the content of the files. Wait
+for the end, as the example does, or pass `allow_temp_copy=True`. [Reading from a
+pipe](formats.md#reading-from-a-pipe) lists what else a copy avoids.
+
+#### A temporary copy
+
+With `allow_temp_copy=True`, `open_pipe` reads every format archivey can open, those from plugins
+included:
+
+```python
+import sys
+
+import archivey
+
+with archivey.open_pipe(sys.stdin.buffer, allow_temp_copy=True) as archive:
+    archive.extract_all("out")
+```
+
+A TAR is still read as it arrives. A ZIP, or an archive whose format needs to seek, is copied to a
+temporary file first, so you get the first member only after the whole archive has arrived. The copy
+goes to the system's temporary directory, which can be in memory on some systems, and is removed
+when you close the reader. An archive that archivey doesn't recognise from its start is copied as
+well, because a DMG, for example, has its marker at the end.
+
+A DMG can also start like a `.bz2` or `.xz` file. So a single file compressed with bzip2 or xz is
+copied too, but a `.tar.bz2` or `.tar.xz` is not. To read such a file as it arrives, name its
+format: `format=ArchiveFormat.XZ`.
+
+[`on_source_read`](#showing-progress) reports the reads of the pipe, so with a copy it runs only
+while `open_pipe` makes it. The reads of the copy aren't reported. To stop an extraction after that,
+raise an exception from `on_progress`, and to stop a loop, leave it.
+
+An archive over 1 GiB raises `ResourceLimitError` and leaves no copy behind. To change the limit,
+pass `config=ArchiveyConfig(spool_limits=SpoolLimits(max_bytes=...))`.
 
 ## Seeking inside a member
 
@@ -357,7 +423,7 @@ format, and the mistake shows up during development.
 |---|---|---|
 | Read a few members by name, or list and then read | nothing | Out-of-order reads can be slow on [solid archives](#solid-archives) |
 | Read everything once | `streaming=True` | [One pass only](#reading-once); no reads by name |
-| Read from a pipe | `open_pipe(source)` instead of `open_archive` | [TAR, ZIP, cpio, ar, deb, RPM, makeself, single compressed files, and RAR with `unrar` 7.00 or later](#reading-from-a-pipe); [some results differ from a file](formats.md#reading-from-a-pipe) |
+| Read from a pipe | `open_pipe(source)` instead of `open_archive` | [TAR, cpio, ar, deb, RPM, makeself and single compressed files](#reading-from-a-pipe), ZIP with [less known about each member](#a-zip-from-a-pipe), and the rest with [a temporary copy](#a-temporary-copy); [some results differ from a file](formats.md#reading-from-a-pipe) |
 | Seek inside a member | `seekable_members=True` | [A backward seek may decompress again](#seeking-inside-a-member), and a seek that [jumps over data](errors-and-diagnostics.md#checks-after-a-seek) stops the checksum check |
 | Read members from several threads | `concurrent_operations=True` | [Slow on sources where each jump is costly](#several-members-at-once) |
 | Get the same result as other tools, on every machine | `use_rapidgzip` set to `OFF` in `ArchiveyConfig` | [Large gzip and bzip2 reads are slower](#the-same-result-everywhere) |

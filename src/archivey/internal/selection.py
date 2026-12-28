@@ -6,13 +6,12 @@ predicate over :class:`~archivey.types.ArchiveMember`. For the collection form t
 predicate is a :class:`CollectionSelector`, whose
 :meth:`~CollectionSelector.report_unmatched` reports the entries that matched no member.
 ``extract_all`` calls it once every member has been offered, which happens at one of
-three points. With an undamaged free listing it is before anything is written, so a
-refusal leaves no directory. For a pass that stages its members (a ZIP from a pipe) it
-is once the walk has ended, before any staged member is placed. For any other forward
-pass (a TAR from a pipe, say) it is only at the end of the pass, after the selected
-members were written: a refusal then comes after them. A pass that raises (damage in the
-listing, a stop) reports nothing: the members after the damage were never offered.
-``stream_members`` calls it when the pass reaches the end.
+two points. With an undamaged free listing it is before anything is written, so a
+refusal leaves no directory. For a forward pass (a TAR from a pipe, say) it is only at
+the end of the pass, after the selected members were written: a refusal then comes after
+them. A pass that raises (damage in the listing, a stop) reports nothing: the members
+after the damage were never offered. ``stream_members`` calls it when the pass reaches
+the end.
 """
 
 from __future__ import annotations
@@ -20,10 +19,11 @@ from __future__ import annotations
 from collections.abc import Callable, Iterable, Iterator
 from typing import TYPE_CHECKING, TypeVar
 
-from archivey.diagnostics import DiagnosticCode, SelectorUnmatchedContext
+from archivey.diagnostics import DiagnosticCode
 from archivey.exceptions import _UsageTypeError
 from archivey.internal.arg_checks import describe_value
 from archivey.internal.callback_scope import caller_code
+from archivey.internal.diagnostic_contexts import SelectorUnmatchedContext
 from archivey.terminal import quoted
 from archivey.types import ArchiveMember
 
@@ -94,16 +94,15 @@ class CollectionSelector:
                 self._matched.update(by_identity)
         return True
 
-    def would_select(self, member: ArchiveMember, names: Iterable[str]) -> bool:
-        """Whether a member under any of ``names`` (or ``member`` by identity) is
-        selected, recording nothing: for a member whose name can still change."""
+    def would_select(self, member: ArchiveMember) -> bool:
+        """Whether ``member`` is selected, recording nothing."""
         if (
             member._archive_id is not None
             and member._member_id is not None
             and (member._archive_id, member._member_id) in self._identities
         ):
             return True
-        return any(name in self._names for name in names)
+        return member.name in self._names
 
     def unmatched(self) -> list[str | ArchiveMember]:
         """The entries that no member has matched so far, in the caller's order.

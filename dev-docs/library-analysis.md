@@ -325,6 +325,11 @@ liblzma filter; archivey decodes it in pure Python (the stream in
 `internal/streams/codecs/bcj2_filter.py`, the decoder in `internal/kernels/python/bcj2.py`),
 or with archivey-speedups.
 
+archivey-speedups also has the ARM64 and RISC-V filters, LZW (`.Z`), ZipCrypto, and the
+old methods of CAB, LHA, ARJ, ZIP and DMG. It makes them faster and changes no result:
+the table of kernels is in its
+[README](https://github.com/archivey-dev/archivey/blob/main/packages/archivey-speedups/README.md).
+
 ### raw Deflate / zlib — stdlib `zlib`, accelerated by `rapidgzip`
 
 Raw deflate (`-15`, ZIP/7z members) and zlib-wrapped deflate default to stdlib `zlib`. For
@@ -369,6 +374,19 @@ declared, CLEAR boundaries become `SeekPoint`s. Reserved header flags (`0x60`) r
 `UnsupportedFeatureError`. Truncation is best-effort via nonzero leftover bits after the
 last complete code (`TruncatedError` on the next empty `read()`). `ncompress` remains a
 *compressor* only (test-fixture generator in the `dev` group).
+
+### LZO1X — archivey-speedups, else `compress-utils`, else Python
+
+`.lzo` files and SquashFS images. The Python decoder (`lzo_decoder.py` in
+`archivey_compressors`) always works and is 20 to 30 times slower. The kernel comes
+first because it is tested against that decoder message for message
+([`topics/codec-kernels.md`](topics/codec-kernels.md) §2.1).
+
+### Snappy — `compress-utils`, else archivey-speedups, else Python
+
+The raw blocks of `.sz` files. Their CRC-32C is `google-crc32c` or `crc32c`, else the
+kernel, else Python. The native packages come first here because they are faster than
+the kernels ([`topics/codec-kernels.md`](topics/codec-kernels.md) §2.8).
 
 ### Deflate64 — `inflate64`
 

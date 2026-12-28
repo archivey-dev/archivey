@@ -34,13 +34,14 @@ from archivey.cost import (
     ListingCost,
     StreamCapability,
 )
-from archivey.diagnostics import DiagnosticCode, ScanRaceContext
+from archivey.diagnostics import DiagnosticCode
 from archivey.exceptions import ExtractionError
 from archivey.internal.base_reader import (
     BaseArchiveReader,
     ReadBackend,
     reject_start_offset,
 )
+from archivey.internal.diagnostic_contexts import ScanRaceContext
 from archivey.internal.diagnostics_collector import DiagnosticCollector
 from archivey.internal.filters import resolve_or_raise_on_loop
 from archivey.internal.logs import backends as logger

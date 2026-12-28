@@ -29,6 +29,8 @@ Formats:
   `archivey-package-formats`.
 - [`arj.md`](arj.md) — ARJ archives: methods 0 to 4 (1 to 3 share LHA's decoder),
   Unix links, garbled and split members refused.
+- [`zoo.md`](zoo.md) — Zoo archives: a chain of directory entries, stored, LZW and LZH
+  members, generations and deleted members.
 - [`lha.md`](lha.md) — LHA and LZH archives: header levels 0 to 3, stored members and
   the static-Huffman LZ77 methods, with archivey's own decoder.
 - [`cab.md`](cab.md) — Microsoft cabinets: stored, MSZIP and LZX folders, with
@@ -197,8 +199,8 @@ name) is a test. So:
   `dev-docs/invariants.md`, docstrings) and update or point each restatement in the
   same PR.
 
-Moving spec requirements to a page (the specs are gone, so this is for the delta specs
-of the open changes that still have them):
+Moving spec requirements to a page (the specs and the last open deltas are gone, so this
+is for a pull request opened before that):
 
 - **Map every requirement and scenario** in the PR body to a row, a test, or a drop, and
   say why for each drop.

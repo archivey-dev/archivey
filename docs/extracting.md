@@ -12,12 +12,8 @@ outside `out/`, and an archive that expands far beyond its size is stopped. [Wha
 with unusual members](#what-each-policy-does-with-unusual-members) has the details.
 
 To extract from a pipe, open it with `open_pipe`. Extraction reads each member once, in order,
-so it needs no other option. A ZIP keeps its index at the end, so from a pipe archivey first
-writes each member's data into one `.archivey-tmp-` folder inside the destination, and puts the
-members in place only once it has read the index, the same way it does from a file. If the run
-stops before then, nothing of it is left in the destination. When `members` is a function it's
-called twice for each member, and sees `member.member_state_final` as `False` the first time. A
-`filter` is called once, on the member as the index describes it.
+so it needs no other option. For a ZIP, and for formats that need to seek, pass
+[`allow_temp_copy=True`](reading.md#a-temporary-copy).
 
 Its `members` argument picks what to extract. It takes names,
 [`ArchiveMember`][archivey.ArchiveMember] objects from a listing, or a mix of both:
@@ -123,9 +119,26 @@ that leads out of the destination:
 | `"finish"` (default) | Every member is tried. If one failed or was refused, the call then raises the first one's error, with the full report as its `report` attribute |
 | `"continue"` | Every member is tried, and the call returns the report |
 | `"keep_partial"` | As `"continue"`, and a file whose data fails partway keeps the bytes written before the failure |
+| `"discard"` | The first failed or refused member raises at once, and everything the call wrote is removed |
 
 A refused member is never written, whatever `on_problem` says. After `"stop"` there's no report,
 and the files already written stay on disk.
+
+`"discard"` is for when half an archive is worse than none:
+
+```python
+with archivey.open_archive("release.zip") as archive:
+    archive.extract_all("release/", on_problem="discard")
+# Here release/ holds the whole archive. After an error it isn't there at all.
+```
+
+It also removes everything when a limit stops the extraction, when the list of members is damaged,
+and when your own callback raises. The destination must be missing or an empty folder. If it holds
+anything, the call raises `ExtractionError` before it writes, so your own files are never at risk.
+Archivey writes to a temporary folder first and moves the result into place at the end, so a new
+destination appears in one step, complete. A symlink that names its target by the full path of the
+destination is refused, unless `policy="trusted"`. So is one that goes up two or more folders above
+the destination and comes back down by their names, whatever the policy.
 
 ??? note "Why does the default finish before it raises?"
     Refusing a member is the protection doing its job, and the rest of the archive is still safe
@@ -146,10 +159,7 @@ strings ignore case, and `-` works in place of `_`.
 
 `on_progress` gets a snapshot after each member and every so often during a large one: the member,
 the bytes and members done so far, and the expected totals when the archive records them. It's
-meant for progress bars. A ZIP read from a pipe reports each member as its data is read, before its
-index says whether the extraction keeps it, so the count of members done can include one that isn't
-extracted in the end. Its counts of members extracted and blocked stay at 0 until the members are
-in place, and one last snapshot gives them.
+meant for progress bars.
 
 `dry_run=True` runs the same extraction into a temporary folder, which is deleted before the call
 returns. Every member is decompressed and checked, but the files it creates stay empty, and nothing
@@ -263,9 +273,7 @@ policy.
     `NameRewrite.PORTABLE_NAME` in `result.rewrites` say which ones those are.
 
 A `filter` sees each member before these checks run, so it can rename one they would refuse, such as
-`../evil.txt`, and that member is then written under its new name. A ZIP read from a pipe is the
-exception: there the checks also run on each member's name as it arrives, before its data is kept,
-so a member they refuse fails even if the filter renames it. Device files are refused whatever
+`../evil.txt`, and that member is then written under its new name. Device files are refused whatever
 the filter does, and a link pointing outside is refused unless the filter also changes its target.
 `sanitize_names`, from `archivey.paths`, is a ready-made filter for this, passed as `filter=`
 to `extract_all`. It drops a leading `/` or drive letter, resolves or drops `..`, removes those
@@ -385,13 +393,6 @@ off. The expansion limit is `DecoderLimits.max_ratio`, set when you open the arc
 holds reads too:
 `config=archivey.ArchiveyConfig(decoder_limits=archivey.config.DecoderLimits(max_ratio=None))`
 turns it off.
-
-When a ZIP is read from a pipe, the contents of each file are first held in a temporary folder
-inside the destination, because only the end of a ZIP says which members to keep. Those held files
-count toward `max_entries` and `max_extracted_bytes` while they are held, also for a member that is
-then not written, such as one your `filter` drops. Close to a limit, a ZIP from a pipe can stop
-where the same file opened by path extracts. Files that `overwrite="skip"` or `"error"` keeps out
-because they already exist don't use up `max_entries`, up to that many of them.
 
 ??? note "Why ignore small outputs?"
     Small files compress very well without being dangerous. 1 MiB of zeros compresses about 1,000

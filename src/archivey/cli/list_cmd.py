@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import sys
-from typing import TextIO
+from typing import BinaryIO, TextIO
 
 from archivey.cli.common import open_for_cli, salvage_finds
 from archivey.cli.exit_codes import EXIT_FAIL, EXIT_OK
@@ -35,6 +35,7 @@ def run_list(
     track_io: bool,
     hide_progress: bool = False,
     config: ArchiveyConfig | None = None,
+    stdin: BinaryIO | None = None,
     out: TextIO | None = None,
     err: TextIO | None = None,
 ) -> int:
@@ -54,9 +55,11 @@ def run_list(
         password=pwd,
         track_io=track_io,
         config=config,
+        stdin=stdin,
         err=err,
         progress=progress,
         on_diagnostic=note_found,
+        reopens=True,
     ) as reader:
         try:
             report = reader.members_report()

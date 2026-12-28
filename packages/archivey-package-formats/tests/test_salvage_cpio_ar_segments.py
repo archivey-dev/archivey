@@ -22,8 +22,11 @@ from archivey_package_formats import AR, CPIO
 
 from archivey import ArchiveFormat, ArchiveyConfig, open_archive
 from archivey.config import AcceleratorMode, SalvageLimits
-from archivey.diagnostics import RegionSkippedContext, SalvageScanContext
 from archivey.exceptions import CorruptionError
+from archivey.internal.diagnostic_contexts import (
+    RegionSkippedContext,
+    SalvageScanContext,
+)
 from archivey.internal.streams.codecs.bzip2_blocks import BLOCK_MAGIC, find_markers
 from archivey.types import StreamFormat
 from tests.ar_samples import archive_with_offsets as _ar

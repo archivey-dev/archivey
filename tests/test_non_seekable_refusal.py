@@ -2,9 +2,9 @@
 
 The refusal is one typed error (``StreamNotSeekableError``) for every format, but the
 *next step* it names depends on the backend rather than on the mode that was asked for.
-TAR, ZIP, RAR and the single-file compressors read forward-only, so ``pipe=True``
-really is the fix; ISO, 7z and CAB cannot be read as a pipe, so for those the only fix
-is a seekable source. Suggesting ``pipe=True`` there would send callers into a second
+TAR and the single-file compressors read forward-only, so ``open_pipe()`` really is the
+fix; ZIP, RAR, ISO, 7z and CAB cannot be read as a pipe, so for those the only fix is a
+seekable source. Suggesting ``open_pipe()`` there would send callers into a second
 refusal that explained the retry could never have worked, which is what these tests pin
 shut.
 
@@ -15,7 +15,7 @@ read and no fixture archive is needed.
 from __future__ import annotations
 
 import io
-import zipfile
+import tarfile
 from pathlib import Path
 
 import pytest
@@ -28,14 +28,19 @@ from archivey import (
     PackageNotInstalledError,
     format_availability,
     open_archive,
+    open_pipe,
 )
 from archivey.exceptions import DiagnosticRaisedError, StreamNotSeekableError
 from archivey.types import FormatSupport
 from tests import moved_formats
 from tests.streams_util import NonSeekableBytesIO
 
+_FIXTURES = Path(__file__).parent / "fixtures"
+
 # Trailing index or offset-addressed: no forward-only pass exists for these.
 _NEEDS_SEEK = (
+    # All its headers are read first, then the data they stand between.
+    ArchiveFormat.RAR,
     ArchiveFormat("iso"),
     ArchiveFormat.SEVEN_Z,
     # Its file table points at folders anywhere in the file.
@@ -49,8 +54,6 @@ _NEEDS_SEEK = (
 _READS_FORWARD = (
     ArchiveFormat.TAR,
     ArchiveFormat.ZIP,
-    # With RARLAB unrar 7.00 or later; the refusal of random access comes first.
-    ArchiveFormat.RAR,
     ArchiveFormat.TAR_GZ,
     ArchiveFormat.GZ,
     ArchiveFormat.BZ2,
@@ -87,9 +90,9 @@ def test_seek_only_format_never_proposes_pipe(
 
     message = str(excinfo.value)
     assert "streaming=True" not in message
-    assert "open_pipe" not in message, (
-        f"{fmt.display_name} refuses open_pipe() as well, so proposing it is a "
-        f"dead end: {message}"
+    assert _proposes_only_the_copy(message), (
+        f"{fmt.display_name} refuses a plain open_pipe() as well, so proposing it is "
+        f"a dead end: {message}"
     )
     assert "BytesIO" in message  # the step that does work
     assert excinfo.value.source_format is fmt
@@ -104,6 +107,39 @@ def test_seek_only_format_refuses_both_modes_alike(fmt: ArchiveFormat) -> None:
             open_archive(NonSeekableBytesIO(b""), format=fmt, **mode)  # type: ignore[call-overload]  # modes vary
         messages.add(str(excinfo.value))
     assert len(messages) == 1, messages
+
+
+def _proposes_only_the_copy(message: str) -> bool:
+    """``open_pipe()`` is named once, with the argument that makes the copy."""
+    return message.count("open_pipe") == 1 and (
+        "archivey.open_pipe(allow_temp_copy=True)" in message
+    )
+
+
+_RAR = _FIXTURES / "damaged_member" / "rar5_stored.rar"
+
+
+@pytest.mark.parametrize("explicit", [False, True], ids=["detected", "format="])
+def test_open_pipe_refuses_rar_and_says_to_copy(explicit: bool) -> None:
+    """The error of a real archive on a pipe names the way out: copy it, open that."""
+    with pytest.raises(StreamNotSeekableError) as excinfo:
+        open_pipe(
+            NonSeekableBytesIO(_RAR.read_bytes()),
+            format=ArchiveFormat.RAR if explicit else None,
+        )
+    message = str(excinfo.value)
+    assert "to a file or a BytesIO" in message
+    assert _proposes_only_the_copy(message)
+    assert excinfo.value.source_format is ArchiveFormat.RAR
+
+
+def test_open_pipe_refuses_a_rar_that_could_seek() -> None:
+    """A file can seek, so nothing has to be copied: ``open_archive()`` reads it."""
+    with pytest.raises(StreamNotSeekableError, match=r"open_archive\(\)") as excinfo:
+        open_pipe(_RAR)
+    assert excinfo.value.source_format is ArchiveFormat.RAR
+    with open_archive(_RAR) as reader:
+        assert reader.members()
 
 
 @pytest.mark.parametrize("fmt", _READS_FORWARD, ids=lambda f: f.display_name)
@@ -125,11 +161,11 @@ def test_forward_only_format_proposes_pipe(fmt: ArchiveFormat, streaming: bool) 
 @pytest.mark.parametrize("explicit", [False, True], ids=["detected", "format="])
 def test_the_retry_advice_follows_whether_detection_read(explicit: bool) -> None:
     buffer = io.BytesIO()
-    with zipfile.ZipFile(buffer, "w") as zf:
-        zf.writestr("a.txt", b"hello")
+    with tarfile.open(fileobj=buffer, mode="w") as tf:
+        tf.addfile(tarfile.TarInfo("a.txt"))
     source = NonSeekableBytesIO(buffer.getvalue())
     with pytest.raises(StreamNotSeekableError) as excinfo:
-        open_archive(source, format=ArchiveFormat.ZIP if explicit else None)
+        open_archive(source, format=ArchiveFormat.TAR if explicit else None)
     message = str(excinfo.value)
     if explicit:
         assert source.tell() == 0
@@ -144,9 +180,7 @@ def test_the_retry_advice_follows_whether_detection_read(explicit: bool) -> None
 
 @pytest.mark.parametrize("explicit", [False, True], ids=["detected", "format="])
 def test_the_seek_only_advice_follows_whether_detection_read(explicit: bool) -> None:
-    data = (
-        Path(__file__).parent / "fixtures" / "damaged_member" / "7z_copy_nonsolid.7z"
-    ).read_bytes()
+    data = (_FIXTURES / "damaged_member" / "7z_copy_nonsolid.7z").read_bytes()
     source = NonSeekableBytesIO(data)
     with pytest.raises(StreamNotSeekableError) as excinfo:
         open_archive(source, format=ArchiveFormat.SEVEN_Z if explicit else None)

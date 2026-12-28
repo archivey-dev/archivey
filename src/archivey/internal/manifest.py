@@ -1,5 +1,5 @@
 """The data file a plugin package describes its formats in, ``archivey-manifest.toml``
-(``openspec/changes/plugin-platform`` design.md §1).
+(``openspec/changes/archive/2026-12-26-plugin-platform`` design.md §1).
 
 archivey reads it as a file: nothing of the package is imported or run. It says the same
 as an entry of core's own table (``format_table``), and becomes one: a
@@ -11,15 +11,15 @@ path.
     api = "1.0"
 
     [[format]]
-    name = "zoo"
-    extensions = [".zoo"]
-    signatures = [{ offset = 20, hex = "dca7c4fd" }]
-    handler = "archivey_zoo.reader:ZooHandler"
+    name = "ace"
+    extensions = [".ace"]
+    signatures = [{ offset = 7, hex = "2a2a4143452a2a" }]
+    handler = "archivey_ace.reader:AceHandler"
 
     [[codec]]
     name = "zoz"
     signatures = [{ offset = 0, hex = "5a4f5a" }]
-    handler = "archivey_zoo.zoz:ZozHandler"
+    handler = "archivey_ace.zoz:ZozHandler"
 
 A ``[[codec]]`` is a compressed file type, which a ``CodecHandler`` decodes, and a
 ``[[method]]`` is a compression method that only containers use, such as ZIP's Shrink.
@@ -48,7 +48,7 @@ from archivey.types import (
     StreamFormat,
 )
 
-API_VERSION = (1, 1)
+API_VERSION = (1, 2)
 """The plugin interface this archivey offers, as ``(major, minor)``. It has numbers of
 its own: within a major it only grows, and a minor counts what was added. A manifest's
 ``api = "1.2"`` runs on major 1 from minor 2."""

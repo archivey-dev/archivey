@@ -486,9 +486,9 @@ maintainer.
   merge queue run macOS and PyPy too. A bare `uv run pytest` runs both test folders.
 - **A test goes in the file of the feature it pins.** Name a file after what it tests,
   never after the sweep, review or bug that found the case: a reader looks for the
-  RAR pipe tests in `test_rar_forward.py`, not in a file named after an audit. Add to
-  the feature's existing file, and start a new one only for a feature no file covers.
-  A sweep that finds several cases adds each to its own feature's file.
+  tests of split RAR volumes in `test_rar_volume_gaps.py`, not in a file named after an
+  audit. Add to the feature's existing file, and start a new one only for a feature no
+  file covers. A sweep that finds several cases adds each to its own feature's file.
 - **Test behaviour, not internal implementation.** Assert on what a public API returns
   and does, so refactors don't break tests gratuitously. *Narrow exception:* the
   low-level building blocks — stream primitives/helpers, format parsers, the codec
@@ -506,6 +506,11 @@ maintainer.
   and keeps the collector off while it measures; its module docstring has the numbers.
   A test that bounds retained memory (`test_audit_tar_streams.py`, `test_codecs.py`) is
   unaffected: the collector's working memory is freed by the time the collection ends.
+- **Do not bound a test in seconds.** A loaded CI machine has taken twelve times as long
+  as a developer's. For "this stays linear", use `tests/memory_util.assert_linear`, and
+  for "this input costs no more than that one", `assert_costs_at_most`. For "this does
+  not wait" or "this ends", check no time at all: the suite's 60 s limit per test catches
+  a hang.
 - **Hit the corner cases.** Especially corrupt, truncated, and encrypted archives;
   wrong passwords; empty/zero-length members; unusual names and metadata; non-seekable
   sources. When porting or writing a reader, deliberately trigger each error path so the
@@ -633,9 +638,8 @@ archive is deliberately batched with a sibling change. The gate reads finished-n
 the checkboxes: an unchecked box is an honest "not done yet". Do not check the last box
 to make a progress report look tidy.
 
-**The open changes that still have delta specs** name `schema: library` in their
-`.openspec.yaml`. When one finishes, write the rules of its deltas on the handbook
-pages, then archive it with `--skip-specs`, so that the archive creates no spec files.
+**Archive with `--skip-specs`**, so that the archive creates no spec files. The rules
+that the change made are on the handbook pages by then.
 
 ## Working with the contract (please read)
 

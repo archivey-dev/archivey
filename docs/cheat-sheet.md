@@ -80,8 +80,9 @@ What each call returns, and the errors you're most likely to meet. The
 no `members()`, `get()`, `read()` or `open()`: they raise `ArchiveyUsageError`. [Reading
 once](reading.md#reading-once)
 
-`open_pipe(source)` reads a pipe, a socket or an HTTP response the same way, and gives
-what a pipe gives, which isn't always what a file gives. [Reading from a
+`open_pipe(source)` reads a pipe, a socket's `makefile("rb")` or an HTTP response the same way, and
+gives what a pipe gives, which isn't always what a file gives. Test such code on a ZIP: in the loop
+its members have no type, and asking for one raises. [Reading from a
 pipe](formats.md#reading-from-a-pipe)
 
 ## Exceptions

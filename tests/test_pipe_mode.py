@@ -12,8 +12,8 @@ import inspect
 import io
 import os
 import random
-import stat
 import tarfile
+import threading
 import warnings
 import zipfile
 from collections.abc import Callable
@@ -27,7 +27,7 @@ from archivey.cost import StreamCapability
 from archivey.diagnostics import DiagnosticPolicy
 from archivey.exceptions import DiagnosticRaisedError, StreamNotSeekableError
 from archivey.types import SourceProgress
-from tests.conftest import requires, requires_for, unrar_reads_from_pipes
+from tests.conftest import requires, requires_for
 from tests.iso_minimal import minimal_iso
 from tests.streams_util import NonSeekableBytesIO
 
@@ -38,18 +38,19 @@ SPANNED_ZIP = Path(__file__).parent / "fixtures" / "external" / "zip_spanned_inf
 RAR_FIXTURES = Path(__file__).parent / "fixtures" / "rar"
 
 
-def _zip_with_symlink() -> bytes:
+def _tar_with_symlink() -> bytes:
     buf = io.BytesIO()
-    with zipfile.ZipFile(buf, "w") as zf:
-        zf.writestr("a.txt", "hello")
-        link = zipfile.ZipInfo("link")
-        link.create_system = 3
-        link.external_attr = (stat.S_IFLNK | 0o777) << 16
-        zf.writestr(link, "a.txt")
-        mode = zipfile.ZipInfo("run.sh")
-        mode.create_system = 3
-        mode.external_attr = (stat.S_IFREG | 0o755) << 16
-        zf.writestr(mode, "#!/bin/sh\n")
+    with tarfile.open(fileobj=buf, mode="w") as tf:
+        for name, data, mode in (
+            ("a.txt", b"hello", 0o644),
+            ("link", b"", 0o777),
+            ("run.sh", b"#!/bin/sh\n", 0o755),
+        ):
+            info = tarfile.TarInfo(name)
+            info.size, info.mode = len(data), mode
+            if name == "link":
+                info.type, info.linkname = tarfile.SYMTYPE, "a.txt"
+            tf.addfile(info, io.BytesIO(data))
     return buf.getvalue()
 
 
@@ -72,7 +73,7 @@ def _first_pass(reader: archivey.ForwardArchiveReader) -> list[tuple]:
                 member.name,
                 member.type,
                 member.mode,
-                member.member_state_final,
+                member.is_current,
                 stream.read() if stream is not None else None,
             )
         )
@@ -180,13 +181,13 @@ def test_a_stream_members_stream_needs_pipe_for_a_nested_archive() -> None:
 def test_pipe_on_a_seekable_source_gives_what_a_pipe_gives(
     kind: str, tmp_path: Path
 ) -> None:
-    data = _zip_with_symlink()
+    data = _tar_with_symlink()
     with archivey.open_pipe(NonSeekableBytesIO(data)) as reader:
         expected_pass = _first_pass(reader)
         expected_final = _final(reader)
         assert reader.cost.stream_capability is StreamCapability.FORWARD_ONLY
 
-    path = tmp_path / "a.zip"
+    path = tmp_path / "a.tar"
     path.write_bytes(data)
     if kind == "bytesio":
         source: object = io.BytesIO(data)
@@ -202,27 +203,6 @@ def test_pipe_on_a_seekable_source_gives_what_a_pipe_gives(
     finally:
         if kind == "file":
             source.close()  # type: ignore[attr-defined]  # an open file here
-
-
-def test_pipe_mode_zip_members_are_not_final_when_yielded() -> None:
-    # The difference open_pipe() opts into: a ZIP's symlink and modes come from its
-    # index.
-    data = _zip_with_symlink()
-    with archivey.open_pipe(io.BytesIO(data)) as reader:
-        first = _first_pass(reader)
-        final = _final(reader)
-    assert [entry[3] for entry in first] == [False, False, False]
-    assert ("link", archivey.MemberType.SYMLINK, 0o777) in [
-        (n, t, m & 0o777 if m is not None else None) for n, t, m in final
-    ]
-    # From the index: the mode is known when the member is yielded, and the pipe's
-    # local header does not carry it.
-    modes = {name: mode for name, _t, mode, _f, _d in first}
-    assert modes["run.sh"] is None
-    with archivey.open_archive(io.BytesIO(data), streaming=True) as reader:
-        modes = {name: mode for name, _t, mode, _f, _d in _first_pass(reader)}
-    assert modes["run.sh"] is not None
-    assert modes["run.sh"] & 0o777 == 0o755
 
 
 def test_pipe_starts_at_the_stream_position() -> None:
@@ -241,7 +221,7 @@ def test_pipe_does_not_close_a_caller_stream() -> None:
 
 
 def test_pipe_extracts(tmp_path: Path) -> None:
-    with archivey.open_pipe(io.BytesIO(_zip_with_symlink())) as reader:
+    with archivey.open_pipe(io.BytesIO(_tar_with_symlink())) as reader:
         reader.extract_all(tmp_path / "out")
     assert (tmp_path / "out" / "a.txt").read_bytes() == b"hello"
 
@@ -256,7 +236,7 @@ def test_open_pipe_reads_one_pass_only() -> None:
 def test_open_pipe_passes_every_argument_on() -> None:
     seen: list[object] = []
     with (
-        archivey.open_archive(io.BytesIO(_zip_with_symlink())) as parent,
+        archivey.open_archive(io.BytesIO(_tar_with_symlink())) as parent,
         archivey.open_pipe(
             io.BytesIO(_tar_gz()),
             password="unused",
@@ -322,7 +302,7 @@ def test_help_shows_a_readable_default_for_the_deprecated_flag() -> None:
 
 @pytest.mark.parametrize("streaming", [False, True])
 def test_the_deprecated_flag_reads_as_open_pipe_does(streaming: bool) -> None:
-    data = _zip_with_symlink()
+    data = _tar_with_symlink()
     with archivey.open_pipe(io.BytesIO(data)) as reader:
         expected = _first_pass(reader), _final(reader)
     with pytest.warns(DeprecationWarning, match=r"archivey\.open_pipe") as caught:
@@ -403,7 +383,7 @@ def test_a_format_that_needs_seek_is_refused_under_pipe(make) -> None:
     assert "Open it again with open_archive(), without pipe=" in str(info.value)
     assert "where the stream was when this call began" in str(info.value)
     # The same bytes from a source that cannot seek: one message for every mode, and
-    # it proposes only a seekable copy. Only whether detection read from the source
+    # it proposes only a copy. Only whether detection read from the source
     # (format= skips it) changes the advice.
     for fmt in (None, archivey.detect_format(io.BytesIO(data)).format):
         messages = set()
@@ -413,7 +393,9 @@ def test_a_format_that_needs_seek_is_refused_under_pipe(make) -> None:
             messages.add(str(info.value))
         assert len(messages) == 1
         (message,) = messages
-        assert "open_pipe" not in message
+        # Plain open_pipe() would refuse it again, so only the copying form is named.
+        assert message.count("open_pipe(") == 1
+        assert "open_pipe(allow_temp_copy=True)" in message
         assert "a file or a BytesIO" in message
         assert ("Detection has already read" in message) is (fmt is None)
     # Without the flag, the seekable source reads as usual.
@@ -469,20 +451,6 @@ def test_a_rar_set_beside_its_path_is_refused_under_pipe() -> None:
         archivey.open_pipe(RAR_FIXTURES / "stdin_vol.part1.rar")
 
 
-@pytest.mark.skipif(
-    not unrar_reads_from_pipes(), reason="requires RARLAB unrar 7.00 or later"
-)
-def test_a_rar_volume_from_a_pipe_says_to_open_the_files() -> None:
-    data = (RAR_FIXTURES / "stdin_vol.part1.rar").read_bytes()
-    with pytest.raises(
-        StreamNotSeekableError, match="cannot be read as a pipe"
-    ) as info:
-        archivey.open_pipe(NonSeekableBytesIO(data))
-    message = str(info.value)
-    assert "first volume by its path, with open_archive()" in message
-    assert "Open the volumes as files" not in message
-
-
 # --- open_pipe() reads without seeking, and keeps what a pipe can carry --------------
 
 
@@ -497,8 +465,8 @@ class _SeekCounting(io.BytesIO):
 
 
 def test_pipe_never_seeks_a_caller_file(tmp_path: Path) -> None:
-    path = tmp_path / "a.zip"
-    path.write_bytes(_zip_with_symlink())
+    path = tmp_path / "a.tar"
+    path.write_bytes(_tar_with_symlink())
     calls: list[tuple[int, int]] = []
 
     class Recording(io.BufferedRandom):
@@ -541,11 +509,11 @@ def test_pipe_keeps_the_name_hint(tmp_path: Path) -> None:
 def test_pipe_keeps_remote_change_checks_and_request_progress() -> None:
     fsspec = pytest.importorskip("fsspec")
     fs = fsspec.filesystem("memory")
-    fs.pipe("/pipe-mode/a.zip", _zip_with_symlink())
+    fs.pipe("/pipe-mode/a.tar", _tar_with_symlink())
 
     def observe(**kwargs: bool) -> tuple[dict, list]:
         events: list = []
-        source = fsspec.open("memory://pipe-mode/a.zip")
+        source = fsspec.open("memory://pipe-mode/a.tar")
         with archivey.open_archive(
             source, on_source_read=events.append, **kwargs
         ) as reader:  # type: ignore[call-overload]  # kwargs vary
@@ -632,21 +600,30 @@ def test_cli_opens_seekable_stdin_in_streaming_mode_and_a_pipe_in_pipe_mode(
 
     spy_on("open_archive")
     spy_on("open_pipe")
-    path = tmp_path / "a.zip"
-    path.write_bytes(_zip_with_symlink())
+    path = tmp_path / "a.tar"
+    path.write_bytes(_tar_with_symlink())
     with (
         open(path, "rb") as redirect,
         common.open_for_cli("-", stdin=redirect) as reader,
     ):
         list(reader.stream_members())
     read_fd, write_fd = os.pipe()
-    with os.fdopen(write_fd, "wb") as w:
-        w.write(path.read_bytes())
-    with (
-        os.fdopen(read_fd, "rb") as pipe,
-        common.open_for_cli("-", stdin=pipe) as reader,
-    ):
-        list(reader.stream_members())
+
+    def feed() -> None:
+        with os.fdopen(write_fd, "wb") as w:
+            w.write(path.read_bytes())
+
+    # From a thread: the TAR is larger than what a pipe holds on Windows.
+    writer = threading.Thread(target=feed)
+    writer.start()
+    try:
+        with (
+            os.fdopen(read_fd, "rb") as pipe,
+            common.open_for_cli("-", stdin=pipe) as reader,
+        ):
+            list(reader.stream_members())
+    finally:
+        writer.join()
     with common.open_for_cli(path) as reader:
         list(reader.stream_members())
     assert calls == [
@@ -700,7 +677,7 @@ class _NoReadinto(io.BytesIO):
 
 
 def test_pipe_reads_a_stream_whose_readinto_is_missing() -> None:
-    data = _zip_with_symlink()
+    data = _tar_with_symlink()
     with archivey.open_pipe(NonSeekableBytesIO(data)) as reader:
         expected = _final(reader)
     for source in (
@@ -710,19 +687,6 @@ def test_pipe_reads_a_stream_whose_readinto_is_missing() -> None:
     ):
         with archivey.open_pipe(source) as reader:  # type: ignore[arg-type]  # source kinds vary
             assert _final(reader) == expected
-
-
-def test_pipe_yields_a_zip_directory_s_data_when_bit_3_is_clear() -> None:
-    buf = io.BytesIO()
-    with zipfile.ZipFile(buf, "w") as zf:
-        zf.writestr(zipfile.ZipInfo("d/"), b"x" * 12)
-    for source in (io.BytesIO(buf.getvalue()), NonSeekableBytesIO(buf.getvalue())):
-        with archivey.open_pipe(source) as reader:
-            streams = [
-                (m.name, s.read() if s is not None else None)
-                for m, s in reader.stream_members()
-            ]
-        assert streams == [("d/", b"x" * 12)]
 
 
 @requires("archivey_disk_images")

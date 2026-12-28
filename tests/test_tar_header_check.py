@@ -26,8 +26,8 @@ from archivey.detection import DetectionConfidence, FormatInfo
 from archivey.detection_cost import BALANCED_BUDGET, TierSkip, TierSkipReason
 from archivey.diagnostics import DiagnosticCode
 from archivey.exceptions import ArchiveyError, FormatDetectionError
+from archivey.internal.backends.tar.backend import TarReadBackend
 from archivey.internal.backends.tar.parser import starts_with_header
-from archivey.internal.backends.tar.reader import TarReadBackend
 from archivey.internal.registry import get_registry
 from tests.streams_util import NonSeekableBytesIO
 

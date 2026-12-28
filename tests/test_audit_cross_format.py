@@ -28,8 +28,9 @@ from archivey import open_archive
 from archivey.cli.exit_codes import EXIT_FAIL
 from archivey.cli.main import main
 from archivey.config import ArchiveyConfig, ListingLimits
-from archivey.diagnostics import DiagnosticCode, MemberTimestampContext
+from archivey.diagnostics import DiagnosticCode
 from archivey.exceptions import ArchiveyUsageError, ResourceLimitError
+from archivey.internal.diagnostic_contexts import MemberTimestampContext
 from archivey.terminal import quoted
 from tests.atheris_fuzz.crc_fixup import fixup_sevenzip_header_crcs
 from tests.conftest import requires, requires_binary, requires_for, run_7z

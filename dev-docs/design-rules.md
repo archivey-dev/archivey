@@ -360,8 +360,7 @@ the right weight.
   "outside a member" weight, and the ZIP spec forbids the shape (APPNOTE 4.3.8).
   Applied by PR 731 for ZIP and RAR and by PR 763 for TAR (an old-style `d/` file
   entry with data). `stream_members()` yields a stream of the same bytes for such a
-  directory in every format, so a forward-only reader reaches them too (2026-10-17),
-  except a bit-3 ZIP directory read from a pipe, whose size comes after its data.
+  directory in every format, so a forward-only reader reaches them too (2026-10-17).
 - A TAR symlink or hard link header that declares data lists as a link, its declared
   blocks are skipped so the members after them stay listed, and
   `MEMBER_DATA_IGNORED` reports it (a warning; strict refuses), with the weight
@@ -616,11 +615,9 @@ fields that are often junk do not decide the type on their own.
    not a member by its type, and `stream_members()` yields a stream for exactly the
    directories `open()` reads. Where a forward-only reader cannot know in time, the
    exception is written here and in the format's page, and its message or docs say so.
-   Two stand today, both ZIP read from a pipe: a directory written with a data descriptor
-   (bit 3), whose size the pass meets after its data; and an entry that only its
-   attributes mark a directory, which the pass yields as the `FILE` its name says, with
-   its stream, and which becomes a `DIRECTORY` when the central directory is read after
-   the pass (extraction from a pipe still writes the directory).
+   One stands: a ZIP read from a pipe yields a stream for every entry whose name does
+   not end in `/`, a link's included, and its `type` raises until the directory has
+   been read (maintainer, 2026-12-27).
 
 Ruled 2026-10-10 as "type comes from structure; data decides when structure is silent".
 Applied by PR 730 (special-mode entries, every format), PR 731 (directory data in ZIP
@@ -706,17 +703,15 @@ yielded; only pipe mode (`open_pipe()`, ruled 2026-11-21) walks local headers an
 completes members at the end of the pass (davi, 2026-10-10, native ZIP reader design).
 The reasons given with the question: the tail read costs one seek, and a member that is
 complete when yielded needs no fixing later. Reopen if a seekable source where the tail
-read is expensive (a remote object) turns out to matter more than complete members. A
-member that archivey will still update in place says so on the member itself, with a
-field (working name `member_state_final`), not on the cost receipt, which describes
-cost; it covers data-stored link targets not yet read, `is_current` in any forward-only
-pass, and a ZIP read from a pipe (davi, 2026-10-10). The field turns true only when the
-resolution it waits on completes; an event that only stops resolution (the reader
-closing, a pass left early or failed, a listing that ends on damage) leaves it false for
-good, since callers act on it as "this metadata is trustworthy" (davi, 2026-12-12,
-OpenSpec change `member-state-final-requires-resolution`). Reopen if callers need to
-know which fields are still provisional rather than only that some are, or if a format
-turns up where the field would be false for most members of an ordinary read.
+read is expensive (a remote object) turns out to matter more than complete members.
+Until 0.8.0 a field, `member_state_final`, said on the member that archivey could still
+update it (davi, 2026-10-10 and 2026-12-12). It was removed with the ZIP pipe reader
+(davi, 2026-12-26): only that reader changed a member's type after yielding it. The
+reader that replaced it raises for what it does not know yet (davi, 2026-12-27).
+What is left is visible without it: `is_current` settles when a pass ends, an unread
+`size` or `link_target` is `None`, and a listing cut by damage has
+`members_report().error`. Reopen if a format turns up whose members change in another
+way after they are yielded.
 
 **Do not** recommend "lazy by default, complete on request".
 
@@ -821,10 +816,6 @@ maintainer replaced it with a lazy or bounded variant each time.
   a bounded scan at open (2026-09-24, DR-15b).
 - With no byte cap set, a reader puts no counting layer on its reads, so a nest total
   costs nothing unless it is used (2026-11-14, PR 1541).
-- A piped ZIP skipping a bzip2 member decodes a window of about 16 KiB with plain bz2,
-  not the whole first block; the recommendation was to count the block against the
-  limits. Data ending in the window is CRC-checked, and data running past it is too
-  long to be a link target (2026-12-12, PR 2048).
 - `open_nested` reads the member in place and copies decoded bytes to a temporary file
   only when it cannot seek back cheaply ("copy as you go"), with decoding again only as
   the fallback when the spool has no room; the maintainer did not want either spooling
@@ -981,6 +972,9 @@ ships and the rule becomes semver's major-version rule.
   parent (ADR 0012).
 - Niche names live in a public submodule, not at the package root (`archivey.terminal`,
   `archivey.detection_cost`).
+- The names of a format that a separate package reads (its format constant, `*Extra`
+  keys and options) live in that package, as an outside plugin's do, and not in
+  `archivey.types`.
 - `__all__` grows one export at a time, with the reason in the PR.
 - The CLI uses only public API, apart from what `tests/test_cli_uses_public_api.py`
   allowlists with a stated reason. What the CLI needs becomes public, which is how `dry_run=`
@@ -998,7 +992,13 @@ the docs catch most (`ArchiveyError`, `ArchiveyUsageError`, `FormatDetectionErro
 `CorruptionError`, `TruncatedError`, `EncryptionError`, `ResourceLimitError`,
 `UnsupportedFeatureError`, `PackageNotInstalledError`). Chosen
 over keeping only the two base errors at the root (23 names) and over keeping all 21
-(43 names). `tests/test_root_tiers.py` pins the list.
+(43 names). `tests/test_root_tiers.py` pins the list. A packaged format's names live in
+its package (maintainer, 2026-12-25: "shouldn't all the objects and keys for the package
+formats be defined in the packages themselves? we should make them work like third party
+packages will"; PR 2383). In 0.8.0 the 40 context classes left `archivey.diagnostics`
+for one public `DiagnosticContext`: nobody needs the class to read a diagnostic, and
+they were a fifth of the API listing. The 14 that a format package creates are in
+`archivey.formats` (2026-12-27).
 
 ### DR-14. One obvious way, and one mechanism per job
 

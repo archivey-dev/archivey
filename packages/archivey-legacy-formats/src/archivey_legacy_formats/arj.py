@@ -44,15 +44,11 @@ import re
 import struct
 import typing
 import zlib
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterator, Sequence
 from typing import TYPE_CHECKING, BinaryIO, Literal, NamedTuple, cast
 
 from archivey.cost import ListingCost
-from archivey.diagnostics import (
-    ArchiveEofContext,
-    DiagnosticCode,
-    MemberHeaderDamageContext,
-)
+from archivey.diagnostics import DiagnosticCode
 from archivey.exceptions import (
     ArchiveyError,
     CorruptionError,
@@ -62,11 +58,13 @@ from archivey.exceptions import (
     UnsupportedFeatureError,
 )
 from archivey.formats import (
+    ArchiveEofContext,
     IndexedFormatHandler,
     IndexedReader,
     Magic,
     MemberData,
     MemberDigest,
+    MemberHeaderDamageContext,
     MemberRecord,
     NeedsPassword,
     PasswordConfirmVerdict,
@@ -129,6 +127,8 @@ _FILE_TYPES = frozenset({0, _TYPE_TEXT})
 _METHOD_STORED = 0
 _METHODS_LZH = frozenset({1, 2, 3})
 _METHOD_FAST = 4
+# The methods archivey decodes: the listing and the read both ask this set.
+_METHODS_READ = frozenset({_METHOD_STORED, *_METHODS_LZH, _METHOD_FAST})
 
 _OS_UNIX = 2
 _OS_NEXT = 8
@@ -613,8 +613,19 @@ class ArjReader(_Headers, IndexedReader[_Location]):
             member.size = None if missing else split.size
             member.compressed_size = None if missing else split.stored
             member.hashes = {}
+            if not missing and self._reads(split.parts):
+                # The stream checks every part's CRC-32 itself.
+                self._context.mark_checked(member)
         first, *more = split.parts
         return MemberRecord(member, first._replace(more=tuple(more), missing=missing))
+
+    def _reads(self, parts: Sequence[_Location]) -> bool:
+        """Whether a read of a member in ``parts`` can reach its checks: every part in
+        a method archivey decodes, and no GOST cipher (:meth:`open_member` refuses the
+        others)."""
+        return all(part.method in _METHODS_READ for part in parts) and not (
+            parts[0].flags & _FLAG_GARBLED and self._main.modifier >= _ENCRYPTION_GOST
+        )
 
     def _report_no_end(self) -> None:
         self._context.report(
@@ -764,9 +775,7 @@ class ArjReader(_Headers, IndexedReader[_Location]):
                 break
         for part in parts:
             method = part.method
-            if method != _METHOD_STORED and (
-                method not in _METHODS_LZH and method != _METHOD_FAST
-            ):
+            if method not in _METHODS_READ:
                 raise UnsupportedFeatureError(
                     f"{quoted(member.name)} uses ARJ method {method}, which archivey "
                     "does not read"

@@ -38,8 +38,8 @@ on Python 3.11 to 3.15 on Linux, and on 3.11 and 3.15 on macOS and Windows.
 ## What it does
 
 - **Reads many formats the same way.** Besides the ones above: disk images (DMG,
-  SquashFS), packages (RPM, `.deb`, macOS `.pkg`), CAB, CPIO, LHA, ARJ and single
-  compressed files such as `.gz`, `.xz` and `.zst`. The format is detected from the
+  SquashFS), packages (RPM, `.deb`, macOS `.pkg`), CAB, CPIO, LHA, ARJ, Zoo and
+  single compressed files such as `.gz`, `.xz` and `.zst`. The format is detected from the
   contents, so a misnamed file still opens.
 - **Extracts safely by default.** Path traversal, links that lead outside the folder,
   special files and archive bombs are refused by default. Limits on size and memory make

@@ -42,7 +42,9 @@ from archivey.internal.streams.streamtools import DelegatingStream
 from archivey.internal.streams.streamtools.binaryio import (
     ask_cheap_size,
     decode_to,
+    hold_output,
     read_blocking,
+    read_held_to_end,
     resolve_seek,
     source_byte_size,
 )
@@ -183,7 +185,6 @@ class BombTracker:
         self._owner = None if self._nest is None else self._nest.refusal_stamp
         self._max_entries = max_entries
         self._entry_count = 0
-        self._staged_uncounted = 0  # see ``start_staged``
         self._total_bytes = 0  # decoded output, cumulative across all members
         # Bytes copied from a file this run already wrote (the hardlink copy fallback).
         # They count toward the byte cap. The part copied at the filesystem's link-count
@@ -220,26 +221,6 @@ class BombTracker:
         self._member_bytes = 0
         if entry:
             self.count_entry()
-
-    def start_staged(self, member: ArchiveMember, *, kept_out: bool) -> bool:
-        """``start_member`` for a member a pass writes to its staging directory, and
-        whether it was counted as an entry.
-
-        One the overwrite policy looks set to keep out (``kept_out``) is not, so that
-        only the entries a run writes use up the limit. Its staged file is still a file
-        on disk until the pass ends, so at most ``max_entries`` members go uncounted,
-        and any after them count: the staging directory never holds more than twice the
-        limit. Files an earlier extraction wrote under the same limit are no more than
-        that.
-        """
-        counted = not kept_out or (
-            self._max_entries is not None
-            and self._staged_uncounted >= self._max_entries
-        )
-        if not counted:
-            self._staged_uncounted += 1
-        self.start_member(member, entry=counted)
-        return counted
 
     def count_entry(self) -> None:
         """Count the entry the current member is about to make (``check_entry_room``)."""
@@ -296,18 +277,16 @@ class BombTracker:
     def refund(self, member_bytes: int, *, entry: bool = True) -> None:
         """Stop counting one member that a streaming pass wrote and then did not keep.
 
-        Two passes do this. A streaming pass takes back a member as superseded: random
-        access never writes a shadowed duplicate, so it never counts one
-        (``dev-docs/topics/extraction.md``: no bomb-limit counting for the skip). A pass
-        that stages its members (a ZIP from a pipe) removes the staged data of a member
-        it does not place. Either way the entry is gone from the destination, so the
-        entry count stops counting it, unless the member still has one (``entry=False``:
-        a link placed without its staged data). Its bytes are gone too unless a hardlink
-        made to it still holds them, so the caller passes ``member_bytes`` as 0 in that
-        case and the byte cap keeps them. The archive-wide ratio counts them either
-        way: those bytes were decoded, and a name repeated many times must not decode
-        for free. ``total_bytes``, which progress reports, is not reduced: it counts
-        what was written.
+        A streaming pass takes back a member as superseded: random access never writes a
+        shadowed duplicate, so it never counts one (``dev-docs/topics/extraction.md``:
+        no bomb-limit counting for the skip). The entry is gone from the destination, so
+        the entry count stops counting it (``entry=False`` leaves that count, for a
+        refund of the bytes alone). Its bytes are gone too unless a hardlink made to it
+        still holds them, so the caller passes ``member_bytes`` as 0 in that case and
+        the byte cap keeps them. The archive-wide ratio counts them either way: those
+        bytes were decoded, and a name repeated many times must not decode for free.
+        ``total_bytes``, which progress reports, is not reduced: it counts what was
+        written.
         """
         if entry:
             self._entry_count -= 1
@@ -605,8 +584,28 @@ class _RatioCheck:
                 self._pos += len(data)
                 self._check(self._pos)
             return data
+        if n is not None and n >= 0:
+            return self._read_steps(n)
+        if not hold_output(self._inner, True):
+            return self._read_steps(-1)
+        start = self._pos
+        try:
+            data = read_held_to_end(self._inner, lambda: self._read_steps(-1))
+        except BaseException:
+            # A report about the bytes past an earlier end can raise (``STRICT``): the
+            # steps kept for the retry end there too.
+            with suppress(Exception):
+                end = self._inner.tell()
+                if end < self._pos:
+                    self._unread = self._unread[: end - start]
+                    self._pos = end
+            raise
+        self._pos = start + len(data)
+        return data
+
+    def _read_steps(self, left: int) -> bytes:
+        """``read(left)`` (``-1``: to the end) in judged steps."""
         parts: list[bytes] = []
-        left = -1 if n is None or n < 0 else n
         while left != 0:
             step = self._step(left)
             try:
@@ -977,6 +976,20 @@ class ReadRatioTally:
                 self._total += position - before
             return self._total
 
+    def try_advance(self, key: int, position: int, cap: float) -> int | None:
+        """:meth:`advance`, only if the new total stays within ``cap``: judged and
+        counted under one lock, so racing reads cannot both fit in the same room.
+        ``None``, with nothing counted, when it does not."""
+        with self._lock:
+            before = self._furthest.get(key, 0)
+            total = self._total + max(0, position - before)
+            if total > cap:
+                return None
+            if position > before:
+                self._furthest[key] = position
+                self._total = total
+            return total
+
     def forget(self, key: int) -> None:
         """Drop what member ``key`` counted at its recorded size, which turned out to
         be more than the archive may hold (``BaseArchiveReader._end_walk``). The total
@@ -1009,7 +1022,10 @@ class MemberRatioCheck(_RatioCheck):
     Two rules, the same two ``BombTracker`` applies on write. The member's own output
     against its recorded compressed size (where the archive records one) fails this
     member only: a plain :exc:`~archivey.exceptions.ResourceLimitError`, so a pass can
-    go on to the next member. The output of all the reader's member reads together
+    go on to the next member. Where that size comes after the data, ``stored_size``
+    gives what has been read of it. That is judged as a recorded size once it is all
+    there, and until then only past ``live_ratio_activation_threshold``, as an archive
+    of unknown size is. The output of all the reader's member reads together
     (:class:`ReadRatioTally`) against the archive's size raises
     ``AlwaysStopResourceLimitError``.
 
@@ -1031,6 +1047,7 @@ class MemberRatioCheck(_RatioCheck):
         static_size: int | None,
         consumed: Callable[[], int | None] | None,
         nest: NestDraws | None = None,
+        stored_size: Callable[[], tuple[int, bool]] | None = None,
     ) -> None:
         # The decoder, set when the member stream opens it (``attach``). Every caller
         # attaches before the first read: ``_hold_ratio`` when the stream is already
@@ -1042,6 +1059,7 @@ class MemberRatioCheck(_RatioCheck):
         # The member the caller asked for, which errors name.
         self._member_name = member_name
         self._compressed_size = member.compressed_size
+        self._stored_size = stored_size
         # Bounds a seek's target (``_decode_to``): past it the decoder only notes the
         # position. The end itself is found from the decoder (``_find_end``), since a
         # member can decode past its recorded size.
@@ -1062,9 +1080,24 @@ class MemberRatioCheck(_RatioCheck):
         if max_ratio is not None and compressed_size and compressed_size > 0:
             self._member_safe = max(floor, max_ratio * compressed_size)
 
-    def attach(self, inner: BinaryIO) -> None:
-        """Check the reads of ``inner``, the decoder the member stream opened."""
+    def attach(self, inner: BinaryIO, *, at: int = 0) -> None:
+        """Check the reads of ``inner``, the decoder the member stream opened, which has
+        given ``at`` bytes already."""
         self._inner = inner
+        self._pos = at
+
+    def _member_rule(self) -> tuple[float, int | None]:
+        """The most output the member's own rule never judges, and the compressed size
+        it judges by."""
+        if self._stored_size is None:
+            return self._member_safe, self._compressed_size
+        stored, complete = self._stored_size()
+        limits = self._limits
+        floor = limits.ratio_activation_threshold
+        if not complete:
+            floor = max(floor, limits.live_ratio_activation_threshold)
+        assert limits.max_ratio is not None  # no check runs otherwise
+        return max(floor, limits.max_ratio * stored), stored
 
     def close(self) -> None:
         self._inner.close()
@@ -1081,6 +1114,8 @@ class MemberRatioCheck(_RatioCheck):
     @override
     def _limit(self) -> float:
         safe = self._member_safe
+        if self._stored_size is not None and self._max_ratio is not None:
+            safe, _ = self._member_rule()
         if self._archive_safe != math.inf:
             safe = min(safe, self._archive_safe - self._tally.others(self._key))
         return safe
@@ -1090,12 +1125,8 @@ class MemberRatioCheck(_RatioCheck):
         limits = self._limits
         max_ratio = limits.max_ratio
         assert max_ratio is not None  # _check returns first otherwise
-        compressed_size = self._compressed_size
-        if (
-            position > limits.ratio_activation_threshold
-            and compressed_size
-            and compressed_size > 0
-        ):
+        unjudged, compressed_size = self._member_rule()
+        if position > unjudged and compressed_size:
             ratio = position / compressed_size
             if ratio > max_ratio:
                 raise own_refusal(

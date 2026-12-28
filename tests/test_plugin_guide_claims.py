@@ -20,10 +20,11 @@ from archivey import (
     CorruptionError,
     MemberType,
     ResourceLimitError,
+    formats,
     open_archive,
 )
 from archivey.config import DecoderLimits
-from archivey.diagnostics import ArchiveEofContext, DiagnosticCode
+from archivey.diagnostics import DiagnosticCode, DiagnosticContext
 from archivey.formats import (
     IndexedFormatHandler,
     IndexedReader,
@@ -33,9 +34,11 @@ from archivey.formats import (
     MemberRecord,
     ReaderContext,
     ReaderSource,
+    SequentialReader,
     block_stream,
     register_format,
 )
+from archivey.internal.diagnostic_contexts import ArchiveEofContext
 from archivey.internal.format_adapter import registration_scope
 from archivey.speedups import SpeedupName
 from archivey.types import Verification
@@ -335,3 +338,39 @@ def test_a_seekable_plugin_stream_seeks_only_when_the_caller_asks(
         else:
             with pytest.raises(io.UnsupportedOperation):
                 stream.seek(2)
+
+
+def test_the_guide_lists_every_name_once() -> None:
+    """The two tables under "The names you need, and the rest" cover the module: a new
+    name in ``archivey.formats`` gets a place in one of them."""
+    section = _GUIDE.split("### The names you need, and the rest", 1)[1]
+    tables = section.split("The other names on this page come from", 1)[0]
+    basic, rest = tables.split("The other names are for one kind of format", 1)
+    listed = re.findall(r"`(\w+)`", "\n".join(re.findall(r"(?m)^\|.*\|$", rest)))
+    # The last row names the diagnostic classes by how they end.
+    listed = [name for name in listed if name not in ("Context", "ReaderContext")]
+    listed.remove("ProbeContext")
+    listed += re.findall(r"(?m)^\| `(\w+)` \|", basic)
+    details = {
+        name
+        for name in formats.__all__
+        if name.endswith("Context") and name not in ("ReaderContext", "ProbeContext")
+    }
+    assert sorted(listed) == sorted(set(formats.__all__) - details)
+    assert all(
+        issubclass(getattr(formats, name), DiagnosticContext) for name in details
+    )
+
+
+def test_a_plugin_that_imports_the_old_reader_base_still_loads() -> None:
+    """Interface 1 had ``FormatReader``, and a package that asks for "1.0" is accepted
+    until the major goes up."""
+    assert formats.API_VERSION[0] == 1
+    assert "FormatReader" not in formats.__all__
+    with pytest.warns(DeprecationWarning, match="IndexedReader") as caught:
+        from archivey.formats import FormatReader
+    assert caught[0].filename == __file__
+    assert issubclass(IndexedReader, FormatReader)
+    assert issubclass(SequentialReader, FormatReader)
+    with pytest.raises(AttributeError, match="no attribute 'NoSuchReader'"):
+        getattr(formats, "NoSuchReader")  # noqa: B009

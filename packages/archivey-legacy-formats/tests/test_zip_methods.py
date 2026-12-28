@@ -13,7 +13,7 @@ import random
 import shutil
 import struct
 import subprocess
-import time
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
@@ -40,13 +40,11 @@ from archivey.formats import CodecCall
 from archivey.internal.streams.codecs.framed_decoder import FramedDecoder
 from archivey.types import CompressionAlgorithm
 from tests.conftest import run_7z
-from tests.memory_util import traced_peak
-from tests.streams_util import NonSeekableBytesIO
+from tests.memory_util import assert_costs_at_most, traced_peak
 from tests.zip_legacy_build import (
     BitWriter,
     LegacyEntry,
     build_zip,
-    dcl_implode_entry,
     implode,
     implode_entry,
     reduce_entry,
@@ -161,10 +159,10 @@ def test_members_decode_from_a_file(legacy_zip: tuple[Path, dict]) -> None:
     assert seen == expected
 
 
-def test_members_decode_from_a_pipe(legacy_zip: tuple[Path, dict]) -> None:
+def test_members_decode_in_a_streaming_pass(legacy_zip: tuple[Path, dict]) -> None:
     path, expected = legacy_zip
     seen = {}
-    with open_archive(NonSeekableBytesIO(path.read_bytes()), pipe=True) as reader:
+    with open_archive(path, streaming=True) as reader:
         for member, stream in reader.stream_members():
             assert stream is not None
             seen[member.name] = stream.read()
@@ -212,9 +210,12 @@ def test_cut_data_is_truncated(entry: LegacyEntry) -> None:
 
 
 @pytest.mark.parametrize("entry", _one_of_each())
-@pytest.mark.parametrize("extra", [b"\x00", b"\x01\x02"], ids=["zero", "junk"])
+@pytest.mark.parametrize("extra", [b"\x00", b"\x01\x02\x03\x04"], ids=["zero", "junk"])
 def test_bytes_after_the_end_are_refused(entry: LegacyEntry, extra: bytes) -> None:
-    """The member's size ends the data; a whole byte after it is not padding (DR-3)."""
+    """The member's size ends the data; a whole byte after it is not padding (DR-3).
+
+    The junk is longer than one coded literal: after a member that ends on a byte
+    boundary, ``01 02`` is the extra zero literal that Implode allows."""
     with pytest.raises(CorruptionError, match="left after its end"):
         _read_one(entry, entry.compressed + extra)
 
@@ -361,36 +362,25 @@ def test_an_encrypted_member_reads(entry: LegacyEntry) -> None:
 
 
 @pytest.mark.parametrize(
-    ("entry", "message"),
+    "entry",
     [
-        pytest.param(shrink_entry("x", _README), "Shrink", id="shrink"),
+        pytest.param(shrink_entry("x", _README), id="shrink"),
         pytest.param(
             implode_entry("x", _README, large_window=True, literal_tree=True),
-            "Implode",
             id="implode",
         ),
     ],
 )
-def test_a_pipe_member_with_a_data_descriptor_is_refused(
-    entry: LegacyEntry, message: str
-) -> None:
-    """With bit 3 the size is only after the data, and neither method marks its end,
-    so a pipe cannot find where the data stops. From a file, the central directory
-    gives the size and the member reads."""
+def test_a_member_with_a_data_descriptor_reads(entry: LegacyEntry) -> None:
+    """With bit 3 the size is only after the data, and neither method marks its end:
+    the central directory gives the size."""
     data = build_zip([entry], descriptor=True)
-    with (
-        open_archive(NonSeekableBytesIO(data), pipe=True) as reader,
-        pytest.raises(UnsupportedFeatureError, match=message),
-    ):
-        for _, stream in reader.stream_members():
-            assert stream is not None
-            stream.read()
     with open_archive(io.BytesIO(data)) as reader:
         assert reader.read(reader.get("x")) == _README
 
 
 def _read_everywhere(entry: LegacyEntry) -> None:
-    """``entry`` reads the same from a file, in small reads, and from a pipe."""
+    """``entry`` reads the same whole, in small reads, and in a streaming pass."""
     data = build_zip([entry])
     with open_archive(io.BytesIO(data), seekable_members=True) as reader:
         assert reader.read(entry.name) == entry.data
@@ -398,7 +388,7 @@ def _read_everywhere(entry: LegacyEntry) -> None:
             assert b"".join(iter(lambda: stream.read(777), b"")) == entry.data
             stream.seek(1_000)
             assert stream.read(50) == entry.data[1_000:1_050]
-    with open_archive(NonSeekableBytesIO(data), pipe=True) as reader:
+    with open_archive(io.BytesIO(data), streaming=True) as reader:
         for _, stream in reader.stream_members():
             assert stream is not None
             assert stream.read() == entry.data
@@ -653,7 +643,7 @@ def test_a_huge_declared_size_allocates_nothing(
             with pytest.raises(ResourceLimitError, match="ratio"):
                 reader.extract_all(tmp_path / "out")
         with (
-            open_archive(NonSeekableBytesIO(data), pipe=True) as reader,
+            open_archive(io.BytesIO(data), streaming=True) as reader,
             pytest.raises(TruncatedError),
         ):
             for _, stream in reader.stream_members():
@@ -669,20 +659,24 @@ def test_a_huge_declared_size_allocates_nothing(
 def test_a_run_of_partial_clears_costs_little() -> None:
     """A clear makes no output, so neither the ratio guard nor a read budget sees it.
     Each costs the slots it frees, not a walk over the 8k-slot table: 60,000 clears
-    (135 KB) took about 28 s with the walk."""
-    out = BitWriter()
-    out.write(ord("A"), 9)
-    for _ in range(60_000):
-        out.write(256, 9)
-        out.write(2, 9)
-    data = out.getvalue()
-    decoder = _shrink_decoder(10**9)
-    start = time.perf_counter()
-    assert decoder.feed(data).data == b"A"
-    elapsed = time.perf_counter() - start
-    assert elapsed < 5, (
-        f"60,000 partial clears took {elapsed:.1f}s: a clear is walking the table again"
-    )
+    (135 KB) took about 28 s with the walk, and as many literals take 0.02 s."""
+
+    def decode(codes: tuple[int, int], output: bytes) -> Callable[[], None]:
+        out = BitWriter()
+        out.write(ord("A"), 9)
+        for _ in range(3_500):  # one feed returns up to 7936 bytes
+            for code in codes:
+                out.write(code, 9)
+        data = out.getvalue()
+
+        def run() -> None:
+            assert _shrink_decoder(10**9).feed(data).data == b"A" + output
+
+        return run
+
+    clears = decode((256, 2), b"")
+    literals = decode((ord("B"), ord("C")), b"BC" * 3_500)
+    assert_costs_at_most(50, clears, literals)
 
 
 def test_long_shrink_entries_are_stored_not_walked(
@@ -865,9 +859,8 @@ def test_an_orphan_reads_its_parent_slot_as_it_is_now() -> None:
 # --- the handlers, as a package's codec sees the call -----------------------------------
 
 
-@pytest.mark.parametrize("pipe", [False, True])
 def test_the_call_carries_the_zip_method_and_flags(
-    monkeypatch: pytest.MonkeyPatch, pipe: bool
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Reduce takes its factor from ``CodecCall.method_id``, Implode its settings from
     ``method_flags``: the number and the bits the ZIP headers hold."""
@@ -889,8 +882,7 @@ def test_the_call_carries_the_zip_method_and_flags(
 
     monkeypatch.setattr(zip_methods, "_decompressor", spy)
     raw = build_zip(entries)
-    source = NonSeekableBytesIO(raw) if pipe else io.BytesIO(raw)
-    with open_archive(source, pipe=pipe) as reader:
+    with open_archive(io.BytesIO(raw)) as reader:
         for _, stream in reader.stream_members():
             assert stream is not None
             assert stream.read() == data
@@ -902,39 +894,9 @@ def test_the_call_carries_the_zip_method_and_flags(
         (6, 0x4),
     ]
     assert [c.size for c in seen] == [len(data)] * 4
-    assert not any(c.input_runs_on for c in seen)
-
-
-def test_the_call_says_that_a_pipe_goes_on_after_the_member(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """DCL Implode ends its own data, so it reads either way: the field says what the
-    input is, not what the codec needs."""
-    data = b"the quick brown fox jumps over the lazy dog\n" * 20
-    entry = dcl_implode_entry("a", data, coded=False, window_bits=6)
-    raw = build_zip([entry], descriptor=True)
-    seen: list[CodecCall] = []
-    make = zip_methods._decompressor
-
-    def spy(call: CodecCall, *args: Any) -> Any:
-        seen.append(call)
-        return make(call, *args)
-
-    monkeypatch.setattr(zip_methods, "_decompressor", spy)
-    for source in (NonSeekableBytesIO(raw), io.BytesIO(raw)):
-        with open_archive(source, pipe=isinstance(source, NonSeekableBytesIO)) as zf:
-            assert [s.read() for _, s in zf.stream_members() if s] == [data]
-    assert [c.input_runs_on for c in seen] == [True, False]
 
 
 @pytest.mark.parametrize("method", [None, 1, 6])
 def test_reduce_needs_its_method_number(method: int | None) -> None:
     with pytest.raises(UnsupportedFeatureError, match="method number"):
         zip_methods.ReduceHandler().decompressor(CodecCall(size=10, method_id=method))
-
-
-def test_shrink_without_a_size_needs_an_input_that_ends() -> None:
-    handler = zip_methods.ShrinkHandler()
-    assert handler.decompressor(CodecCall(method_id=1)) is not None
-    with pytest.raises(UnsupportedFeatureError, match="no end marker"):
-        handler.decompressor(CodecCall(method_id=1, input_runs_on=True))

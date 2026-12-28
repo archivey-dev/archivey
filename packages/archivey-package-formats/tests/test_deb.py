@@ -8,7 +8,6 @@ import gzip
 import hashlib
 import io
 import random
-import time
 from pathlib import Path
 
 import pytest
@@ -25,7 +24,8 @@ from archivey import (
     detect_format,
     open_archive,
 )
-from archivey.diagnostics import DiagnosticCode, DigestContext
+from archivey.diagnostics import DiagnosticCode
+from archivey.formats import DigestContext
 from archivey.types import ExtractionStatus, HashAlgorithm, Verification
 from tests.conftest import requires_zstd
 from tests.deb_samples import (
@@ -36,7 +36,7 @@ from tests.deb_samples import (
     md5sums as _md5sums,
     tar_of as _tar,
 )
-from tests.memory_util import traced_peak
+from tests.memory_util import assert_linear, traced_peak
 from tests.streams_util import NonSeekableBytesIO
 
 DATA = Path(__file__).parents[3] / "tests" / "fixtures" / "deb"
@@ -1102,13 +1102,16 @@ def test_steps_inside_followed_targets_count_against_max_members(pipe: bool) -> 
 def test_a_long_symlink_target_lists_in_linear_time() -> None:
     """The lexical check of a symlink target copied its path once per segment, so
     one 200,000-segment target (an 11 KB package) took about 30 s to list."""
-    data = [("./s@symlink", ("d/" * 200_000).encode())]
-    start = time.perf_counter()
-    with open_archive(io.BytesIO(_deb(data=data))) as reader:
-        assert [m.name for m in reader.members()][-1] == "s"
-    # Linear work takes well under a second; the bound only has to catch the
-    # quadratic walk.
-    assert time.perf_counter() - start < 10
+
+    def listed(package: bytes) -> None:
+        with open_archive(io.BytesIO(package)) as reader:
+            assert [m.name for m in reader.members()][-1] == "s"
+
+    assert_linear(
+        lambda n: _deb(data=[("./s@symlink", ("d/" * n).encode())]),
+        listed,
+        small=10_000,
+    )
 
 
 def test_symlinks_that_follow_short_ones_stay_within_max_members() -> None:

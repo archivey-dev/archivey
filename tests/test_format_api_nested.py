@@ -2,23 +2,21 @@
 ``ReaderContext.open_nested``.
 
 The test format, BOXES, holds archives one after another: an 8-digit length and a
-one-letter kind (``T`` a tar, ``X`` a tar.xz, ``Z`` a ZIP, ``7`` a 7z), then that many bytes of the
-inner archive. A length of 0 ends it. The walk lists inner archive ``n``'s members under
-``n/``. Each test registers it on a registry restored afterwards (``boxes`` fixture).
+one-letter kind (``T`` a tar, ``X`` a tar.xz, ``Z`` a ZIP, ``R`` a RAR, ``7`` a 7z),
+then that many bytes of the inner archive. A length of 0 ends it. The walk lists inner
+archive ``n``'s members under ``n/``. Each test registers it on a registry restored
+afterwards (``boxes`` fixture).
 """
 
 from __future__ import annotations
 
-import builtins
 import gzip
 import inspect
 import io
+import itertools
 import lzma
 import random
-import struct
 import tarfile
-import warnings
-import zipfile
 from collections.abc import Callable, Iterator
 from typing import Any
 
@@ -30,7 +28,6 @@ from archivey import (
     ArchiveyConfig,
     ContainerFormat,
     CorruptionError,
-    DiagnosticPolicy,
     FormatPolicy,
     MemberType,
     ResourceLimitError,
@@ -40,8 +37,8 @@ from archivey import (
     open_archive,
 )
 from archivey.config import DecoderLimits, ListingLimits
-from archivey.diagnostics import DiagnosticCode, NameDuplicateContext
-from archivey.exceptions import DiagnosticRaisedError, PluginError
+from archivey.diagnostics import DiagnosticCode
+from archivey.exceptions import PluginError
 from archivey.formats import (
     ForwardStream,
     IndexedFormatHandler,
@@ -56,13 +53,11 @@ from archivey.formats import (
     SequentialReader,
     register_format,
 )
-from archivey.internal import base_reader, format_adapter
 from archivey.internal.diagnostics_collector import DiagnosticCollector
 from archivey.internal.format_adapter import (
     MAX_NESTED_DEPTH,
     _NestedData,
     _outer_copy,
-    _Primed,
     registration_scope,
 )
 from archivey.internal.listing_limits import ListingLimitTracker
@@ -70,7 +65,6 @@ from archivey.internal.nesting import NestAccount, NestDraws
 from archivey.types import CompressionAlgorithm, SourceProgress
 from tests.streams_util import (
     NonSeekableBytesIO,
-    hold_views,
     lzma_alone_with_filter,
     open_mode,
 )
@@ -79,20 +73,17 @@ _KINDS = {
     b"T": ArchiveFormat.TAR,
     b"X": ArchiveFormat(ContainerFormat.TAR, StreamFormat.XZ),
     b"Z": ArchiveFormat.ZIP,
+    b"R": ArchiveFormat.RAR,
     b"7": ArchiveFormat.SEVEN_Z,
 }
 
 
 class BoxesReader(SequentialReader):
-    # Whether each box's members list under a ``<box>/`` folder; without it, every
-    # box lists into one namespace.
-    prefix = True
-    # ``rename(box, place, name)``: the name a box's member at ``place`` lists under,
-    # or ``None`` to drop it from the listing.
-    rename: Callable[[int, int, str], str | None] | None = None
-    # ``"first2"``: take each box's first two spans, then close the iterator;
-    # ``"buffer"``: take all of a box's spans before yielding any.
-    consume: str | None = None
+    # Set by ``test_nested_random_access.py``. ``rename(box, place, name)``: the name a
+    # box's member at ``place`` lists under.
+    rename: Callable[[int, int, str], str] | None = None
+    # Take each box's first two members, then close the iterator.
+    first_two_only = False
 
     def __init__(self, context: ReaderContext) -> None:
         self._context = context
@@ -106,24 +97,14 @@ class BoxesReader(SequentialReader):
             if not size:
                 return
             kind = _KINDS[stream.read_exact(1)]
-            spans: Iterator[MemberSpan] = iter(
-                self._context.open_nested(stream.take(size), kind)
-            )
-            if self.consume == "buffer":
-                spans = iter(list(spans))
-            elif self.consume == "first2":
+            spans = iter(self._context.open_nested(stream.take(size), kind))
+            if self.first_two_only:
                 spans = _first_two(spans)
             for place, span in enumerate(spans):
                 member = span.member
                 rename = type(self).rename
                 if rename is not None:
-                    name = rename(box, place, member.name)
-                    if name is None:
-                        continue
-                    member.name = name
-                    yield span
-                    continue
-                if not self.prefix:
+                    member.name = rename(box, place, member.name)
                     yield span
                     continue
                 member.name = f"{box}/{member.name}"
@@ -138,10 +119,7 @@ def _first_two(spans: Iterator[MemberSpan]) -> Iterator[MemberSpan]:
     """The first two of ``spans``, then ``spans`` closed (``open_nested``: stop
     early by closing the iterator)."""
     try:
-        for place, span in enumerate(spans):
-            yield span
-            if place == 1:
-                return
+        yield from itertools.islice(spans, 2)
     finally:
         close = getattr(spans, "close", None)
         if close is not None:
@@ -181,13 +159,6 @@ def _tar(
             tar.addfile(info, io.BytesIO(data))
     data = out.getvalue()
     return lzma.compress(data) if xz else data
-
-
-def _zip() -> bytes:
-    out = io.BytesIO()
-    with zipfile.ZipFile(out, "w") as z:
-        z.writestr("z.txt", b"zip")
-    return out.getvalue()
 
 
 def _boxes(*inner: tuple[bytes, bytes], tail: bytes = b"00000000") -> bytes:
@@ -273,454 +244,6 @@ def test_names_are_checked_once_by_the_outer_listing() -> None:
 
 
 @pytest.mark.usefixtures("boxes")
-@pytest.mark.parametrize("pipe", [False, True], ids=["file", "pipe"])
-def test_a_duplicate_inside_a_nested_zip_is_reported_once_with_outer_ids(
-    pipe: bool,
-) -> None:
-    """S79-C16: a ZIP inside the archive holds two ``notes.txt``. The outer listing
-    reports the duplicate once, by the names and ids the caller sees, from a file and
-    from a pipe alike: the inner ZIP's superseded copy takes part (from a file it is
-    marked not current before it is listed), and the inner reader's own late check
-    (made once its names are final) does not report it a second time."""
-    inner_zip = io.BytesIO()
-    with zipfile.ZipFile(inner_zip, "w") as archive:
-        archive.writestr("notes.txt", b"one")
-        with pytest.warns(UserWarning, match="Duplicate name"):
-            archive.writestr("notes.txt", b"two")
-    data = _boxes(
-        (b"T", _tar([("first.txt", b"first")])),
-        (b"Z", inner_zip.getvalue()),
-    )
-    source = NonSeekableBytesIO(data) if pipe else io.BytesIO(data)
-
-    with open_archive(source, format=BoxesHandler.format, pipe=pipe) as reader:
-        for _, stream in reader.stream_members():
-            if stream is not None:
-                stream.read()
-        code = DiagnosticCode.MEMBER_NAME_DUPLICATE
-        duplicates = [
-            item.context.to_dict()
-            for item in reader.diagnostics.retained
-            if item.code is code
-        ]
-        assert [
-            (item["member_name"], item["earlier_member_id"], item["member_id"])
-            for item in duplicates
-        ] == [("1/notes.txt", 1, 2)]
-        assert reader.diagnostics.counts[code] == 1
-
-
-def _zip_with_one_name_patched(*, in_directory: bool) -> bytes:
-    """Members ``aaaaa`` and ``bbbbb``, the second renamed ``aaaaa`` in the central
-    directory only, or in its local header only."""
-    data = io.BytesIO()
-    with zipfile.ZipFile(data, "w") as archive:
-        archive.writestr("aaaaa", b"1")
-        archive.writestr("bbbbb", b"2")
-    raw = bytearray(data.getvalue())
-    directory = raw.rfind(b"PK\x01\x02")
-    at = (
-        raw.find(b"bbbbb", directory)
-        if in_directory
-        else raw.find(b"bbbbb", raw.find(b"PK\x03\x04", 4), directory)
-    )
-    raw[at : at + 5] = b"aaaaa"
-    return bytes(raw)
-
-
-@pytest.mark.usefixtures("boxes")
-@pytest.mark.parametrize("in_directory", [True, False], ids=["directory", "local"])
-@pytest.mark.parametrize("pipe", [False, True], ids=["file", "pipe"])
-def test_a_nested_duplicate_is_reported_by_the_names_the_listing_lists(
-    pipe: bool, in_directory: bool
-) -> None:
-    """S79-C16 (review K1): the outer listing reports a duplicate exactly when two of
-    the names it lists collide. A nested ZIP read from a pipe lists its local-header
-    names (its central directory comes after the members are handed on, and the
-    outer reader's own renaming of them cannot be redone), so a name the directory
-    alone repeats is not a duplicate there, and one the local headers alone repeat
-    is."""
-    data = _boxes(
-        (b"T", _tar([("first.txt", b"f")])),
-        (b"Z", _zip_with_one_name_patched(in_directory=in_directory)),
-    )
-    source = NonSeekableBytesIO(data) if pipe else io.BytesIO(data)
-    with open_archive(source, format=BoxesHandler.format, pipe=pipe) as reader:
-        names = [member.name for member, _ in reader.stream_members()]
-        duplicates = []
-        for item in reader.diagnostics.retained:
-            if item.code is DiagnosticCode.MEMBER_NAME_DUPLICATE:
-                context = item.context
-                assert isinstance(context, NameDuplicateContext)
-                duplicates.append((context.member_name, context.member_id))
-    collide = names[1] == names[2]
-    assert duplicates == ([(names[2], 2)] if collide else [])
-
-
-@pytest.mark.usefixtures("boxes")
-@pytest.mark.parametrize("pipe", [False, True], ids=["file", "pipe"])
-def test_a_nested_zip_reports_the_name_its_listing_keeps(pipe: bool) -> None:
-    """A ZIP whose second member's local header says ``bbbbb`` and its directory
-    ``aaaaa``. From a file the listing takes the directory's name and the report says
-    so. Nested and read from a pipe, the outer listing has already named the member
-    by its local header when the directory arrives, and keeps that name: the report
-    names the member as listed and says the local header's name is kept."""
-    data = _boxes(
-        (b"T", _tar([("first.txt", b"f")])),
-        (b"Z", _zip_with_one_name_patched(in_directory=True)),
-    )
-    source = NonSeekableBytesIO(data) if pipe else io.BytesIO(data)
-    with open_archive(source, format=BoxesHandler.format, pipe=pipe) as reader:
-        names = []
-        for member, stream in reader.stream_members():
-            names.append(member.name)
-            if stream is not None:
-                stream.read()
-        reports = [
-            item
-            for item in reader.diagnostics.retained
-            if item.code is DiagnosticCode.MEMBER_LOCAL_HEADER_DIFFERS
-        ]
-    assert len(reports) == 1
-    listed = names[2].removeprefix("1/")
-    assert reports[0].context.to_dict()["member_name"] == listed
-    if pipe:
-        assert listed == "bbbbb"
-        assert "the local header's name is kept" in reports[0].message
-        assert "read forward inside another archive" in reports[0].message
-    else:
-        assert listed == "aaaaa"
-        assert "the central directory's name is used" in reports[0].message
-
-
-def _zip_directory_reversed(copies: int) -> bytes:
-    """``copies`` members all named ``a.txt``, the central directory listing them in
-    the opposite order to their data."""
-    data = io.BytesIO()
-    with zipfile.ZipFile(data, "w") as archive:
-        for number in range(copies):
-            with warnings.catch_warnings():
-                warnings.simplefilter("ignore", UserWarning)
-                archive.writestr("a.txt", b"copy %d" % number)
-    raw = data.getvalue()
-    end = raw.rindex(b"PK\x05\x06")
-    size, offset = struct.unpack_from("<II", raw, end + 12)
-    directory = raw[offset : offset + size]
-    records: list[bytes] = []
-    position = 0
-    while position < len(directory):
-        name_len, extra_len, comment_len = struct.unpack_from(
-            "<HHH", directory, position + 28
-        )
-        length = 46 + name_len + extra_len + comment_len
-        records.append(directory[position : position + length])
-        position += length
-    return raw[:offset] + b"".join(reversed(records)) + raw[offset + size :]
-
-
-def _duplicate_pairs_of(reader: Any) -> list[tuple[int | None, int | None]]:
-    """(earlier_member_id, member_id) of each ``MEMBER_NAME_DUPLICATE`` kept."""
-    pairs: list[tuple[int | None, int | None]] = []
-    for item in reader.diagnostics.retained:
-        if item.code is DiagnosticCode.MEMBER_NAME_DUPLICATE:
-            context = item.context
-            assert isinstance(context, NameDuplicateContext)
-            pairs.append((context.earlier_member_id, context.member_id))
-    return pairs
-
-
-def _duplicate_pairs(source: Any, **kwargs: Any) -> list[tuple[int, int]]:
-    """(earlier_member_id, member_id) of each ``MEMBER_NAME_DUPLICATE``, in report
-    order."""
-    with open_archive(source, **kwargs) as reader:
-        for _, stream in reader.stream_members():
-            if stream is not None:
-                stream.read()
-        pairs: list[tuple[int, int]] = []
-        for item in reader.diagnostics.retained:
-            if item.code is DiagnosticCode.MEMBER_NAME_DUPLICATE:
-                context = item.context
-                assert isinstance(context, NameDuplicateContext)
-                assert context.earlier_member_id is not None
-                assert context.member_id is not None
-                pairs.append((context.earlier_member_id, context.member_id))
-        return pairs
-
-
-@pytest.mark.usefixtures("boxes")
-@pytest.mark.parametrize("copies", [2, 3])
-def test_a_nested_zip_out_of_data_order_reports_the_pairs_it_reports_alone(
-    copies: int,
-) -> None:
-    """S79-C16 (proof P1): a ZIP whose directory lists its duplicate names in the
-    opposite order to their data pairs them in listing order (data order), as every
-    listing does. Nested, the same pairs are reported, by the outer ids."""
-    inner = _zip_directory_reversed(copies)
-    alone = _duplicate_pairs(io.BytesIO(inner))
-    assert len(alone) == copies - 1
-    data = _boxes((b"T", _tar([("first.txt", b"f")])), (b"Z", inner))
-    nested = _duplicate_pairs(io.BytesIO(data), format=BoxesHandler.format)
-    assert nested == [(earlier + 1, member + 1) for earlier, member in alone]
-
-
-@pytest.mark.usefixtures("boxes")
-def test_a_nested_zip_out_of_data_order_is_compared_with_the_other_members(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """S79-C16 (review K4, proof P8): the members of a nested ZIP whose directory is
-    out of data order are still compared by name with the members listed from
-    elsewhere in one namespace, in listing order: a TAR's ``a.txt``, then the ZIP's
-    two ``a.txt``: each collides with the one listed before it."""
-    monkeypatch.setattr(BoxesReader, "prefix", False)
-    data = _boxes((b"T", _tar([("a.txt", b"t")])), (b"Z", _zip_directory_reversed(2)))
-    pairs = _duplicate_pairs(io.BytesIO(data), format=BoxesHandler.format)
-    assert sorted(pairs) == [(0, 1), (1, 2)]
-
-    # Two such ZIPs: one chain in listing order.
-    data = _boxes(
-        (b"Z", _zip_directory_reversed(2)), (b"Z", _zip_directory_reversed(2))
-    )
-    pairs = _duplicate_pairs(io.BytesIO(data), format=BoxesHandler.format)
-    assert sorted(pairs) == [(0, 1), (1, 2), (2, 3)]
-
-    # The ZIP, then a TAR's ``a.txt``: it names the ZIP copy listed last (proof
-    # P12).
-    data = _boxes((b"Z", _zip_directory_reversed(2)), (b"T", _tar([("a.txt", b"t")])))
-    pairs = _duplicate_pairs(io.BytesIO(data), format=BoxesHandler.format)
-    assert sorted(pairs) == [(0, 1), (1, 2)]
-
-
-def _duplicate_reports(reader: Any) -> list[tuple[str, int | None]]:
-    """(member_name, member_id) of each ``MEMBER_NAME_DUPLICATE`` ``reader`` kept."""
-    reports: list[tuple[str, int | None]] = []
-    for item in reader.diagnostics.retained:
-        if item.code is DiagnosticCode.MEMBER_NAME_DUPLICATE:
-            context = item.context
-            assert isinstance(context, NameDuplicateContext)
-            reports.append((context.member_name, context.member_id))
-    return reports
-
-
-@pytest.mark.usefixtures("boxes")
-def test_a_reordered_nested_duplicate_is_not_reported_again_by_a_data_walk() -> None:
-    """S79-C16 (proof P2): opening a member listed after a nested ZIP whose directory
-    is out of data order walks the archive again; that walk reports the ZIP's pairs
-    no second time (only the listing walk reports them)."""
-    data = _boxes((b"Z", _zip_directory_reversed(2)), (b"T", _tar([("z.txt", b"z")])))
-    with open_archive(io.BytesIO(data), format=BoxesHandler.format) as reader:
-        members = reader.members()
-        for _ in range(2):
-            with reader.open(members[-1]) as stream:
-                assert stream.read() == b"z"
-        reports = _duplicate_reports(reader)
-        assert reports == [("0/a.txt", 1)]
-        assert reader.diagnostics.counts[DiagnosticCode.MEMBER_NAME_DUPLICATE] == 1
-
-
-@pytest.mark.usefixtures("boxes")
-@pytest.mark.parametrize("pipe", [False, True], ids=["file", "pipe"])
-def test_a_reordered_duplicate_two_levels_down_is_reported_on_the_callers_members(
-    monkeypatch: pytest.MonkeyPatch, pipe: bool
-) -> None:
-    """S79-C16 (proof P3): a ZIP whose directory is out of data order, inside an
-    archive that is itself nested: its pairs are reported by the names the caller
-    sees and attached to the members the caller holds, as from one level down."""
-    monkeypatch.setitem(_KINDS, b"B", BoxesHandler.format)
-    middle = _boxes((b"T", _tar([("f.txt", b"f")])), (b"Z", _zip_directory_reversed(2)))
-    data = _boxes((b"T", _tar([("g.txt", b"g")])), (b"B", middle))
-    source = NonSeekableBytesIO(data) if pipe else io.BytesIO(data)
-    with open_archive(source, format=BoxesHandler.format, pipe=pipe) as reader:
-        listed = [(member.name, member) for member, _ in reader.stream_members()]
-        reports = _duplicate_reports(reader)
-    assert [name for name, _ in listed][2:] == ["1/1/a.txt", "1/1/a.txt"]
-    assert len(reports) == 1
-    name, member_id = reports[0]
-    assert name == "1/1/a.txt"
-    assert member_id is not None
-    attached = listed[member_id][1].diagnostics
-    assert [d.code for d in attached] == [DiagnosticCode.MEMBER_NAME_DUPLICATE]
-
-
-def _zip_reversed_with_names(*names: str, order: list[int] | None = None) -> bytes:
-    """A ZIP of ``names``, its central directory in the opposite order to the data,
-    or with ``order``, listing the data's entries in that order."""
-    data = io.BytesIO()
-    with zipfile.ZipFile(data, "w") as archive:
-        for number, name in enumerate(names):
-            with warnings.catch_warnings():
-                warnings.simplefilter("ignore", UserWarning)
-                archive.writestr(name, b"copy %d" % number)
-    raw = data.getvalue()
-    end = raw.rindex(b"PK\x05\x06")
-    size, offset = struct.unpack_from("<II", raw, end + 12)
-    directory = raw[offset : offset + size]
-    records: list[bytes] = []
-    position = 0
-    while position < len(directory):
-        name_len, extra_len, comment_len = struct.unpack_from(
-            "<HHH", directory, position + 28
-        )
-        length = 46 + name_len + extra_len + comment_len
-        records.append(directory[position : position + length])
-        position += length
-    listed = reversed(records) if order is None else [records[i] for i in order]
-    return raw[:offset] + b"".join(listed) + raw[offset + size :]
-
-
-_RENAMES: dict[str, Callable[[int, int, str], str | None]] = {
-    # Two inner names that list as one: reported, though the ZIP pairs neither.
-    "collide": lambda box, place, name: f"{box}/{name.lstrip('/')}",
-    # Two inner duplicates listed apart: not reported.
-    "apart": lambda box, place, name: f"{box}/{place}-{name}",
-    # The second copy dropped: nothing left to collide with.
-    "drop": lambda box, place, name: None if place else f"{box}/{name}",
-}
-
-
-@pytest.mark.usefixtures("boxes")
-@pytest.mark.parametrize("rename", sorted(_RENAMES))
-def test_a_reordered_nested_zip_reports_by_the_names_the_listing_lists(
-    monkeypatch: pytest.MonkeyPatch, rename: str
-) -> None:
-    """S79-C16 (proof P4, P5): the duplicates of a nested ZIP whose directory is out
-    of data order are reported exactly when two names the outer listing lists
-    collide, on members it lists, in listing order."""
-    monkeypatch.setattr(BoxesReader, "rename", staticmethod(_RENAMES[rename]))
-    names = ("/a.txt", "a.txt") if rename == "collide" else ("a.txt", "a.txt")
-    data = _boxes(
-        (b"T", _tar([("f.txt", b"f")])), (b"Z", _zip_reversed_with_names(*names))
-    )
-    with open_archive(io.BytesIO(data), format=BoxesHandler.format) as reader:
-        listed = [member.name for member in reader.members()]
-        pairs = _duplicate_pairs_of(reader)
-    collide = len(listed) == 3 and listed[1] == listed[2]
-    assert pairs == ([(1, 2)] if collide else [])
-    assert all(None not in pair for pair in pairs)
-
-
-_REORDERED_ZIP_THEN_TAR = _boxes(
-    (b"T", _tar([("f", b"f")])),
-    (b"Z", _zip_directory_reversed(2)),
-    (b"T", _tar([("z", b"z")])),
-)
-
-
-@pytest.mark.usefixtures("boxes")
-def test_a_reordered_nested_duplicate_refuses_again_on_every_listing() -> None:
-    """S79-C16 (proof P6): a strict policy refuses a nested ZIP's duplicate (its
-    directory out of data order) on every listing, as for a TAR's."""
-    config = ArchiveyConfig(
-        diagnostic_policy=DiagnosticPolicy(
-            raise_on={DiagnosticCode.MEMBER_NAME_DUPLICATE}
-        )
-    )
-    with open_archive(
-        io.BytesIO(_REORDERED_ZIP_THEN_TAR), format=BoxesHandler.format, config=config
-    ) as reader:
-        for _ in range(2):
-            with pytest.raises(DiagnosticRaisedError):
-                reader.members()
-
-
-@pytest.mark.usefixtures("boxes")
-def test_a_reordered_nested_duplicate_is_paired_alike_after_a_restarted_walk(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """S79-C16 (proof P6): a listing walk started over after a failure while the
-    ZIP's second copy is listed reports the pair the uninterrupted walk reports."""
-    with open_archive(
-        io.BytesIO(_REORDERED_ZIP_THEN_TAR), format=BoxesHandler.format
-    ) as reader:
-        reader.members()
-        expected = _duplicate_pairs_of(reader)
-    assert expected == [(1, 2)]
-    failed: list[bool] = []
-
-    def rename(box: int, place: int, name: str) -> str:
-        if box == 1 and place == 1 and not failed:
-            failed.append(True)
-            raise OSError("transient")
-        return f"{box}/{name}"
-
-    monkeypatch.setattr(BoxesReader, "rename", staticmethod(rename))
-    with open_archive(
-        io.BytesIO(_REORDERED_ZIP_THEN_TAR), format=BoxesHandler.format
-    ) as reader:
-        with pytest.raises(OSError, match="transient"):
-            reader.members()
-        assert [member.name for member in reader.members()] == [
-            "0/f",
-            "1/a.txt",
-            "1/a.txt",
-            "2/z",
-        ]
-        assert _duplicate_pairs_of(reader) == expected
-
-
-@pytest.mark.usefixtures("boxes")
-def test_a_reordered_member_is_compared_by_its_exact_name_with_other_sources(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """S79-C16 (proof P7): in one namespace, a TAR's file ``a`` and then a ZIP (its
-    directory out of data order) holding directory ``a/`` and file ``a``: the ZIP's
-    file ``a`` carries a report of its own against the TAR's, as when the ZIP's
-    directory is in data order."""
-    monkeypatch.setattr(BoxesReader, "prefix", False)
-    data = _boxes(
-        (b"T", _tar([("a", b"t")])), (b"Z", _zip_reversed_with_names("a/", "a"))
-    )
-    with open_archive(io.BytesIO(data), format=BoxesHandler.format) as reader:
-        members = reader.members()
-        assert [member.name for member in members] == ["a", "a/", "a"]
-        assert [d.code for d in members[2].diagnostics] == [
-            DiagnosticCode.MEMBER_NAME_DUPLICATE
-        ]
-
-
-@pytest.mark.usefixtures("boxes")
-@pytest.mark.parametrize("order", [None, [2, 0, 1]], ids=["in-order", "reordered"])
-def test_a_nested_member_has_one_duplicate_report_whatever_its_zips_order(
-    monkeypatch: pytest.MonkeyPatch, order: list[int] | None
-) -> None:
-    """S79-C16 (proof P8): in one namespace, a TAR's file ``a``, then a ZIP holding
-    directory ``a/``, file ``a`` and ``y``, its directory in data order or listing
-    ``y`` first: each member carries one duplicate report, the same pairs."""
-    monkeypatch.setattr(BoxesReader, "prefix", False)
-    names = ("a/", "a", "y")
-    inner = (
-        _zip_reversed_with_names(*names, order=[0, 1, 2])
-        if order is None
-        else _zip_reversed_with_names(*names, order=order)
-    )
-    data = _boxes((b"T", _tar([("a", b"t")])), (b"Z", inner))
-    with open_archive(io.BytesIO(data), format=BoxesHandler.format) as reader:
-        members = reader.members()
-        assert sorted(_duplicate_pairs_of(reader)) == [(0, 1), (1, 2)]
-        assert [
-            sum(d.code is DiagnosticCode.MEMBER_NAME_DUPLICATE for d in m.diagnostics)
-            for m in members
-        ] == [0, 1, 1, 0]
-
-
-@pytest.mark.usefixtures("boxes")
-@pytest.mark.parametrize("consume", ["first2", "buffer"])
-def test_a_reordered_nested_member_is_reported_however_the_walk_takes_spans(
-    monkeypatch: pytest.MonkeyPatch, consume: str
-) -> None:
-    """S79-C16 (proof P9): a member of a nested ZIP whose directory is out of data
-    order is reported against an earlier member of its name when the plugin closes
-    the nest's iterator early, or takes all its spans before yielding them."""
-    monkeypatch.setattr(BoxesReader, "prefix", False)
-    monkeypatch.setattr(BoxesReader, "consume", consume)
-    inner = _zip_reversed_with_names("a.txt", "b", "c", order=[1, 0, 2])
-    data = _boxes((b"T", _tar([("a.txt", b"t")])), (b"Z", inner))
-    with open_archive(io.BytesIO(data), format=BoxesHandler.format) as reader:
-        names = [member.name for member in reader.members()]
-        assert names[:2] == ["a.txt", "a.txt"]
-        assert _duplicate_pairs_of(reader) == [(0, 1)]
-
-
-@pytest.mark.usefixtures("boxes")
 def test_the_walk_resumes_after_the_taken_bytes() -> None:
     """The inner tar ends before its box does: the rest of the box is skipped, and
     the walk reads the next box where it starts."""
@@ -743,18 +266,17 @@ def test_a_cut_inner_archive_raises() -> None:
 
 
 @pytest.mark.usefixtures("boxes")
-def test_a_zip_inside_is_read_forward() -> None:
-    data = _boxes((b"Z", _zip()))
-    with open_archive(
-        NonSeekableBytesIO(data), format=BoxesHandler.format, pipe=True
-    ) as reader:
-        listed = {m.name: s.read() for m, s in reader.stream_members() if s}
-    assert listed == {"0/z.txt": b"zip"}
-
-
-@pytest.mark.usefixtures("boxes")
-def test_a_format_that_needs_seeking_is_refused() -> None:
-    data = _boxes((b"7", b"7z\xbc\xaf\x27\x1c" + b"\0" * 32))
+@pytest.mark.parametrize(
+    ("kind", "magic"),
+    [
+        (b"7", b"7z\xbc\xaf\x27\x1c"),
+        (b"Z", b"PK\x05\x06"),
+        (b"R", b"Rar!\x1a\x07\x01\x00"),
+    ],
+    ids=["7z", "zip", "rar"],
+)
+def test_a_format_that_needs_seeking_is_refused(kind: bytes, magic: bytes) -> None:
+    data = _boxes((kind, magic + bytes(32)))
     with (
         pytest.raises(UnsupportedFeatureError, match="seekable"),
         open_archive(io.BytesIO(data), format=BoxesHandler.format) as reader,
@@ -1095,34 +617,6 @@ def test_a_refused_hand_over_leaves_the_take_the_plugins_to_finish(
                     stream.read()
 
 
-@pytest.mark.parametrize("pipe", [False, True], ids=["file", "pipe"])
-def test_a_damaged_member_of_a_nested_zip_does_not_end_the_pass(
-    boxes: None, pipe: bool
-) -> None:
-    out = io.BytesIO()
-    with zipfile.ZipFile(out, "w") as archive:
-        archive.writestr("one", b"first")
-        archive.writestr("two", b"DAMAGED")
-        archive.writestr("three", b"third")
-    inner = out.getvalue().replace(b"DAMAGED", b"damaged")
-    data = _boxes((b"Z", inner), (b"T", _tar([("four", b"fourth")])))
-    source = NonSeekableBytesIO(data) if pipe else io.BytesIO(data)
-    read: dict[str, bytes | None] = {}
-    with open_archive(source, format=BoxesHandler.format, pipe=pipe) as reader:
-        for member, stream in reader.stream_members():
-            assert stream is not None
-            try:
-                read[member.name] = stream.read()
-            except CorruptionError:
-                read[member.name] = None
-    assert read == {
-        "0/one": b"first",
-        "0/two": None,
-        "0/three": b"third",
-        "1/four": b"fourth",
-    }
-
-
 def test_a_seek_back_in_a_nested_member_counts_the_members_before_it(
     boxes: None,
 ) -> None:
@@ -1145,25 +639,6 @@ def test_a_seek_back_in_a_nested_member_counts_the_members_before_it(
         ]
     # The seek is 100 bytes back, which alone is too little to report.
     assert len(rewinds) == 1
-
-
-def test_an_encrypted_member_of_a_nested_zip_does_not_end_a_pipes_listing(
-    boxes: None,
-) -> None:
-    out = io.BytesIO()
-    with zipfile.ZipFile(out, "w") as archive:
-        archive.writestr("locked", b"x" * 20)
-        archive.writestr("open", b"text")
-    inner = bytearray(out.getvalue())
-    # The encryption flag of the first member, in both of its headers.
-    inner[6] |= 1
-    inner[inner.index(b"PK\1\2") + 8] |= 1
-    source = NonSeekableBytesIO(_boxes((b"Z", bytes(inner))))
-    with open_archive(source, format=BoxesHandler.format, pipe=True) as reader:
-        assert [m.name for m in reader.members_report().members] == [
-            "0/locked",
-            "0/open",
-        ]
 
 
 def test_a_streaming_pass_over_a_file_reads_nested_archives_once(boxes: None) -> None:
@@ -1597,31 +1072,6 @@ def test_member_decoders_liblzma_checks_count_against_one_budget(
                 _names(data, CodecBoxesHandler.format, config)
         else:
             assert _names(data, CodecBoxesHandler.format, config) == ["0/0/0/a"]
-
-
-def test_a_primed_stream_gives_its_head_then_the_rest() -> None:
-    primed = _Primed(b"ab", io.BytesIO(b"cdef"))
-    assert primed.read(1) == b"a"
-    assert primed.read(3) == b"b"
-    assert primed.read() == b"cdef"
-    assert primed.read() == b""
-
-
-def test_a_primed_stream_releases_its_views_of_the_buffer(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """``RawIOBase.read`` resizes the buffer after ``readinto`` returns. PyPy frees a
-    dropped view only at a collection, so a view still alive makes the resize raise
-    ``BufferError``. ``hold_views`` keeps every view alive, the cast one included,
-    which shows that on CPython too."""
-    held = hold_views(monkeypatch, format_adapter)
-    primed = _Primed(b"ab", io.BytesIO(b"cdef"))
-    for want in (b"ab", b"cdef", b""):
-        buffer = bytearray(8)
-        n = primed.readinto(buffer)
-        del buffer[n:]  # BufferError while a view of it is alive
-        assert buffer == want
-    assert len(held) == 6  # the view and its cast, for each of the three calls
 
 
 class PaddedBoxesReader(BoxesReader):
@@ -2073,33 +1523,3 @@ def test_under_alone_resolves_no_symlink_target(
         io.BytesIO(data), format=BorderBoxesHandler.format, config=config
     ) as reader:
         assert len(reader.members()) == 21
-
-
-@pytest.mark.usefixtures("boxes")
-@pytest.mark.parametrize("order", ["in-order", "reordered"])
-def test_many_same_name_directories_in_a_nested_zip_list_in_linear_steps(
-    monkeypatch: pytest.MonkeyPatch, order: str
-) -> None:
-    """S79-C16 (proof P10): a nested ZIP of many directory entries with one name
-    lists in steps linear in their number whatever the order of its directory. The
-    steps counted are the candidates the listing's name lookups visit."""
-    count = 2_000
-    names = ["d/"] * count
-    zip_data = (
-        _zip_reversed_with_names(*names)
-        if order == "reordered"
-        else _zip_reversed_with_names(*names, order=list(range(count)))
-    )
-    data = _boxes((b"T", _tar([("f", b"f")])), (b"Z", zip_data))
-    visited = 0
-
-    def counting_reversed(items: Any) -> Iterator[Any]:
-        nonlocal visited
-        for item in builtins.reversed(items):
-            visited += 1
-            yield item
-
-    monkeypatch.setattr(base_reader, "reversed", counting_reversed, raising=False)
-    with open_archive(io.BytesIO(data), format=BoxesHandler.format) as reader:
-        assert len(reader.members()) == count + 1
-    assert visited < 20 * count, visited

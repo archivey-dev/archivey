@@ -9,6 +9,7 @@ HFSX, journals, several volumes, and the damage and limit cases no tool writes.
 
 from __future__ import annotations
 
+import bz2
 import copy
 import hashlib
 import io
@@ -16,7 +17,8 @@ import random
 import stat
 import struct
 import sys
-import time
+import tarfile
+import tempfile
 import unicodedata
 import uuid
 from collections import Counter
@@ -40,14 +42,17 @@ from archivey import (
     UnsupportedFeatureError,
     detect_format,
     open_archive,
+    open_pipe,
 )
 from archivey.config import DecoderLimits, ListingLimits
 from archivey.exceptions import StreamNotSeekableError
+from archivey.format_policy import FormatPolicy
 from archivey.internal.listing_limits import ListingDecodeCount
 from archivey.types import Verification
 from tests import apfs_build as a, dmg_build as d
 from tests.conftest import requires
-from tests.streams_util import ShortReadBytesIO
+from tests.memory_util import assert_linear
+from tests.streams_util import NonSeekableBytesIO, ShortReadBytesIO
 
 _FIXTURES = (
     Path(__file__).parents[3] / "tests" / "fixtures" / "external" / "dmg_hdiutil"
@@ -683,6 +688,58 @@ def test_a_pipe_is_refused_with_the_reason() -> None:
         open_archive(Pipe(d.sample_image([d.Node("a", data=b"a")])), format=DMG)
 
 
+@pytest.mark.parametrize(
+    "name",
+    [
+        "hfs-UDCO.dmg",
+        pytest.param("hfs-UDBZ.dmg", id="starts-as-bzip2"),
+        pytest.param("hfs-ULMO.dmg", id="starts-as-xz"),
+    ],
+)
+def test_a_pipe_with_an_image_reads_from_a_temporary_copy(name: str) -> None:
+    # The marker of an image is in its last 512 bytes. Its start names no format, or
+    # the one its first block is compressed with.
+    path = _FIXTURES / name
+    with open_archive(path) as reader:
+        names = [member.name for member in reader.members()]
+    source = NonSeekableBytesIO(path.read_bytes())
+    with open_pipe(source, allow_temp_copy=True) as reader:
+        assert reader.format == DMG
+        assert [member.name for member in reader] == names
+
+
+def test_a_policy_that_allows_images_only_reads_one_that_starts_as_bzip2() -> None:
+    config = ArchiveyConfig(formats=FormatPolicy(only=[DMG.container]))
+    source = NonSeekableBytesIO((_FIXTURES / "hfs-UDBZ.dmg").read_bytes())
+    with open_pipe(source, allow_temp_copy=True, config=config) as reader:
+        assert reader.format == DMG
+
+
+@pytest.mark.parametrize("fmt", [ArchiveFormat.BZ2, ArchiveFormat.TAR_BZ2])
+def test_a_bzip2_stream_that_is_no_image_is_copied_unless_it_is_named_or_a_tar(
+    fmt: ArchiveFormat, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(tempfile, "tempdir", str(tmp_path))
+    raw = random.Random(3).randbytes(300_000)
+    if fmt == ArchiveFormat.TAR_BZ2:
+        out = io.BytesIO()
+        with tarfile.open(fileobj=out, mode="w") as archive:
+            info = tarfile.TarInfo("a")
+            info.size = len(raw)
+            archive.addfile(info, io.BytesIO(raw))
+        payload = bz2.compress(out.getvalue())
+    else:
+        payload = bz2.compress(raw)
+    for named in (None, fmt):
+        source = NonSeekableBytesIO(payload)
+        with open_pipe(source, allow_temp_copy=True, format=named) as reader:
+            assert reader.format == fmt
+            copied = any(tmp_path.iterdir())
+            assert copied is (named is None and fmt == ArchiveFormat.BZ2)
+            [(_, stream)] = reader.stream_members()
+            assert stream is not None
+
+
 # Detection finds a DMG by its last 512 bytes. A seekable stream archivey does not
 # recognize has no size it can learn cheaply, and seeking to its end could decode a
 # whole compressed payload, so detection does not look there. davitf ruled (2026-12-15)
@@ -837,10 +894,9 @@ def test_volume_names_match_the_probing_rule() -> None:
 def test_volume_names_that_differ_only_in_case_are_named_in_linear_time() -> None:
     """Each suffix probe rebuilt the casefolded set of the names taken, so labels
     that differ only in case took cubic time (800 of them took seconds)."""
-    labels = ["a", "A"] * 10_000
-    start = time.perf_counter()
+    assert_linear(lambda n: ["a", "A"] * n, volume_names, small=2_000)
+    labels = ["a", "A"] * 1000
     names = volume_names(labels)
-    assert time.perf_counter() - start < 5
     assert names[:4] == ["a", "A 1", "a 2", "A 3"]
     assert len({n.casefold() for n in names}) == len(labels)
 
@@ -2261,9 +2317,8 @@ def test_a_zero_fill_run_of_a_petabyte_is_checked_in_no_time() -> None:
     ).image
     with _open(image) as reader:
         assert reader.get("a.txt").verifiable is Verification.CHECKSUM
-        started = time.monotonic()
+        # Hashing a petabyte of zeros would run into the test's time limit.
         assert reader.verify_all().ok, reader.verify_all().failures
-        assert time.monotonic() - started < 5
         assert reader.get("a.txt").verified is Verification.CHECKSUM
 
 

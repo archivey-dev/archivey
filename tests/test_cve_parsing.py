@@ -24,8 +24,9 @@ from tests.memory_util import traced_peak
 from tests.streams_util import NonSeekableBytesIO, open_mode
 from tests.tar_build import END, block, data, field, pax, pax_body, pax_record
 
-# ``pipe`` reads a stream that cannot seek, so a ZIP is read by its local headers.
+# ``pipe`` reads a stream that cannot seek, which a ZIP cannot be read from.
 _MODES = pytest.mark.parametrize("mode", ["random", "stream", "pipe"])
+_ZIP_MODES = pytest.mark.parametrize("mode", ["random", "stream"])
 
 
 def _open(data: bytes, mode: str, config: ArchiveyConfig | None = None):
@@ -153,7 +154,7 @@ def _central_offsets(data: bytes) -> list[int]:
     return out
 
 
-@_MODES
+@_ZIP_MODES
 def test_cve_2024_0450_entries_sharing_one_local_header(mode: str) -> None:
     # The overlapping-entry bomb (also unzip CVE-2019-13232): several directory
     # entries over one local header make one compressed kernel decode once per entry.
@@ -168,7 +169,7 @@ def test_cve_2024_0450_entries_sharing_one_local_header(mode: str) -> None:
         _read_everything(bytes(data), mode=mode)
 
 
-@_MODES
+@_ZIP_MODES
 def test_cve_2024_0450_entry_inside_another_entrys_data(mode: str) -> None:
     # The "quoted" form: a local header placed inside an earlier member's stored
     # data, with a directory entry for it. Reading the outer member's full size
@@ -187,10 +188,7 @@ def test_cve_2024_0450_entry_inside_another_entrys_data(mode: str) -> None:
     new = bytes(data[:cd_start]) + cd_entry + inner_cd
     eocd = bytearray(data[_eocd(bytes(data)) :])
     struct.pack_into("<HHLL", eocd, 8, 2, 2, len(cd_entry) + len(inner_cd), cd_start)
-    # A pass that cannot seek reads ``outer`` whole, so it never takes the inner
-    # header as one, and refuses the directory entry that points into the data.
-    expected = "no local header" if mode == "pipe" else "(?i)overlap"
-    with pytest.raises(CorruptionError, match=expected):
+    with pytest.raises(CorruptionError, match="(?i)overlap"):
         _read_everything(new + bytes(eocd), mode=mode)
 
 
@@ -232,7 +230,7 @@ def _zip64_decoy() -> bytes:
     return real[:eocd_at] + record + locator + bytes(eocd)
 
 
-@_MODES
+@_ZIP_MODES
 def test_cve_2025_8291_zip64_locator_pointing_elsewhere(mode: str) -> None:
     # zipfile trusted the ZIP64 locator's record offset without checking that the
     # record ends where the locator starts, so a locator could name a record (and,
@@ -244,7 +242,7 @@ def test_cve_2025_8291_zip64_locator_pointing_elsewhere(mode: str) -> None:
         _read_everything(data, mode=mode)
 
 
-@_MODES
+@_ZIP_MODES
 @pytest.mark.parametrize(
     "declared", [0xFFFF, 4], ids=["past-the-header", "past-the-area"]
 )
@@ -265,7 +263,7 @@ def test_extra_field_longer_than_its_area(mode: str, declared: int) -> None:
     assert member.modified is not None and member.modified.year == 1980
 
 
-@_MODES
+@_ZIP_MODES
 def test_cve_2024_8088_name_of_many_slashes(mode: str) -> None:
     # zipfile.Path could loop forever building implied directories from crafted
     # names. Names of many slashes and many levels list in one pass: the slashes
@@ -279,7 +277,7 @@ def test_cve_2024_8088_name_of_many_slashes(mode: str) -> None:
     assert counts[DiagnosticCode.MEMBER_NAME_NORMALIZED] == 1
 
 
-@_MODES
+@_ZIP_MODES
 def test_declared_size_smaller_than_the_data(mode: str) -> None:
     # libarchive CVE-2016-1541: a buffer sized from a ZIP header's declared size
     # overflowed when the data decoded to more. The declared size bounds the read
@@ -307,7 +305,7 @@ def test_cve_2026_11972_truncated_tar_in_a_stream_ends(mode: str, cut: int) -> N
         assert _read_everything(archive[:cut], mode=mode) == {"a": b"x" * 600}
 
 
-@_MODES
+@_ZIP_MODES
 @pytest.mark.parametrize(
     "method", [zipfile.ZIP_BZIP2, zipfile.ZIP_LZMA], ids=["bzip2", "lzma"]
 )

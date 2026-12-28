@@ -20,6 +20,7 @@ from types import FunctionType
 import pytest
 
 import archivey
+from archivey.diagnostics import DiagnosticContext
 from tests.public_names import public_objects, public_spellings
 
 
@@ -234,9 +235,9 @@ from archivey.types import (
 )
 
 
-class ZooExtra:
-    GENERATION = ExtraKey[int]("zoo.generation")
-    LABEL = ExtraKey[str]("zoo.label")
+class AceExtra:
+    GENERATION = ExtraKey[int]("ace.generation")
+    LABEL = ExtraKey[str]("ace.label")
 
 
 def check(member: ArchiveMember, info: ArchiveInfo) -> None:
@@ -244,15 +245,15 @@ def check(member: ArchiveMember, info: ArchiveInfo) -> None:
     assert_type(member.extra[TarExtra.PAX_HEADERS], Mapping[str, str])
     assert_type(member.extra[EXTRA_IS_JUNCTION], bool)
     assert_type(member.extra[EXTRA_SPECIAL_FILE_TYPE], SpecialFileType)
-    assert_type(member.extra[ZooExtra.GENERATION], int)
-    assert_type(info.extra[ZooExtra.LABEL], str)
-    assert_type(info.extra.get(ZooExtra.LABEL), str | None)
-    name: str = info.extra.get(ZooExtra.LABEL, "")
+    assert_type(member.extra[AceExtra.GENERATION], int)
+    assert_type(info.extra[AceExtra.LABEL], str)
+    assert_type(info.extra.get(AceExtra.LABEL), str | None)
+    name: str = info.extra.get(AceExtra.LABEL, "")
     either: int | str = member.extra.get(ZipExtra.COMPRESS_TYPE, name)
     assert_type(member.extra["zip.compress_type"], object)
     assert_type(member.extra.get("zip.compress_type"), object)
     assert_type(member.extra.get("zip.compress_type", either), object)
-    member.extra["zoo.generation"] = 3
+    member.extra["ace.generation"] = 3
     plain: dict[str, object] = member.extra
     plain.clear()
 """
@@ -288,7 +289,7 @@ def check() -> None:
     assert_type(config.detection_budget, DetectionBudget)
     fmt = ArchiveFormat("raw_stream", "gz")
     ArchiveFormat("tar", "Z")
-    assert_type(ArchiveFormat("zoo"), ArchiveFormat)
+    assert_type(ArchiveFormat("ace"), ArchiveFormat)
     assert_type(ContainerFormat.ZIP, ContainerFormat)
     assert_type(StreamFormat("lzham"), StreamFormat)
     assert_type(fmt.container, ContainerFormat)
@@ -431,32 +432,18 @@ def test_root_exposes_nothing_public_outside_all() -> None:
 
 
 def test_niche_names_live_only_in_their_submodule() -> None:
-    """The diagnostic context payloads and the accelerator size gates are not root names.
+    """The diagnostic context classes and the accelerator size gates are not root names.
 
-    They were importable from ``archivey`` before 0.2.0; they now come only from
-    ``archivey.diagnostics`` and ``archivey.config``.
+    They were importable from ``archivey`` before 0.2.0. The classes that a format
+    package creates come from ``archivey.formats`` now, and the gates from
+    ``archivey.config``.
     """
     import archivey.config
-    import archivey.diagnostics
+    from archivey.internal.diagnostic_contexts import CLASS_OF_KIND
 
-    def is_payload(name: str) -> bool:
-        return (
-            name.endswith("Context")
-            and name != "DiagnosticContext"
-            and not name.startswith("_")
-        )
-
-    # The submodule is the only public path to a payload, so its __all__ must list
-    # every one the module defines.
-    unlisted = sorted(
-        name
-        for name in vars(archivey.diagnostics)
-        if is_payload(name) and name not in archivey.diagnostics.__all__
-    )
-    assert unlisted == []
-    contexts = [name for name in archivey.diagnostics.__all__ if is_payload(name)]
-    # The 44 payload classes the module defines; update the count when one is added
-    # or removed, so the loop below cannot pass on a shrunken list.
+    contexts = [type(make()).__name__ for make in CLASS_OF_KIND.values()]
+    # Update the count when a class is added or removed, so the loop below cannot pass
+    # on a shrunken list.
     assert len(contexts) == 44, contexts
     gates = [
         "INDEXED_BZIP2_AUTO_MIN_COMPRESSED_SIZE",
@@ -474,13 +461,16 @@ def test_no_public_name_reports_an_internal_module() -> None:
     ``pickle`` stores ``__module__``, so a name reporting ``archivey.internal.…`` would
     freeze that path into data callers persist. ``__init__`` pins it for every function
     defined under ``internal``, including ones added later. It pins no class, so a
-    public class must be defined in a public module.
+    public class must be defined in a public module. The diagnostic contexts that
+    ``archivey.formats`` exports are not: they pickle by ``kind``
+    (``test_a_saved_context_names_no_internal_module``).
     """
     leaked = {
         name: obj.__module__
         for name, obj in public_objects().items()
         if isinstance(obj, (type, FunctionType))
         if obj.__module__.startswith("archivey.internal")
+        if not (isinstance(obj, type) and issubclass(obj, DiagnosticContext))
     }
     assert leaked == {}
 
@@ -572,17 +562,12 @@ _NOT_ON_API_PAGE = {
     # ``use_rapidgzip`` rather than as blocks of their own.
     "archivey.config.INDEXED_BZIP2_AUTO_MIN_COMPRESSED_SIZE",
     "archivey.config.RAPIDGZIP_AUTO_MIN_COMPRESSED_SIZE",
-    # Helpers a format reader or a diagnostic consumer calls, documented in
-    # docs/adding-a-format.md and on ``DiagnosticContext``.
+    # The strings of ``DiagnosticCode``, for type checkers.
     "archivey.diagnostics.DiagnosticCodeStr",
-    "archivey.diagnostics.format_path_name",
-    "archivey.diagnostics.raw_name_to_base64",
-    "archivey.diagnostics.validate_code_context",
 }
-# Whole groups with no blocks of their own: the typed diagnostic contexts, which the
-# ``DiagnosticContext`` block and the diagnostics table describe, and the plugin API of
-# ``archivey.formats``, ``archivey.speedups`` and ``archivey.testing``, which
-# docs/adding-a-format.md describes.
+# Whole groups with no blocks of their own: the plugin API of ``archivey.formats``,
+# ``archivey.speedups`` and ``archivey.testing``, which docs/adding-a-format.md
+# describes.
 _NOT_ON_API_PAGE_GROUPS = (
     "archivey.formats.",
     "archivey.speedups.",
@@ -591,9 +576,7 @@ _NOT_ON_API_PAGE_GROUPS = (
 
 
 def _off_the_page_by_group(spelling: str) -> bool:
-    if spelling.startswith(_NOT_ON_API_PAGE_GROUPS):
-        return True
-    return spelling.startswith("archivey.diagnostics.") and spelling.endswith("Context")
+    return spelling.startswith(_NOT_ON_API_PAGE_GROUPS)
 
 
 def test_every_public_name_is_on_the_api_page() -> None:

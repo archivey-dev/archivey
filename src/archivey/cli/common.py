@@ -20,12 +20,7 @@ from archivey.cli.format import SalvageFind, format_format_label
 from archivey.cli.progress import ProgressCallback
 from archivey.cli.sources import is_remote, resolve_archive, shown_archive
 from archivey.config import DEFAULT_ARCHIVEY_CONFIG, ArchiveyConfig, PasswordInput
-from archivey.diagnostics import (
-    Diagnostic,
-    DiagnosticCode,
-    OnDiagnostic,
-    SalvageScanContext,
-)
+from archivey.diagnostics import Diagnostic, DiagnosticCode, OnDiagnostic
 from archivey.exceptions import StreamNotSeekableError
 
 # The one internal import in the CLI, allowlisted in tests/test_cli_uses_public_api.py:
@@ -60,15 +55,11 @@ def salvage_finds() -> tuple[dict[int, SalvageFind], OnDiagnostic]:
 
     def note_found(diagnostic: Diagnostic) -> None:
         context = diagnostic.context
-        if (
-            diagnostic.code in _FOUND_CODES
-            and isinstance(context, SalvageScanContext)
-            and context.member_id is not None
-        ):
+        if diagnostic.code in _FOUND_CODES and context.member_id is not None:
             found.setdefault(
                 context.member_id,
                 SalvageFind(
-                    context.method,
+                    str(context.to_dict()["method"]),
                     name_unknown=diagnostic.code is DiagnosticCode.MEMBER_NAME_UNKNOWN,
                 ),
             )
@@ -76,32 +67,24 @@ def salvage_finds() -> tuple[dict[int, SalvageFind], OnDiagnostic]:
     return found, note_found
 
 
-def reject_stdin_token(archive: str) -> None:
-    """Fail fast when ``-`` is used: the token is reserved for every verb but ``cat`` and
-    ``hash``.
+def require_archive(archive: str, stdin: BinaryIO | None) -> None:
+    """Refuse an empty archive argument, and ``-`` when there is no standard input.
 
-    A pipe on stdin is still readable through its path, ``/dev/stdin``, which
-    :func:`is_read_once` treats as any other pipe, so the message names that path.
-    Windows has no such path, so there the message says to copy the archive to a file.
-
-    Also refuses the empty string, through :func:`reject_empty_path`. Call it on the
-    string the user typed, before any ``Path()``: ``Path("")`` is ``Path(".")``.
+    Call it on the string the user typed, before any ``Path()``: ``Path("")`` is
+    ``Path(".")``.
     """
     reject_empty_path(archive, arg="archive")
-    if archive == "-":
-        # Grammar-level "not available yet" → usage exit.
-        if sys.platform == "win32":
-            hint = "copy the archive to a regular file and pass its path"
-        else:
-            hint = "to read an archive piped on stdin, pass /dev/stdin instead"
-        raise CliError(
-            f"the '-' token for stdin is reserved and not supported yet; {hint}",
-            code=EXIT_USAGE,
-        )
+    if archive == "-" and stdin is None:
+        # fd 0 closed or detached.
+        raise CliError("no standard input to read the archive from", code=EXIT_USAGE)
 
 
 def outer_format(
-    archive: str, *, config: ArchiveyConfig | None, verb: str
+    archive: str,
+    *,
+    stdin: BinaryIO | None,
+    config: ArchiveyConfig | None,
+    verb: str,
 ) -> ArchiveFormat:
     """The format that opens only ``archive``'s compression layer, for ``--outer``.
 
@@ -109,13 +92,17 @@ def outer_format(
     presents the tar itself as its one member; a single compressed file is returned
     unchanged. ``verb`` completes the "leave out --outer to …" advice.
     """
-    reject_stdin_token(archive)
-    source = resolve_archive(archive)
-    shown = shown_archive(archive)
-    remote = is_remote(archive)
-    if not remote and os.path.isdir(archive):
-        raise outer_directory_error(shown)
-    if not remote and is_read_once(archive):
+    require_archive(archive, stdin)
+    source: Any
+    if archive == "-" and stdin is not None:
+        source, shown, read_once = stdin, "stdin", not stdin_can_seek(stdin)
+    else:
+        source, shown = resolve_archive(archive), shown_archive(archive)
+        remote = is_remote(archive)
+        if not remote and os.path.isdir(archive):
+            raise outer_directory_error(shown)
+        read_once = not remote and is_read_once(archive)
+    if read_once:
         # Detecting the format reads the start of the pipe, and the open after it
         # would not see those bytes again.
         raise CliError(
@@ -150,12 +137,13 @@ def outer_format_for(
     patterns: list[str],
     exclude: list[str],
     *,
+    stdin: BinaryIO | None,
     config: ArchiveyConfig | None,
     verb: str,
 ) -> ArchiveFormat:
     """:func:`outer_format` for ``extract`` and ``test``, which take patterns too."""
     refuse_outer_selection(patterns, exclude, verb=f"{verb}s")
-    return outer_format(archive, config=config, verb=verb)
+    return outer_format(archive, stdin=stdin, config=config, verb=verb)
 
 
 def outer_directory_error(shown: str) -> CliError:
@@ -221,15 +209,15 @@ def open_for_cli(
 
     A path that can be read only once (see :func:`is_read_once`) opens in pipe mode
     (``open_pipe()``): the user cannot choose the mode, so the CLI chooses the one that
-    can work. Each verb then reads the archive in one forward pass. A verb that reads
-    ``-`` from stdin passes the stream as ``stdin``, which opens in pipe mode as well
-    when it cannot seek; for every other verb ``-`` is refused. ``format`` skips
+    can work. Each verb then reads the archive in one forward pass. ``-`` reads
+    ``stdin``, which opens in pipe mode as well when it cannot seek. ``format`` skips
     detection, as ``open_archive(format=)`` does. ``progress`` shows how far the
     archive's file is read (``open_archive(on_source_read=)``); it is closed when the
     block ends. ``on_diagnostic`` is ``open_archive(on_diagnostic=)``.
     ``reopens`` opens a ``stdin`` that can seek for random access, as a path is, for a
     verb that opens members outside its pass.
     """
+    require_archive(str(archive), stdin)
     source: Any
     if archive == "-" and stdin is not None:
         # A redirect from a file (``archivey cat - < backup.7z``) can seek, and opens
@@ -238,7 +226,6 @@ def open_for_cli(
         source, pipe = stdin, not stdin_can_seek(stdin)
         streaming = pipe or not reopens
     else:
-        reject_stdin_token(str(archive))
         # A URL resolves to an fsspec OpenFile, which is never read-once: the library
         # reads it with range requests.
         source = resolve_archive(str(archive))
@@ -301,13 +288,15 @@ def _open(
 ) -> ForwardArchiveReader:
     try:
         if pipe:
-            return open_pipe(
-                archive,
-                format=format,
-                password=password,
-                config=config,
-                on_source_read=on_source_read,
-                on_diagnostic=on_diagnostic,
+            return refuse_incomplete_members(
+                open_pipe(
+                    archive,
+                    format=format,
+                    password=password,
+                    config=config,
+                    on_source_read=on_source_read,
+                    on_diagnostic=on_diagnostic,
+                )
             )
         return open_archive(
             archive,
@@ -324,6 +313,21 @@ def _open(
         if message is None:
             raise
         raise CliError(message) from exc
+
+
+def refuse_incomplete_members(reader: ForwardArchiveReader) -> ForwardArchiveReader:
+    """``reader`` over a pipe, or ``StreamNotSeekableError`` for a ZIP.
+
+    A ZIP says only at its end which members are links or folders, so ``member.type``
+    raises until then, and every verb needs it to choose or to print a member.
+    """
+    found = reader.format
+    if found.container is ContainerFormat.ZIP:
+        reader.close()
+        raise StreamNotSeekableError(
+            "a ZIP says what its members are only at its end", source_format=found
+        )
+    return reader
 
 
 def stdin_can_seek(stdin: BinaryIO) -> bool:
