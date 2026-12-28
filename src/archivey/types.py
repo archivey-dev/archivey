@@ -2151,12 +2151,11 @@ class ExtractionPolicy(Enum):
     names, Windows reserved names such as ``CON``, names with ``:``, names with
     characters that reorder how they display, and names another OS or reader takes
     differently (a ``\\``, a control character, bytes that are not UTF-8) are refused.
-    The control characters are U+0001 to U+001F and U+007F to U+009F.
-    Files keep their permissions
-    without the setuid, setgid and sticky bits and without write access for group and
-    others, and a file its owner cannot execute is executable by nobody. Directories
-    keep their group and other permissions under the same limits and always give
-    their owner ``rwx``; they are ``rwxr-xr-x`` when the archive stores none. A
+    The control characters are U+0001 to U+001F and U+007F to U+009F. Files keep their
+    permissions without the setuid, setgid and sticky bits and without write access for
+    group and others, and a file its owner cannot execute is executable by nobody.
+    Directories keep their group and other permissions under the same limits and always
+    give their owner ``rwx``; they are ``rwxr-xr-x`` when the archive stores none. A
     directory that already exists keeps its mode, and on Windows only a missing owner
     write permission carries over, as the read-only attribute. Owners are not
     applied."""

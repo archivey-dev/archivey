@@ -29,6 +29,7 @@ import io
 from collections.abc import Callable
 from typing import BinaryIO, Protocol, cast
 
+from archivey.internal.caller_stop import is_interrupt
 from archivey.internal.overrides import override
 from archivey.internal.streams.callers_source import from_callers_source
 from archivey.internal.streams.kept_errors import KeptError
@@ -153,63 +154,111 @@ class ReadAheadStream(DelegatingStream):
             self._offset = start + n
             return self._buffer[start : start + n]
         held = self._buffer[start:]
-        self._buffer = b""
-        self._offset = 0
-        # The tail is shorter than this read. Rewinding it and reading once
-        # returns the inner's own buffer; joining the two copies the request.
-        if self._rewind_oversize and held and (n < 0 or n > self._buffer_size):
-            try:
-                self._inner.seek(-len(held), io.SEEK_CUR)
-            except (OSError, ValueError, io.UnsupportedOperation):
-                pass
-            else:
-                # The rewind put ``held`` back on the inner. Remember where that
-                # starts: a failed read must leave the inner just past those bytes
-                # before they are returned, or the next read delivers them again.
-                try:
-                    mark = self._inner.tell()
-                except (OSError, AttributeError, ValueError, io.UnsupportedOperation):
-                    mark = None
-                try:
-                    return read_blocking(self._inner, n)
-                except BaseException as err:
-                    if from_callers_source(err):
-                        self._stop = KeptError.of(err)
-                        raise
-                    if mark is not None and _seek_to(self._inner, mark + len(held)):
-                        self._hold_behind(held, err, n)
-                        return held
-                    raise
-        need = n - buffered
-        if n < 0:
-            want = -1
-        elif not self._holds_errors and self._buffer_size < need <= _FILL_PAST:
-            want = need + self._buffer_size
-        else:
-            want = max(need, self._buffer_size)
-        if self._ahead_limit is not None and want > need >= 0:
-            room = self._ahead_limit() - self._inner.tell()
-            if room < want:
-                want = max(need, int(room))
+        # What the handler below needs to put the buffer right: the fill, once it
+        # returned; the inner's position before a rewind; and whether an arm already
+        # left the buffer true to the inner.
+        data: bytes | None = None
+        end: int | None = None
+        settled = False
         try:
-            if self._read_ahead is not None and n > buffered:
-                data = self._read_ahead(n - buffered, want)
+            self._buffer = b""
+            self._offset = 0
+            # The tail is shorter than this read. Rewinding it and reading once
+            # returns the inner's own buffer; joining the two copies the request.
+            if self._rewind_oversize and held and (n < 0 or n > self._buffer_size):
+                # The rewind puts ``held`` back on the inner. ``end`` is where the
+                # inner stands just past those bytes: a failed read must leave it
+                # there before they are returned, or the next read delivers them
+                # again. An inner that cannot say where it is does not rewind.
+                end = _position_or_none(self._inner)
+            if end is not None:
+                try:
+                    self._inner.seek(-len(held), io.SEEK_CUR)
+                except (OSError, ValueError, io.UnsupportedOperation):
+                    pass
+                else:
+                    try:
+                        return read_blocking(self._inner, n)
+                    except BaseException as err:
+                        settled = True
+                        if from_callers_source(err):
+                            self._stop = KeptError.of(err)
+                            raise
+                        if _seek_to(self._inner, end):
+                            self._hold_behind(held, err, n)
+                            return held
+                        raise
+            need = n - buffered
+            if n < 0:
+                want = -1
+            elif not self._holds_errors and self._buffer_size < need <= _FILL_PAST:
+                want = need + self._buffer_size
             else:
-                data = read_blocking(self._inner, want)
+                want = max(need, self._buffer_size)
+            if self._ahead_limit is not None and want > need >= 0:
+                room = self._ahead_limit() - self._inner.tell()
+                if room < want:
+                    want = max(need, int(room))
+            # Where the inner stands just past ``held``. An interrupt (Ctrl-C) inside
+            # the fill can land after a layer below took bytes and before it returned
+            # them: ``held`` is then no longer the bytes just before the inner.
+            before = _position_or_none(self._inner) if held else None
+            try:
+                if self._read_ahead is not None and n > buffered:
+                    data = self._read_ahead(n - buffered, want)
+                else:
+                    data = read_blocking(self._inner, want)
+            except BaseException as err:
+                if from_callers_source(err):
+                    self._stop = KeptError.of(err)
+                    raise
+                if not held:
+                    raise
+                settled = True
+                if (
+                    is_interrupt(err)
+                    and before is not None
+                    and _position_or_none(self._inner) != before
+                    and not _seek_to(self._inner, before)
+                ):
+                    # The inner moved and cannot go back: with ``held`` buffered,
+                    # ``tell()`` and the next read would name two places. Nothing is
+                    # buffered, so the next read returns the inner's bytes from
+                    # where it stands, which ``tell()`` then says too.
+                    raise
+                self._hold_behind(held, err, n)
+                return held
+            if n < 0 or len(data) <= n - buffered:
+                return held + data
+            take = n - buffered
+            self._buffer = data
+            self._offset = take
+            return held + data[:take]
         except BaseException as err:
-            if from_callers_source(err):
-                self._stop = KeptError.of(err)
-                raise
-            if not held:
-                raise
-            self._hold_behind(held, err, n)
-            return held
-        if n < 0 or len(data) <= n - buffered:
-            return held + data
-        take = n - buffered
-        self._buffer = data
-        self._offset = take
-        return held + data[:take]
+            if not settled and is_interrupt(err):
+                self._after_interrupt(held, data, end)
+            raise
+
+    def _after_interrupt(
+        self, held: bytes, data: bytes | None, end: int | None
+    ) -> None:
+        """Put the buffer right after an interrupt (Ctrl-C) stopped ``read`` between
+        two of its steps: the caller received nothing, so the bytes the read had taken
+        out of the buffer (``held``) and the fill that returned (``data``) are
+        buffered again, and the next read returns them first.
+
+        ``end`` is the inner's position before a rewind was tried. The inner then
+        stands there, plus the fill, when ``held`` is not on it again. Anywhere else
+        (rewound, or a read that was itself stopped part way), nothing is buffered:
+        the next read returns the inner's bytes from where it stands.
+        """
+        kept = held if data is None else held + data
+        if end is not None and _position_or_none(self._inner) != end + (
+            0 if data is None else len(data)
+        ):
+            kept = b""
+        self._buffer = kept
+        self._offset = 0
 
     def _hold_behind(self, held: bytes, err: BaseException, n: int) -> None:
         """Hold ``err`` for the next read behind the buffered bytes ``held``, which
