@@ -1277,7 +1277,7 @@ class ArchiveyConfig:
     fallback_encoding: str | None = None
     """Encoding for a member name that declares none and whose bytes are not valid
     UTF-8, in every format whose names can lack a declared encoding: ZIP, TAR, ISO,
-    RAR 1.5-4, CPIO, ar, RPM, makeself, SquashFS, CAB, XAR, LHA and ARJ.
+    RAR 1.5-4, CPIO, ar, RPM, makeself, SquashFS, CAB, XAR, LHA, ARJ and Zoo.
 
     A name whose bytes are valid UTF-8 is decoded as UTF-8 whatever this says, and a
     name whose archive declares its encoding (a ZIP name with the UTF-8 flag, a RAR5
@@ -1303,6 +1303,33 @@ class ArchiveyConfig:
     those names settle the code page, a name keeps the format's own fallback; the first
     folder's name often does. A guess can be wrong. Comments and user names are never
     guessed.
+    """
+
+    decode_threads: int | Literal["auto"] = 1
+    """How many threads decode a pass's data ahead of it. ``1``, the default, decodes
+    on the calling thread alone. ``"auto"`` is one for each CPU the process may run on;
+    a container's CPU quota is not seen, so give a number there.
+
+    With more, ``stream_members()``, ``extract_all()`` and ``verify_all()`` decode the
+    next independent parts of the archive while your code handles this one: large
+    deflated ZIP members, and the solid blocks of a 7z archive, with one large block
+    split at its restart points. The order, the bytes and the errors are the same, and
+    every callback still runs on the thread that reads the pass. A read of your file
+    that fails for a thread is made again, so an error that does not come back is not
+    raised. ``open()`` and ``read()`` do not use it.
+
+    It holds up to about 128 MiB of decoded data, and for each thread one more decoder
+    and about 2 MiB of compressed data; the threads' LZMA dictionaries together stay
+    within :attr:`DecoderLimits.max_decoder_memory`, with fewer threads if need be.
+    Members left out with ``members=`` are not decoded ahead: a predicate is then asked
+    about every member at the start of ``stream_members()``. In a 7z with links whose
+    targets are not read yet it is asked as each member comes, and a member it leaves
+    out may have been decoded already, as one skipped in the caller's loop may.
+
+    It is ignored for other data, for a pipe or another source that cannot seek or whose
+    size is unknown, for archives read from a remote file or from inside another
+    archive, with ``process_isolation=ProcessIsolation.NATIVE_DECODERS``, and for a ZIP
+    opened with ``seekable_members=True`` or ``use_rapidgzip=AcceleratorMode.ON``.
     """
 
     _on_diagnostic: OnDiagnostic | None = field(default=None, repr=False)
@@ -1345,6 +1372,7 @@ class ArchiveyConfig:
             salvage: SalvageLimits | None = ...,
             format_options: Sequence[object] = ...,
             fallback_encoding: str | None = ...,
+            decode_threads: int | Literal["auto"] = ...,
         ) -> None: ...
 
     def __post_init__(self) -> None:
@@ -1443,7 +1471,7 @@ def _check_guard_switches(config: ArchiveyConfig) -> None:
 
 
 def _check_scalar_fields(config: ArchiveyConfig) -> None:
-    """Check the two integer limits and the call's callback."""
+    """Check the integers and the call's callback."""
     check_limit(
         config.max_read_through,
         cls="ArchiveyConfig",
@@ -1457,6 +1485,19 @@ def _check_scalar_fields(config: ArchiveyConfig) -> None:
         allow_none=False,
     )
     check_callable(config._on_diagnostic, call="ArchiveyConfig(_on_diagnostic=…)")
+    threads = config.decode_threads
+    if isinstance(threads, str):
+        if threads != "auto":
+            raise _UsageValueError(
+                "ArchiveyConfig.decode_threads takes an int of at least 1 or 'auto', "
+                f"but got {threads!r}."
+            )
+        return
+    check_limit(
+        threads, cls="ArchiveyConfig", field_name="decode_threads", allow_none=False
+    )
+    if threads < 1:
+        raise _UsageValueError("ArchiveyConfig.decode_threads must be at least 1.")
 
 
 def _convert_enum_fields(config: ArchiveyConfig) -> None:

@@ -60,6 +60,12 @@ line. How to write the entry: see
 - `ArchiveReader.read(member, max_bytes=...)` raises `ResourceLimitError` for a member
   that holds more, instead of reading it all into memory. It never returns part of a
   member.
+- `ArchiveyConfig(decode_threads=4)` lets `stream_members()`, `extract_all()` and
+  `verify_all()` decompress ahead on several threads: large deflated ZIP members, and 7z
+  archives compressed with LZMA2, about three times faster on four cores. The order, the
+  bytes and the errors are the same, except that a failed read of your file is made
+  again, and an error that does not come back is not raised. `decode_threads="auto"`
+  uses one thread for each CPU. Off by default.
 - `extract_all(dest, on_problem="discard")` extracts the whole archive or nothing: when
   a member fails or is refused, or anything else ends the call with an error, everything
   it wrote is removed. `dest` must be missing or an empty folder.
@@ -77,6 +83,9 @@ line. How to write the entry: see
   bases that need only a `read(n)`, and `decoder_stream()`, `read_at_stream()`,
   `prefixed_stream()` and `resolve_seek()` cover the common cases.
   `archivey.formats.API_VERSION` is now `(1, 2)`.
+- `archivey-legacy-formats` reads Zoo archives (`.zoo`): stored, LZW and LZH members,
+  generations, comments and time zones. Files marked deleted are counted, and listed
+  with `ZooOptions(include_deleted=True)`.
 
 ### Changed
 

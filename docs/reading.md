@@ -85,6 +85,39 @@ of the block, and `with iter(archive) as members:` does the same for a loop over
 member stream that nothing refers to any more never blocks the next call, on any Python: when a call
 finds the archive held, archivey runs a garbage collection and tries once more before it raises.
 
+### Decoding on several threads
+
+A pass over a large archive can use more than one CPU core:
+
+```python
+config = archivey.ArchiveyConfig(decode_threads=4)
+with archivey.open_archive("backup.7z", config=config) as archive:
+    archive.extract_all("out/")
+```
+
+While your code handles one member, archivey decompresses the next parts of the archive on other
+threads. Members still come one at a time, in the same order, with the same errors, and your
+callbacks still run on your own thread. If reading the file fails for one of the threads, archivey
+reads that part again itself, so you only see the error if it happens again. On four cores, a 7z
+archive made with 7-Zip's defaults or a ZIP of large files reads about three times faster.
+
+`decode_threads="auto"` uses one thread for each CPU your program may run on. In a container with a
+CPU limit, give a number instead, because archivey can't see that limit.
+
+A very large file in a ZIP reads through the rapidgzip accelerator instead, if you have it: it can
+split one file over all the cores. You can leave both on.
+
+It works for ZIP members of 1 MiB or more compressed with deflate, and for 7z archives compressed
+with LZMA2 alone. Anything else reads as it does without it, including programs in a 7z, encrypted
+members, pipes, remote files and archives inside another archive. A ZIP opened with
+`seekable_members=True` or `use_rapidgzip="on"` doesn't use the threads either. They need up to
+about 128 MiB more memory, plus one more decompressor and about 2 MiB for each thread. If you only
+want some of the members, choose them with `members=`, as names or a function: archivey then
+decompresses only those ahead, and calls the function for all of them before the pass starts. In a
+7z with symlinks, archivey calls the function as it reaches each member instead, unless you
+called `members()` first. A member it leaves out there, or one you skip inside your loop, may have
+been decompressed for nothing.
+
 ### Members that change later
 
 Archivey updates the members it gave you when it learns more. These fields can change after you
@@ -142,12 +175,12 @@ after that point are missing.
 What a pipe gives isn't always what a file gives, and that is why archivey doesn't switch to it on
 its own. TAR, cpio, ar, deb, RPM and makeself archives and single compressed files can come from a
 pipe. So can ZIP, with [less known about each member](#a-zip-from-a-pipe). RAR, 7z, ISO, SquashFS,
-DMG, CAB, XAR, LHA and ARJ archives and macOS installer packages need a file or another source that
-can seek. [A temporary copy](#a-temporary-copy) lets `open_pipe` read those too. A set of volumes
-needs a file as well, such as a TAR split into several parts, because a pipe carries one stream:
-open the set with `open_archive`. `archivey.format_availability(format).required_source` says which
-a format needs. [Reading from a pipe](formats.md#reading-from-a-pipe) lists what changes for each
-format.
+DMG, CAB, XAR, LHA, ARJ and Zoo archives and macOS installer packages need a file or another source
+that can seek. [A temporary copy](#a-temporary-copy) lets `open_pipe` read those too. A set of
+volumes needs a file as well, such as a TAR split into several parts, because a pipe carries one
+stream: open the set with `open_archive`. `archivey.format_availability(format).required_source`
+says which a format needs. [Reading from a pipe](formats.md#reading-from-a-pipe) lists what changes
+for each format.
 
 A compressed file or a compressed tar from a pipe that the sender keeps open is decompressed from
 what has arrived. A short one can still wait at open, and a read past its last byte waits for the

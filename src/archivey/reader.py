@@ -689,11 +689,15 @@ class ForwardArchiveReader(ABC):
         read can still fill it in, unless ``link_target_unrecorded`` is true.
 
         ``members`` is an optional selector: a predicate, any iterable of names or
-        members (read once, so a generator works), or ``None`` for all. The yielded
-        stream is valid only until the iterator advances: a call on it after that
-        raises :class:`~archivey.ArchiveyUsageError`. Advancing the iterator while
-        another thread is in a call of that stream raises ``ArchiveyUsageError`` too,
-        and ends the pass; a ``close()`` of it on another thread is waited for.
+        members (read once, so a generator works), or ``None`` for all. A predicate is
+        asked at most once for each member, in archive order. It may be asked about
+        every member before the first one is yielded, as it is when
+        :attr:`ArchiveyConfig.decode_threads <archivey.ArchiveyConfig.decode_threads>`
+        applies; to decide at each member instead, skip it in your loop. The yielded
+        stream is valid only until the iterator advances: a call on it after that raises
+        :class:`~archivey.ArchiveyUsageError`. Advancing the iterator while another
+        thread is in a call of that stream raises ``ArchiveyUsageError`` too, and ends
+        the pass; a ``close()`` of it on another thread is waited for.
 
         The stream is ``None`` for every member that has no data of its own: links,
         special entries, tombstones and most directories. A directory that declares
