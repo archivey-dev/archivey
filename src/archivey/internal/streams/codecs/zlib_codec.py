@@ -13,7 +13,14 @@ from typing import BinaryIO
 from archivey.config import DecoderLimits, ProcessIsolation
 from archivey.exceptions import (
     ArchiveyError,
+    ArchiveyUsageError,
     exception_detail,
+)
+from archivey.internal.caller_stop import (
+    CallerStop,
+    from_callers_source,
+    is_interrupt,
+    lost_bytes_on_interrupt,
 )
 from archivey.internal.config import StreamConfig
 from archivey.internal.overrides import override
@@ -137,10 +144,11 @@ class _ZlibFirstStreamEnds(Exception):
 
 
 class _ZlibAdlerCheckStream(_EndCheckStream):
-    """Check a zlib stream's Adler-32 after rapidgzip, which does not check it.
+    """Check a zlib stream's Adler-32 after rapidgzip, as a backstop to its own check.
 
-    rapidgzip decodes a zlib stream with a damaged body or a wrong Adler-32 without an
-    error: it can return the whole stream, or a shorter one, as good data. The standard
+    rapidgzip 0.16 decoded a zlib stream with a damaged body or a wrong Adler-32 without
+    an error: it could return the whole stream, or a shorter one, as good data. 0.17
+    checks each stream's own Adler-32, and this check stays behind it. The standard
     library raises on the same input, and an accelerator must not change whether a
     damaged source raises. This wrapper keeps an Adler-32 of the output from offset 0 up
     to a frontier, and when the frontier reaches the end compares it to the trailer (the
@@ -205,6 +213,12 @@ class _ZlibAdlerCheckStream(_EndCheckStream):
 
     The check runs on the call that reaches the end (ADR 0014: never from ``close()``),
     and a verdict once raised is raised again at every later end of data.
+
+    A read, and the read-through of a seek, take bytes from the decoder and then count
+    them. An interrupt (Ctrl-C) between the two is answered by taking the position from
+    the decoder (:meth:`_after_interrupt`) and reading the bytes that were not summed
+    again before the next read (:meth:`_cover_gap`), so the check still covers the
+    whole output.
     """
 
     readinto_passthrough = False
@@ -236,12 +250,38 @@ class _ZlibAdlerCheckStream(_EndCheckStream):
         self._sum = _OutputChecksum(zlib.adler32, 1)
         self._checked = False
         self._verdict: KeptError | None = None
+        # An interrupt stopped a call and the decoder could not say where it stood
+        # (``_after_interrupt``). A seek that the decoder serves places it again.
+        self._position_lost: KeptError | None = None
+
+    @override
+    def read(self, size: int | None = -1, /) -> bytes:
+        self._checkClosed()
+        if self._position_lost is not None and size != 0:
+            # Before the read to the end notes where it starts: on a failure it seeks
+            # back there, and that seek would place the decoder at a position nobody
+            # knows to be the caller's, and end the refusal without a seek of theirs.
+            self._position_lost.raise_again()
+        return super().read(size)
 
     @override
     def _read(self, size: int, /) -> bytes:
         self._checkClosed()
         if size == 0:
             return b""
+        if self._position_lost is not None:
+            self._position_lost.raise_again()
+        try:
+            return self._read_counted(size)
+        except BaseException as e:
+            if is_interrupt(e):
+                self._after_interrupt(e)
+            raise
+
+    def _read_counted(self, size: int) -> bytes:
+        """:meth:`_read`, which follows the decoder if an interrupt stops this."""
+        if not self._checked and self._pos > self._sum.frontier:
+            self._cover_gap()
         start = self._pos
         data = self._inner.read(size)
         if data:
@@ -283,11 +323,16 @@ class _ZlibAdlerCheckStream(_EndCheckStream):
         if whence == io.SEEK_CUR:
             # Absolute before any read-through moves the position it is relative to.
             offset, whence = self._pos + offset, io.SEEK_SET
-        if not self._checked:
-            if whence == io.SEEK_END:
-                self._read_through(None)
-            elif offset > self._sum.frontier:
-                self._read_through(offset)
+        try:
+            if not self._checked:
+                if whence == io.SEEK_END:
+                    self._read_through(None)
+                elif offset > self._sum.frontier:
+                    self._read_through(offset)
+        except BaseException as e:
+            if is_interrupt(e):
+                self._after_interrupt(e)
+            raise
         self._seek_inner(offset, whence)
         return self._pos
 
@@ -304,6 +349,69 @@ class _ZlibAdlerCheckStream(_EndCheckStream):
             # ``_pos``.
             with suppress(Exception):
                 self._pos = self._inner.tell()
+            raise
+        self._position_lost = None  # the decoder placed itself
+
+    def _after_interrupt(self, interrupt: BaseException) -> None:
+        """Stand where the decoder stands, after an interrupt (Ctrl-C) stopped a read
+        or the read-through of a seek. Not after a stop of the caller's own that a
+        callback raised and archivey carries (``is_interrupt``): a call raised that
+        one, so nothing was taken and left uncounted.
+
+        Each takes bytes from the decoder and then counts them (:meth:`_count`). An
+        interrupt between the two leaves ``_pos`` behind the decoder, and the next
+        read would return the decoder's bytes as the ones at ``_pos``. The bytes of
+        the stopped call are lost to the caller, as after any interrupt; the position
+        says where the next read starts. The Adler-32 is not lost: bytes that were
+        taken and not summed lie between the frontier and the position, and the next
+        read or seek reads them again first (:meth:`_cover_gap`, :meth:`seek`).
+        """
+        try:
+            self._pos = self._inner.tell()
+        except ArchiveyUsageError as refusal:
+            # The decoder refuses for a reason of its own (the interrupt stopped it
+            # part way): every read here raises that until a seek places it. Not for
+            # an interrupt of the caller's own, as below; the decoder goes on
+            # refusing by itself, and a stop that ``_cover_gap`` kept stays kept.
+            if lost_bytes_on_interrupt(interrupt):
+                self._position_lost = KeptError.of(refusal)
+        except Exception:  # noqa: BLE001 - whatever the reason, the position is unknown
+            # Not for an interrupt the caller's own source or callback raised
+            # (``lost_bytes_on_interrupt``): the layer it passed through raises it
+            # again on every later read, and a refusal here would hide it.
+            if lost_bytes_on_interrupt(interrupt):
+                self._lose_position()
+
+    def _lose_position(self) -> None:
+        self._position_lost = KeptError.of(
+            ArchiveyUsageError(
+                "Cannot read on in this stream: an interrupt stopped a read part "
+                "way, and the stream cannot say how many bytes that read took. Seek, "
+                "or open it again."
+            )
+        )
+
+    def _cover_gap(self) -> None:
+        """Sum the bytes between the frontier and the position, which an interrupted
+        call took from the decoder and did not count, and come back to the position.
+
+        Without this the frontier would stay behind for good: no later piece would
+        continue it, and the check at the end would judge a prefix of the output.
+        """
+        target = self._pos
+        try:
+            self._read_through(target)
+        except BaseException as exc:
+            # The layers above still count from ``target``.
+            with suppress(Exception):
+                self._seek_inner(target)
+            if self._pos != target:
+                if isinstance(exc, CallerStop) or from_callers_source(exc):
+                    # The caller's own stop: every later read raises it again, as
+                    # itself, until a seek places the decoder.
+                    self._position_lost = KeptError.of(exc)
+                else:
+                    self._lose_position()
             raise
 
     @override
@@ -458,7 +566,7 @@ class _ZlibAdlerCheckStream(_EndCheckStream):
         if produced != self._sum.frontier or adler != self._sum.value:
             raise StreamChecksumError(
                 "zlib stream is damaged: the data does not match its Adler-32 "
-                "(the rapidgzip accelerator does not check it)"
+                "(found by the check after the rapidgzip accelerator)"
             )
 
 

@@ -50,7 +50,7 @@ describes how it is done today and may change.
 | --- | --- |
 | **A seek inside the data decodes nothing. The next read does the work**, and raises what it meets on the way. `seek(0, SEEK_END)` has to find the size, so it may decode, and may raise | Libraries seek several times before they read. Paying for each seek would decode the same data again and again |
 | **`seek(member.size)` and then `read(1)` tells whether a member is complete and correct**: `b""` when it is, the error when it is not | It is a common way to test a file, and must not pass a cut one |
-| **The checksum survives seeks that skip nothing**: a seek back, a seek forward through data that has to be decoded anyway, and a seek to the end. A jump that skips bytes pauses it, and the length is still checked. A read from position 0 to the end always runs every check, unless an interrupt stops the check itself (section 3) | Code that moves around in a member still learns that it is damaged. After a jump the skipped bytes were not looked at, and `verified` says so |
+| **The checksum survives seeks that skip nothing**: a seek back, a seek forward through data that has to be decoded anyway, and a seek to the end. A jump that skips bytes pauses it, and the length is still checked. A read from position 0 to the end always runs every check | Code that moves around in a member still learns that it is damaged. After a jump the skipped bytes were not looked at, and `verified` says so |
 | The checksum covers the first pass over each byte. Bytes read again after a seek back are not checked again | Checking every pass would mean starting over from 0 |
 
 ### `open_stream()`
@@ -191,25 +191,37 @@ count. The verifier then asks where it stands, and refuses as above if it moved 
 cannot say. While a seek's read-through or a conclusion's restore is owed, the stream
 below is known to be elsewhere and the retry seeks it first, so nothing is asked.
 
-Two windows are left open. An interrupt that lands while the verifier hashes a piece, or
-while it gives its verdict at the end of a member, can leave the digest and the over-run
-check unrun for that pass: the flag that says a check ran is set before its verdict is
-raised. The retry then returns the data with no error, also when the member's CRC is
-wrong or its data runs past the declared size. `verified` does not say `DIGEST` after
-it, and a seek to 0 runs every check again.
+The verifier's own checks hold through an interrupt too. A flag that says a check
+ran stands only once that check's verdict was returned, or raised and kept: an
+interrupt during the end-of-member check puts the flags back, and the next read runs
+the check again and gives the verdict. The byte the check read past the declared size
+is kept for that retry, so the same byte is judged; an interrupt that landed inside
+that one read leaves it unknown, and every later read raises `ArchiveyUsageError`
+until a seek places the stream. While that byte is kept or unknown, the stream below
+stands past the caller, so `tell()` and a relative seek go by the verifier's own count
+and not by the stream below. An error or a stop of the caller's that ends that one read
+is not such an interrupt: the retry reads the byte again. An interrupt inside a
+digest's update leaves hashers that may hold a part of a piece, so no digest of that
+pass can be given: every later read raises `ArchiveyUsageError` until a seek to 0
+starts them again.
 
-A second one is in the end check of a zlib stream that rapidgzip decodes
-(`use_rapidgzip="on"`). That layer takes its bytes from the decoder and then counts
-them. An interrupt between the two leaves its position and its Adler-32 behind the
-decoder: the next read can return `b""` at the wrong position, or raise
-`StreamChecksumError` on sound data.
+The end check of a zlib stream that rapidgzip decodes (`use_rapidgzip="on"`) keeps a
+position and an Adler-32 of its own, and takes its bytes from the decoder before it
+counts them. After an interrupt it takes its position from the decoder, as the ratio
+check does. Bytes that were taken and not summed then lie between the sum's frontier
+and the position: the next read or seek reads them again before it goes on, so the
+check at the end still covers the whole output and judges it as it would have. If the
+decoder cannot say where it stands, every later read raises `ArchiveyUsageError`
+until a seek places the stream; a failed read to the end does not end that refusal.
 
 None of these refusals answers for a stop of the caller's own. An exception that the
 caller's `on_source_read` callback raises is kept by the layer it passed through and
 raised again by every later read, whatever its type: a `KeyboardInterrupt` raised there
 is that stop, not an interrupt that landed between two lines, so no read goes on past
 it and a refusal would hide it. The same holds for a member's open that such a stop
-ended.
+ended. The zlib end check follows the same rule: it does not take such a stop
+for an interrupt, and when the stop ended the reading of a gap it could not get back
+from, it keeps the stop and raises it again.
 
 **Decoders that nothing restarts** (LZX and LZH in this process, and rapidgzip's) refuse
 after an interrupt until the member is opened again, or a seek back restarts them.

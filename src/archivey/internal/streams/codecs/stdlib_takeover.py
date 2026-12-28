@@ -560,12 +560,23 @@ class _OutputChecksum:
 
     def __init__(self, fold: Callable[[memoryview, int], int], initial: int) -> None:
         self._fold = fold
-        self.value = initial
-        self.frontier = 0
+        # The value and the frontier it covers, kept as one object: an interrupt
+        # between two stores would leave a value that covers more than its frontier
+        # says, and the piece would be folded in twice when it is read again.
+        self._covered = (initial, 0)
+
+    @property
+    def value(self) -> int:
+        return self._covered[0]
+
+    @property
+    def frontier(self) -> int:
+        return self._covered[1]
 
     def feed(self, pos: int, data: bytes) -> None:
         """Fold in ``data``, the output at ``pos``, if it reaches past the frontier."""
+        value, frontier = self._covered
         end = pos + len(data)
-        if pos <= self.frontier < end:
-            self.value = self._fold(memoryview(data)[self.frontier - pos :], self.value)
-            self.frontier = end
+        if pos <= frontier < end:
+            value = self._fold(memoryview(data)[frontier - pos :], value)
+            self._covered = (value, end)
