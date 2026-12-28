@@ -4363,8 +4363,13 @@ class _ForwardSlice(ReadOnlyIOStream):
         whole = size is None or size < 0
         held = kept.data
         if held and not whole and size <= len(held):
-            kept.data = held[size:]
-            return held[:size]
+            # As in ``read_keeping``: an interrupt between the two loses nothing.
+            try:
+                kept.data = held[size:]
+                return held[:size]
+            except BaseException:
+                kept.data = held
+                raise
         left = self._length - self._done
         want = left if whole else min(size - len(held), left)
         # The kept bytes stay kept until this read has its data: ``_give_back`` adds

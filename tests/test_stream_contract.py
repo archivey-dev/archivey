@@ -2182,6 +2182,54 @@ def test_an_interrupt_on_any_line_of_a_keeping_read_loses_nothing(
     assert line > 3
 
 
+def test_an_interrupt_in_a_tar_read_the_kept_bytes_fill_loses_nothing() -> None:
+    """The same for the TAR member stream's own copy of that path. Fails when it takes
+    the bytes out of the kept ones with no ``try`` around the return."""
+    import sys
+    from types import SimpleNamespace
+
+    from archivey.internal.backends.tar.parser import _ForwardSlice
+
+    if sys.implementation.name != "cpython":
+        pytest.skip("the line trace needs CPython")
+    code = _ForwardSlice.read.__code__
+
+    def interrupted_at(line: int) -> bool:
+        walker = SimpleNamespace(_stream_pos=6, _raise_lost_position=lambda: None)
+        stream = _ForwardSlice(cast("Any", walker), 0, 6)
+        stream._done = 6
+        stream._kept.data = b"abcdef"
+        ran = 0
+
+        def trace(frame: Any, event: str, _arg: object) -> Any:
+            nonlocal ran
+            if frame.f_code is not code:
+                return None
+            if event == "line":
+                ran += 1
+                if ran == line:
+                    raise KeyboardInterrupt
+            return trace
+
+        got = b""
+        before = sys.gettrace()
+        sys.settrace(trace)
+        try:
+            got = stream.read(4)
+        except KeyboardInterrupt:
+            pass
+        finally:
+            sys.settrace(before)
+        assert stream.tell() == len(got), line
+        assert got + stream.read(6 - len(got)) == b"abcdef", line
+        return ran >= line
+
+    line = 1
+    while interrupted_at(line):
+        line += 1
+    assert line > 3
+
+
 def test_an_interrupted_leave_takes_one_entry_of_a_scope_entered_twice() -> None:
     """Ctrl-C after ``leave_scope`` removed its entry does not make the retry remove
     a second one: a scope a callback entered again has an outer call's entry too."""
