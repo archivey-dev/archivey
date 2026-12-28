@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import io
 import os
+import struct
 import zipfile
 
 import pytest
@@ -45,7 +46,9 @@ def _flip(data: bytes, offset: int) -> bytes:
 
 
 def _without_directory(data: bytes) -> bytes:
-    return data[: data.index(b"PK\x01\x02")]
+    # From the end record: random contents can hold any signature.
+    (start,) = struct.unpack_from("<I", data, len(data) - 6)
+    return data[:start]
 
 
 def _pass(
@@ -66,6 +69,14 @@ def _pass(
         except ArchiveyError as exc:
             error = exc
     return seen, error
+
+
+def test_the_directory_is_cut_where_it_starts() -> None:
+    """Not at its signature inside a member's data, which 4 MiB of random bytes hold
+    about once in 1000 runs."""
+    content = b"ab" + b"PK\x01\x02" + b"cd"
+    data, _ = _build([content], zipfile.ZIP_STORED)
+    assert _without_directory(data).endswith(content)
 
 
 @pytest.mark.parametrize("method", [zipfile.ZIP_STORED, zipfile.ZIP_DEFLATED])
