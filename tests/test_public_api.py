@@ -606,9 +606,10 @@ def test_every_public_name_is_on_the_api_page() -> None:
 
 def test_exception_missing_from_the_root_names_its_module() -> None:
     """Only the common exceptions are at the root; the error says where the rest are."""
-    assert "ReadError" not in archivey.__all__
+    missing = "ReadError"
+    assert missing not in archivey.__all__
     with pytest.raises(AttributeError, match=r"it is archivey\.exceptions\.ReadError"):
-        archivey.ReadError  # type: ignore[attr-defined]  # noqa: B018
+        getattr(archivey, missing)
     # A name that is in the module but is no public exception gets no pointer.
     for name in ("NoSuchError", "StrEnum", "_UsageTypeError", "StreamChecksumError"):
         with pytest.raises(AttributeError) as exc_info:
