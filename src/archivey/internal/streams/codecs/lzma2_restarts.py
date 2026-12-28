@@ -56,6 +56,8 @@ class _Walk:
     count: int = 0  # Points kept.
     # No later chunk is looked at: the chain ended or broke, or a cap was reached.
     done: bool = False
+    # It ended in its end byte, at ``compressed``.
+    ended: bool = False
 
 
 class Lzma2Restarts:
@@ -103,6 +105,28 @@ class Lzma2Restarts:
         return self._points[index - 1] if index else None
 
 
+def lzma2_segments(
+    source: BinaryIO, packed_size: int, size: int
+) -> list[tuple[int, int, int, int]] | None:
+    """The stream cut at its restarts, or ``None`` when it is not one whole chain.
+
+    Each segment is ``(compressed start, compressed end, decoded start, decoded end)``.
+    The chain must end at ``packed_size`` and hold ``size`` decoded bytes; the last
+    segment includes the end byte, and the others need one added.
+    """
+    # Past ``size``, so that the walk meets the end byte.
+    walk, points = _walk_on(_Walk(_START), source, size)
+    if (
+        not walk.ended
+        or walk.compressed + 1 != packed_size
+        or walk.decompressed != size
+    ):
+        return None
+    starts = [(p.compressed_offset, p.decompressed_offset) for p in (_START, *points)]
+    ends = [*starts[1:], (packed_size, size)]
+    return [(c, ce, d, de) for (c, d), (ce, de) in zip(starts, ends, strict=True)]
+
+
 def _walk_on(
     walk: _Walk, source: BinaryIO, target: int
 ) -> tuple[_Walk, list[SeekPoint]]:
@@ -111,7 +135,7 @@ def _walk_on(
     last = walk.last
     compressed, decompressed = walk.compressed, walk.decompressed
     chunks = walk.chunks
-    done = False
+    done = ended = False
     while decompressed <= target:
         if chunks > _CHUNK_SLACK + compressed // _PACKED_PER_CHUNK:
             done = True
@@ -129,6 +153,7 @@ def _walk_on(
         else:
             # The end byte, no chunk header, or the end of the source.
             done = True
+            ended = header[:1] == b"\x00"
             break
         if (
             control == 1 or control >= 0xE0
@@ -142,4 +167,5 @@ def _walk_on(
         decompressed += unpacked
         chunks += 1
     count = walk.count + len(points)
-    return _Walk(last, compressed, decompressed, chunks, count, done), points
+    walk = _Walk(last, compressed, decompressed, chunks, count, done, ended)
+    return walk, points

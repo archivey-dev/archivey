@@ -521,7 +521,7 @@ _TRIMMED_TAIL = re.compile(r"(?<=[^./\\ ])[. ]+(?=[/\\]|$)")
 def trimmed_as_win32(name: str) -> str:
     """``name`` as Win32 writes it: a trailing dot or space dropped from each segment
     that has other characters (``notes. `` is written as ``notes``). A segment of
-    only dots and spaces keeps its spelling, as ``_physical_key`` does."""
+    only dots and spaces keeps its spelling, as ``RunPaths.physical_key`` does."""
     if not name.endswith((".", " ")) and not re.search(r"[. ][/\\]", name):
         return name
     return _TRIMMED_TAIL.sub("", name)
@@ -1418,8 +1418,8 @@ def collision_key(name: str, policy: ExtractionPolicy) -> str:
     ``STANDARD`` keeps it, and without this the second member would silently replace the
     first on Windows and land beside it elsewhere. A segment with nothing else left keeps
     its spelling: ``.``, ``..``, and a segment of only dots and spaces, which
-    ``apply_name_policy`` refuses under both policies but which reaches ``_physical_key``
-    under ``TRUSTED`` (it keys as ``STANDARD``).
+    ``apply_name_policy`` refuses under both policies but which reaches
+    ``RunPaths.physical_key`` under ``TRUSTED`` (it keys as ``STANDARD``).
     """
     if policy is ExtractionPolicy.TRUSTED:
         if _BACKSLASH_SEPARATES:

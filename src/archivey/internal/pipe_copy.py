@@ -1,6 +1,7 @@
 """The temporary copy behind ``open_pipe(allow_temp_copy=True)``.
 
-A format whose reader must seek (ZIP, RAR, 7z, ISO) cannot be read from a pipe. When the
+A format whose reader must seek (RAR, 7z, ISO) cannot be read from a pipe, and a ZIP can
+only with fields that are unknown until its end. When the
 caller allows it, :func:`copy_to_temporary_file` writes the rest of the pipe to a file,
 and the open goes on over that file as over any path.
 """
@@ -55,8 +56,8 @@ def copy_to_temporary_file(
 
     Raises ``ResourceLimitError``, with nothing left on disk, when the archive is larger
     than ``limits.max_bytes``. An error of the source's own is raised as it is.
-    ``streams_if_named`` says that ``format`` needs no copy when the caller names it, and
-    the refusal then says so.
+    ``streams_if_named`` says that ``format`` needs no copy when the caller names it,
+    and the refusal then says so.
     """
     remedy = (
         "Raise the limit (None removes it), or save the archive to a file and "

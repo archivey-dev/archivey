@@ -34,6 +34,7 @@ from `src/`.
 - Bytes after the end record and its comment are reported as `ARCHIVE_TRAILING_DATA`.
 - The outcome no longer depends on the Python version.
 - Later stages of the change read a ZIP from a pipe and replaced ADR 0010's refusal for
-  ZIP. 0.8.0 took that out again, so a non-seekable source is refused
-  ([ADR 0010](0010-no-silent-buffer-nonseekable.md), update of 2026-12-26).
+  ZIP. 0.8.0 replaced that reader with a smaller one, whose members raise for what only
+  the directory says ([ADR 0010](0010-no-silent-buffer-nonseekable.md), update of
+  2026-12-27).
 - Multi-disk sets stay refused; the 7-Zip `-v` join from 0006's amendment is unchanged.

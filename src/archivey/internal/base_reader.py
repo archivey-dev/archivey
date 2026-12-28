@@ -111,7 +111,11 @@ from archivey.internal.pe_resources import ProgramResources
 if TYPE_CHECKING:
     from archivey.config import PasswordInput
     from archivey.diagnostics import OnDiagnostic
-    from archivey.internal.bomb_tracker import DecodeRatioGuard, ReadRatioTally
+    from archivey.internal.bomb_tracker import (
+        DecodeRatioGuard,
+        MemberRatioCheck,
+        ReadRatioTally,
+    )
     from archivey.internal.config import StreamConfig
     from archivey.internal.password import _PasswordCandidates
     from archivey.internal.registry import ContentProbe
@@ -124,6 +128,7 @@ from archivey.config import (
     DecoderLimits,
     ExtractionLimits,
     PartialDataRecovery,
+    ProcessIsolation,
     SalvageLimits,
 )
 from archivey.cost import CostReceipt
@@ -164,6 +169,7 @@ from archivey.internal.arg_checks import (
     check_path_not_empty,
     describe_value,
 )
+from archivey.internal.cpus import usable_cpus
 from archivey.internal.diagnostic_contexts import (
     DigestContext,
     DirectoryDataContext,
@@ -627,9 +633,8 @@ def _data_owner(member: ArchiveMember) -> ArchiveMember:
     """The member whose data a read of ``member`` decodes, for the per-member ratio:
     a RAR file copy's source (a copy is a ``FILE``, so the link follow does not reach
     it, and it stores no data of its own), else ``member``."""
-    copied = member.link_target_member
-    if copied is not None and member.extra.get(EXTRA_IS_FILE_COPY):
-        return copied
+    if member.extra.get(EXTRA_IS_FILE_COPY) and member.link_target_member is not None:
+        return member.link_target_member
     return member
 
 
@@ -844,12 +849,16 @@ class ReadBackend(ABC):
     # The ``UnsupportedFeatureError`` text when ``READ_IMPLEMENTED`` is false.
     UNSUPPORTED_MESSAGE: str | None = None
     # Whether open_pipe() may open a NON-SEEKABLE source: true for a format read front
-    # to back in one pass (TAR, CPIO, the single-file codecs), false for the others
-    # (ZIP, RAR, 7z, ISO). Each backend with it false says why in NON_SEEKABLE_REASON.
+    # to back in one pass (TAR, CPIO, the single-file codecs, ZIP), false for the others
+    # (RAR, 7z, ISO). Each backend with it false says why in NON_SEEKABLE_REASON.
     # Random access (streaming=False) always requires a seekable source (repeatable
     # open()/read() cannot be honored over one forward pass, and the library never
     # implicitly buffers), so that side needs no per-backend flag.
     SUPPORTS_STREAMING_NON_SEEKABLE: bool = False
+    # Whether a member read from a pipe has all its fields when the pass hands it out.
+    # False for ZIP, whose index comes last: open_pipe(allow_temp_copy=True) then makes
+    # the copy, and an archive inside another is not read.
+    PIPE_MEMBERS_COMPLETE: bool = True
     # Why a format with the flag above False cannot come from a non-seekable source,
     # as a clause for open_archive()'s StreamNotSeekableError. A backend whose reason
     # differs from this default says its own (7z: its index is at the end).
@@ -1124,6 +1133,8 @@ class BaseArchiveReader(ArchiveReader):
     # (ZIP, 7z, RAR 4)? Such a link is ``_link_target_unread`` until that read.
     # Elsewhere the target is set while the member is typed, so nothing is left to read.
     _LINK_TARGETS_IN_DATA: bool = False
+    #: Whether the reader's passes use :meth:`_decode_ahead_threads`.
+    _DECODES_AHEAD: bool = False
     # How deep inside other archives this reader reads (``ReaderContext.open_nested``):
     # 0 for the archive the caller opened. Above 0, the outer listing checks the names.
     _nested_depth: int = 0
@@ -1985,6 +1996,61 @@ class BaseArchiveReader(ArchiveReader):
             after_members=_raise_report_error,
         )
 
+    def _decode_ahead_threads(self) -> int:
+        """How many threads this pass may decode ahead on; 0 for none.
+
+        ``config.decode_threads``, unless reading ahead costs something: a source whose
+        seeks do (it reads several places in turn), or one of unknown size, whose bytes
+        read so far are the ratio guard's denominator (:meth:`_live_consumed`). A
+        pass over an archive inside another one is left alone too, since the outer
+        one's decode is the slow part, and so is one whose decoders run in a child.
+        """
+        config = self._config
+        source = self._source
+        threads = config.decode_threads
+        if threads == "auto":
+            threads = usable_cpus()
+        if (
+            threads < 2
+            or config.process_isolation is ProcessIsolation.NATIVE_DECODERS
+            or source is None
+            or not source.seekable()
+            or source.seek_is_expensive
+            or self._nest_outer is not None
+            or self._live_consumed() is not None
+        ):
+            return 0
+        return threads
+
+    def _pass_listing(self) -> Sequence[ArchiveMember]:
+        """The members a random-access data pass will yield, listed now."""
+        return self._materialize_members().report.members
+
+    def _ask_ahead(
+        self, selector: Callable[[ArchiveMember], bool]
+    ) -> CollectionSelector | None:
+        """The caller's predicate asked about every member now, once each and in archive
+        order, so that no thread decodes a member the pass leaves out. ``None`` when
+        nothing is decoded ahead, or the members are not listed yet: the pass then asks
+        as each member comes. It does so too if a link's target is unread: its data,
+        which the pass reads, can show that it is a file, and the predicate must see
+        what the pass yields.
+        """
+        if (
+            not self._DECODES_AHEAD
+            or self._streaming
+            or self._pass_reads_through_walk()
+            or not self._decode_ahead_threads()
+        ):
+            return None
+        listing = self._pass_listing()
+        if any(m._link_target_unread for m in listing):
+            return None
+        return CollectionSelector(
+            [member for member in listing if selector(member)],
+            record=False,
+        )
+
     def _pass_member_stream(
         self,
         member: ArchiveMember,
@@ -2292,21 +2358,42 @@ class BaseArchiveReader(ArchiveReader):
             return
         if stream is None:
             return
+        check = self._member_ratio_check(member, counted_as=counted_as)
+        assert check is not None
+        stream._hold_ratio(check)
+
+    def _member_ratio_check(
+        self, member: ArchiveMember, *, counted_as: ArchiveMember
+    ) -> MemberRatioCheck | None:
+        """The guard :meth:`_hold_to_ratio` puts on a read of ``member``'s data, or
+        ``None`` with no ratio set."""
+        limits = self._ratio_limits()
+        if limits.max_ratio is None:
+            return None
         # Imported here, as in ``_open_outer_codec_stream``.
         from archivey.internal.bomb_tracker import MemberRatioCheck
 
-        stream._hold_ratio(
-            MemberRatioCheck(
-                limits=limits,
-                member=member,
-                tally_key=key,
-                member_name=counted_as.name,
-                tally=tally,
-                static_size=self._trusted_source_size(),
-                consumed=self._live_consumed(),
-                nest=self._nest,
-            )
+        key = counted_as._member_id
+        assert key is not None, counted_as.name
+        return MemberRatioCheck(
+            limits=limits,
+            member=member,
+            tally_key=key,
+            member_name=counted_as.name,
+            tally=self._read_ratio_tally,
+            static_size=self._trusted_source_size(),
+            consumed=self._live_consumed(),
+            nest=self._nest,
+            stored_size=self._stored_size_so_far(member),
         )
+
+    def _stored_size_so_far(
+        self, member: ArchiveMember
+    ) -> Callable[[], tuple[int, bool]] | None:
+        """For a member whose compressed size comes after its data: a call that gives
+        the stored bytes its decoder has been given, and whether they are all of them.
+        ``None`` for a member that records its size, or has none to find."""
+        return None
 
     def _member_data_is_stream_bytes(self, member: ArchiveMember) -> bool:
         """Whether ``member``'s data is a run of the archive stream's own bytes, as a
@@ -3281,6 +3368,10 @@ class BaseArchiveReader(ArchiveReader):
             self._stamp_error_context(changed)
             raise changed from cause
 
+    def _mark_superseded(self) -> None:
+        """Stamp ``is_current`` over what the walk listed, once it has ended."""
+        _apply_last_entry_wins_is_current(self._listed)
+
     def _end_walk(self, error: CorruptionError | None) -> None:
         """Record that the walk ended, and stamp last-entry-wins once, over what it listed.
 
@@ -3290,7 +3381,7 @@ class BaseArchiveReader(ArchiveReader):
         prefix would read every shadowed duplicate as current.
         """
         # First: an interrupt here leaves the walk unfinished, to be started over.
-        _apply_last_entry_wins_is_current(self._listed)
+        self._mark_superseded()
         self._walk = None
         if error is not None:
             # Asked here, where the walk stopped: a later read can move the streams.
@@ -7108,6 +7199,15 @@ class BaseArchiveReader(ArchiveReader):
         try:
             if self._streaming:
                 self._enter_forward_pass("stream_members()")
+            if (
+                parent is None
+                and selector is not None
+                and not isinstance(selector, CollectionSelector)
+            ):
+                asked = self._ask_ahead(selector)
+                if asked is not None:
+                    checkpoint()  # The predicate may have closed the reader.
+                    selector, copies = asked, replace(copies, wanted=asked)
             source = self._iter_with_data(copies)
             source_closer = _closer_of(source)
             self._state.set_pass_closer(token, wind_down)

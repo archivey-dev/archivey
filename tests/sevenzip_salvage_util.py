@@ -192,6 +192,7 @@ def write_7z(
     stored: Collection[str] = (),
     odd_wiring: bool = False,
     alone: Collection[str] = (),
+    dict_sizes: list[int] | None = None,
 ) -> bytes:
     """A 7z of ``files``, LZMA2, laid out as 7-Zip lays it out. ``empty`` names
     empty files listed after them, and ``mtime`` gives every member that time.
@@ -200,7 +201,8 @@ def write_7z(
     The files in ``stored`` are not compressed; not with ``solid``. ``odd_wiring``
     gives each coder a second input and output, tied to each other, as no program
     writes; not with ``solid``. With ``solid``, the last files may be ``alone``, each
-    in a folder of its own."""
+    in a folder of its own. ``dict_sizes`` are what the folders
+    declare, one each."""
     empty = empty or []
     names = list(files)
     if solid:
@@ -216,8 +218,10 @@ def write_7z(
             packed.append(data)
         else:
             packed.append(lzma2_blocks(data, block_size or len(data) or 1))
-    coder = _coder(_LZMA2, _lzma2_props(_DICT))
-    coders = [_COPY if group[0] in stored else coder for group in groups]
+    coders = [
+        _COPY if group[0] in stored else _coder(_LZMA2, _lzma2_props(size))
+        for group, size in zip(groups, dict_sizes or [_DICT] * len(groups), strict=True)
+    ]
     # A folder lists one size per output.
     unpack_sizes = [sum(len(files[n]) for n in group) for group in groups]
     if odd_wiring:

@@ -12,7 +12,8 @@ outside `out/`, and an archive that expands far beyond its size is stopped. [Wha
 with unusual members](#what-each-policy-does-with-unusual-members) has the details.
 
 To extract from a pipe, open it with `open_pipe`. Extraction reads each member once, in order,
-so it needs no other option.
+so it needs no other option. For a ZIP, and for formats that need to seek, pass
+[`allow_temp_copy=True`](reading.md#a-temporary-copy).
 
 Its `members` argument picks what to extract. It takes names,
 [`ArchiveMember`][archivey.ArchiveMember] objects from a listing, or a mix of both:
@@ -32,6 +33,9 @@ nothing is noted as the diagnostic `MEMBER_SELECTOR_UNMATCHED`, which logs a war
 with archivey.open_archive("download.zip") as archive:
     archive.extract_all("out/", members=lambda member: member.name.endswith(".txt"))
 ```
+
+archivey can call the function for every member before it extracts the first one, so decide only
+from the member it gets.
 
 `archivey.paths` builds such functions from wildcard patterns, with either of two sets of rules:
 

@@ -1,7 +1,7 @@
 """Detection parity for the refinements in the hint table: deb over ar, pkg over xar.
 
-The plugin plan (``openspec/changes/plugin-platform``, task 1.7) asks for each pair
-with a correct, a missing and a misleading suffix: ``detect_format()`` and
+The plugin plan (``openspec/changes/archive/2026-12-26-plugin-platform``, task 1.7) asks
+for each pair with a correct, a missing and a misleading suffix: ``detect_format()`` and
 ``open_archive()`` agree, a forward-only source gives the same answer or a refusal,
 and detection stays inside its read budget. deb's refinement is a longer signature,
 so it holds whatever order the table lists deb and ar in.

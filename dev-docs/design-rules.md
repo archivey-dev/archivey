@@ -615,8 +615,9 @@ fields that are often junk do not decide the type on their own.
    not a member by its type, and `stream_members()` yields a stream for exactly the
    directories `open()` reads. Where a forward-only reader cannot know in time, the
    exception is written here and in the format's page, and its message or docs say so.
-   None stands today: both were about a ZIP read from a pipe, which 0.8.0 refuses
-   (maintainer, 2026-12-26).
+   One stands: a ZIP read from a pipe yields a stream for every entry whose name does
+   not end in `/`, a link's included, and its `type` raises until the directory has
+   been read (maintainer, 2026-12-27).
 
 Ruled 2026-10-10 as "type comes from structure; data decides when structure is silent".
 Applied by PR 730 (special-mode entries, every format), PR 731 (directory data in ZIP
@@ -705,7 +706,8 @@ complete when yielded needs no fixing later. Reopen if a seekable source where t
 read is expensive (a remote object) turns out to matter more than complete members.
 Until 0.8.0 a field, `member_state_final`, said on the member that archivey could still
 update it (davi, 2026-10-10 and 2026-12-12). It was removed with the ZIP pipe reader
-(davi, 2026-12-26): only that reader changed a member's name or type after yielding it.
+(davi, 2026-12-26): only that reader changed a member's type after yielding it. The
+reader that replaced it raises for what it does not know yet (davi, 2026-12-27).
 What is left is visible without it: `is_current` settles when a pass ends, an unread
 `size` or `link_target` is `None`, and a listing cut by damage has
 `members_report().error`. Reopen if a format turns up whose members change in another
@@ -970,6 +972,9 @@ ships and the rule becomes semver's major-version rule.
   parent (ADR 0012).
 - Niche names live in a public submodule, not at the package root (`archivey.terminal`,
   `archivey.detection_cost`).
+- The names of a format that a separate package reads (its format constant, `*Extra`
+  keys and options) live in that package, as an outside plugin's do, and not in
+  `archivey.types`.
 - `__all__` grows one export at a time, with the reason in the PR.
 - The CLI uses only public API, apart from what `tests/test_cli_uses_public_api.py`
   allowlists with a stated reason. What the CLI needs becomes public, which is how `dry_run=`
@@ -987,10 +992,13 @@ the docs catch most (`ArchiveyError`, `ArchiveyUsageError`, `FormatDetectionErro
 `CorruptionError`, `TruncatedError`, `EncryptionError`, `ResourceLimitError`,
 `UnsupportedFeatureError`, `PackageNotInstalledError`). Chosen
 over keeping only the two base errors at the root (23 names) and over keeping all 21
-(43 names). `tests/test_root_tiers.py` pins the list. In 0.8.0 the 40 context classes
-left `archivey.diagnostics` for one public `DiagnosticContext`: nobody needs the class
-to read a diagnostic, and they were a fifth of the API listing. The 14 that a format
-package creates are in `archivey.formats` (2026-12-27).
+(43 names). `tests/test_root_tiers.py` pins the list. A packaged format's names live in
+its package (maintainer, 2026-12-25: "shouldn't all the objects and keys for the package
+formats be defined in the packages themselves? we should make them work like third party
+packages will"; PR 2383). In 0.8.0 the 40 context classes left `archivey.diagnostics`
+for one public `DiagnosticContext`: nobody needs the class to read a diagnostic, and
+they were a fifth of the API listing. The 14 that a format package creates are in
+`archivey.formats` (2026-12-27).
 
 ### DR-14. One obvious way, and one mechanism per job
 

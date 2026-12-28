@@ -328,6 +328,14 @@ def arj_seeds() -> list[bytes]:
     return tiny + [path.read_bytes() for path in sorted(folder.glob("*.arj"))]
 
 
+def zoo_seeds() -> list[bytes]:
+    """Tiny blobs and the archives in tests/fixtures/external/zoo_210: stored, LZW and
+    LZH members, generations, deleted members and comments."""
+    tiny = [b"", b"ZOO 2.10 Archive.\x1a\0\0\xdc\xa7\xc4\xfd"]
+    folder = _REPO_ROOT / "tests" / "fixtures" / "external" / "zoo_210"
+    return tiny + [path.read_bytes() for path in sorted(folder.glob("*.zoo"))]
+
+
 def _fixture_seeds(folder: str, pattern: str) -> list[bytes]:
     """The fixtures in tests/fixtures/<folder>, plain and gzip-compressed."""
     paths = sorted((_REPO_ROOT / "tests" / "fixtures" / folder).glob(pattern))

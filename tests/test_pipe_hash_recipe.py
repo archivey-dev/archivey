@@ -12,6 +12,7 @@ import io
 import re
 import sys
 import tarfile
+import zipfile
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -77,6 +78,22 @@ def test_prints_the_current_files(
         f"{hashlib.sha256(b'b').hexdigest()} b.txt",
         f"{hashlib.sha256(b'new').hexdigest()} a.txt",
     ]
+
+
+def test_a_zip_prints_its_files_and_not_its_links(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w") as zf:
+        zf.writestr("a.txt", b"a")
+        link = zipfile.ZipInfo("link")
+        link.create_system = 3
+        link.external_attr = 0o120777 << 16
+        zf.writestr(link, b"a.txt")
+    _run(monkeypatch, buf.getvalue())
+
+    lines = capsys.readouterr().out.splitlines()
+    assert lines == [f"{hashlib.sha256(b'a').hexdigest()} a.txt"]
 
 
 def test_a_cut_archive_raises_instead_of_printing_a_partial_list(

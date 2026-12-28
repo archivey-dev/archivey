@@ -27,11 +27,7 @@ from archivey import (
 )
 from archivey.config import ExtractionLimits
 from archivey.diagnostics import DiagnosticCode, DiagnosticPolicy
-from archivey.exceptions import (
-    DiagnosticRaisedError,
-    LinkTargetNotFoundError,
-    StreamNotSeekableError,
-)
+from archivey.exceptions import DiagnosticRaisedError, LinkTargetNotFoundError
 from archivey.internal.writing import disk
 from archivey.internal.writing.destination import _same_entry
 from archivey.writing import ArchiveWriter, create_archive
@@ -618,8 +614,8 @@ def test_zip_to_tar(tmp_path: Path) -> None:
     }
     with (
         path.open("rb") as raw,
-        pytest.raises(StreamNotSeekableError),
         archivey.open_pipe(raw) as reader,
+        pytest.raises(UnsupportedFeatureError, match="from a pipe"),
     ):
         _build("tar", lambda a: a.add_members(reader))
     with (

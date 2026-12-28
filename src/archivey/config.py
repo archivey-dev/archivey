@@ -124,9 +124,9 @@ class ProcessIsolation(Enum):
     A decoder in a child process whose process crashes raises
     :class:`~archivey.CorruptionError`; one killed from outside raises
     :class:`~archivey.exceptions.ResourceUnavailableError` (SIGKILL, most often the
-    out-of-memory killer) or :class:`~archivey.exceptions.ReadError`. Checksums and AES
-    decryption always run in the caller's process, and no setting bounds how long a
-    decoder takes.
+    out-of-memory killer) or :class:`~archivey.exceptions.ReadError`. Checksums, and AES
+    and ZipCrypto decryption, always run in the caller's process, and no setting bounds
+    how long a decoder takes.
     """
 
     KNOWN_CRASHES = "known_crashes"
@@ -148,9 +148,11 @@ class ProcessIsolation(Enum):
     under ``AUTO`` falls back to the standard library."""
     NATIVE_DECODERS = "native_decoders"
     """Every native decoder runs in a child process: zlib, bz2, lzma, zstd, lz4, brotli,
-    inflate64, pyppmd, libbzip3, rapidgzip and compress-utils, including the trial
-    decodes format detection runs. LZO without compress-utils decodes in Python, in the
-    caller's process.
+    inflate64, pyppmd, libbzip3, rapidgzip, compress-utils and archivey-speedups,
+    including the trial decodes format detection runs. archivey's own decoders written
+    in Python stay in the caller's process: the ones it uses where archivey-speedups is
+    not installed, too old or turned off, or where no child process can be started, and
+    always 7z's BCJ2.
 
     Each open decoder has a process of its own, and processes are reused for later
     decoders. Measured on one Linux machine
@@ -483,10 +485,10 @@ class ListingLimits:
 
     Some archives can only be listed by decoding them: a ``.tar.gz`` (or any
     compressed TAR or cpio) is one compressed stream, and its member
-    headers sit between the members' data, so listing it decodes all of it. A
-    streaming ZIP decodes the start of each compressed member it passes over (up to
-    about 4 KiB, in case the directory makes it a link), so it counts about 4 KiB a
-    member. A solid 7z decodes its folder up to the last symlink whose target it reads
+    headers sit between the members' data, so listing it decodes all of it. A ZIP read
+    from a pipe decodes each compressed member it passes over that records its size
+    after its data, since only the decoder shows where that data ends. A solid 7z
+    decodes its folder up to the last symlink whose target it reads
     (``read_link_targets``). That work happens on ``open_archive`` and the first
     listing call, before the caller has read anything, so this caps it. Each reader's
     listing counts from zero, and so does a walk started over after a failure; a reader
@@ -779,7 +781,9 @@ class DecoderLimits:
     it; in an extraction, :attr:`ExtractionLimits.max_extracted_bytes` still bounds the
     total.
     Lower it to stop such a bomb sooner; raise it for piped archives with longer blank
-    starts. A value below :attr:`ratio_activation_threshold` has no effect. It cannot be
+    starts. A member of a piped ZIP that records its compressed size after its data is
+    checked the same way until all of its data has been read.
+    A value below :attr:`ratio_activation_threshold` has no effect. It cannot be
     ``None``; set :attr:`max_ratio` to ``None`` to turn the ratio guard off.
     """
 
@@ -852,8 +856,9 @@ class SpoolLimits:
     from and ``unrar`` needs for an explicit list of volumes it would not find by name,
     are copied there when the system can make neither a symlink nor a hard link.
 
-    ``open_pipe(allow_temp_copy=True)`` copies a whole archive of any format that needs
-    to seek. ``unrar`` and ``unar`` then read a RAR from that copy, as from a path.
+    ``open_pipe(allow_temp_copy=True)`` copies a whole ZIP, or an archive of any format
+    that needs to seek. ``unrar`` and ``unar`` then read a RAR from that copy, as from a
+    path.
 
     Applied from the reader's open :attr:`ArchiveyConfig.spool_limits` for its lifetime.
     ``None`` on a field disables that guard. :attr:`UNLIMITED` disables it.
@@ -1272,7 +1277,7 @@ class ArchiveyConfig:
     fallback_encoding: str | None = None
     """Encoding for a member name that declares none and whose bytes are not valid
     UTF-8, in every format whose names can lack a declared encoding: ZIP, TAR, ISO,
-    RAR 1.5-4, CPIO, ar, RPM, makeself, SquashFS, CAB, XAR, LHA and ARJ.
+    RAR 1.5-4, CPIO, ar, RPM, makeself, SquashFS, CAB, XAR, LHA, ARJ and Zoo.
 
     A name whose bytes are valid UTF-8 is decoded as UTF-8 whatever this says, and a
     name whose archive declares its encoding (a ZIP name with the UTF-8 flag, a RAR5
@@ -1298,6 +1303,33 @@ class ArchiveyConfig:
     those names settle the code page, a name keeps the format's own fallback; the first
     folder's name often does. A guess can be wrong. Comments and user names are never
     guessed.
+    """
+
+    decode_threads: int | Literal["auto"] = 1
+    """How many threads decode a pass's data ahead of it. ``1``, the default, decodes
+    on the calling thread alone. ``"auto"`` is one for each CPU the process may run on;
+    a container's CPU quota is not seen, so give a number there.
+
+    With more, ``stream_members()``, ``extract_all()`` and ``verify_all()`` decode the
+    next independent parts of the archive while your code handles this one: large
+    deflated ZIP members, and the solid blocks of a 7z archive, with one large block
+    split at its restart points. The order, the bytes and the errors are the same, and
+    every callback still runs on the thread that reads the pass. A read of your file
+    that fails for a thread is made again, so an error that does not come back is not
+    raised. ``open()`` and ``read()`` do not use it.
+
+    It holds up to about 128 MiB of decoded data, and for each thread one more decoder
+    and about 2 MiB of compressed data; the threads' LZMA dictionaries together stay
+    within :attr:`DecoderLimits.max_decoder_memory`, with fewer threads if need be.
+    Members left out with ``members=`` are not decoded ahead: a predicate is then asked
+    about every member at the start of ``stream_members()``. In a 7z with links whose
+    targets are not read yet it is asked as each member comes, and a member it leaves
+    out may have been decoded already, as one skipped in the caller's loop may.
+
+    It is ignored for other data, for a pipe or another source that cannot seek or whose
+    size is unknown, for archives read from a remote file or from inside another
+    archive, with ``process_isolation=ProcessIsolation.NATIVE_DECODERS``, and for a ZIP
+    opened with ``seekable_members=True`` or ``use_rapidgzip=AcceleratorMode.ON``.
     """
 
     _on_diagnostic: OnDiagnostic | None = field(default=None, repr=False)
@@ -1340,6 +1372,7 @@ class ArchiveyConfig:
             salvage: SalvageLimits | None = ...,
             format_options: Sequence[object] = ...,
             fallback_encoding: str | None = ...,
+            decode_threads: int | Literal["auto"] = ...,
         ) -> None: ...
 
     def __post_init__(self) -> None:
@@ -1438,7 +1471,7 @@ def _check_guard_switches(config: ArchiveyConfig) -> None:
 
 
 def _check_scalar_fields(config: ArchiveyConfig) -> None:
-    """Check the two integer limits and the call's callback."""
+    """Check the integers and the call's callback."""
     check_limit(
         config.max_read_through,
         cls="ArchiveyConfig",
@@ -1452,6 +1485,19 @@ def _check_scalar_fields(config: ArchiveyConfig) -> None:
         allow_none=False,
     )
     check_callable(config._on_diagnostic, call="ArchiveyConfig(_on_diagnostic=…)")
+    threads = config.decode_threads
+    if isinstance(threads, str):
+        if threads != "auto":
+            raise _UsageValueError(
+                "ArchiveyConfig.decode_threads takes an int of at least 1 or 'auto', "
+                f"but got {threads!r}."
+            )
+        return
+    check_limit(
+        threads, cls="ArchiveyConfig", field_name="decode_threads", allow_none=False
+    )
+    if threads < 1:
+        raise _UsageValueError("ArchiveyConfig.decode_threads must be at least 1.")
 
 
 def _convert_enum_fields(config: ArchiveyConfig) -> None:

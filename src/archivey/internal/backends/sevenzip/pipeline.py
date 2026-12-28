@@ -1272,6 +1272,13 @@ def decode_whole(
     return data if len(data) == size else None
 
 
+def plain_lzma2_filters(folder: SevenZipFolder) -> list[dict]:
+    """liblzma's filter chain for an :func:`is_plain_lzma2` folder: LZMA2 alone."""
+    (stage,) = plan_folder(folder).stages
+    assert isinstance(stage, _LzmaChainStage)
+    return stage.filters
+
+
 def _declared_decoder_memory(chain: _Chain, sources: Sequence[BinaryIO]) -> list[int]:
     """The decoder memory each decoder of a chain declares, over every BCJ2 branch.
 
@@ -1314,6 +1321,24 @@ def _declared_decoder_memory(chain: _Chain, sources: Sequence[BinaryIO]) -> list
             except ValueError:
                 declared.append(0)
     return declared
+
+
+def folder_decoder_memory(folder: SevenZipFolder) -> int | None:
+    """What the decoders of ``folder`` count for in ``max_decoder_memory`` together.
+    ``None`` when the coder properties do not say: a zstd window is in the data."""
+
+    def reads_zstd(chain: _Chain) -> bool:
+        return any(
+            isinstance(stage, _CodecStage) and stage.codec is Codec.ZSTD
+            for stage in chain.stages
+        ) or (
+            isinstance(chain.source, _Bcj2Stage)
+            and any(reads_zstd(branch) for branch in chain.source.branches)
+        )
+
+    plan = plan_folder(folder)
+    # Only a zstd stage reads a source.
+    return None if reads_zstd(plan) else sum(_declared_decoder_memory(plan, ()))
 
 
 def _zstd_first_frame_window(source: BinaryIO) -> int | None:

@@ -16,25 +16,25 @@ RECORD_RUN = (
     f"import builtins\nbuiltins.__dict__.setdefault({RAN!r}, []).append(__name__)\n"
 )
 
-ZOO_MAGIC = b"ZOOP\0\1"
+ACE_MAGIC = b"ACEP\0\1"
 
-ZOO_MANIFEST = """
+ACE_MANIFEST = """
 api = "1.0"
 
 [[format]]
-name = "zoo"
-extensions = [".zoo"]
-signatures = [{ offset = 0, hex = "5a4f4f500001" }]
-handler = "zoo_plugin.reader:ZooHandler"
+name = "ace"
+extensions = [".ace"]
+signatures = [{ offset = 0, hex = "414345500001" }]
+handler = "ace_plugin.reader:AceHandler"
 """
 
-ZOO_READER = """
+ACE_READER = """
 from archivey.formats import IndexedFormatHandler, IndexedReader, Magic, MemberData
 from archivey.formats import MemberRecord
 from archivey.types import ArchiveFormat, ArchiveMember, MemberType
 
 
-class ZooReader(IndexedReader):
+class AceReader(IndexedReader):
     def __init__(self, source):
         self._source = source
 
@@ -46,27 +46,27 @@ class ZooReader(IndexedReader):
         return MemberData(self._source.view(locator, member.size))
 
 
-class ZooHandler(IndexedFormatHandler):
-    format = ArchiveFormat("zoo")
-    extensions = (".zoo",)
-    magic = (Magic(0, b"ZOOP\\0\\1"),)
+class AceHandler(IndexedFormatHandler):
+    format = ArchiveFormat("ace")
+    extensions = (".ace",)
+    magic = (Magic(0, b"ACEP\\0\\1"),)
 
     def open(self, source, context):
-        return ZooReader(source)
+        return AceReader(source)
 """
 
 
-def zoo_package(
-    manifest: str | None = ZOO_MANIFEST, more: Mapping[str, str] = {}
+def ace_package(
+    manifest: str | None = ACE_MANIFEST, more: Mapping[str, str] = {}
 ) -> dict[str, str]:
-    """The files of ``zoo_plugin``, which reads a file of :data:`ZOO_MAGIC` and data as an
+    """The files of ``ace_plugin``, which reads a file of :data:`ACE_MAGIC` and data as an
     archive of one member ``a``. ``more`` adds modules or replaces them."""
     files = {
-        "zoo_plugin/__init__.py": RECORD_RUN,
-        "zoo_plugin/reader.py": RECORD_RUN + ZOO_READER,
+        "ace_plugin/__init__.py": RECORD_RUN,
+        "ace_plugin/reader.py": RECORD_RUN + ACE_READER,
     }
     if manifest is not None:
-        files["zoo_plugin/archivey-manifest.toml"] = manifest
+        files["ace_plugin/archivey-manifest.toml"] = manifest
     return {**files, **{name: RECORD_RUN + text for name, text in more.items()}}
 
 

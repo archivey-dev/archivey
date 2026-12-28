@@ -423,6 +423,7 @@ def test_readonly_stream_resume_offset_inventory() -> None:
     import archivey.internal.source as source_mod
     import archivey.internal.streams.codecs.bcj2_filter as bcj2
     import archivey.internal.streams.streamtools.slice as slice_mod
+    from archivey import formats
     from archivey.internal import (
         bomb_tracker,
         detection,
@@ -445,6 +446,7 @@ def test_readonly_stream_resume_offset_inventory() -> None:
     from archivey.internal.backends.zip import (
         aes as zip_aes,
         passwords as zip_passwords,
+        pipe_reader as zip_pipe_reader,
         reader as zip_reader,
         zipcrypto,
     )
@@ -455,7 +457,9 @@ def test_readonly_stream_resume_offset_inventory() -> None:
         codecs,
         counting,
         crypto,
+        decode_ahead,
         decompressor_stream,
+        helper_streams,
         kept_ranges,
         readahead,
         respawn,
@@ -544,6 +548,11 @@ def test_readonly_stream_resume_offset_inventory() -> None:
         # Decrypt stages below the codec: compressed-side offsets, no table.
         zip_aes.WinZipAesDecryptStream,
         zipcrypto.ZipCryptoDecryptStream,
+        # A ZIP member read from a pipe: its stored bytes, and the check of its decoded
+        # data against sizes that come after it. Both only read forward.
+        zip_pipe_reader._EntryStream,
+        zip_pipe_reader._LateCheck,
+        zip_pipe_reader._Lent,
         # Translates errors between the reader's unverified-read watch and the
         # member's verifier; like the watch, nothing above it asks it for a resume
         # offset.
@@ -585,6 +594,16 @@ def test_readonly_stream_resume_offset_inventory() -> None:
         # A 7z pass's member stream, forward-only like the folder decode under it:
         # nothing seeks it, so nothing asks it for a resume offset.
         sevenzip_reader._ReadAheadStream,
+        # A pass's data decoded on other threads, forward-only.
+        decode_ahead.AheadStream,
+        # The plugin API's streams: the bases a plugin's own stream is made from,
+        # and the helpers' streams, over the plugin's data. A plugin decodes there,
+        # so no archivey codec below them keeps a table.
+        formats.ReadStream,
+        formats.WrapperStream,
+        helper_streams.DecoderStream,
+        helper_streams.PrefixedStream,
+        helper_streams.ReadAtStream,
         # A pass's stream for a small member: forward-only, and once it needs a
         # decoder it holds the ordinary stream's state.
         small_member_stream.SmallMemberStream,
@@ -717,7 +736,12 @@ def test_delegating_stream_close_inventory() -> None:
         reader as zip_reader,
     )
     from archivey.internal.external import cli, unar
-    from archivey.internal.streams import codecs, counting, kept_ranges, readahead
+    from archivey.internal.streams import (
+        codecs,
+        counting,
+        kept_ranges,
+        readahead,
+    )
     from archivey.internal.streams.streamtools import (
         fullcount,
         locked,
