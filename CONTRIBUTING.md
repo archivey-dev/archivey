@@ -134,20 +134,20 @@ in the lint job instead; leg 3 passes `tests/`, as CI's core-only leg does. `-n 
 (pytest-xdist) runs the suite on every core; it is not in `addopts`, so a plain `uv run
 pytest tests/test_zip.py` stays one process.
 
-CI also matrixes supported **Python versions** (3.11–3.15 on Linux; 3.11/3.15 on
-macOS/Windows, plus an allowed-to-fail 3.16 prerelease leg). A pull request push runs a
-reduced set (Linux 3.11 and 3.15, one core-only leg, Windows 3.15, free-threaded 3.13t,
-the benchmark and plugin jobs); a stacked pull request, whose base is another pull
-request's branch, runs only lint, Linux 3.15, the benchmark job and the format packages,
-and gets no new run when its base becomes `main`. The merge queue runs lint, Linux 3.15,
-one core-only leg (3.11), Windows 3.15, macOS 3.15, free-threaded 3.13t (core-only) and
+CI also matrixes supported **Python versions** (3.11–3.15 on Linux, macOS and Windows,
+plus an allowed-to-fail 3.16 prerelease leg). A pull request push runs a reduced set
+(Linux 3.11 and 3.15, one core-only leg, Windows 3.15, free-threaded 3.13t, the
+benchmark and plugin jobs); a stacked pull request, whose base is another pull request's
+branch, runs only lint, Linux 3.15, the benchmark job and the format packages, and gets
+no new run when its base becomes `main`. The merge queue runs lint, Linux 3.15, one
+core-only leg (3.11), Windows 3.15, macOS 3.15, free-threaded 3.13t (core-only) and
 3.15t (with extras), PyPy, the benchmark job and the format packages, plus the
 minimum-versions leg when the change touches `pyproject.toml`, `uv.lock`,
 `.python-version` or `ci.yml`, and a failure there takes the pull request out of the
 queue. Linux 3.11 with every optional package runs on pull requests to `main` but not in
 the queue, so a stacked pull request first meets it in the daily run. Linux 3.12–3.14,
-macOS and Windows 3.11, 3.15 core-only, the 3.16 prerelease, 3.15t core-only and the
-distribution unar packages run only on the daily run and a dispatched run, so the
+macOS and Windows 3.11–3.14, 3.15 core-only, the 3.16 prerelease, 3.15t core-only and
+the distribution unar packages run only on the daily run and a dispatched run, so the
 release gate's dispatch is their last run before a release; Atheris runs nightly and in
 the release gates. `python-distributions.yml` runs the suite daily on python.org, Ubuntu
 22.04, Fedora and conda-forge Pythons, whose liblzma, zlib and bzip2 differ from the
