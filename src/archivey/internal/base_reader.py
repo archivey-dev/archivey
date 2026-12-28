@@ -61,7 +61,6 @@ from __future__ import annotations
 import contextlib
 import functools
 import io
-import logging
 import math
 import sys
 import threading
@@ -172,18 +171,13 @@ from archivey.internal.arg_checks import (
 from archivey.internal.cpus import usable_cpus
 from archivey.internal.diagnostic_contexts import (
     DigestContext,
-    DirectoryDataContext,
     EmptyArchiveContext,
     EncryptedVerificationContext,
-    MemberTimestampContext,
     NameDuplicateContext,
-    NameEncodingContext,
     ReaderDisagreementContext,
     SolidReopenContext,
-    SpecialFileDataContext,
     SymlinkTargetContext,
     UnconfirmedFormatContext,
-    raw_name_to_base64,
 )
 from archivey.internal.diagnostics_collector import (
     DiagnosticCollector,
@@ -213,6 +207,7 @@ from archivey.internal.measurement import (
     measurement_enabled,
 )
 from archivey.internal.member_pass import MemberPassImpl
+from archivey.internal.member_reports import MemberReports
 from archivey.internal.naming import (
     emit_link_target_controls,
     emit_member_name_controls,
@@ -301,7 +296,6 @@ from archivey.internal.streams.verification import (
     raise_member_level,
 )
 from archivey.internal.streams.verify import CustomDigests
-from archivey.internal.timestamps import TimestampIssue
 from archivey.internal.windows_reparse import (
     REPARSE_HEADER_BYTES,
     parse_reparse_data,
@@ -970,35 +964,6 @@ ProgramResources`). ``open_archive`` passes one to every backend with ``SFX_MAGI
         ...
 
 
-def special_file_has_data_report(
-    member: ArchiveMember,
-) -> tuple[DiagnosticCode, str, SpecialFileDataContext]:
-    """The ``MEMBER_SPECIAL_FILE_HAS_DATA`` report for a ``FILE`` whose stored type is
-    a device, FIFO or socket (``extra["special_file_type"]`` is set): its code, message
-    and context, without the archive name or member id."""
-    special = member.extra.get(EXTRA_SPECIAL_FILE_TYPE)
-    assert isinstance(special, str)
-    size = member.size
-    stored = "data" if size is None else f"{size} bytes"
-    # "unknown" stands for file-type bits no Unix type uses; the four named
-    # kinds read as nouns.
-    kind = (
-        "an unrecognized file type"
-        if special == "unknown"
-        else f"a {special.replace('_', ' ')}"
-    )
-    return (
-        DiagnosticCode.MEMBER_SPECIAL_FILE_HAS_DATA,
-        (
-            f"Member {quoted(member.name)} is listed as a file: the archive marks it "
-            f"as {kind} and stores {stored} for it."
-        ),
-        SpecialFileDataContext(
-            member_name=member.name, special_file_type=special, size=size
-        ),
-    )
-
-
 class ProviderAwareRLock:
     """A re-entrant lock whose wait first asks whether the caller is inside a password
     provider call its holder's thread runs (``ReaderState.refuse_wait_on_provider``).
@@ -1111,19 +1076,14 @@ class BaseArchiveReader(ArchiveReader):
       finalized on completion. A backend whose own pass walks a cached list (7z, solid
       RAR) iterates ``_listed_members()``, which does that in streaming and drains the
       shared walk in random access, so its members are the reader's own objects.
-    - Narrower hooks, each documented where it is defined: ``_translate_exception``
-      (map the backend library's errors), ``_ensure_link_target`` (read a symlink
-      target stored as member data, with ``_LINK_TARGETS_IN_DATA``),
-      ``_pass_reads_through_walk`` with ``_open_member_in_walk`` (a random-access
-      pass that reads data through the walk, as TAR's does),
-      ``_member_data_is_stream_bytes`` (ratio limits), ``_archive_comment`` and
-      ``_cost_receipt`` (answer without a pass over the index),
-      ``_prepare_link_target_reads``, ``_awaiting_spanning_checks``,
-      ``_validate_at_open`` and ``_check_extraction_dest``.
 
-    Everything else here (``_materialize_members``, ``_resolve_link``,
-    ``_open_with_link_follow``, ``_stamp_error_context``) is internal plumbing and is not
-    an extension point.
+    The narrower hooks, and everything else a backend may use, are in one checked
+    list. ``archivey.internal.backend_contract`` names every method a backend may
+    override (``HOOKS``) or call (``HELPERS``), the class flags it sets and the reader
+    state it reads, with a line on each; each one's contract is its docstring here.
+    ``tests/test_backend_contract.py`` fails a backend that uses a private name of this
+    class outside those lists. Everything not listed there is internal plumbing and is
+    not an extension point.
     """
 
     # Is the full member list available without reading member data (e.g. a central
@@ -1160,6 +1120,8 @@ class BaseArchiveReader(ArchiveReader):
         # The emits the listing makes, whenever it runs (``_listing_work``, a walk
         # step): ``verify_all()`` reports them whether or not the listing ran first.
         self._listing_scope = self._diagnostics_collector.new_scope()
+        # The findings a backend reports about a member while it types it.
+        self._reports = MemberReports(self._diagnostics_collector, archive_name)
         # A reader made while an outer reader reads its inner archive
         # (``ReaderContext.open_nested``) knows its depth from the start, so the checks
         # its open makes already skip what the outer listing checks.
@@ -2032,9 +1994,9 @@ class BaseArchiveReader(ArchiveReader):
         """The caller's predicate asked about every member now, once each and in archive
         order, so that no thread decodes a member the pass leaves out. ``None`` when
         nothing is decoded ahead, or the members are not listed yet: the pass then asks
-        as each member comes. It does so too if a link's target is unread: its data, which
-        the pass reads, can show that it is a file, and the predicate must see what the
-        pass yields.
+        as each member comes. It does so too if a link's target is unread: its data,
+        which the pass reads, can show that it is a file, and the predicate must see
+        what the pass yields.
         """
         if (
             not self._DECODES_AHEAD
@@ -4248,174 +4210,6 @@ class BaseArchiveReader(ArchiveReader):
             target_in_archive=False,
         )
 
-    # --- Member diagnostics that backends emit ----------------------------------------
-
-    def _emit_timestamp_invalid(
-        self,
-        member: ArchiveMember,
-        member_id: int,
-        issue: TimestampIssue,
-        *,
-        log: logging.Logger | None = logger,
-    ) -> None:
-        """Report one ``MEMBER_TIMESTAMP_INVALID`` finding, attached to ``member``.
-
-        ``member_id`` is the walk position, as for :meth:`_emit_link_target_unavailable`:
-        backends call this while typing the member. ``log=None`` uses the collector's
-        own logger.
-        """
-        self._diagnostics_collector.emit(
-            code=DiagnosticCode.MEMBER_TIMESTAMP_INVALID,
-            message=issue.message,
-            context=MemberTimestampContext(
-                archive_name=self._archive_name,
-                member_name=member.name,
-                member_id=member_id,
-                field=issue.field,
-                source=issue.source,
-                value_repr=issue.value_repr,
-            ),
-            member=member,
-            attach_to_member=True,
-            logger=log,
-        )
-
-    def _emit_directory_data_ignored(
-        self, member: ArchiveMember, member_id: int
-    ) -> None:
-        """Report one ``MEMBER_DATA_IGNORED`` finding, attached to ``member``.
-
-        ``member`` is a ``DIRECTORY`` whose header declares a non-zero size, or whose
-        body is larger than an empty one (a declared size of 0 over real bytes; the
-        backend decides what an empty body takes, since the Java ``jar`` tool deflates
-        one for every directory it writes). No format gives a directory entry content,
-        and every official tool creates the directory and drops the bytes silently;
-        archivey does the same on extraction but says so (DR-3). A declared size opens
-        through ``open()``, and gets a stream from ``stream_members()``, where the
-        backend can decode the body (RAR delivers stored data only); a declared size
-        of 0 has nothing to read in either.
-        """
-        assert member.size or member.compressed_size, (
-            "only a directory with a body is reported"
-        )
-        if member.size:
-            what = f"declares {member.size} bytes of data"
-            reach = "open() and stream_members() deliver them where they can be decoded"
-        else:
-            what = f"declares no data but stores a {member.compressed_size}-byte body"
-            reach = "a declared size of 0 leaves nothing to read"
-        self._diagnostics_collector.emit(
-            code=DiagnosticCode.MEMBER_DATA_IGNORED,
-            message=(
-                f"Directory {quoted(member.name)} {what}; extraction creates the "
-                f"directory and does not write them ({reach})."
-            ),
-            context=DirectoryDataContext(
-                archive_name=self._archive_name,
-                member_name=member.name,
-                member_id=member_id,
-                size=member.size or 0,
-                compressed_size=member.compressed_size,
-            ),
-            member=member,
-            attach_to_member=True,
-            logger=logger,
-        )
-
-    def _emit_special_file_has_data(
-        self, member: ArchiveMember, member_id: int | None
-    ) -> None:
-        """Report ``MEMBER_SPECIAL_FILE_HAS_DATA`` for a ``FILE`` whose stored type is a
-        device, FIFO or socket (``extra["special_file_type"]`` is set), attached to
-        ``member``. ``member_id`` is the walk position, as for
-        :meth:`_emit_timestamp_invalid`, or ``None`` when neither the caller nor the
-        member has one (a re-type in :meth:`_apply_reparse_data`)."""
-        code, message, context = special_file_has_data_report(member)
-        self._diagnostics_collector.emit(
-            code=code,
-            message=message,
-            context=replace(
-                context, archive_name=self._archive_name, member_id=member_id
-            ),
-            member=member,
-            attach_to_member=True,
-        )
-
-    def _emit_name_fallback_encoding(
-        self,
-        member: ArchiveMember,
-        member_id: int,
-        *,
-        codec: str,
-        format_label: str,
-        why: str = "is not valid UTF-8 and declares no encoding its bytes fit",
-    ) -> None:
-        """Report one ``MEMBER_NAME_FALLBACK_ENCODING`` finding, attached to ``member``:
-        its name declares no encoding usable for its bytes and is not valid UTF-8, so
-        ``codec`` (the caller's ``fallback_encoding``, a guess, the format's own
-        fallback, or ``"surrogateescape"``) decoded it, and a different fallback could
-        change it. ``why`` says why the name reached the fallback, for the message.
-        ``member_id`` is the walk position, as for :meth:`_emit_timestamp_invalid`.
-        """
-        how = (
-            "with surrogate escapes"
-            if codec == "surrogateescape"
-            else f"with the fallback encoding {codec!r}"
-        )
-        self._diagnostics_collector.emit(
-            code=DiagnosticCode.MEMBER_NAME_FALLBACK_ENCODING,
-            message=(
-                f"{format_label} member name {why}; decoded {how}, so a different "
-                f"fallback_encoding could change it: {quoted(member.name)}"
-            ),
-            context=NameEncodingContext(
-                archive_name=self._archive_name,
-                member_name=member.name,
-                member_id=member_id,
-                raw_name_base64=raw_name_to_base64(member.raw_name),
-                fallback_encoding=codec,
-            ),
-            member=member,
-            attach_to_member=True,
-            logger=logger,
-        )
-        member.name_encoding = codec
-        member._name_fallback_reported = True
-
-    def _emit_name_encoding_mismatch(
-        self,
-        member: ArchiveMember,
-        member_id: int,
-        *,
-        codec: str,
-        declared: str = "ZIP member name has its UTF-8 flag set",
-        how: str | None = None,
-    ) -> None:
-        """Report ``MEMBER_NAME_ENCODING_MISMATCH`` on ``member``: the archive declares
-        its name UTF-8 (by default, a set ZIP UTF-8 flag), its bytes are not valid
-        UTF-8, and ``codec`` decoded it. ``declared`` and ``how`` word the message;
-        ``how`` defaults to ZIP's decode as an unflagged name. ``member_id`` is the walk
-        position."""
-        if how is None:
-            how = f"decoded as an unflagged name with {codec!r}"
-        self._diagnostics_collector.emit(
-            code=DiagnosticCode.MEMBER_NAME_ENCODING_MISMATCH,
-            message=(
-                f"{declared}, but its bytes are not UTF-8; {how}: {quoted(member.name)}"
-            ),
-            context=NameEncodingContext(
-                archive_name=self._archive_name,
-                member_name=member.name,
-                member_id=member_id,
-                raw_name_base64=raw_name_to_base64(member.raw_name),
-                fallback_encoding=codec,
-                declared_encoding="utf-8",
-            ),
-            member=member,
-            attach_to_member=True,
-            logger=logger,
-        )
-
     def _watch_unverified_read(
         self,
         stream: BinaryIO,
@@ -4920,7 +4714,7 @@ class BaseArchiveReader(ArchiveReader):
                 # link provisionally, so the backend's own emit (gated on FILE while
                 # the member is typed) did not run. It is a data-bearing FILE from
                 # here, and every one of those reports the advisory with the key.
-                self._emit_special_file_has_data(
+                self._reports.special_file_has_data(
                     member,
                     member_id if member_id is not None else member._member_id,
                 )
@@ -6504,7 +6298,9 @@ class BaseArchiveReader(ArchiveReader):
         floor = limits.ratio_activation_threshold
         archive = self._trusted_source_size()
         if archive is None:
-            return -1, -1
+            # No size to compare with, so only the member's own rule applies: nothing
+            # counts the bytes read instead (:attr:`_reads_small_members_whole`).
+            return floor, math.inf
         return floor, max(floor, limits.max_ratio * archive)
 
     def _read_small_member(

@@ -2,14 +2,20 @@
 
 ## Supported Versions
 
-Security fixes go into the latest minor release line of `archivey` on PyPI (0.3.x, from
-the 0.3.0 release) and into `main`. A fix ships as a new patch release of that line.
+Security fixes go into the latest minor release line of `archivey` on PyPI and into
+`main`. A fix ships as a new patch release of that line. PyPI shows the [latest
+release](https://pypi.org/project/archivey/).
 
 | Version | Gets security fixes |
 | --- | --- |
-| Latest minor release (0.3.x) | Yes |
+| Latest minor release | Yes |
 | Older minor releases | No |
 | Pre-releases (`rc`, `a`, `b`) | Yes until the final release of that line is out, then no |
+
+The same goes for the packages in this repository that archivey installs or that install
+it: `archivey-cli`, `archivey-compressors`, `archivey-disk-images`, `archivey-dmg`,
+`archivey-legacy-formats`, `archivey-package-formats` and `archivey-speedups`. A format
+package from someone else is outside this policy: report a problem in it to its author.
 
 We do not backport fixes to older 0.x lines: the fix for an older line is to update to
 the latest release. When 1.0 is out, this policy will be looked at again.

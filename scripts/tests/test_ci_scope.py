@@ -521,10 +521,10 @@ def test_the_queue_runs_each_free_threaded_python_and_install_once() -> None:
 
 
 def test_the_daily_only_legs_run_on_the_daily_run_and_a_dispatch_only() -> None:
-    """`test-daily` (the Pythons between min and max, macOS and Windows on the min,
-    core-only on the max and the prerelease) and the distribution unar packages never
-    run on a pull request or in the merge queue, and the release gates still see it
-    because they dispatch ci.yml.
+    """`test-daily` (the Pythons between min and max, macOS and Windows on every one but
+    the max, core-only on the max and the prerelease) and the distribution unar packages
+    never run on a pull request or in the merge queue, and the release gates still see
+    them because they dispatch ci.yml.
     The gate does not wait on it: it would be skipped in every merge group anyway."""
     yaml = pytest.importorskip("yaml")
     jobs = yaml.safe_load(CI.read_text())["jobs"]
@@ -548,7 +548,13 @@ def test_the_daily_only_legs_run_on_the_daily_run_and_a_dispatch_only() -> None:
         ("ubuntu-latest", "3.13", "all"),
         ("ubuntu-latest", "3.14", "all"),
         ("macos-latest", "3.11", "all"),
+        ("macos-latest", "3.12", "all"),
+        ("macos-latest", "3.13", "all"),
+        ("macos-latest", "3.14", "all"),
         ("windows-latest", "3.11", "all"),
+        ("windows-latest", "3.12", "all"),
+        ("windows-latest", "3.13", "all"),
+        ("windows-latest", "3.14", "all"),
         ("ubuntu-latest", "3.15", "core-only"),
         ("ubuntu-latest", "3.16", "core-only"),
     }

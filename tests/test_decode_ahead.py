@@ -385,7 +385,9 @@ def test_a_folder_that_is_not_ahead_opens_as_without_threads(
 
     monkeypatch.setattr(sevenzip_reader, "open_folder_pipeline", spy)
     files = {"large": _content("large", 2 * _MIB), "small": b"x" * 4096}
-    assert {n: d for n, d, _ in _pass(write_7z(files), _THREADED)} == files
+    # Without a checksum, or the small one is read in one step.
+    data = write_7z(files, crcs=False)
+    assert {n: d for n, d, _ in _pass(data, _THREADED)} == files
     assert seekable == [True, False]
 
 
@@ -756,6 +758,92 @@ def test_a_large_dictionary_is_not_held_beside_the_threads_decoders(
                 assert got + stream.read() == alone
             else:
                 assert stream.read() == files[member.name]
+
+
+@pytest.mark.skipif(
+    not getattr(sys, "_is_gil_enabled", lambda: True)(),
+    reason="without the GIL an object can go some time after its last use",
+)
+def test_a_large_dictionary_of_a_small_file_is_not_held_beside_the_threads_decoders(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    decoders = _Decoders(monkeypatch)
+    monkeypatch.setattr(sevenzip_reader, "MIN_UNIT_SIZE", 100_000)
+    monkeypatch.setattr(lzma2_restarts, "MIN_RESTART_DISTANCE", 1)
+    # Units get part of their input, so that their decoders wait between two steps.
+    monkeypatch.setattr(decode_ahead, "_FEED", 20_000)
+    monkeypatch.setattr(decode_ahead, "_FEED_AHEAD", 40_000)
+    beside: list[bool] = []
+
+    def spy(name: str) -> None:
+        call = getattr(sevenzip_reader, name)
+
+        def checked(*args: object, **kwargs: object) -> object:
+            if entered == "small":
+                beside.append(not decoders.within(16 * _MIB))
+            return call(*args, **kwargs)
+
+        monkeypatch.setattr(sevenzip_reader, name, checked)
+
+    # Whichever way the small file is decoded: in one step, or by a pipeline.
+    spy("decode_whole")
+    spy("open_folder_pipeline")
+    entered = ""
+    files = {"ahead": _content("a", 900_000), "small": _content("s", 50_000)}
+    data = write_7z(files, block_size=100_000, dict_sizes=[6 * _MIB, 16 * _MIB])
+    config = ArchiveyConfig(
+        decode_threads=4, decoder_limits=DecoderLimits(max_decoder_memory=32 * _MIB)
+    )
+    with (
+        open_archive(io.BytesIO(data), config=config) as reader,
+        reader.stream_members() as members,
+    ):
+        for member, stream in members:
+            assert stream is not None
+            entered = member.name
+            if entered == "ahead":
+                while decoders.total() <= 16 * _MIB:
+                    assert stream.read(1000)
+            else:
+                assert stream.read() == files["small"]
+    assert beside == [False]
+
+
+def test_a_small_file_the_threads_decode_is_read_from_them(
+    ahead_reads: list[object],
+) -> None:
+    # As large as a file read in one step may be, and as small as a unit may be.
+    files = {f"m{i}": _content(f"m{i}", _MIB) for i in range(3)}
+    config = ArchiveyConfig(decode_threads=2)
+    assert {n: d for n, d, _ in _pass(write_7z(files), config, read_size=-1)} == files
+    assert _first_keys(ahead_reads) == {0, 1, 2}
+
+
+def test_small_files_read_in_one_step_do_not_stop_the_threads(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # The folder after "alone" waits for the pass to be past it, which the small file
+    # after it tells.
+    files = {
+        "first": _content("f", 2 * _MIB),
+        "alone": _content("a", 2 * _MIB),
+        "small": _content("s", 1000),
+        "last": _content("l", 2 * _MIB),
+    }
+    data = write_7z(files, dict_sizes=[_MIB, 16 * _MIB, _MIB, _MIB])
+    config = ArchiveyConfig(
+        decode_threads=2, decoder_limits=DecoderLimits(max_decoder_memory=17 * _MIB)
+    )
+    entered: list[int] = []
+    enter = sevenzip_reader._FoldersAhead.enter
+
+    def spy(self: sevenzip_reader._FoldersAhead, index: int) -> None:
+        entered.append(index)
+        enter(self, index)
+
+    monkeypatch.setattr(sevenzip_reader._FoldersAhead, "enter", spy)
+    assert {n: d for n, d, _ in _pass(data, config)} == files
+    assert entered == [0, 1, 2, 3]
 
 
 def test_a_step_of_a_skipped_unit_counts_as_a_decoder() -> None:

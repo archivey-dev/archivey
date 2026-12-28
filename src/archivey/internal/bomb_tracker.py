@@ -29,7 +29,7 @@ from archivey.config import (
     DecoderLimits,
     ExtractionLimits,
 )
-from archivey.exceptions import ResourceLimitError
+from archivey.exceptions import ArchiveyUsageError, ResourceLimitError
 from archivey.internal.callback_scope import own_refusal
 from archivey.internal.overrides import override
 from archivey.internal.streams.callers_source import (
@@ -486,6 +486,32 @@ def _archive_limit(
     return math.inf
 
 
+# This module's reads of the decoder go through these two.
+_OWN_READ_CODES = (read_blocking.__code__, read_held_to_end.__code__)
+
+
+def _raised_inside(inner: object, error: BaseException) -> bool:
+    """Whether ``error`` was raised while a method of ``inner`` that this module
+    called was still running, so that the call returned nothing to this module.
+
+    The traceback runs from the frame that caught the error to the one that raised
+    it. Below this module's frames (and the ``read_blocking`` it calls) the next one
+    must be a method of ``inner``. A signal handler written in Python adds a frame
+    of its own wherever the interrupt landed, so a frame alone proves nothing; and
+    an ``inner`` written in C has no frame, so it is never trusted: the answer errs
+    towards ``False``, which only makes the caller refuse.
+    """
+    tb = error.__traceback__
+    while tb is not None:
+        code = tb.tb_frame.f_code
+        if code.co_filename != __file__ and code not in _OWN_READ_CODES:
+            if not code.co_argcount:
+                return False
+            return tb.tb_frame.f_locals.get(code.co_varnames[0]) is inner
+        tb = tb.tb_next
+    return False
+
+
 class _RatioCheck:
     """The reads and seeks of a decoded stream, refused once the furthest offset it has
     decoded breaks a ratio rule (:meth:`_judge`).
@@ -521,6 +547,9 @@ class _RatioCheck:
         # ``read``): the next read returns them first. ``_pos`` is past them, the
         # caller is not.
         self._unread = b""
+        # An interrupt stopped a read and the decoder could not say where it stood
+        # (``_after_interrupt``). A seek that the decoder serves places it again.
+        self._position_lost = False
         # The limit a seek went over. Until the next seek every read raises it again:
         # the decoder may stand past its data, where a read would find another error.
         self._refused: KeptError | None = None
@@ -567,6 +596,12 @@ class _RatioCheck:
         self._decoded = position
 
     def _raise_held(self) -> None:
+        if self._position_lost:
+            raise ArchiveyUsageError(
+                "Cannot read on in this stream: an interrupt stopped a read part "
+                "way, and the stream cannot say how many bytes that read took. Open "
+                "it again."
+            )
         if self._refused is not None:
             self._refused.raise_again()
         if self._held is not None:
@@ -574,34 +609,57 @@ class _RatioCheck:
             raise err
 
     def read(self, n: int = -1, /) -> bytes:
-        self._raise_held()
-        if self._unread:
-            return self._read_unread(n)
-        # The bound is at least a step, so a read of at most a step needs no ``_room``.
-        if n is not None and 0 <= n and (n <= _GUARD_STEP or n <= self._room()):
-            data = read_blocking(self._inner, n)
-            if data:  # an empty read past the end reached nothing
-                self._pos += len(data)
-                self._check(self._pos)
-            return data
-        if n is not None and n >= 0:
-            return self._read_steps(n)
-        if not hold_output(self._inner, True):
-            return self._read_steps(-1)
+        try:
+            self._raise_held()
+            if self._unread:
+                return self._read_unread(n)
+            # The bound is at least a step, so a read of at most a step needs no
+            # ``_room``.
+            if n is not None and 0 <= n and (n <= _GUARD_STEP or n <= self._room()):
+                data = read_blocking(self._inner, n)
+                if data:  # an empty read past the end reached nothing
+                    self._pos += len(data)
+                    self._check(self._pos)
+                return data
+            if n is not None and n >= 0:
+                return self._read_steps(n)
+            return self._read_to_end()
+        except BaseException as e:
+            if not isinstance(e, Exception):
+                self._after_interrupt(e)
+            raise
+
+    def _read_to_end(self) -> bytes:
+        """``read(-1)``: the steps, held back where the decoder may still find that
+        its data ended before them (:func:`read_held_to_end`)."""
+        held = False
         start = self._pos
         try:
+            held = hold_output(self._inner, True)
+            if not held:
+                return self._read_steps(-1)
             data = read_held_to_end(self._inner, lambda: self._read_steps(-1))
-        except BaseException:
-            # A report about the bytes past an earlier end can raise (``STRICT``): the
-            # steps kept for the retry end there too.
-            with suppress(Exception):
-                end = self._inner.tell()
-                if end < self._pos:
-                    self._unread = self._unread[: end - start]
-                    self._pos = end
+            # One store, and nothing after it but the return: an interrupt before it
+            # leaves a position past the end, which ``_after_interrupt`` takes from
+            # the decoder.
+            self._pos = start + len(data)
+            return data
+        except BaseException as e:
+            if not isinstance(e, Exception):
+                # An interrupt can land after the decoder was told to hold and
+                # before ``read_held_to_end`` took over, or before ``held`` was
+                # stored: its bytes are the caller's again.
+                with suppress(Exception):
+                    hold_output(self._inner, False)
+            if held:
+                # A report about the bytes past an earlier end can raise
+                # (``STRICT``): the steps kept for the retry end there too.
+                with suppress(Exception):
+                    end = self._inner.tell()
+                    if end < self._pos:
+                        self._unread = self._unread[: max(0, end - start)]
+                        self._pos = end
             raise
-        self._pos = start + len(data)
-        return data
 
     def _read_steps(self, left: int) -> bytes:
         """``read(left)`` (``-1``: to the end) in judged steps."""
@@ -650,6 +708,28 @@ class _RatioCheck:
             if left > 0:
                 left -= len(data)
         return b"".join(parts)
+
+    def _after_interrupt(self, interrupt: BaseException) -> None:
+        """Count from where the decoder stands, after an interrupt (Ctrl-C) stopped a
+        read. It can land between the decoder's read and the line that counts its
+        bytes: the bytes are lost to the caller, and the position must still say
+        where the next read starts. Bytes kept for a retry (``_unread``) sit right
+        before the counted position, so they go when it moves."""
+        try:
+            position = self._inner.tell()
+        except Exception:  # noqa: BLE001 - whatever the reason, the position is unknown
+            # The decoder cannot say where it stands (a member of a pass over a pipe).
+            # An interrupt raised while the decoder's own call was running gave this
+            # layer no bytes, so the count is right, and what the decoder does next is
+            # its own to answer (the TAR walk refuses). Any other may have landed after
+            # the decoder returned bytes that were not counted yet: every later read
+            # raises (``_raise_held``), as after any failed read of a pipe.
+            if not _raised_inside(self._inner, interrupt):
+                self._position_lost = True
+            return
+        if position != self._pos:
+            self._pos = position
+            self._unread = b""
 
     def _read_unread(self, n: int) -> bytes:
         """``read(n)`` that returns the bytes a failed read kept first (``_unread``),
@@ -701,6 +781,7 @@ class _RatioCheck:
                 self._unread = b""
             raise
         self._unread = b""
+        self._position_lost = False  # the decoder placed itself
         return position
 
     def _seek_steps(self, offset: int, whence: int) -> int:
@@ -789,9 +870,15 @@ class _RatioCheck:
         if self._unread:
             # The kept bytes first; ``read(need)`` waits for no more than ``need``.
             return self._read_unread(min(max(need, len(self._unread)), n))
-        data = cast("_ReadsAhead", self._inner).read_ahead(need, n)
+        try:
+            data = cast("_ReadsAhead", self._inner).read_ahead(need, n)
+            if data:
+                self._pos += len(data)
+        except BaseException as e:
+            if not isinstance(e, Exception):
+                self._after_interrupt(e)
+            raise
         if data:
-            self._pos += len(data)
             self._check(self._pos)
         return data
 
@@ -1100,7 +1187,9 @@ class MemberRatioCheck(_RatioCheck):
         return max(floor, limits.max_ratio * stored), stored
 
     def close(self) -> None:
-        self._inner.close()
+        inner = self._inner
+        if inner is not None:  # else the member's open never got as far as ``attach``
+            inner.close()
 
     def nearest_resume_offset(self, target: int) -> int | None:
         # Asked by the verifier as it plans a seek through this check.

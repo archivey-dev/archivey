@@ -54,7 +54,12 @@ from archivey.exceptions import (
 )
 from archivey.internal import kernels
 from archivey.internal.backends.sevenzip.aes import SevenZipKeyCache
-from archivey.internal.backends.sevenzip.methods import is_aes, lookup
+from archivey.internal.backends.sevenzip.methods import (
+    METHOD_COPY,
+    METHOD_LZMA2,
+    is_aes,
+    lookup,
+)
 from archivey.internal.backends.sevenzip.parser import (
     MAGIC_7Z,
     MAX_NEXT_HEADER_SIZE,
@@ -84,9 +89,11 @@ from archivey.internal.backends.sevenzip.parser import (
     unpack_signature_header,
 )
 from archivey.internal.backends.sevenzip.pipeline import (
+    LZMA2_GROWTH,
     aes_tail_confirms,
     check_aes_tail_sizes,
     decode_encoded_header,
+    decode_whole,
     encoded_header_needs_password,
     folder_aes_tail,
     folder_decoder_memory,
@@ -1190,6 +1197,14 @@ class _FoldersAhead:
         if self._decodes_alone(index):
             self._ahead.drain()
 
+    def enter_in_one_step(self, index: int) -> bool:
+        """Whether the pass may read the folder in one step, which it is then about to
+        do: not one that the threads decode, or that is decoded without them."""
+        if self.reads(index) or self._decodes_alone(index):
+            return False
+        self.enter(index)
+        return True
+
     def _units(self) -> Iterator[AheadUnit | None]:
         ends = self._wanted_ends()
         for index in range(len(self._reader._archive.folders)):
@@ -2153,6 +2168,28 @@ class SevenZipReader(BaseArchiveReader):
                 return self._member_stream(self._empty_member_parts(member))
             _enter_folder(raw.folder_index)
             folder_index = raw.folder_index
+            if (
+                self._reads_small_members_whole
+                and self._is_one_step_folder(folder_index)
+                and (ahead is None or ahead.enter_in_one_step(folder_index))
+            ):
+                return self._pass_member_stream(
+                    member,
+                    lambda member: self._folder_member_parts(
+                        self._watch_unverified(
+                            self._watch_folder_end(
+                                folder.get(folder_index, member).open_member(
+                                    self._member_prefix(member),
+                                    _member_stream_size(member),
+                                    lazy=True,
+                                ),
+                                member,
+                            ),
+                            member,
+                        ),
+                        member,
+                    ),
+                )
             return self._member_stream_from_solid(
                 lambda: folder.get(folder_index, member), member
             )
@@ -2584,9 +2621,9 @@ class SevenZipReader(BaseArchiveReader):
             # point with no reparse data to the fallback FILE. A reparse point whose
             # data turns out not to be a link buffer is re-typed later, when the
             # target is resolved, and `_apply_reparse_data` emits for it then.
-            self._emit_special_file_has_data(member, index)
+            self._reports.special_file_has_data(member, index)
         for issue in ts_issues:
-            self._emit_timestamp_invalid(member, index, issue)
+            self._reports.timestamp_invalid(member, index, issue)
         self._report_unauthenticated_decryption(record, member, index)
         return member
 
@@ -3531,6 +3568,61 @@ class SevenZipReader(BaseArchiveReader):
         except BaseException:
             inner.close()
             raise
+
+    @override
+    def _small_members_supported(self) -> bool:
+        return (
+            self._salvaged is None
+            and self._source is not None
+            and not self._stream_config.natives.isolated
+        )
+
+    def _is_one_step_folder(self, folder_index: int) -> bool:
+        """Whether the folder may be decoded by :meth:`_small_member_data`: one file with
+        a CRC-32, packed by LZMA2 or stored, and nothing else. A folder of several files
+        is read through the decoder they share."""
+        members = self._folder_members.get(folder_index, ())
+        folder = self._archive.folders[folder_index]
+        return (
+            len(members) == 1
+            and members[0].is_file
+            and len(folder.coders) == 1
+            # With one coder, a pair ties one of its own outputs to one of its own
+            # inputs: a coder of several outputs, which ``plan_folder`` refuses.
+            and not folder.bind_pairs
+            and len(folder.packed_indices) == 1
+            and lookup(folder.coders[0].method) in (METHOD_LZMA2, METHOD_COPY)
+            and _member_crc(members[0]) is not None
+            and self._folder_pack_starts[folder_index] < len(self._archive.pack_sizes)
+        )
+
+    @override
+    def _small_member_data(self, member: ArchiveMember) -> bytes | None:
+        raw = member._raw
+        size = member.size
+        if (
+            type(raw) is not _MemberRaw
+            or raw.folder_index is None
+            or size is None
+            or not self._is_one_step_folder(raw.folder_index)
+        ):
+            return None
+        folder = self._archive.folders[raw.folder_index]
+        pack_index = self._folder_pack_starts[raw.folder_index]
+        packed_size = self._archive.pack_sizes[pack_index]
+        if folder_unpack_size(folder) != size or packed_size > size + LZMA2_GROWTH:
+            return None
+        # As every folder decode does first (``_open_folder_stream``).
+        self._close_kept_folder()
+        start = self._archive.pack_pos + self._archive.pack_positions[pack_index]
+        with self._view(start, packed_size) as view:
+            packed = view.read(packed_size)
+        if len(packed) != packed_size:
+            return None
+        data = decode_whole(folder, packed, config=self._stream_config)
+        if data is None or zlib.crc32(data) != _member_crc(member):
+            return None
+        return data
 
     @override
     def _get_archive_info(self) -> ArchiveInfo:

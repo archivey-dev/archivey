@@ -12,16 +12,14 @@ from __future__ import annotations
 
 import io
 import os
+import struct
 import zipfile
 
 import pytest
 
 from archivey import open_archive
 from archivey.exceptions import ArchiveyError, CorruptionError, TruncatedError
-from archivey.internal.backends.zip.local_walk import (
-    _AFTER_MEMBER,
-    _DAMAGED_HEADER_HOLD,
-)
+from archivey.internal.backends.zip.local_walk import _DAMAGED_HEADER_HOLD
 from tests.zip_descriptors import NonSeekableSink
 
 
@@ -48,10 +46,9 @@ def _flip(data: bytes, offset: int) -> bytes:
 
 
 def _without_directory(data: bytes) -> bytes:
-    # Where the end record says the directory starts: a member's data can hold the
-    # directory's signature too.
-    end = data.rindex(b"PK\x05\x06")
-    return data[: int.from_bytes(data[end + 16 : end + 20], "little")]
+    # From the end record: random contents can hold any signature.
+    (start,) = struct.unpack_from("<I", data, len(data) - 6)
+    return data[:start]
 
 
 def _pass(
@@ -72,6 +69,14 @@ def _pass(
         except ArchiveyError as exc:
             error = exc
     return seen, error
+
+
+def test_the_directory_is_cut_where_it_starts() -> None:
+    """Not at its signature inside a member's data, which 4 MiB of random bytes hold
+    about once in 1000 runs."""
+    content = b"ab" + b"PK\x01\x02" + b"cd"
+    data, _ = _build([content], zipfile.ZIP_STORED)
+    assert _without_directory(data).endswith(content)
 
 
 @pytest.mark.parametrize("method", [zipfile.ZIP_STORED, zipfile.ZIP_DEFLATED])
@@ -143,11 +148,7 @@ def test_a_damaged_header_with_a_size_no_zip64_field_holds_is_not_followed() -> 
 def test_the_walk_follows_a_damaged_header_only_within_its_hold(
     size: int, followed: bool
 ) -> None:
-    # Four million random bytes hold any given ZIP signature once in about 1,000 runs, so
-    # these always start with every one the walk knows: none may end the walk early.
-    signatures = b"".join(sorted(_AFTER_MEMBER))
-    body = signatures + os.urandom(size - len(signatures))
-    contents = [b"a" * 10, body, b"c" * 10]
+    contents = [b"a" * 10, os.urandom(size), b"c" * 10]
     data, offsets = _build(contents, zipfile.ZIP_STORED)
     seen, error = _pass(_without_directory(_flip(data, offsets[1] + 1)))
     names = [name for name, _ in seen]

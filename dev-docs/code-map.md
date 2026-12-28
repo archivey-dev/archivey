@@ -29,11 +29,19 @@ src/archivey/
 ├── cli/                 the CLI — a *consumer* of the public API, not a peer of it
 └── internal/            everything else; not importable contract
     ├── base_reader.py   BaseArchiveReader ABC + the ReadBackend ABC
+    ├── member_reports.py  the findings a reader reports about one member while it
+    │                    types it (timestamps, names, stored data), worded once
+    ├── backend_contract.py  the part of BaseArchiveReader a format reader may use:
+    │                    its hooks, helpers, flags and state, checked by a test
     ├── extraction.py    extraction coordinator
     ├── placements.py    which result owns each file a run wrote, by key and by file
     │                    identity (the coordinator's collision claims)
+    ├── hardlink_sources.py  which paths on disk hold each hardlink source's content
     ├── run_paths.py     where each path of a run physically is, and which paths go
     │                    through a symlink the run made
+    ├── run_directories.py  the directories a run made, and the directory metadata that
+    │                    waits for the end of the run
+    ├── run_results.py   a run's results in order, with the counts progress reports
     ├── spellings.py     which names the disk makes one entry, and the one spelling a run
     │                    uses for each
     ├── bomb_tracker.py  decompression-bomb tracker: byte, ratio and entry-count limits

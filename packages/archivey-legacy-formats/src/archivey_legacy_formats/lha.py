@@ -67,6 +67,7 @@ from archivey.formats import (
     ReaderArchiveInfo,
     ReaderContext,
     ReaderSource,
+    WrapperStream,
     unix_member_type,
 )
 from archivey.speedups import Crc16, LzhFactory
@@ -86,9 +87,6 @@ from archivey_legacy_formats.lzh_decoder import (
     LzhStream,
     decompressor,
 )
-
-if TYPE_CHECKING:
-    from _typeshed import WriteableBuffer
 
 # ``typing.override`` (Python 3.12) where there is one. A format written outside
 # archivey carries the same lines, so the module imports no internal name for it.
@@ -1062,12 +1060,9 @@ def _header_time(header: _Header) -> int | None:
     return None
 
 
-class _MacBinaryStream(io.RawIOBase):
+class _MacBinaryStream(WrapperStream):
     """One fork of a MacBinary member: the wrapper's header and the other fork are
     decoded and dropped, and the CRC-16 is checked over every decoded byte."""
-
-    # close() reads it, even after a failed __init__
-    _inner: BinaryIO | LzhStream | None = None
 
     def __init__(
         self,
@@ -1077,7 +1072,7 @@ class _MacBinaryStream(io.RawIOBase):
         crc: Crc16 = crc16,
     ) -> None:
         assert locator.fork is not None
-        self._inner = inner
+        super().__init__(inner)
         self._context = context
         self._crc = RunningCrc16(crc)
         self._expected = locator.crc
@@ -1086,8 +1081,7 @@ class _MacBinaryStream(io.RawIOBase):
         self._rest = locator.size - _MACBINARY_SIZE - locator.fork
 
     def _take(self, n: int) -> bytes:
-        assert self._inner is not None
-        data = self._inner.read(n)
+        data = super().read(n)
         self._crc.update(data)
         return data
 
@@ -1101,30 +1095,31 @@ class _MacBinaryStream(io.RawIOBase):
         return dropped == n
 
     @override
-    def readable(self) -> bool:
-        return True
+    def seekable(self) -> bool:
+        return False  # the CRC-16 runs over the bytes in order
 
     @override
-    def readinto(self, b: WriteableBuffer, /) -> int:
-        with memoryview(b) as outer, outer.cast("B") as view:
-            if self._skip:
-                if not self._drop(self._skip):
-                    raise TruncatedError(
-                        "the LHA member ends inside its MacBinary header"
-                    )
-                self._skip = 0
-                if not self._left:
-                    self._finish()
-            if not len(view) or not self._left:
-                return 0
-            data = self._take(min(len(view), self._left))
-            view[: len(data)] = data
-            self._left -= len(data)
+    def tell(self) -> int:
+        # The fork's bytes are not at the wrapped stream's offsets.
+        raise io.UnsupportedOperation("tell")
+
+    @override
+    def read(self, n: int = -1, /) -> bytes:
+        if self._skip:
+            if not self._drop(self._skip):
+                raise TruncatedError("the LHA member ends inside its MacBinary header")
+            self._skip = 0
             if not self._left:
-                # The last byte of the fork: archivey reads no further, so the other
-                # fork is decoded and the CRC checked now.
                 self._finish()
-            return len(data)
+        if not self._left:
+            return b""
+        data = self._take(min(n, self._left))
+        self._left -= len(data)
+        if not self._left:
+            # The last byte of the fork: archivey reads no further, so the other
+            # fork is decoded and the CRC checked now.
+            self._finish()
+        return data
 
     def _finish(self) -> None:
         if not self._drop(self._rest):
@@ -1135,12 +1130,6 @@ class _MacBinaryStream(io.RawIOBase):
                 "Digest mismatch for 'crc16': stored value does not match the "
                 "decompressed content."
             )
-
-    @override
-    def close(self) -> None:
-        if self._inner is not None:
-            self._inner.close()
-        super().close()
 
 
 class LhaHandler(IndexedFormatHandler):
