@@ -124,10 +124,10 @@ def read_exact_keeping(
     """:func:`~.binaryio.read_exact` of ``stream``, or for ``n < 0`` its read to the end,
     that returns ``kept`` first and keeps the chunks it took when a later read raises.
 
-    A short result means the end, as :func:`read_exact`'s does: unlike a bounded
-    :func:`read_keeping`, an error is never held back behind the bytes before it. So it
-    suits a stage that transforms its input, whose next read must start where the
-    last one it transformed ended.
+    Without ``holds``, a short result means the end, as :func:`read_exact`'s does:
+    unlike a bounded :func:`read_keeping`, an error is never held back behind the bytes
+    before it. So it suits a stage that transforms its input, whose next read must start
+    where the last one it transformed ended.
 
     ``holds``, when given, picks the errors that are held back: a bounded read that
     took bytes before one returns them, short, and the next read raises the error.

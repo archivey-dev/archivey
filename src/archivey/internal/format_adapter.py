@@ -2605,14 +2605,14 @@ def _full_count(data: BinaryIO | io.RawIOBase) -> BinaryIO:
     stream = cast(BinaryIO, data)
     if _reads_full(stream):
         return stream
-    return FullCountStream(stream, holds=_is_about_the_data)
+    return FullCountStream(stream, holds=_may_wait)
 
 
-def _is_about_the_data(exc: Exception) -> bool:
-    """Whether ``exc``, from a reader's stream, may wait behind the bytes read before it:
-    not one from the caller's own source or callback, nor a stream with nothing ready,
-    nor
-    a stream that cannot go on after an interrupt. The caller is told of those at once."""
+def _may_wait(exc: Exception) -> bool:
+    """Whether ``exc``, from a reader's stream, may wait behind the bytes read before
+    it: every error except one from the caller's own source or callback, a stream with
+    nothing ready, and a stream that cannot go on after an interrupt. The caller is
+    told of those at once."""
     return not (
         isinstance(exc, (BlockingIOError, ArchiveyUsageError))
         or from_source_read(exc)

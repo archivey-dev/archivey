@@ -535,8 +535,9 @@ The streams that `decoder_stream()` and `read_at_stream()` return give full read
 the end, and archivey takes them at their word. A `prefixed_stream()` and your own
 subclasses may return short reads, and archivey asks again for the rest. When your `read`
 raises part-way through that, the bytes already read are not lost: archivey keeps them,
-so your stream never has to take bytes back. Damage in the data waits for the next read,
-and the caller first gets the bytes before it.
+so your stream never has to take bytes back. When a sized read meets an error in your
+stream, the caller first gets the bytes before it, and the next read raises the error. A
+`read()` to the end raises at once.
 
 ### What archivey checks
 

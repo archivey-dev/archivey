@@ -56,12 +56,13 @@ from archivey.internal.bomb_tracker import (
     MemberRatioCheck,
     ReadRatioTally,
 )
-from archivey.internal.format_adapter import _ForwardInput
+from archivey.internal.format_adapter import _ForwardInput, _full_count
 from archivey.internal.measurement import ByteCounter, SeekCounter
 from archivey.internal.password_confirm import UnverifiedPasswordReadWatch
 from archivey.internal.source import PipeView
 from archivey.internal.streams.archive_stream import ArchiveStreamImpl
 from archivey.internal.streams.blocks import BlockStream
+from archivey.internal.streams.callers_source import mark_source_callback
 from archivey.internal.streams.codecs.rapidgzip_select import _StdlibSeekContract
 from archivey.internal.streams.codecs.segmented import SegmentedStream
 from archivey.internal.streams.codecs.zlib_codec import _ZlibAdlerCheckStream
@@ -1985,6 +1986,31 @@ def test_a_full_count_read_returns_the_bytes_before_an_error_that_waits() -> Non
     with pytest.raises(OSError, match="source"):
         other.read(10)
     assert other.read(10) == b"abcde"
+
+
+def _stall() -> Exception:
+    return BlockingIOError("nothing ready")
+
+
+def _callback_stop() -> Exception:
+    error = RuntimeError("stop")
+    mark_source_callback(error)
+    return error
+
+
+@pytest.mark.parametrize("make", [_stall, _callback_stop])
+def test_a_stall_or_the_callers_stop_does_not_wait_behind_a_plugins_bytes(
+    make: Callable[[], Exception],
+) -> None:
+    """The caller is told on the read where it happened, and the next read has every
+    byte. ``_stall`` fails when ``_may_wait`` drops ``BlockingIOError``, and
+    ``_callback_stop`` when it drops ``from_callers_source``."""
+    error = make()
+    stream = _full_count(_Steps(b"abc", error, b"de"))
+    with pytest.raises(type(error)) as raised:
+        stream.read(10)
+    assert raised.value is error
+    assert stream.read(10) == b"abcde"
 
 
 class _TwoAtATime(io.BytesIO):
