@@ -610,7 +610,7 @@ def test_exception_missing_from_the_root_names_its_module() -> None:
     with pytest.raises(AttributeError, match=r"it is archivey\.exceptions\.ReadError"):
         archivey.ReadError  # type: ignore[attr-defined]  # noqa: B018
     # A name that is in the module but is no public exception gets no pointer.
-    for name in ("NoSuchError", "StrEnum", "_UsageTypeError"):
+    for name in ("NoSuchError", "StrEnum", "_UsageTypeError", "StreamChecksumError"):
         with pytest.raises(AttributeError) as exc_info:
             getattr(archivey, name)
         assert str(exc_info.value) == f"module 'archivey' has no attribute {name!r}"

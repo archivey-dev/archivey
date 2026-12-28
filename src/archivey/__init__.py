@@ -277,7 +277,7 @@ def __getattr__(name: str) -> object:
 
     found = getattr(exceptions, name, None)
     if (
-        not name.startswith("_")
+        name in exceptions.__all__
         and isinstance(found, type)
         and issubclass(found, Exception)
     ):
