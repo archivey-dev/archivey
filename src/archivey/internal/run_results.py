@@ -27,8 +27,11 @@ class RunResults:
     """One run's results, in the order recorded, with the tallies of them."""
 
     def __init__(self) -> None:
-        # Read by index and returned as the run's report; changed only through the
-        # methods here, which keep the tallies with it.
+        # The live list, not a copy or a read-only view: the coordinator reads it by
+        # index on every member. Change it only through the methods here: an append
+        # or an assignment made straight on the list leaves the tallies and the
+        # member-id index behind. A caller of ``extract_all`` receives this list only
+        # as the finished run's return value, when nothing reads the tallies again.
         self.recorded: list[ExtractionResult] = []
         # Running counts of EXTRACTED and BLOCKED results.
         self.extracted = 0
