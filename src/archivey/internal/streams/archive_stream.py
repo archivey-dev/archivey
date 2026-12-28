@@ -37,7 +37,10 @@ from archivey.exceptions import (
     ArchiveyUsageError,
     CorruptionError,
 )
-from archivey.internal.caller_stop import CallerStop, is_interrupt
+from archivey.internal.caller_stop import (
+    CallerStop,
+    lost_bytes_on_interrupt,
+)
 from archivey.internal.diagnostic_contexts import StreamRewindContext
 from archivey.internal.diagnostics_collector import leave_scope, resolve_collector
 from archivey.internal.logs import streams as logger
@@ -760,39 +763,52 @@ class ArchiveStreamImpl(ArchiveStream):
                 if self._inner is not None:
                     return self._inner
                 open_fn = self._claim_open_fn()
+        opened: object = None
         try:
-            opened = open_fn()
-            if isinstance(opened, MemberStreamParts):
-                # The opener of a lazy member handle is ``_open_member``: this handle
-                # serves the member itself.
-                opened = self._adopt(opened)
-            # An opener may also return another ``ArchiveStreamImpl`` (a codec stream,
-            # or a member a backend opened as a handle of its own). Collapse here so the
-            # public handle is a single wrapper — but adopt the nested
-            # translator/stamp/rewind_warning so codec errors stay typed.
-            while isinstance(opened, ArchiveStreamImpl):
-                opened = self._collapse_nested(opened)
-            if self._returns_failed_chunks:
-                # The open may have brought the verifier (``_adopt``, a collapse).
-                self.return_failed_chunks()
-        except Exception as e:  # noqa: BLE001 - re-raised via the translator
-            # _open_fn stays None (claimed above) so a retry raises rather than
-            # re-entering a half-open backend. It raises what this open raised.
-            self._fail_open(e)
-        except BaseException as e:
+            try:
+                opened = open_fn()
+                if isinstance(opened, MemberStreamParts):
+                    # The opener of a lazy member handle is ``_open_member``: this
+                    # handle serves the member itself.
+                    opened = self._adopt(opened)
+                # An opener may also return another ``ArchiveStreamImpl`` (a codec
+                # stream, or a member a backend opened as a handle of its own). Collapse
+                # here so the public handle is a single wrapper — but adopt the nested
+                # translator/stamp/rewind_warning so codec errors stay typed.
+                while isinstance(opened, ArchiveStreamImpl):
+                    opened = self._collapse_nested(opened)
+                if self._returns_failed_chunks:
+                    # The open may have brought the verifier (``_adopt``, a collapse).
+                    self.return_failed_chunks()
+            except Exception as e:  # noqa: BLE001 - re-raised via the translator
+                # _open_fn stays None (claimed above) so a retry raises rather than
+                # re-entering a half-open backend. It raises what this open raised.
+                self._fail_open(e)
+            except BaseException as e:
+                if self._calls is not None:
+                    self._keep_open_failure(e)
+                else:
+                    with self._open_lock:
+                        self._keep_open_failure(e)
+                # An interrupt after ``open_fn`` returned: this open is spent, so
+                # what it opened goes now, with nobody else to close it.
+                _close_unpublished(opened)
+                raise
             if self._calls is not None:
-                self._keep_open_failure(e)
+                inner = self._publish_inner(opened)
             else:
                 with self._open_lock:
-                    self._keep_open_failure(e)
+                    # ``_close`` sets ``_closing`` and reads ``_inner`` under this
+                    # lock, so either it sees this publish and closes the inner, or
+                    # this sees it.
+                    inner = self._publish_inner(opened)
+        except BaseException:
+            # An interrupt on a line around the publish (``_publish_inner`` handles
+            # the ones inside it), or between the open and the publish: what this
+            # open made and nothing holds goes now. Closing it twice does no harm.
+            if self._inner is None:
+                _close_unpublished(opened)
             raise
-        if self._calls is not None:
-            inner = self._publish_inner(opened)
-        else:
-            with self._open_lock:
-                # ``_close`` sets ``_closing`` and reads ``_inner`` under this lock, so
-                # either it sees this publish and closes the inner, or this sees it.
-                inner = self._publish_inner(opened)
         if inner is None:
             # Closed while ``open_fn`` ran: close what it opened outside the lock,
             # which may take a backend lock or emit a diagnostic (claim, call,
@@ -811,21 +827,35 @@ class ArchiveStreamImpl(ArchiveStream):
         return inner
 
     def _keep_open_failure(self, e: BaseException) -> None:
-        if is_interrupt(e):
+        if lost_bytes_on_interrupt(e):
             # KeyboardInterrupt, SystemExit and the like propagate as they are (DR-15a).
             self._open_interrupted_by = type(e)
         else:
-            # A caller's stop or translated open error: kept, so a retry raises it again.
+            # A caller's stop or translated open error: kept, so a retry raises it
+            # again. That holds for a stop of an interrupt's type too (a
+            # ``KeyboardInterrupt`` that ``on_source_read`` raised).
             self._open_error = KeptError.of(e)
 
     def _publish_inner(self, opened: BinaryIO) -> BinaryIO | None:
         if self._closing or self._inner_closed():
             return None
         wrap = self._inner_wrap
-        inner = self._inner = opened if wrap is None else wrap(opened)
+        inner = opened if wrap is None else wrap(opened)
         ratio = self._ratio
-        if ratio is not None:
-            ratio.attach(inner)
+        try:
+            # The check first: reads and the close go through it (``_data``), so a
+            # published inner it does not hold yet would be one nothing can reach.
+            if ratio is not None:
+                ratio.attach(inner)
+            self._inner = inner
+        except BaseException as e:
+            # An interrupt (Ctrl-C) before the publish: this open is spent
+            # (``_claim_open_fn``), so the decoder goes now, with nobody to close it.
+            if self._inner is not inner:
+                self._open_interrupted_by = type(e)
+                with contextlib.suppress(Exception):
+                    inner.close()
+            raise
         return inner
 
     def _claim_open_fn(self) -> MemberOpener:
@@ -847,6 +877,14 @@ class ArchiveStreamImpl(ArchiveStream):
                 raise ArchiveyUsageError(
                     "Cannot open this member stream: an earlier attempt to open "
                     f"it was interrupted ({interrupted.__name__})."
+                )
+            if self._calls is not None:
+                # A reader's member stream holds ``_call_lock`` across every call,
+                # so no other caller can be in the open: an interrupt stopped an
+                # earlier one on a line before anything recorded it.
+                raise ArchiveyUsageError(
+                    "Cannot open this member stream: an earlier attempt to open "
+                    "it was interrupted."
                 )
             # Another caller claimed the open and has not finished it.
             raise ArchiveyUsageError(
@@ -2438,11 +2476,25 @@ class ArchiveStreamImpl(ArchiveStream):
         if scope is None:
             return fn(*args)
         stack = scope._collector.scope_stack()
-        stack.append(scope)
+        # The push is inside the ``try``: an interrupt (Ctrl-C) between the two would
+        # leave the scope on the thread's stack for good, and ``close()`` would then
+        # take every later call for one made from a callback.
+        depth = len(stack)
         try:
-            return fn(*args)
-        finally:
-            leave_scope(stack, scope)
+            try:
+                stack.append(scope)
+                return fn(*args)
+            finally:
+                # Only what this call pushed: an interrupt before the push must not
+                # take an outer call's entry for the same scope.
+                if len(stack) > depth:
+                    leave_scope(stack, scope, depth)
+        except BaseException:
+            # An interrupt on a line of the ``finally`` above, before
+            # ``leave_scope`` could answer it: one more try from here.
+            if len(stack) > depth:
+                leave_scope(stack, scope, depth)
+            raise
 
     def _close_scoped(self) -> None:
         # Its own copy of ``_in_scope``: a half-built stream may lack the scope.
@@ -2451,11 +2503,18 @@ class ArchiveStreamImpl(ArchiveStream):
             self._close()
             return
         stack = scope._collector.scope_stack()
-        stack.append(scope)
+        depth = len(stack)
         try:
-            self._close()
-        finally:
-            leave_scope(stack, scope)
+            try:
+                stack.append(scope)
+                self._close()
+            finally:
+                if len(stack) > depth:
+                    leave_scope(stack, scope, depth)
+        except BaseException:
+            if len(stack) > depth:
+                leave_scope(stack, scope, depth)
+            raise
 
     def _close(self) -> None:
         self._ahead = b""
@@ -2650,3 +2709,15 @@ def compose_translators(
         return outer(exc)
 
     return composed
+
+
+def _close_unpublished(opened: object) -> None:
+    """Close what an open made and could not publish; errors are not the caller's."""
+    if isinstance(opened, MemberStreamParts):
+        # Not adopted yet, or the interrupt stopped ``_adopt`` part way: the parts
+        # own their inner stream and have no ``close`` of their own.
+        opened = opened.inner
+    close = getattr(opened, "close", None)
+    if close is not None:
+        with contextlib.suppress(Exception):
+            close()

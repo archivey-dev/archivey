@@ -107,7 +107,7 @@ def test_auto_takes_a_large_sequential_read_of_a_file_through_the_accelerator(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
     monkeypatch.setattr(bzip2_codec, "_SEQUENTIAL_PLATFORM", True)
-    monkeypatch.setattr(bzip2_codec, "_usable_cpus", lambda: 4)
+    monkeypatch.setattr(bzip2_codec, "usable_cpus", lambda: 4)
     payload, compressed = _at_threshold()
     path = tmp_path / "a.bz2"
     path.write_bytes(compressed)
@@ -126,7 +126,7 @@ def test_auto_keeps_a_sequential_read_of_a_callers_stream_in_process(
     # The accelerator reads its bzip2 input about twice; a caller's stream (a remote
     # file above all) would serve it all twice.
     monkeypatch.setattr(bzip2_codec, "_SEQUENTIAL_PLATFORM", True)
-    monkeypatch.setattr(bzip2_codec, "_usable_cpus", lambda: 4)
+    monkeypatch.setattr(bzip2_codec, "usable_cpus", lambda: 4)
     payload, compressed = _at_threshold()
     config = replace(_sequential_config(compressed), source_is_file=False)
     with open_codec_stream(Codec.BZIP2, io.BytesIO(compressed), config=config) as s:
@@ -154,7 +154,7 @@ def test_the_sequential_gate_refuses_on_each_condition(
     monkeypatch: pytest.MonkeyPatch, change: dict, cpus: int, platform: bool
 ) -> None:
     monkeypatch.setattr(bzip2_codec, "_SEQUENTIAL_PLATFORM", platform)
-    monkeypatch.setattr(bzip2_codec, "_usable_cpus", lambda: cpus)
+    monkeypatch.setattr(bzip2_codec, "usable_cpus", lambda: cpus)
     _payload, compressed = _at_threshold()
     config = replace(_sequential_config(compressed), **change)
     assert not bzip2_codec._bzip2_sequential_read_pays(config)
@@ -162,7 +162,7 @@ def test_the_sequential_gate_refuses_on_each_condition(
 
 
 def test_usable_cpus_is_at_least_one() -> None:
-    assert bzip2_codec._usable_cpus() >= 1
+    assert bzip2_codec.usable_cpus() >= 1
 
 
 @pytest.mark.parametrize(
