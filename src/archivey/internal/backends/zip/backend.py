@@ -59,9 +59,10 @@ class ZipReadBackend(ReadBackend):
         MagicSignature(0, b"\x50\x4b\x03\x04", ArchiveFormat.ZIP),
     )
     SFX_HIT_VALIDATOR = staticmethod(validate_zip_local_header)
-    # The directory, which gives the members' names and sizes, comes last.
-    SUPPORTS_STREAMING_NON_SEEKABLE = False
-    NON_SEEKABLE_REASON = "its index is at the end of the file"
+    # The local headers give the names and the data. What a member is comes last, in the
+    # directory (``zip.pipe_reader``).
+    SUPPORTS_STREAMING_NON_SEEKABLE = True
+    PIPE_MEMBERS_COMPLETE = False
     # Searches the bytes nothing listed accounts for (``zip.salvage``).
     SUPPORTS_SALVAGE = True
     SUPPORTS_PASSWORD = True  # per-member ZipCrypto/AES encryption
@@ -84,11 +85,18 @@ class ZipReadBackend(ReadBackend):
         end_offset: int | None = None,
         program_resources: ProgramResources | None = None,
     ) -> ZipReader:
-        from archivey.internal.backends.zip.reader import ZipReader
+        if source.seekable():
+            from archivey.internal.backends.zip.reader import ZipReader
 
+            reader_cls = ZipReader
+        else:
+            # Only open_pipe() gets here with such a source.
+            from archivey.internal.backends.zip.pipe_reader import ZipPipeReader
+
+            reader_cls = ZipPipeReader
         # `format` is always ZIP here (single-format backend); accepted for the uniform
         # ReadBackend signature.
-        return ZipReader(
+        return reader_cls(
             source,
             streaming,
             passwords,

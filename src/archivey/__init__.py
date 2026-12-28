@@ -51,6 +51,8 @@
 - ``open_pipe(source)`` opens a binary file object that cannot seek, such as a pipe or a
   socket's ``makefile("rb")``. The archive can then be read once, from start to end.
   A format that has to seek, such as 7z, also needs ``allow_temp_copy=True``.
+  Test that code on a ZIP: ``member.type``, ``is_file`` and others raise inside the
+  loop, because a ZIP records them at its end.
 - ``verify_all()`` raises ``DiagnosticRaisedError`` for a problem that the config's
   ``diagnostic_policy`` raises on. By default it raises on none.
 

@@ -78,7 +78,6 @@ from archivey.exceptions import (
 )
 from archivey.formats import (
     FormatHandler,
-    FormatReader,
     ForwardStream,
     Hasher,
     IndexedFormatHandler,
@@ -95,6 +94,7 @@ from archivey.formats import (
     ReadStream,
     SequentialFormatHandler,
     SequentialReader,
+    _FormatReader,
     _TakenBytes,
     _TakenLayer,
     _TakenView,
@@ -288,7 +288,7 @@ class _PluginAdapter(BaseArchiveReader):
     """What the adapters of both reader shapes share: the context, errors, digests,
     archive info and close."""
 
-    _reader: FormatReader
+    _reader: _FormatReader
 
     @override
     def _note_reader_backend(self, format: ArchiveFormat) -> None:
@@ -458,7 +458,7 @@ class _PluginAdapter(BaseArchiveReader):
         # (``_validate_at_open``), if anything.
         self._info_open_error: KeptError | None = None
 
-    def _open_reader(self, context: ReaderContext) -> FormatReader:
+    def _open_reader(self, context: ReaderContext) -> _FormatReader:
         """Call the plugin's ``open``, and check what it returned."""
         raise NotImplementedError
 
@@ -1225,7 +1225,10 @@ class _PluginAdapter(BaseArchiveReader):
             replacement=policy._replacement_for(fmt),
             excluded=policy._libraries_off,
         )
-        if not backend_cls.SUPPORTS_STREAMING_NON_SEEKABLE:
+        if not (
+            backend_cls.SUPPORTS_STREAMING_NON_SEEKABLE
+            and backend_cls.PIPE_MEMBERS_COMPLETE
+        ):
             raise UnsupportedFeatureError(
                 f"{fmt.display_name} cannot be read inside another archive: it needs "
                 "a seekable source",
@@ -1655,7 +1658,7 @@ class _PluginAdapter(BaseArchiveReader):
                     f"ReaderArchiveInfo, not {type(info).__name__}"
                 )
         cost = self._cost(info)
-        # A plugin's keys are its own, namespaced by its format (``"zoo.method"``), so
+        # A plugin's keys are its own, namespaced by its format (``"ace.method"``), so
         # they are not in the inventory of built-in keys and are copied in as data. A
         # built-in format-API reader's keys (``"cpio.variant"``) are in that inventory.
         extra = ArchiveInfoExtra()
@@ -3954,6 +3957,11 @@ class SequentialReaderAdapter(_PluginAdapter):
         custom: CustomDigests | None = None
         if span.digests:
             expected, custom = self._member_digests(member, span.digests, "walk")
+        if custom or span.checked:
+            # A checksum of the plugin's own kind, or a stream that checks itself, is
+            # not in ``hashes``, so the listing says here that a read to the end checks
+            # the member, as ``ReaderContext.mark_checked`` does for an indexed reader.
+            member._listing_checksum = True
         unlocked = self._checked_verdict(span.unlocked)
         decoded: _Decoded | None = None
         if data is not None:
@@ -5223,7 +5231,7 @@ def register_found(
         )
     left_out: dict[str, ArchiveFormat] = {}
     for ext in entry.extensions:
-        # ``.zoo``, or a pair made from it (``.zoo.gz``).
+        # ``.ace``, or a pair made from it (``.ace.gz``).
         for owner in _taken_extensions(replace(entry, extensions=(ext,))).values():
             left_out.setdefault(ext, owner)
     entry = replace(

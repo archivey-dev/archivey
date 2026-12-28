@@ -252,6 +252,9 @@ _REFUSALS_TESTED_ABOVE = {
     "archivey.internal.backends.zip.aes.WinZipAesDecryptStream",
 }
 _CLOSE_STATE_FIRST = {
+    "archivey.internal.backends.zip.pipe_reader._LateCheck": (
+        "assigns _decoded, all close() reads, before ReadOnlyIOStream.__init__"
+    ),
     "archivey.writing._CompressedStream": (
         "assigns every field close() reads before it reads the output's name"
     ),

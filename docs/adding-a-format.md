@@ -166,8 +166,45 @@ with archivey.open_archive("photos.toya") as archive:
 `detect_format("photos.toya").format` is `TOYA`, and `format="toya"` opens a TOYA file
 whatever its name is.
 
-Everything a reader is built from comes from `archivey.formats`. The other names on this page
-come from six modules:
+### The names you need, and the rest
+
+Everything a reader is built from comes from `archivey.formats`. These ten names are enough for a
+format with an index, such as the one above:
+
+| Name | What it is for |
+| --- | --- |
+| `IndexedFormatHandler` | The class that describes the format and opens a reader |
+| `Magic` | The bytes that identify the format |
+| `IndexedReader` | The class that lists the members and opens their data |
+| `MemberRecord` | One member, as the reader lists it |
+| `MemberData` | One member's data |
+| `ReaderSource` | The archive's bytes |
+| `ReaderContext` | What archivey does for the reader: names, times, limits, decoders, warnings |
+| `ReaderArchiveInfo` | What the reader knows about the archive as a whole |
+| `register_format` | Makes archivey read the format |
+| `API_VERSION` | The version of this interface, for a package that archivey finds by itself |
+
+The other names are for one kind of format or one need each. Skip them until you reach it:
+
+| For | Names |
+| --- | --- |
+| [A format read in one pass](#formats-read-in-one-pass) | `SequentialFormatHandler`, `SequentialReader`, `MemberSpan`, `ForwardStream` |
+| [A digest over an archive inside the archive](#an-archive-inside-the-archive) | `WatchedTake` |
+| [Checksums](#what-archivey-checks) | `MemberDigest`, `Hasher`, `SpanningCheck` |
+| [Encrypted archives](#encrypted-archives) | `NeedsPassword`, `PasswordConfirmVerdict` |
+| [Member data stored as blocks or read in small pieces](#reading-member-data) | `block_stream`, `buffered_stream` |
+| [A stream you make yourself](#streams-of-your-own) | `ReadStream`, `WrapperStream`, `decoder_stream`, `read_at_stream`, `prefixed_stream`, `resolve_seek` |
+| Listing members from Unix or DOS fields | `unix_member_type`, `TimeField` |
+| Reading a file the plugin opens itself | `ReadProgress` |
+| [Data after the archive's end](#reporting-problems-that-do-not-stop-the-read) | `DEFAULT_TRAILING_SCAN` |
+| [Exceptions from the caller's own code](#reporting-problems-that-do-not-stop-the-read) | `is_callback_error` |
+| [Untrusted names and sizes](#reading-untrusted-bytes) | `collision_key`, `extracted_segments`, `str_retained_bytes` |
+| [A compression format](#adding-a-compression-format) | `register_codec`, `CodecHandler`, `CodecCall`, `Decompressor`, `RestartableDecompressor`, `BlockStart`, `FrameCheck`, `StoredMetadata`, `StreamChecksumError`, `NativeError`, `ProbeContext` |
+| [Installed plugin packages](#registration-and-trust) | `list_providers`, `load_provider`, `disable_autoload`, `ProviderInfo`, `ProviderStatus` |
+| Type hints for either kind of format | `FormatHandler` |
+| [Details of a reported problem](#reporting-problems-that-do-not-stop-the-read) | `raw_name_to_base64` and the classes whose names end in `Context`, apart from `ReaderContext` and `ProbeContext` |
+
+The other names on this page come from six modules:
 
 | Import from | Names |
 | --- | --- |
@@ -1540,9 +1577,9 @@ The replacement is an indexed plugin whose `format` is the built-in one, here
 found by the built-in detection, which does not change. `reader.format` is the built-in
 format and `format_info.provider` is `"archivey"`, or the package that reads the format:
 `"archivey-package-formats"` for XAR and CAB, `"archivey-disk-images"` for ISO and SquashFS,
-`"archivey-dmg"` for DMG, `"archivey-legacy-formats"` for LHA and ARJ. ZIP, 7z,
-RAR, ISO, SquashFS, XAR, CAB, LHA, ARJ and DMG can be replaced. `FormatPolicy` checks the plugin
-when it is built, so a plugin that does not fit fails there, before any open.
+`"archivey-dmg"` for DMG, `"archivey-legacy-formats"` for LHA, ARJ and Zoo. ZIP, 7z, RAR,
+ISO, SquashFS, XAR, CAB, LHA, ARJ, Zoo and DMG can be replaced. `FormatPolicy` checks the
+plugin when it is built, so a plugin that does not fit fails there, before any open.
 
 The replacement gets what any indexed plugin gets: a source that can seek, from the
 start of the archive. archivey refuses, before `open()` runs, a multi-volume set and an
@@ -2027,7 +2064,7 @@ checksum checks on member data. They cannot cover the plugin's own parser, which
 unbounded memory or crash on a crafted file; [Reading untrusted bytes](#reading-untrusted-bytes)
 lists what a plugin's author can do about that. A program that reads untrusted archives
 can choose whose code runs in a call with
-`ArchiveyConfig(formats=FormatPolicy(providers={"archivey", "archivey-zoo"}))`, or keep every plugin
+`ArchiveyConfig(formats=FormatPolicy(providers={"archivey", "archivey-ace"}))`, or keep every plugin
 out with `providers={"archivey"}`, as `FormatPolicy.COMMON` does. A format whose provider is not
 listed is not detected either, so its code does not run. The rule holds inside an archive too: a
 `ReaderContext.decompress` or `ForwardStream.decompress` call that asks for such a codec raises
@@ -2038,7 +2075,7 @@ whose config names it in `replace=`.
 Give your package's name when you register, so that a program can list it:
 
 ```python
-register_format(ZooHandler, provider="archivey-zoo")
+register_format(AceHandler, provider="archivey-ace")
 ```
 
 A handler registered without `provider=` opens files under the default policy only: every value of
@@ -2128,11 +2165,11 @@ The other keys of a format are optional:
 | `salvage` | boolean | No attribute. For archivey's own packages only: the reader searches past damage |
 
 `refines` is for a narrower format, whose files another format of your package would also match: a
-`.zoopkg` that is a `.zoo` archive with a certain first member. `format` names the wider one, which
+`.acepkg` that is a `.ace` archive with a certain first member. `format` names the wider one, which
 has to come before it in the same manifest, and `check` is the path of a function
 `(peek, name) -> bool`. `peek(end)` returns the first `end` bytes of the file, or fewer if it is
 short or can't seek, and `name` is the file's name or `None`. If both formats are `sequential`,
-the check also runs inside a compressed file (`.zoo.gz`), where `peek` returns at most the first 512
+the check also runs inside a compressed file (`.ace.gz`), where `peek` returns at most the first 512
 decompressed bytes. A check that has to decode deflate data takes a third, keyword-only parameter
 named `inflate`, which works as `ReaderContext.inflate()` does. The manifest has to say
 `api = "1.1"` for that. The check runs every time the wider format's signature matches, so keep
@@ -2187,7 +2224,7 @@ neither one's code runs.
 
 To load only the packages your program names, set `ARCHIVEY_PLUGIN_AUTOLOAD=0` in the environment or
 call `archivey.formats.disable_autoload()` before anything else, then
-`archivey.formats.load_provider("archivey-zoo")` for each one.
+`archivey.formats.load_provider("archivey-ace")` for each one.
 
 ## What is not supported yet
 
