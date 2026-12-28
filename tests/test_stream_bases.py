@@ -700,17 +700,25 @@ def test_readonly_stream_resume_offset_inventory() -> None:
         "classified as inheriting SlicingStream's contiguous-window translation "
         f"but overrides it or does not inherit that method: {wrong_inherit}"
     )
+    flagged_remap = [
+        cls.__name__
+        for cls in remaps_or_not_on_chain
+        if getattr(cls, "forwards_resume_offset", False)
+    ]
+    assert flagged_remap == [], (
+        "classified as remaps / not on the chain but sets forwards_resume_offset "
+        f"(move it to forwards_or_owns, or drop the flag): {flagged_remap}"
+    )
     wrong_remap = [
         cls.__name__
         for cls in remaps_or_not_on_chain
         if getattr(cls, "nearest_resume_offset", None)
         is slice_mod.SlicingStream.nearest_resume_offset
-        or getattr(cls, "forwards_resume_offset", False)
     ]
     assert wrong_remap == [], (
-        "classified as remaps / not on the chain but sets forwards_resume_offset, or "
-        "inherits SlicingStream.nearest_resume_offset (a contiguous-window translation; "
-        f"that class belongs in inherits_contiguous_translation): {wrong_remap}"
+        "classified as remaps / not on the chain but inherits "
+        "SlicingStream.nearest_resume_offset (a contiguous-window translation; that "
+        f"class belongs in inherits_contiguous_translation): {wrong_remap}"
     )
 
 
