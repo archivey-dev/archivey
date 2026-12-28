@@ -36,7 +36,7 @@ from archivey.exceptions import (
 from archivey.format_policy import FormatPolicy
 from archivey.internal.backends.zip.backend import ZipReadBackend
 from archivey.types import SourceProgress
-from tests.conftest import requires_for, requires_unrar_cli
+from tests.conftest import requires, requires_for, requires_unrar_cli
 from tests.iso_minimal import minimal_iso
 from tests.streams_util import NonSeekableBytesIO, SourceStop, TransientSourceError
 
@@ -319,6 +319,7 @@ def test_an_error_names_the_source_and_not_the_copy(copies: Path) -> None:
 
 
 @requires_unrar_cli()
+@requires("cryptography")
 def test_a_password_opens_a_copy() -> None:
     data = (FIXTURES / "rar" / "encrypted_header__.rar").read_bytes()
     with pytest.raises(EncryptionError):
