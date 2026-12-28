@@ -153,7 +153,8 @@ See [Diagnostics](errors-and-diagnostics.md#diagnostics).
 ### Fields of each code
 
 `diagnostic.context` always has `kind`, `archive_name`, `member_name` and `member_id`. When the
-warning is about no one member, `member_name` is empty or `None`. The rest of its fields depend on
+warning is about no one member, `member_name` is empty or `None`. Diagnostics from writing an
+archive name the member but leave `member_id` as `None`. The rest of its fields depend on
 the code. A file name in them is as the archive stores it, so escape it before you print it.
 
 <!-- diagnostic fields: written by scripts/checks/diagnostic_fields.py --write -->

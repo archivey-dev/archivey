@@ -251,7 +251,8 @@ del _bind_annotation_names
 
 
 def __getattr__(name: str) -> object:
-    """Compute ``__version__`` on first access (PEP 562).
+    """Compute ``__version__`` on first access (PEP 562), and say where an exception
+    that is not at the root lives.
 
     ``importlib.metadata`` is a measurable part of ``import archivey`` on a core-only
     install, for a string most callers never read. (Some optional codec packages import
@@ -268,4 +269,17 @@ def __getattr__(name: str) -> object:
             value = "0.0.0+unknown"
         globals()["__version__"] = value
         return value
-    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+    message = f"module {__name__!r} has no attribute {name!r}"
+    # Only the exceptions most code catches are at the root. Code that guesses that the
+    # rest are too usually does so in an ``except`` clause, which runs for the first
+    # time when something already failed.
+    from archivey import exceptions
+
+    found = getattr(exceptions, name, None)
+    if (
+        not name.startswith("_")
+        and isinstance(found, type)
+        and issubclass(found, Exception)
+    ):
+        message += f"; it is archivey.exceptions.{name}"
+    raise AttributeError(message)

@@ -602,3 +602,15 @@ def test_every_public_name_is_on_the_api_page() -> None:
     assert not missing, f"public names with no ::: block in docs/api.md: {missing}"
     stale = sorted(_NOT_ON_API_PAGE & documented)
     assert not stale, f"_NOT_ON_API_PAGE entries now documented, remove them: {stale}"
+
+
+def test_exception_missing_from_the_root_names_its_module() -> None:
+    """Only the common exceptions are at the root; the error says where the rest are."""
+    assert "ReadError" not in archivey.__all__
+    with pytest.raises(AttributeError, match=r"it is archivey\.exceptions\.ReadError"):
+        archivey.ReadError  # type: ignore[attr-defined]  # noqa: B018
+    # A name that is in the module but is no public exception gets no pointer.
+    for name in ("NoSuchError", "StrEnum", "_UsageTypeError"):
+        with pytest.raises(AttributeError) as exc_info:
+            getattr(archivey, name)
+        assert str(exc_info.value) == f"module 'archivey' has no attribute {name!r}"

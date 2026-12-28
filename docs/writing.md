@@ -85,7 +85,21 @@ An unsafe or repeated one is [reported](#what-was-left-out).
 
 `on_problem="continue"` leaves out a member that can't be read, as it does for a file. Damage in a
 member of more than 1 MiB shows only after part of it was written, and then the new archive can't be
-finished. Leave that member out with `members` to convert the rest.
+finished. To convert the rest of a damaged archive, check it first and leave those members out:
+
+```python
+with archivey.open_archive("damaged.zip") as reader:
+    damaged = {member.member_id for member, error in reader.verify_all().failures}
+    with create_archive("rescued.tar.gz") as archive:
+        archive.add_members(
+            reader,
+            members=lambda member: member.member_id not in damaged,
+            on_problem="continue",
+        )
+```
+
+If the archive is cut short or its list of members is damaged, `add_members` raises, whatever
+`on_problem` says. Let that error leave the `with` block, so that no shorter archive is left behind.
 
 It stops with `ResourceLimitError` once the members hold more than 2 GiB together, as `extract_all`
 does. For a larger archive from a source you trust, give a higher limit:
