@@ -1065,10 +1065,6 @@ attribute archivey.formats.FormatHandler.requires = ()
 attribute archivey.formats.FormatHandler.supports_password = False
 method archivey.formats.FormatHandler.translate_exception(self, exc: Exception) -> ArchiveyError | None
 attribute archivey.formats.FormatHandler.uses_encoding = False
-class archivey.formats.FormatReader(ABC)
-method archivey.formats.FormatReader.archive_info(self) -> ReaderArchiveInfo
-method archivey.formats.FormatReader.close(self) -> None
-method archivey.formats.FormatReader.translate_exception(self, exc: Exception) -> ArchiveyError | None
 class archivey.formats.ForwardStream()
 init archivey.formats.ForwardStream(read: Callable[[int], bytes], skip: Callable[[int, int], None], decompress: Callable[[int, StreamFormat], ForwardStream] | None = None) -> None
 method archivey.formats.ForwardStream.decompress(self, stream_format: StreamFormat) -> ForwardStream
@@ -1110,7 +1106,7 @@ attribute archivey.formats.IndexedFormatHandler.requires = ()
 attribute archivey.formats.IndexedFormatHandler.supports_password = False
 method archivey.formats.IndexedFormatHandler.translate_exception(self, exc: Exception) -> ArchiveyError | None
 attribute archivey.formats.IndexedFormatHandler.uses_encoding = False
-class archivey.formats.IndexedReader(FormatReader, Generic[LocatorT])
+class archivey.formats.IndexedReader(_FormatReader, Generic[LocatorT])
 method archivey.formats.IndexedReader.archive_info(self) -> ReaderArchiveInfo
 method archivey.formats.IndexedReader.close(self) -> None
 method archivey.formats.IndexedReader.iter_members(self) -> Iterator[MemberRecord[LocatorT]] | Generator[MemberRecord[LocatorT] | NeedsPassword[Any, Any], Any, None]
@@ -1308,7 +1304,7 @@ attribute archivey.formats.SequentialFormatHandler.requires = ()
 attribute archivey.formats.SequentialFormatHandler.supports_password = False
 method archivey.formats.SequentialFormatHandler.translate_exception(self, exc: Exception) -> ArchiveyError | None
 attribute archivey.formats.SequentialFormatHandler.uses_encoding = False
-class archivey.formats.SequentialReader(FormatReader)
+class archivey.formats.SequentialReader(_FormatReader)
 field archivey.formats.SequentialReader.data_on_demand: bool
 method archivey.formats.SequentialReader.archive_info(self) -> ReaderArchiveInfo
 method archivey.formats.SequentialReader.close(self) -> None
