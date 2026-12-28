@@ -7,31 +7,49 @@ After a failed source read or seek, or an interrupt, the next read returns the b
 
 from __future__ import annotations
 
+import bz2
 import contextlib
 import functools
 import gzip
+import hashlib
 import io
+import linecache
 import lzma
+import os
 import random
 import sys
 import tarfile
 import threading
+import zipfile
 import zlib
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
-from types import FrameType
-from typing import Any
+from types import FrameType, ModuleType
+from typing import Any, BinaryIO, cast
 
 import pytest
 
+import archivey
 from archivey import ArchiveyConfig, ArchiveyUsageError, open_archive, open_stream
-from archivey.exceptions import CorruptionError, TruncatedError
+from archivey.exceptions import ArchiveyError, CorruptionError, TruncatedError
+from archivey.internal import bomb_tracker, diagnostics_collector, walk_handoff
+from archivey.internal.backends.tar import parser as tar_parser
 from archivey.internal.source import ArchiveSource
-from archivey.internal.streams import decompressor_stream
+from archivey.internal.streams import (
+    archive_stream,
+    checked_spans,
+    counting,
+    decompressor_stream,
+    kept_ranges,
+    readahead,
+    verify,
+)
 from archivey.internal.streams.codecs.deflate_decoder import GzipDecompressorStream
 from archivey.internal.streams.codecs.framed_decoder import FramedDecoder
 from archivey.internal.streams.codecs.xz_decoder import XzDecoder
 from archivey.internal.streams.decompressor_stream import DecodeOut, DecompressorStream
+from archivey.internal.streams.streamtools import binaryio, kept, slice as slice_stream
+from tests.conftest import requires
 from tests.streams_util import (
     FailsAfter,
     NonSeekableBytesIO,
@@ -563,6 +581,75 @@ def _in_its_own_thread(test: Callable[..., None]) -> Callable[..., None]:
     return run
 
 
+_PYPY = sys.implementation.name == "pypy"
+
+
+def _no_interrupt_here(frame: FrameType) -> bool:
+    """Whether a trace function must not raise at this line of ``frame``.
+
+    Under a finalizer (``__del__``, which PyPy runs at any line) a raise never reaches
+    the call under test: the interpreter reports it as unraisable and goes on.
+
+    PyPy 7.3.23 turns an exception that ``__exit__`` raises into ``TypeError: 'bytes'
+    object is not callable`` when the ``with`` block is left by a ``return`` of some
+    shapes (``DecompressorStream._read`` has one). That is the interpreter's fault,
+    with or without a trace function, so no line of an ``__exit__`` is taken there.
+    """
+    if _PYPY and frame.f_code.co_name == "__exit__":
+        return True
+    at: FrameType | None = frame
+    while at is not None:
+        if at.f_code.co_name == "__del__":
+            return True
+        at = at.f_back
+    return False
+
+
+@functools.cache
+def _never_counted(path: str, lineno: int) -> bool:
+    """Whether the trace functions pass over this line: a ``with`` line, or one that
+    names a lock. A trace function can raise between a lock's ``__enter__`` and its
+    block, where no signal handler runs."""
+    text = linecache.getline(path, lineno).strip()
+    return text.startswith("with ") or "lock" in text.lower()
+
+
+@contextmanager
+def _tracing(
+    each_line: Callable[..., Any], ran: list[int], line: int
+) -> Iterator[None]:
+    """Run the block under the trace function ``each_line``, which raises
+    :class:`_Interrupt` when ``ran[0]`` reaches ``line``.
+
+    PyPy finalizes an abandoned generator or stream at any line, not where the last
+    reference went. An interrupt raised while it does so never reaches the call under
+    test: the interpreter hands it to ``sys.unraisablehook``. Here that interrupt is
+    taken back, and the next counted line raises it. When no counted line follows,
+    the count stays at ``line``, as after an interrupt nothing caught: the caller's
+    walk goes on to the next line."""
+    hook = sys.unraisablehook
+    owed = False
+
+    def taken_back(unraisable: Any) -> None:
+        nonlocal owed
+        if isinstance(unraisable.exc_value, _Interrupt):
+            ran[0] = line - 1
+            owed = True
+        else:
+            hook(unraisable)
+
+    before = sys.gettrace()
+    sys.unraisablehook = taken_back
+    sys.settrace(each_line)
+    try:
+        yield
+    finally:
+        sys.settrace(before)
+        sys.unraisablehook = hook
+        if owed and ran[0] < line:
+            ran[0] = line
+
+
 @contextmanager
 def _interrupt_at(line: int) -> Iterator[list[int]]:
     """Raise :class:`_Interrupt` before the ``line``-th line of the decompressor
@@ -573,17 +660,15 @@ def _interrupt_at(line: int) -> Iterator[list[int]]:
         if frame.f_code.co_filename != module:
             return None
         if event == "line":
+            if _no_interrupt_here(frame):
+                return each_line
             ran[0] += 1
             if ran[0] == line:
                 raise _Interrupt
         return each_line
 
-    before = sys.gettrace()
-    sys.settrace(each_line)
-    try:
+    with _tracing(each_line, ran, line):
         yield ran
-    finally:
-        sys.settrace(before)
 
 
 _CALLS: dict[str, Callable[[DecompressorStream], object]] = {
@@ -655,3 +740,1224 @@ def test_an_interrupt_on_any_line_before_damage_keeps_the_order(
             if ran[0] < line:
                 break
     assert line > 10
+
+
+# The layers above the decoder count positions of their own. The tests below interrupt
+# a call of the public stream on each line of one of those layers in turn.
+
+_LAYER_DATA = random.Random(86).randbytes(30_000)
+_LAYER_MEMBERS = {"a.bin": b"a" * 4000, "b.bin": _LAYER_DATA, "c.bin": b"c" * 3000}
+
+
+@contextmanager
+def _interrupt_in(module: ModuleType, line: int) -> Iterator[list[int]]:
+    """Raise :class:`_Interrupt` before the ``line``-th line of ``module`` that runs
+    inside this block; gives how many lines ran. A ``with`` line and a line that names
+    a lock do not count: a trace function can raise between a lock's ``__enter__`` and
+    its block, where no signal handler runs."""
+    path, ran = module.__file__, [0]
+    assert path is not None
+
+    def each_line(frame: FrameType, event: str, arg: object) -> Any:
+        if frame.f_code.co_filename != path:
+            return None
+        if event == "line":
+            if _never_counted(path, frame.f_lineno):
+                return each_line
+            if _no_interrupt_here(frame):
+                return each_line
+            ran[0] += 1
+            if ran[0] == line:
+                raise _Interrupt
+        return each_line
+
+    with _tracing(each_line, ran, line):
+        yield ran
+
+
+class _LayerPipe(io.RawIOBase):
+    """A source that cannot seek."""
+
+    def __init__(self, data: bytes) -> None:
+        super().__init__()
+        self._inner = io.BytesIO(data)
+
+    def readable(self) -> bool:
+        return True
+
+    def readinto(self, b: Any, /) -> int:
+        return self._inner.readinto(b)
+
+
+def _layer_zip(method: int = zipfile.ZIP_STORED) -> bytes:
+    out = io.BytesIO()
+    with zipfile.ZipFile(out, "w", method) as archive:
+        for name, data in _LAYER_MEMBERS.items():
+            archive.writestr(name, data)
+    return out.getvalue()
+
+
+def _layer_tar(mode: str) -> bytes:
+    out = io.BytesIO()
+    with tarfile.open(fileobj=out, mode=mode) as archive:
+        for name, data in _LAYER_MEMBERS.items():
+            info = tarfile.TarInfo(name)
+            info.size = len(data)
+            archive.addfile(info, io.BytesIO(data))
+    return out.getvalue()
+
+
+@contextmanager
+def _whole_stream(raw: bytes) -> Iterator[BinaryIO]:
+    with open_stream(io.BytesIO(raw), config=_NO_ACCELERATOR) as stream:
+        yield stream
+
+
+@contextmanager
+def _held_stream(raw: bytes) -> Iterator[BinaryIO]:
+    with open_stream(
+        io.BytesIO(raw), config=ArchiveyConfig(use_rapidgzip="on")
+    ) as stream:
+        yield stream
+
+
+@contextmanager
+def _member_of_pass(raw: bytes, *, pipe: bool) -> Iterator[BinaryIO]:
+    """The stream of ``b.bin`` in a ``stream_members()`` pass over ``raw``."""
+    source: Any = _LayerPipe(raw) if pipe else io.BytesIO(raw)
+    with open_archive(
+        source, streaming=True, pipe=pipe, config=_NO_ACCELERATOR
+    ) as reader:
+        for member, stream in reader.stream_members():
+            if member.name == "b.bin":
+                assert stream is not None
+                yield stream
+                return
+        raise AssertionError("b.bin not found")
+
+
+@contextmanager
+def _member_opened(raw: bytes) -> Iterator[BinaryIO]:
+    """``open("b.bin")`` of a reader with ``seekable_members=True``."""
+    with (
+        open_archive(
+            io.BytesIO(raw), seekable_members=True, config=_NO_ACCELERATOR
+        ) as reader,
+        reader.open("b.bin") as stream,
+    ):
+        yield stream
+
+
+@contextmanager
+def _member_opened_forward(raw: bytes) -> Iterator[BinaryIO]:
+    """``open("b.bin")`` of a reader with no ``seekable_members``."""
+    with (
+        open_archive(io.BytesIO(raw), config=_NO_ACCELERATOR) as reader,
+        reader.open("b.bin") as stream,
+    ):
+        yield stream
+
+
+def _size_then_back(stream: BinaryIO) -> object:
+    stream.seek(0, io.SEEK_END)
+    return stream.seek(5)
+
+
+# name: (the layer's module, how the stream is opened, the calls that are interrupted)
+_LAYERS: dict[
+    str,
+    tuple[
+        ModuleType,
+        Callable[[], contextlib.AbstractContextManager[BinaryIO]],
+        list[Callable[[BinaryIO], object]],
+    ],
+] = {
+    "ratio guard of open_stream()": (
+        bomb_tracker,
+        lambda: _whole_stream(gzip.compress(_LAYER_DATA)),
+        [lambda s: s.read(9_000), lambda s: s.read()],
+    ),
+    # A read to the end of a zlib stream under rapidgzip is held back until its end
+    # check ran (``read_held_to_end``): the guard counts it at the end, in one store.
+    "ratio guard of a held read to the end (rapidgzip)": (
+        bomb_tracker,
+        lambda: _held_stream(zlib.compress(_LAYER_DATA)),
+        [lambda s: s.read(), lambda s: (s.read(9_000), s.read())],
+    ),
+    "held read to the end under the ratio guard (rapidgzip)": (
+        binaryio,
+        lambda: _held_stream(zlib.compress(_LAYER_DATA)),
+        [lambda s: s.read(), lambda s: (s.read(9_000), s.read())],
+    ),
+    "read buffer of a TAR pass": (
+        readahead,
+        lambda: _member_of_pass(_layer_tar("w"), pipe=False),
+        [lambda s: [s.read(3_000) for _ in range(6)]],
+    ),
+    "TAR walk on a pipe": (
+        tar_parser,
+        lambda: _member_of_pass(_layer_tar("w"), pipe=True),
+        [lambda s: [s.read(3_000) for _ in range(6)]],
+    ),
+    # The ratio guard above a member stream that cannot say where it is.
+    "ratio guard of a gzipped TAR on a pipe": (
+        bomb_tracker,
+        lambda: _member_of_pass(_layer_tar("w:gz"), pipe=True),
+        [lambda s: (s.read(9_000), s.read(20)), lambda s: s.read()],
+    ),
+    "blocking read under the ratio guard of a gzipped TAR on a pipe": (
+        binaryio,
+        lambda: _member_of_pass(_layer_tar("w:gz"), pipe=True),
+        [lambda s: (s.read(9_000), s.read(20)), lambda s: s.read()],
+    ),
+    "blocking read of a TAR on a pipe": (
+        binaryio,
+        lambda: _member_of_pass(_layer_tar("w"), pipe=True),
+        [lambda s: (s.read(9_000), s.read(20)), lambda s: s.read()],
+    ),
+    # The layers under a pipe's walk cannot ask the pipe again either.
+    "byte count under a gzipped TAR on a pipe": (
+        counting,
+        lambda: _member_of_pass(_layer_tar("w:gz"), pipe=True),
+        [lambda s: (s.read(9_000), s.read(20)), lambda s: s.read()],
+    ),
+    "kept ranges of a compressed TAR": (
+        kept_ranges,
+        lambda: _member_opened(_layer_tar("w:gz")),
+        [
+            lambda s: s.read(),
+            lambda s: s.read(9_000),
+            # A seek back starts keeping: the reads then fill and use the store.
+            lambda s: (
+                s.read(9_000),
+                s.seek(1_000),
+                s.read(15_000),
+                s.seek(500),
+                s.read(3_000),
+            ),
+        ],
+    ),
+    "verifier of a deflated member": (
+        verify,
+        lambda: _member_opened(_layer_zip(zipfile.ZIP_DEFLATED)),
+        [lambda s: (s.read(9_000), s.read(20)), lambda s: s.read()],
+    ),
+    "verifier seek": (
+        verify,
+        lambda: _member_opened(_layer_zip()),
+        [
+            _size_then_back,
+            lambda s: (s.read(9_000), s.seek(20_000), s.read(20), s.seek(100)),
+            lambda s: s.read(),
+        ],
+    ),
+    # A seek forward in a deflated member is deferred: the next read decodes the
+    # gap through the hashers first. The stored member above plans no such read.
+    "verifier read-through of a deferred seek": (
+        verify,
+        lambda: _member_opened(_layer_zip(zipfile.ZIP_DEFLATED)),
+        [
+            lambda s: (
+                s.read(9_000),
+                s.seek(100),
+                s.read(15_000),
+                s.seek(20_000),
+                s.read(50),
+            )
+        ],
+    ),
+    # A whole read() keeps the chunks it has when a later one raises.
+    "kept chunks of a whole read of a CPIO on a pipe": (
+        kept,
+        lambda: _member_of_pass(_layer_cpio(), pipe=True),
+        [lambda s: s.read()],
+    ),
+    # The read buffer above a source that seeks: the layers under it lose the bytes
+    # of an interrupted fill unless the buffer puts the source back.
+    "walk handoff under the read buffer of a compressed TAR": (
+        walk_handoff,
+        lambda: _member_opened_forward(_layer_tar("w:gz")),
+        [lambda s: [s.read(3_000) for _ in range(6)]],
+    ),
+    "slice under the read buffer of a compressed TAR": (
+        slice_stream,
+        lambda: _member_opened_forward(_layer_tar("w:gz")),
+        [lambda s: [s.read(3_000) for _ in range(6)]],
+    ),
+}
+
+
+@_in_its_own_thread
+@pytest.mark.parametrize(
+    "layer",
+    [
+        pytest.param(layer, marks=requires("archivey_package_formats"))
+        if "CPIO" in layer
+        else pytest.param(layer, marks=requires("rapidgzip"))
+        if "rapidgzip" in layer
+        else layer
+        for layer in _LAYERS
+    ],
+)
+def test_an_interrupt_on_any_line_of_a_layer_above_the_decoder(layer: str) -> None:
+    """Each layer between the decoder and the caller counts the bytes it passed on. An
+    interrupt between its read of the layer below and that count must not leave it
+    behind: the reads that follow return the bytes from ``tell()`` on, or refuse. They
+    never call the data damaged. So does a read after a seek back to the start."""
+    module, opened, calls = _LAYERS[layer]
+    wrong: list[str] = []
+    for call in calls:
+        for line in range(1, 100_000):
+            with opened() as stream:
+                interrupted = False
+                with _interrupt_in(module, line) as ran:
+                    try:
+                        call(stream)
+                    except _Interrupt:
+                        interrupted = True
+                if ran[0] < line:
+                    break
+                if not interrupted:
+                    continue
+                try:
+                    at = stream.tell()
+                    rest = stream.read()
+                    # A stream that seeks serves the same bytes again, also from
+                    # what a layer kept while the interrupted call ran.
+                    again = stream.seek(0) if stream.seekable() else None
+                    whole = _LAYER_DATA if again is None else stream.read()
+                except ArchiveyError as e:
+                    # A verdict on the data, which is sound.
+                    wrong.append(f"line {line}: {type(e).__name__}: {e}")
+                    continue
+                except Exception:  # noqa: BLE001, S112 - a refusal keeps the rule
+                    continue
+                if rest != _LAYER_DATA[at:]:
+                    wrong.append(
+                        f"line {line}: tell()={at}, then {len(rest)} bytes that are "
+                        f"not the {len(_LAYER_DATA) - at} from there"
+                    )
+                elif whole != _LAYER_DATA:
+                    wrong.append(f"line {line}: wrong bytes after a seek to 0")
+        assert line > 5, "the call never ran the module"
+    assert not wrong, wrong
+
+
+@requires("rapidgzip")
+@pytest.mark.parametrize("module", [bomb_tracker, binaryio], ids=["guard", "helper"])
+def test_an_interrupted_read_to_the_end_leaves_no_hold_on_the_decoder(
+    module: ModuleType,
+) -> None:
+    """A read to the end tells the zlib end check to hold its bytes back
+    (``hold_output``). An interrupt can land after that and before the read that
+    releases the hold took over: the hold must not outlast the call, since the bytes
+    of every later read are the caller's."""
+    raw = zlib.compress(_LAYER_DATA)
+    held: list[int] = []
+    for line in range(1, 100_000):
+        with _held_stream(raw) as stream:
+            interrupted = False
+            with _interrupt_in(module, line) as ran:
+                try:
+                    stream.read()
+                except _Interrupt:
+                    interrupted = True
+            if ran[0] < line:
+                break
+            layer: Any = stream
+            while not hasattr(layer, "_held_from"):
+                layer = layer._inner
+            if interrupted and layer._held_from is not None:
+                held.append(line)
+    assert line > 5, "the call never ran the module"
+    assert not held, held
+
+
+@_in_its_own_thread
+@pytest.mark.parametrize("compress", [bz2.compress, lzma.compress], ids=["bz2", "xz"])
+def test_an_interrupt_between_the_two_lists_of_checked_spans_keeps_them_in_step(
+    compress: Callable[[bytes], bytes],
+) -> None:
+    """The checked spans are two lists, starts and ends. An interrupt between the two
+    assignments left one longer than the other, and the next read raised
+    ``IndexError``: not an archivey error. The lists stay in step now."""
+    raw = compress(_LAYER_DATA)
+    for line in range(1, 100_000):
+        with open_stream(io.BytesIO(raw), config=_NO_ACCELERATOR) as stream:
+            interrupted = False
+            with _interrupt_in(checked_spans, line) as ran:
+                try:
+                    stream.read()
+                except _Interrupt:
+                    interrupted = True
+            if ran[0] < line:
+                break
+            if not interrupted:
+                continue
+            try:
+                at = stream.tell()
+                rest = stream.read()
+            except ArchiveyUsageError:
+                continue
+            assert rest == _LAYER_DATA[at:], f"line {line}"
+    assert line > 5, "the read never ran the module"
+
+
+@_in_its_own_thread
+@pytest.mark.parametrize("module", [archive_stream, diagnostics_collector])
+def test_an_interrupt_as_a_call_enters_its_scope_leaves_close_working(
+    module: ModuleType,
+) -> None:
+    """A call on a member stream puts its scope on the thread's stack and takes it
+    off as it returns. The scope went on before the ``try`` that takes it off: an
+    interrupt between the two left it there for good, and every later ``close()`` of
+    the stream was refused as one made from a callback inside a call. An interrupt
+    on the lines that take the scope off is answered by one more try."""
+    raw = _layer_tar("w")
+    refused: list[str] = []
+    for line in range(1, 100_000):
+        with open_archive(io.BytesIO(raw), config=_NO_ACCELERATOR) as reader:
+            stream = reader.open("b.bin")
+            interrupted, where = False, ""
+            with _interrupt_in(module, line) as ran:
+                try:
+                    stream.read(10)
+                except _Interrupt as e:
+                    interrupted = True
+                    tb = e.__traceback__
+                    while tb is not None:
+                        if tb.tb_frame.f_code.co_filename == module.__file__:
+                            # With the line after: the ``try:`` above the call that
+                            # takes the scope off is that same last step.
+                            where = "".join(
+                                linecache.getline(module.__file__, tb.tb_lineno + i)
+                                for i in (0, 1)
+                            )
+                        tb = tb.tb_next
+            if ran[0] < line:
+                break
+            if not interrupted:
+                continue
+            try:
+                stream.close()
+            except ArchiveyUsageError as e:
+                refused.append(f"{where.splitlines()[0].strip()!r}: {e}")
+    assert line > 5, "the read never ran the module"
+    assert not refused, refused
+
+
+@_in_its_own_thread
+def test_an_interrupt_while_the_ratio_check_takes_the_decoder_leaves_close_working() -> (
+    None
+):
+    """The first read of a member counts it toward the decode ratio, then opens its
+    decoder and hands it to the ratio check. After an interrupt at any line of that,
+    the stream closes without an error, and a later read gives the bytes at ``tell()``
+    or refuses. An interrupt at the hand-over itself refuses."""
+    data = _LAYER_MEMBERS["b.bin"]
+    refused = 0
+    for line in range(1, 200):
+        with _member_of_pass(_layer_tar("w:gz"), pipe=True) as stream:
+            interrupted = False
+            with _interrupt_in(bomb_tracker, line) as ran:
+                try:
+                    stream.read(9_000)
+                except _Interrupt:
+                    interrupted = True
+            if ran[0] < line:
+                break
+            if interrupted:
+                try:
+                    at = stream.tell()
+                    assert stream.read() == data[at:], line
+                except ArchiveyUsageError:
+                    refused += 1
+            stream.close()
+    assert line > 5, "the read never ran the module"
+    assert refused, "no line of the hand-over was reached"
+
+
+def _layer_cpio() -> bytes:
+    """``_LAYER_MEMBERS`` as a ``newc`` CPIO archive."""
+
+    def entry(name: str, data: bytes, inode: int) -> bytes:
+        path = name.encode() + b"\0"
+        fields = (inode, 0o100644, 0, 0, 1, 0, len(data), 0, 0, 0, 0, len(path), 0)
+        head = b"070701" + b"".join(b"%08X" % field for field in fields) + path
+        head += b"\0" * (-len(head) % 4)
+        return head + data + b"\0" * (-len(data) % 4)
+
+    members = [
+        entry(name, data, at + 1)
+        for at, (name, data) in enumerate(_LAYER_MEMBERS.items())
+    ]
+    return b"".join(members) + entry("TRAILER!!!", b"", 0)
+
+
+def _layer_ar() -> bytes:
+    """``_LAYER_MEMBERS`` as an ``ar`` archive."""
+    out = b"!<arch>\n"
+    for name, data in _LAYER_MEMBERS.items():
+        head = b"%-16s%-12d%-6d%-6d%-8s%-10d`\n"
+        out += head % ((name + "/").encode(), 0, 0, 0, b"100644", len(data))
+        out += data + b"\n" * (len(data) % 2)
+    return out
+
+
+_PACKAGE_FORMATS = requires("archivey_package_formats")
+_PASS_ARCHIVES: dict[str, Any] = {
+    "zip": _layer_zip,
+    "zip-deflated": lambda: _layer_zip(zipfile.ZIP_DEFLATED),
+    "tar": lambda: _layer_tar("w"),
+    "tar.gz": lambda: _layer_tar("w:gz"),
+    "tar.xz": lambda: _layer_tar("w:xz"),
+    "tar.bz2": lambda: _layer_tar("w:bz2"),
+    "cpio": _layer_cpio,
+    "ar": _layer_ar,
+    "cpio.gz": lambda: gzip.compress(_layer_cpio()),
+}
+# A ZIP is not read from a pipe: its pass reads the directory at the end of a file.
+_PASS_CASES = [
+    pytest.param(
+        kind,
+        pipe,
+        marks=_PACKAGE_FORMATS if kind.startswith(("cpio", "ar")) else (),
+        id=f"{kind}-{'pipe' if pipe else 'file'}",
+    )
+    for kind in _PASS_ARCHIVES
+    for pipe in (True, False)
+    if not (pipe and kind.startswith("zip"))
+]
+_ARCHIVEY_ROOT = os.path.dirname(os.path.abspath(archivey.__file__))
+
+
+@contextmanager
+def _interrupt_anywhere(line: int) -> Iterator[tuple[list[int], list[str]]]:
+    """:func:`_interrupt_in` for every module of archivey at once: raise before the
+    ``line``-th line of archivey's own code that runs inside this block. Gives how
+    many lines ran, and where the interrupt landed."""
+    ran, where = [0], [""]
+
+    def each_line(frame: FrameType, event: str, arg: object) -> Any:
+        path = frame.f_code.co_filename
+        if not path.startswith(_ARCHIVEY_ROOT):
+            return None
+        if event == "line":
+            if _never_counted(path, frame.f_lineno):
+                return each_line
+            if _no_interrupt_here(frame):
+                return each_line
+            ran[0] += 1
+            if ran[0] == line:
+                where[0] = f"{os.path.relpath(path, _ARCHIVEY_ROOT)}:{frame.f_lineno}"
+                raise _Interrupt
+        return each_line
+
+    with _tracing(each_line, ran, line):
+        yield ran, where
+
+
+#: Every line under CPython. A trace function turns PyPy's JIT off, and the walk over
+#: every line of archivey then passes the suite's time limit on a loaded runner, so
+#: PyPy takes every fourth line: its leg is there for what the interpreter does
+#: differently, and the tables above still take every line of each layer on it.
+_ANYWHERE_STEP = 4 if _PYPY else 1
+
+
+@_in_its_own_thread
+@pytest.mark.parametrize(("kind", "pipe"), _PASS_CASES)
+def test_an_interrupt_on_any_line_under_a_pass_member_never_gives_a_wrong_answer(
+    kind: str, pipe: bool
+) -> None:
+    """member-streams.md, section 3, for a ``stream_members()`` pass, whichever layer
+    the interrupt lands in: the walk, its read-ahead, a decoder under it, a count or a
+    limit. The table above takes one module at a time, and a layer nobody listed is
+    how each of these faults was left. Here every line of archivey that runs under
+    two reads of a member is interrupted in turn. The next read then returns the
+    bytes at ``tell()``, or raises ``ArchiveyUsageError``: no other bytes, no verdict
+    on sound data, and no other error type. A read that went on is followed by the
+    rest of the walk, which yields the last member or refuses the same way."""
+    raw = _PASS_ARCHIVES[kind]()
+    wrong: list[str] = []
+    read_on = refused = 0
+    for line in range(1, 100_000, _ANYWHERE_STEP):
+        source: Any = _LayerPipe(raw) if pipe else io.BytesIO(raw)
+        with open_archive(
+            source, streaming=True, pipe=pipe, config=_NO_ACCELERATOR
+        ) as reader:
+            walk = reader.stream_members()
+            stream = next(s for member, s in walk if member.name == "b.bin")
+            assert stream is not None
+            interrupted = False
+            with _interrupt_anywhere(line) as (ran, where):
+                try:
+                    stream.read(9_000)
+                    stream.read(20)
+                except _Interrupt:
+                    interrupted = True
+            if ran[0] < line:
+                break
+            if not interrupted:
+                continue
+            try:
+                at = stream.tell()
+                rest = stream.read()
+            except ArchiveyUsageError:
+                refused += 1
+                continue
+            except Exception as e:  # noqa: BLE001 - every other type is the fault
+                wrong.append(f"{where[0]}: {type(e).__name__}: {e}")
+                continue
+            if rest != _LAYER_DATA[at:]:
+                wrong.append(f"{where[0]}: tell()={at}, then {len(rest)} wrong bytes")
+                continue
+            read_on += 1
+            try:
+                left = [member.name for member, _ in walk]
+            except ArchiveyUsageError:
+                continue
+            except Exception as e:  # noqa: BLE001 - every other type is the fault
+                wrong.append(f"{where[0]}: the walk after: {type(e).__name__}: {e}")
+                continue
+            if left != ["c.bin"]:
+                wrong.append(f"{where[0]}: the walk after yields {left}")
+    assert not wrong, wrong
+    # Lines above the walk's own read lose nothing, and must not start to refuse.
+    assert read_on * _ANYWHERE_STEP > 100, (read_on, refused)
+    assert refused * _ANYWHERE_STEP > 20, (read_on, refused)
+
+
+@pytest.mark.parametrize(("kind", "pipe"), _PASS_CASES)
+def test_a_callers_interrupt_from_its_callback_holds_under_a_pass_member(
+    kind: str, pipe: bool, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A ``KeyboardInterrupt`` that the caller's own ``on_source_read`` raises is the
+    caller's stop, not an interrupt that landed between two lines: the layer it
+    passed through keeps it, and every later read raises it again. The refusal after
+    an interrupt (the test above) must not answer in its place."""
+    # Large enough that source reads, and so reports, happen inside the member's reads.
+    big = random.Random(87).randbytes(2 << 20)
+    members = {"a.bin": b"a" * 4000, "b.bin": big, "c.bin": b"c" * 3000}
+    monkeypatch.setitem(globals(), "_LAYER_MEMBERS", members)
+    raw = _PASS_ARCHIVES[kind]()
+    stopped = 0
+    for n in range(1, 10_000):
+        calls = 0
+        stop = KeyboardInterrupt("stop from callback")
+
+        def callback(
+            progress: object, stop: KeyboardInterrupt = stop, n: int = n
+        ) -> None:
+            nonlocal calls
+            calls += 1
+            if calls == n:
+                raise stop
+
+        source: Any = _LayerPipe(raw) if pipe else io.BytesIO(raw)
+        try:
+            reader = open_archive(
+                source,
+                streaming=True,
+                pipe=pipe,
+                config=_NO_ACCELERATOR,
+                on_source_read=callback,
+                source_read_step=0,
+            )
+        except KeyboardInterrupt:
+            continue
+        with reader:
+            walk = reader.stream_members()
+            try:
+                stream = next(s for member, s in walk if member.name == "b.bin")
+            except KeyboardInterrupt:
+                continue
+            assert stream is not None
+            raised = False
+            for size in (9_000, 1 << 20, 1, 1 << 20, -1):
+                if raised:
+                    with pytest.raises(KeyboardInterrupt) as again:
+                        stream.read(size)
+                    assert again.value is stop, f"report {n}"
+                    continue
+                try:
+                    stream.read(size)
+                except KeyboardInterrupt as error:
+                    assert error is stop
+                    raised = True
+                    stopped += 1
+            if calls < n:
+                break
+    assert stopped
+
+
+@_in_its_own_thread
+def test_an_interrupt_while_a_member_opens_is_not_blamed_on_another_caller() -> None:
+    """The first read of a member opens its decoder. An interrupt on any line of
+    that open leaves a stream that reads on, or says the open was interrupted: a
+    reader's member stream has one caller at a time, so "another caller is opening
+    it" is never the reason."""
+    refused = 0
+    for line in range(1, 100_000):
+        raw = _layer_tar("w:gz")
+        with _member_of_pass(raw, pipe=True) as stream:
+            interrupted = False
+            with _interrupt_in(archive_stream, line) as ran:
+                try:
+                    stream.read(9_000)
+                except _Interrupt:
+                    interrupted = True
+            if ran[0] < line:
+                break
+            if not interrupted:
+                continue
+            try:
+                stream.read(10)
+            except ArchiveyUsageError as e:
+                assert "another caller" not in str(e), f"line {line}: {e}"
+                refused += "interrupted" in str(e)
+    assert refused, "no line of the open made the stream refuse"
+
+
+@_in_its_own_thread
+@pytest.mark.parametrize("sized", [True, False], ids=["sized", "unsized"])
+def test_an_interrupt_in_a_verifier_over_a_stream_that_cannot_tell(sized: bool) -> None:
+    """The verifier follows its inner stream after an interrupt by asking where it
+    stands. Over an inner that cannot say (a pipe), bytes the interrupt took are gone
+    and nobody knows how many: the next read returns the whole data, when none were
+    lost, or raises ``ArchiveyUsageError``. It never gives a length or digest verdict
+    on sound data, and never returns the data short."""
+    data = random.Random(86).randbytes(20_000)
+    digest = {"sha256": hashlib.sha256(data).digest()}
+    wrong: list[str] = []
+    refused = 0
+    for line in range(1, 100_000):
+        stream = verify.VerifyingStream(
+            cast("BinaryIO", _LayerPipe(data)),
+            digest,
+            expected_size=len(data) if sized else None,
+        )
+        interrupted = False
+        with _interrupt_in(verify, line) as ran:
+            try:
+                stream.read(5_000)
+            except _Interrupt:
+                interrupted = True
+        if ran[0] < line:
+            break
+        if not interrupted:
+            continue
+        try:
+            rest = stream.read()
+        except ArchiveyUsageError:
+            refused += 1
+            continue
+        except ArchiveyError as e:
+            wrong.append(f"line {line}: {type(e).__name__}: {e}")
+            continue
+        if rest != data:
+            wrong.append(f"line {line}: {len(rest)} of {len(data)} bytes, no error")
+    assert not wrong, wrong
+    assert refused, "no line of the read made the stream refuse"
+
+
+_WHOLE_READ_STEP = 4096
+# Three steps of a whole read and a short last one.
+_WHOLE_READ_DATA = random.Random(88).randbytes(3 * _WHOLE_READ_STEP + 100)
+
+
+def _verifier_over(source: type, *, sized: bool) -> BinaryIO:
+    data = _WHOLE_READ_DATA
+    return verify.VerifyingStream(
+        cast("BinaryIO", source(data)),
+        {"sha256": hashlib.sha256(data).digest()},
+        expected_size=len(data) if sized else None,
+    )
+
+
+@contextmanager
+def _zip_member_opened(method: int) -> Iterator[BinaryIO]:
+    out = io.BytesIO()
+    with zipfile.ZipFile(out, "w", method) as archive:
+        archive.writestr("m", _WHOLE_READ_DATA)
+    with (
+        open_archive(io.BytesIO(out.getvalue()), config=_NO_ACCELERATOR) as reader,
+        reader.open("m") as stream,
+    ):
+        yield stream
+
+
+_WHOLE_READS: dict[str, Callable[[], contextlib.AbstractContextManager[BinaryIO]]] = {
+    "verifier over a pipe, sized": lambda: contextlib.closing(
+        _verifier_over(_LayerPipe, sized=True)
+    ),
+    "verifier over a pipe, unsized": lambda: contextlib.closing(
+        _verifier_over(_LayerPipe, sized=False)
+    ),
+    "verifier over a file, sized": lambda: contextlib.closing(
+        _verifier_over(io.BytesIO, sized=True)
+    ),
+    "verifier over a file, unsized": lambda: contextlib.closing(
+        _verifier_over(io.BytesIO, sized=False)
+    ),
+    "stored ZIP member": lambda: _zip_member_opened(zipfile.ZIP_STORED),
+    "deflated ZIP member": lambda: _zip_member_opened(zipfile.ZIP_DEFLATED),
+}
+
+
+@_in_its_own_thread
+@pytest.mark.parametrize("kind", _WHOLE_READS)
+def test_an_interrupt_in_a_whole_read_of_several_steps_keeps_every_piece(
+    kind: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A whole ``read()`` of a sized member takes the data in steps and collects the
+    pieces. An interrupt between "take a piece" and "collect it", or between "collect"
+    and "count", must not leave the bytes held for the retry short of what the stream
+    below gave: the next read returns the bytes at ``tell()``, or the whole data
+    where the stream cannot say where it stands, or raises ``ArchiveyUsageError``. It
+    never gives a length verdict on sound data, and never returns bytes from another
+    place with a digest that passes."""
+    monkeypatch.setattr(verify, "_SIZED_DRAIN_CHUNK", _WHOLE_READ_STEP)
+    data = _WHOLE_READ_DATA
+    wrong: list[str] = []
+    read_on = 0
+    for line in range(1, 100_000):
+        with _WHOLE_READS[kind]() as stream:
+            interrupted = False
+            with _interrupt_in(verify, line) as ran:
+                try:
+                    stream.read()
+                except _Interrupt:
+                    interrupted = True
+            if ran[0] < line:
+                break
+            if not interrupted:
+                continue
+            try:
+                at = stream.tell()
+            except (OSError, ValueError):
+                at = 0  # the interrupted read returned nothing
+            try:
+                rest = stream.read()
+            except ArchiveyUsageError:
+                continue
+            except ArchiveyError as e:
+                wrong.append(f"line {line}: {type(e).__name__}: {e}")
+                continue
+            if rest != data[at:]:
+                wrong.append(f"line {line}: {len(rest)} bytes that are not data[{at}:]")
+            read_on += 1
+    assert not wrong, wrong
+    assert read_on > 20, read_on
+
+
+@_in_its_own_thread
+def test_an_interrupt_in_a_whole_read_after_an_over_run_keeps_every_piece(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """After an over-run verdict and a seek, a whole ``read()`` takes the bytes up to
+    the declared size in steps (and raises the verdict again at the end). An
+    interrupt between two of its lines must leave the next read returning the bytes
+    at ``tell()``."""
+    monkeypatch.setattr(verify, "_SIZED_DRAIN_CHUNK", _WHOLE_READ_STEP)
+    data = _WHOLE_READ_DATA
+    wrong: list[str] = []
+    read_on = 0
+    for line in range(1, 100_000):
+        stream = verify.VerifyingStream(
+            io.BytesIO(data + b"x" * 500), {}, expected_size=len(data)
+        )
+        with pytest.raises(CorruptionError):
+            stream.read()
+        stream.seek(10)
+        interrupted = False
+        with _interrupt_in(verify, line) as ran:
+            try:
+                stream.read()
+            except _Interrupt:
+                interrupted = True
+            except CorruptionError:
+                pass  # the verdict again, at the end
+        if ran[0] < line:
+            break
+        if not interrupted:
+            continue
+        try:
+            at = stream.tell()
+            rest = stream.read(2_000)
+        except (ArchiveyUsageError, CorruptionError):
+            continue
+        if rest != data[at : at + 2_000]:
+            wrong.append(f"line {line}: {len(rest)} bytes that are not data[{at}:]")
+        read_on += 1
+    assert not wrong, wrong
+    assert read_on > 20, read_on
+
+
+class _RunsOnThenInterrupts(io.BytesIO):
+    """A source whose ``at``-th read takes its bytes and is then interrupted: the
+    interrupt lands inside the read, or as it returns, after the source moved."""
+
+    def __init__(self, data: bytes, at: int) -> None:
+        super().__init__(data)
+        self._reads_left = at
+
+    def read(self, n: int | None = -1, /) -> bytes:
+        self._reads_left -= 1
+        data = super().read(n)
+        if not self._reads_left:
+            raise _Interrupt
+        return data
+
+
+class _RunsOnWithoutTell(_RunsOnThenInterrupts):
+    def tell(self) -> int:
+        raise io.UnsupportedOperation("tell")
+
+    def seekable(self) -> bool:
+        return False
+
+
+@pytest.mark.parametrize("source", [_RunsOnThenInterrupts, _RunsOnWithoutTell])
+@pytest.mark.parametrize("after_over_run", [False, True], ids=["sized", "capped"])
+def test_an_interrupt_inside_a_later_read_of_a_whole_read_is_not_replayed_short(
+    source: type, after_over_run: bool, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A whole ``read()`` in steps holds the pieces it has when an interrupt stops
+    it. An interrupt inside a later step's read of the stream below, after that
+    stream moved, costs bytes that are in neither the hold nor the count. The retry
+    must not return the held pieces and read on past the gap: it returns the bytes
+    at ``tell()``, or raises ``ArchiveyUsageError``. It never calls sound data short."""
+    if after_over_run and source is _RunsOnWithoutTell:
+        pytest.skip("the seek after the over-run verdict needs a source that seeks")
+    monkeypatch.setattr(verify, "_SIZED_DRAIN_CHUNK", _WHOLE_READ_STEP)
+    data = _WHOLE_READ_DATA
+    wrong: list[str] = []
+    refused = 0
+    # The capped read comes after a whole read (4 steps, the end, the probe).
+    first = 7 if after_over_run else 1
+    for at in range(first, first + 5):
+        raw = data + b"x" * 500 if after_over_run else data
+        stream = verify.VerifyingStream(
+            cast("BinaryIO", source(raw, at)), {}, expected_size=len(data)
+        )
+        if after_over_run:
+            with pytest.raises(CorruptionError):
+                stream.read()
+            stream.seek(10)
+        try:
+            stream.read()
+        except _Interrupt:
+            pass
+        except CorruptionError:
+            continue  # the read finished before the source's ``at``-th read
+        else:
+            continue
+        try:
+            start = stream.tell()
+        except (OSError, ValueError):
+            start = 0
+        try:
+            rest = stream.read()
+        except ArchiveyUsageError:
+            refused += 1
+            continue
+        except CorruptionError as e:
+            if not after_over_run or "declared size" not in str(e):
+                wrong.append(f"read {at}: {type(e).__name__}: {e}")
+            continue
+        except ArchiveyError as e:
+            wrong.append(f"read {at}: {type(e).__name__}: {e}")
+            continue
+        if rest != data[start:]:
+            wrong.append(f"read {at}: {len(rest)} bytes that are not data[{start}:]")
+    assert not wrong, wrong
+    assert refused, "no read made the stream refuse"
+
+
+@_in_its_own_thread
+@pytest.mark.parametrize("step", [4, _WHOLE_READ_STEP])
+def test_an_interrupt_after_the_steps_of_a_capped_whole_read_keeps_the_declared_end(
+    step: int, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """After an over-run verdict and a seek, a whole ``read()`` takes the bytes up
+    to the declared size. An interrupt after its last step, before the bytes are
+    counted, must not leave the position at the seek's target with the stream
+    below at the declared end: a bounded retry would then hand over the bytes past
+    the declared size. The retry returns bytes of the member, at ``tell()``, or
+    raises."""
+    monkeypatch.setattr(verify, "_SIZED_DRAIN_CHUNK", step)
+    data = b"abcdefghijklmn" if step == 4 else _WHOLE_READ_DATA
+    wrong: list[str] = []
+    read_on = 0
+    for line in range(1, 100_000):
+        stream = verify.VerifyingStream(
+            io.BytesIO(data + b"extra"), {}, expected_size=len(data)
+        )
+        with pytest.raises(CorruptionError):
+            stream.read()
+        stream.seek(1)
+        interrupted = False
+        with _interrupt_in(verify, line) as ran:
+            try:
+                stream.read()
+            except _Interrupt:
+                interrupted = True
+            except CorruptionError:
+                pass  # the verdict again, at the end
+        if ran[0] < line:
+            break
+        if not interrupted:
+            continue
+        try:
+            at = stream.tell()
+            rest = stream.read(4)
+        except (ArchiveyUsageError, CorruptionError):
+            continue
+        if rest != data[at : at + 4]:
+            wrong.append(f"line {line}: {rest!r} is not the member's bytes at {at}")
+        read_on += 1
+    assert not wrong, wrong
+    assert read_on > 10, read_on
+
+
+class _InterruptsOnSchedule(io.BytesIO):
+    """A source that is interrupted on the reads named in ``plan``, by number:
+    ``"before"`` the read takes anything, or ``"after"`` it took its bytes (inside
+    the read, or as it returns, after the source moved)."""
+
+    def __init__(self, data: bytes, plan: dict[int, str]) -> None:
+        super().__init__(data)
+        self._plan = plan
+        self._reads = 0
+
+    def read(self, n: int | None = -1, /) -> bytes:
+        self._reads += 1
+        when = self._plan.get(self._reads)
+        if when == "before":
+            raise _Interrupt
+        data = super().read(n)
+        if when == "after":
+            raise _Interrupt
+        return data
+
+
+class _ScheduleWithoutTell(_InterruptsOnSchedule):
+    def tell(self) -> int:
+        raise io.UnsupportedOperation("tell")
+
+    def seekable(self) -> bool:
+        return False
+
+
+def _reads_on_or_refuses(stream: BinaryIO, data: bytes, what: str) -> list[str]:
+    """What is wrong with the next reads of ``stream``, a verifier over ``data``
+    plus bytes past its declared size, after an interrupt: each returns the
+    member's bytes at ``tell()``, or raises ``ArchiveyUsageError`` or the kept
+    over-run verdict. Never sound data called short, and no byte past the size."""
+    wrong: list[str] = []
+    for _ in range(4):
+        try:
+            at = stream.tell()
+        except (OSError, ValueError):
+            at = None
+        try:
+            rest = stream.read(4)
+        except ArchiveyUsageError:
+            return wrong
+        except CorruptionError as e:
+            if "declared size" not in str(e):
+                wrong.append(f"{what}: {type(e).__name__}: {e}")
+            return wrong
+        except ArchiveyError as e:
+            wrong.append(f"{what}: {type(e).__name__}: {e}")
+            return wrong
+        if at is not None and rest != data[at : at + 4]:
+            wrong.append(f"{what}: {rest!r} is not the member's bytes at {at}")
+            return wrong
+    return wrong
+
+
+@pytest.mark.parametrize("source", [_InterruptsOnSchedule, _ScheduleWithoutTell])
+def test_an_interrupt_inside_a_bounded_read_after_bytes_are_held_is_not_replayed_short(
+    source: type, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A whole ``read()`` stopped by an interrupt holds the pieces it has. A bounded
+    read then returns them and asks the stream below for more. An interrupt inside
+    that read, after the stream below moved, costs bytes that are in neither the
+    hold nor the count: the next read returns the bytes at ``tell()`` or raises
+    ``ArchiveyUsageError``. It never calls sound data short."""
+    monkeypatch.setattr(verify, "_SIZED_DRAIN_CHUNK", _WHOLE_READ_STEP)
+    data = _WHOLE_READ_DATA
+    # Read 2 stops the whole read with one step held; read 3 is the bounded one's.
+    raw = source(data, {2: "before", 3: "after"})
+    stream = verify.VerifyingStream(cast("BinaryIO", raw), {}, expected_size=len(data))
+    with pytest.raises(_Interrupt):
+        stream.read()
+    try:
+        stream.read(_WHOLE_READ_STEP + 900)
+    except _Interrupt:
+        pass
+    except ArchiveyUsageError:
+        return  # over a stream that cannot tell, the first interrupt already refuses
+    else:
+        pytest.fail("the bounded read was not interrupted")
+    try:
+        at = stream.tell()
+    except (OSError, ValueError):
+        at = None
+    try:
+        rest = stream.read()
+    except ArchiveyUsageError:
+        return
+    assert at is not None
+    assert rest == data[at:]
+
+
+def test_an_interrupt_inside_a_bounded_read_after_an_over_run_keeps_the_declared_end() -> (
+    None
+):
+    """After an over-run verdict and a seek, a bounded read is capped at the
+    declared size by the verifier's own count. An interrupt inside that read, after
+    the stream below moved, must not leave the count behind: the reads that follow
+    would hand over the bytes past the declared size before the kept verdict."""
+    data = b"abcdefghijklmn"
+    # Reads 1 and 2 are the whole read and its probe past the size.
+    raw = _InterruptsOnSchedule(data + b"extra", {3: "after"})
+    stream = verify.VerifyingStream(cast("BinaryIO", raw), {}, expected_size=len(data))
+    with pytest.raises(CorruptionError):
+        stream.read()
+    stream.seek(1)
+    with pytest.raises(_Interrupt):
+        stream.read(4)
+    assert not _reads_on_or_refuses(stream, data, "after the interrupt")
+
+
+@pytest.mark.parametrize("source", [_InterruptsOnSchedule, _ScheduleWithoutTell])
+def test_an_interrupt_inside_a_whole_read_after_an_unsized_end_reads_on_or_refuses(
+    source: type,
+) -> None:
+    """With no declared size, a whole ``read()`` after the end was seen and a seek
+    back is one read of the stream below. An interrupt inside it, after that stream
+    moved, leaves a stream that reads on from ``tell()`` or refuses."""
+    data = _WHOLE_READ_DATA
+    digest = {"sha256": hashlib.sha256(data).digest()}
+    seeks = source is _InterruptsOnSchedule
+    raw = source(data, {2: "after"})
+    stream = verify.VerifyingStream(cast("BinaryIO", raw), digest, expected_size=None)
+    if seeks:
+        assert stream.read() == data
+        stream.seek(10)
+    else:
+        assert stream.read(100) == data[:100]
+    with pytest.raises(_Interrupt):
+        stream.read()
+    try:
+        at = stream.tell()
+    except (OSError, ValueError):
+        at = None
+    try:
+        rest = stream.read()
+    except ArchiveyUsageError:
+        return
+    assert at is not None
+    assert rest == data[at:]
+
+
+@_in_its_own_thread
+@pytest.mark.parametrize("state", ["held", "after an over-run"])
+def test_an_interrupt_on_any_line_of_a_bounded_read_with_something_owed(
+    state: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The same two states, with the interrupt on each line of the verifier in
+    turn: it can land as the read of the stream below returns, or after the bytes
+    are stored and before they are counted. The reads that follow return the
+    member's bytes at ``tell()``, or raise ``ArchiveyUsageError`` or the kept
+    verdict."""
+    monkeypatch.setattr(verify, "_SIZED_DRAIN_CHUNK", _WHOLE_READ_STEP)
+    held = state == "held"
+    data = _WHOLE_READ_DATA if held else b"abcdefghijklmn"
+    wrong: list[str] = []
+    read_on = 0
+    for line in range(1, 100_000):
+        raw = _InterruptsOnSchedule(data + b"extra", {2: "before"} if held else {})
+        stream = verify.VerifyingStream(
+            cast("BinaryIO", raw), {}, expected_size=len(data)
+        )
+        if held:
+            with pytest.raises(_Interrupt):
+                stream.read()
+            n = _WHOLE_READ_STEP + 900
+        else:
+            with pytest.raises(CorruptionError):
+                stream.read()
+            stream.seek(1)
+            n = 4
+        interrupted = False
+        with _interrupt_in(verify, line) as ran:
+            try:
+                stream.read(n)
+            except _Interrupt:
+                interrupted = True
+        if ran[0] < line:
+            break
+        if not interrupted:
+            continue
+        found = _reads_on_or_refuses(stream, data, f"line {line}")
+        wrong += found
+        read_on += not found
+    assert not wrong, wrong
+    assert read_on > 5, read_on
+
+
+@_in_its_own_thread
+@pytest.mark.parametrize(
+    "opened",
+    [
+        lambda: _member_of_pass(_layer_zip(), pipe=False),
+        lambda: _member_of_pass(_layer_tar("w:gz"), pipe=True),
+    ],
+    ids=["stored ZIP from a file", "gzipped TAR on a pipe"],
+)
+def test_an_interrupt_while_a_member_opens_closes_what_the_open_made(
+    opened: Callable[[], contextlib.AbstractContextManager[BinaryIO]],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The first read of a lazy member handle opens the member's data and takes it
+    over. An interrupt between the two leaves the data stream with no owner but the
+    interrupted open, which closes it: closing the handle afterwards cannot, since
+    the handle never held it."""
+    # The steps of the handle's own open. A line under the reader's opener, which
+    # still owns what it made, and the line that ends the call are other windows.
+    handoff = {"_ensure_open", "_adopt", "_publish_inner", "_keep_open_failure"}
+    made: list[BinaryIO] = []
+    init = archive_stream.MemberStreamParts.__init__
+
+    def recording(self: Any, inner: BinaryIO, *args: Any, **kwargs: Any) -> None:
+        made.append(inner)
+        init(self, inner, *args, **kwargs)
+
+    monkeypatch.setattr(archive_stream.MemberStreamParts, "__init__", recording)
+    left_open: list[int] = []
+    interrupts = 0
+    for line in range(1, 100_000):
+        made.clear()
+        with opened() as stream:
+            where = ""
+            with _interrupt_in(archive_stream, line) as ran:
+                try:
+                    stream.read(9_000)
+                except _Interrupt as e:
+                    tb = e.__traceback__
+                    while tb is not None:
+                        if tb.tb_frame.f_code.co_filename == archive_stream.__file__:
+                            where = tb.tb_frame.f_code.co_name
+                        tb = tb.tb_next
+            if ran[0] < line:
+                break
+            stream.close()
+            if where in handoff and made:
+                interrupts += 1
+                if not all(inner.closed for inner in made):
+                    left_open.append(line)
+    assert interrupts > 5, "no interrupt landed between the open and the handle"
+    assert not left_open, left_open

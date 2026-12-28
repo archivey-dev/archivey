@@ -63,6 +63,7 @@ from archivey.internal.filters import (
     transform_standard,
     transform_strict,
 )
+from archivey.internal.hardlink_sources import HardlinkSources
 from archivey.internal.link_watch import LinkWatch
 from archivey.internal.streams.archive_stream import MemberStreamParts
 from archivey.types import (
@@ -3867,8 +3868,8 @@ def test_a_fill_failure_before_the_copy_is_the_links_own(
 def test_orphan_first_link_skipped_writes_to_next(tmp_path: Path) -> None:
     # Regression: with the excluded source's FIRST link skipped (OverwritePolicy.SKIP over
     # an existing destination), the coordinator crashed with a raw KeyError when linking
-    # the second orphan (source_paths never got an entry). The content must instead be
-    # written to the first link whose destination is writable.
+    # the second orphan (``HardlinkSources`` had no path for it). The content must
+    # instead be written to the first link whose destination is writable.
     src = _orphan_tar(tmp_path, ["L1.txt", "L2.txt"])
     dest = tmp_path / "out"
     dest.mkdir()
@@ -7920,14 +7921,14 @@ def test_a_link_fan_out_checks_one_source_path_per_link(
         [("file", "src1", b"1")] + [("hard", f"l{i}", "src1") for i in range(n)]
     )
     calls = 0
-    original = ExtractionCoordinator._source_path_current
+    original = HardlinkSources.is_current
 
-    def counting(self: ExtractionCoordinator, path: Path) -> bool:
+    def counting(self: HardlinkSources, path: Path) -> bool:
         nonlocal calls
         calls += 1
         return original(self, path)
 
-    monkeypatch.setattr(ExtractionCoordinator, "_source_path_current", counting)
+    monkeypatch.setattr(HardlinkSources, "is_current", counting)
     dest = tmp_path / "out"
     with open_archive(io.BytesIO(archive)) as reader:
         report = reader.extract_all(

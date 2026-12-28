@@ -66,6 +66,8 @@ line. How to write the entry: see
   bytes and the errors are the same, except that a failed read of your file is made
   again, and an error that does not come back is not raised. `decode_threads="auto"`
   uses one thread for each CPU. Off by default.
+- The `archivey` command decompresses large ZIP members and 7z archives on all CPU
+  cores.
 - `extract_all(dest, on_problem="discard")` extracts the whole archive or nothing: when
   a member fails or is refused, or anything else ends the call with an error, everything
   it wrote is removed. `dest` must be missing or an empty folder.
