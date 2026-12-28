@@ -84,7 +84,11 @@ class _PipeOut(io.RawIOBase):
 
 
 def _zip(
-    method: int = zipfile.ZIP_DEFLATED, *, late: bool = False, comment: bytes = b""
+    method: int = zipfile.ZIP_DEFLATED,
+    *,
+    late: bool = False,
+    comment: bytes = b"",
+    level: int | None = None,
 ) -> bytes:
     """A folder, files, a symlink and a comment. ``late``: sizes after the data."""
     out = io.BytesIO()
@@ -97,7 +101,7 @@ def _zip(
         ):
             about = b"about " + name.encode()
             info = _entry(name, mode, compress_type=method, comment=about)
-            archive.writestr(info, data)
+            archive.writestr(info, data, compresslevel=level)
         archive.writestr(_entry("link", 0o120777), b"dir/a.txt")
         archive.comment = comment
     return out.getvalue()
@@ -431,7 +435,10 @@ _FAILS_ALONE = [
 
 @pytest.mark.parametrize(("method", "late"), _FAILS_ALONE)
 def test_a_damaged_member_fails_alone(method: int, late: bool) -> None:
-    data = bytearray(_zip(method, late=late))
+    # At level 0 DEFLATE keeps the bytes as they are, so the damage changes content and
+    # the data still decodes to its end. In compressed data that depends on the zlib
+    # that wrote it: zlib-ng is in python.org's Python 3.14 for Windows.
+    data = bytearray(_zip(method, late=late, level=0 if late else None))
     at = data.index(b"dir/long.bin")
     data[at + 200] ^= 0xFF
     failed, good = [], []
