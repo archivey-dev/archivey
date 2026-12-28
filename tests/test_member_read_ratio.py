@@ -574,7 +574,8 @@ def test_a_zip_member_with_input_after_its_end_is_refused_on_seek_to_end(
     # Make the stored member a deflated one of the payload, its junk included in the
     # compressed size: the method, the CRC and the uncompressed size, in both headers.
     crc = zlib.crc32(payload)
-    for at in (0, data.find(b"PK\x01\x02") + 2):
+    # The last match: the random payload can hold the directory's signature too.
+    for at in (0, data.rfind(b"PK\x01\x02") + 2):
         struct.pack_into("<H", data, at + 8, zipfile.ZIP_DEFLATED)
         struct.pack_into("<I", data, at + 14, crc)
         struct.pack_into("<I", data, at + 22, len(payload))
