@@ -258,9 +258,6 @@ _CLOSE_STATE_FIRST = {
     "archivey.writing._CompressedStream": (
         "assigns every field close() reads before it reads the output's name"
     ),
-    "archivey_legacy_formats.arj._Degarbled": (
-        "__init__ only assigns _view and _key, so it cannot raise before close() reads them"
-    ),
     "archivey.internal.streams.streamtools.base.DelegatingStream": (
         "assigns _inner and _subclass_closes_inner before is_seekable()"
     ),
