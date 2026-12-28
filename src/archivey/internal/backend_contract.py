@@ -107,6 +107,7 @@ HELPERS: Mapping[str, str] = MappingProxyType(
         "_listed_members": "The listed members, for a reader's own data pass.",
         "_read_pass_link_target": "Read a link's target when a pass reaches it.",
         "_ensure_walked": "Finish the walk without resolving link targets.",
+        "_reads_small_members_whole": "Whether small members are read in one step.",
         # --- Listing ----------------------------------------------------------------------
         "_listing_work": "Count a block's decodes and emits as the listing's.",
         "_listed_named": "The members listed so far under one name.",
