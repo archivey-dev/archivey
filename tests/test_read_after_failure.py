@@ -1235,7 +1235,13 @@ def test_a_callers_stop_while_the_zlib_end_check_sums_a_gap_is_raised_again(
 
 
 @requires("rapidgzip")
+@pytest.mark.parametrize(
+    "tell_error",
+    [OSError("no position"), ArchiveyUsageError("refused")],
+    ids=["an error", "a refusal of the decoder's own"],
+)
 def test_the_zlib_end_check_keeps_no_refusal_for_an_interrupt_the_caller_raised(
+    tell_error: Exception,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """A ``KeyboardInterrupt`` that the caller's own callback raised is kept by the
@@ -1249,7 +1255,7 @@ def test_the_zlib_end_check_keeps_no_refusal_for_an_interrupt_the_caller_raised(
             layer = layer._inner
 
         def no_tell() -> int:
-            raise OSError("no position")
+            raise tell_error
 
         stop = KeyboardInterrupt()
         mark_source_callback(stop)

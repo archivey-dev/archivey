@@ -370,8 +370,11 @@ class _ZlibAdlerCheckStream(_EndCheckStream):
             self._pos = self._inner.tell()
         except ArchiveyUsageError as refusal:
             # The decoder refuses for a reason of its own (the interrupt stopped it
-            # part way): every read here raises that until a seek places it.
-            self._position_lost = KeptError.of(refusal)
+            # part way): every read here raises that until a seek places it. Not for
+            # an interrupt of the caller's own, as below; the decoder goes on
+            # refusing by itself, and a stop that ``_cover_gap`` kept stays kept.
+            if lost_bytes_on_interrupt(interrupt):
+                self._position_lost = KeptError.of(refusal)
         except Exception:  # noqa: BLE001 - whatever the reason, the position is unknown
             # Not for an interrupt the caller's own source or callback raised
             # (``lost_bytes_on_interrupt``): the layer it passed through raises it
