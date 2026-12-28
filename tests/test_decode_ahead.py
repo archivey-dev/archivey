@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import contextlib
 import functools
+import gc
 import io
 import itertools
 import lzma
@@ -42,6 +43,7 @@ from archivey.internal.streams.decode_ahead import (
 )
 from tests import sevenzip_salvage_util
 from tests.conftest import requires
+from tests.memory_util import wait_for_finalizer
 from tests.sevenzip_salvage_util import _DICT, write_7z
 from tests.test_windows_reparse import (
     FILE_ATTRIBUTE_REPARSE_POINT,
@@ -651,6 +653,14 @@ class _Decoders:
     def total(self) -> int:
         return sum(list(self.alive.values()))
 
+    def within(self, limit: int) -> bool:
+        """Whether they add up to ``limit`` at most, not counting one that nothing
+        refers to any more: PyPy finalizes it at a later collection."""
+        if sys.implementation.name == "pypy" and self.total() > limit:
+            gc.collect()
+            wait_for_finalizer(lambda: self.total() <= limit, timeout=1)
+        return self.total() <= limit
+
 
 @pytest.mark.skipif(
     not getattr(sys, "_is_gil_enabled", lambda: True)(),
@@ -678,7 +688,6 @@ def test_dictionaries_of_different_folders_stay_within_the_limit_together(
         decoder_limits=DecoderLimits(max_decoder_memory=cap),
     )
     wanted = [name for name in files if rng.random() < 0.8] if seed % 2 else None
-    most = 0
     with (
         open_archive(io.BytesIO(data), config=config) as reader,
         reader.stream_members(wanted) as members,
@@ -691,13 +700,12 @@ def test_dictionaries_of_different_folders_stay_within_the_limit_together(
             while stop is None or len(got) < stop:
                 chunk = stream.read(30_000)
                 # With the folder's own decoder, which is open beside the threads'.
-                most = max(most, decoders.total() + dict_sizes[index])
+                assert decoders.within(cap - dict_sizes[index])
                 if not chunk:
                     break
                 got += chunk
             assert files[member.name].startswith(got)
             assert stop is not None or got == files[member.name]
-    assert most <= cap
 
 
 @pytest.mark.skipif(
@@ -743,7 +751,7 @@ def test_a_large_dictionary_is_not_held_beside_the_threads_decoders(
             elif member.name == "alone":
                 got = stream.read(10)
                 for _ in range(20):
-                    assert decoders.total() + 16 * _MIB <= 32 * _MIB
+                    assert decoders.within(16 * _MIB)
                     time.sleep(0.005)
                 assert got + stream.read() == alone
             else:

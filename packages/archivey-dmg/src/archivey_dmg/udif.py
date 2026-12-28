@@ -37,7 +37,7 @@ import zlib
 from array import array
 from collections import OrderedDict
 from collections.abc import Callable, Generator, Iterable
-from typing import TYPE_CHECKING, BinaryIO, Literal, NamedTuple, NoReturn
+from typing import TYPE_CHECKING, BinaryIO, Literal, NamedTuple, NoReturn, cast
 
 from archivey.diagnostics import DiagnosticCode
 from archivey.exceptions import (
@@ -54,12 +54,12 @@ from archivey.formats import (
     ArchiveStructureContext,
     ReaderContext,
     ReaderSource,
+    read_at_stream,
     str_retained_bytes,
 )
 from archivey.terminal import quoted
 
 if TYPE_CHECKING:
-    from _typeshed import WriteableBuffer
     from typing_extensions import override
 else:
     # ``typing.override`` (Python 3.12) where there is one. A format written outside
@@ -393,8 +393,10 @@ class RangeSource(ReaderSource):
 
         def view(offset: int, n: int | None) -> BinaryIO:
             span = length - offset if n is None else min(n, length - offset)
-            raw = DiskView(read_at, offset, max(0, span))
-            return io.BufferedReader(raw, buffer_size=64 << 10)
+            raw = read_at_stream(
+                lambda at, count: read_at(offset + at, count), max(0, span)
+            )
+            return io.BufferedReader(cast(io.RawIOBase, raw), buffer_size=64 << 10)
 
         super().__init__(view, length, None, read_at)
 
@@ -1228,57 +1230,3 @@ class UdifSource(RangeSource):
                 f"offset {offset}"
             )
         return data
-
-
-class DiskView(io.RawIOBase):
-    """A seekable stream over ``length`` bytes of a :class:`RangeSource` from
-    ``start``."""
-
-    def __init__(
-        self, read_at: Callable[[int, int], bytes], start: int, length: int
-    ) -> None:
-        self._read_at = read_at
-        self._start = start
-        self._length = length
-        self._pos = 0
-
-    @override
-    def readable(self) -> bool:
-        return True
-
-    @override
-    def seekable(self) -> bool:
-        return True
-
-    @override
-    def tell(self) -> int:
-        return self._pos
-
-    @override
-    def seek(self, offset: int, whence: int = io.SEEK_SET) -> int:
-        if whence == io.SEEK_SET:
-            pos = offset
-        elif whence == io.SEEK_CUR:
-            pos = self._pos + offset
-        elif whence == io.SEEK_END:
-            pos = self._length + offset
-        else:
-            raise ValueError(f"invalid whence {whence}")
-        if pos < 0:
-            raise ValueError("negative seek position")
-        self._pos = pos
-        return pos
-
-    @override
-    def readinto(self, buffer: WriteableBuffer, /) -> int:
-        # Released before the return: the caller may resize ``buffer`` next, which PyPy
-        # refuses while a dropped view waits for a collection.
-        with memoryview(buffer) as outer, outer.cast("B") as target:
-            want = min(len(target), self._length - self._pos)
-            if want <= 0:
-                return 0
-            data = self._read_at(self._start + self._pos, want)
-            n = len(data)
-            target[:n] = data
-        self._pos += n
-        return n
