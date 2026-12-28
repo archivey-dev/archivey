@@ -77,9 +77,15 @@ works on any file. You get one pass, through `stream_members()`, `for member in 
 once](reading.md#reading-once)
 
 **Use `open_pipe` for a pipe, a socket or an HTTP response.** `open_archive` raises
-`StreamNotSeekableError` for a source that can't seek. A ZIP or a RAR, for
+`StreamNotSeekableError` for a source that can't seek. A RAR or a 7z, for
 example, can't be read as it arrives: pass `allow_temp_copy=True` to read it from a temporary copy.
 [Reading from a pipe](formats.md#reading-from-a-pipe)
+
+**Test code that uses `open_pipe` on a ZIP.** A ZIP says only at its end what its members are, so in
+the loop `member.is_file`, `member.type` and `member.mode` raise, and so does `extract_all`. That
+happens on every ZIP, and never on a TAR. What doesn't raise is saving each member's data under its
+name: a symlink then becomes a small file that holds its target. Check `is_file` after the loop. [A
+ZIP from a pipe](reading.md#a-zip-from-a-pipe) shows a loop that handles it.
 
 **Pass an `ArchiveMember` to pick one copy of a repeated name.** An archive can hold several
 members with the same name. `get`, `open` and `read` with a name use the current version, almost

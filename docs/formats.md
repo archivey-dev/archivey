@@ -38,7 +38,7 @@ read.
 | [macOS installer packages](#macos-installer-packages) (`.pkg`, `.mpkg`, `.xip`) | `[recommended]`, or the package `archivey-package-formats` alone |
 | [CAB](#cab) (`.cab`) | `[recommended]`, or the package `archivey-package-formats` alone |
 | [makeself](#makeself) (`.run`) | `[recommended]`, or the package `archivey-package-formats` alone. The payload also needs what its compressor needs, and `--ssl-encrypt` payloads need `[recommended]` |
-| [LHA](#lha) (`.lzh`, `.lha`), [ARJ](#arj) (`.arj`) | `[recommended]`, or the package `archivey-legacy-formats` alone |
+| [LHA](#lha) (`.lzh`, `.lha`), [ARJ](#arj) (`.arj`), [Zoo](#zoo) (`.zoo`) | `[recommended]`, or the package `archivey-legacy-formats` alone |
 | [CPIO](#cpio) (`.cpio`), [ar](#ar) (`.a`, `.lib`) | `[recommended]`, or the package `archivey-package-formats` alone |
 | [A directory on disk](#directory) | Core |
 
@@ -48,8 +48,8 @@ These are not read at all, and opening one raises `FormatDetectionError`:
 
 - Windows images and virtual disks: WIM and ESD (`.wim`, `.esd`), MSI (`.msi`), VHD and VHDX
   (`.vhd`, `.vhdx`), VMDK (`.vmdk`) and QCOW2 (`.qcow2`). 7-Zip reads them.
-- Older archive formats: ACE (`.ace`), StuffIt (`.sit`), Zoo (`.zoo`) and ARC (`.arc`). The
-  Unarchiver's `unar` reads them.
+- Older archive formats: ACE (`.ace`), StuffIt (`.sit`) and ARC (`.arc`). The Unarchiver's `unar`
+  reads them.
 - ZPAQ (`.zpaq`), which the `zpaq` tool reads.
 
 Where this page names a diagnostic, such as `ARCHIVE_TRAILING_DATA`, archivey records it on the
@@ -435,6 +435,8 @@ need `[recommended]`. Where a call takes a format, use `archivey_package_formats
   compression archivey can't decode opens and lists, and reading a file raises it.
 - **Listing** comes from the header alone, so nothing is decompressed until you read a member.
   Members are named as `rpm2cpio | cpio -i` extracts them: `usr/bin/tool` for `/usr/bin/tool`.
+  The exception is a package built before rpm 4.12 (CentOS 7 and older): its header doesn't say
+  how the payload is ordered, so listing it reads the whole payload.
 - **Reading:** one compression stream holds every file. Members are listed in the order the
   payload stores them, so `stream_members()` and `extract_all()` read it once, front to back;
   opening members out of order decodes the files before them again.
@@ -599,6 +601,30 @@ The [ARJ development
 docs](https://github.com/archivey-dev/archivey/blob/main/dev-docs/formats/arj.md) cover the
 per-system fields and the ARJ-SECURITY envelope.
 
+### Zoo
+
+Zoo archives, from the `zoo` command on Unix, DOS, VMS and the Amiga. The package
+`archivey-legacy-formats` reads them, which `[recommended]` includes and you can install alone. It
+decodes the methods itself, in Python, at about 3 to 10 MB a second. Each member is
+compressed on its own and read directly.
+
+- **Supported:** stored, LZW and LZH members, long names, directories, comments, time zones and Unix
+  permissions.
+- **Older versions:** an archive can keep several generations of a file. All are listed, only the
+  latest has `is_current` set, and `extract_all()` writes that one. `member.extra["zoo.generation"]`
+  is the number.
+- **Deleted files:** `zoo` only marks a file as deleted, and its data stays until the archive is
+  packed. archivey leaves these out and counts them in `reader.info.extra["zoo.deleted_count"]`. To
+  list and read them, pass `ArchiveyConfig(format_options=[ZooOptions(include_deleted=True)])`, with
+  `ZooOptions` from `archivey_legacy_formats`. `extract_all()` still leaves them out.
+- **Not supported:** self-extracting programs.
+- **Checksums:** each member stores a CRC-16 of its data, checked when you read it to its end.
+- **Names** are UTF-8 when valid, otherwise decoded with `fallback_encoding`.
+
+The [Zoo development
+docs](https://github.com/archivey-dev/archivey/blob/main/dev-docs/formats/zoo.md) cover the
+directory's layout and the methods.
+
 ### CPIO
 
 CPIO is the old Unix archive format still used inside RPM packages, Linux initramfs images and macOS
@@ -736,10 +762,11 @@ one that can seek included, so the lists below hold for the function, not for th
 Whether a format can be read that way depends on where it keeps what archivey needs.
 
 - **Can be read from a pipe:** TAR and compressed TAR, CPIO, ar, Debian packages, RPM, makeself,
-  and every single-file compressor.
-- **Need a source that can seek:** ZIP, RAR, 7z, ISO 9660, SquashFS, DMG, XAR and macOS installer
-  packages, CAB, LHA and ARJ. Opening one with `open_pipe` raises `StreamNotSeekableError`, unless
-  you pass `allow_temp_copy=True`, which reads it from [a temporary
+  and every single-file compressor. ZIP too, but in the loop its members have [no type, permissions
+  or comment](reading.md#a-zip-from-a-pipe), and `extract_all` needs a copy.
+- **Need a source that can seek:** RAR, 7z, ISO 9660, SquashFS, DMG, XAR and macOS installer
+  packages, CAB, LHA, ARJ and Zoo. Opening one with `open_pipe` raises `StreamNotSeekableError`,
+  unless you pass `allow_temp_copy=True`, which reads it from [a temporary
   copy](reading.md#a-temporary-copy).
 
 Some formats behave differently from a pipe:
@@ -747,6 +774,15 @@ Some formats behave differently from a pipe:
 - **TAR** reads up to 1 MiB past the end of the archive (4 MiB through gzip, bzip2, xz, zstd, LZ4,
   lzip or zlib) to check for trailing data, so the listing ends only when the sender closes the
   pipe.
+- **ZIP** members are complete only after the loop, and links have no `link_target` even then. A
+  name written with backslashes becomes one with `/` at that point too. The index at the end must
+  agree with what was read: one that leaves out, renames or contradicts a member raises
+  `CorruptionError` at the end of the loop, where a file is read by its index. Of several passwords,
+  the first that passes the member's quick check is used. A member whose size comes after its data
+  can't be read when it uses WinZip AES, PPMd, Shrink, Reduce or Implode, or LZMA with no end
+  marker. A compressed member of that kind is decompressed even when you skip it, because only that
+  shows where it really ends. When it's damaged, goes over a limit or uses a method archivey can't
+  read, the loop ends there with that error. `allow_temp_copy=True` has none of these limits.
 - **Compressed files** are decoded from what has arrived. bzip2 and bzip3 decode only whole blocks
   (about 900 kB, and 16 MiB by default), mozlz4 decodes only once the whole file has arrived, and
   `open_pipe` on a file of a few KiB waits for the pipe to close. Close the sending side when

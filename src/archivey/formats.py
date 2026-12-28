@@ -59,6 +59,7 @@ import functools
 import io
 import re
 import struct
+import warnings
 from abc import ABC, abstractmethod
 from collections.abc import (
     Callable,
@@ -73,6 +74,7 @@ from dataclasses import InitVar, dataclass, field
 from enum import Enum
 from pathlib import Path
 from typing import (
+    TYPE_CHECKING,
     Any,
     BinaryIO,
     ClassVar,
@@ -183,7 +185,6 @@ __all__ = [
     "Decompressor",
     "DigestContext",
     "FormatHandler",
-    "FormatReader",
     "ForwardStream",
     "FrameCheck",
     "Hasher",
@@ -511,7 +512,7 @@ class MemberSpan(NamedTuple):
 
     data: BinaryIO | io.RawIOBase | None = None
     """The member's decoded bytes, for a format whose library decodes each member
-    (ACE, Zoo, a libarchive wrapper), which has no stored bytes to describe with
+    (ACE, a libarchive wrapper), which has no stored bytes to describe with
     ``data_length``; that stays 0. The stream need only be good until the walk moves
     on: archivey reads what the caller leaves of it, up to ``member.size``, before it
     asks the walk for the next member, so the library is past it, and then closes it.
@@ -521,8 +522,8 @@ class MemberSpan(NamedTuple):
 
     A member read out of order, or again, walks the archive again from the start to
     it, reading the members before it, as a solid archive does. Declare
-    ``ReaderArchiveInfo(is_solid=True)`` from :meth:`FormatReader.archive_info` so the
-    cost receipt says so."""
+    ``ReaderArchiveInfo(is_solid=True)`` from :meth:`SequentialReader.archive_info` so
+    the cost receipt says so."""
 
     checked: bool = False
     """As :attr:`MemberData.checked`: ``data`` checks its bytes itself and raises when
@@ -545,7 +546,7 @@ class ReaderArchiveInfo(NamedTuple):
     comment: str | None = None
     extra: Mapping[str, object] = {}
     """Format-specific values, under keys that start with the format's name
-    (``"zoo.method"``)."""
+    (``"ace.method"``)."""
 
     is_encrypted: bool = False
     """The member list itself is encrypted: a password is needed to list the archive,
@@ -1021,10 +1022,11 @@ class ForwardStream:
         ``ARCHIVE_TRAILING_DATA``, as after the end of a ``.gz`` file, not refused.
 
         archivey cannot know the archive is solid before the walk gets here, so a
-        format that decompresses part-way says so from :meth:`FormatReader.archive_info`
-        with ``ReaderArchiveInfo(is_solid=True)``, and the cost receipt (solid access,
-        listing that needs decompression, or an indexed listing for a reader with
-        :attr:`SequentialReader.data_on_demand`) is right from the open.
+        format that decompresses part-way says so from
+        :meth:`SequentialReader.archive_info` with ``ReaderArchiveInfo(is_solid=True)``,
+        and the cost receipt (solid access, listing that needs decompression, or an
+        indexed listing for a reader with :attr:`SequentialReader.data_on_demand`) is
+        right from the open.
 
         The caller's ``FormatPolicy`` holds here as for a member: under
         ``providers={"archivey"}`` a plugin's stream raises ``UnsupportedFeatureError``,
@@ -2265,7 +2267,9 @@ class ReaderContext:
         ``verifiable`` is then ``CHECKSUM`` from the listing on.
 
         Call it before yielding the member. A member with a checksum in ``hashes``
-        needs no call.
+        needs no call, and neither does one a :class:`SequentialReader` yields with a
+        checksum in :attr:`MemberSpan.digests` or with :attr:`MemberSpan.checked`: the
+        listing has the span.
         """
         member._listing_checksum = True
 
@@ -2593,27 +2597,9 @@ class ReaderContext:
         return object()
 
 
-class FormatReader(ABC):
-    """One open archive. Subclass :class:`IndexedReader` or :class:`SequentialReader`,
-    not this class.
-
-    Threads, in three rules:
-
-    1. archivey calls the methods of one reader from one thread at a time.
-    2. A pass has the reader to itself from its start to its last cleanup step:
-       nothing else reads the archive while it runs. Outside a pass, each open member
-       stream that reads its data through a walk has a walk of its own, so ``walk()``
-       may run again while an earlier walk is open; keep a walk's state in the
-       generator.
-    3. A stream that ``open_member`` returned may be read while other streams of the
-       same reader are open, each by one thread at a time.
-
-    archivey serializes your reader's methods and the reads of the streams it returns
-    with one lock per reader; you need no lock of your own. In both modes archivey
-    never calls a stream's ``close()`` while one of its reads runs, and never tears
-    your reader down while one of its methods runs. :meth:`translate_exception` is the
-    one method called without that lock: map the exception you are given, and read no
-    state of the reader or its library there."""
+class _FormatReader(ABC):
+    """One open archive: what :class:`IndexedReader` and :class:`SequentialReader`
+    share."""
 
     def archive_info(self) -> ReaderArchiveInfo:
         """Archive-level details. The default says nothing beyond the defaults."""
@@ -2633,16 +2619,28 @@ class FormatReader(ABC):
         """Release what ``open()`` acquired. archivey closes the source itself."""
 
 
-class IndexedReader(FormatReader, Generic[LocatorT]):
+if TYPE_CHECKING:
+    # The old public name, for a plugin that still imports it (``__getattr__``).
+    FormatReader = _FormatReader
+
+
+class IndexedReader(_FormatReader, Generic[LocatorT]):
     """A format with an index: list the members, then open any one of them.
 
     Parametrize it with the locator type, ``IndexedReader[tuple[int, int]]``, so a
     type checker matches what :meth:`iter_members` yields with what
     :meth:`open_member` receives. archivey never looks inside a locator.
 
-    archivey calls the methods of one reader from one thread at a time (see
-    :class:`FormatReader` for the thread rules).
-    """
+    Threads: archivey calls the methods of one reader from one thread at a time. A
+    stream that :meth:`open_member` returned may be read while other streams of the same
+    reader are open, each by one thread at a time.
+
+    archivey serializes your reader's methods and the reads of the streams it returns
+    with one lock per reader; you need no lock of your own. archivey never calls a
+    stream's ``close()`` while one of its reads runs, and never tears your reader down
+    while one of its methods runs. :meth:`translate_exception` is the one method called
+    without that lock: map the exception you are given, and read no state of the reader
+    or its library there."""
 
     listing_cost: ClassVar[ListingCost] = ListingCost.INDEXED
     """What :meth:`iter_members` does to find the members, for the cost receipt:
@@ -2676,7 +2674,7 @@ class IndexedReader(FormatReader, Generic[LocatorT]):
         :class:`NeedsPassword` whose ``then`` returns the :class:`MemberData`."""
 
 
-class SequentialReader(FormatReader):
+class SequentialReader(_FormatReader):
     """A format of header, data, header, data: read in one forward pass, so from a
     pipe as well as a file.
 
@@ -2688,9 +2686,23 @@ class SequentialReader(FormatReader):
     seekable source archivey records where each member's data starts, so
     ``open_archive(path).open(name)`` reads it directly, with no walk.
 
-    archivey calls the methods of one reader from one thread at a time (see
-    :class:`FormatReader` for the thread rules).
-    """
+    Threads, in three rules:
+
+    1. archivey calls the methods of one reader from one thread at a time.
+    2. A pass has the reader to itself from its start to its last cleanup step:
+       nothing else reads the archive while it runs. Outside a pass, each open member
+       stream that reads its data through a walk has a walk of its own, so ``walk()``
+       may run again while an earlier walk is open; keep a walk's state in the
+       generator.
+    3. A member's stream may be read while other streams of the same reader are
+       open, each by one thread at a time.
+
+    archivey serializes your reader's methods and the reads of the streams it returns
+    with one lock per reader; you need no lock of your own. archivey never calls a
+    stream's ``close()`` while one of its reads runs, and never tears your reader down
+    while one of its methods runs. :meth:`translate_exception` is the one method called
+    without that lock: map the exception you are given, and read no state of the reader
+    or its library there."""
 
     link_target_in_data: ClassVar[bool] = False
     """``True`` when a symlink's target is its data (CPIO). archivey reads it while
@@ -2698,7 +2710,7 @@ class SequentialReader(FormatReader):
     :meth:`ReaderContext.decode_name` does. A longer one, or one that does not match the
     span's digests, is reported and left unset."""
 
-    data_on_demand: ClassVar[bool] = False
+    data_on_demand: bool = False
     """``True`` when the walk lists every member from a header at the start of the
     archive, and each span's :attr:`MemberSpan.data` reads the rest of the archive
     only when it is read (RPM: the file list is in the header, the data in a
@@ -2717,7 +2729,10 @@ class SequentialReader(FormatReader):
     layer it decompressed (:meth:`ForwardStream.decompress`), not decoded again:
     archivey counts a compressed layer's bytes against the decoded-bytes limits
     (``max_decoded_bytes``) as the layer decodes them, so it does not count the
-    data streams over that layer a second time."""
+    data streams over that layer a second time.
+
+    A reader that learns from the archive which way it is sets it on itself, before the
+    walk yields its first member."""
 
     @abstractmethod
     def walk(
@@ -2750,13 +2765,13 @@ class FormatHandler(ABC):
 
     format: ClassVar[ArchiveFormat]
     """The format, with ``StreamFormat.UNCOMPRESSED``. A plugin gives it a name no
-    other container or compression has: ``ArchiveFormat("zoo")``. Another case, or
+    other container or compression has: ``ArchiveFormat("ace")``. Another case, or
     ``-`` for ``_``, does not make a name free: registration refuses it. A handler that
     replaces a built-in reader through ``FormatPolicy(replace=)`` uses the built-in
     format, such as ``ArchiveFormat.ZIP``, and is not registered."""
 
     extensions: ClassVar[tuple[str, ...]] = ()
-    """File extensions with the dot (``".zoo"``). An extension a built-in format uses
+    """File extensions with the dot (``".ace"``). An extension a built-in format uses
     (``".cpio"``) is refused at registration. A replacement plugin declares none: the
     built-in detection finds its files."""
 
@@ -2855,7 +2870,7 @@ class SequentialFormatHandler(FormatHandler):
     :attr:`~FormatHandler.magic` in the first 512 decoded bytes, so each magic must end
     within them. A format with no reliable magic is found there by its
     :attr:`~FormatHandler.probe` on those same 512 bytes, where the extension names it
-    inside the compressor (``.zoo.gz``) or ``always_probe_content`` is set, as on an
+    inside the compressor (``.ace.gz``) or ``always_probe_content`` is set, as on an
     uncompressed source."""
 
     @abstractmethod
@@ -3939,7 +3954,8 @@ def read_at_stream(read_at: Callable[[int, int], bytes], size: int) -> BinaryIO:
     A ``read_at`` that returns fewer bytes than asked is asked again for the rest,
     and ``b""`` from it ends the read; more bytes than asked is a fault in ``read_at``
     and raises. Nothing is asked for past ``size``. The stream
-    holds nothing open, so closing it closes nothing else. ``size`` below 0 raises
+    holds nothing open, so closing it closes nothing else. It is an
+    :class:`io.RawIOBase`, so ``io.BufferedReader`` takes it. ``size`` below 0 raises
     ``ValueError``.
     """
     if size < 0:
@@ -3992,6 +4008,24 @@ def resolve_seek(offset: int, whence: int, *, pos: int, end: Callable[[], int]) 
     nothing.
     """
     return _resolve_seek(offset, whence, pos=pos, end=end)
+
+
+def __getattr__(name: str) -> object:
+    """Serve ``FormatReader``, which was public in 0.7.0, with a warning at the caller's
+    line (PEP 562).
+
+    A manifest that asks for interface 1 is accepted for as long as the major is 1, so a
+    name of that interface keeps importing until then. Delete this when the major of
+    ``API_VERSION`` goes up."""
+    if name != "FormatReader":
+        raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+    warnings.warn(
+        "archivey.formats.FormatReader is deprecated. Use IndexedReader or "
+        "SequentialReader.",
+        DeprecationWarning,
+        stacklevel=2,
+    )
+    return _FormatReader
 
 
 def _bind_policy_hint() -> None:
