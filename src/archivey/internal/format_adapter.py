@@ -102,7 +102,6 @@ from archivey.formats import (
 )
 from archivey.internal import format_args
 from archivey.internal.base_reader import (
-    MAX_LINK_TARGET_BYTES,
     BaseArchiveReader,
     ReadBackend,
     reject_start_offset,
@@ -124,6 +123,7 @@ from archivey.internal.format_args import (
     plugin_spelling_clash,
 )
 from archivey.internal.format_table import HandlerEntry, load, replaceable_containers
+from archivey.internal.link_target_data import MAX_LINK_TARGET_BYTES
 from archivey.internal.logs import detection as detection_logger
 from archivey.internal.member_reports import locked_link_target_report
 from archivey.internal.naming import emit_member_name_normalized, normalize_member_name

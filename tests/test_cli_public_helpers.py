@@ -24,7 +24,7 @@ from archivey import DiagnosticCode, ExtractionPolicy, open_archive
 from archivey.cli.exit_codes import EXIT_OK
 from archivey.cli.main import main
 from archivey.exceptions import LinkTargetNotFoundError, LinkTargetNotFoundReason
-from archivey.internal.base_reader import MAX_LINK_TARGET_BYTES
+from archivey.internal.link_target_data import MAX_LINK_TARGET_BYTES
 from archivey.paths import numbered_name
 from archivey.types import (
     ArchiveMember,

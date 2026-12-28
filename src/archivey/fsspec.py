@@ -36,7 +36,6 @@ from archivey.exceptions import (
     FilterRejectionError,
     _UsageTypeError,
 )
-from archivey.internal.base_reader import MAX_LINK_TARGET_BYTES
 from archivey.internal.caller_stop import each_step_public, public_methods
 from archivey.internal.diagnostic_contexts import PathRefusedContext
 from archivey.internal.enum_args import coerce_enum
@@ -50,6 +49,7 @@ from archivey.internal.filters import (
     policy_transform,
     resolve_or_raise_on_loop,
 )
+from archivey.internal.link_target_data import MAX_LINK_TARGET_BYTES
 from archivey.internal.overrides import override
 from archivey.internal.reader_state import LifecycleState, closed_reader_error
 from archivey.reader import ArchiveReader, ArchiveStream

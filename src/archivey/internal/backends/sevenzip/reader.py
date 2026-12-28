@@ -114,7 +114,6 @@ from archivey.internal.backends.sevenzip.salvage_walk import (
     walk_packed_area,
 )
 from archivey.internal.base_reader import (
-    MAX_LINK_TARGET_BYTES,
     UNREADABLE_LINK_TARGET_ERRORS,
     BaseArchiveReader,
     pass_has_data,
@@ -135,6 +134,7 @@ from archivey.internal.diagnostics_collector import DiagnosticCollector
 from archivey.internal.file_copy_pass import DEFAULT_FILE_COPY_PASS, FileCopyPass
 from archivey.internal.hashing import crc32_digest
 from archivey.internal.link_target_data import (
+    MAX_LINK_TARGET_BYTES,
     link_data_refused_by_size,
     read_bounded_link_data,
     settle_empty_reparse_point,

@@ -190,7 +190,6 @@ from archivey.internal.backends.rar.unrar import (
     unrar_reads_rolling_volumes,
 )
 from archivey.internal.base_reader import (
-    MAX_LINK_TARGET_BYTES,
     BaseArchiveReader,
     pass_has_data,
 )
@@ -215,6 +214,7 @@ from archivey.internal.external.unar import (
 from archivey.internal.file_copy_pass import DEFAULT_FILE_COPY_PASS, FileCopyPass
 from archivey.internal.hashing import crc32_digest
 from archivey.internal.hashing.blake2sp import Blake2sp
+from archivey.internal.link_target_data import MAX_LINK_TARGET_BYTES
 from archivey.internal.listing_limits import check_metadata_budget
 from archivey.internal.logs import integrity as integrity_logger
 from archivey.internal.name_encoding import NameFallback
