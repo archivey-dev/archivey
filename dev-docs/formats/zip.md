@@ -729,7 +729,7 @@ and `extra["is_junction"]` is a listing-time flag whose source is read-time data
 backend has the same problem for the same reason and shares the whole path: the parsing
 in `archivey.internal.windows_reparse`, and in `BaseArchiveReader` the capped read
 (`_link_target_from_data`), the settle of a reparse point stored with no data
-(`_settle_empty_reparse_point`) and the report when encryption blocks the read. Each
+(`settle_empty_reparse_point`) and the report when encryption blocks the read. Each
 backend supplies only which members are reparse points and what type one reverts to.
 A pass (`stream_members()`) under `read_link_targets` reads each symlink's data when it
 reaches the member, before yielding it, so a reparse point whose data is not a link

@@ -269,6 +269,7 @@ from archivey.internal.diagnostics_collector import DiagnosticCollector
 from archivey.internal.file_copy_pass import DEFAULT_FILE_COPY_PASS, FileCopyPass
 from archivey.internal.format_provenance import confirm_format, format_confirmed
 from archivey.internal.hashing import crc32_digest
+from archivey.internal.link_target_data import settle_empty_reparse_point
 from archivey.internal.logs import backends as logger, integrity as integrity_logger
 from archivey.internal.name_encoding import NameFallback
 from archivey.internal.naming import (
@@ -839,7 +840,7 @@ def _reparse_fallback_type(
     "Flagged as" is the whole claim: the bit says the entry was a reparse point on the
     source filesystem, not that the archive carries the reparse buffer or that the tag
     named a link. What the data turns out to be decides that, in
-    ``BaseArchiveReader._apply_reparse_data``.
+    ``archivey.internal.link_target_data.apply_reparse_data``.
 
     ``stored_as_directory`` was decided under the separator family
     (:data:`_BACKSLASH_SEPARATOR_SYSTEMS`, in :func:`_stored_as_directory`), not this
@@ -896,7 +897,7 @@ def _member_typing(
     # it. Checked before the directory marker: a directory reparse point carries
     # both and is a link, not a directory — its trailing "/" is then dropped by
     # normalize_member_name, which is how 7z already presents the same member.
-    # The type is provisional: the data decides, in `_apply_reparse_data`, whether
+    # The type is provisional: the data decides, in `apply_reparse_data`, whether
     # the entry really holds a link buffer, and a member that does not goes back to
     # `reparse_fallback`.
     reparse_fallback = (
@@ -3235,8 +3236,11 @@ class ZipReader(BaseArchiveReader):
                 link_stored_as_directory=is_reparse_point and stored_as_directory,
             )
         if is_reparse_point:
-            self._settle_empty_reparse_point(
-                member, reparse_fallback=reparse_fallback, member_id=index
+            settle_empty_reparse_point(
+                self._reports,
+                member,
+                reparse_fallback=reparse_fallback,
+                member_id=index,
             )
         if entry.offset_correction:
             self._emit_offset_wrapped(member, entry, index)
@@ -5210,7 +5214,7 @@ class ZipReader(BaseArchiveReader):
         assert isinstance(loc, _ZipLocator), "ZIP member is missing its locator"
         if loc.strong_encryption:
             # No password opens it here, so the target is out of reach, not missing.
-            self._emit_link_target_unavailable(
+            self._reports.link_target_unavailable(
                 member,
                 reason="target_data_encrypted",
                 message=(

@@ -172,7 +172,6 @@ from archivey.internal.diagnostic_contexts import (
     EncryptedVerificationContext,
     NameDuplicateContext,
     ReaderDisagreementContext,
-    SymlinkTargetContext,
     UnconfirmedFormatContext,
 )
 from archivey.internal.diagnostics_collector import (
@@ -190,6 +189,12 @@ from archivey.internal.format_provenance import (
     stamp_error_context,
     unconfirmed_context,
 )
+from archivey.internal.link_target_data import (
+    MAX_LINK_TARGET_BYTES,
+    apply_reparse_data,
+    link_data_refused_by_size,
+    read_bounded_link_data,
+)
 from archivey.internal.listing_limits import (
     ListingDecodeCount,
     ListingLimitTracker,
@@ -203,7 +208,7 @@ from archivey.internal.measurement import (
     measurement_enabled,
 )
 from archivey.internal.member_pass import MemberPassImpl
-from archivey.internal.member_reports import MemberReports
+from archivey.internal.member_reports import MemberReports, locked_link_target_report
 from archivey.internal.naming import (
     emit_link_target_controls,
     emit_member_name_controls,
@@ -219,7 +224,6 @@ from archivey.internal.nesting import (
     take_joining_parent,
 )
 from archivey.internal.open_site import OpenSite
-from archivey.internal.password import is_unverified_data_error
 from archivey.internal.password_confirm import UnverifiedPasswordReadWatch
 from archivey.internal.reader_state import (
     LifecycleState,
@@ -281,7 +285,6 @@ from archivey.internal.streams.streamtools import (
     OverReadError,
     ReadableStream,
     is_seekable,
-    read_exact,
     source_byte_size,
 )
 from archivey.internal.streams.streamtools.binaryio import ask_resume_offset
@@ -293,17 +296,10 @@ from archivey.internal.streams.verification import (
     raise_member_level,
 )
 from archivey.internal.streams.verify import CustomDigests
-from archivey.internal.windows_reparse import (
-    REPARSE_HEADER_BYTES,
-    parse_reparse_data,
-    reparse_payload_length,
-)
 from archivey.reader import ArchiveReader, MemberPass
 from archivey.terminal import quoted
 from archivey.types import (
     EXTRA_IS_FILE_COPY,
-    EXTRA_IS_JUNCTION,
-    EXTRA_SPECIAL_FILE_TYPE,
     ArchiveFormat,
     ArchiveInfo,
     ArchiveMember,
@@ -357,28 +353,6 @@ they read and report it with its own reason.
 _CAPPED_READ_CHUNK = 1 << 20
 """How much one step of ``read(max_bytes=)`` asks a member stream for, so that a large
 cap does not make a decoder allocate a buffer of that size."""
-
-MAX_LINK_TARGET_BYTES = 4096
-"""Longest symlink target, in stored bytes, that a reader accepts from member data.
-
-ZIP, 7z and RAR4 store a symlink's target as the member's *data*, which can be
-compressed, so without a bound a few hundred KiB of archive decode to gigabytes inside
-``members()``. A target is a path: ``PATH_MAX`` is 4096 on Linux and 1024 on macOS, so
-no symlink a POSIX system wrote is longer. A longer one is treated as corrupt or
-malicious — left unset with a ``SYMLINK_TARGET_UNAVAILABLE`` diagnostic, never
-truncated, since a shortened path would point somewhere the archive did not say.
-
-On Windows the number is a policy, not a consequence of ``PATH_MAX``: an extended-length
-path runs to 32 767 UTF-16 units, so a genuine Windows symlink could carry a longer
-target, and the same cap applied to a reparse buffer's target refuses it. That is
-deliberate. The maintainer's ruling is about target length whatever format carries it —
-a target over 4096 bytes is rejected as corrupt or malicious — so it is not a bug on
-Windows input.
-
-Targets stored in a header (TAR's ``linkname``, RAR5's redirection record, Rock Ridge)
-are not read through this cap: the header parser has already allocated them, and
-``ListingLimits.max_metadata_bytes`` weighs them at registration.
-"""
 
 
 # Members ``_drain_walk`` pulls per hold of the walk lock: enough that the lock and
@@ -3003,7 +2977,7 @@ class BaseArchiveReader(ArchiveReader):
             reason = "resource_unavailable"
         else:
             reason = "target_data_unsupported"
-        self._emit_link_target_unavailable(
+        self._reports.link_target_unavailable(
             member,
             reason=reason,
             message=(
@@ -4090,7 +4064,7 @@ class BaseArchiveReader(ArchiveReader):
         the same way: ``link_target`` unset, and extraction records
         ``LINK_TARGET_UNAVAILABLE`` for it instead of passing ``""`` to ``os.symlink``.
         """
-        self._emit_link_target_unavailable(
+        self._reports.link_target_unavailable(
             member,
             reason="target_empty",
             message=(
@@ -4231,8 +4205,8 @@ class BaseArchiveReader(ArchiveReader):
         # Read only when the read found a target or learned the archive records none.
         # A backend that reports a target it cannot reach (encrypted with no usable
         # password, PKWARE strong encryption, too long) returns normally, through
-        # `_emit_link_target_unavailable` with ``target_in_archive`` true: like a
-        # read that raises, that established nothing, so the target stays unread.
+        # `MemberReports.link_target_unavailable` with ``target_in_archive`` true: like
+        # a read that raises, that established nothing, so the target stays unread.
         # The memo above still keeps the read from running twice.
         if (
             member.link_target is not None
@@ -4269,86 +4243,6 @@ class BaseArchiveReader(ArchiveReader):
         if member.link_target is not None:
             self._listing_tracker.account_link_target(member.link_target, enforce=False)
 
-    def _emit_link_target_unavailable(
-        self,
-        member: ArchiveMember,
-        *,
-        reason: str,
-        message: str,
-        target_in_archive: bool,
-        member_id: int | None = None,
-    ) -> None:
-        """Report that a link's target could not be read, and why.
-
-        Every path that *looks* for a link's target and leaves ``link_target`` unset
-        goes through here. That is the whole guarantee ``dev-docs/topics/extraction.md``
-        and ``docs/extracting.md`` make about the ``LINK_TARGET_UNAVAILABLE`` outcome:
-        it says only that extraction wrote nothing, so the *reason* has to reach the
-        caller on the diagnostics channel, and ``SYMLINK_TARGET_UNAVAILABLE`` is in
-        ``ARCHIVE_INTEGRITY_CODES`` so a strict policy refuses the archive outright.
-        A backend that returns quietly instead makes that guarantee false.
-
-        One path leaves the target unset without looking and does not come here:
-        ``ArchiveyConfig.read_link_targets=False``, under which listing and a pass
-        skip data-stored targets (``_finalize_links``). Nothing was read and nothing
-        failed, and an integrity code there would have a strict policy refuse an
-        archive over a setting the caller chose. A read the caller then asks for
-        (``extract_all`` on an accepted link, ``open()`` following one) does look, and
-        reports here like any other.
-
-        ``target_in_archive`` says whether the archive carries a target this reader
-        could not reach — compressed, split across volumes, encrypted — as against
-        recording none at all. Extraction turns the first into a per-member failure and
-        only the second into ``LINK_TARGET_UNAVAILABLE``, because a member the archive
-        describes in full must not go missing from the output under a status that reads
-        as success. The caller decides it because the caller is the only place that
-        knows; inferring it downstream from "the lookup finished" is what this
-        parameter replaced.
-
-        ``member_id`` is for a backend calling this while the member is still being
-        *typed*, before :meth:`_register_member` has stamped it: the member's position
-        in the walk, which is the id registration will stamp, so the report names the
-        member the caller will see.
-        """
-        member._link_target_absent = not target_in_archive
-        self._diagnostics_collector.emit(
-            code=DiagnosticCode.SYMLINK_TARGET_UNAVAILABLE,
-            message=message,
-            context=SymlinkTargetContext(
-                archive_name=self._archive_name,
-                member_name=member.name,
-                member_id=member._member_id
-                if member._member_id is not None
-                else member_id,
-                reason=reason,
-            ),
-            member=member,
-            attach_to_member=True,
-            logger=logger,
-        )
-
-    def _emit_link_target_too_long(
-        self, member: ArchiveMember, *, member_id: int | None = None
-    ) -> None:
-        """Report a data-stored link target over :data:`MAX_LINK_TARGET_BYTES`.
-
-        The archive does carry a target, so ``target_in_archive`` is true: extraction
-        fails the member rather than reporting it as a link the archive left empty, and
-        ``SYMLINK_TARGET_UNAVAILABLE`` being an integrity code makes a strict policy
-        refuse the whole archive.
-        """
-        self._emit_link_target_unavailable(
-            member,
-            reason="target_too_long",
-            message=(
-                f"The symlink target of {quoted(member.name)} is longer than "
-                f"{MAX_LINK_TARGET_BYTES} bytes; treating it as corrupt and leaving "
-                f"link_target unset."
-            ),
-            target_in_archive=True,
-            member_id=member_id,
-        )
-
     def _read_link_target_data(
         self,
         member: ArchiveMember,
@@ -4371,56 +4265,26 @@ class BaseArchiveReader(ArchiveReader):
         where the size is unknown or not verified.
 
         A Windows reparse buffer is never refused here, because its data may turn out to
-        be ordinary file content (see :meth:`_apply_reparse_data`) that stays readable at
-        any length. It is read as far as the buffer's own header says it runs — the
-        8-byte header, then the payload length it declares, at most 0xFFFF — which is
-        everything :func:`parse_reparse_data` looks at. The target it yields is held to
-        the cap there.
+        be ordinary file content (see
+        :func:`~archivey.internal.link_target_data.apply_reparse_data`) that stays
+        readable at any length. It is read as far as the buffer's own header says it
+        runs — the 8-byte header, then the payload length it declares, at most 0xFFFF —
+        which is everything :func:`parse_reparse_data` looks at. The target it yields is
+        held to the cap there.
 
         Both reads ask for one byte past what they need. On a member that is exactly
         that long, the extra byte reaches end of stream, so its checksum is verified as
         a whole read would. On a reparse buffer, a byte there means the data runs on
         past the buffer, which then does not parse as one.
         """
-        if not self._link_data_refused_by_size(
-            member, is_reparse_point=is_reparse_point
-        ):
+        if not link_data_refused_by_size(member, is_reparse_point=is_reparse_point):
             self._check_member_method(member)
             with open_data() as stream:
-                data = self._read_bounded_link_data(
-                    stream, is_reparse_point=is_reparse_point
-                )
+                data = read_bounded_link_data(stream, is_reparse_point=is_reparse_point)
             if is_reparse_point or len(data) <= MAX_LINK_TARGET_BYTES:
                 return data
-        self._emit_link_target_too_long(member)
+        self._reports.link_target_too_long(member)
         return None
-
-    @staticmethod
-    def _link_data_refused_by_size(
-        member: ArchiveMember, *, is_reparse_point: bool
-    ) -> bool:
-        """Whether ``_read_link_target_data`` refuses ``member`` without opening it."""
-        declared = member.size
-        return (
-            not is_reparse_point
-            and declared is not None
-            and declared > MAX_LINK_TARGET_BYTES
-        )
-
-    @staticmethod
-    def _read_bounded_link_data(
-        stream: ReadableStream, *, is_reparse_point: bool
-    ) -> bytes:
-        """The bytes ``_read_link_target_data`` reads from an opened link member.
-
-        Split out so a backend that reads a link's bytes ahead of its resolution (7z,
-        from a shared folder decode) reads exactly what a direct read would, and the
-        later resolution over those bytes answers the same.
-        """
-        if is_reparse_point:
-            header = read_exact(stream, REPARSE_HEADER_BYTES)
-            return header + read_exact(stream, reparse_payload_length(header) + 1)
-        return read_exact(stream, MAX_LINK_TARGET_BYTES + 1)
 
     def _link_target_from_data(
         self,
@@ -4432,11 +4296,11 @@ class BaseArchiveReader(ArchiveReader):
         """Fill ``link_target`` from the member's data (ZIP, 7z).
 
         ``reparse_fallback`` is ``None`` for a plain symlink. For a Windows reparse
-        point it is the ``fallback_type`` of :meth:`_apply_reparse_data`: the data is
+        point it is the ``fallback_type`` of ``apply_reparse_data``: the data is
         a REPARSE_DATA_BUFFER, which decoded as UTF-8 would be reported as the target.
         """
         # The zero-data reparse point does not appear here:
-        # `_settle_empty_reparse_point` settles it while the member is being typed.
+        # `settle_empty_reparse_point` settles it while the member is being typed.
         # The read is capped (`_read_link_target_data`): the data is compressed, so an
         # uncapped read let a small archive decode to gigabytes here.
         try:
@@ -4448,8 +4312,8 @@ class BaseArchiveReader(ArchiveReader):
             # nothing to decode. Listing has to stay usable without one, so the member
             # keeps its type and the reason travels on the diagnostics channel instead
             # — silence here would make extraction skip the link with no explanation.
-            reason, message = self._locked_link_target_report(member, exc)
-            self._emit_link_target_unavailable(
+            reason, message = locked_link_target_report(member, exc)
+            self._reports.link_target_unavailable(
                 member,
                 reason=reason,
                 message=message,
@@ -4462,188 +4326,11 @@ class BaseArchiveReader(ArchiveReader):
         if data is None:
             return
         if reparse_fallback is not None:
-            self._apply_reparse_data(member, data, fallback_type=reparse_fallback)
+            apply_reparse_data(
+                self._reports, member, data, fallback_type=reparse_fallback
+            )
         else:
             member.link_target = data.decode("utf-8", errors="surrogateescape")
-
-    def _locked_link_target_report(
-        self, member: ArchiveMember, exc: EncryptionError
-    ) -> tuple[str, str]:
-        """The ``(reason, message)`` for a link target its encryption kept unread."""
-        if is_unverified_data_error(exc):
-            # Nothing confirmed the password before the data failed its check: a wrong
-            # password or a damaged member, and nothing here can say which.
-            return "password_or_damage", (
-                f"The symlink target of {quoted(member.name)} failed its integrity "
-                f"check; the password may be wrong or the member may be corrupt. "
-                f"Leaving link_target unset."
-            )
-        return "password_required", (
-            f"Cannot read the symlink target of {quoted(member.name)} without the "
-            f"correct password; leaving link_target unset."
-        )
-
-    def _settle_empty_reparse_point(
-        self,
-        member: ArchiveMember,
-        *,
-        reparse_fallback: MemberType | None,
-        member_id: int,
-    ) -> None:
-        """Settle, while it is typed, a reparse point the writer stored no data for."""
-        if reparse_fallback is not None and member.size == 0:
-            # A writer that stores no data for a reparse point has recorded no target
-            # for it, and that is knowable from the header alone — no read, and so no
-            # dependence on this being a seekable pass. Deciding it here rather than in
-            # the link-target hook is what makes streaming agree: under
-            # `read_link_targets=False` that hook runs only when extraction reads the
-            # link, and a RAR pass runs it at EOF, after extraction has already decided
-            # what to do with the member, which left a 7-Zip junction raising instead
-            # of taking the recorded outcome. Here it needs no read at all.
-            self._apply_reparse_data(
-                member, b"", fallback_type=reparse_fallback, member_id=member_id
-            )
-
-    def _apply_reparse_data(
-        self,
-        member: ArchiveMember,
-        data: bytes,
-        *,
-        fallback_type: MemberType,
-        member_id: int | None = None,
-    ) -> None:
-        """Set ``link_target`` (and ``is_junction``) from a Windows reparse buffer.
-
-        This answers the target question outright — it either produces a target or
-        records that the archive holds none — so it marks the lookup done. A backend
-        that already has the buffer, or already knows there is none, can therefore call
-        it while the member is being typed, and ``_resolve_link_target`` will not run
-        the hook again later. That matters wherever the hook runs late: at EOF in a
-        RAR pass, or under ``read_link_targets=False`` only when the link is read, after
-        extraction has decided what to do with the member. A ZIP or 7z pass under the
-        default runs it when it reaches the member. When a report raises, the lookup is
-        not done and the member keeps the type it was listed with, so a later lookup
-        answers the same and raises again.
-
-        The reparse tag that separates a junction from a symlink is the first field of
-        that buffer, and the buffer is the member's *data*, so this is the same
-        listing-from-data path a symlink target already takes — see
-        :mod:`archivey.internal.windows_reparse`.
-
-        The attribute bit that gets a member here says it *was* a reparse point on the
-        source filesystem. It does not promise the archive carries the buffer, and it
-        does not promise the tag named a link at all — Windows sets the same bit for
-        deduplication stubs, cloud placeholders and WSL entries, whose data is ordinary
-        content. So a member whose data is present but is not a link buffer goes back to
-        ``fallback_type`` and keeps that content: the bytes are what we know, the link
-        type is what we inferred, and discarding the former for the latter would cost
-        the caller a readable member.
-
-        That trade only pays when ``fallback_type`` is a FILE. Re-typing to DIRECTORY
-        buys nothing and costs twice over: :meth:`open` refuses a directory, so the data
-        this exists to preserve becomes unreachable anyway, and the entry has already
-        lost the trailing slash that made it a directory in the first place (the backend
-        suppresses that rename's diagnostic because a *link* stored with the directory
-        convention is the format's own spelling). A directory-shaped entry therefore
-        stays a targetless link, which is what the archive said it was.
-
-        A member with no data at all has nothing to reinterpret and stays a link with no
-        target. That is the case every Windows archiver actually produces for a junction:
-        7-Zip writes no data for the directory reparse point that every junction is, so
-        the target and the tag are both simply gone, and a member whose target we
-        invented would be worse than one that says it has none.
-        """
-        listed_as = member.type
-        try:
-            self._apply_parsed_reparse_data(
-                member, data, fallback_type=fallback_type, member_id=member_id
-            )
-        except BaseException:
-            member.type = listed_as
-            raise
-        member._link_target_resolved = True
-
-    def _apply_parsed_reparse_data(
-        self,
-        member: ArchiveMember,
-        data: bytes,
-        *,
-        fallback_type: MemberType,
-        member_id: int | None,
-    ) -> None:
-        """What :meth:`_apply_reparse_data` sets and reports, before the lookup is
-        marked done."""
-        parsed = parse_reparse_data(data)
-        if parsed is not None and parsed.is_junction:
-            # The tag is the buffer's first field, so a junction is established as soon
-            # as the buffer parses — independently of whether a target came out of it.
-            member.extra[EXTRA_IS_JUNCTION] = True
-        if parsed is not None and parsed.target:
-            # Held to the same cap as a plain target. Measured in UTF-8, the form every
-            # other data-stored target arrives in, since the buffer's UTF-16 byte count
-            # is not what a POSIX path limit is written against.
-            encoded_size = len(parsed.target.encode("utf-8", errors="surrogatepass"))
-            if encoded_size > MAX_LINK_TARGET_BYTES:
-                self._emit_link_target_too_long(member, member_id=member_id)
-                return
-            member.link_target = parsed.target
-            return
-
-        # `data` may be only the prefix `_read_link_target_data` read, so the message
-        # names the size the archive declares for the member instead. Without one, all
-        # it can say is that there are at least this many bytes.
-        data_size = (
-            str(member.size) if member.size is not None else f"at least {len(data)}"
-        )
-        if parsed is None and data and fallback_type is not MemberType.DIRECTORY:
-            member.type = fallback_type
-            if (
-                fallback_type is MemberType.FILE
-                and EXTRA_SPECIAL_FILE_TYPE in member.extra
-            ):
-                # The entry's mode named a device, FIFO or socket and it was typed a
-                # link provisionally, so the backend's own emit (gated on FILE while
-                # the member is typed) did not run. It is a data-bearing FILE from
-                # here, and every one of those reports the advisory with the key.
-                self._reports.special_file_has_data(
-                    member,
-                    member_id if member_id is not None else member._member_id,
-                )
-            reason = "reparse_data_unrecognized"
-            message = (
-                f"{quoted(member.name)} is flagged as a Windows reparse point, but its "
-                f"{data_size} bytes of data are not a symlink or junction buffer; "
-                f"presenting it as a {fallback_type.value} with that data as its content."
-            )
-        elif parsed is None and data:
-            reason = "reparse_data_unrecognized"
-            message = (
-                f"{quoted(member.name)} is flagged as a Windows reparse point, but its "
-                f"{data_size} bytes of data are not a symlink or junction buffer; "
-                f"it is stored as a directory, whose content is not readable either "
-                f"way, so it stays a link with no target."
-            )
-        else:
-            if not data:
-                detail = "the writer stored no reparse data for it"
-                reason = "reparse_data_absent"
-            else:
-                detail = "its reparse data names no target"
-                reason = "reparse_data_nameless"
-            message = (
-                f"Cannot read the link target of {quoted(member.name)}: {detail}; "
-                f"leaving link_target unset."
-            )
-        # Every branch above is the archive recording no target: no data, a buffer that
-        # names nothing, or bytes that are not a link buffer at all. None of them is a
-        # target this reader merely failed to reach.
-        self._emit_link_target_unavailable(
-            member,
-            reason=reason,
-            message=message,
-            target_in_archive=False,
-            member_id=member_id,
-        )
 
     # --- The name index and link resolution -------------------------------------------
 

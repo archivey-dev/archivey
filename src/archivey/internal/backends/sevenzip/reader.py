@@ -134,6 +134,11 @@ from archivey.internal.diagnostic_contexts import (
 from archivey.internal.diagnostics_collector import DiagnosticCollector
 from archivey.internal.file_copy_pass import DEFAULT_FILE_COPY_PASS, FileCopyPass
 from archivey.internal.hashing import crc32_digest
+from archivey.internal.link_target_data import (
+    link_data_refused_by_size,
+    read_bounded_link_data,
+    settle_empty_reparse_point,
+)
 from archivey.internal.listing_limits import (
     StageDraws,
     check_metadata_bytes,
@@ -2356,7 +2361,7 @@ class SevenZipReader(BaseArchiveReader):
         raw = member._raw
         assert isinstance(raw, _MemberRaw)
         is_reparse_point = _is_windows_reparse_point(raw.record.attributes)
-        if self._link_data_refused_by_size(member, is_reparse_point=is_reparse_point):
+        if link_data_refused_by_size(member, is_reparse_point=is_reparse_point):
             return None
         try:
             self._check_member_method(member)
@@ -2366,9 +2371,7 @@ class SevenZipReader(BaseArchiveReader):
         with ExitStack() as owned:
             stream = owned.enter_context(opener())
             try:
-                data = self._read_bounded_link_data(
-                    stream, is_reparse_point=is_reparse_point
-                )
+                data = read_bounded_link_data(stream, is_reparse_point=is_reparse_point)
             except ArchiveyError as exc:
                 self._link_data[member_id] = without_frames(exc)
                 return None
@@ -2390,7 +2393,7 @@ class SevenZipReader(BaseArchiveReader):
                 return None
             self._resolve_link_target(member)
             if member.type is not MemberType.FILE:
-                # A directory-shaped entry stays a link (`_apply_reparse_data`).
+                # A directory-shaped entry stays a link (`apply_reparse_data`).
                 return None
             content = self._member_stream(
                 self._member_parts(
@@ -2576,14 +2579,14 @@ class SevenZipReader(BaseArchiveReader):
             archive_name=self._archive_name,
             member_id=index,
         )
-        self._settle_empty_reparse_point(
-            member, reparse_fallback=reparse_fallback, member_id=index
+        settle_empty_reparse_point(
+            self._reports, member, reparse_fallback=reparse_fallback, member_id=index
         )
         if special is not None and member.type is MemberType.FILE:
             # member.type, not member_type: the settle above can re-type a reparse
             # point with no reparse data to the fallback FILE. A reparse point whose
             # data turns out not to be a link buffer is re-typed later, when the
-            # target is resolved, and `_apply_reparse_data` emits for it then.
+            # target is resolved, and `apply_reparse_data` emits for it then.
             self._reports.special_file_has_data(member, index)
         for issue in ts_issues:
             self._reports.timestamp_invalid(member, index, issue)

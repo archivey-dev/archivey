@@ -46,6 +46,7 @@ from archivey.internal.backends.sevenzip.reader import (
     load_sevenzip_archive,
 )
 from archivey.internal.config import DEFAULT_STREAM_CONFIG
+from archivey.internal.link_target_data import apply_reparse_data
 from archivey.internal.password_confirm import PASSWORD_CONFIRM_CHUNK_BYTES
 from archivey.internal.streams import codecs, crypto
 from archivey.types import (
@@ -3133,8 +3134,12 @@ def test_special_mode_reparse_point_with_content_reports_its_data() -> None:
             for d in reader.diagnostics.retained
             if d.code is DiagnosticCode.MEMBER_SPECIAL_FILE_HAS_DATA
         ]
-        reader._apply_reparse_data(
-            member, b"hello", fallback_type=MemberType.FILE, member_id=0
+        apply_reparse_data(
+            reader._reports,
+            member,
+            b"hello",
+            fallback_type=MemberType.FILE,
+            member_id=0,
         )
         diags = [
             d

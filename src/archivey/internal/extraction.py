@@ -3125,7 +3125,7 @@ class ExtractionCoordinator:
             # too long. The status above would claim success while dropping a member
             # the archive describes in full, so this is a per-member failure. The
             # reason is the backend's to report:
-            # `BaseArchiveReader._emit_link_target_unavailable`.
+            # `MemberReports.link_target_unavailable`.
             raise LinkTargetNotFoundError(
                 "Symlink has no target",
                 reason=LinkTargetNotFoundReason.UNREADABLE,
