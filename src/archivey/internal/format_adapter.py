@@ -102,7 +102,6 @@ from archivey.formats import (
 )
 from archivey.internal import format_args
 from archivey.internal.base_reader import (
-    MAX_LINK_TARGET_BYTES,
     BaseArchiveReader,
     ReadBackend,
     reject_start_offset,
@@ -124,7 +123,9 @@ from archivey.internal.format_args import (
     plugin_spelling_clash,
 )
 from archivey.internal.format_table import HandlerEntry, load, replaceable_containers
+from archivey.internal.link_target_data import MAX_LINK_TARGET_BYTES
 from archivey.internal.logs import detection as detection_logger
+from archivey.internal.member_reports import locked_link_target_report
 from archivey.internal.naming import emit_member_name_normalized, normalize_member_name
 from archivey.internal.nesting import MAX_NESTED_DEPTH, reading_inside
 from archivey.internal.open_names import is_plugin_name
@@ -1516,7 +1517,7 @@ class _PluginAdapter(BaseArchiveReader):
         member.link_target = None
 
         def send(member_id: int | None) -> None:
-            self._emit_link_target_unavailable(
+            self._reports.link_target_unavailable(
                 member,
                 reason=reason,
                 message=message,
@@ -4012,7 +4013,7 @@ class SequentialReaderAdapter(_PluginAdapter):
                     else read_exact(decoded, MAX_LINK_TARGET_BYTES + 1)
                 )
         if too_long or len(target) > MAX_LINK_TARGET_BYTES:
-            self._emit_link_target_too_long(member, member_id=index)
+            self._reports.link_target_too_long(member, member_id=index)
             return
         damage = self._link_target_damage(member, record, target)
         if damage is None:
@@ -4020,10 +4021,10 @@ class SequentialReaderAdapter(_PluginAdapter):
             # target ends in one, so the NULs at the end are the writer's.
             member.link_target = self._reader_context.decode_name(target.rstrip(b"\0"))
         elif record.unlocked is PasswordConfirmVerdict.INCONCLUSIVE:
-            reason, message = self._locked_link_target_report(
+            reason, message = locked_link_target_report(
                 member, unverified_data_error(damage.raw_message)
             )
-            self._emit_link_target_unavailable(
+            self._reports.link_target_unavailable(
                 member,
                 reason=reason,
                 message=message,

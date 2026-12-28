@@ -2,10 +2,11 @@
 
 A reader meets these while it turns an archive's entry into a member: a timestamp it
 cannot represent, a directory or a special file that stores data, a name whose
-encoding was guessed or contradicts what the archive declares. Every format reports
-them the same way, so the wording and the context of each are here, once.
-:class:`MemberReports` holds the two things each report needs from its reader, the
-diagnostics collector and the archive's name; a reader calls it as ``self._reports``.
+encoding was guessed or contradicts what the archive declares, a link whose target could
+not be read. Every format reports them the same way, so the wording and the context of
+each are here, once. :class:`MemberReports` holds the two things each report needs from
+its reader, the diagnostics collector and the archive's name; a reader calls it as
+``self._reports``.
 
 Each report is attached to the member. ``member_id`` is the member's position in the
 walk: the reader calls these before the member has its id.
@@ -14,15 +15,19 @@ walk: the reader calls these before the member has its id.
 from __future__ import annotations
 
 from archivey.diagnostics import DiagnosticCode
+from archivey.exceptions import EncryptionError
 from archivey.internal.diagnostic_contexts import (
     DirectoryDataContext,
     MemberTimestampContext,
     NameEncodingContext,
     SpecialFileDataContext,
+    SymlinkTargetContext,
     raw_name_to_base64,
 )
 from archivey.internal.diagnostics_collector import DiagnosticCollector
+from archivey.internal.link_target_data import MAX_LINK_TARGET_BYTES
 from archivey.internal.logs import backends as logger
+from archivey.internal.password import is_unverified_data_error
 from archivey.internal.timestamps import TimestampIssue
 from archivey.terminal import quoted
 from archivey.types import EXTRA_SPECIAL_FILE_TYPE, ArchiveMember
@@ -44,7 +49,7 @@ class MemberReports:
         """Report one ``MEMBER_TIMESTAMP_INVALID`` finding, attached to ``member``.
 
         ``member_id`` is the walk position, as for
-        ``BaseArchiveReader._emit_link_target_unavailable``: backends call this while
+        ``link_target_unavailable``: backends call this while
         typing the member.
         """
         self._collector.emit(
@@ -110,7 +115,7 @@ class MemberReports:
         device, FIFO or socket (``extra["special_file_type"]`` is set), attached to
         ``member``. ``member_id`` is the walk position, as for
         :meth:`timestamp_invalid`, or ``None`` when neither the caller nor the
-        member has one (a re-type in ``BaseArchiveReader._apply_reparse_data``)."""
+        member has one (a re-type in ``link_target_data.apply_reparse_data``)."""
         special = member.extra.get(EXTRA_SPECIAL_FILE_TYPE)
         assert isinstance(special, str)
         size = member.size
@@ -214,3 +219,101 @@ class MemberReports:
             attach_to_member=True,
             logger=logger,
         )
+
+    def link_target_unavailable(
+        self,
+        member: ArchiveMember,
+        *,
+        reason: str,
+        message: str,
+        target_in_archive: bool,
+        member_id: int | None = None,
+    ) -> None:
+        """Report that a link's target could not be read, and why.
+
+        Every path that *looks* for a link's target and leaves ``link_target`` unset
+        goes through here. That is the whole guarantee ``dev-docs/topics/extraction.md``
+        and ``docs/extracting.md`` make about the ``LINK_TARGET_UNAVAILABLE`` outcome:
+        it says only that extraction wrote nothing, so the *reason* has to reach the
+        caller on the diagnostics channel, and ``SYMLINK_TARGET_UNAVAILABLE`` is in
+        ``ARCHIVE_INTEGRITY_CODES`` so a strict policy refuses the archive outright.
+        A backend that returns quietly instead makes that guarantee false.
+
+        One path leaves the target unset without looking and does not come here:
+        ``ArchiveyConfig.read_link_targets=False``, under which listing and a pass
+        skip data-stored targets (``_finalize_links``). Nothing was read and nothing
+        failed, and an integrity code there would have a strict policy refuse an
+        archive over a setting the caller chose. A read the caller then asks for
+        (``extract_all`` on an accepted link, ``open()`` following one) does look, and
+        reports here like any other.
+
+        ``target_in_archive`` says whether the archive carries a target this reader
+        could not reach — compressed, split across volumes, encrypted — as against
+        recording none at all. Extraction turns the first into a per-member failure and
+        only the second into ``LINK_TARGET_UNAVAILABLE``, because a member the archive
+        describes in full must not go missing from the output under a status that reads
+        as success. The caller decides it because the caller is the only place that
+        knows; inferring it downstream from "the lookup finished" is what this
+        parameter replaced.
+
+        ``member_id`` is for a backend calling this while the member is still being
+        *typed*, before ``BaseArchiveReader._register_member`` has stamped it: the
+        member's position in the walk, which is the id registration will stamp, so the
+        report names the member the caller will see.
+        """
+        member._link_target_absent = not target_in_archive
+        self._collector.emit(
+            code=DiagnosticCode.SYMLINK_TARGET_UNAVAILABLE,
+            message=message,
+            context=SymlinkTargetContext(
+                archive_name=self._archive_name,
+                member_name=member.name,
+                member_id=member._member_id
+                if member._member_id is not None
+                else member_id,
+                reason=reason,
+            ),
+            member=member,
+            attach_to_member=True,
+            logger=logger,
+        )
+
+    def link_target_too_long(
+        self, member: ArchiveMember, *, member_id: int | None = None
+    ) -> None:
+        """Report a data-stored link target over :data:`MAX_LINK_TARGET_BYTES`.
+
+        The archive does carry a target, so ``target_in_archive`` is true: extraction
+        fails the member rather than reporting it as a link the archive left empty, and
+        ``SYMLINK_TARGET_UNAVAILABLE`` being an integrity code makes a strict policy
+        refuse the whole archive.
+        """
+        self.link_target_unavailable(
+            member,
+            reason="target_too_long",
+            message=(
+                f"The symlink target of {quoted(member.name)} is longer than "
+                f"{MAX_LINK_TARGET_BYTES} bytes; treating it as corrupt and leaving "
+                f"link_target unset."
+            ),
+            target_in_archive=True,
+            member_id=member_id,
+        )
+
+
+def locked_link_target_report(
+    member: ArchiveMember, exc: EncryptionError
+) -> tuple[str, str]:
+    """The ``(reason, message)`` for a link target its encryption kept unread."""
+    if is_unverified_data_error(exc):
+        # Nothing confirmed the password before the data failed its check: a wrong
+        # password or a damaged member, and nothing here can say which.
+        return "password_or_damage", (
+            f"The symlink target of {quoted(member.name)} failed its integrity "
+            f"check; the password may be wrong or the member may be corrupt. "
+            f"Leaving link_target unset."
+        )
+    return "password_required", (
+        f"Cannot read the symlink target of {quoted(member.name)} without the "
+        f"correct password; leaving link_target unset."
+    )

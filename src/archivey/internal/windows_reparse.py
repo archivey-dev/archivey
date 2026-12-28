@@ -319,7 +319,7 @@ def parse_reparse_data(data: bytes) -> ReparsePoint | None:
     header and the name offsets, a declared payload length shorter than those offsets,
     data that runs on past the declared payload, or a tag that is not a symlink or a
     junction. What a reader does with ``None`` is
-    decided in :meth:`~archivey.internal.base_reader.BaseArchiveReader._apply_reparse_data`.
+    decided in :func:`~archivey.internal.link_target_data.apply_reparse_data`.
 
     A truncated buffer, whose declared payload length runs past the end of ``data``,
     parses the bytes that are there: a name that falls outside them decodes as ``""``,

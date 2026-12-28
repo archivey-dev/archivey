@@ -120,13 +120,7 @@ HELPERS: Mapping[str, str] = MappingProxyType(
         # --- Link targets stored as member data -------------------------------------------
         "_resolve_link_target": "Run _ensure_link_target at most once per member.",
         "_link_target_from_data": "Fill link_target from the member's data.",
-        "_link_data_refused_by_size": "Whether a link's data is refused unopened.",
-        "_read_bounded_link_data": "The bytes a link-target read takes from the member.",
-        "_settle_empty_reparse_point": "Settle a reparse point stored without data.",
-        "_locked_link_target_report": "The report for a target encryption kept unread.",
         "_report_unreadable_link_target": "Leave a link listed, targetless and reported.",
-        "_emit_link_target_unavailable": "Report why a link's target was not read.",
-        "_emit_link_target_too_long": "Report a data-stored target over the size cap.",
         # --- Checks that span members -----------------------------------------------------
         "_note_unraised_spanning": "Keep a failed spanning check no read raised.",
         "_note_spanning_unreachable": "Keep the members of a check damage kept from running.",

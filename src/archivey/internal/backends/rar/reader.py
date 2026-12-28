@@ -190,7 +190,6 @@ from archivey.internal.backends.rar.unrar import (
     unrar_reads_rolling_volumes,
 )
 from archivey.internal.base_reader import (
-    MAX_LINK_TARGET_BYTES,
     BaseArchiveReader,
     pass_has_data,
 )
@@ -215,6 +214,7 @@ from archivey.internal.external.unar import (
 from archivey.internal.file_copy_pass import DEFAULT_FILE_COPY_PASS, FileCopyPass
 from archivey.internal.hashing import crc32_digest
 from archivey.internal.hashing.blake2sp import Blake2sp
+from archivey.internal.link_target_data import MAX_LINK_TARGET_BYTES
 from archivey.internal.listing_limits import check_metadata_budget
 from archivey.internal.logs import integrity as integrity_logger
 from archivey.internal.name_encoding import NameFallback
@@ -5199,7 +5199,7 @@ class RarReader(BaseArchiveReader):
         # still held to the cap every data-stored target is, and an oversized one
         # is refused before any of it is read.
         if raw.file_size > MAX_LINK_TARGET_BYTES:
-            self._emit_link_target_too_long(member)
+            self._reports.link_target_too_long(member)
             return
         view = self._direct_view(raw, raw.file_size)
         try:
@@ -5256,7 +5256,7 @@ class RarReader(BaseArchiveReader):
             reason = "no_target_data"
             detail = "it carries no data"
             in_archive = False
-        self._emit_link_target_unavailable(
+        self._reports.link_target_unavailable(
             member,
             reason=reason,
             message=(
@@ -5673,7 +5673,8 @@ class RarReader(BaseArchiveReader):
         is small, so its CRC is checked first: a mismatch, or a candidate list whose
         every entry fails it, is a wrong password or damage, which nothing here can
         tell apart, and is reported as such
-        (:meth:`_locked_link_target_report`) rather than as a damaged target.
+        (:func:`~archivey.internal.member_reports.locked_link_target_report`) rather
+        than as a damaged target.
         """
         # A candidate list whose every entry fails the same CRC arrives marked.
         password = self._stored_data_password(member, raw)

@@ -565,9 +565,9 @@ archive declares.
   members that each have 10,000 keywords peak at 92 MB. About 39 MB of each figure is
   the interpreter's own.
 - A symlink target stored as member data (ZIP, 7z, RAR3/4) is read with a cap of
-  `MAX_LINK_TARGET_BYTES` (4096, Linux `PATH_MAX`; `internal/base_reader.py`). A member
-  declaring more is not opened; a read with no declared size stops at 4097 bytes. An
-  over-long target is left unset, never truncated, with `SYMLINK_TARGET_UNAVAILABLE`
+  `MAX_LINK_TARGET_BYTES` (4096, Linux `PATH_MAX`; `internal/link_target_data.py`). A
+  member declaring more is not opened; a read with no declared size stops at 4097 bytes.
+  An over-long target is left unset, never truncated, with `SYMLINK_TARGET_UNAVAILABLE`
   (`reason="target_too_long"`), per the maintainer's ruling that such a target is
   corrupt or malicious. Without the cap, a 400 KB ZIP whose target was 400 MiB of zeros
   peaked at 2,400 MiB inside `members()`. A target resolved after registration is added

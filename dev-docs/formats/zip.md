@@ -727,9 +727,11 @@ marks them — `FILE_ATTRIBUTE_REPARSE_POINT`, `0x400` in the low (DOS) word of
 reads it exactly where it already reads a symlink target, in `_ensure_link_target`,
 and `extra["is_junction"]` is a listing-time flag whose source is read-time data. The 7z
 backend has the same problem for the same reason and shares the whole path: the parsing
-in `archivey.internal.windows_reparse`, and in `BaseArchiveReader` the capped read
-(`_link_target_from_data`), the settle of a reparse point stored with no data
-(`_settle_empty_reparse_point`) and the report when encryption blocks the read. Each
+in `archivey.internal.windows_reparse`, the capped read on `BaseArchiveReader`
+(`_link_target_from_data`), the handling of the buffer and the settle of a reparse point
+stored with no data in `archivey.internal.link_target_data` (`apply_reparse_data`,
+`settle_empty_reparse_point`), and the report when encryption blocks the read in
+`archivey.internal.member_reports` (`locked_link_target_report`). Each
 backend supplies only which members are reparse points and what type one reverts to.
 A pass (`stream_members()`) under `read_link_targets` reads each symlink's data when it
 reaches the member, before yielding it, so a reparse point whose data is not a link

@@ -9,8 +9,11 @@ import base64
 import pytest
 
 from archivey.diagnostics import Diagnostic, DiagnosticCode
+from archivey.exceptions import EncryptionError
 from archivey.internal.diagnostics_collector import DiagnosticCollector
-from archivey.internal.member_reports import MemberReports
+from archivey.internal.link_target_data import MAX_LINK_TARGET_BYTES
+from archivey.internal.member_reports import MemberReports, locked_link_target_report
+from archivey.internal.password import unverified_data_error
 from archivey.internal.timestamps import TimestampIssue
 from archivey.types import EXTRA_SPECIAL_FILE_TYPE, ArchiveMember, MemberType
 
@@ -120,3 +123,53 @@ def test_a_name_that_is_not_the_utf8_it_declares() -> None:
     assert "decoded as an unflagged name with 'cp1252'" in diagnostic.message
     context = diagnostic.context
     assert (context.declared_encoding, context.fallback_encoding) == ("utf-8", "cp1252")
+
+
+@pytest.mark.parametrize("in_archive", [True, False])
+def test_a_link_target_that_could_not_be_read(in_archive: bool) -> None:
+    reports, seen = _reports()
+    member = _member("link", MemberType.SYMLINK)
+    reports.link_target_unavailable(
+        member,
+        reason="because",
+        message="said so",
+        target_in_archive=in_archive,
+        member_id=4,
+    )
+    diagnostic = _only(seen, member)
+    assert diagnostic.code is DiagnosticCode.SYMLINK_TARGET_UNAVAILABLE
+    assert diagnostic.message == "said so"
+    assert diagnostic.context.reason == "because"
+    assert diagnostic.context.member_id == 4
+    # What extraction reads to tell a failed member from a link the archive left empty.
+    assert member._link_target_absent is (not in_archive)
+
+
+def test_a_registered_members_own_id_wins_over_the_walk_position() -> None:
+    reports, seen = _reports()
+    member = _member("link", MemberType.SYMLINK)
+    member._member_id = 9
+    reports.link_target_unavailable(
+        member, reason="r", message="m", target_in_archive=True, member_id=4
+    )
+    assert _only(seen, member).context.member_id == 9
+
+
+def test_a_link_target_over_the_cap_counts_as_carried_by_the_archive() -> None:
+    reports, seen = _reports()
+    member = _member("link", MemberType.SYMLINK)
+    reports.link_target_too_long(member, member_id=2)
+    diagnostic = _only(seen, member)
+    assert diagnostic.context.reason == "target_too_long"
+    assert str(MAX_LINK_TARGET_BYTES) in diagnostic.message
+    assert member._link_target_absent is False
+
+
+def test_the_report_for_a_locked_link_target_tells_damage_from_no_password() -> None:
+    member = _member("link", MemberType.SYMLINK)
+    reason, message = locked_link_target_report(member, EncryptionError("no"))
+    assert reason == "password_required"
+    assert "'link'" in message
+    reason, message = locked_link_target_report(member, unverified_data_error("bad"))
+    assert reason == "password_or_damage"
+    assert "'link'" in message
