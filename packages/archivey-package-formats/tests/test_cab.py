@@ -749,10 +749,12 @@ def test_the_blocks_before_a_damaged_one_are_read_first(method: str) -> None:
     def read(n: int) -> bytes:
         got = b""
         with open_archive(io.BytesIO(bytes(raw))) as reader, reader.open("a") as stream:
-            with pytest.raises(CorruptionError):
-                while True:
+            while len(got) < len(data):
+                try:
                     got += stream.read(n)
-        return got
+                except CorruptionError:
+                    return got
+        pytest.fail("no read raised")
 
     before = read(100)
     assert before == data[: len(before)]
