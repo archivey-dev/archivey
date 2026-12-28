@@ -2120,6 +2120,68 @@ def test_an_interrupt_on_the_append_keeps_a_chunk_equal_to_the_last(
     assert kept.data == b"".join(chunks)
 
 
+@pytest.mark.parametrize("exact", [False, True], ids=["keeping", "exact"])
+@pytest.mark.parametrize("n", [3, 4, 9, -1])
+@pytest.mark.parametrize("held", [b"", b"abc"], ids=["none-kept", "kept"])
+def test_an_interrupt_on_any_line_of_a_keeping_read_loses_nothing(
+    exact: bool, n: int, held: bytes
+) -> None:
+    """Ctrl-C on each line in turn: the reads after it return every byte, once. Fails
+    when a line that has taken bytes, or cleared the kept ones, is before the ``try``."""
+    import sys
+
+    from archivey.internal.streams.streamtools.kept import read_keeping
+
+    if sys.implementation.name != "cpython":
+        pytest.skip("the line trace needs CPython")
+    data = b"abcdefghijkl"
+    code = (read_exact_keeping if exact else read_keeping).__code__
+
+    def interrupted_at(line: int) -> bool:
+        """Whether the read has a ``line``-th line, which is then interrupted."""
+        source = _TwoAtATime(data[len(held) :])
+        kept = KeptBytes()
+        kept.data = held
+
+        def read(size: int) -> bytes:
+            if exact:
+                return read_exact_keeping(kept, source, size)
+            # Its bounded read below is full-count, so a short one is the end.
+            return read_keeping(kept, size, lambda k: io.BytesIO.read(source, k), 5)
+
+        ran = 0
+
+        def trace(frame: Any, event: str, _arg: object) -> Any:
+            nonlocal ran
+            if frame.f_code is not code:
+                return None
+            if event == "line":
+                ran += 1
+                if ran == line:
+                    raise KeyboardInterrupt
+            return trace
+
+        got = b""
+        before = sys.gettrace()
+        sys.settrace(trace)
+        try:
+            got = read(n)
+        except KeyboardInterrupt:
+            pass
+        finally:
+            sys.settrace(before)
+        assert source.tell() + len(held) - len(kept.data) == len(got), line
+        while part := read(n):
+            got += part
+        assert got == data, line
+        return ran >= line
+
+    line = 1
+    while interrupted_at(line):
+        line += 1
+    assert line > 3
+
+
 def test_an_interrupted_leave_takes_one_entry_of_a_scope_entered_twice() -> None:
     """Ctrl-C after ``leave_scope`` removed its entry does not make the retry remove
     a second one: a scope a callback entered again has an outer call's entry too."""

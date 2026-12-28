@@ -66,9 +66,12 @@ def read_keeping(
     held = kept.data
     if held:
         if 0 <= n <= len(held):
-            kept.data = held[n:]
-            return held[:n]
-        kept.data = b""
+            try:
+                kept.data = held[n:]
+                return held[:n]
+            except BaseException:
+                kept.data = held
+                raise
         parts = [held]
         want = n - len(held) if n >= 0 else -1
     else:
@@ -81,19 +84,12 @@ def read_keeping(
     part = b""
     count = len(parts)
     try:
+        # Inside the guard: ``parts`` has them, and an interrupt puts them back.
+        kept.data = b""
         if want >= 0:
-            try:
-                part = read(want)
-                parts.append(part)
-                part = b""
-            except Exception as exc:
-                if not held:
-                    raise
-                kept.error = exc
-                # The error's traceback keeps this frame: it must not hold the
-                # bytes returned, which the caller may drop before the next read.
-                del held
-                return parts.pop()
+            part = read(want)
+            parts.append(part)
+            part = b""
         else:
             while True:
                 count = len(parts)
@@ -104,7 +100,15 @@ def read_keeping(
                 part = b""
         # Inside the guard: an interrupt after the last read keeps what was taken.
         return parts[0] if len(parts) == 1 else b"".join(parts)
-    except BaseException:
+    except BaseException as exc:
+        # ``parts`` is still only the kept bytes: the read below raised.
+        failed_below = isinstance(exc, Exception) and not part and len(parts) == 1
+        if want >= 0 and held and failed_below:
+            kept.error = exc
+            # The error's traceback keeps this frame: it must not hold the
+            # bytes returned, which the caller may drop before the next read.
+            del held
+            return parts.pop()
         if part and len(parts) == count:
             parts.append(part)
         kept.data = b"".join(parts)
@@ -134,29 +138,28 @@ def read_exact_keeping(
     """
     if kept.error is not None:
         _raise_held(kept)
-    held = kept.data
-    if 0 <= n <= len(held):
-        kept.data = held[n:]
-        return held[:n]
-    if not held:
-        # One read is enough nearly always, and one that raises took nothing.
-        held = read_blocking(stream, n)
-        if n < 0 or len(held) == n or not held:
-            return held
-    kept.data = b""
-    parts = [held]
-    got = len(held)
-    # The chunk a read returned, until it is in ``parts``, as in :func:`read_keeping`.
-    part = b""
-    count = 1
+    # The chunk that is not in ``parts`` yet, as in :func:`read_keeping`: first the
+    # kept bytes, then each one a read returned. All that takes bytes is inside the
+    # guard, so an interrupt on any line of it puts them back.
+    part = kept.data
+    if 0 <= n <= len(part):
+        try:
+            kept.data = part[n:]
+            return part[:n]
+        except BaseException:
+            kept.data = part
+            raise
+    parts: list[bytes] = []
+    got = count = 0
     try:
-        if got > n >= 0:
-            raise OverReadError(f"inner returned {got} bytes for read({n}): {stream!r}")
-        while n < 0 or got < n:
-            count = len(parts)
-            part = read_blocking(stream, -1 if n < 0 else n - got)
-            if not part:
-                break
+        if part:
+            kept.data = b""
+        else:
+            # One read is enough nearly always, and one that raises took nothing.
+            part = read_blocking(stream, n)
+            if n < 0 or len(part) == n or not part:
+                return part
+        while part:
             if 0 <= n - got < len(part):
                 raise OverReadError(
                     f"inner returned {len(part)} bytes for read({n - got}): {stream!r}"
@@ -164,6 +167,10 @@ def read_exact_keeping(
             parts.append(part)
             got += len(part)
             part = b""
+            if got == n:
+                break
+            count = len(parts)
+            part = read_blocking(stream, -1 if n < 0 else n - got)
         return b"".join(parts)
     except BaseException as exc:
         if part and len(parts) == count:
@@ -171,9 +178,10 @@ def read_exact_keeping(
         data = b"".join(parts)
         # As in :func:`read_keeping`: the raise's traceback keeps the frame.
         parts.clear()
-        del held, part
+        del part
         if (
             n >= 0
+            and data
             and holds is not None
             and isinstance(exc, Exception)
             # What was taken is then more than ``n`` bytes.
