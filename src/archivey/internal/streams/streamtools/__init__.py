@@ -9,12 +9,14 @@ shim (``archivey.internal.overrides``), which stands in for ``typing.override``.
 too. Do not put archivey types, the error hierarchy, or codec internals in the *API*
 of this package (call-site examples in "when to use" comments can stay).
 
-Named exception: ``SlicingStream.nearest_resume_offset`` translates a
-contiguous window into the inner's offset space, and ``ask_resume_offset`` in
-``binaryio`` is the duck-typing helper it uses. That is generic offset
-arithmetic, not the seek-point table — the table stays outside this package.
-The method name is archivey-specific; this may move later if the package is
-lifted out.
+Named exception: the resume-offset query (``nearest_resume_offset``: from where a seek
+to a target would decode). ``ask_resume_offset`` in ``binaryio`` is the duck-typing
+helper that asks a stream for it. A layer that does not move offsets passes the inner's
+answer on unchanged: ``DelegatingStream.nearest_resume_offset``, for a subclass that
+sets ``forwards_resume_offset``. ``SlicingStream.nearest_resume_offset`` translates its
+contiguous window into the inner's offset space and back. That is generic offset
+arithmetic, not the seek-point table: the table stays outside this package. The method
+name is archivey-specific; this may move later if the package is lifted out.
 
 Module map:
 
