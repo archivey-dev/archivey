@@ -1,7 +1,7 @@
 # Why archivey
 
-Opening an archive in Python should be boring. Today it depends on the format: `zipfile` for one,
-`tarfile` for another, a separate package for 7z or RAR, each with its own API and its own gotchas.
+Opening an archive in Python should be boring. It usually isn't: ZIP, TAR, 7z and RAR each need a
+different library, with its own API and its own gotchas.
 
 Archivey puts them behind one interface. You open the file, and the same few calls list it, read it
 or extract it, whatever the format. The goal is a default library for archives: one you can use
