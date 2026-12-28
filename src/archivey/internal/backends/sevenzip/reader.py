@@ -198,7 +198,7 @@ from archivey.internal.streams.decode_ahead import (
 )
 from archivey.internal.streams.decompressor_stream import retire_decoder_children
 from archivey.internal.streams.kept_errors import without_frames
-from archivey.internal.streams.resume import ask_resume_offset, ask_seek_resume_offset
+from archivey.internal.streams.resume import ask_seek_resume_offset
 from archivey.internal.streams.streamtools import (
     DelegatingStream,
     ReadableStream,
@@ -744,6 +744,7 @@ class _FolderChecks(DelegatingStream):
     callbacks allow. Changes no byte, so the verification level looks through it.
     """
 
+    forwards_resume_offset = True
     forwards_verification = True
     # Hashing is a side effect of ``read``: ``readinto`` must not bypass it.
     readinto_passthrough = False
@@ -936,10 +937,6 @@ class _FolderChecks(DelegatingStream):
         """Whether a hash over the rest of the folder could still prove anything."""
         return self._folder_crc is not None or self._next_anchor < len(self._anchors)
 
-    def nearest_resume_offset(self, target: int) -> int | None:
-        # A pass-through over the decoded folder: the inner's offset space is ours.
-        return ask_resume_offset(self._inner, target)
-
 
 def _folder_checks_under(stream: object) -> _FolderChecks | None:
     """The :class:`_FolderChecks` a member's stream reads through, if any.
@@ -968,6 +965,7 @@ class _FolderEndCheck(DelegatingStream):
     nothing asks, so a member that ends before the folder's end never raises it.
     """
 
+    forwards_resume_offset = True
     # Changes no byte, so the verification level looks through it.
     forwards_verification = True
     readinto_passthrough = False
@@ -981,10 +979,6 @@ class _FolderEndCheck(DelegatingStream):
             if checks is not None and checks.failure is not None:
                 raise checks.failure
         return data
-
-    def nearest_resume_offset(self, target: int) -> int | None:
-        # A pass-through over the member's bytes: the inner's offset space is ours.
-        return ask_resume_offset(self._inner, target)
 
 
 @dataclass(frozen=True)
@@ -1088,7 +1082,7 @@ class _LazyFolder:
             self._index = None
 
 
-class _ReadAheadStream(ReadOnlyIOStream):
+class _HeadThenRestStream(ReadOnlyIOStream):
     """A member's content when its first bytes were already read from its stream.
 
     Gives ``head``, then the rest of ``rest``. ``rest`` is the member's own stream,
@@ -2431,7 +2425,7 @@ class SevenZipReader(BaseArchiveReader):
                 return None
             content = self._member_stream(
                 self._member_parts(
-                    _ReadAheadStream(data, stream),
+                    _HeadThenRestStream(data, stream),
                     member.name,
                     size=member.size,
                     track_output=False,

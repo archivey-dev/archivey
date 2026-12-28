@@ -325,17 +325,12 @@ from archivey.internal.streams.decode_ahead import (
 )
 from archivey.internal.streams.small_member_stream import SmallMemberOpenError
 from archivey.internal.streams.streamtools import (
-    DelegatingStream,
+    CloseAlsoStream,
     SharedView,
     SlicingStream,
     is_seekable,
     read_exact,
     source_byte_size,
-)
-from archivey.internal.streams.streamtools.binaryio import (
-    ask_cheap_size,
-    ask_resume_offset,
-    decode_to,
 )
 from archivey.internal.streams.verify import VerifyingStream
 from archivey.internal.trailing_scan import first_nonzero_offset
@@ -477,50 +472,6 @@ _T = TypeVar("_T")
 # PPMd8 restore method 2 (freeze): 7-Zip says "Unsupported Method". 0 and 1 decode;
 # anything above 2 is a "Data Error".
 _ZIP_PPMD_RESTORE_UNSUPPORTED = 2
-
-
-class _ClosesPayload(DelegatingStream):
-    """A codec stream that also owns the body it decodes.
-
-    A codec borrows a stream source: closing its stream leaves the source open. The
-    body (an unencrypted member's payload view, or an encrypted member's decrypt
-    stage) is the member's own, so this closes it after the codec stream. It changes
-    no byte and adds nothing on a read, and it forwards the probes the member stream
-    asks of its inner: verification, ``nearest_resume_offset``, ``decode_to`` and
-    ``try_get_size``.
-    """
-
-    forwards_verification = True
-
-    def __init__(self, decoded: BinaryIO, payload: BinaryIO) -> None:
-        # Before the base constructor, so close() can read it if that raises.
-        self._payload = payload
-        super().__init__(decoded)
-
-    def nearest_resume_offset(self, target: int) -> int | None:
-        # The codec stream's offsets: this layer changes no byte.
-        return ask_resume_offset(self._inner, target)
-
-    def decode_to(self, target: int) -> int:
-        # The codec stream's own move (a native one decodes without handing bytes
-        # over), which the member's ratio check and verifier ask for.
-        return decode_to(self._inner, target)
-
-    def try_get_size(self) -> int | None:
-        """The codec stream's cheap size, as ``ArchiveStreamImpl.size`` asks it."""
-        return ask_cheap_size(self._inner)
-
-    @override
-    def close(self) -> None:
-        if self.closed:
-            return
-        try:
-            super().close()
-        finally:
-            # Unset only when the constructor was never run.
-            payload = getattr(self, "_payload", None)
-            if payload is not None:
-                payload.close()
 
 
 class _ZipHashes(Mapping[HashAlgorithm, bytes]):
@@ -4262,7 +4213,7 @@ class ZipReader(BaseArchiveReader):
             # view: it closes with the codec's stream. A wrap of the inner stream,
             # not ``on_close``, so it stays with that stream when a candidate's
             # handle collapses into the member's.
-            stream._hold_inner(lambda inner: _ClosesPayload(inner, body))
+            stream._hold_inner(lambda inner: CloseAlsoStream(inner, body.close))
             return stream
 
         return self._open_decoder(
@@ -4489,7 +4440,7 @@ class ZipReader(BaseArchiveReader):
         decoded = (
             opened.stream
             if opened.stream is body
-            else _ClosesPayload(opened.stream, body)
+            else CloseAlsoStream(opened.stream, body.close)
         )
         # What the codec's own stream, built with ``seekable=`` the config's seek
         # demand, would have answered: seekable only with that demand set and a

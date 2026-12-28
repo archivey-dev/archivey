@@ -43,7 +43,6 @@ from typing import BinaryIO, TypeVar
 from archivey.internal.overrides import override
 from archivey.internal.password import _PasswordCandidates
 from archivey.internal.streams.codecs import Codec
-from archivey.internal.streams.resume import ask_resume_offset
 from archivey.internal.streams.streamtools.base import DelegatingStream
 from archivey.internal.streams.streamtools.binaryio import decode_to
 from archivey.internal.streams.verification import (
@@ -353,6 +352,7 @@ class UnverifiedPasswordReadWatch(DelegatingStream):
     and only its match, which the layers below report, proves the key.
     """
 
+    forwards_resume_offset = True
     readinto_passthrough = False
 
     def __init__(
@@ -475,11 +475,6 @@ class UnverifiedPasswordReadWatch(DelegatingStream):
             self._watch_furthest = 0
             self._watch_hashed = 0
         self._watch_pos = position
-
-    def nearest_resume_offset(self, target: int) -> int | None:
-        # Below a member's verifier, which asks this to decide whether a forward seek
-        # decodes the skipped bytes anyway; the offsets are the inner's.
-        return ask_resume_offset(self._inner, target)
 
     def _note_failed_seek(self) -> None:
         """Keep the position true to where a seek that raised left the stream.

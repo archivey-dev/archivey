@@ -263,13 +263,12 @@ from archivey.internal.streams.crypto import (
 )
 from archivey.internal.streams.respawn import RespawnStream
 from archivey.internal.streams.streamtools import (
-    DelegatingStream,
+    CloseAlsoStream,
     ReadOnlyIOStream,
     SlicingStream,
     SolidBlockReader,
     read_exact,
 )
-from archivey.internal.streams.streamtools.binaryio import ask_resume_offset
 from archivey.internal.streams.verify import (
     build_member_verifier,
     raised_from_corruption,
@@ -1746,32 +1745,6 @@ class _RollingUnrarStream(_UnrarOwnedStream):
 # What one read's ``unrar`` runs use: ``mask`` and ``close()``, and ``path()`` for a
 # file kept between runs.
 _SyntheticRead = _SyntheticFile | _SolidRead | _RollingRead
-
-
-class _ClosesSyntheticFile(DelegatingStream):
-    """A member stream that removes its synthetic archive once it closes."""
-
-    def __init__(self, inner: BinaryIO, synthetic: _SyntheticRead) -> None:
-        # Before the base constructor, so close() can read it if that raises.
-        self._synthetic = synthetic
-        super().__init__(inner)
-
-    def nearest_resume_offset(self, target: int) -> int | None:
-        # The member's verifier asks whether a forward seek decodes what it skips;
-        # this layer changes nothing about that, so the answer is the inner's.
-        return ask_resume_offset(self._inner, target)
-
-    @override
-    def close(self) -> None:
-        if self.closed:
-            return
-        try:
-            super().close()
-        finally:
-            # Unset only when the constructor was never run.
-            synthetic = getattr(self, "_synthetic", None)
-            if synthetic is not None:
-                synthetic.close()
 
 
 def _open_unar_blob_pipe(
@@ -6257,7 +6230,7 @@ class RarReader(BaseArchiveReader):
                 )
             inner = self._watch_unverified(inner, member)
             if synthetic is not None:
-                inner = _ClosesSyntheticFile(inner, synthetic)
+                inner = CloseAlsoStream(inner, synthetic.close)
             # Folder/pipe output already counted; avoid double-counting at the member wrap.
             # Fused verify in _payload_parts bounds/checks declared size + digests.
             return self._payload_parts(

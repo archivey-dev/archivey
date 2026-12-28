@@ -27,7 +27,7 @@ from typing import TYPE_CHECKING, BinaryIO, cast
 from archivey.exceptions import ResourceLimitError
 from archivey.internal.overrides import override
 from archivey.internal.streams.callers_source import from_source_callback
-from archivey.internal.streams.resume import ask_resume_offset, tell_expected_seek
+from archivey.internal.streams.resume import tell_expected_seek
 from archivey.internal.streams.streamtools import DelegatingStream
 from archivey.internal.streams.streamtools.binaryio import (
     ask_cheap_size,
@@ -60,6 +60,8 @@ class CountingReader(DelegatingStream):
     source has no check of its own to forward.
     """
 
+    forwards_resume_offset = True
+
     def __init__(self, inner: BinaryIO) -> None:
         super().__init__(inner)
         self._bytes_read = 0
@@ -73,9 +75,6 @@ class CountingReader(DelegatingStream):
         """The inner's answer. Without it a probe takes a seek to the end of a
         decompressing source for a pointer move, and decodes all of the source."""
         return ask_seek_is_expensive(self._inner)
-
-    def nearest_resume_offset(self, target: int) -> int | None:
-        return ask_resume_offset(self._inner, target)
 
     @override
     def read(self, n: int = -1, /) -> bytes:
@@ -100,6 +99,7 @@ class OutputCountingStream(DelegatingStream):
     and member-level wrappers can share one archive total when needed.
     """
 
+    forwards_resume_offset = True
     # Counts bytes and changes none of them: the verification level looks through.
     forwards_verification = True
 
@@ -121,10 +121,6 @@ class OutputCountingStream(DelegatingStream):
         self._counter.add(n)
         return n
 
-    def nearest_resume_offset(self, target: int) -> int | None:
-        # Measurement wrapper around decoded output; preserve the inner's offset space.
-        return ask_resume_offset(self._inner, target)
-
 
 class SeekCountingStream(DelegatingStream):
     """Wrap a source stream and count every ``seek`` call on ``counter``.
@@ -138,6 +134,7 @@ class SeekCountingStream(DelegatingStream):
     :class:`OutputCountingStream` — that one sits on decompressors.
     """
 
+    forwards_resume_offset = True
     peel_for_source_size = True
 
     def __init__(self, inner: BinaryIO, counter: SeekCounter) -> None:
@@ -149,9 +146,6 @@ class SeekCountingStream(DelegatingStream):
         self._checkClosed()
         self._counter.record()
         return self._inner.seek(offset, whence)
-
-    def nearest_resume_offset(self, target: int) -> int | None:
-        return ask_resume_offset(self._inner, target)
 
 
 class BudgetDrawStream(DelegatingStream):
@@ -175,6 +169,7 @@ class BudgetDrawStream(DelegatingStream):
     after the seek draws what it finds: the gap is ``_pos`` past ``_reach`` until then.
     """
 
+    forwards_resume_offset = True
     # Changes no bytes and no positions: verification and resume offsets are the
     # inner's, as for ``OutputCountingStream``.
     forwards_verification = True
@@ -466,9 +461,6 @@ class BudgetDrawStream(DelegatingStream):
     def try_get_size(self) -> int | None:
         """The inner stream's cheap size, as ``ArchiveStreamImpl.size`` asks it."""
         return ask_cheap_size(self._inner)
-
-    def nearest_resume_offset(self, target: int) -> int | None:
-        return ask_resume_offset(self._inner, target)
 
     def expect_seek_to(self, offset: int) -> None:
         tell_expected_seek(self._inner, offset)

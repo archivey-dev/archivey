@@ -27,6 +27,7 @@ Module map:
 - :mod:`.slice` — ``SlicingStream`` / ``SharedView`` bound views + ``fix_stream_start_position``
 - :mod:`.shared` — ``SharedSource`` (concurrent independent views over one handle)
 - :mod:`.fullcount` — ``FullCountStream`` (full-count reads with no buffer)
+- :mod:`.close_also` — ``CloseAlsoStream`` (a close that also ends what is read from)
 - :mod:`.locked` — ``LockedStream`` (whole-op lock wrapper)
 - :mod:`.kept` — ``KeptBytes`` / ``read_keeping`` / ``read_exact_keeping`` (a failed
   read's bytes, kept for the retry)
@@ -84,6 +85,7 @@ from archivey.internal.streams.streamtools.binaryio import (
     source_size_fact,
     underlying_stream,
 )
+from archivey.internal.streams.streamtools.close_also import CloseAlsoStream
 from archivey.internal.streams.streamtools.fullcount import FullCountStream
 from archivey.internal.streams.streamtools.locked import HandleLock, LockedStream
 from archivey.internal.streams.streamtools.shared import SharedSource
@@ -101,6 +103,7 @@ from archivey.internal.streams.streamtools.sparse import SparseStream
 __all__ = [
     "DEFAULT_UNKNOWN_LENGTH_READ_STEP",
     "BinaryIOWrapper",
+    "CloseAlsoStream",
     "DelegatingStream",
     "FullCountStream",
     "HandleLock",

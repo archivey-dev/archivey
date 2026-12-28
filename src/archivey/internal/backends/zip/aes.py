@@ -46,7 +46,6 @@ from archivey.internal.streams.streamtools import (
     resolve_seek,
 )
 from archivey.internal.streams.streamtools.binaryio import (
-    ask_resume_offset,
     decode_to,
     read_blocking,
 )
@@ -438,6 +437,7 @@ class WinZipAesCodecEnd(DelegatingStream):
     another owner closing it too is harmless.
     """
 
+    forwards_resume_offset = True
     # The stage's HMAC match is the proof; it changes no byte.
     forwards_verification = True
     # ``readinto`` must run ``read``, or a read to the end would skip the check.
@@ -451,10 +451,6 @@ class WinZipAesCodecEnd(DelegatingStream):
         self._unchecked = b""
         stage.defer_verdict()
         super().__init__(decoded)
-
-    def nearest_resume_offset(self, target: int) -> int | None:
-        # The codec stream's offsets: this layer changes no byte.
-        return ask_resume_offset(self._inner, target)
 
     @override
     def read(self, n: int | None = -1, /) -> bytes:

@@ -902,6 +902,7 @@ class DecodeRatioGuard(_RatioCheck, DelegatingStream):
     ``counted="the stream decoded"`` for its message (see ``__init__``).
     """
 
+    forwards_resume_offset = True
     # Changes no bytes and no positions: verification and resume offsets look
     # through, and so do a cheap size and seek cost (``source_byte_size``,
     # ``seek_is_expensive``), which are the decoder's.
@@ -982,9 +983,6 @@ class DecodeRatioGuard(_RatioCheck, DelegatingStream):
     def tell(self, /) -> int:
         self._checkClosed()
         return super().tell()
-
-    def nearest_resume_offset(self, target: int) -> int | None:
-        return ask_resume_offset(self._inner, target)
 
     def expect_seek_to(self, offset: int) -> None:
         tell_expected_seek(self._inner, offset)

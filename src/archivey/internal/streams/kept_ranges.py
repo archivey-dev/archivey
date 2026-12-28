@@ -310,6 +310,7 @@ class KeptRangesStream(DelegatingStream):
             return None
         return self._restart_offset(gap)[0] or 0
 
+    @override
     def nearest_resume_offset(self, target: int) -> int | None:
         """The decoder's own resume point for ``target``; kept bytes do not count.
 
