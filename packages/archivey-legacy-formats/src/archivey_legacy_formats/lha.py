@@ -37,6 +37,7 @@ from __future__ import annotations
 
 import calendar
 import functools
+import io
 import stat
 import struct
 import typing
@@ -1096,6 +1097,11 @@ class _MacBinaryStream(WrapperStream):
     @override
     def seekable(self) -> bool:
         return False  # the CRC-16 runs over the bytes in order
+
+    @override
+    def tell(self) -> int:
+        # The fork's bytes are not at the wrapped stream's offsets.
+        raise io.UnsupportedOperation("tell")
 
     @override
     def read(self, n: int = -1, /) -> bytes:

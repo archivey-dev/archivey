@@ -546,6 +546,15 @@ def _cut_stream(cut: int) -> io.RawIOBase:
     return lha._MacBinaryStream(io.BytesIO(wrapped[:cut]), locator, context)
 
 
+def test_a_macbinary_fork_does_not_report_its_wrapper_offset() -> None:
+    # Its bytes are not at the offsets of the wrapped stream under it.
+    stream = _cut_stream(1 << 20)
+    assert stream.read(3) == _HELLO[:3]
+    assert not stream.seekable()
+    with pytest.raises(io.UnsupportedOperation):
+        stream.tell()
+
+
 @pytest.mark.parametrize(
     ("cut", "message"),
     [
