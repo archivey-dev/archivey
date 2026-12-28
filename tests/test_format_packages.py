@@ -14,7 +14,6 @@ import subprocess
 import sys
 import tomllib
 import warnings
-from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
@@ -225,77 +224,24 @@ def test_an_rpm_without_the_package_is_refused_by_name(tmp_path: Path) -> None:
     assert advice in printed
 
 
-# -- the deprecated constants ----------------------------------------------------------
+# -- the names of what a package reads --------------------------------------------------
 
 
 @pytest.mark.parametrize(
-    ("read", "value", "instead"),
+    ("cls", "constant"),
     [
-        (
-            lambda: ArchiveFormat.RPM,
-            RPM,
-            "archivey_package_formats.RPM",
-        ),
-        (
-            lambda: ContainerFormat.RPM,
-            ContainerFormat("rpm"),
-            'ContainerFormat("rpm")',
-        ),
-        (lambda: ArchiveFormat.MAKESELF, MAKESELF, "archivey_package_formats.MAKESELF"),
-        (
-            lambda: ContainerFormat.MAKESELF,
-            MAKESELF.container,
-            'ContainerFormat("makeself")',
-        ),
-        (lambda: ArchiveFormat.XAR, XAR, "archivey_package_formats.XAR"),
-        (lambda: ContainerFormat.XAR, XAR.container, 'ContainerFormat("xar")'),
-        (lambda: ArchiveFormat.PKG, PKG, "archivey_package_formats.PKG"),
-        (lambda: ContainerFormat.PKG, PKG.container, 'ContainerFormat("pkg")'),
-        (lambda: ArchiveFormat.CAB, CAB, "archivey_package_formats.CAB"),
-        (lambda: ContainerFormat.CAB, CAB.container, 'ContainerFormat("cab")'),
-        (lambda: ArchiveFormat.PBZX, PBZX, "archivey_package_formats.PBZX"),
-        (lambda: StreamFormat.PBZX, PBZX.stream, 'StreamFormat("pbzx")'),
-        (lambda: ArchiveFormat.Z, DOT_Z, "archivey_legacy_formats.Z"),
-        (lambda: ArchiveFormat.ISO, ISO, "archivey_disk_images.ISO"),
-        (lambda: ContainerFormat.ISO, ISO.container, 'ContainerFormat("iso")'),
-        (lambda: ArchiveFormat.SQUASHFS, SQUASHFS, "archivey_disk_images.SQUASHFS"),
-        (
-            lambda: ContainerFormat.SQUASHFS,
-            SQUASHFS.container,
-            'ContainerFormat("squashfs")',
-        ),
-        (lambda: ArchiveFormat.DMG, DMG, "archivey_dmg.DMG"),
-        (lambda: ContainerFormat.DMG, DMG.container, 'ContainerFormat("dmg")'),
-        (lambda: StreamFormat.UNIX_COMPRESS, DOT_Z.stream, 'StreamFormat("Z")'),
+        (ArchiveFormat, "RPM"),
+        (ArchiveFormat, "TAR_LZ4"),
+        (ContainerFormat, "ISO"),
+        (StreamFormat, "UNIX_COMPRESS"),
+        (CompressionAlgorithm, "LZFSE"),
     ],
 )
-def test_a_moved_constant_works_and_warns(
-    read: Callable[[], object], value: object, instead: str
+def test_archivey_has_no_constant_for_what_a_package_reads(
+    cls: type, constant: str
 ) -> None:
-    with pytest.warns(DeprecationWarning, match=re.escape(instead)) as caught:
-        assert read() == value
-    [warning] = caught
-    if value in (DOT_Z, DOT_Z.stream):
-        package = "archivey-legacy-formats"
-    elif value in (ISO, ISO.container, SQUASHFS, SQUASHFS.container):
-        package = "archivey-disk-images"
-    elif value in (DMG, DMG.container):
-        package = "archivey-dmg"
-    else:
-        package = "archivey-package-formats"
-    assert package in str(warning.message)
-    assert warning.filename == __file__
-
-
-def _moved_methods() -> dict[str, CompressionAlgorithm]:
-    with warnings.catch_warnings():
-        warnings.simplefilter("ignore", DeprecationWarning)
-        constants = dict(CompressionAlgorithm.__members__)
-    return {
-        name: method
-        for name, method in constants.items()
-        if method in _PACKAGED_METHODS
-    }
+    """0.7 kept these with a warning, for one minor release (DR-12a)."""
+    assert not hasattr(cls, constant)
 
 
 _PACKAGED_METHODS = packaged_methods()
@@ -311,21 +257,6 @@ def _packages_of_methods() -> dict[CompressionAlgorithm, set[str]]:
         for method in entry.methods:
             packages.setdefault(method, set()).add(str(entry.handler))
     return packages
-
-
-def test_a_moved_method_works_and_warns() -> None:
-    """The methods only a package decodes: their constants warn, and name the package."""
-    moved = _moved_methods()
-    assert set(moved.values()) == _PACKAGED_METHODS
-    packages = _packages_of_methods()
-    for constant, method in moved.items():
-        with pytest.warns(DeprecationWarning) as caught:
-            assert getattr(CompressionAlgorithm, constant) == method
-        [warning] = caught
-        assert f'Use CompressionAlgorithm("{method.value}")' in str(warning.message)
-        package = re.search(r"package (archivey-[a-z-]+)", str(warning.message))
-        assert package is not None and {package[1]} == packages[method]
-        assert warning.filename == __file__
 
 
 def test_the_class_names_the_package_of_each_method() -> None:

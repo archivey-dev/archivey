@@ -1459,7 +1459,7 @@ def test_stub_volume_fallback_sums_the_far_cost_of_both_passes(tmp_path: Path) -
     volume = bytes(32_768) + b"\x01CD001" + bytes(8192)
     (tmp_path / "vol.7z.001").write_bytes(volume)
     info = detect_format(stub)
-    assert info.format == ArchiveFormat.ISO
+    assert info.format == ArchiveFormat("iso")
     receipt = info.cost_receipt
     assert receipt is not None
     assert receipt.passes == 2

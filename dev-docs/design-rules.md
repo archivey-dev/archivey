@@ -942,8 +942,8 @@ the rulings above.
   is one of them. A stable signature that only mentions one (`FormatPolicy`'s
   constructor with `replace=`) still shows as a minor; the maintainer judges that
   change. `FormatPolicy.providers` is stable: `providers={"archivey"}`, which refuses
-  every plugin, keeps working whatever happens to the interface it refuses. It replaces
-  `plugins=`, which stays as a deprecated spelling until the next minor release (ruling
+  every plugin, keeps working whatever happens to the interface it refuses. It replaced
+  `plugins=`, which 0.8.0 removed after a release with a warning (ruling
   R2, maintainer, 2026-11-26, which supersedes the 2026-10-31 rule that
   `FormatPolicy.plugins` stays stable). Declaring the interface stable is the
   maintainer's call.

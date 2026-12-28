@@ -54,7 +54,7 @@ from __future__ import annotations
 import functools
 from collections.abc import Iterable
 from enum import Enum
-from typing import TYPE_CHECKING, Any, Literal, NoReturn, overload
+from typing import TYPE_CHECKING, Literal, NoReturn, overload
 
 from archivey.exceptions import (
     ArchiveyUsageError,
@@ -66,14 +66,12 @@ from archivey.internal.excluded_libraries import is_stdlib
 from archivey.internal.format_table import CORE_FORMATS, HandlerEntry, packaged_methods
 from archivey.internal.open_names import (
     OpenName,
-    _MovedConstant,
     _Named,
     core_names,
     core_spellings,
     is_core_name,
     is_plugin_name,
 )
-from archivey.internal.warning_site import caller_stacklevel
 from archivey.types import (
     _FORMAT_NAMES,
     ArchiveFormat,
@@ -114,39 +112,6 @@ def _archive_format_spellings() -> dict[str, ArchiveFormat]:
             if fmt.file_extension()
         ),
     )
-
-
-def _moved_constant(
-    cls: type[ArchiveFormat | StreamFormat], key: str
-) -> _MovedConstant | None:
-    """The deprecated constant of ``cls`` whose name ``key`` spells."""
-    for name, attribute in vars(cls).items():
-        if isinstance(attribute, _MovedConstant) and normalize_spelling(name) == key:
-            return attribute
-    return None
-
-
-def _moved_spelling(cls: type[ArchiveFormat | StreamFormat], key: str) -> Any:
-    """What the name of a deprecated constant of ``cls`` spells (``"BROTLI"``, whose
-    format is now ``"br"``), with the constant's own warning; ``None`` for another
-    ``key``. It goes when the constants do."""
-    constant = _moved_constant(cls, key)
-    if constant is None:
-        return None
-    constant.warn(stacklevel=caller_stacklevel())
-    return constant.value
-
-
-def _moved_owner(key: str) -> ArchiveFormat | None:
-    """The format that ``key`` spells as the name of a deprecated constant, without the
-    warning."""
-    constant = _moved_constant(ArchiveFormat, key)
-    if constant is not None:
-        return constant.value
-    constant = _moved_constant(StreamFormat, key)
-    if constant is not None:
-        return ArchiveFormat(ContainerFormat.RAW_STREAM, constant.value)
-    return None
 
 
 # Spellings of plugin formats (``archivey.formats.register_format``), looked up after
@@ -370,17 +335,12 @@ def plugin_spelling_clash(fmt: ArchiveFormat) -> tuple[str, ArchiveFormat] | Non
     format, if any.
 
     A spelling a built-in format or an earlier plugin holds would resolve to that
-    format, so registration refuses it rather than leave ``fmt`` unspellable. The name
-    of a deprecated constant (``"BROTLI"``) stays its format's: only that format takes
-    it.
+    format, so registration refuses it rather than leave ``fmt`` unspellable.
     """
     for spelling in _plugin_format_spellings(fmt):
         key = normalize_spelling(spelling)
         owner = _archive_format_spellings().get(key) or _registered_spellings().get(key)
         if owner is not None:
-            return spelling, owner
-        owner = _moved_owner(key)
-        if owner is not None and owner != fmt:
             return spelling, owner
     return None
 
@@ -521,7 +481,7 @@ def coerce_archive_format(
         key = normalize_spelling(value)
         fmt = _archive_format_spellings().get(key) or _registered_spellings().get(key)
         if fmt is None:
-            fmt = _moved_spelling(ArchiveFormat, key) or _unusable_format(value)
+            fmt = _unusable_format(value)
         if fmt is not None:
             return fmt
     raise _usage_error_for(value)(
@@ -567,9 +527,6 @@ def coerce_stream_or_archive_format(
         # (``ar.gz``): the same rule as the accepted list below.
         plugin = _registered_spellings().get(spelling)
         if plugin is None:
-            moved = _moved_spelling(StreamFormat, spelling)
-            if moved is not None:
-                return moved
             plugin = _unusable_format(value)
         if plugin is not None and outer_stream_format(plugin) is not None:
             return plugin

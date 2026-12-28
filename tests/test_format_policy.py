@@ -7,16 +7,14 @@ variants from ``tests/test_format_api.py``.
 
 from __future__ import annotations
 
-import copy
 import dataclasses
 import gzip
 import io
-import pickle
 import re
 import tarfile
 import warnings
 import zipfile
-from collections.abc import Callable, Iterator
+from collections.abc import Iterator
 from pathlib import Path
 
 import pytest
@@ -136,7 +134,6 @@ def test_arguments_are_stored_as_frozensets() -> None:
         ({"only": {"zip"}}, "got 'zip'"),
         ({"only": "zip"}, "collection"),
         ({"exclude": None}, "collection"),
-        ({"plugins": "no"}, "plugins="),
         ({"providers": "archivey"}, "a set of distribution names"),
         ({"providers": {"archivey", 3}}, "distribution name as a string"),
         ({"providers": {"archivey", "a b"}}, "not a distribution name"),
@@ -436,57 +433,6 @@ def test_extending_common_with_a_packages_format_names_the_package() -> None:
     assert not policy.allows(moved_formats.BROTLI)
     with pytest.raises(ArchiveyUsageError, match="providers="):
         dataclasses.replace(common, only=common.only | {S("lz4")})
-
-
-def test_plugins_is_a_deprecated_spelling_of_providers() -> None:
-    with pytest.warns(DeprecationWarning, match="providers=") as caught:
-        off = FormatPolicy(plugins=False)
-    # A file an earlier test left open can add its ResourceWarning here.
-    ours = [w for w in caught if w.category is DeprecationWarning]
-    assert ours[0].filename == __file__
-    assert off == FormatPolicy(providers={"archivey"})
-    with pytest.warns(DeprecationWarning, match="providers="):
-        assert FormatPolicy(plugins=True) == FormatPolicy()
-    with pytest.warns(DeprecationWarning, match=r"FormatPolicy\.providers"):
-        assert not off.plugins
-    with pytest.warns(DeprecationWarning, match=r"FormatPolicy\.providers"):
-        assert FormatPolicy().plugins
-
-
-@pytest.mark.parametrize("plugins", [True, False])
-def test_plugins_may_not_contradict_providers(plugins: bool) -> None:
-    providers = {"archivey"} if plugins else {"archivey", "acme-disk"}
-    with (
-        pytest.warns(DeprecationWarning),
-        pytest.raises(ArchiveyUsageError, match="a different providers="),
-    ):
-        FormatPolicy(plugins=plugins, providers=providers)
-
-
-@pytest.mark.parametrize(
-    ("held", "plugins", "expected"),
-    [
-        ({"archivey"}, True, None),
-        ({"archivey"}, False, {"archivey"}),
-        (None, False, {"archivey"}),
-        (None, True, None),
-        ({"archivey", "acme-disk"}, False, {"archivey"}),
-        ({"archivey", "acme-disk"}, True, {"archivey", "acme-disk"}),
-    ],
-)
-@pytest.mark.parametrize(
-    "clone", [lambda p: p, copy.deepcopy, lambda p: pickle.loads(pickle.dumps(p))]
-)
-def test_replace_takes_the_deprecated_plugins(
-    held: set[str] | None,
-    plugins: bool,
-    expected: set[str] | None,
-    clone: Callable[[FormatPolicy], FormatPolicy],
-) -> None:
-    """``dataclasses.replace`` passes the policy's own ``providers`` on beside it."""
-    policy = clone(FormatPolicy(providers=held))
-    with pytest.warns(DeprecationWarning, match="providers="):
-        assert dataclasses.replace(policy, plugins=plugins).providers == expected
 
 
 def test_replacing_another_field_keeps_providers() -> None:
