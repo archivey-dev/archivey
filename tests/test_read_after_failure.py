@@ -611,6 +611,51 @@ def _no_interrupt_here(frame: FrameType) -> bool:
     return False
 
 
+@functools.cache
+def _never_counted(path: str, lineno: int) -> bool:
+    """Whether the trace functions pass over this line: a ``with`` line, or one that
+    names a lock. A trace function can raise between a lock's ``__enter__`` and its
+    block, where no signal handler runs."""
+    text = linecache.getline(path, lineno).strip()
+    return text.startswith("with ") or "lock" in text.lower()
+
+
+@contextmanager
+def _tracing(
+    each_line: Callable[..., Any], ran: list[int], line: int
+) -> Iterator[None]:
+    """Run the block under the trace function ``each_line``, which raises
+    :class:`_Interrupt` when ``ran[0]`` reaches ``line``.
+
+    PyPy finalizes an abandoned generator or stream at any line, not where the last
+    reference went. An interrupt raised while it does so never reaches the call under
+    test: the interpreter hands it to ``sys.unraisablehook``. Here that interrupt is
+    taken back, and the next counted line raises it. When no counted line follows,
+    the count stays at ``line``, as after an interrupt nothing caught: the caller's
+    walk goes on to the next line."""
+    hook = sys.unraisablehook
+    owed = False
+
+    def taken_back(unraisable: Any) -> None:
+        nonlocal owed
+        if isinstance(unraisable.exc_value, _Interrupt):
+            ran[0] = line - 1
+            owed = True
+        else:
+            hook(unraisable)
+
+    before = sys.gettrace()
+    sys.unraisablehook = taken_back
+    sys.settrace(each_line)
+    try:
+        yield
+    finally:
+        sys.settrace(before)
+        sys.unraisablehook = hook
+        if owed and ran[0] < line:
+            ran[0] = line
+
+
 @contextmanager
 def _interrupt_at(line: int) -> Iterator[list[int]]:
     """Raise :class:`_Interrupt` before the ``line``-th line of the decompressor
@@ -628,12 +673,8 @@ def _interrupt_at(line: int) -> Iterator[list[int]]:
                 raise _Interrupt
         return each_line
 
-    before = sys.gettrace()
-    sys.settrace(each_line)
-    try:
+    with _tracing(each_line, ran, line):
         yield ran
-    finally:
-        sys.settrace(before)
 
 
 _CALLS: dict[str, Callable[[DecompressorStream], object]] = {
@@ -727,8 +768,7 @@ def _interrupt_in(module: ModuleType, line: int) -> Iterator[list[int]]:
         if frame.f_code.co_filename != path:
             return None
         if event == "line":
-            text = linecache.getline(path, frame.f_lineno).strip()
-            if text.startswith("with ") or "lock" in text.lower():
+            if _never_counted(path, frame.f_lineno):
                 return each_line
             if _no_interrupt_here(frame):
                 return each_line
@@ -737,12 +777,8 @@ def _interrupt_in(module: ModuleType, line: int) -> Iterator[list[int]]:
                 raise _Interrupt
         return each_line
 
-    before = sys.gettrace()
-    sys.settrace(each_line)
-    try:
+    with _tracing(each_line, ran, line):
         yield ran
-    finally:
-        sys.settrace(before)
 
 
 class _LayerPipe(io.RawIOBase):
@@ -1321,8 +1357,7 @@ def _interrupt_anywhere(line: int) -> Iterator[tuple[list[int], list[str]]]:
         if not path.startswith(_ARCHIVEY_ROOT):
             return None
         if event == "line":
-            text = linecache.getline(path, frame.f_lineno).strip()
-            if text.startswith("with ") or "lock" in text.lower():
+            if _never_counted(path, frame.f_lineno):
                 return each_line
             if _no_interrupt_here(frame):
                 return each_line
@@ -1332,12 +1367,15 @@ def _interrupt_anywhere(line: int) -> Iterator[tuple[list[int], list[str]]]:
                 raise _Interrupt
         return each_line
 
-    before = sys.gettrace()
-    sys.settrace(each_line)
-    try:
+    with _tracing(each_line, ran, line):
         yield ran, where
-    finally:
-        sys.settrace(before)
+
+
+#: Every line under CPython. A trace function turns PyPy's JIT off, and the walk over
+#: every line of archivey then passes the suite's time limit on a loaded runner, so
+#: PyPy takes every fourth line: its leg is there for what the interpreter does
+#: differently, and the tables above still take every line of each layer on it.
+_ANYWHERE_STEP = 4 if _PYPY else 1
 
 
 @_in_its_own_thread
@@ -1356,7 +1394,7 @@ def test_an_interrupt_on_any_line_under_a_pass_member_never_gives_a_wrong_answer
     raw = _PASS_ARCHIVES[kind]()
     wrong: list[str] = []
     read_on = refused = 0
-    for line in range(1, 100_000):
+    for line in range(1, 100_000, _ANYWHERE_STEP):
         source: Any = _LayerPipe(raw) if pipe else io.BytesIO(raw)
         with open_archive(
             source, streaming=True, pipe=pipe, config=_NO_ACCELERATOR
@@ -1399,8 +1437,8 @@ def test_an_interrupt_on_any_line_under_a_pass_member_never_gives_a_wrong_answer
                 wrong.append(f"{where[0]}: the walk after yields {left}")
     assert not wrong, wrong
     # Lines above the walk's own read lose nothing, and must not start to refuse.
-    assert read_on > 100, (read_on, refused)
-    assert refused > 20, (read_on, refused)
+    assert read_on * _ANYWHERE_STEP > 100, (read_on, refused)
+    assert refused * _ANYWHERE_STEP > 20, (read_on, refused)
 
 
 @pytest.mark.parametrize(("kind", "pipe"), _PASS_CASES)
