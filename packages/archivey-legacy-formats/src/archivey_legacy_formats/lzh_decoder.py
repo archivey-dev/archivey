@@ -29,17 +29,28 @@ and so agrees with it on every LHA stream lhasa reads:
 Where lhasa decodes damage into bytes the CRC then refuses, this decoder raises
 ``CorruptionError`` at once: a code length over 16 bits, a table that overfills or
 underfills its code space, or a match distance past the window.
+
+Zoo's LZH (method 2) is ``-lh5-`` and is decoded here too. :class:`LzhStream` is the
+member stream LHA and Zoo share: LHA's runs over :func:`decompressor` or
+archivey-speedups' ``lzh`` kernel, and Zoo's over :class:`LzhDecoder` alone, for
+:meth:`~LhaPushDecoder.ends_clean`, which the kernel does not have.
 """
 
 from __future__ import annotations
 
+import io
 import typing
 from collections import deque
 from collections.abc import Callable
 from itertools import compress
-from typing import TYPE_CHECKING, NamedTuple, Protocol
+from typing import TYPE_CHECKING, BinaryIO, NamedTuple, Protocol
 
 from archivey.exceptions import ArchiveyUsageError, CorruptionError, TruncatedError
+
+if TYPE_CHECKING:
+    from _typeshed import WriteableBuffer
+
+    from archivey.speedups import LzhFactory
 
 # ``typing.override`` (Python 3.12) where there is one. A format written outside
 # archivey carries the same lines, so the module imports no internal name for it.
@@ -196,6 +207,10 @@ def _single(symbol: int) -> Tree:
     return [symbol << 5], 0
 
 
+def is_zeros(data: bytes) -> bool:
+    return data.count(0) == len(data)
+
+
 class LhaPushDecoder:
     """The push interface, input and output every LHA and ARJ method's decoder
     shares: ``lzma.LZMADecompressor``'s interface plus ``flush()``, the Python twin of
@@ -225,6 +240,7 @@ class LhaPushDecoder:
             raise ValueError("a member size below 0")
         self._method = method
         self._left = size  # output bytes not yet decoded
+        self._overran = False  # the last command went past ``size``
         # The window as it stands before the first byte, then output not yet handed
         # over from ``_start``. Repeating a one-byte bytearray fills it in place: a
         # listing builds a decoder for each MacLHA member, and -lhx-'s window is
@@ -289,6 +305,18 @@ class LhaPushDecoder:
         if len(self._out) != self._start:
             return False
         return self._given - self._loaded + self._nbits < self._need()
+
+    def ends_clean(self) -> bool:
+        """Whether the last command ended with the member and nothing but zero bits is
+        left of the input given: for a caller whose format allows nothing else at the
+        member's end. Ask it at :attr:`eof`."""
+        rest = self._bits & ((1 << self._nbits) - 1)
+        return (
+            not self._overran
+            and not rest
+            and is_zeros(self._buf[self._pos :])
+            and all(map(is_zeros, self._queue))
+        )
 
     def _need(self) -> int:
         """Bits of input the next step starts only with, before :meth:`flush`."""
@@ -386,6 +414,7 @@ class LhaPushDecoder:
         if self._left < 0:
             del self._out[len(self._out) + self._left :]
             self._left = 0
+            self._overran = True
         self._check_overread()
 
 
@@ -406,6 +435,12 @@ class LzhDecoder(LhaPushDecoder):
         self._block_left = 0
         self._commands: Tree = _EMPTY
         self._offsets: Tree = _EMPTY
+
+    @override
+    def ends_clean(self) -> bool:
+        # A block that goes on past the member's size is leftover input too, even when
+        # its commands take no bits.
+        return self._block_left == 0 and super().ends_clean()
 
     @override
     def _need(self) -> int:
@@ -729,3 +764,52 @@ class LzhReads:
                 if out:
                     return out
         return b""
+
+
+class LzhStream(io.RawIOBase):
+    """The decoded bytes of one member of ``size`` bytes, whose stored bytes are
+    ``view``. ``make`` is :func:`decompressor`, or the ``lzh`` kernel's factory."""
+
+    # close() reads these, even after a failed __init__.
+    _view: BinaryIO | None = None
+    _closer: Callable[[], None] | None = None
+
+    def __init__(
+        self, view: BinaryIO, method: str, size: int, make: LzhFactory
+    ) -> None:
+        self._view = view
+        decoder = make(method, size)
+        self._closer = decoder.close
+        self._decoder = LzhReads(decoder, self._more)
+
+    def _more(self) -> bytes | None:
+        assert self._view is not None
+        data = self._view.read(_CHUNK)
+        return data or None
+
+    def read_head(self, n: int) -> bytes:
+        """Up to ``n`` bytes, decoding no more than they need."""
+        return self._decoder.read_head(n)
+
+    @override
+    def readable(self) -> bool:
+        return True
+
+    @override
+    def readinto(self, b: WriteableBuffer, /) -> int:
+        with memoryview(b) as outer, outer.cast("B") as view:
+            if not len(view):
+                return 0
+            data = self._decoder.read(len(view))
+            view[: len(data)] = data
+            return len(data)
+
+    @override
+    def close(self) -> None:
+        if self._closer is not None:
+            # Gives back the decoder child an archivey-speedups decompressor runs in.
+            closer, self._closer = self._closer, None
+            closer()
+        if self._view is not None:
+            self._view.close()
+        super().close()

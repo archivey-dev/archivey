@@ -144,8 +144,9 @@ method archivey.ArchiveStream.verify(self, *, password_only: bool = False) -> Ve
 method archivey.ArchiveStream.writable(self) -> bool
 method archivey.ArchiveStream.write(self, b: object, /) -> int
 class archivey.ArchiveyConfig()
-init archivey.ArchiveyConfig(*, use_rapidgzip: AcceleratorMode | AcceleratorModeStr = AcceleratorMode.AUTO, process_isolation: ProcessIsolation | ProcessIsolationStr = ProcessIsolation.KNOWN_CRASHES, read_link_targets: bool = True, extraction_limits: ExtractionLimits = ExtractionLimits(...), listing_limits: ListingLimits = ListingLimits(...), decoder_limits: DecoderLimits = DecoderLimits(...), spool_limits: SpoolLimits = SpoolLimits(...), detection_budget: DetectionBudget | DetectionBudgetPreset | DetectionBudgetPresetStr = DetectionBudget(...), always_probe_content: bool = False, discover_volumes: bool = True, diagnostic_policy: DiagnosticPolicy = <factory>, max_retained_diagnostic_references: int = 256, formats: FormatPolicy = <factory>, max_read_through: int = 1048576, recover_partial_data: PartialDataRecovery | PartialDataRecoveryStr = PartialDataRecovery.BEFORE_DAMAGE, salvage: SalvageLimits | None = None, format_options: Sequence[object] = (), fallback_encoding: str | None = None) -> None
+init archivey.ArchiveyConfig(*, use_rapidgzip: AcceleratorMode | AcceleratorModeStr = AcceleratorMode.AUTO, process_isolation: ProcessIsolation | ProcessIsolationStr = ProcessIsolation.KNOWN_CRASHES, read_link_targets: bool = True, extraction_limits: ExtractionLimits = ExtractionLimits(...), listing_limits: ListingLimits = ListingLimits(...), decoder_limits: DecoderLimits = DecoderLimits(...), spool_limits: SpoolLimits = SpoolLimits(...), detection_budget: DetectionBudget | DetectionBudgetPreset | DetectionBudgetPresetStr = DetectionBudget(...), always_probe_content: bool = False, discover_volumes: bool = True, diagnostic_policy: DiagnosticPolicy = <factory>, max_retained_diagnostic_references: int = 256, formats: FormatPolicy = <factory>, max_read_through: int = 1048576, recover_partial_data: PartialDataRecovery | PartialDataRecoveryStr = PartialDataRecovery.BEFORE_DAMAGE, salvage: SalvageLimits | None = None, format_options: Sequence[object] = (), fallback_encoding: str | None = None, decode_threads: int | Literal['auto'] = 1) -> None
 field archivey.ArchiveyConfig.always_probe_content: bool = False
+field archivey.ArchiveyConfig.decode_threads: int | Literal['auto'] = 1
 field archivey.ArchiveyConfig.decoder_limits: DecoderLimits = DecoderLimits(...)
 field archivey.ArchiveyConfig.detection_budget: DetectionBudget = DetectionBudget(...)
 field archivey.ArchiveyConfig.diagnostic_policy: DiagnosticPolicy = <factory>
@@ -1064,10 +1065,6 @@ attribute archivey.formats.FormatHandler.requires = ()
 attribute archivey.formats.FormatHandler.supports_password = False
 method archivey.formats.FormatHandler.translate_exception(self, exc: Exception) -> ArchiveyError | None
 attribute archivey.formats.FormatHandler.uses_encoding = False
-class archivey.formats.FormatReader(ABC)
-method archivey.formats.FormatReader.archive_info(self) -> ReaderArchiveInfo
-method archivey.formats.FormatReader.close(self) -> None
-method archivey.formats.FormatReader.translate_exception(self, exc: Exception) -> ArchiveyError | None
 class archivey.formats.ForwardStream()
 init archivey.formats.ForwardStream(read: Callable[[int], bytes], skip: Callable[[int, int], None], decompress: Callable[[int, StreamFormat], ForwardStream] | None = None) -> None
 method archivey.formats.ForwardStream.decompress(self, stream_format: StreamFormat) -> ForwardStream
@@ -1109,7 +1106,7 @@ attribute archivey.formats.IndexedFormatHandler.requires = ()
 attribute archivey.formats.IndexedFormatHandler.supports_password = False
 method archivey.formats.IndexedFormatHandler.translate_exception(self, exc: Exception) -> ArchiveyError | None
 attribute archivey.formats.IndexedFormatHandler.uses_encoding = False
-class archivey.formats.IndexedReader(FormatReader, Generic[LocatorT])
+class archivey.formats.IndexedReader(_FormatReader, Generic[LocatorT])
 method archivey.formats.IndexedReader.archive_info(self) -> ReaderArchiveInfo
 method archivey.formats.IndexedReader.close(self) -> None
 method archivey.formats.IndexedReader.iter_members(self) -> Iterator[MemberRecord[LocatorT]] | Generator[MemberRecord[LocatorT] | NeedsPassword[Any, Any], Any, None]
@@ -1307,7 +1304,7 @@ attribute archivey.formats.SequentialFormatHandler.requires = ()
 attribute archivey.formats.SequentialFormatHandler.supports_password = False
 method archivey.formats.SequentialFormatHandler.translate_exception(self, exc: Exception) -> ArchiveyError | None
 attribute archivey.formats.SequentialFormatHandler.uses_encoding = False
-class archivey.formats.SequentialReader(FormatReader)
+class archivey.formats.SequentialReader(_FormatReader)
 field archivey.formats.SequentialReader.data_on_demand: bool
 method archivey.formats.SequentialReader.archive_info(self) -> ReaderArchiveInfo
 method archivey.formats.SequentialReader.close(self) -> None

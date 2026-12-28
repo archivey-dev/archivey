@@ -35,7 +35,7 @@ from archivey.internal.format_adapter import register_hint, registration_scope
 from archivey.internal.format_table import HandlerEntry
 from archivey.internal.registry import get_registry
 from archivey.types import FormatSupport
-from tests.plugin_packages import ZOO_MAGIC, ZOO_MANIFEST, install, zoo_package
+from tests.plugin_packages import ACE_MAGIC, ACE_MANIFEST, ace_package, install
 from tests.test_codec_api import ToyHandler
 from tests.test_format_api_sequential import ToysHandler
 
@@ -46,12 +46,12 @@ UNREADABLE = "unreadable"
 UNKNOWN = "unknown"
 """No format goes by the name."""
 
-_ZOO = ArchiveFormat("zoo")
+_ACE = ArchiveFormat("ace")
 _HINT = HandlerEntry(
-    "archivey-zoo", _ZOO, extensions=(".zoo",), magic=((0, ZOO_MAGIC),)
+    "archivey-ace", _ACE, extensions=(".ace",), magic=((0, ACE_MAGIC),)
 )
-_NEEDS_A_LATER_API = ZOO_MANIFEST.replace('api = "1.0"', 'api = "99.0"')
-assert _NEEDS_A_LATER_API != ZOO_MANIFEST
+_NEEDS_A_LATER_API = ACE_MANIFEST.replace('api = "1.0"', 'api = "99.0"')
+assert _NEEDS_A_LATER_API != ACE_MANIFEST
 
 
 def _nothing(site: Path) -> None:
@@ -70,8 +70,8 @@ def _known_to_archivey(site: Path) -> None:
     register_hint(get_registry(), _HINT)
 
 
-def _installed(site: Path, manifest: str = ZOO_MANIFEST) -> None:
-    install(site, "archivey-zoo", zoo_package(manifest), points="zoo = zoo_plugin")
+def _installed(site: Path, manifest: str = ACE_MANIFEST) -> None:
+    install(site, "archivey-ace", ace_package(manifest), points="ace = ace_plugin")
     autoload.register_installed(get_registry())
 
 
@@ -92,12 +92,12 @@ def _known_and_unusable(site: Path) -> None:
 _CONTAINERS = [
     pytest.param(_nothing, "zip", READ, id="archivey's own"),
     pytest.param(_registered, "toys", READ, id="registered in code"),
-    pytest.param(_installed, "zoo", READ, id="installed package"),
-    pytest.param(_installed_and_known, "zoo", READ, id="known, installed"),
-    pytest.param(_known_to_archivey, "zoo", UNREADABLE, id="known, not installed"),
-    pytest.param(_installed_and_unusable, "zoo", UNREADABLE, id="unusable package"),
-    pytest.param(_known_and_unusable, "zoo", UNREADABLE, id="known, unusable"),
-    pytest.param(_nothing, "zoo", UNKNOWN, id="nothing's"),
+    pytest.param(_installed, "ace", READ, id="installed package"),
+    pytest.param(_installed_and_known, "ace", READ, id="known, installed"),
+    pytest.param(_known_to_archivey, "ace", UNREADABLE, id="known, not installed"),
+    pytest.param(_installed_and_unusable, "ace", UNREADABLE, id="unusable package"),
+    pytest.param(_known_and_unusable, "ace", UNREADABLE, id="known, unusable"),
+    pytest.param(_nothing, "ace", UNKNOWN, id="nothing's"),
 ]
 _STREAMS = [
     pytest.param(_nothing, "gz", READ, id="archivey's own"),
@@ -120,7 +120,7 @@ def site(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[Path]:
         yield path
     discovery._exposing.cache_clear()
     for name in set(sys.modules) - before:
-        if name.startswith("zoo_"):
+        if name.startswith("ace_"):
             del sys.modules[name]
 
 
