@@ -80,7 +80,11 @@ def test_every_extra_package_is_used_by_src() -> None:
     for dist in sorted(leaves):
         if dist in _PENDING_IMPLEMENTATION:
             continue
+        # A format package is never imported by name: core's format table names it by its
+        # distribution, and its entry point says what to import.
         module = _IMPORT_NAME.get(dist, dist.replace("-", "_"))
+        if f'"{dist}"' in src_text:
+            continue
         if not re.search(rf"\b{re.escape(module)}\b", src_text):
             unused.append(dist)
 
@@ -152,7 +156,11 @@ def test_pending_allowlist_entries_are_still_unimplemented() -> None:
     src_text = _src_text()
     became_used: list[str] = []
     for dist in _PENDING_IMPLEMENTATION:
+        # A format package is never imported by name: core's format table names it by its
+        # distribution, and its entry point says what to import.
         module = _IMPORT_NAME.get(dist, dist.replace("-", "_"))
+        if f'"{dist}"' in src_text:
+            continue
         # A bare-word match in a docstring/comment is fine to ignore; require an import-ish use.
         if re.search(
             rf"(?m)^\s*(import|from)\s+{re.escape(module)}\b", src_text
