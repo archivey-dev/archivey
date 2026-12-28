@@ -521,8 +521,8 @@ def test_the_queue_runs_each_free_threaded_python_and_install_once() -> None:
 
 
 def test_the_daily_only_legs_run_on_the_daily_run_and_a_dispatch_only() -> None:
-    """`test-daily` (the Pythons between min and max, macOS and Windows on the min,
-    core-only on the max and the prerelease) and the distribution unar packages never
+    """`test-daily` (the Pythons between min and max, macOS and Windows on
+    every one but the max, core-only on the max and the prerelease) and the distribution unar packages never
     run on a pull request or in the merge queue, and the release gates still see it
     because they dispatch ci.yml.
     The gate does not wait on it: it would be skipped in every merge group anyway."""
