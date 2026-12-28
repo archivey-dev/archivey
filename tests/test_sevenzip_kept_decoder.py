@@ -22,8 +22,8 @@ from archivey import (
 from archivey.config import DecoderLimits, ListingLimits
 from archivey.exceptions import CorruptionError, DiagnosticRaisedError
 from archivey.internal.backends.sevenzip.reader import SevenZipReader
-from archivey.internal.base_reader import SolidRun, _SolidDecoded
 from archivey.internal.diagnostic_contexts import SolidReopenContext
+from archivey.internal.solid_opens import SolidRun, _SolidDecoded
 from tests.conftest import requires
 
 pytestmark = requires("py7zr")
@@ -413,7 +413,7 @@ def test_the_report_counts_the_bytes_decoded_before(seed: int) -> None:
             assert run is not None
             start = kept if kept <= offset else 0
             assert run.start == start
-            again = real._solid_decoded.get(run.key, _SolidDecoded()).bytes_again(run)
+            again = real._solid._decoded.get(run.key, _SolidDecoded()).bytes_again(run)
             own = skipped.count(1, offset, offset + size)
             assert again == max(0, min(offset, end) - start) + own
             wanted = rng.choice((0, 5, size - 1, size))
@@ -422,8 +422,8 @@ def test_the_report_counts_the_bytes_decoded_before(seed: int) -> None:
             skipped[start:offset] = b"\1" * (offset - start)
             kept = offset + wanted
             end = max(end, kept)
-            record = real._solid_decoded[run.key]
+            record = real._solid._decoded[run.key]
             assert record.decoded.count(0, size * _COUNT) == end
-            assert real._solid_claims == {}
+            assert real._solid._claims == {}
             if kept > (_COUNT - 1) * size:
                 kept = 0  # nothing further on: the decoder is closed

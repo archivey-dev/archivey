@@ -15,8 +15,8 @@ from archivey.diagnostics import DiagnosticCode
 # ``archivey/internal/extraction.py`` point back here). ``extract`` reports the
 # outcome from the returned report instead.
 _MEMBER_SKIP_MESSAGE = "Skipping %s %r: %s"
-# The library records SOLID_OPEN_REDECOMPRESSES (``_note_solid_open`` in
-# ``archivey/internal/base_reader.py``) the first time an ``open()`` decodes a solid
+# The library records SOLID_OPEN_REDECOMPRESSES (``SolidOpens.note`` in
+# ``archivey/internal/solid_opens.py``) the first time an ``open()`` decodes a solid
 # block again. Its advice is about the library API, so its log record is dropped while
 # the CLI's own opens run.
 _SOLID_REOPEN_CODE = DiagnosticCode.SOLID_OPEN_REDECOMPRESSES

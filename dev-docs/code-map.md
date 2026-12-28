@@ -31,6 +31,8 @@ src/archivey/
     ├── base_reader.py   BaseArchiveReader ABC + the ReadBackend ABC
     ├── member_reports.py  the findings a reader reports about one member while it
     │                    types it (timestamps, names, stored data), worded once
+    ├── solid_opens.py   what open() has decoded of each solid run, for the report of
+    │                    a second decode (SOLID_OPEN_REDECOMPRESSES)
     ├── backend_contract.py  the part of BaseArchiveReader a format reader may use:
     │                    its hooks, helpers, flags and state, checked by a test
     ├── extraction.py    extraction coordinator
