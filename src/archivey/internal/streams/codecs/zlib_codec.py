@@ -16,6 +16,12 @@ from archivey.exceptions import (
     ArchiveyUsageError,
     exception_detail,
 )
+from archivey.internal.caller_stop import (
+    CallerStop,
+    from_callers_source,
+    is_interrupt,
+    lost_bytes_on_interrupt,
+)
 from archivey.internal.config import StreamConfig
 from archivey.internal.overrides import override
 from archivey.internal.probe_verdict import ProbeVerdict, probe_verdict
@@ -249,6 +255,16 @@ class _ZlibAdlerCheckStream(_EndCheckStream):
         self._position_lost: KeptError | None = None
 
     @override
+    def read(self, size: int | None = -1, /) -> bytes:
+        self._checkClosed()
+        if self._position_lost is not None and size != 0:
+            # Before the read to the end notes where it starts: on a failure it seeks
+            # back there, and that seek would place the decoder at a position nobody
+            # knows to be the caller's, and end the refusal without a seek of theirs.
+            self._position_lost.raise_again()
+        return super().read(size)
+
+    @override
     def _read(self, size: int, /) -> bytes:
         self._checkClosed()
         if size == 0:
@@ -258,8 +274,8 @@ class _ZlibAdlerCheckStream(_EndCheckStream):
         try:
             return self._read_counted(size)
         except BaseException as e:
-            if not isinstance(e, Exception):
-                self._after_interrupt()
+            if is_interrupt(e):
+                self._after_interrupt(e)
             raise
 
     def _read_counted(self, size: int) -> bytes:
@@ -314,8 +330,8 @@ class _ZlibAdlerCheckStream(_EndCheckStream):
                 elif offset > self._sum.frontier:
                     self._read_through(offset)
         except BaseException as e:
-            if not isinstance(e, Exception):
-                self._after_interrupt()
+            if is_interrupt(e):
+                self._after_interrupt(e)
             raise
         self._seek_inner(offset, whence)
         return self._pos
@@ -336,9 +352,11 @@ class _ZlibAdlerCheckStream(_EndCheckStream):
             raise
         self._position_lost = None  # the decoder placed itself
 
-    def _after_interrupt(self) -> None:
+    def _after_interrupt(self, interrupt: BaseException) -> None:
         """Stand where the decoder stands, after an interrupt (Ctrl-C) stopped a read
-        or the read-through of a seek.
+        or the read-through of a seek. Not after a stop of the caller's own that a
+        callback raised and archivey carries (``is_interrupt``): a call raised that
+        one, so nothing was taken and left uncounted.
 
         Each takes bytes from the decoder and then counts them (:meth:`_count`). An
         interrupt between the two leaves ``_pos`` behind the decoder, and the next
@@ -355,7 +373,11 @@ class _ZlibAdlerCheckStream(_EndCheckStream):
             # part way): every read here raises that until a seek places it.
             self._position_lost = KeptError.of(refusal)
         except Exception:  # noqa: BLE001 - whatever the reason, the position is unknown
-            self._lose_position()
+            # Not for an interrupt the caller's own source or callback raised
+            # (``lost_bytes_on_interrupt``): the layer it passed through raises it
+            # again on every later read, and a refusal here would hide it.
+            if lost_bytes_on_interrupt(interrupt):
+                self._lose_position()
 
     def _lose_position(self) -> None:
         self._position_lost = KeptError.of(
@@ -376,12 +398,17 @@ class _ZlibAdlerCheckStream(_EndCheckStream):
         target = self._pos
         try:
             self._read_through(target)
-        except BaseException:
+        except BaseException as exc:
             # The layers above still count from ``target``.
             with suppress(Exception):
                 self._seek_inner(target)
             if self._pos != target:
-                self._lose_position()
+                if isinstance(exc, CallerStop) or from_callers_source(exc):
+                    # The caller's own stop: every later read raises it again, as
+                    # itself, until a seek places the decoder.
+                    self._position_lost = KeptError.of(exc)
+                else:
+                    self._lose_position()
             raise
 
     @override

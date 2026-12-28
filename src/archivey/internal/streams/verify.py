@@ -625,10 +625,12 @@ class MemberVerifier:
         caller's position while a conclusion owes its restore seek, and behind the
         inner by the bytes held for a retry. With a verdict deferred to the next read,
         the probe past the declared size may have moved the inner a byte further than
-        the caller read. The inner is not asked where the position is known here."""
+        the caller read, and so it has when it found a byte or an interrupt took its
+        answer (``_probe_moved_inner``). The inner is not asked where the position is
+        known here."""
         owed = self._owed
         if owed is None:
-            return inner.tell()
+            return self._pos if self._probe_moved_inner else inner.tell()
         if owed.read_through is not None:
             # The record's own target, not ``_pos``: ``seek`` commits the record
             # first, and an interrupt (Ctrl-C) can land before ``_pos`` follows.
@@ -636,10 +638,20 @@ class MemberVerifier:
         if owed.resume is not None:
             return owed.resume
         held = len(owed.held)
-        if owed.deferred is not None:
+        if owed.deferred is not None or self._probe_moved_inner:
             return self._pos - held
         del owed  # the record holds bytes: not bound while inner.tell() can raise
         return inner.tell() - held
+
+    @property
+    def _probe_moved_inner(self) -> bool:
+        """Whether the probe past the declared size has, or may have, left the inner a
+        byte past what was read for the caller: it found a byte (``_probed``), or an
+        interrupt took its answer (``_probe_lost``). Until a seek places the inner
+        (``note_seek``), the caller's position is counted here, not asked of it."""
+        return self._probe_lost or bool(
+            isinstance(self._probed, bytes) and self._probed
+        )
 
     def _caller_position(self, inner_at: int) -> int:
         """The caller's position with the inner at ``inner_at``: see :meth:`tell`."""
@@ -648,7 +660,7 @@ class MemberVerifier:
             return owed.read_through[0]
         if owed.resume is not None:
             return owed.resume
-        if owed.deferred is not None:
+        if owed.deferred is not None or self._probe_moved_inner:
             return self._pos - len(owed.held)
         return inner_at - len(owed.held)
 
@@ -965,10 +977,11 @@ class MemberVerifier:
         self._probing = True
         try:
             past = _probe_past_declared(inner)
-        except Exception:
-            # An error, not an interrupt: the probe gave no answer to keep, and the
-            # retry probes again.
-            self._probing = False
+        except BaseException as exc:
+            if not is_interrupt(exc):
+                # An error or a caller's stop, not an interrupt: the probe gave no
+                # answer to keep, and the retry probes again.
+                self._probing = False
             raise
         self._probed = past
         self._probing = False
@@ -1573,7 +1586,10 @@ class MemberVerifier:
             # The record is what an interrupted ``seek`` committed: ``_pos`` follows.
             self._pos = due[0]
         caller_behind = (
-            bool(owed.held) or owed.resume is not None or owed.deferred is not None
+            bool(owed.held)
+            or owed.resume is not None
+            or owed.deferred is not None
+            or self._probe_moved_inner
         )
         del owed  # a raise below must not pin the held bytes through this frame
         # Where the inner was, taken while anything is owed: what is owed goes once

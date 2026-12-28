@@ -37,7 +37,12 @@ from archivey.exceptions import (
     StreamChecksumError,
     TruncatedError,
 )
-from archivey.internal import bomb_tracker, diagnostics_collector, walk_handoff
+from archivey.internal import (
+    bomb_tracker,
+    caller_stop,
+    diagnostics_collector,
+    walk_handoff,
+)
 from archivey.internal.backends.tar import parser as tar_parser
 from archivey.internal.source import ArchiveSource
 from archivey.internal.streams import (
@@ -49,6 +54,7 @@ from archivey.internal.streams import (
     readahead,
     verify,
 )
+from archivey.internal.streams.callers_source import mark_source_callback
 from archivey.internal.streams.codecs import zlib_codec
 from archivey.internal.streams.codecs.deflate_decoder import GzipDecompressorStream
 from archivey.internal.streams.codecs.framed_decoder import FramedDecoder
@@ -1150,11 +1156,110 @@ def test_the_zlib_end_check_refuses_when_the_decoder_cannot_say_where_it_stands(
 
         with monkeypatch.context() as patched:
             patched.setattr(layer._inner, "tell", no_tell)
-            layer._after_interrupt()
-        with pytest.raises(ArchiveyUsageError, match="interrupt stopped a read"):
-            layer.read(100)
+            layer._after_interrupt(_Interrupt())
+        # Bounded or to the end, and as often as asked: a read to the end seeks back
+        # to where it started when it fails, and that seek is not the caller's.
+        for size in (100, -1, -1, 100):
+            with pytest.raises(ArchiveyUsageError, match="interrupt stopped a read"):
+                layer.read(size)
         assert stream.seek(0) == 0
         assert stream.read() == _LAYER_DATA
+
+
+@requires("rapidgzip")
+def test_a_callers_stop_under_the_zlib_end_check_is_not_answered_as_an_interrupt() -> (
+    None
+):
+    """A stop that the caller's own ``on_source_read`` raises while a seek reads
+    through the stream is no interrupt: the end check keeps no refusal of its own for
+    it, and the next read says what the caller's callback raised."""
+    data = random.Random(87).randbytes(3_000_000)
+    calls = 0
+
+    def stops_on_the_second_read(*_: object) -> None:
+        nonlocal calls
+        calls += 1
+        if calls == 2:
+            raise ValueError("the caller's stop")
+
+    with open_stream(
+        io.BytesIO(zlib.compress(data, 1)),
+        format="zlib",
+        seekable=True,
+        config=ArchiveyConfig(use_rapidgzip="on"),
+        on_source_read=stops_on_the_second_read,
+    ) as stream:
+        with pytest.raises(ValueError, match="the caller's stop"):
+            stream.seek(2_500_000)
+        with pytest.raises(Exception, match="the caller's stop") as raised:
+            stream.read(100)
+        assert not isinstance(raised.value, ArchiveyUsageError)
+
+
+@requires("rapidgzip")
+def test_a_callers_stop_while_the_zlib_end_check_sums_a_gap_is_raised_again(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """After an interrupt the end check reads the bytes it did not sum again. A stop of
+    the caller's own that ends that, with no way back to the position, is what every
+    later read raises until a seek, not a refusal that names an interrupt."""
+    with _held_stream(zlib.compress(_LAYER_DATA), seekable=True) as stream:
+        assert stream.read(9_000) == _LAYER_DATA[:9_000]
+        layer: Any = stream
+        while not hasattr(layer, "_held_from"):
+            layer = layer._inner
+        # Bytes taken from the decoder and not counted, as an interrupt leaves them.
+        assert len(layer._inner.read(5_000)) == 5_000
+        layer._after_interrupt(_Interrupt())
+        assert layer.tell() == 14_000
+        seek = layer._inner.seek
+
+        def stops(*_: object) -> bytes:
+            raise caller_stop.CallerStop(ValueError("the caller's stop"))
+
+        def no_way_back(offset: int, whence: int = io.SEEK_SET) -> int:
+            if offset == 14_000:
+                raise OSError("no seek")
+            return seek(offset, whence)
+
+        with monkeypatch.context() as patched:
+            patched.setattr(layer._inner, "read", stops)
+            patched.setattr(layer._inner, "seek", no_way_back)
+            with pytest.raises(caller_stop.CallerStop):
+                layer.read(100)
+        for size in (100, -1):
+            with pytest.raises(caller_stop.CallerStop, match="the caller's stop"):
+                layer.read(size)
+        assert stream.seek(0) == 0
+        assert stream.read() == _LAYER_DATA
+
+
+@requires("rapidgzip")
+def test_the_zlib_end_check_keeps_no_refusal_for_an_interrupt_the_caller_raised(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A ``KeyboardInterrupt`` that the caller's own callback raised is kept by the
+    layer it passed through, which raises it again on every later read. When the
+    decoder cannot say where it stands after it, the end check adds no refusal of
+    its own, which would hide that stop."""
+    with _held_stream(zlib.compress(_LAYER_DATA), seekable=True) as stream:
+        assert stream.read(9_000) == _LAYER_DATA[:9_000]
+        layer: Any = stream
+        while not hasattr(layer, "_held_from"):
+            layer = layer._inner
+
+        def no_tell() -> int:
+            raise OSError("no position")
+
+        stop = KeyboardInterrupt()
+        mark_source_callback(stop)
+        with monkeypatch.context() as patched:
+            patched.setattr(layer._inner, "tell", no_tell)
+            layer._after_interrupt(stop)
+            assert layer._position_lost is None
+            # The same with an interrupt that is nobody's: the reads refuse.
+            layer._after_interrupt(_Interrupt())
+            assert layer._position_lost is not None
 
 
 @requires("rapidgzip")
@@ -1794,6 +1899,115 @@ def test_an_interrupt_in_the_end_check_of_a_whole_read_does_not_lose_the_verdict
     assert cleared == refused or not seeks, (cleared, refused)
     if "over a file" in kind:
         assert cleared > 0, (cleared, refused)
+
+
+@pytest.mark.parametrize(
+    ("before", "size"),
+    [(0, len(_WHOLE_READ_DATA)), (500, len(_WHOLE_READ_DATA)), (0, 0)],
+    ids=["a whole read", "a bounded read to the size", "a declared size of 0"],
+)
+def test_tell_after_an_interrupted_over_run_check_is_not_a_byte_ahead(
+    before: int, size: int
+) -> None:
+    """The check past the declared size reads one byte of the stream below. When it
+    finds one and an interrupt then stops the conclusion, the stream below stands a
+    byte past what was read for the caller. ``tell()`` still counts from what the
+    caller got, and a relative seek counts from ``tell()``: never one byte on."""
+    data = _WHOLE_READ_DATA[:size]
+    # What the caller has, or the end: an interrupt that took the read's bytes leaves
+    # the position after them (member-streams.md, section 3).
+    allowed = {before, size}
+    wrong: list[str] = []
+    ahead_of_inner = 0
+    for line in range(1, 100_000):
+        stream = verify.VerifyingStream(
+            io.BytesIO(data + b"x"),
+            {"sha256": hashlib.sha256(data).digest()},
+            expected_size=size,
+        )
+        with contextlib.closing(stream):
+            if before:
+                stream.read(before)
+            interrupted = False
+            with _interrupt_in(verify, line) as ran:
+                try:
+                    stream.read(size - before) if before else stream.read()
+                except _Interrupt:
+                    interrupted = True
+                except CorruptionError:
+                    pass  # the interrupt landed nowhere: the verdict
+            if ran[0] < line:
+                break
+            if not interrupted:
+                continue
+            at = stream.tell()
+            if at not in allowed:
+                wrong.append(f"line {line}: tell() is {at}")
+            elif cast("Any", stream)._inner.tell() != at + len(
+                cast("Any", stream)._verifier._owing().held
+            ):
+                ahead_of_inner += 1
+            if stream.seek(0, io.SEEK_CUR) != at:
+                wrong.append(f"line {line}: seek(0, SEEK_CUR) left tell() at {at}")
+    assert not wrong, wrong
+    assert ahead_of_inner > 5, "no interrupt landed after the check read its byte"
+
+
+class _StopsOnceAtTheEnd(io.BytesIO):
+    """A source whose first read at its end raises a caller's stop, carried."""
+
+    stopped = False
+
+    def read(self, n: int | None = -1, /) -> bytes:
+        if self.tell() == len(self.getbuffer()) and not self.stopped:
+            self.stopped = True
+            raise caller_stop.CallerStop(RuntimeError("the caller's stop"))
+        return super().read(n)
+
+
+def test_a_callers_stop_in_the_over_run_check_is_not_taken_for_a_lost_answer() -> None:
+    """A caller's stop raised under the check past the declared size is no interrupt:
+    the check gave no answer and the retry asks again. An interrupt that later lands
+    before that check starts must not make the stream refuse as if the check's read
+    had been out."""
+    data = _WHOLE_READ_DATA
+    wrong: list[str] = []
+    read_on = 0
+    for line in range(1, 100_000):
+        stream = verify.VerifyingStream(
+            cast("BinaryIO", _StopsOnceAtTheEnd(data)),
+            {"sha256": hashlib.sha256(data).digest()},
+            expected_size=len(data),
+        )
+        with contextlib.closing(stream):
+            with pytest.raises(caller_stop.CallerStop):
+                stream.read()
+            in_the_check = interrupted = False
+            with _interrupt_in(verify, line) as ran:
+                try:
+                    stream.read()
+                except _Interrupt as e:
+                    interrupted = True
+                    tb = e.__traceback__
+                    while tb is not None:
+                        in_the_check |= tb.tb_frame.f_code.co_name == "_probe_once"
+                        tb = tb.tb_next
+            if ran[0] < line:
+                break
+            if not interrupted:
+                continue
+            try:
+                at = stream.tell()
+                rest = stream.read()
+            except ArchiveyUsageError as e:
+                if not in_the_check:
+                    wrong.append(f"line {line}: {e}")
+                continue
+            if rest != data[at:]:
+                wrong.append(f"line {line}: {len(rest)} bytes that are not at {at}")
+            read_on += 1
+    assert not wrong, wrong
+    assert read_on > 5, read_on
 
 
 def test_an_interrupt_in_a_late_digest_check_leaves_it_owed_to_bounded_reads() -> None:
