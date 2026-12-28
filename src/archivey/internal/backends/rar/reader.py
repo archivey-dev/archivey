@@ -192,7 +192,6 @@ from archivey.internal.backends.rar.unrar import (
 from archivey.internal.base_reader import (
     MAX_LINK_TARGET_BYTES,
     BaseArchiveReader,
-    SolidRun,
     pass_has_data,
 )
 from archivey.internal.config import (
@@ -244,6 +243,7 @@ from archivey.internal.password_confirm import (
 )
 from archivey.internal.pe_resources import ProgramResources
 from archivey.internal.resource_usage import ResourceUsageRecorder
+from archivey.internal.solid_opens import SolidRun
 from archivey.internal.source import ArchiveSource
 from archivey.internal.streams.archive_stream import (
     ArchiveStreamImpl,

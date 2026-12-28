@@ -167,7 +167,7 @@ def test_a_non_solid_7z_keeps_no_runs(caplog: pytest.LogCaptureFixture) -> None:
         for member in reader.members():
             if member.is_file:
                 reader.read(member.name)
-        assert reader._solid_decoded == {}
+        assert reader._solid_opens._decoded == {}
     assert _records(caplog) == []
 
 
@@ -408,4 +408,4 @@ def test_concurrent_first_opens_of_a_run_report_each_other() -> None:
             assert reader.diagnostics.counts == {
                 DiagnosticCode.SOLID_OPEN_REDECOMPRESSES: 1
             }
-            assert reader._solid_inflight == {}
+            assert reader._solid_opens._inflight == {}

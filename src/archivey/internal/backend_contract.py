@@ -127,9 +127,6 @@ HELPERS: Mapping[str, str] = MappingProxyType(
         "_report_unreadable_link_target": "Leave a link listed, targetless and reported.",
         "_emit_link_target_unavailable": "Report why a link's target was not read.",
         "_emit_link_target_too_long": "Report a data-stored target over the size cap.",
-        # --- Solid runs -------------------------------------------------------------------
-        "_solid_starts": "Where in-flight opens of a member were judged to start.",
-        "_solid_open_stopped": "A stream of a solid member closed at a position.",
         # --- Checks that span members -----------------------------------------------------
         "_note_unraised_spanning": "Keep a failed spanning check no read raised.",
         "_note_spanning_unreachable": "Keep the members of a check damage kept from running.",
@@ -176,6 +173,7 @@ STATE: Mapping[str, str] = MappingProxyType(
         # --- Diagnostics, salvage and usage -----------------------------------------------
         "_diagnostics_collector": "Where the reader emits diagnostics.",
         "_reports": "The findings about one member that every format words alike.",
+        "_solid_opens": "What open() decoded of each solid run (SolidOpens).",
         "_listing_scope": "The scope the listing's emits belong to.",
         "_salvage_mode": "Whether the reader searches past damage, and its caps.",
         "_usage": "How close the reader came to each lifetime limit.",
