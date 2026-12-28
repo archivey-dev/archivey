@@ -457,6 +457,7 @@ def test_readonly_stream_resume_offset_inventory() -> None:
         codecs,
         counting,
         crypto,
+        decode_ahead,
         decompressor_stream,
         helper_streams,
         kept_ranges,
@@ -593,6 +594,8 @@ def test_readonly_stream_resume_offset_inventory() -> None:
         # A 7z pass's member stream, forward-only like the folder decode under it:
         # nothing seeks it, so nothing asks it for a resume offset.
         sevenzip_reader._ReadAheadStream,
+        # A pass's data decoded on other threads, forward-only.
+        decode_ahead.AheadStream,
         # The plugin API's streams: the bases a plugin's own stream is made from,
         # and the helpers' streams, over the plugin's data. A plugin decodes there,
         # so no archivey codec below them keeps a table.
@@ -733,7 +736,12 @@ def test_delegating_stream_close_inventory() -> None:
         reader as zip_reader,
     )
     from archivey.internal.external import cli, unar
-    from archivey.internal.streams import codecs, counting, kept_ranges, readahead
+    from archivey.internal.streams import (
+        codecs,
+        counting,
+        kept_ranges,
+        readahead,
+    )
     from archivey.internal.streams.streamtools import (
         fullcount,
         locked,
