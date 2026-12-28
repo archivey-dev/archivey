@@ -33,6 +33,20 @@ pip install "archivey[recommended]"  # every format and codec that installs ever
 Compressed RAR data also needs RARLAB's `unrar` or `rar`, or `unar`. archivey is tested
 on Python 3.11 to 3.15 on Linux, macOS and Windows.
 
+## From the command line
+
+With [uv](https://docs.astral.sh/uv/), you can check an archive without installing
+anything for good:
+
+```bash
+uvx archivey-cli photos.zip                  # list the members
+uvx archivey-cli test photos.zip             # read everything and verify the checksums
+uvx archivey-cli extract photos.zip -d out   # extract safely into out/
+```
+
+`pipx install archivey-cli` installs the same command as `archivey`. [Command
+line](https://archivey-dev.github.io/archivey/cli/) lists everything it can do.
+
 ## What it does
 
 - **Reads many formats the same way.** Besides the ones above: disk images (DMG,
@@ -57,8 +71,7 @@ on Python 3.11 to 3.15 on Linux, macOS and Windows.
 - **Creates archives.** It packs files into ZIP and TAR archives and [converts other
   archives into them](https://archivey-dev.github.io/archivey/writing/). This is
   experimental, and it can't change an existing archive.
-- **Has a command line.** `archivey` lists, tests, extracts and creates archives from
-  the shell, and can print JSON for scripts.
+- **Works from scripts in any language.** The command line can print JSON.
 - **Can be extended.** A package can [add a
   format](https://archivey-dev.github.io/archivey/adding-a-format/), which then works
   with the same calls. This interface is experimental.

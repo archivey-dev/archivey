@@ -127,6 +127,19 @@ the underlying library would stop quietly and hand back short data.
 If archivey reads, lists or extracts an archive wrongly, please
 [open a bug report](https://github.com/archivey-dev/archivey/issues/new/choose).
 
+## From the command line
+
+With [uv](https://docs.astral.sh/uv/), you can check an archive without installing anything for
+good:
+
+```bash
+uvx archivey-cli photos.zip                  # list the members
+uvx archivey-cli test photos.zip             # read everything and verify the checksums
+uvx archivey-cli extract photos.zip -d out   # extract safely into out/
+```
+
+[Command line](cli.md) lists everything it can do.
+
 ## Building on archivey
 
 Archivey can be the part of a larger tool that reads archives: `archivey list --json` serves scripts
