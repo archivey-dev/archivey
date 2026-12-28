@@ -2584,9 +2584,9 @@ class SevenZipReader(BaseArchiveReader):
             # point with no reparse data to the fallback FILE. A reparse point whose
             # data turns out not to be a link buffer is re-typed later, when the
             # target is resolved, and `_apply_reparse_data` emits for it then.
-            self._emit_special_file_has_data(member, index)
+            self._reports.special_file_has_data(member, index)
         for issue in ts_issues:
-            self._emit_timestamp_invalid(member, index, issue)
+            self._reports.timestamp_invalid(member, index, issue)
         self._report_unauthenticated_decryption(record, member, index)
         return member
 

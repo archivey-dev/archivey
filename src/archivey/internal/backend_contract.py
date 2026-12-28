@@ -115,11 +115,6 @@ HELPERS: Mapping[str, str] = MappingProxyType(
         "_watch_provider_of": "Guard the walk against re-entry from given passwords.",
         "_watch_provider_reentry": "Refuse a wait from inside a password provider.",
         # --- Member diagnostics -----------------------------------------------------------
-        "_emit_timestamp_invalid": "Report MEMBER_TIMESTAMP_INVALID.",
-        "_emit_directory_data_ignored": "Report MEMBER_DATA_IGNORED for a directory.",
-        "_emit_special_file_has_data": "Report MEMBER_SPECIAL_FILE_HAS_DATA.",
-        "_emit_name_fallback_encoding": "Report MEMBER_NAME_FALLBACK_ENCODING.",
-        "_emit_name_encoding_mismatch": "Report MEMBER_NAME_ENCODING_MISMATCH.",
         "_emit_presentation_shapes": "Report a duplicate name or a hard link to a symlink.",
         # --- Link targets stored as member data -------------------------------------------
         "_resolve_link_target": "Run _ensure_link_target at most once per member.",
@@ -179,6 +174,7 @@ STATE: Mapping[str, str] = MappingProxyType(
         "_state": "ReaderState: who may call now, and when to close.",
         # --- Diagnostics, salvage and usage -----------------------------------------------
         "_diagnostics_collector": "Where the reader emits diagnostics.",
+        "_reports": "The findings about one member that every format words alike.",
         "_listing_scope": "The scope the listing's emits belong to.",
         "_salvage_mode": "Whether the reader searches past damage, and its caps.",
         "_usage": "How close the reader came to each lifetime limit.",
