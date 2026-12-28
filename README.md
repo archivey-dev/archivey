@@ -2,10 +2,10 @@
 
 [![CI](https://github.com/archivey-dev/archivey/actions/workflows/ci.yml/badge.svg?branch=main&event=schedule)](https://github.com/archivey-dev/archivey/actions/workflows/ci.yml?query=branch%3Amain+event%3Aschedule)
 
-Opening an archive in Python should be boring. archivey is a Python library that lists,
-reads and safely extracts archives through one interface, whatever the format: ZIP, TAR,
-7z, RAR, ISO and [many more](https://archivey-dev.github.io/archivey/formats/). It can also
-create ZIP and TAR archives, which is new and experimental.
+archivey is a Python library that lists, reads and safely extracts archives through one
+interface, whatever the format: ZIP, TAR, 7z, RAR, ISO and [many
+more](https://archivey-dev.github.io/archivey/formats/). It can also create ZIP and TAR
+archives, which is new and experimental.
 
 ```python
 import hashlib
@@ -18,11 +18,9 @@ with archivey.open_archive("photos.tar.gz") as reader:
         if member.is_file:
             print(member.name, hashlib.file_digest(stream, "sha256").hexdigest())
 
-# Extract safely: traversal, link escapes and bombs are blocked by default.
-# A refused member isn't written; once the rest are, FilterRejectionError is
-# raised with the full report. on_problem="stop" makes the first refusal raise at once.
+# Extract safely: path traversal, link escapes and bombs are blocked by default.
 with archivey.open_archive("untrusted.zip") as reader:
-    reader.extract_all("out/", on_problem="stop")
+    reader.extract_all("out/")
 ```
 
 ## Install
@@ -33,19 +31,19 @@ pip install "archivey[recommended]"  # every format and codec that installs ever
 ```
 
 Compressed RAR data also needs RARLAB's `unrar` or `rar`, or `unar`. archivey is tested
-on Python 3.11 to 3.15 on Linux, and on 3.11 and 3.15 on macOS and Windows.
+on Python 3.11 to 3.15 on Linux, macOS and Windows.
 
 ## What it does
 
 - **Reads many formats the same way.** Besides the ones above: disk images (DMG,
-  SquashFS), packages (RPM, `.deb`, macOS `.pkg`), CAB, CPIO, LHA, ARJ, Zoo and
-  single compressed files such as `.gz`, `.xz` and `.zst`. The format is detected from the
+  SquashFS), packages (RPM, `.deb`, macOS `.pkg`), CAB, CPIO, LHA, ARJ, Zoo and single
+  compressed files such as `.gz`, `.xz` and `.zst`. The format is detected from the
   contents, so a misnamed file still opens.
 - **Extracts safely by default.** Path traversal, links that lead outside the folder,
   special files and archive bombs are refused by default. Limits on size and memory make
-  a hostile archive fail with an error. Nothing limits how long an operation takes
-  ([where the guarantees
-  stop](https://archivey-dev.github.io/archivey/security/#where-the-guarantees-stop)).
+  a hostile archive fail with an error. They don't limit time, but your program can
+  [stop a slow
+  operation](https://archivey-dev.github.io/archivey/security/#where-the-guarantees-stop).
 - **Reports damage.** Reading a member that is cut short or fails its checksum raises an
   error. Salvage mode searches past the damage for more members.
 - **Streams.** `stream_members()` goes through an archive in one pass, so a solid 7z or
@@ -59,8 +57,8 @@ on Python 3.11 to 3.15 on Linux, and on 3.11 and 3.15 on macOS and Windows.
 - **Creates archives.** It packs files into ZIP and TAR archives and [converts other
   archives into them](https://archivey-dev.github.io/archivey/writing/). This is
   experimental, and it can't change an existing archive.
-- **Has a command line.** `archivey` lists, tests, extracts and creates archives from the
-  shell, and can print JSON for scripts.
+- **Has a command line.** `archivey` lists, tests, extracts and creates archives from
+  the shell, and can print JSON for scripts.
 - **Can be extended.** A package can [add a
   format](https://archivey-dev.github.io/archivey/adding-a-format/), which then works
   with the same calls. This interface is experimental.
