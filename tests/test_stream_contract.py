@@ -2269,6 +2269,73 @@ def test_an_interrupt_while_an_error_is_held_back_loses_no_bytes_before_it(
     assert line > 10
 
 
+@pytest.mark.parametrize("fails", [False, True], ids=["whole", "fails-once"])
+@pytest.mark.parametrize("wraps", [False, True], ids=["read-stream", "wrapper"])
+def test_an_interrupt_on_any_line_of_a_plugin_readall_loses_nothing(
+    fails: bool, wraps: bool
+) -> None:
+    """Ctrl-C on each line of a forward-only ``ReadStream.readall()``, on the lines under
+    it too, with and without a read below that raises once: the next reads return every
+    byte once. Fails when ``readall()`` has to put state back after its steps."""
+    import sys
+
+    from archivey import formats
+    from archivey.internal.streams.streamtools import kept as kept_module
+
+    if sys.implementation.name != "cpython":
+        pytest.skip("the line trace needs CPython")
+    files = {formats.__file__, kept_module.__file__}
+
+    def interrupted_at(line: int) -> bool:
+        error = [OSError("once")] if fails else []
+        inner = _Steps(b"ab", *error, b"cd")
+
+        class _Plain(formats.ReadStream):
+            def read(self, n: int = -1, /) -> bytes:
+                assert type(n) is int
+                return inner.read(n) or b""
+
+        class _Wrapper(formats.WrapperStream):
+            def read(self, n: int = -1, /) -> bytes:
+                assert type(n) is int
+                return super().read(n)
+
+        stream = _Wrapper(inner) if wraps else _Plain()
+        ran = 0
+
+        def trace(frame: Any, event: str, _arg: object) -> Any:
+            nonlocal ran
+            if frame.f_code.co_filename not in files:
+                return None
+            if event == "line":
+                ran += 1
+                if ran == line:
+                    raise KeyboardInterrupt
+            return trace
+
+        got = b""
+        before = sys.gettrace()
+        sys.settrace(trace)
+        try:
+            got = stream.readall()
+        except (KeyboardInterrupt, OSError):
+            pass
+        finally:
+            sys.settrace(before)
+        for _ in range(2):
+            try:
+                got += stream.read()
+            except OSError:
+                assert fails, line
+        assert got == b"abcd", line
+        return ran >= line
+
+    line = 1
+    while interrupted_at(line):
+        line += 1
+    assert line > 10
+
+
 def test_a_read_to_the_end_raises_an_error_queued_behind_kept_bytes() -> None:
     kept = KeptBytes()
     kept.data = b"ab"

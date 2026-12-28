@@ -3808,6 +3808,14 @@ def buffered_stream(stream: BinaryIO | io.RawIOBase) -> BinaryIO:
 _READ_ALL_STEP = 1 << 20
 
 
+class _StepOfReadAll(int):
+    """The ``n`` of a step of ``ReadStream.readall()``. ``read`` then goes to the subclass
+    past the kept bytes, which that ``readall()`` is adding to and returns itself."""
+
+
+_KEEPING_STEP = _StepOfReadAll(_READ_ALL_STEP)
+
+
 def _sized_reads(read: Callable[[Any, int], bytes]) -> Callable[..., bytes]:
     """``read``, a subclass's own, behind what every ``read`` has to do first, so the
     subclass is called only for 1 byte or more of an open stream."""
@@ -3818,6 +3826,8 @@ def _sized_reads(read: Callable[[Any, int], bytes]) -> Callable[..., bytes]:
             # ``super().read(n)`` from a subclass's ``read``, which was asked first.
             return read(self, cast(int, n))
         self._checkClosed()
+        if type(n) is _StepOfReadAll:
+            return read(self, int(n))
         if n is None or n < 0:
             return self.readall()
         if n == 0:
@@ -3880,14 +3890,8 @@ class ReadStream(ReadOnlyIOStream):
         if not self.seekable():
             kept = self._kept
             if kept is None:
-                kept = KeptBytes()
-            try:
-                # Out of the way while the steps run: they go through ``read``, which
-                # returns kept bytes first.
-                self._kept = None
-                return read_keeping(kept, -1, self.read, _READ_ALL_STEP)
-            finally:
-                self._kept = kept
+                kept = self._kept = KeptBytes()
+            return read_keeping(kept, -1, self.read, _KEEPING_STEP)
         start = self.tell()
         chunks = []
         try:
