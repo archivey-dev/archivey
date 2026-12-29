@@ -391,6 +391,44 @@ def test_the_macbinary_wrapper_is_stripped(method: str, level: int) -> None:
             assert b"".join(iter(lambda: stream.read(7), b"")) == _HELLO
 
 
+def test_a_macbinary_member_that_fails_its_crc_returns_no_bytes() -> None:
+    data = bytes(range(256)) * 400
+    wrapped = _macbinary(data=data)
+    raw = archive([_mac_member(wrapped, method="-lh5-", crc=crc16(wrapped) ^ 1)])
+    with open_archive(io.BytesIO(raw)) as reader:
+        (member,) = reader.members()
+        with reader.open(member) as stream:
+            for _ in range(2):
+                with pytest.raises(CorruptionError, match="crc16"):
+                    stream.read(len(data))
+            assert stream.tell() == 0
+
+
+def test_a_damaged_member_gives_the_same_bytes_for_every_read_size() -> None:
+    rng = random.Random(3)
+    data = b"".join(
+        bytes([97 + rng.randrange(26)]) * rng.randrange(1, 4) for _ in range(150_000)
+    )
+    packed = bytearray(archive([Member(b"a.bin", data, method="-lh5-")]))
+    at = len(packed) // 2  # damage that the decoder meets, not only the CRC
+    packed[at : at + 200] = b"\xff" * 200
+
+    def before_damage(size: int) -> bytes:
+        got = b""
+        with (
+            open_archive(io.BytesIO(packed)) as reader,
+            reader.open("a.bin") as stream,
+            pytest.raises(CorruptionError, match="code length tree"),
+        ):
+            while chunk := stream.read(size):
+                got += chunk
+        return got
+
+    small = before_damage(1000)
+    assert small
+    assert before_damage(65_536) == before_damage(1 << 20) == small
+
+
 def test_an_empty_data_fork_reads_the_resource_fork() -> None:
     raw = archive([_mac_member(_macbinary(data=b"", resource=b"rsrc" * 50))])
     with open_archive(io.BytesIO(raw)) as reader:

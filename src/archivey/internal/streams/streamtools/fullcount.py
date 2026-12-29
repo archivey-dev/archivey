@@ -32,7 +32,10 @@ class FullCountStream(DelegatingStream):
     as damage in the data: a sized read that took bytes before one returns them, and
     the next read raises it. So a reader in chunks gets every byte before the damage,
     whatever its chunk size. A read to the end raises at once, as its caller expects
-    every byte from that one call. A seek drops the bytes kept and an error held.
+    every byte from that one call. ``drops`` picks the errors that say the bytes read so
+    far are wrong, such as a failed checksum: a read that meets one raises it at once,
+    and the bytes it took are not returned later. ``inner`` must raise such an error
+    again. A seek drops the bytes kept and an error held.
 
     Owns ``inner``, as every :class:`DelegatingStream` does.
     """
@@ -41,21 +44,31 @@ class FullCountStream(DelegatingStream):
     readinto_passthrough = False
 
     def __init__(
-        self, inner: BinaryIO, *, holds: Callable[[Exception], bool] | None = None
+        self,
+        inner: BinaryIO,
+        *,
+        holds: Callable[[Exception], bool] | None = None,
+        drops: Callable[[Exception], bool] | None = None,
     ) -> None:
         super().__init__(inner)
         self._holds = holds
+        self._drops = drops
         self._kept = KeptBytes()
 
     @override
     def read(self, n: int = -1, /) -> bytes:
         self._checkClosed()
         kept = self._kept
-        if n is None or n < 0:
-            # In steps, not ``inner.read(-1)``: ``io.RawIOBase``'s drops what it
-            # gathered when a later step raises.
-            return read_keeping(kept, -1, self._read_inner, _READ_STEP)
-        return read_exact_keeping(kept, self._inner, n, holds=self._holds)
+        try:
+            if n is None or n < 0:
+                # In steps, not ``inner.read(-1)``: ``io.RawIOBase``'s drops what it
+                # gathered when a later step raises.
+                return read_keeping(kept, -1, self._read_inner, _READ_STEP)
+            return read_exact_keeping(kept, self._inner, n, holds=self._holds)
+        except Exception as exc:
+            if self._drops is not None and self._drops(exc):
+                kept.take()
+            raise
 
     def _read_inner(self, n: int) -> bytes:
         return read_blocking(self._inner, n)

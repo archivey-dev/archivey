@@ -11,7 +11,13 @@ from typing import Any
 
 import pytest
 
-from archivey.exceptions import ArchiveyUsageError, PluginError, TruncatedError
+from archivey.exceptions import (
+    ArchiveyUsageError,
+    CorruptionError,
+    PluginError,
+    StreamChecksumError,
+    TruncatedError,
+)
 from archivey.formats import (
     ForwardStream,
     ReadStream,
@@ -398,6 +404,34 @@ def test_a_decoder_stream_s_data_that_ends_early_is_truncated() -> None:
         stream.read()
 
 
+def test_a_decoder_stream_returns_the_bytes_before_damage_then_raises() -> None:
+    cut = lzma.compress(_PLAIN)[:-20]
+    for size in (1000, len(_PLAIN)):
+        stream = decoder_stream(io.BytesIO(cut), lzma.LZMADecompressor())
+        got = b""
+        with pytest.raises(TruncatedError):
+            while chunk := stream.read(size):
+                got += chunk
+        assert _PLAIN.startswith(got)
+        assert got
+        # The error stays, and a read of nothing does not raise it.
+        assert stream.read(0) == b""
+        with pytest.raises(TruncatedError):
+            stream.read(1)
+
+    # What the decompressor raises waits the same way, except a failed checksum.
+    stream = decoder_stream(_FourAtATime(b"aaaabbbb"), _Stored(CorruptionError("bad")))
+    assert stream.read(8) == b"aaaa"
+    with pytest.raises(CorruptionError):
+        stream.read(8)
+    stream = decoder_stream(
+        _FourAtATime(b"aaaabbbb"), _Stored(StreamChecksumError("sum"))
+    )
+    for _ in range(2):
+        with pytest.raises(StreamChecksumError):
+            stream.read(8)
+
+
 class _NoEndMark:
     """Doubles each byte, and holds the last one back until the input ends."""
 
@@ -781,6 +815,33 @@ def test_a_prefixed_stream_makes_one_read_of_its_stream_per_read() -> None:
             raise AssertionError("read1 is the one read")
 
     assert prefixed_stream(b"", Buffered(b"xyz")).read(2) == b"xy"
+
+
+def test_a_prefixed_stream_reads_a_buffered_stream_that_has_no_read1() -> None:
+    class Source(io.BufferedIOBase):
+        def __init__(self, data: bytes) -> None:
+            self._data = io.BytesIO(data)
+
+        def read(self, n: int | None = -1, /) -> bytes:
+            return self._data.read(n)
+
+    assert prefixed_stream(b"ab", Source(b"cdef")).read() == b"abcdef"
+    stream = prefixed_stream(b"ab", Source(b"cdef"))
+    assert [stream.read(2) for _ in range(4)] == [b"ab", b"cd", b"ef", b""]
+
+
+def test_a_prefixed_stream_read_of_nothing_leaves_a_held_error() -> None:
+    class Failing(io.RawIOBase):
+        def read(self, n: int = -1, /) -> bytes:
+            raise OSError("no")
+
+    stream = prefixed_stream(b"abc", Failing())
+    with pytest.raises(OSError, match="no"):
+        stream.read()
+    assert stream.read(10) == b"abc"
+    assert stream.read(0) == b""
+    with pytest.raises(OSError, match="no"):
+        stream.read(1)
 
 
 def test_a_prefixed_stream_reads_a_forward_stream() -> None:

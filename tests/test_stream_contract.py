@@ -37,7 +37,7 @@ from _pytest.mark import ParameterSet
 
 from archivey import open_archive
 from archivey.config import DecoderLimits
-from archivey.exceptions import CorruptionError
+from archivey.exceptions import CorruptionError, StreamChecksumError
 from archivey.formats import WrapperStream
 from archivey.internal.backends.rar.copy_sources import _TeeBlock
 from archivey.internal.backends.sevenzip.pipeline import _DecodedPastSizeCheck
@@ -1951,6 +1951,18 @@ def test_a_full_count_read_that_raised_loses_nothing_it_took(
     assert stream.tell() == 1
     assert stream.read(n) == b"bcdefghij"
     assert stream.read(n) == b""
+
+
+def test_a_full_count_read_drops_the_bytes_that_failed_a_check() -> None:
+    for n in (10, -1):
+        failed = StreamChecksumError("check")
+        stream = FullCountStream(
+            cast("BinaryIO", _Steps(b"abc", failed, failed)),
+            drops=lambda exc: isinstance(exc, StreamChecksumError),
+        )
+        for size in (n, 1):
+            with pytest.raises(StreamChecksumError):
+                stream.read(size)
 
 
 def test_a_full_count_read_returns_the_bytes_before_an_error_that_waits() -> None:

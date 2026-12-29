@@ -462,25 +462,18 @@ def test_a_function_selector_that_raises_ends_the_pass(
 
 
 @pytest.mark.parametrize("seed", range(12))
-def test_damage_gives_the_same_errors(archive: bytes, seed: int) -> None:
-    """The bytes given before an error may differ, by less than a decoder call's."""
+@pytest.mark.parametrize("read_size", [10_000, 3 * _MIB])
+def test_damage_gives_the_same_bytes_and_errors(
+    archive: bytes, seed: int, read_size: int
+) -> None:
     rng = random.Random(seed)
     damaged = bytearray(archive)
     for _ in range(3):
         damaged[rng.randrange(100, len(archive) - 2000)] ^= 1 << rng.randrange(8)
     data = bytes(damaged)
 
-    serial = _pass(data, ArchiveyConfig(), read_size=10_000)
-    ahead = _pass(data, _THREADED, read_size=10_000)
-
-    assert [(name, error) for name, _, error in ahead] == [
-        (name, error) for name, _, error in serial
-    ]
-    for (_, a, error), (_, b, _) in zip(ahead, serial, strict=True):
-        if error is None:
-            assert a == b
-        else:
-            assert a.startswith(b) or b.startswith(a)
+    ahead = _pass(data, _THREADED, read_size=read_size)
+    assert ahead == _pass(data, ArchiveyConfig(), read_size=read_size)
 
 
 def test_extract_all_and_verify_all_use_it(

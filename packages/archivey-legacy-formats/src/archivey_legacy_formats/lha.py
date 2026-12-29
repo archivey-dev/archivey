@@ -67,6 +67,7 @@ from archivey.formats import (
     ReaderArchiveInfo,
     ReaderContext,
     ReaderSource,
+    StreamChecksumError,
     WrapperStream,
     unix_member_type,
 )
@@ -1126,7 +1127,7 @@ class _MacBinaryStream(WrapperStream):
             raise TruncatedError("the LHA member ends inside its MacBinary wrapper")
         self._rest = 0
         if int.from_bytes(self._crc.digest(), "big") != self._expected:
-            raise CorruptionError(
+            raise StreamChecksumError(
                 "Digest mismatch for 'crc16': stored value does not match the "
                 "decompressed content."
             )

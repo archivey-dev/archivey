@@ -26,6 +26,7 @@ from collections.abc import Callable, Iterable, Iterator
 from dataclasses import dataclass, field
 from typing import Any, BinaryIO, Protocol
 
+from archivey.exceptions import CorruptionError
 from archivey.internal.overrides import override
 from archivey.internal.streams.callers_source import from_source_callback
 from archivey.internal.streams.streamtools.base import ReadOnlyIOStream
@@ -437,8 +438,9 @@ class AheadStream(ReadOnlyIOStream):
     that everything an open checks or raises is done there, and it is read only once a
     unit fails: from the position reached, to the end. Owned, and closed here.
 
-    ``read(n)`` is full-count, as ``ArchiveStream`` requires of its inner stream. A read
-    that raises keeps the bytes it had, for a retry with a smaller ``n``.
+    ``read(n)`` is full-count, as ``ArchiveStream`` requires of its inner stream. A
+    sized read that meets damage returns the bytes before it, and the next one raises,
+    as it does without threads. A read that raises keeps the bytes it had, for a retry.
     """
 
     def __init__(
@@ -475,9 +477,11 @@ class AheadStream(ReadOnlyIOStream):
                 parts.append(data)
                 self._position += len(data)
                 left -= len(data) if n > 0 else 0
-        except BaseException:
-            self._kept = b"".join(parts) + self._kept
-            raise
+        except BaseException as exc:
+            if not (n > 0 and parts and isinstance(exc, CorruptionError)):
+                self._kept = b"".join(parts) + self._kept
+                raise
+            # ``serial`` raises it again on the next read.
         return parts[0] if len(parts) == 1 else b"".join(parts)
 
     def _read_some(self, n: int) -> bytes:

@@ -838,10 +838,18 @@ def test_a_damaged_part_is_corruption() -> None:
     with open_archive([io.BytesIO(part) for part in (_FIRST, middle, _LAST)]) as reader:
         with pytest.raises(CorruptionError, match="part 2 fails its CRC-32"):
             reader.read("cut")
+        # The sound part comes, and no read returns bytes of the damaged one: "defg".
         with reader.open("cut") as stream:
-            assert stream.read(7) == b"abcdefg"
-            with pytest.raises(CorruptionError, match="part 2 fails its CRC-32"):
-                stream.read(1)
+            for _ in range(2):
+                with pytest.raises(CorruptionError, match="part 2 fails its CRC-32"):
+                    stream.read(9)
+            assert stream.tell() == 0
+        with reader.open("cut") as stream:
+            assert stream.read(3) == b"abc"
+            for _ in range(2):
+                with pytest.raises(CorruptionError, match="part 2 fails its CRC-32"):
+                    stream.read(4)
+            assert stream.tell() == 3
         assert reader.read("end") == b"two"
 
 

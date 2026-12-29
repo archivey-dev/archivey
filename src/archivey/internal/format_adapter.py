@@ -2571,18 +2571,29 @@ def _full_count(data: BinaryIO | io.RawIOBase) -> BinaryIO:
     stream = cast(BinaryIO, data)
     if _reads_full(stream):
         return stream
-    return FullCountStream(stream, holds=_may_wait)
+    return FullCountStream(stream, holds=_may_wait, drops=_failed_check)
 
 
 def _may_wait(exc: Exception) -> bool:
     """Whether ``exc``, from a reader's stream, may wait behind the bytes read before
     it: every error except one from the caller's own source or callback, a stream with
-    nothing ready, and a stream that cannot go on after an interrupt. The caller is
-    told of those at once."""
+    nothing ready, a stream that cannot go on after an interrupt, and a check that those
+    bytes failed. The caller is told of those at once."""
     return not (
         isinstance(exc, (BlockingIOError, ArchiveyUsageError))
+        or _failed_check(exc)
         or from_source_read(exc)
         or from_callers_source(exc)
+    )
+
+
+def _failed_check(exc: Exception) -> bool:
+    """Whether ``exc``, from a reader's stream, says that a checksum over the bytes read
+    so far failed. An ``EncryptionError`` for a password that may be wrong has the
+    failed
+    check as its cause."""
+    return isinstance(exc, StreamChecksumError) or isinstance(
+        exc.__cause__, StreamChecksumError
     )
 
 

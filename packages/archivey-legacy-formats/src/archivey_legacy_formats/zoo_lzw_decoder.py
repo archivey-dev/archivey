@@ -62,6 +62,9 @@ class ZooLzwStream(ReadStream):
         self._suffix = bytearray(_MAX_CODES)
         self._out = b""
         self._out_at = 0
+        # The damage met after what is left in ``_out``, as its type and text: an
+        # exception that was raised would keep the frames it passed.
+        self._damage: tuple[type[CorruptionError], str] | None = None
 
     def _refill(self) -> None:
         """Add some input to the bit buffer."""
@@ -77,8 +80,20 @@ class ZooLzwStream(ReadStream):
         self._bit_count += 8 * len(data)
 
     def _decode(self, want: int) -> bytes:
-        """At least ``want`` bytes, or fewer when the member ends."""
+        """At least ``want`` bytes, or fewer when the member ends, or before damage,
+        which the next read then raises."""
         out = bytearray()
+        try:
+            self._decode_into(out, want)
+        except CorruptionError as exc:
+            self._damage = type(exc), str(exc)
+        except BaseException:
+            # A read of the source that failed took nothing from the decoder.
+            self._out, self._out_at = bytes(out), 0
+            raise
+        return bytes(out)
+
+    def _decode_into(self, out: bytearray, want: int) -> None:
         prefix, suffix = self._prefix, self._suffix
         while len(out) < want:
             width = self._width
@@ -136,7 +151,6 @@ class ZooLzwStream(ReadStream):
             out += entry
             self._previous = code
             self._first = entry[0]
-        return bytes(out)
 
     def _check_rest(self) -> None:
         """Refuse a set bit after the end code. What it finds stays in the buffer, so
@@ -153,6 +167,9 @@ class ZooLzwStream(ReadStream):
     @override
     def read(self, n: int = -1, /) -> bytes:
         while self._out_at >= len(self._out):
+            if self._damage is not None:
+                error, message = self._damage
+                raise error(message)
             if self._ended:
                 self._check_rest()
                 return b""
