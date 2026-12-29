@@ -320,10 +320,11 @@ class RarKdfCache:
     """RAR key derivations, each behind a per-instance ``functools.cache``.
 
     RAR5's cost is the archive's choice: ``2**kdf_count`` PBKDF2 rounds, accepted up
-    to ``2**24`` (about 3-4 s each). RAR3's is a fixed 2**18-round SHA-1 loop that
-    runs in Python. RARLAB writes one salt per archiving run, so every volume of a
-    header-encrypted set repeats the same derivation; without a cache each volume
-    paid it again.
+    to ``2**24`` (about 3-4 s each). RAR3's is a fixed 2**18-round SHA-1 chain:
+    ``hashlib`` batches for a password of up to 28 characters, a Python loop for a
+    longer one. RARLAB writes one salt per archiving run, so every volume of a
+    header-encrypted set repeats the same derivation; without a cache each volume paid
+    it again.
 
     The caches are built in ``__init__``, not with ``@functools.cache`` on a method:
     that one cache would live on the class, keyed on ``self``, and keep every reader,
