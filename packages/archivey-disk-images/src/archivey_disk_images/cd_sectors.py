@@ -223,6 +223,24 @@ class _SectorChecker:
 # Reads the user data of sectors from the first given up to (not including) the
 # second, or of fewer of them: at least the first one, unless it is past the end.
 _Loader = Callable[[int, int], bytes]
+# A source's ``view`` and ``read_at``.
+_Access = tuple[Callable[[int, int | None], BinaryIO], Callable[[int, int], bytes]]
+
+
+def read_span_at(
+    read_at: Callable[[int, int], bytes], start: int, end: int
+) -> Callable[[int, int], bytes]:
+    """Read ``start`` up to ``end`` in one call of ``read_at``, and return a
+    ``read_at`` that answers from it, and from the source outside it."""
+    span = read_at(start, end - start)
+
+    def held(offset: int, n: int) -> bytes:
+        at = offset - start
+        if 0 <= at and at + n <= len(span):
+            return span[at : at + n]
+        return read_at(offset, n)
+
+    return held
 
 
 class _CookedRuns:
@@ -269,17 +287,37 @@ class CookedSource(ReaderSource):
         self.layout = layout
         self._raw = raw
         self._checker = checker
-
-        def load(first: int, end: int) -> bytes:
-            return load_sectors(raw.read_at, checker, first, end - first, 0, first)
-
-        view, read_at = cooked_access(load, checker.cooked_size)
+        view, read_at = self._cooked(raw.read_at)
         super().__init__(view, checker.cooked_size, raw.path, read_at)
 
     @property
     def raw_size(self) -> int:
         """The length of the raw image file."""
         return self._checker.raw_size
+
+    def _cooked(self, raw_read_at: Callable[[int, int], bytes]) -> _Access:
+        """``view`` and ``read_at`` over the user data of the sectors ``raw_read_at``
+        reads."""
+        checker = self._checker
+
+        def load(first: int, end: int) -> bytes:
+            return load_sectors(raw_read_at, checker, first, end - first, 0, first)
+
+        return cooked_access(load, checker.cooked_size)
+
+    @property
+    def remote(self) -> bool:
+        """Whether the raw image is read over a network. ``max_read_hints`` says 0
+        here, as a hint names bytes of the raw file and not of the user data."""
+        return self._raw.max_read_hints > 0
+
+    def read_span(self, start: int, end: int) -> Callable[[int, int], bytes]:
+        """Fetch the raw sectors that hold cooked bytes ``start`` up to ``end`` in one
+        read, and return a ``read_at`` that answers from them. A damaged sector fails
+        only a read that asks for it."""
+        lo, hi = self.raw_range(start, end)
+        _, read_at = self._cooked(read_span_at(self._raw.read_at, lo, hi))
+        return read_at
 
     def raw_range(self, start: int, end: int) -> tuple[int, int]:
         lo, hi = self.layout.raw_range(start, end)
@@ -330,9 +368,7 @@ def load_sectors(
     return b"".join(parts)
 
 
-def cooked_access(
-    load: _Loader, size: int
-) -> tuple[Callable[[int, int | None], BinaryIO], Callable[[int, int], bytes]]:
+def cooked_access(load: _Loader, size: int) -> _Access:
     """``ReaderSource``'s ``view`` and ``read_at`` over ``size`` bytes of user data
     that ``load`` reads sector by sector."""
 

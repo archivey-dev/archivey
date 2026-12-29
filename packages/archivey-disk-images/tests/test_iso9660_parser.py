@@ -805,36 +805,21 @@ def test_a_child_link_moves_a_directory_only_under_rock_ridge(
             assert [c.ident for c in nest.children] == [b"G.TXT;1"]
 
 
-@pytest.mark.parametrize("names", ["even", "odd"])
-def test_a_path_table_entry_cut_short_gives_no_hints(names: str) -> None:
-    """The path table hints only when every entry fits in it, its padding byte
-    included: a table whose last entry is cut gives no hints, rather than the blocks
-    of the entries before. With odd names, the cut takes only the last padding byte."""
-    if names == "even":
-        data, cut_by = _directories_image(8), 3
-    else:
-        import pycdlib
-
-        iso = pycdlib.PyCdlib()
-        iso.new(interchange_level=3)
-        for index in range(8):
-            iso.add_directory(f"/D0{index}")
-        out = io.BytesIO()
-        iso.write_fp(out)
-        iso.close()
-        data, cut_by = out.getvalue(), 1
-    whole: list[tuple[int, int]] = []
-    volume = _volume(data)
-    iso9660.directory_hints(
-        volume, volume.primary, lambda at, n: whole.append((at, n)), 2**20, 8
+@pytest.mark.parametrize("name", [b"AB", b"A"], ids=["even", "odd"])
+def test_a_path_table_entry_cut_short_names_no_directory(name: bytes) -> None:
+    """A path table counts only when every entry fits in it, its padding byte
+    included: one whose last entry is cut names nothing, rather than the blocks of the
+    entries before. With an odd name, the cut takes only the last padding byte."""
+    table = b"".join(
+        bytes([len(name), 0])
+        + block.to_bytes(4, "little")
+        + b"\x01\x00"
+        + name
+        + bytes(len(name) % 2)
+        for block in (20, 21)
     )
-    assert whole
-    cut: list[tuple[int, int]] = []
-    volume.primary.path_table_size -= cut_by
-    iso9660.directory_hints(
-        volume, volume.primary, lambda at, n: cut.append((at, n)), 2**20, 8
-    )
-    assert cut == []
+    assert iso9660.path_table_blocks(table) == [20, 21]
+    assert iso9660.path_table_blocks(table[:-1]) == []
 
 
 def test_short_and_long_dates() -> None:

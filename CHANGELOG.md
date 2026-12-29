@@ -167,6 +167,9 @@ line. How to write the entry: see
   from a password of up to 28 characters (fewer with emoji and rare scripts, whose
   characters count as two) takes about 0.03 s instead of 0.07. In some programs it took
   over a second, depending on how deep in the call stack they opened the archive.
+- Listing an ISO or raw CD image from a URL takes far fewer requests when its folders
+  are scattered over the disc, as some old CD-writing programs left them: 53 instead of
+  1,299 for a 1997 CD of 1,127 folders.
 
 ## [0.7.0] - 2026-12-26
 
