@@ -15,6 +15,17 @@ line. How to write the entry: see
 
 ### Breaking changes
 
+- **Breaking:** These names warned in 0.7 and are gone:
+
+  | Gone | Use |
+  |---|---|
+  | constants of formats that a package reads, such as `ArchiveFormat.CAB`, `ContainerFormat.ISO` and `StreamFormat.LZ4` | `archivey_package_formats.CAB`, or the name: `"cab"`, `ContainerFormat("iso")`, `StreamFormat("lz4")` |
+  | constants of methods that only a package decodes, such as `CompressionAlgorithm.LZ4` | `CompressionAlgorithm("lz4")` |
+  | `format="brotli"`, `"bzip3"`, `"lzop"`, `"snappy"` and `"unix_compress"`, the names of such constants | `"br"`, `"bz3"`, `"lzo"`, `"sz"`, `"Z"` |
+  | `FormatPolicy(plugins=False)`, `FormatPolicy.plugins` | `providers={"archivey"}`, `FormatPolicy.providers` |
+  | iterating over `ContainerFormat`, `StreamFormat` or `OptionalLibrary`, `len()`, `X["NAME"]`, `X.__members__` | `archivey.core.list_known_formats()`, `list_known_libraries()` |
+  | the same on `CompressionAlgorithm` | the names in its documentation |
+
 - **Breaking:** RAR archives can no longer be read from a source that cannot seek. They
   raise `StreamNotSeekableError`, as 7z and ISO do. Copy the archive to a file or an
   `io.BytesIO` first, or pass `allow_temp_copy=True` to `open_pipe()`.

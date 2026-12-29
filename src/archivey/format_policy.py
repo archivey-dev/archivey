@@ -8,7 +8,6 @@ code does not run there either, and its signals are left out.
 
 from __future__ import annotations
 
-import warnings
 from collections.abc import Iterable, Iterator, Mapping
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, ClassVar, cast
@@ -159,21 +158,6 @@ def _coerce_libraries(
     return libraries
 
 
-class _PolicyProviders(frozenset[str]):
-    """The set a policy holds, so that the constructor knows it from a caller's own.
-
-    ``dataclasses.replace(policy, plugins=True)`` passes ``policy.providers`` on beside
-    the ``plugins`` the caller wrote, which is no conflict. The type tells the two
-    apart, and survives ``pickle`` and ``copy``. Goes with ``plugins=``.
-    """
-
-    __slots__ = ()
-
-    @override
-    def __repr__(self) -> str:
-        return repr(frozenset(self))
-
-
 def _coerce_providers(values: object) -> frozenset[str]:
     """``providers=`` as a frozenset of normalized distribution names."""
     param = "providers="
@@ -191,6 +175,11 @@ def _coerce_providers(values: object) -> frozenset[str]:
             "exclude=."
         )
     return providers
+
+
+#: The class of ``FormatPolicy.providers`` in 0.7. A pickle of a policy made there names
+#: it, so the name stays for those to load.
+_PolicyProviders = frozenset
 
 
 def _check_named_plugins(
@@ -502,7 +491,6 @@ class FormatPolicy:
         replace: Mapping[ContainerFormat, type[IndexedFormatHandler]] | None = None,
         exclude_libraries: Iterable[OptionalLibrary | str] = (),
         only_libraries: Iterable[OptionalLibrary | str] | None = None,
-        plugins: bool | None = None,
     ) -> None:
         only_parsed = (
             None
@@ -512,28 +500,6 @@ class FormatPolicy:
         )
         exclude_parsed = _coerce_entries(exclude, param="exclude=", methods=True)
         providers_parsed = None if providers is None else _coerce_providers(providers)
-        if plugins is not None:
-            check_instance(plugins, bool, call="FormatPolicy(plugins=…)")
-            warnings.warn(
-                "FormatPolicy(plugins=) is deprecated and will be removed in the next "
-                "minor release. Use providers={'archivey'} for plugins=False, and leave "
-                "both out for plugins=True.",
-                DeprecationWarning,
-                stacklevel=2,
-            )
-            meant = None if plugins else frozenset({CORE_PROVIDER})
-            if providers_parsed is None:
-                providers_parsed = meant
-            elif isinstance(providers, _PolicyProviders):
-                # From ``dataclasses.replace(policy, plugins=...)``. A list of plugins'
-                # providers already means ``plugins=True``, so it stays.
-                if plugins is (providers_parsed == {CORE_PROVIDER}):
-                    providers_parsed = meant
-            elif providers_parsed != meant:
-                raise _UsageValueError(
-                    f"{_CALL} got plugins={plugins} and a different providers=. Drop "
-                    "plugins=, which is deprecated."
-                )
         if StreamFormat.UNCOMPRESSED in exclude_parsed:
             raise _UsageValueError(
                 f"{_CALL} got StreamFormat.UNCOMPRESSED in exclude=, which would turn "
@@ -578,8 +544,7 @@ class FormatPolicy:
                     f"{_CALL} got packages in both only_libraries= and "
                     f"exclude_libraries=: {names}."
                 )
-        held = None if providers_parsed is None else _PolicyProviders(providers_parsed)
-        libraries_off = PolicyLibraries(libraries, only_libs, held)
+        libraries_off = PolicyLibraries(libraries, only_libs, providers_parsed)
         _check_named_plugins(replace_parsed, only_parsed, libraries_off)
         object.__setattr__(self, "replace", replace_parsed)
         object.__setattr__(self, "exclude_libraries", libraries)
@@ -587,7 +552,7 @@ class FormatPolicy:
         object.__setattr__(self, "_libraries_off", libraries_off)
         object.__setattr__(self, "only", only_parsed)
         object.__setattr__(self, "exclude", exclude_parsed)
-        object.__setattr__(self, "providers", held)
+        object.__setattr__(self, "providers", providers_parsed)
         listed = (
             *(only_parsed or ()),
             *exclude_parsed,
@@ -599,17 +564,6 @@ class FormatPolicy:
             "_plugin_names",
             tuple(e for e in listed if is_plugin_name(e)),
         )
-
-    @property
-    def plugins(self) -> bool:
-        """Deprecated: whether :attr:`providers` allows any code but archivey's own."""
-        warnings.warn(
-            "FormatPolicy.plugins is deprecated and will be removed in the next minor "
-            "release. Read FormatPolicy.providers.",
-            DeprecationWarning,
-            stacklevel=2,
-        )
-        return self.providers != {CORE_PROVIDER}
 
     def _provider_refusal(
         self, name: ContainerFormat | StreamFormat | CompressionAlgorithm

@@ -30,7 +30,7 @@ from archivey.exceptions import ArchiveyUsageError
 from archivey.formats import register_codec, register_format
 from archivey.internal.enum_args import normalize_spelling
 from archivey.internal.format_adapter import registration_scope
-from archivey.internal.open_names import core_names, is_core_name
+from archivey.internal.open_names import core_names
 from archivey.types import CompressionAlgorithm, HashAlgorithm, OptionalLibrary
 from tests.test_codec_api import ToyHandler as ToyCodec
 from tests.test_format_api_sequential import ToysHandler
@@ -57,26 +57,6 @@ def test_a_constant_is_the_one_object_of_its_value(cls: type, name: Any) -> None
     for protocol in range(pickle.HIGHEST_PROTOCOL + 1):
         assert pickle.loads(pickle.dumps(name, protocol)) is name
     assert repr(name) == f"{cls.__name__}.{name.name}"
-
-
-@pytest.mark.parametrize(
-    ("cls", "constant"),
-    [(cls, constant) for cls in _TYPES for constant in cls._moved],
-    ids=lambda v: v.__name__ if isinstance(v, type) else v,
-)
-def test_a_moved_constant_is_the_one_object_of_its_value_too(
-    cls: type, constant: str
-) -> None:
-    """Callers compare with ``is`` while archivey keeps the constant, and detection
-    builds the name from its text. It is a plugin's name all the same."""
-    with pytest.warns(DeprecationWarning, match=f"{cls.__name__}.{constant} moved to"):
-        name = getattr(cls, constant)
-    assert cls(name.value) is name
-    assert copy.deepcopy(name) is name
-    assert pickle.loads(pickle.dumps(name)) is name
-    assert not is_core_name(name)
-    if cls is ContainerFormat:
-        assert ArchiveFormat(name.value).container is name
 
 
 @pytest.mark.parametrize(
@@ -141,66 +121,14 @@ def test_no_two_constants_share_a_spelling(cls: type) -> None:
             assert seen.setdefault(spelling, name) is name
 
 
-def test_what_the_enums_did_still_works_and_warns() -> None:
-    """One minor release of notice (DR-12a), from the caller's own line."""
-    uses: dict[str, tuple[Callable[[], object], object]] = {
-        "iterating over": (
-            lambda: list(ContainerFormat),
-            # The constants that moved to a package too, for the same one release.
-            [
-                *core_names(ContainerFormat),
-                *(
-                    ContainerFormat(name)
-                    for name in (
-                        "iso",
-                        "ar",
-                        "deb",
-                        "cpio",
-                        "rpm",
-                        "makeself",
-                        "squashfs",
-                        "xar",
-                        "pkg",
-                        "cab",
-                        "lha",
-                        "arj",
-                        "dmg",
-                    )
-                ),
-            ],
-        ),
-        "len(StreamFormat)": (
-            lambda: len(StreamFormat),
-            # The constants of the eight that moved to a package count too, for the same
-            # release.
-            len(core_names(StreamFormat)) + 8,
-        ),
-        "ContainerFormat['SEVEN_Z']": (
-            lambda: ContainerFormat["SEVEN_Z"],
-            ContainerFormat.SEVEN_Z,
-        ),
-        "StreamFormat.__members__": (
-            lambda: StreamFormat.__members__["GZIP"],
-            StreamFormat.GZIP,
-        ),
-        "iterating over OptionalLibrary": (
-            lambda: list(OptionalLibrary),
-            list(core_names(OptionalLibrary)),
-        ),
-        "CompressionAlgorithm['LZMA2']": (
-            lambda: CompressionAlgorithm["LZMA2"],
-            CompressionAlgorithm.LZMA2,
-        ),
-    }
-    for message, (use, expected) in uses.items():
-        with pytest.warns(DeprecationWarning, match=re.escape(message)) as caught:
-            assert use() == expected
-        # A file an earlier test left open can add its ResourceWarning here.
-        ours = [w for w in caught if w.category is DeprecationWarning]
-        assert {w.filename for w in ours} == {__file__}
-    with pytest.warns(DeprecationWarning), pytest.raises(KeyError):
-        ContainerFormat["ACE"]
-    assert ContainerFormat  # true without counting the constants
+@pytest.mark.parametrize("cls", _TYPES)
+def test_a_name_type_is_no_enum(cls: Any) -> None:
+    """What the enums these were allowed, and 0.7 still did with a warning, is gone."""
+    for use in (iter, len, lambda c: c["LZ4"]):
+        with pytest.raises(TypeError):
+            use(cls)
+    assert not hasattr(cls, "__members__")
+    assert cls
 
 
 def test_a_method_is_no_string() -> None:

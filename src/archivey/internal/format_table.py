@@ -604,7 +604,7 @@ def decodes_with(method: CompressionAlgorithm) -> tuple[CompressionAlgorithm, ..
 @functools.cache
 def packaged_methods() -> frozenset[CompressionAlgorithm]:
     """The methods only a package of archivey's decodes. ``CompressionAlgorithm`` has no
-    constants for them, only names (its deprecated ones warn)."""
+    constants for them, only names."""
     codecs = {c.method for c in CORE_CODECS if c.package and c.method is not None}
     read = {m for e in HINTED_FORMATS for m in e.methods}
     return frozenset(m for m in codecs | read if not is_core_name(m))

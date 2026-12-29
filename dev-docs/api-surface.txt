@@ -5,44 +5,22 @@ class archivey.ArchiveFormat()
 init archivey.ArchiveFormat(container: ContainerFormat | str, stream: StreamFormat | str = StreamFormat.UNCOMPRESSED) -> None
 field archivey.ArchiveFormat.container: ContainerFormat
 field archivey.ArchiveFormat.stream: StreamFormat = StreamFormat.UNCOMPRESSED
-attribute archivey.ArchiveFormat.AR = <_MovedConstant>
-attribute archivey.ArchiveFormat.ARJ = <_MovedConstant>
 attribute archivey.ArchiveFormat.BASE64 = ArchiveFormat(...)
-attribute archivey.ArchiveFormat.BROTLI = <_MovedConstant>
 attribute archivey.ArchiveFormat.BZ2 = ArchiveFormat(...)
-attribute archivey.ArchiveFormat.BZIP3 = <_MovedConstant>
-attribute archivey.ArchiveFormat.CAB = <_MovedConstant>
-attribute archivey.ArchiveFormat.CPIO = <_MovedConstant>
-attribute archivey.ArchiveFormat.DEB = <_MovedConstant>
 attribute archivey.ArchiveFormat.DIRECTORY = ArchiveFormat(...)
-attribute archivey.ArchiveFormat.DMG = <_MovedConstant>
 attribute archivey.ArchiveFormat.GZ = ArchiveFormat(...)
-attribute archivey.ArchiveFormat.ISO = <_MovedConstant>
-attribute archivey.ArchiveFormat.LHA = <_MovedConstant>
-attribute archivey.ArchiveFormat.LZ4 = <_MovedConstant>
 attribute archivey.ArchiveFormat.LZIP = ArchiveFormat(...)
 attribute archivey.ArchiveFormat.LZMA_ALONE = ArchiveFormat(...)
-attribute archivey.ArchiveFormat.LZOP = <_MovedConstant>
-attribute archivey.ArchiveFormat.MAKESELF = <_MovedConstant>
-attribute archivey.ArchiveFormat.MOZLZ4 = <_MovedConstant>
-attribute archivey.ArchiveFormat.PBZX = <_MovedConstant>
-attribute archivey.ArchiveFormat.PKG = <_MovedConstant>
 attribute archivey.ArchiveFormat.RAR = ArchiveFormat(...)
-attribute archivey.ArchiveFormat.RPM = <_MovedConstant>
 attribute archivey.ArchiveFormat.SEVEN_Z = ArchiveFormat(...)
-attribute archivey.ArchiveFormat.SNAPPY = <_MovedConstant>
-attribute archivey.ArchiveFormat.SQUASHFS = <_MovedConstant>
 attribute archivey.ArchiveFormat.TAR = ArchiveFormat(...)
 attribute archivey.ArchiveFormat.TAR_BZ2 = ArchiveFormat(...)
 attribute archivey.ArchiveFormat.TAR_GZ = ArchiveFormat(...)
-attribute archivey.ArchiveFormat.TAR_LZ4 = <_MovedConstant>
 attribute archivey.ArchiveFormat.TAR_XZ = ArchiveFormat(...)
 attribute archivey.ArchiveFormat.TAR_ZST = ArchiveFormat(...)
 attribute archivey.ArchiveFormat.UNKNOWN = ArchiveFormat(...)
 attribute archivey.ArchiveFormat.UU = ArchiveFormat(...)
-attribute archivey.ArchiveFormat.XAR = <_MovedConstant>
 attribute archivey.ArchiveFormat.XZ = ArchiveFormat(...)
-attribute archivey.ArchiveFormat.Z = <_MovedConstant>
 attribute archivey.ArchiveFormat.ZIP = ArchiveFormat(...)
 attribute archivey.ArchiveFormat.ZLIB = ArchiveFormat(...)
 attribute archivey.ArchiveFormat.ZST = ArchiveFormat(...)
@@ -179,19 +157,6 @@ value archivey.ContainerFormat.SEVEN_Z = '7z'
 value archivey.ContainerFormat.DIRECTORY = 'directory'
 value archivey.ContainerFormat.RAW_STREAM = 'raw_stream'
 value archivey.ContainerFormat.UNKNOWN = 'unknown'
-attribute archivey.ContainerFormat.AR = <_MovedConstant>
-attribute archivey.ContainerFormat.ARJ = <_MovedConstant>
-attribute archivey.ContainerFormat.CAB = <_MovedConstant>
-attribute archivey.ContainerFormat.CPIO = <_MovedConstant>
-attribute archivey.ContainerFormat.DEB = <_MovedConstant>
-attribute archivey.ContainerFormat.DMG = <_MovedConstant>
-attribute archivey.ContainerFormat.ISO = <_MovedConstant>
-attribute archivey.ContainerFormat.LHA = <_MovedConstant>
-attribute archivey.ContainerFormat.MAKESELF = <_MovedConstant>
-attribute archivey.ContainerFormat.PKG = <_MovedConstant>
-attribute archivey.ContainerFormat.RPM = <_MovedConstant>
-attribute archivey.ContainerFormat.SQUASHFS = <_MovedConstant>
-attribute archivey.ContainerFormat.XAR = <_MovedConstant>
 property archivey.ContainerFormat.name: str
 property archivey.ContainerFormat.value: str
 class archivey.CorruptionError(ReadError)
@@ -284,7 +249,7 @@ init archivey.FormatDetectionError(message: str, *, source_format: ArchiveFormat
 field archivey.FormatDetectionError.report: ExtractionReport | None
 field archivey.FormatDetectionError.unavailable_tiers: tuple[TierSkip, ...]
 class archivey.FormatPolicy()
-init archivey.FormatPolicy(*, only: Iterable[ContainerFormat | StreamFormat] | None = None, exclude: Iterable[ContainerFormat | StreamFormat | CompressionAlgorithm] = (), providers: Iterable[str] | None = None, replace: Mapping[ContainerFormat, type[IndexedFormatHandler]] | None = None, exclude_libraries: Iterable[OptionalLibrary | str] = (), only_libraries: Iterable[OptionalLibrary | str] | None = None, plugins: bool | None = None) -> None
+init archivey.FormatPolicy(*, only: Iterable[ContainerFormat | StreamFormat] | None = None, exclude: Iterable[ContainerFormat | StreamFormat | CompressionAlgorithm] = (), providers: Iterable[str] | None = None, replace: Mapping[ContainerFormat, type[IndexedFormatHandler]] | None = None, exclude_libraries: Iterable[OptionalLibrary | str] = (), only_libraries: Iterable[OptionalLibrary | str] | None = None) -> None
 field archivey.FormatPolicy.exclude: frozenset[ContainerFormat | StreamFormat | CompressionAlgorithm]
 field archivey.FormatPolicy.exclude_libraries: frozenset[OptionalLibrary]
 field archivey.FormatPolicy.only: frozenset[ContainerFormat | StreamFormat] | None
@@ -294,7 +259,6 @@ field archivey.FormatPolicy.replace: Mapping[ContainerFormat, type[IndexedFormat
 attribute archivey.FormatPolicy.COMMON = FormatPolicy(...)
 method archivey.FormatPolicy.allows(self, fmt: ArchiveFormat) -> bool
 method archivey.FormatPolicy.allows_library(self, module: OptionalLibrary | str) -> bool
-property archivey.FormatPolicy.plugins: bool
 class archivey.ForwardArchiveReader(ABC)
 property archivey.ForwardArchiveReader.backends_used: tuple[BackendUse, ...]
 method archivey.ForwardArchiveReader.close(self) -> None
@@ -342,14 +306,6 @@ value archivey.StreamFormat.LZMA_ALONE = 'lzma'
 value archivey.StreamFormat.ZLIB = 'zz'
 value archivey.StreamFormat.UU = 'uu'
 value archivey.StreamFormat.BASE64 = 'b64'
-attribute archivey.StreamFormat.BROTLI = <_MovedConstant>
-attribute archivey.StreamFormat.BZIP3 = <_MovedConstant>
-attribute archivey.StreamFormat.LZ4 = <_MovedConstant>
-attribute archivey.StreamFormat.LZOP = <_MovedConstant>
-attribute archivey.StreamFormat.MOZLZ4 = <_MovedConstant>
-attribute archivey.StreamFormat.PBZX = <_MovedConstant>
-attribute archivey.StreamFormat.SNAPPY = <_MovedConstant>
-attribute archivey.StreamFormat.UNIX_COMPRESS = <_MovedConstant>
 property archivey.StreamFormat.name: str
 property archivey.StreamFormat.value: str
 class archivey.TruncatedError(CorruptionError)
@@ -406,23 +362,6 @@ value archivey.types.CompressionAlgorithm.BCJ2 = 'bcj2'
 value archivey.types.CompressionAlgorithm.DELTA = 'delta'
 value archivey.types.CompressionAlgorithm.RAR = 'rar'
 value archivey.types.CompressionAlgorithm.UNKNOWN = 'unknown'
-attribute archivey.types.CompressionAlgorithm.ADC = <_MovedConstant>
-attribute archivey.types.CompressionAlgorithm.ARJ_FAST = <_MovedConstant>
-attribute archivey.types.CompressionAlgorithm.BROTLI = <_MovedConstant>
-attribute archivey.types.CompressionAlgorithm.BZIP3 = <_MovedConstant>
-attribute archivey.types.CompressionAlgorithm.DCL_IMPLODE = <_MovedConstant>
-attribute archivey.types.CompressionAlgorithm.IMPLODE = <_MovedConstant>
-attribute archivey.types.CompressionAlgorithm.LZ4 = <_MovedConstant>
-attribute archivey.types.CompressionAlgorithm.LZFSE = <_MovedConstant>
-attribute archivey.types.CompressionAlgorithm.LZH = <_MovedConstant>
-attribute archivey.types.CompressionAlgorithm.LZO = <_MovedConstant>
-attribute archivey.types.CompressionAlgorithm.LZVN = <_MovedConstant>
-attribute archivey.types.CompressionAlgorithm.LZW = <_MovedConstant>
-attribute archivey.types.CompressionAlgorithm.LZX = <_MovedConstant>
-attribute archivey.types.CompressionAlgorithm.QUANTUM = <_MovedConstant>
-attribute archivey.types.CompressionAlgorithm.REDUCE = <_MovedConstant>
-attribute archivey.types.CompressionAlgorithm.SHRINK = <_MovedConstant>
-attribute archivey.types.CompressionAlgorithm.SNAPPY = <_MovedConstant>
 property archivey.types.CompressionAlgorithm.name: str
 property archivey.types.CompressionAlgorithm.value: str
 class archivey.types.CompressionMethod()
