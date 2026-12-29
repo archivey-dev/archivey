@@ -2705,8 +2705,11 @@ _ONE_TIME_CASES = [
 @pytest.mark.parametrize("level", ["off", "before_damage", "all"])
 @pytest.mark.parametrize("size", [1000, 1 << 20])
 @pytest.mark.parametrize("case", _ONE_TIME_CASES)
+@pytest.mark.parametrize(
+    "error_type", [CorruptionError, StreamChecksumError, TruncatedError]
+)
 def test_a_corruption_error_of_the_callers_source_is_raised_once(
-    case: str, size: int, level: Any
+    error_type: type[CorruptionError], case: str, size: int, level: Any
 ) -> None:
     """A caller's own object may raise any type. A ``CorruptionError`` from it says
     nothing about the member, so the next read goes on, as after an ``OSError``."""
@@ -2720,7 +2723,7 @@ def test_a_corruption_error_of_the_callers_source_is_raised_once(
             member = max(archive.members(), key=lambda m: m.size or 0)
             data = archive.read(member)
             with archive.open(member) as stream:
-                error = CorruptionError("the caller's object")
+                error = error_type("the caller's object")
                 source.error, source.skip = error, skip
                 got, raised = b"", []
                 while len(raised) < 3:

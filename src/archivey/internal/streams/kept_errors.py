@@ -53,9 +53,11 @@ _E = TypeVar("_E", bound=BaseException)
 def is_failed_check(exc: BaseException) -> bool:
     """Whether ``exc`` says that a checksum over the bytes a stream decoded so far
     failed. An ``EncryptionError`` for a password that may be wrong has the failed check
-    as its cause."""
-    return isinstance(exc, StreamChecksumError) or isinstance(
-        exc.__cause__, StreamChecksumError
+    as its cause. A :class:`StreamChecksumError` that the caller's own source raised is
+    no such check: it says nothing about those bytes."""
+    return any(
+        isinstance(error, StreamChecksumError) and not from_source_read(error)
+        for error in (exc, exc.__cause__)
     )
 
 

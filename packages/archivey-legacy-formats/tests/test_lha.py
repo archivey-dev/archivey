@@ -32,6 +32,7 @@ from archivey import (
 )
 from archivey.config import ArchiveyConfig, FormatPolicy
 from archivey.cost import ListingCost
+from archivey.exceptions import StreamChecksumError
 from archivey.formats import ReaderContext
 from archivey.internal import hint_checks
 from archivey.internal.sfx import PeekSource
@@ -447,9 +448,12 @@ def test_damage_after_a_macbinary_fork_leaves_its_bytes_to_the_level(
         reader.read("hello.txt")
 
 
+@pytest.mark.parametrize(
+    "error", [CorruptionError, StreamChecksumError, TruncatedError]
+)
 @pytest.mark.parametrize("level", ["before_damage", "all"])
 def test_a_source_s_own_corruption_error_after_a_macbinary_fork_is_raised(
-    level: str,
+    level: str, error: type[CorruptionError]
 ) -> None:
     """The source fails once, with the type that damage has too. The error is not
     swallowed by a retry that works, and it is no damage: the next read goes on."""
@@ -465,7 +469,7 @@ def test_a_source_s_own_corruption_error_after_a_macbinary_fork_is_raised(
         def read(self, n: int | None = -1, /) -> bytes:
             if self.armed and self.tell() >= fork_end:
                 self.armed = False
-                raise CorruptionError("the source's own")
+                raise error("the source's own")
             return super().read(n)
 
         def readinto(self, buffer: Any, /) -> int:

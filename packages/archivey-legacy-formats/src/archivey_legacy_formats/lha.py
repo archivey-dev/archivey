@@ -1136,11 +1136,7 @@ class _MacBinaryStream(WrapperStream):
             # The last byte of the fork: the other fork is decoded and the CRC checked
             # before the fork's last bytes are returned, or, when the caller wants them
             # whatever the check says, by the read after them.
-            try:
-                self._finish()
-            except StreamChecksumError:
-                self._last = b""
-                raise
+            self._finish()
         cut = len(self._last) if n < 0 else n
         data, self._last = self._last[:cut], self._last[cut:]
         return data
@@ -1149,6 +1145,9 @@ class _MacBinaryStream(WrapperStream):
         if not self._drop():
             raise TruncatedError("the LHA member ends inside its MacBinary wrapper")
         if int.from_bytes(self._crc.digest(), "big") != self._expected:
+            # Dropped here, and not for the type of an error above: the source's own
+            # error can have the same type, and the read after it returns these bytes.
+            self._last = b""
             raise StreamChecksumError(
                 "Digest mismatch for 'crc16': stored value does not match the "
                 "decompressed content."
