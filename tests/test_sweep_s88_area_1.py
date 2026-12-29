@@ -20,6 +20,10 @@ import pytest
 import archivey
 from archivey.exceptions import CorruptionError
 from tests import arj_util, lha_util
+from tests.conftest import requires
+
+# Both formats are in the legacy-formats package; the core-only leg has none of it.
+pytestmark = requires("archivey_legacy_formats")
 
 _NOT_RAISED = pytest.fail.Exception
 _END = b"\x60\xea\0\0"
