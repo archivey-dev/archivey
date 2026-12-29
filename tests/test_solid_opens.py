@@ -164,3 +164,16 @@ def test_an_interrupt_after_an_open_was_settled_reaches_the_caller(
             with pytest.raises(KeyboardInterrupt):
                 reader.open("b.txt")
         assert len(reader.read("b.txt")) == 50
+
+
+def test_settling_one_open_twice_leaves_another_open_of_the_member() -> None:
+    opens, _ = _opens()
+    # Two opens at once of one member have equal runs, each its own object.
+    first, other = (SolidRun("k", offset=100, size=50) for _ in range(2))
+    opens.note(_member(), first)
+    opens.note(_member(), other)
+    opens.settle(first, decoded=False)
+    opens.settle(first, decoded=False)
+    assert opens.starts("k", 100) == {0}
+    opens.settle(other, decoded=True)
+    assert opens.starts("k", 100) == set()

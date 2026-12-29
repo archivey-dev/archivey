@@ -60,7 +60,10 @@ from archivey.internal.streams import (
     readahead,
     verify,
 )
-from archivey.internal.streams.callers_source import mark_source_callback
+from archivey.internal.streams.callers_source import (
+    mark_source_callback,
+    mark_source_read,
+)
 from archivey.internal.streams.codecs import zlib_codec
 from archivey.internal.streams.codecs.deflate_decoder import GzipDecompressorStream
 from archivey.internal.streams.codecs.framed_decoder import FramedDecoder
@@ -3678,6 +3681,12 @@ def _damaged_blocks(error: Exception) -> tuple[BinaryIO, bytes]:
     return blocks.BlockStream(len(data), 100, read_block), data
 
 
+def _failed_source_read() -> OSError:
+    error = OSError("the source")
+    mark_source_read(error)
+    return error
+
+
 @pytest.mark.parametrize("size", [30, 100, 450, 1000, 5000])
 def test_a_sized_read_returns_the_blocks_before_a_damaged_one(size: int) -> None:
     stream, data = _damaged_blocks(CorruptionError("block 5"))
@@ -3701,7 +3710,14 @@ def test_a_whole_read_of_blocks_raises_at_a_damaged_one() -> None:
 
 
 @pytest.mark.parametrize(
-    "error", [ArchiveyUsageError("no"), MemoryError(), BlockingIOError()], ids=repr
+    "error",
+    [
+        ArchiveyUsageError("no"),
+        MemoryError(),
+        BlockingIOError(),
+        _failed_source_read(),
+    ],
+    ids=repr,
 )
 def test_a_sized_read_of_blocks_tells_an_error_that_is_not_damage_at_once(
     error: Exception,

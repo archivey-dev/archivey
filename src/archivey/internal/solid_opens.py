@@ -235,9 +235,11 @@ class SolidOpens:
         """
         with self._lock:
             entries = self._inflight.get(run.key, [])
-            if run not in entries:
+            # By identity: another open of the same member has an equal run.
+            at = next((i for i, entry in enumerate(entries) if entry is run), None)
+            if at is None:
                 return
-            entries.remove(run)
+            del entries[at]
             if not entries:
                 del self._inflight[run.key]
             if decoded:

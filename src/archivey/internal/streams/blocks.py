@@ -116,7 +116,10 @@ class BlockStream(ReadOnlyIOStream):
         # The position moves once every block is in, so an error leaves the read where
         # it started. A sized read returns the blocks before a damaged one, and the next
         # read decodes that one again and raises: a reader in chunks gets the same bytes
-        # whatever its chunk size. A failed read of the source is told at once.
+        # whatever its chunk size. Only a verdict on a block's data waits like that. An
+        # error that says nothing about the data is raised at once: a failed read of the
+        # source, a ``MemoryError``, a source with nothing ready (``BlockingIOError``)
+        # or a usage error.
         whole = n < 0
         if whole or n > remaining:
             n = remaining
