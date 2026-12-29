@@ -60,10 +60,10 @@ today, and no gate enforces them. Other documents call them the VISION bands.
 
 - **Reading and decompressing** large members (ZIP, TAR, gzip): at most **1.3×** the
   time of the standard library, and up to about **2×** where a safety or correctness
-  feature explains it, such as extraction with its path and symlink checks. ZIP and TAR
-  `read_all` measure above 2× here, but the corpus compresses about 250:1, so that gap
-  is cost per member rather than decompression, and the target's own case is barely
-  exercised. The nightly also reports ZIP extraction above 2× on its runner. The
+  feature explains it, such as extraction with its path and symlink checks. TAR
+  `read_all` measures above 2× here, but that corpus is not compressed, so the gap is
+  cost per member, and the target's own case is barely exercised. ZIP `read_all` meets
+  the target since 0.8.0 and ZIP extraction is under 2× on the release runner. The
   measurement host below gives no reliable ratio for extraction, because the `zipfile`
   time swings too much there.
 - **Opening and listing:** at most **2 to 3×** `zipfile` and `tarfile`, and about equal
@@ -80,16 +80,45 @@ headers. So the gate on every pull request counts bytes decompressed and seeks, 
 fails an implementation that decodes a solid block twice, even when a small test corpus
 would hide it in the timings.
 
-## Release figures for 0.7.0, 0.6.2, 0.6.1, 0.6.0, 0.5.1, 0.5.0, 0.4.1, 0.4.0, 0.3.0 and 0.2.1
+## Release figures for 0.8.0, 0.7.0, 0.6.2, 0.6.1, 0.6.0, 0.5.1, 0.5.0, 0.4.1, 0.4.0, 0.3.0 and 0.2.1
 
-The figures quoted in the CHANGELOG entries for 0.7.0, 0.6.2, 0.6.1, 0.6.0, 0.5.1, 0.5.0,
-0.4.1, 0.4.0, 0.3.0 and 0.2.1. Each comes from a `benchmark-compare.yml` dispatch on a GitHub
-`ubuntu-24.04` runner (4 vCPUs, Python 3.11): the harness's
+The figures quoted in the CHANGELOG entries for 0.8.0, 0.7.0, 0.6.2, 0.6.1, 0.6.0,
+0.5.1, 0.5.0, 0.4.1, 0.4.0, 0.3.0 and 0.2.1. Each comes from a `benchmark-compare.yml`
+dispatch on a GitHub `ubuntu-24.04` runner (4 vCPUs, Python 3.11): the harness's
 `--mode full --scale realistic --warmup` for each tree, alternating three rounds per
 side. A cell is the fastest of the three rounds, for archivey and for its peer
 separately; ratio is archivey ÷ peer. The rows forcing an accelerator on are left out,
 because the default does not use one at this corpus size. The rows are the same cases as
 in [0.2.0 release figures](#020-release-figures-2026-10-21).
+
+### 0.8.0 against 0.7.0 (2026-12-29)
+
+Run 52618030441, `main` at `783ccf8e` as the candidate and the `v0.7.0` tag as the
+baseline, fastest of three runs each:
+
+| Case | archivey 0.7.0 | ratio 0.7.0 | archivey 0.8.0 | ratio 0.8.0 |
+| --- | ---: | ---: | ---: | ---: |
+| `gzip_read_all` | 39.8 ms | 1.07× | 38.7 ms | 1.06× |
+| `tar_read_all` | 9.9 ms | 3.38× | 8.2 ms | 2.95× |
+| `tarbz2_read_all_accel_off` | 240.4 ms | 1.11× | 242.1 ms | 1.12× |
+| `targz_read_all_accel_off` | 23.6 ms | 2.07× | 26.8 ms | 2.37× |
+| `zip_extract` | 46.7 ms | 2.85× | 28.1 ms | 1.72× |
+| `zip_read_all` | 23.9 ms | 2.47× | 11.6 ms | 1.21× |
+| `rar_many_open_list` | 32.8 ms | 2.35× | 33.1 ms | 2.39× |
+| `rar_nonsolid_open_list` | 9.4 ms | 2.63× | 9.4 ms | 2.65× |
+| `rar_open_list` | 1.6 ms | 12.46× | 1.3 ms | 10.48× |
+| `sevenzip_many_open_list` | 135.4 ms | 1.63× | 136.5 ms | 1.62× |
+| `sevenzip_nonsolid_open_list` | 21.2 ms | 1.66× | 21.5 ms | 1.68× |
+| `sevenzip_open_list` | 2.2 ms | 3.39× | 1.9 ms | 2.91× |
+| `tar_open_list` | 4.1 ms | 3.14× | 3.9 ms | 3.02× |
+| `zip_open_list` | 1.9 ms | 11.58× | 1.2 ms | 7.02× |
+
+The comparison flagged seven cases faster and none slower. Six are in the table:
+reading, listing and extracting a ZIP, reading a TAR, and listing the small RAR and the
+small 7z. The seventh, `zip_read_all_accel_off`, reads the same ZIP.
+`targz_read_all_accel_off` takes 14% longer (3.2 ms), just under the flag's 15%, because
+archivey now keeps a restart point at the start of each file. Every other time in the
+table moved by -5 to +2%.
 
 ### 0.7.0 against 0.6.2 (2026-12-26)
 
