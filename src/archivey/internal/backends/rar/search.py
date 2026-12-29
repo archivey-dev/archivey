@@ -7,8 +7,8 @@ The shared search driver (:mod:`archivey.internal.salvage`) asks a format for a
 - :class:`Rar3Finder` finds a RAR 1.5-4 ``FILE`` or ``SUB`` header (and ``MAIN`` at a
   lost start) that passes its CRC16.
 
-Before a CRC is hashed, each finder checks only what the walks in
-:mod:`.rar3` and :mod:`.rar5` would also reject: the RAR5 header-size
+Besides the CRC, each finder checks only what the walks in :mod:`.rar3` and
+:mod:`.rar5` would also reject: the RAR5 header-size
 vint is 1 to ``RAR5_HEADER_SIZE_VINT_MAX_BYTES`` (3) bytes for both, as the RAR5
 technical note and ``unrar`` 7 require. Neither puts a condition on the header flags or
 on a field value the walk lists (method, dictionary size, host OS), because a filter
@@ -20,7 +20,9 @@ A RAR5 header can be 2 MiB long. Hashing such a candidate at each byte would mak
 work grow with what crafted bytes declare, not with the input, so the CRC of a
 candidate longer than :data:`_DIRECT_CRC_MAX` comes from prefix CRCs of the window
 (:class:`_WindowCrc`): each byte of a window is hashed once for the prefixes, and a
-candidate costs at most two short hashes and a few table lookups.
+candidate costs at most two short hashes and a few table lookups. A RAR5 candidate of
+at most 127 bytes is hashed before its fields are parsed: nearly all fail there, and the
+hash is the cheaper check.
 
 :func:`is_rar5_qo_copy` tells a FILE header copy in a quick-open service header's
 data from a member's header: the copy passes its CRC, but its data is not after it.
