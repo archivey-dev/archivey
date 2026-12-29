@@ -41,6 +41,7 @@ from archivey.internal.backends.zip.pipe_reader import _FROM_INDEX, _sizes_agree
 from archivey.internal.bomb_tracker import AlwaysStopResourceLimitError
 from archivey.types import CompressionAlgorithm, Verification
 from tests.conftest import requires
+from tests.memory_util import traced_peak
 from tests.streams_util import NonSeekableBytesIO
 from tests.zip_aes_fixture import build_aes_zip
 from tests.zip_descriptors import with_data_descriptor, without_descriptor_signatures
@@ -832,6 +833,22 @@ def test_local_extra_fields_are_not_kept() -> None:
         pass  # no index
     finally:
         tracemalloc.stop()
+
+
+def test_a_member_nobody_reads_is_not_held() -> None:
+    """It is decoded to find where it ends, and none of it is kept."""
+    size = 8 << 20
+    whole = io.BytesIO()
+    with zipfile.ZipFile(whole, "w", zipfile.ZIP_DEFLATED, compresslevel=1) as zf:
+        zf.writestr("big", random.Random(1).randbytes(size))
+    data = with_data_descriptor(whole.getvalue())
+
+    def list_names() -> None:
+        with _open_pipe(data) as archive:
+            assert [m.name for m, _ in archive.stream_members()] == ["big"]
+
+    # The source keeps ``data`` itself, outside the measured window.
+    assert traced_peak(list_names) < size // 2
 
 
 def test_a_local_name_a_unicode_path_field_replaces_is_counted() -> None:
