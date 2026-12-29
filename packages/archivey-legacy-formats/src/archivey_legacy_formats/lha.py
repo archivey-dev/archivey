@@ -236,7 +236,8 @@ def _stored_target_size(
 ) -> int | None:
     """The length in bytes of a symlink's target as stored in ``name|target``.
 
-    ``raw`` decoded to a text with ``bars`` bars, ``target`` is what follows the first.
+    ``raw`` decoded to a text with ``bars`` bars, ``target`` is what follows the first,
+    as decoded.
     When every ``0x7C`` in ``raw`` decoded as a bar, the first one is the separator and
     the target is the bytes after it. Otherwise a ``0x7C`` is the second byte of a
     character (cp932 ``83 7C``), and the target is as long as its text encodes to in
@@ -776,8 +777,8 @@ class LhaReader(_Headers, IndexedReader[_Location]):
             directory = header.directory.replace(b"\xff", b"/").rstrip(b"/")
             raw = directory + b"/" + raw if raw else directory
         raw = raw.replace(b"\xff", b"/")
-        name, name_encoding = context.decode_name_and_encoding(raw)
-        name = name.replace("\\", "/")
+        decoded, name_encoding = context.decode_name_and_encoding(raw)
+        name = decoded.replace("\\", "/")
         method = header.method
         mode = header.mode
         if header.os_id == _OS_OS9_68K and mode is not None:
@@ -799,12 +800,14 @@ class LhaReader(_Headers, IndexedReader[_Location]):
             if not bar:
                 link_target = None
             else:
+                # Measured on the text as decoded: a stored ``\`` is one byte that
+                # the name above presents as ``/``.
+                stored_target_size = _stored_target_size(
+                    raw, bars, decoded.partition("|")[2], name_encoding
+                )
                 # The codec covers name and target together. A name whose bytes up
                 # to the first 0x7C are valid UTF-8 and read the same alone owes it
                 # nothing: only the target needed the fallback.
-                stored_target_size = _stored_target_size(
-                    raw, bars, link_target, name_encoding
-                )
                 try:
                     alone = raw.split(b"|", 1)[0].decode("utf-8").replace("\\", "/")
                 except UnicodeDecodeError:

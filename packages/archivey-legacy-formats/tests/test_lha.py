@@ -761,6 +761,18 @@ def test_a_cp932_symlink_target_is_counted_in_stored_bytes() -> None:
     assert (got.name, got.link_target, got.size) == ("ポ", "ポ", 2)
 
 
+def test_a_cp932_symlink_target_with_a_backslash_is_counted_in_stored_bytes() -> None:
+    # The target's 5C is presented as "/", and still one stored byte: 83 7C 5C 78.
+    stored = "ポ|ポ\\x".encode("cp932")
+    assert stored == b"\x83\x7c\x7c\x83\x7c\x5c\x78"
+    member = Member(stored, method="-lhd-", level=2, mode=0o120777)
+    with _open(
+        archive([member]), config=archivey.ArchiveyConfig(fallback_encoding="cp932")
+    ) as reader:
+        (got,) = reader.members()
+    assert (got.link_target, got.size) == ("ポ/x", 4)
+
+
 def test_a_dos_name_uses_backslashes() -> None:
     member = Member(b"dir\\file", b"x", method="-lh0-", level=0)
     with _open(archive([member])) as reader:
