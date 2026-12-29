@@ -151,6 +151,10 @@ line. How to write the entry: see
   (encrypted). This needs archivey and `archivey-package-formats` from this release.
 - Opening an archive is faster, which shows with many small ones: about 0.45 ms instead
   of 0.8 for a ZIP, and 1.3 ms instead of 1.7 for a `.tar.gz`.
+- Encrypted RAR archives in the older format (RAR 2.9 to 4) open faster: deriving a key
+  from a password of up to 28 characters takes about 0.03 s instead of 0.07. In some
+  programs it took over a second, depending on how deep in the call stack they opened
+  the archive.
 
 ## [0.7.0] - 2026-12-26
 
