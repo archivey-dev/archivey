@@ -161,18 +161,22 @@ def cut_between(request: pytest.FixtureRequest, tmp_path: Path) -> Path:
 
 @pytest.mark.parametrize("listed_before", [False, True])
 @pytest.mark.parametrize("dry_run", [False, True])
+@pytest.mark.parametrize("members", [None, ["a"]])
 def test_an_archive_with_no_end_marker_leaves_nothing(
     cut_between: Path,
     dest: Path,
     unchanged: Callable[[], None],
     listed_before: bool,
     dry_run: bool,
+    members: list[str] | None,
 ) -> None:
     with archivey.open_archive(cut_between) as reader:
         if listed_before:
             assert [m.name for m in reader.members()] == ["a"]
         with pytest.raises(TruncatedError, match="end-of-archive marker") as caught:
-            reader.extract_all(dest, on_problem="discard", dry_run=dry_run)
+            reader.extract_all(
+                dest, members=members, on_problem="discard", dry_run=dry_run
+            )
     assert caught.value.archive_name == str(cut_between)
     unchanged()
 
@@ -201,12 +205,14 @@ def test_ignoring_the_missing_end_marker_accepts_the_archive(
     assert _tree(dest) == {"a": b"x" * 512}
 
 
-@pytest.mark.parametrize("on_problem", ["stop", "finish", "continue", "keep_partial"])
+@pytest.mark.parametrize(
+    "on_problem", [p for p in OnProblem if p is not OnProblem.DISCARD]
+)
 def test_the_other_values_accept_an_archive_with_no_end_marker(
-    cut_between: Path, dest: Path, on_problem: str
+    cut_between: Path, dest: Path, on_problem: OnProblem
 ) -> None:
     with archivey.open_archive(cut_between) as reader:
-        report = reader.extract_all(dest, on_problem=on_problem)  # type: ignore[arg-type]
+        report = reader.extract_all(dest, on_problem=on_problem)
     assert report.ok
     assert _tree(dest) == {"a": b"x" * 512}
 

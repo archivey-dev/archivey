@@ -140,9 +140,10 @@ and when your own callback raises.
 
 A TAR cut exactly between two members looks like a shorter TAR with its end marker missing.
 `"discard"` raises `TruncatedError` for it, and for any other archive reported as
-`ARCHIVE_EOF_MARKER_MISSING`. The other values extract what is there and return normally. A few
-programs write whole TARs without that marker. To accept those, [ignore the
-code](errors-and-diagnostics.md#damaged-or-possibly-incomplete) when you open the archive.
+`ARCHIVE_EOF_MARKER_MISSING`, also when `members` picks only some of the members. The other values
+extract what is there and return normally. A few programs write whole TARs without that marker. To
+accept those, [ignore the code](errors-and-diagnostics.md#damaged-or-possibly-incomplete) when you
+open the archive.
 
 The destination must be missing or an empty folder. If it holds
 anything, the call raises `ExtractionError` before it writes, so your own files are never at risk.
