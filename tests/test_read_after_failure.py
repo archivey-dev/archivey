@@ -38,6 +38,7 @@ from archivey.exceptions import (
     TruncatedError,
 )
 from archivey.internal import (
+    base_reader,
     bomb_tracker,
     caller_stop,
     diagnostics_collector,
@@ -2640,3 +2641,144 @@ def test_an_interrupt_while_a_member_opens_closes_what_the_open_made(
                     left_open.append(line)
     assert interrupts > 5, "no interrupt landed between the open and the handle"
     assert not left_open, left_open
+
+
+def _landed_on(e: BaseException, module: ModuleType) -> str:
+    """The text of the line of ``module`` that the interrupt ``e`` landed on."""
+    path, text = module.__file__, ""
+    assert path is not None
+    tb = e.__traceback__
+    while tb is not None:
+        if tb.tb_frame.f_code.co_filename == path:
+            text = linecache.getline(path, tb.tb_lineno).strip()
+        tb = tb.tb_next
+    return text
+
+
+#: Calls on a reader that run its own steps inside a scope of its diagnostics: a
+#: listing, a one-step read of a small member by name, and such reads in a pass.
+_READER_SCOPE_CALLS: dict[str, Callable[[Any], object]] = {
+    "listing": lambda reader: reader.members(),
+    "read by name": lambda reader: reader.read("a.bin"),
+    "pass": lambda reader: [s.read() for _, s in reader.stream_members() if s],
+}
+
+
+@_in_its_own_thread
+@pytest.mark.parametrize("call", _READER_SCOPE_CALLS)
+def test_an_interrupt_in_a_step_of_the_reader_leaves_no_scope_behind(call: str) -> None:
+    """A step of the listing and a one-step read of a small member run inside a scope
+    of the reader's diagnostics, and the listing step also marks the reader as
+    listing and counts what it decodes toward the listing's cap. Each of these went
+    on before the ``try`` that takes it off, and came off by one bare call. An
+    interrupt in between left it for good. With the small member's scope on the
+    stack, every later ``close()`` of a member stream and every pass was refused as
+    made from a callback inside a call. With the mark set, every later listing and
+    open was refused as a reader re-entered from a callback.
+
+    A ``try:`` line is passed over. CPython compiles it to an instruction that no
+    handler covers, also inside another ``try``, so a trace function can raise there
+    and skip the outer ``finally``. A signal cannot: no check runs on that
+    instruction."""
+    raw = _layer_zip()
+    wrong: list[str] = []
+    interrupts = 0
+    for line in range(1, 100_000):
+        with open_archive(io.BytesIO(raw), config=_NO_ACCELERATOR) as reader:
+            where = ""
+            with _interrupt_in(base_reader, line) as ran:
+                try:
+                    _READER_SCOPE_CALLS[call](reader)
+                except _Interrupt as e:
+                    where = _landed_on(e, base_reader)
+            if ran[0] < line:
+                break
+            if not where or where == "try:":
+                continue
+            interrupts += 1
+            impl = cast("Any", reader)
+            if impl._diagnostics_collector.scope_stack():
+                wrong.append(f"{where!r}: a scope is left on the stack")
+                # So the next line starts clean: the stack belongs to the thread.
+                impl._diagnostics_collector.scope_stack().clear()
+            if impl._walk_pulling:
+                wrong.append(f"{where!r}: the reader is left marked as listing")
+            decode = impl._listing_decode
+            if decode is not None and decode._active():
+                wrong.append(f"{where!r}: the listing's decode count is left on")
+    assert interrupts > 20, "the call never ran the module"
+    assert not wrong, wrong
+
+
+@_in_its_own_thread
+def test_an_interrupt_in_a_one_step_read_leaves_close_and_passes_working() -> None:
+    """What the caller sees of a scope left behind (the test above): after an
+    interrupt on any line of a one-step read of a small member, a member stream of
+    the same reader still closes, and a pass still runs. Lines that keep the token
+    of the interrupted call itself are not judged here: the reader then refuses
+    the next call as made from inside the first, which names the cause."""
+    raw = _layer_zip()
+    refused: list[str] = []
+    interrupts = 0
+    for line in range(1, 100_000):
+        with open_archive(io.BytesIO(raw), config=_NO_ACCELERATOR) as reader:
+            where = ""
+            with _interrupt_in(base_reader, line) as ran:
+                try:
+                    reader.read("a.bin")
+                except _Interrupt as e:
+                    where = _landed_on(e, base_reader)
+            if ran[0] < line:
+                break
+            if not where or where == "try:":
+                continue
+            interrupts += 1
+            try:
+                stream = reader.open("b.bin")
+                assert stream.read(5) == _LAYER_DATA[:5]
+                stream.close()
+                names = [member.name for member, _ in reader.stream_members()]
+                assert names == list(_LAYER_MEMBERS)
+            except ArchiveyUsageError as e:
+                if "from a callback that runs inside a call" in str(e):
+                    refused.append(f"{where!r}: {e}")
+    assert interrupts > 20, "the read never ran the module"
+    assert not refused, refused
+
+
+@_in_its_own_thread
+def test_an_interrupt_as_a_listing_completes_keeps_the_listing() -> None:
+    """The listing is published, then the reader's state says so. An interrupt after
+    that store took the published list away and left the state: every later listing
+    and open then failed an assertion. After an interrupt on any line of a listing,
+    the next one returns the members, or raises ``ArchiveyUsageError`` where the
+    interrupted call kept its token (the reader then names that call)."""
+    raw = _layer_zip()
+    wrong: list[str] = []
+    listed = 0
+    for line in range(1, 100_000):
+        with open_archive(io.BytesIO(raw), config=_NO_ACCELERATOR) as reader:
+            where = ""
+            with _interrupt_in(base_reader, line) as ran:
+                try:
+                    reader.members()
+                except _Interrupt as e:
+                    where = _landed_on(e, base_reader)
+            if ran[0] < line:
+                break
+            if not where or where == "try:":
+                continue
+            try:
+                names = [member.name for member in reader.members()]
+            except ArchiveyUsageError as e:
+                if "listing its members" in str(e):
+                    wrong.append(f"{where!r}: {e}")
+                continue
+            except BaseException as e:  # noqa: BLE001 - every other type is the fault
+                wrong.append(f"{where!r}: {type(e).__name__}: {e}")
+                continue
+            if names != list(_LAYER_MEMBERS):
+                wrong.append(f"{where!r}: listed {names}")
+            listed += 1
+    assert listed > 100, listed
+    assert not wrong, wrong

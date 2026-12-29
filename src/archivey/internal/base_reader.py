@@ -2311,11 +2311,20 @@ class BaseArchiveReader(ArchiveReader):
             if listing_decode is None:
                 yield
                 return
-            entered = listing_decode.enter()
+            # Read before the ``try``, and the count turned on inside it: an interrupt
+            # (Ctrl-C) between the two would leave the count on for this thread, and
+            # the caller's own reads would then count toward the listing's cap.
+            outer = listing_decode.entered_by
             try:
+                listing_decode.enter()
                 yield
             finally:
-                listing_decode.leave(entered)
+                try:
+                    listing_decode.leave(outer)
+                except BaseException:
+                    # An interrupt on the line above: once more.
+                    listing_decode.leave(outer)
+                    raise
 
     def _seek_handle_wrapper(self) -> Callable[[BinaryIO], BinaryIO] | None:
         """Return a ``SharedSource(wrap_handle=…)`` callback when measurement is on."""
@@ -3058,15 +3067,22 @@ class BaseArchiveReader(ArchiveReader):
                 "thread (e.g. from a diagnostic callback). Callbacks must not call "
                 "back into the reader that triggered them."
             )
-        self._walk_pulling = True
         # What the walk decodes from here to the end of the step counts toward the
         # listing's cap, and what it emits is the listing's; a caller's reads between
         # steps are neither.
         listing_decode = self._listing_decode
-        entered = listing_decode.enter() if listing_decode is not None else None
+        outer = listing_decode.entered_by if listing_decode is not None else None
+        scope = self._listing_scope
         scopes = self._diagnostics_collector.scope_stack()
-        scopes.append(self._listing_scope)
+        depth = len(scopes)
+        # The mark, the count and the scope go on inside the ``try`` that takes them
+        # off: an interrupt (Ctrl-C) between the two would leave them for good, and
+        # every later listing would be refused as a reader re-entered from a callback.
         try:
+            self._walk_pulling = True
+            if listing_decode is not None:
+                listing_decode.enter()
+            scopes.append(scope)
             if self._walk is None:
                 if listing_decode is not None:
                     listing_decode.start_pass()
@@ -3129,10 +3145,20 @@ class BaseArchiveReader(ArchiveReader):
                 raise closed from exc
             raise
         finally:
-            self._walk_pulling = False
-            leave_scope(scopes, self._listing_scope)
-            if listing_decode is not None:
-                listing_decode.leave(entered)
+            try:
+                self._walk_pulling = False
+                if len(scopes) > depth:
+                    leave_scope(scopes, scope, depth)
+                if listing_decode is not None:
+                    listing_decode.leave(outer)
+            except BaseException:
+                # An interrupt on a line above: each step is safe to run again.
+                self._walk_pulling = False
+                if len(scopes) > depth:
+                    leave_scope(scopes, scope, depth)
+                if listing_decode is not None:
+                    listing_decode.leave(outer)
+                raise
 
     def _pull_replayable(self, position: int) -> ArchiveMember | list[ArchiveMember]:
         """Advance a random-access walk to ``position``, replaying what a failed one did.
@@ -3716,8 +3742,11 @@ class BaseArchiveReader(ArchiveReader):
             # CONCURRENT waiter blocks on the CV with no owner left to notify it. We reset
             # the election state and re-raise so the interrupt still propagates unchanged.
             # The walk has already discarded itself, if it was the walk that failed.
-            self._materialized = None
-            self._state.fail_materialization()
+            # Not once the listing is complete: an interrupt after that store keeps
+            # the published list, which the state says is there.
+            if not self._state.materialized:
+                self._materialized = None
+                self._state.fail_materialization()
             raise
 
     def _published_within_limits(self) -> _Materialized | None:
@@ -4511,8 +4540,11 @@ class BaseArchiveReader(ArchiveReader):
             self._finalize_and_publish(error, child_scope=False)
             self._state.complete_materialization()
         except BaseException:
-            self._materialized = None
-            self._state.fail_materialization()
+            # Not once the listing is complete: an interrupt after that store keeps
+            # the published list, which the state says is there.
+            if not self._state.materialized:
+                self._materialized = None
+                self._state.fail_materialization()
             raise
 
     def _link_progressive_member(self, member: ArchiveMember) -> None:
@@ -5705,18 +5737,28 @@ class BaseArchiveReader(ArchiveReader):
         # a callback under the read is refused what it is refused under those.
         scope = self._small_member_scope
         stack = self._diagnostics_collector.scope_stack()
-        stack.append(scope)
         data: bytes | None = None
         failed: Exception | None = None
         in_open = False
+        # The push is inside the ``try``: an interrupt (Ctrl-C) that left the scope on
+        # the stack would make every later close of a member stream, and every pass,
+        # look like one made from a callback. This scope is never on the stack twice
+        # (a callback under the read cannot read from this reader), so leaving it
+        # when the push never ran, or a second time, takes nothing off.
         try:
-            data = self._small_member_data(member)
-        except SmallMemberOpenError as exc:
-            failed, in_open = exc.error, True
-        except Exception as exc:  # noqa: BLE001 - re-raised below, translated
-            failed = exc
-        finally:
+            try:
+                stack.append(scope)
+                data = self._small_member_data(member)
+            except SmallMemberOpenError as exc:
+                failed, in_open = exc.error, True
+            except Exception as exc:  # noqa: BLE001 - re-raised below, translated
+                failed = exc
+            finally:
+                leave_scope(stack, scope)
+        except BaseException:
+            # An interrupt on the line that calls ``leave_scope``: one more try.
             leave_scope(stack, scope)
+            raise
         if failed is not None and self._state.lifecycle is LifecycleState.OPEN:
             # The source failed, which is no doubt about the data: reading again could
             # hide it.

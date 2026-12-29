@@ -101,6 +101,31 @@ collection of the pass.
 of the same reader it raises, because that call may hold the shared handle. A stream the
 garbage collector frees inside such a call has its close queued until the call ends.
 
+**Interrupts.** An interrupt (Ctrl-C) can land between any two steps of a call. What a
+step of the reader puts on for its own length comes off on every way out: the mark that
+the reader is listing, the listing's count of decoded bytes, and the scope of a listing
+step or of a one-step read of a small member. Each goes on inside the `try` that takes
+it off, and taking it off is safe to do twice, so an interrupt in the cleanup is
+answered by one more try. A listing that was already published stays published when the
+interrupt lands after that store.
+
+Three things an interrupt can still leave, all of them a refusal or a late release and
+never wrong bytes:
+
+- **A token or a call claim that the interrupted call just took or was about to give
+  back.** A stream's call claim is a lock, and a call's token is the answer of a
+  function. The interrupt can land after the claim was taken and before the `try` that
+  gives it back, or as the call gives it back. No handler can then tell "this call
+  holds it" from "another thread took it since": a lock has no owner, and the answer of
+  a function reaches the caller's frame after the point where a signal is checked. The
+  stream or reader then refuses later calls as made from inside the first, a close of
+  that stream waits for a call that is over, and the archive is released when the
+  reader is collected. Open the archive again to go on.
+- **What a format's opener made before the interrupt.** The opener still owns it, and
+  nothing else knows it. It is released when the reader closes.
+- **A second interrupt inside the handler of the first.** Every handler is code that an
+  interrupt can stop, so a retry there only moves the window.
+
 **Locks.** Reader-state locks are taken in the order lifecycle and operation, member
 list, password, and none is held while a key is derived or a decoder works. No archivey
 lock at all is held while a caller's function runs, a stream's state lock and a shared
@@ -125,6 +150,12 @@ assume is in [`docs/adding-a-format.md`](../../docs/adding-a-format.md).
 - **A pass is exclusive in both modes** (maintainer, 2026-11-24). Earlier rules allowed
   some lookups beside a pass on some formats.
 - **One call at a time on a stream, refused and not queued** (maintainer, 2026-12-09).
+- **The call claim stays a plain lock** (agent, 2026-12-29). A claim that records its
+  owner in one step would let a handler give back exactly its own claim after an
+  interrupt. It costs an allocation on every read and a rewrite of the close hand-off,
+  to turn one refusal in a window of two bytecodes into a retry. A blocking `with` on
+  the lock would close the window too, and would make a second call wait where it is
+  refused today.
 - **Inside a callback `info` is a snapshot** (maintainer, 2026-11-25), because a live
   answer would enter the format's reader in the middle of its own call.
 - **The flag is about the number of streams, not their speed.** Archivey does not refuse
@@ -137,5 +168,8 @@ assume is in [`docs/adding-a-format.md`](../../docs/adding-a-format.md).
     tests/test_close_deferred.py tests/test_stream_close_orders.py \
     tests/test_concurrent_*.py tests/test_pass_move_on.py
 ```
+
+The interrupt rules are held by the tests named `test_an_interrupt_*` in
+`tests/test_read_after_failure.py`, which interrupt every line of a call in turn.
 
 CI runs the tests marked `concurrent_reader` on a free-threaded build as well.

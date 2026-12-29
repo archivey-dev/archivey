@@ -1009,6 +1009,12 @@ class ReaderState:
                 self._materializing_thread = threading.get_ident()
                 return True
 
+    @property
+    def materialized(self) -> bool:
+        """Whether the listing is published. Read without the lock: for the owner of a
+        materialization, which alone moves the state there."""
+        return self.cache_state is CacheState.MATERIALIZED
+
     def complete_materialization(self) -> None:
         with self._lock:
             self.cache_state = CacheState.MATERIALIZED
