@@ -18,7 +18,7 @@ from pathlib import Path
 
 import pytest
 
-from archivey import MemberType, open_archive
+from archivey import MemberType, TruncatedError, open_archive, open_pipe
 from archivey.types import HashAlgorithm
 from tests.conftest import requires_for
 from tests.data_fields_util import assert_data_fields
@@ -143,6 +143,76 @@ def test_zip_follows_the_data_field_rule(tmp_path: Path) -> None:
     # The target is the symlink's data, so what describes that data stays.
     assert link_member.compression != ()
     assert HashAlgorithm.CRC32 in link_member.hashes
+
+
+def _zip_with_special_files() -> bytes:
+    out = io.BytesIO()
+    with zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED) as zf:
+        zf.writestr("a.txt", b"hello\n")
+        for name, kind in (("dev", stat.S_IFCHR), ("fifo", stat.S_IFIFO)):
+            info = zipfile.ZipInfo(name)
+            info.create_system = 3
+            info.external_attr = (kind | 0o644) << 16
+            if name == "fifo":
+                info.compress_type = zipfile.ZIP_STORED
+            zf.writestr(info, b"")
+    return out.getvalue()
+
+
+@pytest.mark.parametrize("mode", ["path", "stream", "forward", "pipe"])
+def test_a_zip_device_lists_no_compression(tmp_path: Path, mode: str) -> None:
+    """A device or a FIFO in a ZIP has no data, whatever method its header names."""
+    data = _zip_with_special_files()
+    if mode == "pipe":
+        with open_pipe(io.BytesIO(data)) as archive:
+            for _member, _stream in archive.stream_members():
+                pass
+            members = archive.members_report().members
+    elif mode == "forward":
+        with open_archive(io.BytesIO(data), streaming=True) as archive:
+            members = [m for m, _ in archive.stream_members()]
+    elif mode == "stream":
+        with open_archive(io.BytesIO(data)) as archive:
+            members = archive.members()
+    else:
+        path = tmp_path / "t.zip"
+        path.write_bytes(data)
+        with open_archive(path) as archive:
+            members = archive.members()
+    assert [m.type for m in members].count(_O) == 2
+    for member in members:
+        assert_data_fields(member)
+
+
+class _NoSeek(io.RawIOBase):
+    def __init__(self) -> None:
+        self.data = bytearray()
+
+    def writable(self) -> bool:
+        return True
+
+    def write(self, b) -> int:  # type: ignore[no-untyped-def]
+        self.data += bytes(b)
+        return len(b)
+
+
+def test_a_zip_directory_sized_by_its_descriptor_lists_no_compression() -> None:
+    """A folder whose size comes after it (bit 3), in a ZIP cut before its central
+    directory: once the descriptor says 0 bytes, the method goes too."""
+    sink = _NoSeek()
+    with zipfile.ZipFile(sink, "w", zipfile.ZIP_DEFLATED) as zf:
+        zf.writestr(zipfile.ZipInfo("d/"), b"", zipfile.ZIP_DEFLATED)
+        zf.writestr("x.txt", b"hello\n")
+    data = bytes(sink.data)
+    cut = data[: data.index(b"PK\x01\x02")]
+    with open_archive(io.BytesIO(cut), streaming=True) as archive:
+        with pytest.raises(TruncatedError):
+            for _ in archive.stream_members():
+                pass
+        members = archive.members_report().members
+    (folder,) = [m for m in members if m.type is _D]
+    assert folder.size == 0
+    assert_data_fields(folder)
 
 
 def test_a_deflated_zip_directory_keeps_its_compressed_size(tmp_path: Path) -> None:

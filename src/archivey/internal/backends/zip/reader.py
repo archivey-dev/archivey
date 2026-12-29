@@ -475,6 +475,11 @@ _T = TypeVar("_T")
 _ZIP_PPMD_RESTORE_UNSUPPORTED = 2
 
 
+# The types whose entry lists no compression method when it stores no data
+# (member-model.md §Data fields). A symlink's data is its target.
+_NO_DATA_TYPES = frozenset({MemberType.DIRECTORY, MemberType.OTHER})
+
+
 class _ZipHashes(Mapping[HashAlgorithm, bytes]):
     """A ZIP stores just one digest. Keep the CRC the locator already holds.
 
@@ -2536,6 +2541,8 @@ class ZipReader(BaseArchiveReader):
         loc.file_size = file_size
         member.compressed_size = compressed_size
         member.size = file_size
+        if member.type in _NO_DATA_TYPES and not file_size:
+            member.compression = ()
         if _crc_is_digest(member.type, file_size, crc, loc.aes):
             member.hashes = _ZipHashes(crc)
 
@@ -3045,7 +3052,7 @@ class ZipReader(BaseArchiveReader):
         if local_crc is not None:
             crc = local_crc
         directory_data = member_type is MemberType.DIRECTORY and entry.file_size > 0
-        if member_type is MemberType.DIRECTORY and not directory_data:
+        if member_type in _NO_DATA_TYPES and not entry.file_size:
             # No data, so no method describes any (member-model.md §Data fields);
             # ``extra["zip.compress_type"]`` keeps the stored method.
             compression = ()
@@ -3745,12 +3752,10 @@ class ZipReader(BaseArchiveReader):
         )
         created, ctime = _zip_created(CreateSystem.UNKNOWN, ntfs_ctime, ut_ctime)
         deferred = entry.deferred
-        if (
-            member_type is MemberType.DIRECTORY
-            and not deferred
-            and not header.file_size
-        ):
-            # As in ``_to_member``: a directory with no data lists no method.
+        if member_type in _NO_DATA_TYPES and not deferred and not header.file_size:
+            # As in ``_to_member``: a directory or a device with no data lists no
+            # method. A bit-3 one is settled when its descriptor gives the size
+            # (``_set_deferred_fields``).
             compression = ()
         hashes = (
             _ZipHashes(header.crc)
