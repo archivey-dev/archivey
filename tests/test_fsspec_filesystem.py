@@ -37,7 +37,7 @@ from archivey import (  # noqa: E402
     ExtractionPolicy,
     open_archive,
 )
-from archivey.exceptions import DiagnosticRaisedError  # noqa: E402
+from archivey.exceptions import CorruptionError, DiagnosticRaisedError  # noqa: E402
 from archivey.fsspec import ArchiveyFileSystem  # noqa: E402
 from archivey.internal.reader_state import LifecycleState  # noqa: E402
 from tests.conftest import case_sensitive  # noqa: E402
@@ -950,6 +950,45 @@ def test_a_closed_file_system_lists_nothing(hostile: str) -> None:
     with pytest.raises(ArchiveyUsageError):
         fs.info("c.txt")
     assert fs._tree is None
+
+
+def test_an_error_of_the_callers_source_is_handed_over_as_itself() -> None:
+    """fsspec gives some errors to the caller as values, not raised."""
+
+    class RaisesOnce(io.BytesIO):
+        error: Exception | None = None
+
+        def read(self, n: int | None = -1, /) -> bytes:
+            if self.error is not None:
+                error, self.error = self.error, None
+                raise error
+            return super().read(n)
+
+        def readinto(self, buffer: Any, /) -> int:
+            data = self.read(len(buffer))
+            buffer[: len(data)] = data
+            return len(data)
+
+    raw = _tar_bytes({"a.txt": b"1" * 50_000, "b.txt": b"2" * 50_000})
+    error = CorruptionError("the caller's object")
+
+    source = RaisesOnce(raw)
+    with ArchiveyFileSystem(source) as fs:
+        source.error = error
+        seen: list[BaseException] = []
+        assert list(fs.walk("", on_error=seen.append)) == []
+        assert seen == [error]
+
+        assert [len(files) for _, _, files in fs.walk("")] == [2]
+        source.error = error
+        found = fs.cat(["a.txt", "b.txt"], on_error="return")
+        assert found["a.txt"] is error
+        assert found["b.txt"] == b"2" * 50_000
+
+        source.error = error
+        first, second = fs.cat_ranges(["a.txt", "b.txt"], 0, 9)
+        assert first is error
+        assert second == b"2" * 9
 
 
 def test_walk_matches_fsspecs_own(memfs: Any) -> None:

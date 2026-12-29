@@ -36,7 +36,11 @@ from archivey.exceptions import (
     FilterRejectionError,
     _UsageTypeError,
 )
-from archivey.internal.caller_stop import each_step_public, public_methods
+from archivey.internal.caller_stop import (
+    as_raised_to_caller,
+    each_step_public,
+    public_methods,
+)
 from archivey.internal.diagnostic_contexts import PathRefusedContext
 from archivey.internal.enum_args import coerce_enum
 from archivey.internal.extraction import hardlink_chain_end
@@ -561,6 +565,11 @@ def _slashed(view: ArchiveMember) -> ArchiveMember:
     return view.replace(name=name, link_target=target)
 
 
+def _as_value(value: Any) -> Any:
+    """``value`` for the caller: an exception as a read would raise it."""
+    return as_raised_to_caller(value) if isinstance(value, Exception) else value
+
+
 class ArchiveyFileSystem(AbstractArchiveFileSystem):
     """A read-only ``fsspec`` file system over one archive, protocol ``archivey``.
 
@@ -840,6 +849,37 @@ class ArchiveyFileSystem(AbstractArchiveFileSystem):
             return False
 
     @override
+    def cat(
+        self,
+        path: Any,
+        recursive: bool = False,
+        on_error: Any = "raise",
+        **kwargs: Any,
+    ) -> Any:
+        """fsspec's ``cat``. With ``on_error="return"`` its values can be exceptions,
+        and each is the one that a read would raise (``as_raised_to_caller``)."""
+        found = super().cat(path, recursive=recursive, on_error=on_error, **kwargs)
+        if on_error == "return" and isinstance(found, dict):
+            return {name: _as_value(value) for name, value in found.items()}
+        return found
+
+    @override
+    def cat_ranges(
+        self,
+        paths: Any,
+        starts: Any,
+        ends: Any,
+        max_gap: Any = None,
+        on_error: Any = "return",
+        **kwargs: Any,
+    ) -> list[Any]:
+        """fsspec's ``cat_ranges``, whose exceptions are handed over as in :meth:`cat`."""
+        found = super().cat_ranges(
+            paths, starts, ends, max_gap=max_gap, on_error=on_error, **kwargs
+        )
+        return [_as_value(value) for value in found]
+
+    @override
     def get_mapper(
         self,
         root: str = "",
@@ -935,7 +975,7 @@ class ArchiveyFileSystem(AbstractArchiveFileSystem):
                     if on_error == "raise":
                         raise
                     if callable(on_error):
-                        on_error(exc)
+                        on_error(as_raised_to_caller(exc))
                     continue
                 node = self._listed_dir(self._get_tree(), top.rstrip("/"))
             full_dirs: dict[str, str] = {}
