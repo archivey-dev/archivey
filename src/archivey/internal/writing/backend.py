@@ -50,8 +50,9 @@ class WriteBackend:
 
     #: Whether ``begin`` takes a file whose size is not known yet.
     unknown_size = False
-    #: Whether each member picks its own compression.
-    member_compression = False
+    #: The compression of a member that picks none, or ``None`` when the format has no
+    #: compression of its own for each member.
+    member_method: CompressionAlgorithm | None = None
     #: Whether a hard link can point at an earlier member.
     hard_links = False
 

@@ -490,10 +490,12 @@ class ArchiveWriter:
         call: str,
     ) -> None:
         method = None
-        if self._writer.backend.member_compression:
+        own = self._writer.backend.member_method
+        if own is not None:
             method = _zip_method(compression, call)
-            if method is not None and level is not None:
-                resolve_level(method, level, call=call)
+            if level is not None:
+                # Here, because the backend looks at no level for an empty member.
+                resolve_level(method or own, level, call=call)
         elif compression is not None or level is not None:
             raise _tar_compression_error(call)
         if size is None and not self._writer.backend.unknown_size:
@@ -634,7 +636,8 @@ class ArchiveWriter:
         elif name == "" and member is None:
             base = ""
         else:
-            base = checked_name(name.rstrip("/"), is_dir=False, call=call)
+            # A folder may be named with or without its final "/".
+            base = checked_name(name, is_dir=member is None, call=call).rstrip("/")
         if not base and name is None:
             raise _UsageValueError(f"{call} needs name= for {quoted(source)}.")
         prefix = f"{base}/" if base else ""

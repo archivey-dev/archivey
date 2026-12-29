@@ -23,7 +23,7 @@ contract. Everything else on this page describes how it works today and may chan
 | The same calls give the same bytes with the same version of the compression library, to a path or a stream. No time, name or process id of the machine gets in. A member with no `modified=` has no time stored; a TAR says 1970-01-01, because p7zip 16.02 and the like, still on many systems, refuse a header with a blank time. One exception: a time without a zone is read as this machine's local time, as extraction reads it, unless `reproducible=True` | Reproducible builds compare the bytes |
 | `reproducible=True` also gives every member one time, no owner and plain permissions | The same files on two machines differ in these |
 | Names that the caller gives follow one rule in every format: no absolute name, no `..` part, no NUL, and none twice. Only `/` separates; a backslash is stored as a character. This holds for a name that a filter of `add_path()` chooses | An archive nobody can unpack safely should not be made by accident |
-| `add_members()` keeps the names of the source, unsafe and repeated ones too, and reports them: `MEMBER_NAME_UNSAFE`, `MEMBER_NAME_DUPLICATE`. One with a NUL is refused | Converting must not lose or rename files, and whoever unpacks the result should have been warned. Readers end a name at its NUL, so that one would come out as another name |
+| `add_members()` keeps the names of the source, unsafe and repeated ones too, and reports them: `MEMBER_NAME_UNSAFE`, `MEMBER_NAME_DUPLICATE`. One with a NUL is refused | Converting must not lose or rename files, and whoever unpacks the result should have been warned. Readers end a name at its NUL, so that one would come out as another name. For the report a backslash separates too, because an unpacking tool on Windows takes `..\x` for a path |
 | What the format can't hold is reported: `MEMBER_METADATA_DROPPED` for a field, `MEMBER_NOT_WRITTEN` for a member. §3 names two exceptions in a ZIP | A caller who needs everything sets these codes to raise |
 | `add_members()` is held to `ExtractionLimits`, as `extract_all()` is, copies of hard links included. `add_path()` has no limit | An archive from outside can expand without end; the caller's own files don't |
 | `add_path()` follows no symlink, and refuses a file that was swapped between listing and opening | It opens files the way [the folder reader](../formats/directory.md) does |
@@ -138,7 +138,10 @@ the link goes to the newest other name of its data, or becomes a copy when there
 none. A copy is written after all other members, so one whose name a later member has
 taken in the new archive is left out and reported.
 
-`on_problem="continue"` passes over a member only while none of it is in the output.
+`on_problem="continue"` passes over a member only while none of it is in the output. So
+`add_path()` and `add_members()` read up to 1 MiB of a member before they write its
+header: a stream over damaged data returns the bytes before the damage first.
+`add_stream()` does not read ahead, and a stream that fails part-way ends the archive.
 Limits always stop.
 
 - A file that grows after it was listed is cut at the size it was listed with, and

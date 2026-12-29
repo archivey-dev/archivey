@@ -258,8 +258,11 @@ class TarWriteBackend(WriteBackend):
             fields[157, 100] = target[:100]
 
         mode = member.mode
-        if mode is None and member.type is MemberType.DIRECTORY:
-            mode = 0o755
+        if mode is None:
+            mode = {
+                MemberType.DIRECTORY: 0o755,
+                MemberType.SYMLINK: 0o777,
+            }.get(member.type)
         fields[100, 8] = b"%07o\0" % self._stored("mode", mode)
 
         def number(key: str, offset: int, width: int, value: int) -> None:
