@@ -21,6 +21,7 @@ import pytest
 from archivey import ArchiveyError, EncryptionError, MemberType, open_archive
 from archivey.internal.hashing import crc32_digest
 from archivey.types import ExtractionStatus, HashAlgorithm
+from tests.data_fields_util import assert_data_fields
 from tests.sample_archives import (
     CORPUS,
     CorpusEntry,
@@ -85,6 +86,7 @@ def _expected_occurrences(entry: CorpusEntry) -> dict[str, list[Member]]:
 def _check_listing(ar, entry: CorpusEntry, key: str) -> None:
     actual_by_name: dict[str, list] = {}
     for member in ar.members():
+        assert_data_fields(member)
         actual_by_name.setdefault(member.name, []).append(member)
 
     expected = _expected_occurrences(entry)

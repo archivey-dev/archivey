@@ -73,7 +73,7 @@ rule is a promise.
    A filesystem that reports inode 0 gives no identity, so its files all list as `FILE`.
 2. The walk sorts each folder by name, so which name comes first does not depend on the
    filesystem. Only regular files are grouped.
-3. A later name has the first name as its `link_target` and `size` `None`, and reading
+3. A later name has the first name as its `link_target` and a `size` of 0, and reading
    it gives the first name's content.
 4. Names outside the folder do not count: a file with only one name inside it is a
    `FILE`.
@@ -162,8 +162,8 @@ there an entry replaced in the window is typed as `scandir` saw it (see **Races*
 | On disk | Member |
 | --- | --- |
 | Regular file, one name in the tree | `FILE`, `size` from `st_size` |
-| Regular file, a later name of the same `(st_dev, st_ino)` | `HARDLINK`, `link_target` the first name, `size` `None` |
-| Symlink | `SYMLINK`, `link_target` the raw `readlink()` value, not walked through |
+| Regular file, a later name of the same `(st_dev, st_ino)` | `HARDLINK`, `link_target` the first name, `size` 0 (its bytes are counted on the first name) |
+| Symlink | `SYMLINK`, `link_target` the raw `readlink()` value, not walked through; `size` the target's length in bytes |
 | Windows junction | `SYMLINK` with `extra["is_junction"]`, not walked through |
 | Directory | `DIRECTORY`, name with a trailing `/`, walked |
 | FIFO, socket, device | `OTHER` |
@@ -192,7 +192,7 @@ in the window can still fail the listing; the code comment says so.
 | --- | --- |
 | `name`, `raw_name` | Joined from `DirEntry.name` with `/`. Already normalized: no `.`, `..` or leading `/` can occur. On POSIX, bytes that are not UTF-8 arrive as surrogate escapes (`bad\udcff.txt`), and `raw_name` is the original bytes. On POSIX a `\` in a name is a literal character and is kept |
 | `link_target` | `os.readlink()`. On Windows `\` becomes `/` so targets share the member-name namespace |
-| `size`, `compressed_size` | `st_size`, for `FILE` only; both are the same number |
+| `size`, `compressed_size` | `st_size` for a `FILE`; the length of the target in bytes for a symlink; 0 for a directory, a later hard link and a device, whatever `st_size` their inode reports ([Data fields](../topics/member-model.md#data-fields)). Both are the same number |
 | `compression` | `()`; nothing is compressed |
 | `modified`, `accessed` | `st_mtime`, `st_atime` |
 | `created` | `st_birthtime` where `os.stat` has it (macOS, BSD, Windows), else `None`. Never `st_ctime` |

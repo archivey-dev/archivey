@@ -26,6 +26,15 @@ line. How to write the entry: see
   contradicts the members already read is `CorruptionError`. With
   `open_pipe(allow_temp_copy=True)` a ZIP is read from a copy, with none of these
   limits. Test code that uses `open_pipe()` on a ZIP.
+- **Breaking:** `size`, `compression` and `hashes` now mean the same in every format for
+  a member that is not a file: they describe the data of the member's own entry. A
+  directory, a hard link and a device have `size` 0, no compression and no digest; a
+  symlink's `size` is the length of its target. So `sum(m.size for m in archive)` works
+  on any archive, and `None` means only "not known yet". What changes: in TAR and the
+  plugin formats these members had `size` `None`; a ZIP or RAR directory listed
+  `STORED`, and so did a TAR hard link and a RAR5 link; a RAR hard link listed its
+  target's size; a RAR 1.5-4 directory listed a CRC-32 of zero. Code that used
+  `size is None` to tell a directory or a link from a file must read `type`.
 - **Breaking:** `ArchiveMember.member_state_final` is gone. `is_current` and
   `link_target_member` are settled when the loop over the members ends.
 - **Breaking, for plugin authors:** `CodecCall.input_runs_on` is gone, and

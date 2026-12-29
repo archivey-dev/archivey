@@ -3263,11 +3263,9 @@ class TarReader(BaseArchiveReader):
         timestamp_issues: list[TimestampIssue] = []
         modified = _modified_time(entry, presented, timestamp_issues)
 
-        compression = (
-            _STORED_COMPRESSION
-            if member_type in (MemberType.FILE, MemberType.HARDLINK)
-            else ()
-        )
+        # Only a file has data in the archive for a method to describe: a hard
+        # link's bytes are its target's (member-model.md §Data fields).
+        compression = _STORED_COMPRESSION if member_type == MemberType.FILE else ()
         # Refuses a device or FIFO header that declares data.
         extra = self._member_extra(entry, name)
 
@@ -3275,14 +3273,18 @@ class TarReader(BaseArchiveReader):
             type=member_type,
             name=name,
             raw_name=entry.name,
+            # The size of the member's own data (member-model.md §Data fields).
             # An old-style directory keeps its declared size: its regular-file
             # typeflag gives it a data area, which open() and a pass deliver (DR-3), and
             # so does a DIRTYPE one whose size is a PAX record. A DIRTYPE header's own
             # size names no data area, so it is dropped here and judged at the end of
-            # the walk (_verify_tar_eof).
+            # the walk (_verify_tar_eof). A symlink's data is its target, which TAR
+            # keeps in the header. A hard link, a device and a FIFO hold none.
             size=entry.size
             if member_type == MemberType.FILE or _directory_has_data(entry)
-            else None,
+            else len(entry.linkname)
+            if member_type == MemberType.SYMLINK and entry.linkname is not None
+            else 0,
             modified=modified,
             # The permission bits are the low twelve, which is what stat.S_IMODE
             # keeps. Masked here rather than through S_IMODE, which refuses the
@@ -3597,7 +3599,8 @@ class TarReader(BaseArchiveReader):
                 member_name=member.name,
                 member_id=member_id,
                 stored_type=stored_type,
-                size=member.size,
+                # The size the header declares for a file; an OTHER declares none.
+                size=member.size if member.type == MemberType.FILE else None,
             ),
             member=member,
             attach_to_member=True,

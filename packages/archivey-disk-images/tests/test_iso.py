@@ -955,7 +955,7 @@ def test_a_rock_ridge_device_node_without_data_is_other(tmp_path: Path) -> None:
     with open_archive(io.BytesIO(data)) as ar:
         by_name = {m.name: m for m in ar.members()}
         assert by_name["aaa"].type is MemberType.OTHER
-        assert by_name["aaa"].size is None
+        assert by_name["aaa"].size == 0
         assert by_name["aaa"].mode == 0o666
         assert by_name["aaa"].extra["special_file_type"] == "char_device"
         assert by_name["bbb"].type is MemberType.FILE

@@ -985,7 +985,11 @@ def _plain_member(entry: CentralEntry, index: int) -> ArchiveMember | None:
         mode,  # mode
         uid,  # uid
         gid,  # gid
-        compression=_ZIP_COMPRESSION_TUPLES[method],
+        # A directory here holds no data, so no method describes any (member-model.md
+        # §Data fields); ``extra["zip.compress_type"]`` keeps the stored method.
+        compression=(
+            _ZIP_COMPRESSION_TUPLES[method] if member_type is MemberType.FILE else ()
+        ),
         hashes=hashes,
         extra=MemberExtra({ZipExtra.COMPRESS_TYPE: method}),
         create_system=create_system,
@@ -3041,6 +3045,10 @@ class ZipReader(BaseArchiveReader):
         if local_crc is not None:
             crc = local_crc
         directory_data = member_type is MemberType.DIRECTORY and entry.file_size > 0
+        if member_type is MemberType.DIRECTORY and not directory_data:
+            # No data, so no method describes any (member-model.md §Data fields);
+            # ``extra["zip.compress_type"]`` keeps the stored method.
+            compression = ()
         directory_zero_crc = directory_data and entry.crc == 0
         directory_without_anchor = directory_zero_crc and aes_info is None
         if _crc_is_digest(member_type, entry.file_size, entry.crc, aes_info):
@@ -3737,6 +3745,13 @@ class ZipReader(BaseArchiveReader):
         )
         created, ctime = _zip_created(CreateSystem.UNKNOWN, ntfs_ctime, ut_ctime)
         deferred = entry.deferred
+        if (
+            member_type is MemberType.DIRECTORY
+            and not deferred
+            and not header.file_size
+        ):
+            # As in ``_to_member``: a directory with no data lists no method.
+            compression = ()
         hashes = (
             _ZipHashes(header.crc)
             if not deferred

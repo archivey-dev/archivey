@@ -906,8 +906,13 @@ class _StreamPieces:
 def _stream_data(
     member: ArchiveMember, stream: ArchiveStream, call: str
 ) -> tuple[int | None, _StreamPieces]:
-    # The stream knows its size when the member is another name for the data.
-    size = member.size if member.size is not None else stream.size
+    # A hard link is another name for the data: its own size is 0, and the stream
+    # knows the size of what it reads. So does it for a file listed with no size.
+    size = (
+        stream.size
+        if member.size is None or member.type is MemberType.HARDLINK
+        else member.size
+    )
     return size, _StreamPieces(stream, call)
 
 

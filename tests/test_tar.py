@@ -1780,7 +1780,7 @@ def test_old_style_slash_name_without_data_is_a_plain_directory(
         pipe=streaming,
     ) as ar:
         directory = next(m for m, _ in ar.stream_members())
-        assert directory.size is None
+        assert directory.size == 0
         assert directory.extra["tar.type"] == typeflag
         assert DiagnosticCode.MEMBER_DATA_IGNORED not in ar.diagnostics.counts
     # Random access only: open() takes a member by name, which a streaming walk has
@@ -2000,7 +2000,7 @@ def test_dirtype_zero_span_is_reported(payload: bytes, streaming: bool) -> None:
     assert _stream_all(data, streaming) == [("d/", MemberType.DIRECTORY, None)]
     with open_archive(io.BytesIO(data), format=ArchiveFormat.TAR) as ar:
         member = ar.members()[0]
-        assert member.size is None
+        assert member.size == 0
         assert ar.diagnostics.counts[DiagnosticCode.MEMBER_DATA_IGNORED] == 1
         # Attached to the member, as the old-style directory's report is.
         assert [d.code for d in member.diagnostics] == [
@@ -2081,7 +2081,7 @@ def test_dirtype_with_size_and_no_blocks_lists_whole(streaming: bool) -> None:
         ("after.txt", MemberType.FILE, b"after\n"),
     ]
     with open_archive(io.BytesIO(data), format=ArchiveFormat.TAR) as ar:
-        assert ar.members()[0].size is None
+        assert ar.members()[0].size == 0
         assert DiagnosticCode.MEMBER_DATA_IGNORED not in ar.diagnostics.counts
         assert DiagnosticCode.ARCHIVE_EOF_MARKER_MISSING not in ar.diagnostics.counts
 
@@ -2100,7 +2100,7 @@ def test_dirtype_with_size_before_damaged_trailer_is_the_trailer_warning(
     )
     assert _stream_all(data, streaming) == [("d/", MemberType.DIRECTORY, None)]
     with open_archive(io.BytesIO(data), format=ArchiveFormat.TAR) as ar:
-        assert ar.members()[0].size is None
+        assert ar.members()[0].size == 0
         assert ar.diagnostics.counts[DiagnosticCode.ARCHIVE_EOF_MARKER_MISSING] == 1
         # The walk ended on the zero block right after the directory, so its declared
         # size is reported too: these bytes are also a one-block zero span then junk.
@@ -2192,7 +2192,8 @@ def test_link_data_is_skipped_and_reported(
         members = list(ar)
         assert [m.name for m in members] == ["a.txt", "l", "after.txt"]
         link = members[1]
-        assert link.size is None
+        # A symlink's size is its target's length; a hard link has no data of its own.
+        assert link.size == (5 if link.type is MemberType.SYMLINK else 0)
         assert link.link_target == "a.txt"
         assert ar.diagnostics.counts == {DiagnosticCode.MEMBER_DATA_IGNORED: 1}
         assert [d.code for d in link.diagnostics] == [
@@ -2255,7 +2256,8 @@ def test_link_with_size_and_no_blocks_lists_whole(
         ("after.txt", MemberType.FILE),
     ]
     with open_archive(io.BytesIO(data), format=ArchiveFormat.TAR) as ar:
-        assert ar.members()[1].size is None
+        link = ar.members()[1]
+        assert link.size == (5 if link.type is MemberType.SYMLINK else 0)
         assert dict(ar.diagnostics.counts) == {
             DiagnosticCode.MEMBER_HEADER_AMBIGUOUS: 1
         }
@@ -2530,7 +2532,7 @@ def test_dirtype_with_size_spanned_by_global_header_lists_whole(
     )
     assert _stream_all(data, streaming) == [("d/", MemberType.DIRECTORY, None)]
     with open_archive(io.BytesIO(data), format=ArchiveFormat.TAR) as ar:
-        assert ar.members()[0].size is None
+        assert ar.members()[0].size == 0
         assert dict(ar.diagnostics.counts) == {
             DiagnosticCode.MEMBER_HEADER_AMBIGUOUS: 1
         }
@@ -2553,7 +2555,7 @@ def test_dirtype_zero_block_inside_span_after_header_chain_is_reported(
     assert _stream_all(data, streaming) == [("d/", MemberType.DIRECTORY, None)]
     with open_archive(io.BytesIO(data), format=ArchiveFormat.TAR) as ar:
         member = ar.members()[0]
-        assert member.size is None
+        assert member.size == 0
         assert ar.diagnostics.counts[DiagnosticCode.MEMBER_DATA_IGNORED] == 1
         # The L chain right after the header is a header, so the size is also
         # reported as naming no data.
@@ -4352,7 +4354,7 @@ def test_gnu_dumpdir_entry_is_a_directory(tmp_path: Path) -> None:
             ("d/", MemberType.DIRECTORY),
             ("d/f.txt", MemberType.FILE),
         ]
-        assert members[0].size is None
+        assert members[0].size == 0
         assert reader.read("d/f.txt") == b"hello"
         reader.extract_all(tmp_path / "out", on_problem="continue")
     assert (tmp_path / "out" / "d").is_dir()
@@ -4718,7 +4720,7 @@ def test_unknown_typeflag_with_no_data_is_other(
         pipe=streaming,
     ) as ar:
         member = next(m for m, _ in ar.stream_members() if m.name == "f")
-        assert member.size is None
+        assert member.size == 0
         assert member.extra["tar.type"] == typeflag
         assert "special_file_type" not in member.extra
         [context] = _unknown_type_diagnostics(member.diagnostics)
@@ -4770,7 +4772,7 @@ def test_volume_typeflags_are_known(typeflag: bytes, streaming: bool) -> None:
         pipe=streaming,
     ) as ar:
         member = next(m for m, _ in ar.stream_members() if m.name == "f")
-        assert member.size is None
+        assert member.size == 0
         assert not _unknown_type_diagnostics(ar.diagnostics.retained)
 
 

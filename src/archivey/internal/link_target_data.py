@@ -52,6 +52,21 @@ are not read through this cap: the header parser has already allocated them, and
 """
 
 
+def link_target_length(target: str) -> int:
+    """The length in bytes of a symlink target held as text: its ``size``, where the
+    format keeps the target in a header and not as data (member-model.md §Data fields).
+
+    UTF-8, with a byte that was not UTF-8 when stored (kept as a lone low surrogate by
+    ``surrogateescape``) counted as the one byte it was. A target that holds any other
+    lone surrogate (a UTF-16 name with half a pair) has no such byte behind it, so its
+    surrogates count as the three bytes each takes when written out.
+    """
+    try:
+        return len(target.encode("utf-8", "surrogateescape"))
+    except UnicodeEncodeError:
+        return len(target.encode("utf-8", "surrogatepass"))
+
+
 def link_data_refused_by_size(member: ArchiveMember, *, is_reparse_point: bool) -> bool:
     """Whether ``_read_link_target_data`` refuses ``member`` without opening it."""
     declared = member.size

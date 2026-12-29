@@ -241,8 +241,9 @@ def test_list_details_prints_one_block_per_member(
 def test_list_long_and_details_on_tar_show_what_tar_does_not_record(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    """TAR stores no packed size or digest, and a directory no method: ``-`` cells in
-    ``--long``; ``--details`` leaves those keys out and prints bytes extras as hex."""
+    """TAR stores no packed size or digest, and a directory has no data, so no method:
+    ``-`` cells in ``--long``, beside the directory's size of 0; ``--details`` leaves
+    those keys out and prints bytes extras as hex."""
     src = tmp_path / "src"
     (src / "d").mkdir(parents=True)
     (src / "d" / "f.txt").write_bytes(b"hello")
@@ -251,7 +252,7 @@ def test_list_long_and_details_on_tar_show_what_tar_does_not_record(
         tf.add(src / "d", arcname="d")
     assert main(["list", "--long", str(path)]) == EXIT_OK
     header, dir_line, file_line = capsys.readouterr().out.splitlines()
-    assert dir_line.split()[2:7] == ["-", "-", "-", "-", "-"]
+    assert dir_line.split()[2:7] == ["0", "-", "-", "-", "-"]
     assert file_line.split()[2:7] == ["5", "-", "-", "stored", "-"]
     assert file_line.index("d/f.txt") == header.index("name")
 

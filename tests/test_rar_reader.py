@@ -182,7 +182,11 @@ def _assert_solid_link_emission(
     raw = member._raw
     assert isinstance(raw, RarMemberInfo)
     assert raw.is_payload_file() is False
-    assert member.size is not None and member.size > 0
+    if member.type is MemberType.HARDLINK:
+        # Its bytes are its target's (member-model.md, Data fields).
+        assert member.size == 0
+    else:
+        assert member.size is not None and member.size > 0
     if rar5:
         assert member.compressed_size == 0
     else:
@@ -752,8 +756,10 @@ def test_solid_windows_link_and_junction_demux() -> None:
             assert target is not None
             assert re.match(r"[A-Za-z]:/", target) and target.endswith(tail), target
         for member in links.values():
-            # Unlike a Unix link, a Windows link lists with no size.
-            assert member.size == 0
+            # RAR writes a size of 0 for a Windows link; it lists its target's length,
+            # as every symlink does.
+            assert member.link_target is not None
+            assert member.size == len(member.link_target.encode())
             assert member.compressed_size == 0
             assert member.extra.get("is_reparse_point") is True
             raw = member._raw
@@ -1395,7 +1401,7 @@ def test_unknown_redirect_in_a_solid_run_is_other_and_carries_no_bytes(
         by_name = {m.name: m for m in archive.members()}
         link = by_name["link"]
         assert link.type is MemberType.OTHER
-        assert link.size is None
+        assert link.size == 0
         assert link.link_target is None
         [diagnostic] = link.diagnostics
         assert diagnostic.code is DiagnosticCode.MEMBER_TYPE_UNKNOWN
@@ -1640,16 +1646,16 @@ def test_password_list_on_a_member_of_unknown_size(
 
 
 @requires_binary("unrar")
-def test_hard_link_of_unknown_size_lists_none() -> None:
-    """A hard link packs no bytes, so its packed size (0) does not size it: with the
-    flag it lists no size, and nothing fills one in. It still reads its target."""
+def test_hard_link_of_unknown_size_lists_zero() -> None:
+    """A hard link packs no bytes of its own, so it lists a size of 0 whatever its
+    header says, the "size unknown" flag included. It still reads its target."""
     flagged = flag_size_unknown(_fixture("hardlinks_solid__.rar").read_bytes(), only=2)
     with open_archive(io.BytesIO(flagged)) as archive:
         link = archive.get("subdir/hardlink_to_file1.txt")
         assert link is not None and link.type is MemberType.HARDLINK
-        assert link.size is None
+        assert link.size == 0
         assert archive.read(link) == b"Hello 1!"
-        assert link.size is None
+        assert link.size == 0
 
 
 @requires_binary("unrar")
