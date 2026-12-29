@@ -237,6 +237,25 @@ def is_archiveys_own(exc: BaseException) -> bool:
     return has_mark(exc, _ARCHIVEYS_OWN)
 
 
+def archiveys_own(exc: _E) -> _E:
+    """``exc`` marked as archivey's own (:func:`is_archiveys_own`). For an
+    ``ArchiveyError`` that archivey's own code raises below an ``ArchiveSource``, about
+    the source, with no public call in between: a remote object that changed, a volume
+    that ended early."""
+    set_mark(exc, _ARCHIVEYS_OWN)
+    return exc
+
+
+def archivey_error_in(exc: BaseException) -> ArchiveyError | None:
+    """The ``ArchiveyError`` the caller will see for ``exc``, for code that writes the
+    archive and the member onto it: ``exc`` itself, or the one that a
+    :class:`SourceFailure` carries. None for any other, a caller's stop too, which
+    is raised as the caller made it."""
+    if isinstance(exc, SourceFailure):
+        return exc.error
+    return exc if isinstance(exc, ArchiveyError) else None
+
+
 def raise_as_source_failure(exc: Exception) -> None:
     """Raise ``exc``, out of a read or seek of the caller's source, in a
     :class:`SourceFailure` when it is an ``ArchiveyError`` that is not archivey's own

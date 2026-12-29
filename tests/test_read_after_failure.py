@@ -35,6 +35,7 @@ from archivey import ArchiveyConfig, ArchiveyUsageError, open_archive, open_stre
 from archivey.exceptions import (
     ArchiveyError,
     CorruptionError,
+    SourceChangedError,
     StreamChecksumError,
     TruncatedError,
 )
@@ -3296,3 +3297,77 @@ def test_an_interrupt_as_a_listing_claim_is_given_back_wakes_a_waiting_thread() 
             break
     assert wrong or line > 4, "the claim was never given back under the tracer"
     assert not wrong, wrong
+
+
+def _three_member_zip() -> bytes:
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w") as zf:
+        for name in ("a", "b", "c"):
+            zf.writestr(name, random.Random(name).randbytes(50_000))
+    return buf.getvalue()
+
+
+@pytest.mark.parametrize("kind", ["remote object", "volume"])
+def test_what_archivey_says_about_its_own_source_is_not_a_failed_read(
+    kind: str, tmp_path: Path
+) -> None:
+    """A remote object that changed and a volume that got shorter: archivey finds both
+    itself, below the source's reads. They keep the member's name, and
+    ``verify_all()`` reports them instead of ending, unlike an error of the caller's
+    own file object."""
+    data = _three_member_zip()
+    config = ArchiveyConfig(max_read_through=0)
+    source: Any
+    if kind == "volume":
+        half = len(data) // 2
+        source = [tmp_path / "x.zip.001", tmp_path / "x.zip.002"]
+        source[0].write_bytes(data[:half])
+        source[1].write_bytes(data[half:])
+
+        def change() -> None:
+            source[0].write_bytes(data[:60_000])
+
+        expected: type[ArchiveyError] = TruncatedError
+    else:
+        fsspec = pytest.importorskip("fsspec")
+        fs = fsspec.filesystem("memory")
+        fs.pipe("/own-error/x.zip", data)
+        source = fsspec.open("memory://own-error/x.zip")
+
+        def change() -> None:
+            fs.pipe("/own-error/x.zip", data[:60_000])
+
+        expected = SourceChangedError
+    with open_archive(source, config=config) as ar:
+        assert len(ar.members()) == 3
+        change()
+        with pytest.raises(expected) as caught:
+            ar.read("b")
+        assert caught.value.member_name == "b"
+        assert not ar.verify_all().ok
+
+
+def test_an_error_of_the_callers_source_names_the_member() -> None:
+    """The caller gets its own error back, with the archive's format and the member
+    written on it, whichever of the member's reads failed."""
+    data = _three_member_zip()
+
+    class _Source(io.BytesIO):
+        fail_at: int | None = None
+
+        def read(self, size: int | None = -1, /) -> bytes:
+            if self.fail_at is not None and self.tell() + (size or 0) > self.fail_at:
+                raise raised
+            return super().read(size)
+
+    for fail_at in (data.index(b"PK\x03\x04", 1), data.index(b"PK\x03\x04", 1) + 5000):
+        raised = CorruptionError("the caller's")
+        source = _Source(data)
+        with open_archive(source) as ar:
+            ar.members()
+            source.fail_at = fail_at
+            with pytest.raises(CorruptionError) as caught:
+                ar.read("b")
+        assert caught.value is raised
+        assert raised.member_name == "b"
+        assert raised.source_format == archivey.ArchiveFormat.ZIP

@@ -165,7 +165,8 @@ every layer does what it does for an `OSError` of the source. The public call th
 caller made raises the original again (`caller_stop.py`). An error that archivey itself
 raised is damage, also when it comes through a wrapper that the caller wrote around a
 member stream of another archive: the public calls mark each error they raise, and the
-source checks the mark.
+source checks the mark. Code below the source that finds a fault itself marks its own
+error (`archiveys_own`): a remote object that changed, a volume that ended early.
 
 **On a source that can seek**, the next read goes on, except after an interrupt under a
 walk that only reads forward: the TAR walk with `streaming=True`, and the walk of a
