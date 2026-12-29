@@ -2685,6 +2685,9 @@ def test_an_interrupt_in_a_step_of_the_reader_leaves_no_scope_behind(call: str) 
     interrupts = 0
     for line in range(1, 100_000):
         with open_archive(io.BytesIO(raw), config=_NO_ACCELERATOR) as reader:
+            if call == "read by name":
+                # The one-step read runs once the archive is listed.
+                reader.members()
             where = ""
             with _interrupt_in(base_reader, line) as ran:
                 try:
@@ -2706,7 +2709,7 @@ def test_an_interrupt_in_a_step_of_the_reader_leaves_no_scope_behind(call: str) 
             decode = impl._listing_decode
             if decode is not None and decode._active():
                 wrong.append(f"{where!r}: the listing's decode count is left on")
-    assert interrupts > 20, "the call never ran the module"
+    assert interrupts > (5 if call == "read by name" else 20), interrupts
     assert not wrong, wrong
 
 
@@ -2714,7 +2717,8 @@ def test_an_interrupt_in_a_step_of_the_reader_leaves_no_scope_behind(call: str) 
 def test_an_interrupt_in_a_one_step_read_leaves_close_and_passes_working() -> None:
     """What the caller sees of a scope left behind (the test above): after an
     interrupt on any line of a one-step read of a small member, a member stream of
-    the same reader still closes, and a pass still runs. Lines that keep the token
+    the same reader still closes, and a pass still runs. The archive is listed first:
+    a read by name takes the one step only then. Lines that keep the token
     of the interrupted call itself are not judged here: the reader then refuses
     the next call as made from inside the first, which names the cause."""
     raw = _layer_zip()
@@ -2722,6 +2726,8 @@ def test_an_interrupt_in_a_one_step_read_leaves_close_and_passes_working() -> No
     interrupts = 0
     for line in range(1, 100_000):
         with open_archive(io.BytesIO(raw), config=_NO_ACCELERATOR) as reader:
+            # The one-step read runs once the archive is listed.
+            reader.members()
             where = ""
             with _interrupt_in(base_reader, line) as ran:
                 try:
@@ -2742,7 +2748,7 @@ def test_an_interrupt_in_a_one_step_read_leaves_close_and_passes_working() -> No
             except ArchiveyUsageError as e:
                 if "from a callback that runs inside a call" in str(e):
                     refused.append(f"{where!r}: {e}")
-    assert interrupts > 20, "the read never ran the module"
+    assert interrupts > 5, "the read never ran the module"
     assert not refused, refused
 
 
@@ -2782,3 +2788,68 @@ def test_an_interrupt_as_a_listing_completes_keeps_the_listing() -> None:
             listed += 1
     assert listed > 100, listed
     assert not wrong, wrong
+
+
+def _waiter_left_asleep(raw: bytes, line: int) -> tuple[bool, int]:
+    """List a ``concurrent_operations=True`` reader while a second thread waits for
+    that listing, and interrupt the ``line``-th line of the step that completes it.
+    Gives whether the waiter never returned, and how many lines of the step ran."""
+    reader = open_archive(
+        io.BytesIO(raw), config=_NO_ACCELERATOR, concurrent_operations=True
+    )
+    impl = cast("Any", reader)
+    waiter = threading.Thread(target=reader.members, daemon=True)
+    drain = impl._drain_walk
+
+    def drain_with_a_waiter() -> None:
+        waiter.start()
+        # Until the waiter sleeps on the listing: it holds nothing while it does.
+        for _ in range(2_000):
+            if impl._state._materialization_cv._waiters:
+                break
+            threading.Event().wait(0.001)
+        drain()
+
+    impl._drain_walk = drain_with_a_waiter
+    ran = [0]
+
+    def each_line(frame: FrameType, event: str, arg: object) -> Any:
+        if frame.f_code.co_name != "complete_materialization":
+            return each_line if event == "call" else None
+        if event == "line":
+            if _never_counted(frame.f_code.co_filename, frame.f_lineno):
+                return each_line
+            ran[0] += 1
+            if ran[0] == line:
+                raise _Interrupt
+        return each_line
+
+    with _tracing(each_line, ran, line):
+        try:
+            reader.members()
+        except _Interrupt:
+            pass
+    waiter.join(20)
+    if waiter.is_alive():
+        return True, ran[0]
+    reader.close()
+    return False, ran[0]
+
+
+@_in_its_own_thread
+def test_an_interrupt_as_a_listing_completes_wakes_a_thread_that_waits_for_it() -> None:
+    """On a ``concurrent_operations=True`` reader, a second thread that asks for the
+    listing waits for the first one's. The state said "listed" before the waiters
+    were told: an interrupt between the two left a state that no handler undoes and
+    a waiter that nothing wakes. The store is now the last step, so an interrupt
+    before it leaves a listing that failed, and the handler tells the waiters."""
+    raw = _layer_zip()
+    stuck: list[int] = []
+    for line in range(1, 50):
+        asleep, ran = _waiter_left_asleep(raw, line)
+        if asleep:
+            stuck.append(line)
+        if ran < line:
+            break
+    assert line > 2, "the listing never completed under the tracer"
+    assert not stuck, stuck

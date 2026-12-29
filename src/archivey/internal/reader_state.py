@@ -1017,9 +1017,14 @@ class ReaderState:
 
     def complete_materialization(self) -> None:
         with self._lock:
-            self.cache_state = CacheState.MATERIALIZED
+            # The state last: an interrupt (Ctrl-C) before the store leaves a
+            # materialization that failed, and the owner's handler then tells the
+            # waiters (:meth:`fail_materialization`). After a store that came first,
+            # no handler would undo it and nothing would wake them. The waiters told
+            # here run once the lock is released, after the store.
             self._materializing_thread = None
             self._materialization_cv.notify_all()
+            self.cache_state = CacheState.MATERIALIZED
 
     def fail_materialization(self) -> None:
         with self._lock:
