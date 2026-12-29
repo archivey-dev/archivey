@@ -266,19 +266,44 @@ def _rar3_s2k(password: str | bytes, salt: bytes) -> tuple[bytes, bytes]:
 
 def _rar3_key_iv(wstr: bytes, salt: bytes) -> tuple[bytes, bytes]:
     """:func:`_rar3_s2k` for a password already in UTF-16LE."""
-    seed = bytearray(wstr + salt)
+    if len(wstr) + len(salt) <= _Rar3Sha1.block_size:
+        digest, iv = _rar3_rounds_plain(wstr + salt)
+    else:
+        digest, iv = _rar3_rounds_mutating(bytearray(wstr + salt))
+    key_le = struct.pack("<LLLL", *struct.unpack(">LLLL", digest[:16]))
+    return key_le, iv
+
+
+def _rar3_rounds_plain(seed: bytes) -> tuple[bytes, bytes]:
+    """The final digest and the IV for a seed :class:`_Rar3Sha1` never mutates (at most
+    one SHA-1 block, so a password of up to 28 UTF-16 units).
+
+    Hashes many rounds per call and runs no Python function per round. Speed is one
+    reason. The other is that CPython keeps Python frames in 16 KiB chunks and frees a
+    chunk when the frame that opened it returns: at some call depths a call per round
+    maps and unmaps memory each time, which made one derivation about 20 times slower.
+    """
+    h = hashlib.sha1()
+    iv = bytearray()
+    for start in range(0, _RAR3_KDF_ROUNDS, 0x4000):
+        rounds = [seed + struct.pack("<L", n)[:3] for n in range(start, start + 0x4000)]
+        h.update(rounds[0])
+        iv.append(h.digest()[19])
+        h.update(b"".join(rounds[1:]))
+    return h.digest(), bytes(iv)
+
+
+def _rar3_rounds_mutating(seed: bytearray) -> tuple[bytes, bytes]:
+    """:func:`_rar3_rounds_plain` for a seed of any length, one round at a time, because
+    a round can change the seed the next one hashes."""
     h = _Rar3Sha1()
     iv = bytearray()
-    for i in range(16):
-        for j in range(0x4000):
-            cnt = struct.pack("<L", i * 0x4000 + j)
-            h.update(seed)
-            h.update(cnt[:3])
-            if j == 0:
-                iv.append(h.digest()[19])
-    key_be = h.digest()[:16]
-    key_le = struct.pack("<LLLL", *struct.unpack(">LLLL", key_be))
-    return key_le, bytes(iv)
+    for n in range(_RAR3_KDF_ROUNDS):
+        h.update(seed)
+        h.update(struct.pack("<L", n)[:3])
+        if n % 0x4000 == 0:
+            iv.append(h.digest()[19])
+    return h.digest(), bytes(iv)
 
 
 def _rar5_s2k(password: str | bytes, salt: bytes, iterations: int) -> bytes:
@@ -295,10 +320,11 @@ class RarKdfCache:
     """RAR key derivations, each behind a per-instance ``functools.cache``.
 
     RAR5's cost is the archive's choice: ``2**kdf_count`` PBKDF2 rounds, accepted up
-    to ``2**24`` (about 3-4 s each). RAR3's is a fixed 2**18-round SHA-1 loop that
-    runs in Python. RARLAB writes one salt per archiving run, so every volume of a
-    header-encrypted set repeats the same derivation; without a cache each volume
-    paid it again.
+    to ``2**24`` (about 3-4 s each). RAR3's is a fixed 2**18-round SHA-1 chain:
+    ``hashlib`` batches for a password of up to 28 UTF-16 units, a Python loop for
+    a longer one. RARLAB writes one salt per archiving run, so every volume of a
+    header-encrypted set repeats the same derivation; without a cache each volume paid
+    it again.
 
     The caches are built in ``__init__``, not with ``@functools.cache`` on a method:
     that one cache would live on the class, keyed on ``self``, and keep every reader,
