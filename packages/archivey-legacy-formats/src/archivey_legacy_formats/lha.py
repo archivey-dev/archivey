@@ -36,6 +36,7 @@ PMarc's methods and any other are listed and refused when read. The handbook pag
 from __future__ import annotations
 
 import calendar
+import codecs
 import functools
 import io
 import stat
@@ -231,25 +232,28 @@ def _dos_datetime(stamp: int) -> datetime | None:
         return None
 
 
-def _stored_target_size(
-    raw: bytes, bars: int, target: str, encoding: str | None
-) -> int | None:
+def _stored_target_size(raw: bytes, bars: int, encoding: str | None) -> int | None:
     """The length in bytes of a symlink's target as stored in ``name|target``.
 
-    ``raw`` decoded to a text with ``bars`` bars, ``target`` is what follows the first,
-    as decoded.
-    When every ``0x7C`` in ``raw`` decoded as a bar, the first one is the separator and
-    the target is the bytes after it. Otherwise a ``0x7C`` is the second byte of a
-    character (cp932 ``83 7C``), and the target is as long as its text encodes to in
-    the codec that decoded it. ``None`` when that codec does not give the stored
-    bytes back, which leaves the size to archivey: the length of the text in UTF-8."""
+    ``raw`` decoded to a text with ``bars`` bars. When every ``0x7C`` in ``raw``
+    decoded as a bar, the first one is the separator and the target is the bytes
+    after it. Otherwise a ``0x7C`` is the second byte of a character (cp932
+    ``83 7C``): the separator is then the byte at which the codec that decoded the
+    name first gives a bar, found by decoding ``raw`` a byte at a time. The target is
+    never encoded again, since a codec can read two spellings of one character (cp932
+    reads ``87 90`` and ``81 E0`` as the same sign). ``None`` when the codec gives no
+    bar that way, which leaves the size to archivey: the length of the text in
+    UTF-8."""
     if raw.count(b"|") == bars:
         return len(raw) - raw.index(b"|") - 1
     try:
-        stored = target.encode(encoding or "utf-8", "surrogateescape")
-    except (LookupError, UnicodeError):
+        decoder = codecs.getincrementaldecoder(encoding or "utf-8")("replace")
+    except LookupError:
         return None
-    return len(stored) if raw.endswith(stored) else None
+    for at in range(len(raw)):
+        if "|" in decoder.decode(raw[at : at + 1]):
+            return len(raw) - at - 1
+    return None
 
 
 class RunningCrc16:
@@ -800,11 +804,8 @@ class LhaReader(_Headers, IndexedReader[_Location]):
             if not bar:
                 link_target = None
             else:
-                # Measured on the text as decoded: a stored ``\`` is one byte that
-                # the name above presents as ``/``.
-                stored_target_size = _stored_target_size(
-                    raw, bars, decoded.partition("|")[2], name_encoding
-                )
+                # Measured on the stored bytes, before any presentation of them.
+                stored_target_size = _stored_target_size(raw, bars, name_encoding)
                 # The codec covers name and target together. A name whose bytes up
                 # to the first 0x7C are valid UTF-8 and read the same alone owes it
                 # nothing: only the target needed the fallback.
