@@ -44,7 +44,8 @@ Pipes:
 - In the loop over a ZIP read from a pipe, fields that only the index at the ZIP's end
   decides raise `ArchiveyUsageError`: `type`, `is_file`, `is_dir`, `is_link`, `mode`,
   `comment` and a few more. They used to hold a guess, so a symlink looked like a file.
-  They are filled in when the loop ends. `extract_all()` on such a ZIP raises
+  They are filled in when the loop ends, and an index that contradicts the members
+  already read is a `CorruptionError`. `extract_all()` on such a ZIP raises
   `StreamNotSeekableError`. With `open_pipe(allow_temp_copy=True)` none of these limits
   apply. Test code that uses `open_pipe()` on a ZIP.
 
@@ -52,9 +53,11 @@ Folders, links and devices:
 
 - `size`, `compression` and `hashes` mean the same in every format for a member that is
   not a file. A folder, a hard link and a device have `size` 0, no compression and no
-  hash; a symlink's `size` is the length of its target. In TAR and the plugin formats
-  their `size` was `None`, and a RAR hard link had its target's size. Code that used
-  `size is None` to tell a folder or a link from a file must read `type`.
+  hash. A symlink's `size` is the length of its `link_target` in UTF-8 (in ZIP, 7z and
+  RAR 1.5-4, the length the archive records). In TAR and the plugin formats their `size`
+  was `None`, and a RAR hard link had its target's size. `compression` was `STORED` on a
+  ZIP or RAR folder, a TAR hard link and a RAR5 link. Code that used `size is None` to
+  tell a folder or a link from a file must read `type`.
 
 Checking and reporting:
 
@@ -65,7 +68,8 @@ Checking and reporting:
   `DiagnosticPolicy`.
 - `DiagnosticContext` is a class, no longer a union of the 40. `archive_name`,
   `member_name` and `member_id` read as `None` on a context without the field, where
-  they raised `AttributeError`.
+  they raised `AttributeError`. A type checker sees only the fields that every context
+  has.
 - `from archivey.diagnostics import *` binds only the 12 names that the module keeps
   (see Deprecated).
 
@@ -83,11 +87,13 @@ These still work, with a `DeprecationWarning`:
 
 - `open_archive(pipe=)`, until 0.9.0. Use `open_pipe()` in place of `pipe=True`, and
   leave `pipe=False` out.
-- The 40 context classes in `archivey.diagnostics`, such as `ScanRaceContext`,
-  `format_path_name` and `validate_code_context`, until 0.9.0. Read the fields of
-  `diagnostic.context` without the class; the
+- The 40 context classes in `archivey.diagnostics`, such as `ScanRaceContext`, until
+  0.9.0. Read the fields of `diagnostic.context` without the class; the
   [table of fields](https://archivey-dev.github.io/archivey/api/#fields-of-each-code)
-  lists them. Plugins import the 14 classes they may create from `archivey.formats`.
+  lists them. Plugins import the 14 classes they may create, and `raw_name_to_base64`,
+  from `archivey.formats`.
+- `format_path_name` (use `str(path)`) and `validate_code_context` (archivey checks each
+  pair itself) in `archivey.diagnostics`, until 0.9.0.
 - `archivey.formats.FormatReader`, for as long as the plugin interface is version 1. Use
   `IndexedReader` or `SequentialReader`.
 
