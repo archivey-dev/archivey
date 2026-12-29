@@ -57,6 +57,8 @@ from archivey.internal.backends.rar.search import (
     _WindowCrc,
     crc32_from_prefixes,
     is_rar5_qo_copy,
+    rar3_header_check,
+    rar5_header_end,
 )
 from archivey.internal.diagnostic_contexts import (
     MemberHeaderDamageContext,
@@ -1377,6 +1379,70 @@ def test_a_type_vint_as_long_as_the_walk_reads_is_found() -> None:
     at = len(_RAR5_SIGNATURE + _RAR5_MAIN)
     assert Rar5Finder().find(archive, 0, None) == len(_RAR5_SIGNATURE)  # MAIN
     assert Rar5Finder().find(archive, at, None) == at
+
+
+def _padded_rar5_header(body: bytes, vint_length: int) -> bytes:
+    """A RAR5 header whose size vint has ``vint_length`` bytes, more than it needs."""
+    size = bytearray((len(body) >> (7 * k)) & 0x7F | 0x80 for k in range(vint_length))
+    size[-1] &= 0x7F
+    return zlib.crc32(size + body).to_bytes(4, "little") + size + body
+
+
+def _every_hit(finder: Rar5Finder | Rar3Finder, window: bytes) -> list[int]:
+    hits = []
+    at = finder.find(window, 0, None)
+    while at is not None:
+        hits.append(at)
+        at = finder.find(window, at + 1, None)
+    return hits
+
+
+def test_the_finders_pass_over_no_header_a_check_of_every_position_finds() -> None:
+    """The regex that picks the positions worth a full check only saves work: the
+    finders find what the full check finds at every position in turn, in bytes that
+    hold many near misses, headers side by side, and headers inside others."""
+    rng = random.Random(20261229)
+    body = bytes([2, 0, 0, 0, 0, 0, 0])
+    nested = _padded_rar5_header(body + b"\x01a", 2)
+    headers = [
+        *(_padded_rar5_header(body + b"\x01a", length) for length in (1, 2, 3)),
+        *(_padded_rar5_header(b"\x81\x80\x00\x00\x00", length) for length in (1, 2, 3)),
+        _rar5_block_bytes(body + bytes([len(nested)]) + nested),
+        _padded_rar5_header(body + b"\xac\x02" + b"n" * 300, 2),
+        _rar3_file_header(b"a", b""),
+        _rar3_file_header(b"t" * 200, b""),
+    ]
+    near = bytes([0, 1, 2, 3, 5, 6, 0x73, 0x74, 0x7A, 0x7F, 0x80, 0x81, 0x85, 0xFF])
+    counts = [0, 0]
+    for _ in range(60):
+        parts = []
+        for _ in range(6):
+            parts.append(bytes(rng.choices(near, k=rng.randrange(60))))
+            parts.append(rng.choice(headers))
+        window = b"".join(parts)
+        crc = _WindowCrc()
+        rar5 = [
+            at
+            for at in range(len(window))
+            if (end := rar5_header_end(window, at)) is not None
+            and crc.crc(window, at + 4, end).to_bytes(4, "little")
+            == window[at : at + 4]
+        ]
+        rar3 = [
+            at
+            for at in range(len(window))
+            if rar3_header_check(window, at, with_main=False)
+        ]
+        assert _every_hit(Rar5Finder(), window) == rar5
+        assert _every_hit(Rar3Finder(), window) == rar3
+        for finder, hits in ((Rar5Finder(), rar5), (Rar3Finder(), rar3)):
+            for at in hits:
+                assert finder.find(window, at, at + 1) == at
+                assert finder.find(window, at, at) is None
+        counts[0] += len(rar5)
+        counts[1] += len(rar3)
+    assert counts[0] > 200
+    assert counts[1] > 50
 
 
 @pytest.mark.parametrize(

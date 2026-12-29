@@ -7,8 +7,8 @@ The shared search driver (:mod:`archivey.internal.salvage`) asks a format for a
 - :class:`Rar3Finder` finds a RAR 1.5-4 ``FILE`` or ``SUB`` header (and ``MAIN`` at a
   lost start) that passes its CRC16.
 
-Before a CRC is hashed, each finder checks only what the walks in
-:mod:`.rar3` and :mod:`.rar5` would also reject: the RAR5 header-size
+Besides the CRC, each finder checks only what the walks in :mod:`.rar3` and
+:mod:`.rar5` would also reject: the RAR5 header-size
 vint is 1 to ``RAR5_HEADER_SIZE_VINT_MAX_BYTES`` (3) bytes for both, as the RAR5
 technical note and ``unrar`` 7 require. Neither puts a condition on the header flags or
 on a field value the walk lists (method, dictionary size, host OS), because a filter
@@ -20,7 +20,9 @@ A RAR5 header can be 2 MiB long. Hashing such a candidate at each byte would mak
 work grow with what crafted bytes declare, not with the input, so the CRC of a
 candidate longer than :data:`_DIRECT_CRC_MAX` comes from prefix CRCs of the window
 (:class:`_WindowCrc`): each byte of a window is hashed once for the prefixes, and a
-candidate costs at most two short hashes and a few table lookups.
+candidate costs at most two short hashes and a few table lookups. A RAR5 candidate of
+at most 127 bytes is hashed before its fields are parsed: nearly all fail there, and the
+hash is the cheaper check.
 
 :func:`is_rar5_qo_copy` tells a FILE header copy in a quick-open service header's
 data from a member's header: the copy passes its CRC, but its data is not after it.
@@ -73,21 +75,21 @@ _S_RAR3_BLOCK = struct.Struct("<HBHH")
 _S_U16 = struct.Struct("<H")
 _S_U32 = struct.Struct("<L")
 
-# Positions whose bytes can start a RAR5 header: four CRC bytes, a size vint of 1 to
-# 3 bytes, then a type vint whose value is 1 to 5 (in any encoding the walk decodes:
-# the value's low bits, then continuation bytes that add nothing, up to
-# ``RAR5_VINT_MAX_BYTES`` bytes in all).
-_RAR5_CANDIDATE = re.compile(
-    rb"(?=[\x00-\xff]{4}"
-    rb"(?:[\x03-\x7f]|[\x80-\xff]{1,%d}[\x00-\x7f])"
-    rb"(?:[\x01-\x05]|[\x81-\x85]\x80{0,%d}\x00))"
-    % (RAR5_HEADER_SIZE_VINT_MAX_BYTES - 1, RAR5_VINT_MAX_BYTES - 2),
+# The type byte of a possible RAR5 header. Before it is a size vint of 1 to 3 bytes: its
+# last byte is below 0x80, and is the whole vint only from 3 up, the smallest size. The
+# type vint's value is 1 to 5, in any encoding the walk decodes (the value's low bits,
+# then continuation bytes that add nothing, up to ``RAR5_VINT_MAX_BYTES`` bytes in
+# all). The pattern starts with the type byte because ``re`` skips quickly over bytes
+# that cannot start a match only where a pattern starts with a set of bytes.
+_RAR5_TYPE_BYTE = re.compile(
+    rb"[\x01-\x05\x81-\x85]"
+    rb"(?:(?<=[\x03-\x7f][\x00-\xff])|(?<=[\x80-\xff][\x00-\x02][\x00-\xff]))"
+    rb"(?:(?<=[\x01-\x05])|(?=\x80{0,%d}\x00))" % (RAR5_VINT_MAX_BYTES - 2),
     re.DOTALL,
 )
-# Positions whose third byte is a RAR 1.5-4 FILE or SUB type, and with MAIN too.
-_RAR3_CANDIDATE = re.compile(rb"(?=[\x00-\xff]{2}[\x74\x7a])", re.DOTALL)
-_RAR3_CANDIDATE_OR_MAIN = re.compile(rb"(?=[\x00-\xff]{2}[\x73\x74\x7a])", re.DOTALL)
-
+# The third byte of a RAR 1.5-4 FILE or SUB header, its type, and with MAIN too.
+_RAR3_TYPE_BYTE = re.compile(rb"[\x74\x7a]")
+_RAR3_TYPE_BYTE_OR_MAIN = re.compile(rb"[\x73\x74\x7a]")
 
 # ---------------------------------------------------------------------------
 # CRC-32 of a slice from the window's prefix CRCs
@@ -344,18 +346,35 @@ class Rar5Finder:
 
     def find(self, window: bytes, start: int, stop: int | None) -> int | None:
         """As a call, looking only at positions before ``stop`` when it is given."""
-        crc = self._crc
-        for match in _RAR5_CANDIDATE.finditer(window, start):
-            pos = match.start()
-            if stop is not None and pos >= stop:
+        if stop is None:
+            stop = len(window)
+        passes = self._passes
+        for match in _RAR5_TYPE_BYTE.finditer(window, start + 5):
+            type_at = match.start()
+            if type_at - 7 >= stop:
                 return None
-            end = rar5_header_end(window, pos)
-            if end is None:
-                continue
-            stored = _S_U32.unpack_from(window, pos)[0]
-            if crc.crc(window, pos + 4, end) == stored:
-                return pos
+            # Where the header starts when its size vint has 1 byte, and 2 or 3: a
+            # longer vint has the high bit set in each byte before its last.
+            first = type_at - 5
+            if window[type_at - 2] >= 0x80:
+                first -= 2 if window[type_at - 3] >= 0x80 else 1
+            for pos in range(max(first, start), min(type_at - 4, stop)):
+                if passes(window, pos):
+                    # Type bytes come in the order of their headers: of two headers,
+                    # the earlier one's size vint ends no later, for a vint ends at
+                    # the first byte below 0x80.
+                    return pos
         return None
+
+    def _passes(self, window: bytes, pos: int) -> bool:
+        """Whether a header at ``pos`` passes. One of at most 127 bytes after its size
+        vint is hashed first, which costs less than parsing its fields."""
+        stored = _S_U32.unpack_from(window, pos)[0]
+        size = window[pos + 4]
+        if size < 0x80 and zlib.crc32(window[pos + 4 : pos + 5 + size]) != stored:
+            return False
+        end = rar5_header_end(window, pos)
+        return end is not None and self._crc.crc(window, pos + 4, end) == stored
 
 
 def rar5_search() -> HeaderSearch:
@@ -510,15 +529,15 @@ class Rar3Finder:
 
     def __init__(self, *, with_main: bool = False) -> None:
         self._with_main = with_main
-        self._pattern = _RAR3_CANDIDATE_OR_MAIN if with_main else _RAR3_CANDIDATE
+        self._pattern = _RAR3_TYPE_BYTE_OR_MAIN if with_main else _RAR3_TYPE_BYTE
         self._crc = _WindowCrc()
 
     def __call__(self, window: bytes, start: int, stop: int) -> int | None:
         return self.find(window, start, stop)
 
     def find(self, window: bytes, start: int, stop: int | None) -> int | None:
-        for match in self._pattern.finditer(window, start):
-            pos = match.start()
+        for match in self._pattern.finditer(window, start + 2):
+            pos = match.start() - 2
             if stop is not None and pos >= stop:
                 return None
             if rar3_header_check(window, pos, with_main=self._with_main, crc=self._crc):
