@@ -899,6 +899,60 @@ def _seek_back_decodes(stream: object) -> bool:
     return resume is not None and resume < 1
 
 
+class _ListingWork:
+    """The block :meth:`BaseArchiveReader._listing_work` returns.
+
+    A class, not a generator: a generator's ``finally`` runs only once the ``with``
+    has the block, and an interrupt (Ctrl-C) can land in ``contextlib`` after the
+    generator's first step and before that. Here the entry takes back what it put on
+    when it does not finish."""
+
+    __slots__ = ("_decode", "_depth", "_outer", "_scope", "_stack")
+
+    def __init__(
+        self, scope: DiagnosticScope, decode: ListingDecodeCount | None
+    ) -> None:
+        self._scope = scope
+        self._decode = decode
+        self._stack: list[DiagnosticScope] = []
+        self._depth = 0
+        self._outer: int | None = None
+
+    def __enter__(self) -> None:
+        scope, decode = self._scope, self._decode
+        self._stack = stack = scope._collector.scope_stack()
+        self._depth = len(stack)
+        # Read before the ``try``, and the count turned on inside it: an interrupt
+        # between the two would leave the count on for this thread, and the caller's
+        # own reads would then count toward the listing's cap.
+        self._outer = None if decode is None else decode.entered_by
+        try:
+            stack.append(scope)
+            if decode is not None:
+                decode.enter()
+        except BaseException:
+            # An interrupt before ``with`` took over: ``__exit__`` will not run.
+            self._leave()
+            raise
+
+    def __exit__(self, *exc_info: object) -> None:
+        try:
+            self._leave()
+        except BaseException:
+            # An interrupt in the line above: once more.
+            self._leave()
+            raise
+
+    def _leave(self) -> None:
+        """Take the count and the scope off again. May run twice: each step puts
+        back what was there before the entry."""
+        if self._decode is not None:
+            self._decode.leave(self._outer)
+        # Only what the entry pushed goes: the scope may be on the stack already.
+        if len(self._stack) > self._depth:
+            leave_scope(self._stack, self._scope, self._depth)
+
+
 class BaseArchiveReader(ArchiveReader):
     """Internal helper base for all format readers — the backend contract lives here.
 
@@ -2300,31 +2354,12 @@ class BaseArchiveReader(ArchiveReader):
             return stream
         return BudgetDrawStream(stream, budget)
 
-    @contextlib.contextmanager
-    def _listing_work(self) -> Generator[None]:
+    def _listing_work(self) -> _ListingWork:
         """Count what the reader decodes in this block, on this thread, toward
         ``ListingLimits.max_decoded_bytes``, and what it emits in the listing's
         diagnostics (``_listing_scope``): listing work the caller does not control, as
         a walk step's is (``_pull_members_locked``)."""
-        with self._diagnostics_collector.inside(self._listing_scope):
-            listing_decode = self._listing_decode
-            if listing_decode is None:
-                yield
-                return
-            # Read before the ``try``, and the count turned on inside it: an interrupt
-            # (Ctrl-C) between the two would leave the count on for this thread, and
-            # the caller's own reads would then count toward the listing's cap.
-            outer = listing_decode.entered_by
-            try:
-                listing_decode.enter()
-                yield
-            finally:
-                try:
-                    listing_decode.leave(outer)
-                except BaseException:
-                    # An interrupt on the line above: once more.
-                    listing_decode.leave(outer)
-                    raise
+        return _ListingWork(self._listing_scope, self._listing_decode)
 
     def _seek_handle_wrapper(self) -> Callable[[BinaryIO], BinaryIO] | None:
         """Return a ``SharedSource(wrap_handle=…)`` callback when measurement is on."""
@@ -3618,16 +3653,26 @@ class BaseArchiveReader(ArchiveReader):
         at the end of the walk is left to the pass as well.
         """
         assert self._streaming
-        if self._walk_done or not self._state.begin_materialization():
+        if self._walk_done:
             return
+        claimed = False
         try:
-            self._drain_walk()
+            claimed = self._state.begin_materialization()
+            if claimed:
+                self._drain_walk()
         except (Exception, CallerStop) as exc:
             if exc is not self._walk_failure:
                 raise
             self._walk_failure_unraised = True
+        except BaseException:
+            # An interrupt, perhaps while the claim was taken, before this call
+            # had the answer: ``fail_materialization`` gives back only this
+            # thread's own claim.
+            claimed = True
+            raise
         finally:
-            self._state.fail_materialization()
+            if claimed:
+                self._state.fail_materialization()
 
     def _ensure_walked(self) -> None:
         """Drain the walk under the first-touch election, without resolving links.
@@ -3640,13 +3685,21 @@ class BaseArchiveReader(ArchiveReader):
         """
         # A walk published while we waited on the election has ended too. One a caller's
         # stop ended is pulled again, which raises the stop again.
-        if (
-            not self._walk_done or self._walk_stop is not None
-        ) and self._state.begin_materialization():
+        if not self._walk_done or self._walk_stop is not None:
+            claimed = False
             try:
-                self._drain_walk()
+                claimed = self._state.begin_materialization()
+                if claimed:
+                    self._drain_walk()
+            except BaseException as exc:
+                # An interrupt may have landed while the claim was taken, before
+                # this call had the answer: ``fail_materialization`` gives back only
+                # this thread's own claim.
+                claimed = claimed or not isinstance(exc, Exception)
+                raise
             finally:
-                self._state.fail_materialization()
+                if claimed:
+                    self._state.fail_materialization()
         self._listing_tracker.assert_within_limits()
 
     def _own_member(self, member: ArchiveMember) -> ArchiveMember | None:
@@ -3719,13 +3772,17 @@ class BaseArchiveReader(ArchiveReader):
         if published is not None:
             return published
 
-        if not self._state.begin_materialization():
-            # Another thread published while we waited (or cache was already ready).
-            published = self._published_within_limits()
-            assert published is not None
-            return published
-
+        claimed = False
         try:
+            # The claim is taken inside the ``try``: an interrupt (Ctrl-C) can land
+            # after it is taken and before this call has the answer.
+            claimed = self._state.begin_materialization()
+            if not claimed:
+                # Another thread published while we waited (or cache was already
+                # ready).
+                published = self._published_within_limits()
+                assert published is not None
+                return published
             self._drain_walk()
             # Prefer the original listing error on the report; leave unresolved links
             # as-is when a secondary link-target fault is swallowed.
@@ -3734,7 +3791,7 @@ class BaseArchiveReader(ArchiveReader):
             self._state.check_open("listing")
             self._state.complete_materialization()
             return holder
-        except BaseException:
+        except BaseException as exc:
             # MUST be BaseException, not Exception: a KeyboardInterrupt/MemoryError/
             # SystemExit raised mid-scan (7z folder decode, TAR header walk, a bomb) would
             # otherwise leave cache_state stuck at MATERIALIZING forever — a non-concurrent
@@ -3744,8 +3801,13 @@ class BaseArchiveReader(ArchiveReader):
             # The walk has already discarded itself, if it was the walk that failed.
             # Not once the listing is complete: an interrupt after that store keeps
             # the published list, which the state says is there.
-            if not self._state.materialized:
-                self._materialized = None
+            if claimed:
+                if not self._state.materialized:
+                    self._materialized = None
+                    self._state.fail_materialization()
+            elif not isinstance(exc, Exception):
+                # An interrupt while the claim was taken: only this thread's own
+                # claim is given back, and nothing was built under it.
                 self._state.fail_materialization()
             raise
 
@@ -4534,16 +4596,22 @@ class BaseArchiveReader(ArchiveReader):
         # opens no child scope either. The pass has the reader to itself, so no
         # members() call can be publishing now; the election is kept as a defence,
         # and if it is lost this publishes nothing.
-        if not self._state.begin_materialization():
-            return
+        claimed = False
         try:
+            claimed = self._state.begin_materialization()
+            if not claimed:
+                return
             self._finalize_and_publish(error, child_scope=False)
             self._state.complete_materialization()
-        except BaseException:
+        except BaseException as exc:
             # Not once the listing is complete: an interrupt after that store keeps
             # the published list, which the state says is there.
-            if not self._state.materialized:
-                self._materialized = None
+            if claimed:
+                if not self._state.materialized:
+                    self._materialized = None
+                    self._state.fail_materialization()
+            elif not isinstance(exc, Exception):
+                # An interrupt while the claim was taken, as in ``members()``.
                 self._state.fail_materialization()
             raise
 

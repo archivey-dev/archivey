@@ -108,14 +108,17 @@ step or of a one-step read of a small member. Each goes on inside the `try` that
 it off, and taking it off is safe to do twice, so an interrupt in the cleanup is
 answered by one more try. A listing that was already published stays published when the
 interrupt lands after that store, and a thread that waits for a listing is woken
-whichever line of its completion the interrupt lands on.
+whichever line of its completion the interrupt lands on. The claim on the listing
+(`ReaderState.begin_materialization`) names its thread before the state says it is taken,
+and is taken inside the `try` that gives it back, so a call interrupted while it took the
+claim gives back its own and never another thread's.
 
 Three things an interrupt can still leave, all of them a refusal or a late release and
 never wrong bytes:
 
 - **A token or a call claim that the interrupted call just took or was about to give
-  back.** A stream's call claim is a lock, and a call's token is the answer of a
-  function. The interrupt can land after the claim was taken and before the `try` that
+  back.** A stream's call claim is a lock, and the token of a pass or of a worker is the
+  answer of a function. The interrupt can land after the claim was taken and before the `try` that
   gives it back, or as the call gives it back. No handler can then tell "this call
   holds it" from "another thread took it since": a lock has no owner, and the answer of
   a function reaches the caller's frame after the point where a signal is checked. The

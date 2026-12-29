@@ -42,6 +42,7 @@ from archivey.internal import (
     bomb_tracker,
     caller_stop,
     diagnostics_collector,
+    reader_state,
     walk_handoff,
 )
 from archivey.internal.backends.tar import parser as tar_parser
@@ -2867,4 +2868,129 @@ def test_an_interrupt_as_a_listing_completes_wakes_a_thread_that_waits_for_it() 
         if ran < line:
             break
     assert line > 2, "the listing never completed under the tracer"
+    assert not wrong, wrong
+
+
+@contextmanager
+def _interrupt_in_function(name: str, line: int) -> Iterator[list[int]]:
+    """Raise :class:`_Interrupt` before the ``line``-th line that runs inside this
+    block in a function called ``name``; gives how many lines ran. A ``with`` line
+    and a line that names a lock do not count, as in :func:`_interrupt_in`."""
+    ran = [0]
+
+    def each_line(frame: FrameType, event: str, arg: object) -> Any:
+        if frame.f_code.co_name != name:
+            return each_line if event == "call" else None
+        if event == "line":
+            if _never_counted(frame.f_code.co_filename, frame.f_lineno):
+                return each_line
+            ran[0] += 1
+            if ran[0] == line:
+                raise _Interrupt
+        return each_line
+
+    with _tracing(each_line, ran, line):
+        yield ran
+
+
+@_in_its_own_thread
+def test_an_interrupt_as_a_listing_is_claimed_leaves_the_claim_free() -> None:
+    """The first caller that asks for the listing claims it
+    (``ReaderState.begin_materialization``), and the others wait for that caller or
+    are refused. The claim was taken before the ``try`` whose handler gives it back,
+    so an interrupt in between left it taken for good: on this thread every later
+    listing was refused as a reader re-entered from a callback, and on a
+    ``concurrent_operations=True`` reader another thread waited for a listing that
+    nobody was making. The claim is now taken inside that ``try``, and it names its
+    thread before the state says it is taken, so the handler gives back its own
+    claim and never another thread's."""
+    raw = _layer_zip()
+    wrong: list[str] = []
+    interrupts = 0
+    for line in range(1, 100_000):
+        with open_archive(io.BytesIO(raw), config=_NO_ACCELERATOR) as reader:
+            where = ""
+            with _interrupt_in_function("begin_materialization", line) as ran:
+                try:
+                    reader.members()
+                except _Interrupt as e:
+                    where = _landed_on(e, reader_state)
+            if ran[0] < line:
+                break
+            interrupts += 1
+            state = cast("Any", reader)._state
+            if state._materializing_thread is not None:
+                wrong.append(f"{where!r}: the claim still names this thread")
+            try:
+                names = [m.name for m in reader.members()]
+            except ArchiveyUsageError as e:
+                wrong.append(f"{where!r}: the next listing was refused: {e}")
+                continue
+            if names != list(_LAYER_MEMBERS):
+                wrong.append(f"{where!r}: the next listing gave {names!r}")
+    assert interrupts > 3, interrupts
+    assert not wrong, wrong
+
+
+@_in_its_own_thread
+def test_an_interrupt_as_listing_work_is_entered_leaves_no_count_or_scope() -> None:
+    """Listing work the caller did not ask for by name (the directory read at open,
+    link targets read to finish a listing) runs in a block that puts the listing's
+    scope on the stack and turns the listing's decode count on. The block was a
+    generator, and its ``finally`` runs only once the ``with`` has it. An interrupt
+    as ``contextlib`` took the generator's first step back left the generator
+    suspended with both still on, for as long as anything kept the traceback. The
+    block now takes both back itself when its entry does not finish.
+
+    The interrupt is raised as a C call made by the block's ``__enter__`` returns,
+    where CPython checks for signals."""
+    raw = _layer_zip()
+    wrong: list[str] = []
+    interrupts = 0
+    for nth in range(1, 1000):
+        seen = [0]
+
+        def on_return(
+            frame: FrameType,
+            event: str,
+            arg: object,
+            seen: list[int] = seen,
+            nth: int = nth,
+        ) -> None:
+            if event != "c_return" or frame.f_code.co_name != "__enter__":
+                return
+            owner = frame.f_locals.get("self")
+            gen = getattr(owner, "gen", None)
+            if gen is not None:
+                if gen.gi_code.co_name != "_listing_work":
+                    return
+            elif type(owner).__name__ != "_ListingWork":
+                return
+            seen[0] += 1
+            if seen[0] == nth:
+                raise _Interrupt
+
+        kept: list[BaseException] = []
+        with open_archive(io.BytesIO(raw), config=_NO_ACCELERATOR) as reader:
+            impl = cast("Any", reader)
+            stack = impl._diagnostics_collector.scope_stack()
+            sys.setprofile(on_return)
+            try:
+                reader.members()
+            except _Interrupt as e:
+                # Kept: the traceback holds the frames, and what they hold with them.
+                kept.append(e)
+            finally:
+                sys.setprofile(None)
+            if seen[0] < nth:
+                break
+            interrupts += 1
+            if stack:
+                wrong.append(f"call {nth}: a scope is left on the stack")
+                stack.clear()
+            decode = impl._listing_decode
+            if decode is not None and decode._active():
+                wrong.append(f"call {nth}: the listing's decode count is left on")
+                decode.entered_by = None
+    assert interrupts, "no interrupt landed as listing work was entered"
     assert not wrong, wrong
