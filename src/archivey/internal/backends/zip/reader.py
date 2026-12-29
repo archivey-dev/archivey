@@ -3015,7 +3015,7 @@ class ZipReader(BaseArchiveReader):
         # 4. Digest and size.
         # Surface the central-directory CRC-32 as a stored digest (4 big-endian
         # bytes under HashAlgorithm.CRC32), so a dedupe pass can key on it
-        # without decompressing (VISION "hashes without decompression"). Only for
+        # without decompressing. Only for
         # members with data: FILE and SYMLINK, and a directory whose header declares
         # some (``open()`` delivers it, so the read is digest-checked like a file's).
         # A directory's CRC field is 0 by convention, so a zero there over declared

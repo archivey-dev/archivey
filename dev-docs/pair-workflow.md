@@ -9,7 +9,7 @@ This is **posture**, not a delete of OpenSpec or the existing review skills. Tho
 remain agent/CI tools. **Your** reading surface is the living handbook, thin briefs, and
 **decision packets**.
 
-Product tie-breaker remains [`VISION.md`](../VISION.md). Coding gates remain
+Product tie-breaker remains [Why archivey](../docs/philosophy.md). Coding gates remain
 [`CONTRIBUTING.md`](../CONTRIBUTING.md). Adoption notes are historical:
 [`history/2026-09-pair-workflow-adoption.md`](history/2026-09-pair-workflow-adoption.md).
 

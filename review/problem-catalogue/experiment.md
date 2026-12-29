@@ -42,10 +42,10 @@ Before running, spot-check a sample against §Pre-flight.
 | Input | Value | Why |
 |---|---|---|
 | The problems | `catalogue-neutral.md`, **whole file, verbatim** | Fields 1–3 only. Never `catalogue.md` |
-| The goals | `VISION.md`, **whole file** | The experiment asks for a design against archivey's *goals*, so a divergence is about means, not ends. Withholding the goals produces a design for a different library and nothing is comparable |
+| The goals | `git show 5246fb5d9:VISION.md`, **whole file** (the last full copy; the file is a pointer since then) | The experiment asks for a design against archivey's *goals*, so a divergence is about means, not ends. Withholding the goals produces a design for a different library and nothing is comparable |
 | Nothing else | — | No `docs/`, no `openspec/`, no `src/`, no repository access, no ADRs, no mention of the library's name |
 
-`VISION.md` names archivey. That is unavoidable and acceptable: it states goals, not
+That file names archivey. That is unavoidable and acceptable: it states goals, not
 mechanisms. Do **not** substitute a paraphrase — a hand-written version of the goals is an
 unrecorded variable.
 

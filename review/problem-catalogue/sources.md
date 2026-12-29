@@ -270,5 +270,5 @@ Not mined for entries; they say what the catalogue is *for*.
 | Document | Use |
 |---|---|
 | `review/archive/2026-10-06-docs/independent/rationale-gaps.md` | 32 "why is it like this?" questions — catalogue entries with the answer missing (§Why now #4) |
-| `VISION.md` | The four load-bearing claims; input to the experiment, not a problem source |
+| `VISION.md` as of 5246fb5d9 | The four load-bearing claims; input to the experiment, not a problem source |
 | `review/README.md` | Conventions every brief inherits |

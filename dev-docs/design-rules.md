@@ -26,8 +26,9 @@ over reasoning (DR-6, DR-24), and an existing option over a new one (DR-14). Lea
 ways before you decide.
 
 Where these rules come from: maintainer rulings in pull requests, ADRs, handbook pages
-and the project's decision threads, collected in October 2026. VISION.md stays the
-product tie-breaker; these rules are how its priorities have been applied in practice.
+and the project's decision threads, collected in October 2026. The page
+[Why archivey](../docs/philosophy.md), called VISION here, stays the product
+tie-breaker; these rules are how its priorities have been applied in practice.
 Format-specific rulings stay on their handbook pages (`dev-docs/formats/`); this page
 holds only what has generalised across formats.
 
@@ -1177,7 +1178,8 @@ non-refused member.
 **Rule.** Container and header parsers are pure Python. Native code is for codecs only.
 A codec with known crashes runs in a child process or is designed around. Choose a
 library by how it behaves on damaged input, measured. A tool that is known to decode
-wrongly is refused, not used.
+wrongly is refused, not used. A library whose quirks would become part of archivey's own
+contract, as `py7zr` and `rarfile` would, stays out even when that means more work.
 
 **Rulings.** ADR 0001, 0002, 0009. PPMd (PR 481) and rapidgzip (PR 493) run in child
 processes rather than reading the whole file first, which "defeats much of the
@@ -1210,7 +1212,8 @@ known limitation due to being untestable" (2026-09-24).
 ### DR-22. Docs say what is true now, with reasons
 
 **Rule.**
-- VISION describes what the project wants to provide, not a claim that it is done.
+- [Why archivey](../docs/philosophy.md) (VISION) states goals as goals. What it says archivey
+  does is true now, as on every page in `docs/`.
 - `dev-docs/` is a clean set of developer docs, not task tracking.
 - The threat model is a model, not a list of known security issues.
 - Handbook and topic pages explain how things work today and why ("we do Y because X
