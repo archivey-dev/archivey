@@ -57,7 +57,7 @@ class UnreachedStreams:
     def all_reported(self) -> bool:
         """Whether a report has gone through for every stream, so that no lookup has
         anything left to say. True when there is no stream."""
-        return len(self.reported) == len(self.streams)
+        return not self.streams or len(self.reported) == len(self.streams)
 
     def holding(self, member: ArchiveMember, holds: Holds) -> frozenset[int]:
         """The positions of the streams ``member`` sits in."""

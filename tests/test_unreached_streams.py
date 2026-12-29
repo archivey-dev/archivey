@@ -61,6 +61,8 @@ class _Archive:
 
 def test_no_stream_means_everything_is_reported() -> None:
     assert UnreachedStreams(()).all_reported()
+    # Also with positions carried over from an earlier record.
+    assert UnreachedStreams((), reported={0}).all_reported()
 
 
 def test_all_reported_once_every_position_is_in() -> None:
