@@ -24,6 +24,7 @@ import zipfile
 import zlib
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
+from pathlib import Path
 from types import FrameType, ModuleType
 from typing import Any, BinaryIO, cast
 
@@ -61,7 +62,7 @@ from archivey.internal.streams.codecs.framed_decoder import FramedDecoder
 from archivey.internal.streams.codecs.xz_decoder import XzDecoder
 from archivey.internal.streams.decompressor_stream import DecodeOut, DecompressorStream
 from archivey.internal.streams.streamtools import binaryio, kept, slice as slice_stream
-from tests.conftest import requires
+from tests.conftest import requires, requires_for
 from tests.streams_util import (
     FailsAfter,
     NonSeekableBytesIO,
@@ -2640,3 +2641,141 @@ def test_an_interrupt_while_a_member_opens_closes_what_the_open_made(
                     left_open.append(line)
     assert interrupts > 5, "no interrupt landed between the open and the handle"
     assert not left_open, left_open
+
+
+class _RaisesOnce(io.BytesIO):
+    """A caller's own source that raises ``error`` once, ``skip`` reads after it is set."""
+
+    def __init__(self, data: bytes) -> None:
+        super().__init__(data)
+        self.error: Exception | None = None
+        self.skip = 0
+
+    def _check(self) -> None:
+        if self.error is None:
+            return
+        if self.skip:
+            self.skip -= 1
+            return
+        error, self.error = self.error, None
+        raise error
+
+    def read(self, n: int | None = -1, /) -> bytes:
+        self._check()
+        return super().read(n)
+
+    def readinto(self, buffer: Any, /) -> int:
+        self._check()
+        return super().readinto(buffer)
+
+
+def _one_member_archive(kind: str) -> bytes:
+    data = random.Random(91).randbytes(150_000).hex().encode()
+    out = io.BytesIO()
+    if kind.startswith("zip"):
+        method = {"zip-stored": 0, "zip-deflate": 8, "zip-bzip2": 12, "zip-lzma": 14}
+        with zipfile.ZipFile(out, "w", method[kind]) as archive:
+            archive.writestr("a.bin", data)
+    else:
+        mode = cast(Any, "w:" + kind.removeprefix("tar").removeprefix("."))
+        with tarfile.open(fileobj=out, mode=mode) as tar:
+            info = tarfile.TarInfo("a.bin")
+            info.size = len(data)
+            tar.addfile(info, io.BytesIO(data))
+    return out.getvalue()
+
+
+_FIXTURES = Path(__file__).parent / "fixtures"
+_ONE_TIME_CASES = [
+    "zip-stored",
+    "zip-deflate",
+    "zip-bzip2",
+    "zip-lzma",
+    "tar",
+    "tar.gz",
+    "tar.bz2",
+    "tar.xz",
+    pytest.param("external/zoo_210/multiblock.zoo", id="zoo"),
+]
+
+
+@requires_for("archivey_legacy_formats", "zoo")
+@pytest.mark.parametrize("level", ["off", "before_damage", "all"])
+@pytest.mark.parametrize("size", [1000, 1 << 20])
+@pytest.mark.parametrize("case", _ONE_TIME_CASES)
+def test_a_corruption_error_of_the_callers_source_is_raised_once(
+    case: str, size: int, level: Any
+) -> None:
+    """A caller's own object may raise any type. A ``CorruptionError`` from it says
+    nothing about the member, so the next read goes on, as after an ``OSError``."""
+    path = _FIXTURES / case
+    raw = path.read_bytes() if path.is_file() else _one_member_archive(case)
+    config = ArchiveyConfig(recover_partial_data=level, use_rapidgzip="off")
+    fired = 0
+    for skip in range(3):
+        source = _RaisesOnce(raw)
+        with open_archive(source, config=config) as archive:
+            member = max(archive.members(), key=lambda m: m.size or 0)
+            data = archive.read(member)
+            with archive.open(member) as stream:
+                error = CorruptionError("the caller's object")
+                source.error, source.skip = error, skip
+                got, raised = b"", []
+                while len(raised) < 3:
+                    try:
+                        piece = stream.read(size)
+                    except CorruptionError as exc:
+                        raised.append(exc)
+                        continue
+                    if not piece:
+                        break
+                    got += piece
+                if source.error is None:
+                    fired += 1
+                    assert len(raised) == 1
+                    assert "the caller's object" in str(raised[0])
+                assert got == data
+    assert fired
+
+
+class _DamagedAt(io.BytesIO):
+    """A caller's wrapper over damaged data: every read that reaches ``at`` raises."""
+
+    def __init__(self, data: bytes, at: int) -> None:
+        super().__init__(data)
+        self._at = at
+
+    def read(self, n: int | None = -1, /) -> bytes:
+        start = self.tell()
+        end = len(self.getbuffer()) if n is None or n < 0 else start + n
+        if start <= self._at < end:
+            if start == self._at:
+                raise CorruptionError("damage below")
+            return super().read(self._at - start)
+        return super().read(n)
+
+    def readinto(self, buffer: Any, /) -> int:
+        data = self.read(len(buffer))
+        buffer[: len(data)] = data
+        return len(data)
+
+
+@pytest.mark.parametrize("case", ["zip-stored", "zip-deflate", "tar"])
+def test_damage_that_stays_under_a_callers_wrapper_is_still_reported(case: str) -> None:
+    """Not keeping the error does not hide it: each read asks the source again, and the
+    bytes before the damage come first."""
+    raw = _one_member_archive(case)
+    config = ArchiveyConfig(use_rapidgzip="off")
+    with open_archive(io.BytesIO(raw)) as archive:
+        data = archive.read("a.bin")
+    with open_archive(_DamagedAt(raw, len(raw) // 2), config=config) as archive:
+        with archive.open("a.bin") as stream:
+            got = b""
+            with pytest.raises(CorruptionError, match="damage below"):
+                while piece := stream.read(1000):
+                    got += piece
+            assert len(got) > len(data) // 3
+            assert data.startswith(got)
+            with pytest.raises(CorruptionError, match="damage below"):
+                stream.read(1000)
+        assert [m.name for m, _ in archive.verify_all().failures] == ["a.bin"]

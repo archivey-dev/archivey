@@ -1347,11 +1347,12 @@ class ArchiveSource(ReadOnlyIOStream):
 
         It is marked first (:func:`~.streams.callers_source.from_source_read`), so the
         error boundaries raise it as itself. That includes what the source raises for a
-        seek to an offset read from the archive, which the readers guard. Two kinds are
-        not marked, because the readers may translate them: an ``ArchiveyError``, which
-        is the verdict of an archivey stream under this one, and
-        ``io.UnsupportedOperation``, which becomes
-        ``StreamNotSeekableError``."""
+        seek to an offset read from the archive, which the readers guard. The type of
+        the error does not matter: a caller's own object can raise ``CorruptionError``
+        once, and answer the next read. Two kinds are not marked: an ``ArchiveyError``
+        from an archivey stream that is the source itself, since that is a verdict on
+        the data and does not pass, and ``io.UnsupportedOperation``, which the readers
+        turn into ``StreamNotSeekableError``."""
         try:
             raise_if_source_ended_early(exc)
         except TruncatedError as ended:
@@ -1360,7 +1361,11 @@ class ArchiveSource(ReadOnlyIOStream):
         self._resync(exc)
         if isinstance(exc, Exception):
             raise_recarried(exc)
-            if not isinstance(exc, (ArchiveyError, io.UnsupportedOperation)):
+            if isinstance(exc, ArchiveyError):
+                read = None if self._reader is None else _read_directly(self._reader)
+                if isinstance(read, ArchiveStreamImpl):
+                    return
+            if not isinstance(exc, io.UnsupportedOperation):
                 mark_source_read(exc)
 
     def _resync(self, exc: BaseException) -> None:

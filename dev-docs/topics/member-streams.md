@@ -153,9 +153,13 @@ input.
 walk that only reads forward: the TAR walk with `streaming=True`, and the walk of a
 format built on `ForwardStream` (CPIO, ar, plugin formats) on any source, a plain file
 without `streaming=True` included (see below). After an error of the
-source, the next feed first seeks to the first byte that the decoder was not given. A
-decoder that an interrupt stopped is never called again, because nobody knows what it
-had done: the next read decodes from the last seek point.
+source, the next feed first seeks to the first byte that the decoder was not given. The
+type of that error does not matter: a `CorruptionError` that the caller's own object
+raises says nothing about the member, so it is raised once, as an `OSError` is, and not
+kept as the member's verdict. (When the source is itself an archivey stream, its
+`CorruptionError` is a verdict on the data and is kept.) A decoder that an interrupt
+stopped is never called again, because nobody knows what it had done: the next read
+decodes from the last seek point.
 
 **On a pipe**, a read that raised may have taken bytes with it, and they cannot be asked
 for again. So every later read that needs more of the pipe raises `ArchiveyUsageError`,

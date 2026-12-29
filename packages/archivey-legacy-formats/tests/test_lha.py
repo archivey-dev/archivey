@@ -451,8 +451,8 @@ def test_damage_after_a_macbinary_fork_leaves_its_bytes_to_the_level(
 def test_a_source_s_own_corruption_error_after_a_macbinary_fork_is_raised(
     level: str,
 ) -> None:
-    """The source fails once, with the type that damage has too: the error is not
-    swallowed by a retry that works."""
+    """The source fails once, with the type that damage has too. The error is not
+    swallowed by a retry that works, and it is no damage: the next read goes on."""
     data = bytes(range(256)) * 240
     raw = archive(
         [_mac_member(_macbinary(data=data, resource=b"r" * 40_000), method="-lh0-")]
@@ -481,10 +481,9 @@ def test_a_source_s_own_corruption_error_after_a_macbinary_fork_is_raised(
     ):
         assert stream.read(1) == data[:1]
         source.armed = True
-        if level == "all":
-            assert stream.read(len(data)) == data[1:]
         with pytest.raises(CorruptionError, match="the source's own"):
             stream.read(len(data))
+        assert stream.read() == data[1:]
 
 
 def test_a_source_error_after_a_macbinary_fork_costs_none_of_its_bytes() -> None:

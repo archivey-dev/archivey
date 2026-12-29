@@ -65,6 +65,10 @@ class ZooLzwStream(ReadStream):
         # The damage met after what is left in ``_out``, as its type and text: an
         # exception that was raised would keep the frames it passed.
         self._damage: tuple[type[CorruptionError], str] | None = None
+        # Set while the source is read, and the damage that such a read raised. It is
+        # raised once: the source may answer the next read.
+        self._reading = False
+        self._source_damage: CorruptionError | None = None
         # An interrupt or a MemoryError left the table part-way through a code.
         self._broken = False
 
@@ -72,7 +76,9 @@ class ZooLzwStream(ReadStream):
         """Add some input to the bit buffer."""
         if self._input_at >= len(self._input):
             assert self._view is not None
+            self._reading = True
             self._input = self._view.read(_READ)
+            self._reading = False
             self._input_at = 0
             if not self._input:
                 raise TruncatedError("the Zoo LZW data ends before its end code")
@@ -88,8 +94,14 @@ class ZooLzwStream(ReadStream):
         try:
             self._decode_into(out, want)
         except CorruptionError as exc:
-            self._damage = type(exc), str(exc)
+            if self._reading:
+                self._reading = False
+                # Without its traceback, which would keep the frames.
+                self._source_damage = exc.with_traceback(None)
+            else:
+                self._damage = type(exc), str(exc)
         except BaseException as exc:
+            self._reading = False
             if isinstance(exc, MemoryError) or not isinstance(exc, Exception):
                 # It can land between two steps of one code, and decoding on would
                 # return wrong bytes.
@@ -179,6 +191,9 @@ class ZooLzwStream(ReadStream):
                 "the member again"
             )
         while self._out_at >= len(self._out):
+            if self._source_damage is not None:
+                source_damage, self._source_damage = self._source_damage, None
+                raise source_damage
             if self._damage is not None:
                 error, message = self._damage
                 raise error(message)
