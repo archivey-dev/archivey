@@ -993,3 +993,89 @@ def test_a_key_error_stop_reaches_items_view_membership_as_itself() -> None:
     assert caught.value is stop
     plain = ArchiveyFileSystem(fo=io.BytesIO(_tar())).get_mapper()
     assert ("missing.bin", b"x") not in plain.items()
+
+
+class _FailsToClose(io.BytesIO):
+    """A caller's source that raises ``error`` for each read once it is set."""
+
+    error: Exception | None = None
+
+    @override
+    def read(self, size: int | None = -1, /) -> bytes:
+        if self.error is not None:
+            raise self.error
+        return super().read(size)
+
+
+def _reads_while_it_closes(reader: ArchiveReader, monkeypatch: Any) -> None:
+    """Have the backend's close read the source, as a decoder that winds down can."""
+    inner = cast("Any", reader)
+    close = inner._close_archive
+
+    def reads_then_closes() -> None:
+        try:
+            inner._source.seek(0)
+            inner._source.read(1)
+        finally:
+            close()
+
+    monkeypatch.setattr(inner, "_close_archive", reads_then_closes)
+
+
+def test_a_source_error_in_a_group_is_the_callers_own(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Two failures of one ``close()``, a member stream's and the source's: the group
+    holds the error the caller's source raised, so ``except* CorruptionError`` finds
+    it, and the other failure as it was."""
+    source = _FailsToClose(_zip())
+    reader = open_archive(source)
+    stream_failure = OSError("the member stream did not close")
+
+    inner = cast("Any", reader)
+    monkeypatch.setattr(inner, "_finish_stream_shutdown_step", lambda: stream_failure)
+    _reads_while_it_closes(reader, monkeypatch)
+    source.error = CorruptionError("the caller's")
+    with pytest.raises(ExceptionGroup) as caught:
+        reader.close()
+    assert list(caught.value.exceptions) == [stream_failure, source.error]
+    assert caught.value.exceptions[1] is source.error
+
+
+def test_no_carrier_is_left_where_the_caller_can_look() -> None:
+    """In a nested group, as a cause and as a context, with the rest kept as it was."""
+    error, plain = CorruptionError("the caller's"), OSError("plain")
+    inner = ExceptionGroup("inner", [SourceFailure(error), plain])
+    inner.add_note("a note")
+    group = ExceptionGroup("outer", [inner, KeyError("k")])
+    group.__cause__ = SourceFailure(error)
+    failed = ValueError("closed")
+    failed.__context__ = group
+
+    @public_boundary
+    def call(exc: Exception) -> None:
+        raise exc
+
+    with pytest.raises(ValueError, match="closed") as raised:
+        call(failed)
+    assert raised.value is failed
+    assert not failed.__suppress_context__
+    shown = cast("ExceptionGroup[Exception]", failed.__context__)
+    assert shown.message == "outer"
+    assert shown.__cause__ is error
+    nested = cast("ExceptionGroup[Exception]", shown.exceptions[0])
+    assert nested.exceptions == (error, plain)
+    assert nested.__notes__ == ["a note"]
+    assert shown.exceptions[1] is group.exceptions[1]
+
+
+def test_a_group_with_no_carrier_is_raised_as_it_is() -> None:
+    group = ExceptionGroup("closing", [OSError("a"), OSError("b")])
+
+    @public_boundary
+    def call() -> None:
+        raise group
+
+    with pytest.raises(ExceptionGroup) as raised:
+        call()
+    assert raised.value is group

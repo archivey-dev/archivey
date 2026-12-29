@@ -609,7 +609,7 @@ def _closing_pass(passing: _Closable) -> Generator[None, None, None]:
         except Exception as close_exc:  # noqa: BLE001  # kept as a note, not raised
             exc.add_note(
                 "Closing the member pass also failed: "
-                + exception_detail(close_exc, with_type=True)
+                + exception_detail(as_raised_to_caller(close_exc), with_type=True)
             )
         raise
     passing.close()
@@ -3247,7 +3247,7 @@ class ExtractionCoordinator:
                 self._rebase_os_error(exc)
                 refusal.add_note(
                     "The symlink could not be removed and is still on disk: "
-                    + exception_detail(exc, with_type=True)
+                    + exception_detail(as_raised_to_caller(exc), with_type=True)
                 )
                 self._state.unremoved_links.append(exc)
             else:
@@ -3698,7 +3698,7 @@ class ExtractionCoordinator:
         except Exception as fill_exc:  # noqa: BLE001  # kept as a note, not raised
             exc.add_note(
                 "Filling the hard links made before the stop also failed: "
-                + exception_detail(fill_exc, with_type=True)
+                + exception_detail(as_raised_to_caller(fill_exc), with_type=True)
             )
         finally:
             self._remove_placeholders()
