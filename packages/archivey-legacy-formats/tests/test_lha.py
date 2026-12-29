@@ -32,6 +32,7 @@ from archivey import (
 )
 from archivey.config import ArchiveyConfig, FormatPolicy
 from archivey.cost import ListingCost
+from archivey.exceptions import StreamChecksumError
 from archivey.formats import ReaderContext
 from archivey.internal import hint_checks
 from archivey.internal.sfx import PeekSource
@@ -391,6 +392,149 @@ def test_the_macbinary_wrapper_is_stripped(method: str, level: int) -> None:
             assert b"".join(iter(lambda: stream.read(7), b"")) == _HELLO
 
 
+def test_a_macbinary_member_that_fails_its_crc_returns_no_bytes() -> None:
+    data = bytes(range(256)) * 400
+    wrapped = _macbinary(data=data)
+    raw = archive([_mac_member(wrapped, method="-lh5-", crc=crc16(wrapped) ^ 1)])
+    with open_archive(io.BytesIO(raw)) as reader:
+        (member,) = reader.members()
+        with reader.open(member) as stream:
+            for _ in range(2):
+                with pytest.raises(CorruptionError, match="crc16"):
+                    stream.read(len(data))
+            assert stream.tell() == 0
+
+    # A caller that asks for the failed bytes gets all of them, then the error.
+    config = ArchiveyConfig(recover_partial_data="all")
+    for size in (40_000, len(data), -1):
+        with (
+            open_archive(io.BytesIO(raw), config=config) as reader,
+            reader.open("hello.txt") as stream,
+        ):
+            got = b""
+            with pytest.raises(CorruptionError, match="crc16"):
+                while chunk := stream.read(size):
+                    got += chunk
+            assert got == data
+
+
+@pytest.mark.parametrize("level", ["before_damage", "all"])
+@pytest.mark.parametrize("method", ["-lh0-", "-lh5-"])
+def test_damage_after_a_macbinary_fork_leaves_its_bytes_to_the_level(
+    method: str, level: str
+) -> None:
+    """The fork is whole, but the member ends inside the other one, so the CRC-16 over
+    both cannot run. That is a failed check: the read that takes the fork's last byte
+    returns nothing, or, at ``all``, every byte."""
+    data = bytes(range(256)) * 240
+    wrapped = _macbinary(data=data, resource=random.Random(1).randbytes(40_000))
+    cut = compress(wrapped[:70_000], method) if method == "-lh5-" else wrapped[:70_000]
+    raw = archive([_mac_member(wrapped, method=method, stored=cut)])
+    config = ArchiveyConfig(recover_partial_data=level)  # type: ignore[arg-type]
+    for size in (1000, len(data), 1 << 20):
+        with (
+            open_archive(io.BytesIO(raw), config=config) as reader,
+            reader.open("hello.txt") as stream,
+        ):
+            got = b""
+            with pytest.raises(CorruptionError):
+                while chunk := stream.read(size):
+                    got += chunk
+            kept = len(data) if level == "all" else (len(data) - 1) // size * size
+            assert got == data[:kept]
+            with pytest.raises(CorruptionError):
+                stream.read(size)
+    with open_archive(io.BytesIO(raw)) as reader, pytest.raises(CorruptionError):
+        reader.read("hello.txt")
+
+
+@pytest.mark.parametrize(
+    "error", [CorruptionError, StreamChecksumError, TruncatedError]
+)
+@pytest.mark.parametrize("level", ["before_damage", "all"])
+def test_a_source_s_own_corruption_error_after_a_macbinary_fork_is_raised(
+    level: str, error: type[CorruptionError]
+) -> None:
+    """The source fails once, with the type that damage has too. The error is not
+    swallowed by a retry that works, and it is no damage: the next read goes on."""
+    data = bytes(range(256)) * 240
+    raw = archive(
+        [_mac_member(_macbinary(data=data, resource=b"r" * 40_000), method="-lh0-")]
+    )
+    fork_end = raw.index(data) + len(data)
+
+    class FailsOnce(io.BytesIO):
+        armed = False
+
+        def read(self, n: int | None = -1, /) -> bytes:
+            if self.armed and self.tell() >= fork_end:
+                self.armed = False
+                raise error("the source's own")
+            return super().read(n)
+
+        def readinto(self, buffer: Any, /) -> int:
+            got = self.read(len(buffer))
+            buffer[: len(got)] = got
+            return len(got)
+
+    source = FailsOnce(raw)
+    config = ArchiveyConfig(recover_partial_data=level)  # type: ignore[arg-type]
+    with (
+        open_archive(source, config=config) as reader,
+        reader.open("hello.txt") as stream,
+    ):
+        assert stream.read(1) == data[:1]
+        source.armed = True
+        with pytest.raises(CorruptionError, match="the source's own"):
+            stream.read(len(data))
+        assert stream.read() == data[1:]
+
+
+def test_a_source_error_after_a_macbinary_fork_costs_none_of_its_bytes() -> None:
+    wrapped = _macbinary(resource=b"r" * 500)
+
+    class FailsOnce(io.BytesIO):
+        failed = False
+
+        def read(self, n: int | None = -1, /) -> bytes:
+            if self.tell() >= 128 + len(_HELLO) and not self.failed:
+                self.failed = True
+                raise OSError("stalled")
+            return super().read(n)
+
+    stream = _mac_stream(FailsOnce(wrapped), wrapped)
+    with pytest.raises(OSError, match="stalled"):
+        stream.read(len(_HELLO))
+    assert stream.read(10) == _HELLO[:10]
+    assert stream.read(len(_HELLO)) == _HELLO[10:]
+    assert stream.read(1) == b""
+
+
+def test_a_damaged_member_gives_the_same_bytes_for_every_read_size() -> None:
+    rng = random.Random(3)
+    data = b"".join(
+        bytes([97 + rng.randrange(26)]) * rng.randrange(1, 4) for _ in range(150_000)
+    )
+    packed = bytearray(archive([Member(b"a.bin", data, method="-lh5-")]))
+    at = len(packed) // 2  # damage that the decoder meets, not only the CRC
+    packed[at : at + 200] = b"\xff" * 200
+
+    def before_damage(size: int) -> bytes:
+        got = b""
+        with (
+            open_archive(io.BytesIO(packed)) as reader,
+            reader.open("a.bin") as stream,
+            pytest.raises(CorruptionError, match="code length tree"),
+        ):
+            while chunk := stream.read(size):
+                got += chunk
+        return got
+
+    small = before_damage(1000)
+    assert small
+    assert before_damage(65_536) == before_damage(1 << 20) == small
+
+
 def test_an_empty_data_fork_reads_the_resource_fork() -> None:
     raw = archive([_mac_member(_macbinary(data=b"", resource=b"rsrc" * 50))])
     with open_archive(io.BytesIO(raw)) as reader:
@@ -530,6 +674,10 @@ def _unused(*args: Any) -> Any:
 
 def _cut_stream(cut: int) -> io.RawIOBase:
     wrapped = _macbinary()
+    return _mac_stream(io.BytesIO(wrapped[:cut]), wrapped)
+
+
+def _mac_stream(inner: io.BytesIO, wrapped: bytes) -> io.RawIOBase:
     locator = lha._Location(
         0, len(wrapped), "-lh0-", crc16(wrapped), len(wrapped), len(_HELLO)
     )
@@ -543,7 +691,7 @@ def _cut_stream(cut: int) -> io.RawIOBase:
         hold=_unused,
         charge_metadata=_unused,
     )
-    return lha._MacBinaryStream(io.BytesIO(wrapped[:cut]), locator, context)
+    return lha._MacBinaryStream(inner, locator, context)
 
 
 def test_a_macbinary_fork_does_not_report_its_wrapper_offset() -> None:

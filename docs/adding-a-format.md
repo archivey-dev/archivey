@@ -520,8 +520,9 @@ class Xored(WrapperStream):
 (`archivey.formats.Decompressor`) over the member's stored bytes, usually a
 `ReaderSource.view()`. A read decodes no more than it returns, so reading a header's
 worth of a member costs only those bytes. Stored bytes that end before the decoder does
-raise `TruncatedError`. Closing the stream closes the stored bytes, and calls the
-decoder's `close()` if it has one.
+raise `TruncatedError`. A sized read that meets damage returns the bytes before it, and
+the next read raises. Closing the stream closes the stored bytes, and calls the decoder's
+`close()` if it has one.
 
 **`read_at_stream`.** It makes a seekable stream of `size` bytes from a function
 `read_at(offset, n)`, for data that is not one run of the archive, such as a file your
@@ -597,7 +598,17 @@ archivey checks every member stream against what the listing said.
 
 - **Checksums the stream checks itself.** If the stream your library returns checks its
   own checksum and raises when it does not match, set `checked=True` on the
-  `MemberData`. A read to the end then counts as `Verification.CHECKSUM` too.
+  `MemberData`. A read to the end then counts as `Verification.CHECKSUM` too. Raise
+  `StreamChecksumError`, or an `EncryptionError` with one as its `__cause__`: the read
+  that meets it then returns none of the bytes that failed. After any other error, a
+  sized read first returns the bytes before it, and the next read raises. A caller can ask
+  for the failed bytes too (`recover_partial_data="all"`, or extraction that keeps partial
+  files). If your stream checks its last bytes before it returns them, give it a method
+  `return_failed_chunks()`. Archivey calls it before the first read, and from then on the
+  stream returns those bytes and raises on the read after them. The call reaches your
+  stream through `WrapperStream` and `prefixed_stream()` too. Don't put the stream in
+  `buffered_stream()`, which loses the bytes of a read that meets an error. Leave
+  `bounded` off, so that archivey makes the read after the last byte.
 - **Checksums of a block.** Some formats store a checksum for each compressed block, and
   a block may hold several members. Check it when a member read loads the block, raise
   `CorruptionError` if it does not match, and set `checked=True` on the `MemberData`. While

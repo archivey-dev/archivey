@@ -37,7 +37,7 @@ from _pytest.mark import ParameterSet
 
 from archivey import open_archive
 from archivey.config import DecoderLimits
-from archivey.exceptions import CorruptionError
+from archivey.exceptions import CorruptionError, StreamChecksumError
 from archivey.formats import WrapperStream
 from archivey.internal.backends.rar.copy_sources import _TeeBlock
 from archivey.internal.backends.sevenzip.pipeline import _DecodedPastSizeCheck
@@ -1953,6 +1953,41 @@ def test_a_full_count_read_that_raised_loses_nothing_it_took(
     assert stream.read(n) == b""
 
 
+def test_a_full_count_read_drops_the_bytes_that_failed_a_check() -> None:
+    for n in (10, -1):
+        failed = StreamChecksumError("check")
+        stream = FullCountStream(
+            cast("BinaryIO", _Steps(b"abc", failed, failed)),
+            drops=lambda exc: isinstance(exc, StreamChecksumError),
+        )
+        for size in (n, 1):
+            with pytest.raises(StreamChecksumError):
+                stream.read(size)
+            # The caller received nothing.
+            assert stream.tell() == 0
+
+
+def test_a_full_count_read_returns_failed_bytes_when_told() -> None:
+    """``drops`` decides over ``holds``, until ``return_failed_chunks()``."""
+
+    def stream() -> FullCountStream:
+        failed = StreamChecksumError("check")
+        return FullCountStream(
+            cast("BinaryIO", _Steps(b"abc", failed, failed)),
+            holds=lambda exc: True,
+            drops=lambda exc: isinstance(exc, StreamChecksumError),
+        )
+
+    with pytest.raises(StreamChecksumError):
+        stream().read(10)
+    told = stream()
+    told.return_failed_chunks()
+    assert told.read(10) == b"abc"
+    assert told.tell() == 3
+    with pytest.raises(StreamChecksumError):
+        told.read(10)
+
+
 def test_a_full_count_read_returns_the_bytes_before_an_error_that_waits() -> None:
     """An error ``holds`` picks comes on the next read, once. A read to the end raises
     it at once, and one it does not pick never waits."""
@@ -1985,6 +2020,18 @@ def test_a_full_count_read_returns_the_bytes_before_an_error_that_waits() -> Non
     with pytest.raises(OSError, match="source"):
         other.read(10)
     assert other.read(10) == b"abcde"
+
+
+def test_an_empty_read_leaves_the_error_that_waits_for_the_next_read() -> None:
+    damage = CorruptionError("damage")
+    stream = FullCountStream(
+        cast("BinaryIO", _Steps(b"abc", damage, b"x")), holds=lambda exc: True
+    )
+    assert stream.read(10) == b"abc"
+    assert stream.read(0) == b""
+    assert stream.readinto(bytearray()) == 0
+    with pytest.raises(CorruptionError):
+        stream.read(10)
 
 
 def _stall() -> Exception:

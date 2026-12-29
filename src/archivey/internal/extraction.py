@@ -87,7 +87,11 @@ from archivey.internal.bomb_tracker import (
     BombTracker,
 )
 from archivey.internal.callback_scope import user_callback
-from archivey.internal.caller_stop import CallerStop, as_raised_to_caller
+from archivey.internal.caller_stop import (
+    CallerStop,
+    as_raised_to_caller,
+    without_carriers,
+)
 from archivey.internal.dataclass_copy import copy_with
 from archivey.internal.discard import Staged, check_empty, staged_for
 from archivey.internal.dry_run import DryRun, scratch_for
@@ -607,9 +611,9 @@ def _closing_pass(passing: _Closable) -> Generator[None, None, None]:
         try:
             passing.close()
         except Exception as close_exc:  # noqa: BLE001  # kept as a note, not raised
-            exc.add_note(
+            as_raised_to_caller(exc).add_note(
                 "Closing the member pass also failed: "
-                + exception_detail(close_exc, with_type=True)
+                + exception_detail(as_raised_to_caller(close_exc), with_type=True)
             )
         raise
     passing.close()
@@ -2751,6 +2755,11 @@ class ExtractionCoordinator:
         not the filesystem's state, so they become typed failures, as does Windows
         refusing a symlink for want of privilege: see ``_typed_os_error``.
         """
+        carried = without_carriers(exc)
+        if carried is not exc:
+            # The caller's own source raised it, for the report to show as itself.
+            assert isinstance(carried, ArchiveyError)
+            return carried, ExtractionStatus.FAILED
         # Typed first: whether a path was too long is read from the path the call took.
         error = _typed_os_error(exc, member_name)
         if isinstance(exc, OSError):
@@ -2774,8 +2783,8 @@ class ExtractionCoordinator:
         # STOP raises on a failure and on a refusal alike; the recorded results are
         # discarded with the rest of the report.
         if self._on_problem is OnProblem.STOP:
-            if error is exc:
-                raise error
+            if error is exc or error is as_raised_to_caller(exc):
+                raise exc
             raise error from exc
         # No diagnostic: the recorded result is the whole record of this outcome ("When
         # to add a code" in dev-docs/topics/diagnostics.md).
@@ -3242,7 +3251,7 @@ class ExtractionCoordinator:
                 self._rebase_os_error(exc)
                 refusal.add_note(
                     "The symlink could not be removed and is still on disk: "
-                    + exception_detail(exc, with_type=True)
+                    + exception_detail(as_raised_to_caller(exc), with_type=True)
                 )
                 self._state.unremoved_links.append(exc)
             else:
@@ -3691,9 +3700,9 @@ class ExtractionCoordinator:
             ):
                 self._fill_held_sources(reader)
         except Exception as fill_exc:  # noqa: BLE001  # kept as a note, not raised
-            exc.add_note(
+            as_raised_to_caller(exc).add_note(
                 "Filling the hard links made before the stop also failed: "
-                + exception_detail(fill_exc, with_type=True)
+                + exception_detail(as_raised_to_caller(fill_exc), with_type=True)
             )
         finally:
             self._remove_placeholders()

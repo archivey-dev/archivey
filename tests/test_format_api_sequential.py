@@ -49,7 +49,7 @@ from archivey.config import DecoderLimits, SpoolLimits
 from archivey.cost import AccessCost, ListingCost, StreamCapability
 from archivey.detection import DetectionConfidence
 from archivey.diagnostics import Diagnostic, DiagnosticCode
-from archivey.exceptions import PluginError
+from archivey.exceptions import PluginError, StreamChecksumError
 from archivey.formats import (
     ForwardStream,
     Magic,
@@ -2931,6 +2931,67 @@ def test_decoded_checked_without_data_is_a_plugin_bug(
         pytest.raises(PluginError, match="checked=True and no data"),
     ):
         reader.members()
+
+
+class _FailsItsCheck(io.RawIOBase):
+    """Gives ``inner``'s bytes, and says at the end that their checksum failed."""
+
+    def __init__(self, inner: BinaryIO) -> None:
+        self._inner = inner
+
+    def readable(self) -> bool:
+        return True
+
+    def readinto(self, buffer: memoryview) -> int:  # type: ignore[override]
+        data = self._inner.read(len(buffer))
+        if not data:
+            raise StreamChecksumError("the member fails its checksum")
+        buffer[: len(data)] = data
+        return len(data)
+
+
+@pytest.mark.parametrize("streaming", [False, True])
+def test_bytes_that_failed_the_readers_check_come_on_request_only(
+    decoded: _DecodedFixture, tmp_path: Path, streaming: bool
+) -> None:
+    class Reader(_DecodedReader):
+        checked = True
+        with_digests = False
+
+        def walk(self, stream: ForwardStream) -> Iterator[MemberSpan]:
+            for span in super().walk(stream):
+                if span.member.name == "b.bin":
+                    # With no size, only the stream says where its data ends.
+                    span.member.size = None
+                    data = cast(BinaryIO, span.data)
+                    span = span._replace(data=_FailsItsCheck(data))
+                yield span
+
+    fmt = _variant(Reader, ContainerFormat("toys-bad-size"))
+    path = _write(tmp_path, build_decoded(_DECODED_ENTRIES))
+
+    def read(level: str, opened: bool) -> bytes:
+        """What sized reads give before the error, from a pass or from ``open()``."""
+        config = ArchiveyConfig(recover_partial_data=level)  # type: ignore[arg-type]
+        got = b""
+        with open_archive(
+            path, format=fmt, streaming=streaming, config=config
+        ) as reader:
+            members = reader.stream_members(["b.bin"])
+            member, stream = next(members)
+            assert stream is not None
+            if opened:
+                # A walk of its own. By name, the listing would meet the damage first.
+                members.close()
+                stream = reader.open(member)
+            with pytest.raises(StreamChecksumError):
+                while chunk := stream.read(1 << 20):
+                    got += chunk
+        return got
+
+    for opened in (False,) if streaming else (False, True):
+        assert read("before_damage", opened) == b""
+        assert read("all", opened) == _DECODED_DATA["b.bin"]
 
 
 def test_decoded_bytes_are_counted_once(

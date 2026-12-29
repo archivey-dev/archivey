@@ -96,7 +96,7 @@ from archivey.internal.backends.rar.synthetic import (
 from archivey.internal.backends.rar.unrar import (
     open_unrar_p,
 )
-from archivey.internal.caller_stop import CallerStop
+from archivey.internal.caller_stop import CallerStop, as_raised_to_caller
 from archivey.internal.external.cli import terminate_process
 from archivey.internal.read_progress import mark_archivey_thread
 from archivey.internal.resource_usage import ResourceUsageRecorder
@@ -592,7 +592,7 @@ class VolumeFeeder:
                 self._stop(
                     ReadError(
                         "The RAR volume feeder failed: "
-                        + exception_detail(exc, with_type=True)
+                        + exception_detail(as_raised_to_caller(exc), with_type=True)
                     )
                 )
         finally:

@@ -18,10 +18,12 @@ are in the parallel extraction investigation of December 2026.
 Each numbered rule is a promise.
 
 1. A pass gives the same members, bytes, errors and diagnostics with any
-   `decode_threads`. How many bytes a read returns before it meets damage can differ, by
-   less than one decoder call's output. One exception: a read error of the source that
-   does not come again when the same bytes are read a second time is not reported. The
-   bytes are right then too (maintainer, 2026-12-27).
+   `decode_threads`, and the same bytes before damage. At `recover_partial_data=OFF`
+   those bytes can differ, by less than one decoder call's output: that level gives up
+   what the failing call decoded, and with threads the calls start at other places. One
+   exception for errors: a read error of the source that does not come again when the
+   same bytes are read a second time is not reported. The bytes are right then too
+   (maintainer, 2026-12-27).
 2. The source, `on_source_read`, `on_diagnostic`, the password provider and
    `on_progress` run on the thread that reads the pass, never on a worker. The source is
    read ahead, so `on_source_read` can fire for a later member's bytes.

@@ -733,7 +733,7 @@ class LzhReads:
         return self._take(n, n)
 
     def read(self, n: int) -> bytes:
-        return self._take(n, max(n, _CHUNK))
+        return self._take(n, _CHUNK)
 
     def _take(self, n: int, decode: int) -> bytes:
         if n <= 0:

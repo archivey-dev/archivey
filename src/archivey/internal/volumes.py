@@ -62,6 +62,7 @@ from archivey.internal.arg_checks import (
     raise_if_text_stream,
     reject_source,
 )
+from archivey.internal.caller_stop import archiveys_own
 from archivey.internal.logs import detection as logger
 from archivey.internal.overrides import override
 from archivey.internal.read_progress import LocalPartsReporter, SourceReadReporter
@@ -1115,9 +1116,11 @@ def _raise_volume_open_error(path: Path, exc: OSError) -> NoReturn:
     process is out of file descriptors. That is the system running short, not the
     file, so it is :class:`ResourceUnavailableError`, with ``exc`` as its cause."""
     if exc.errno in (errno.EMFILE, errno.ENFILE):
-        raise ResourceUnavailableError(
-            f"Too many open files to open volume; {_fd_limit_text()}",
-            archive_name=path.as_posix(),
+        raise archiveys_own(
+            ResourceUnavailableError(
+                f"Too many open files to open volume; {_fd_limit_text()}",
+                archive_name=path.as_posix(),
+            )
         ) from exc
     raise exc
 
@@ -1443,9 +1446,11 @@ class ConcatenatedFile(io.RawIOBase, BinaryIO):
                     archive_name = (
                         source.as_posix() if isinstance(source, Path) else None
                     )
-                    raise TruncatedError(
-                        "volume ended before its recorded size",
-                        archive_name=archive_name,
+                    raise archiveys_own(
+                        TruncatedError(
+                            "volume ended before its recorded size",
+                            archive_name=archive_name,
+                        )
                     )
                 got = len(chunk)
                 out.extend(chunk)

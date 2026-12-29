@@ -24,7 +24,7 @@ import sys
 from collections.abc import Callable, Generator
 from contextlib import contextmanager
 from pathlib import Path
-from typing import TYPE_CHECKING, BinaryIO, Protocol, Self
+from typing import TYPE_CHECKING, BinaryIO, ParamSpec, Protocol, Self, TypeVar
 
 from archivey.config import DecoderLimits, ProcessIsolation
 from archivey.detection_cost import (
@@ -32,7 +32,7 @@ from archivey.detection_cost import (
     DetectionCostReceipt,
     TierSkipReason,
 )
-from archivey.internal.caller_stop import as_raised_to_caller
+from archivey.internal.caller_stop import as_raised_to_caller, raise_as_source_failure
 from archivey.internal.detection_cost_receipt import MutableDetectionCostReceipt
 from archivey.internal.excluded_libraries import (
     NO_EXCLUSIONS,
@@ -56,6 +56,9 @@ from archivey.types import CompressionAlgorithm
 if TYPE_CHECKING:
     from archivey.internal.diagnostics_collector import DiagnosticCollector
 
+_P = ParamSpec("_P")
+_T = TypeVar("_T")
+
 # Default amount detection peeks (``dev-docs/topics/detection.md`` §2). A peek grows
 # past it on demand — 32 774 bytes when the ISO probe is triggered — so this is the
 # typical case, not a cap on what a non-seekable source's replay prefix may hold.
@@ -65,6 +68,17 @@ DETECTION_LIMIT = 4096
 # buffering [0, N). 1 MiB covers a second link after a 4- or 5-nibble first block; a
 # 6-nibble first block (up to 16 MiB) is declined (``None`` → cannot disprove).
 PROBE_READ_AT_MAX_OFFSET_NONSEEKABLE = 1 << 20
+
+
+def _of_source(call: Callable[_P, _T], *args: _P.args, **kwargs: _P.kwargs) -> _T:
+    """``call`` of the source: every read, ``seek()`` and ``tell()`` here goes through
+    it. The caller's object may be used without an ``ArchiveSource``, so an
+    ``ArchiveyError`` of its own is carried past the probes as that class does it."""
+    try:
+        return call(*args, **kwargs)
+    except Exception as exc:
+        raise_as_source_failure(exc)
+        raise
 
 
 @contextmanager
@@ -206,7 +220,7 @@ class PrefixWorkspace:
             # The source's own replay prefix — the backend drains it, so never a copy.
         elif is_seekable(source):
             self._handle = source
-            self._entry_pos = source.tell()
+            self._entry_pos = _of_source(source.tell)
         else:
             self._raw_forward = source
 
@@ -587,17 +601,17 @@ class PrefixWorkspace:
         restore = entry + len(self._buf)
         with _source_end_translated():
             try:
-                handle.seek(entry + offset)
-                data = read_exact(handle, length)
+                _of_source(handle.seek, entry + offset)
+                data = _of_source(read_exact, handle, length)
             except BaseException as exc:
                 try:
-                    handle.seek(restore)
+                    _of_source(handle.seek, restore)
                 except Exception as restore_exc:  # noqa: BLE001 - the first error wins
                     as_raised_to_caller(exc).add_note(
                         f"restoring the source also failed: {restore_exc}"
                     )
                 raise
-            handle.seek(restore)
+            _of_source(handle.seek, restore)
         self._receipt.unique_bytes_read += len(data)
         return data
 
@@ -722,7 +736,7 @@ class PrefixWorkspace:
                     handle.close()
                 else:
                     with _source_end_translated():
-                        handle.seek(self._entry_pos)
+                        _of_source(handle.seek, self._entry_pos)
         finally:
             if self._owned_source is not None:
                 self._owned_source.close()
@@ -782,14 +796,14 @@ class PrefixWorkspace:
             # Sequential growth: seek only when the handle is not at the end of the
             # buffer. Never rewind to re-fetch bytes already in the buffer.
             expected = self._entry_pos + len(self._buf)
-            if self._handle.tell() != expected:
-                self._handle.seek(expected)
-            data = read_exact(self._handle, nbytes)
+            if _of_source(self._handle.tell) != expected:
+                _of_source(self._handle.seek, expected)
+            data = _of_source(read_exact, self._handle, nbytes)
             return data, len(data) < nbytes
         if self._raw_forward is not None:
             if arrived:
-                data = read_arrived(self._raw_forward, nbytes)
+                data = _of_source(read_arrived, self._raw_forward, nbytes)
                 return data, not data
-            data = read_exact(self._raw_forward, nbytes)
+            data = _of_source(read_exact, self._raw_forward, nbytes)
             return data, len(data) < nbytes
         return b"", True

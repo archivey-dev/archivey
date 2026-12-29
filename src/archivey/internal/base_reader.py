@@ -97,6 +97,7 @@ from weakref import WeakMethod, ref
 from archivey.internal.caller_stop import (
     CallerStop,
     ProviderStop,
+    archivey_error_in,
     as_raised_to_caller,
     combined,
     raise_collected,
@@ -1511,8 +1512,9 @@ class BaseArchiveReader(ArchiveReader):
             # The caller's own, such as from ``on_source_read``: not stamped, even
             # when it is an ``ArchiveyError``.
             raise exc
-        if isinstance(exc, ArchiveyError):
-            self._stamp_error_context(exc, member_name)
+        typed = archivey_error_in(exc)
+        if typed is not None:
+            self._stamp_error_context(typed, member_name)
             raise exc
         if isinstance(exc, OverReadError):
             # A stream broke the read contract (``archive_stream._translation``):
@@ -5377,7 +5379,7 @@ class BaseArchiveReader(ArchiveReader):
                         except Exception as close_exc:
                             # Don't replace the in-flight open/register error.
                             if pending is not None:
-                                pending.add_note(
+                                as_raised_to_caller(pending).add_note(
                                     "closing the unbound member stream also failed: "
                                     f"{close_exc}"
                                 )

@@ -30,6 +30,16 @@ keeps its mark (``from_source_callback``), and the source's reads and seeks rais
 marked exception in a new :class:`CallerStop` (:func:`raise_recarried`), so the
 reader reading that source does not take it for damage of its own.
 
+**A failed read of the caller's source** has the same problem and the other answer. The
+caller's own object can raise ``CorruptionError`` too, and that says nothing about the
+archive in it: the next read may work. An ``OSError`` from it is handled right
+everywhere, so ``ArchiveSource`` raises a :class:`SourceFailure`, an ``OSError``, in its
+place (:func:`raise_as_source_failure`), and the same public boundaries raise what it
+carries. The exception is an error that archivey itself raised, below a wrapper that the
+caller wrote around a member stream: that is damage, and it passes as it is. The public
+boundaries mark each ``ArchiveyError`` they let through, which tells the two apart
+(:func:`is_archiveys_own`).
+
 **The rule for an ``except`` arm.** An arm that records damage or keeps an error to
 raise later must not see a stop, and it does not. An arm whose work applies to any
 exit (a note on the exception, a rewind, a seek back, closing the rest of a list)
@@ -54,12 +64,14 @@ from collections.abc import Callable, Iterator
 from types import FrameType
 from typing import Any, ParamSpec, TypeVar, cast
 
-from archivey.internal.callback_scope import dispatcher_frame
+from archivey.exceptions import ArchiveyError
+from archivey.internal.callback_scope import dispatcher_frame, has_mark, set_mark
 from archivey.internal.overrides import override
 from archivey.internal.streams.callers_source import (
     from_callers_source,
     from_source_callback,
     mark_source_callback,
+    mark_source_read,
 )
 
 _P = ParamSpec("_P")
@@ -101,10 +113,71 @@ class ProviderStop(CallerStop):
     __slots__ = ()
 
 
+class SourceFailure(OSError):
+    """Carries ``error``, an ``ArchiveyError`` that the caller's own source raised, to
+    the public call that raises it as itself. In between it is what it means: a read of
+    the source that failed, to be handled as any ``OSError`` of the source is."""
+
+    def __init__(self, error: ArchiveyError) -> None:
+        super().__init__(str(error))
+        self.error = error
+        mark_source_read(self)
+
+    @override
+    def __reduce__(self) -> tuple[Any, ...]:
+        return (SourceFailure, (self.error,))
+
+
 def as_raised_to_caller(exc: BaseException) -> BaseException:
     """The exception the caller will see for ``exc``: the one a carrier carries, or
-    ``exc`` itself. For code that adds a note or a cause on the way out."""
-    return exc.error if isinstance(exc, CallerStop) else exc
+    ``exc`` itself. For code that adds a note or a cause on the way out, or that hands
+    the exception to the caller as a value."""
+    return exc.error if isinstance(exc, (CallerStop, SourceFailure)) else exc
+
+
+def without_carriers(exc: BaseException) -> BaseException:
+    """``exc`` as the caller may see it, with no carrier that can be reached from it:
+    :func:`as_raised_to_caller` of ``exc``, of each member of an exception group, and of
+    each cause and context. A group with a carrier in it is built again, with its
+    structure and its other members; other exceptions keep their identity."""
+    shown = _with_members_shown(exc)
+    seen: set[int] = set()
+    left = [shown]
+    while left:
+        found = left.pop()
+        if id(found) in seen:
+            continue
+        seen.add(id(found))
+        if isinstance(found, BaseExceptionGroup):
+            left.extend(found.exceptions)
+        suppressed = found.__suppress_context__
+        for link in ("__cause__", "__context__"):
+            linked = getattr(found, link)
+            if linked is None:
+                continue
+            new = _with_members_shown(linked)
+            if new is not linked:
+                # An error is not its own cause: its carrier can be, from the raise.
+                setattr(found, link, None if new is found else new)
+                found.__suppress_context__ = suppressed
+            left.append(new)
+    return shown
+
+
+def _with_members_shown(exc: BaseException) -> BaseException:
+    """:func:`as_raised_to_caller`, for the members of a group too."""
+    exc = as_raised_to_caller(exc)
+    if not isinstance(exc, BaseExceptionGroup):
+        return exc
+    members = [_with_members_shown(member) for member in exc.exceptions]
+    if all(new is old for new, old in zip(members, exc.exceptions, strict=True)):
+        return exc
+    group = exc.derive(members).with_traceback(exc.__traceback__)
+    group.__cause__, group.__context__ = exc.__cause__, exc.__context__
+    group.__suppress_context__ = exc.__suppress_context__
+    for note in getattr(exc, "__notes__", ()):
+        group.add_note(note)
+    return group
 
 
 def is_interrupt(exc: BaseException) -> bool:
@@ -200,6 +273,42 @@ def raise_recarried(exc: Exception) -> None:
         raise CallerStop(exc) from None
 
 
+_ARCHIVEYS_OWN = "_archivey_raised_by_a_public_call"
+
+
+def is_archiveys_own(exc: BaseException) -> bool:
+    """Whether a public call of archivey raised ``exc``. An ``ArchiveyError`` from the
+    caller's source without the mark was made by the caller's own code."""
+    return has_mark(exc, _ARCHIVEYS_OWN)
+
+
+def archiveys_own(exc: _E) -> _E:
+    """``exc`` marked as archivey's own (:func:`is_archiveys_own`). For an
+    ``ArchiveyError`` that archivey's own code raises below an ``ArchiveSource``, about
+    the source, with no public call in between: a remote object that changed, a volume
+    that ended early."""
+    set_mark(exc, _ARCHIVEYS_OWN)
+    return exc
+
+
+def archivey_error_in(exc: BaseException) -> ArchiveyError | None:
+    """The ``ArchiveyError`` the caller will see for ``exc``, for code that writes the
+    archive and the member onto it: ``exc`` itself, or the one that a
+    :class:`SourceFailure` carries. None for any other, a caller's stop too, which
+    is raised as the caller made it."""
+    if isinstance(exc, SourceFailure):
+        return exc.error
+    return exc if isinstance(exc, ArchiveyError) else None
+
+
+def raise_as_source_failure(exc: Exception) -> None:
+    """Raise ``exc``, out of a read or seek of the caller's source, in a
+    :class:`SourceFailure` when it is an ``ArchiveyError`` that is not archivey's own
+    (:func:`is_archiveys_own`); return otherwise."""
+    if isinstance(exc, ArchiveyError) and not is_archiveys_own(exc):
+        raise SourceFailure(exc) from None
+
+
 def _library_dirs() -> tuple[str, ...]:
     """Where code that is not the caller's lives: archivey itself, the standard
     library and installed packages."""
@@ -272,7 +381,10 @@ def _outermost(boundary: FrameType) -> bool:
 
 def public_boundary(fn: Callable[_P, _R]) -> Callable[_P, _R]:
     """``fn`` as a public entry point: the outermost one on the stack raises the
-    exception a :class:`CallerStop` carries.
+    exception a :class:`CallerStop` or a :class:`SourceFailure` carries, also where the
+    carrier is in an exception group or is a cause (:func:`without_carriers`). Every one
+    marks an ``ArchiveyError`` that passes it as archivey's own
+    (:func:`is_archiveys_own`).
 
     On a generator function the boundary covers only making the generator: the
     caller's loop runs its steps after the boundary returned. A generator whose steps
@@ -283,10 +395,24 @@ def public_boundary(fn: Callable[_P, _R]) -> Callable[_P, _R]:
     def boundary(*args: _P.args, **kwargs: _P.kwargs) -> _R:
         try:
             return fn(*args, **kwargs)
-        except CallerStop as stop:
+        except BaseException as raised:
+            if isinstance(raised, ArchiveyError):
+                set_mark(raised, _ARCHIVEYS_OWN)
+            if (
+                raised.__cause__ is None
+                and raised.__context__ is None
+                and not isinstance(
+                    raised, (CallerStop, SourceFailure, BaseExceptionGroup)
+                )
+            ):
+                raise
             if not _outermost(sys._getframe(0)):
                 raise
-            error = stop.error
+            # A failed close joins others in a group, or is the cause of an error.
+            error = without_carriers(raised)
+            if error is raised:
+                del error
+                raise
         # Raised outside the handler, so the carrier is not chained to it. This frame
         # joins the error's traceback, so it must not hold the error.
         try:

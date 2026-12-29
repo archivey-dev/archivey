@@ -94,6 +94,7 @@ from archivey.formats import (
     ReadStream,
     SequentialFormatHandler,
     SequentialReader,
+    WrapperStream,
     _FormatReader,
     _TakenBytes,
     _TakenLayer,
@@ -182,12 +183,13 @@ from archivey.internal.streams.codecs import (
 from archivey.internal.streams.codecs.registry import save_codec_state
 from archivey.internal.streams.decompressor_stream import StreamChecksumError
 from archivey.internal.streams.helper_streams import PrefixedStream
-from archivey.internal.streams.kept_errors import KeptError
+from archivey.internal.streams.kept_errors import KeptError, is_failed_check
 from archivey.internal.streams.read_hints import mark_read_span, read_span_hint
 from archivey.internal.streams.readahead import ReadAheadStream
 from archivey.internal.streams.respawn import RespawnStream
 from archivey.internal.streams.streamtools import (
     CloseAlsoStream,
+    DelegatingStream,
     FullCountStream,
     HandleLock,
     LockedStream,
@@ -1432,14 +1434,18 @@ class _PluginAdapter(BaseArchiveReader):
             ),
             quiet(),
         ):
+            source = ArchiveSource.for_stream(
+                cast(BinaryIO, PrefixedStream(head, data))
+                if head and not seekable
+                else data,
+                # The view's length is a fact: the outer source holds its bytes.
+                length=data.size if isinstance(data, _TakenView) else None,
+            )
+            # What reads it is the outer reader's own code: its errors are about the
+            # data.
+            source.reads_archiveys_own()
             reader = backend_cls().open_read(
-                ArchiveSource.for_stream(
-                    cast(BinaryIO, PrefixedStream(head, data))
-                    if head and not seekable
-                    else data,
-                    # The view's length is a fact: the outer source holds its bytes.
-                    length=data.size if isinstance(data, _TakenView) else None,
-                ),
+                source,
                 format=fmt,
                 streaming=not seekable,
                 passwords=None,
@@ -1973,6 +1979,7 @@ class IndexedReaderAdapter(_PluginAdapter):
         *,
         allow_provider: bool = True,
         winners: dict[tuple[object, ...], SavedWinner] | None = None,
+        checks: _FailedChecks | None = None,
     ) -> tuple[MemberData, BinaryIO]:
         """Call the plugin's ``open_member``: its data, and its stream as archivey reads
         it, full-count and under the handle lock.
@@ -2022,7 +2029,7 @@ class IndexedReaderAdapter(_PluginAdapter):
         stream = cast(BinaryIO, data.stream)
         if not data.bounded and _bounded(stream, member.size):
             data = data._replace(bounded=True)
-        stream = _full_count(stream)
+        stream = _full_count(stream, checks)
         if self._handle_lock is not None:
             stream = LockedStream(stream, self._handle_lock)
         return data, stream
@@ -2080,7 +2087,8 @@ class IndexedReaderAdapter(_PluginAdapter):
     def _open_member(self, member: ArchiveMember) -> MemberStreamParts:
         # The winners this handle's data was unlocked with: a respawn reuses them.
         winners: dict[tuple[object, ...], SavedWinner] = {}
-        data, stream = self._plugin_member_data(member, winners=winners)
+        checks = _FailedChecks()
+        data, stream = self._plugin_member_data(member, winners=winners, checks=checks)
         # Until the parts take the stream over, a raise here (a refused digest name,
         # a hasher factory that fails) leaves archivey owing it a close.
         try:
@@ -2100,7 +2108,7 @@ class IndexedReaderAdapter(_PluginAdapter):
                 # The replacement takes its own verdict, and never asks the provider.
                 def respawn() -> BinaryIO:
                     again, again_stream = self._plugin_member_data(
-                        member, allow_provider=False, winners=winners
+                        member, allow_provider=False, winners=winners, checks=checks
                     )
                     try:
                         verdict[0] = self._checked_verdict(again.unlocked)
@@ -2124,7 +2132,7 @@ class IndexedReaderAdapter(_PluginAdapter):
             # member, or a respawn, which may state one the first open did not.
             if verdict[0] is not None or member.is_encrypted or rewind is not None:
                 stream, digest_error = self._watch_unlocked(stream, member, verdict)
-            return self._member_parts(
+            parts = self._member_parts(
                 stream,
                 member.name,
                 size=member.size,
@@ -2141,6 +2149,8 @@ class IndexedReaderAdapter(_PluginAdapter):
                 rewind_warning=rewind,
                 digest_error=digest_error,
             )
+            parts.return_failed = checks.return_failed
+            return parts
         except BaseException:
             stream.close()
             raise
@@ -2566,19 +2576,69 @@ def _listed_name(span: MemberSpan) -> str:
     return normalize_member_name(member.name, member.type, backslash_is_separator=False)
 
 
-def _full_count(data: BinaryIO | io.RawIOBase) -> BinaryIO:
-    """``data`` as archivey reads a reader's stream: full-count."""
+def _wrapped(stream: object) -> object | None:
+    """The stream that one of the wrappers archivey gives a plugin reads, or that an
+    inner member's data reads, or ``None``."""
+    if isinstance(stream, WrapperStream):
+        return getattr(stream, "inner", None)
+    if isinstance(stream, PrefixedStream):
+        return stream._data
+    if isinstance(stream, DelegatingStream):
+        return stream._inner
+    if isinstance(stream, _NestedData):
+        return stream._stream
+    return None
+
+
+class _FailedChecks:
+    """What the streams of one member's data do with bytes that failed the reader's own
+    check: withhold them, or, once :meth:`return_failed` is called
+    (``MemberStreamParts.return_failed``), return them and raise on the next read. A
+    respawn's new stream is told too."""
+
+    __slots__ = ("_returned", "_streams")
+
+    def __init__(self) -> None:
+        self._returned = False
+        self._streams: tuple[object, ...] = ()
+
+    def watch(self, *streams: object) -> None:
+        """Tell ``streams``, which replace the ones watched before, from now on."""
+        self._streams = streams
+        if self._returned:
+            self.return_failed()
+
+    def return_failed(self) -> None:
+        self._returned = True
+        for outer in self._streams:
+            stream: object = outer
+            while stream is not None:
+                # Optional on a plugin's stream (docs/adding-a-format.md).
+                tell = getattr(stream, "return_failed_chunks", None)
+                if tell is not None:
+                    tell()
+                stream = _wrapped(stream)
+
+
+def _full_count(
+    data: BinaryIO | io.RawIOBase, checks: _FailedChecks | None = None
+) -> BinaryIO:
+    """``data`` as archivey reads a reader's stream: full-count. ``checks`` is told of
+    the streams, when they give a member's data."""
     stream = cast(BinaryIO, data)
-    if _reads_full(stream):
-        return stream
-    return FullCountStream(stream, holds=_may_wait)
+    full = stream
+    if not _reads_full(stream):
+        full = FullCountStream(stream, holds=_may_wait, drops=is_failed_check)
+    if checks is not None:
+        checks.watch(*((stream,) if full is stream else (stream, full)))
+    return full
 
 
 def _may_wait(exc: Exception) -> bool:
     """Whether ``exc``, from a reader's stream, may wait behind the bytes read before
     it: every error except one from the caller's own source or callback, a stream with
-    nothing ready, and a stream that cannot go on after an interrupt. The caller is
-    told of those at once."""
+    nothing ready, and a stream that cannot go on after an interrupt. The caller is told
+    of those at once."""
     return not (
         isinstance(exc, (BlockingIOError, ArchiveyUsageError))
         or from_source_read(exc)
@@ -2598,6 +2658,7 @@ class _Decoded:
         "consumed",
         "digests",
         "done",
+        "failed_checks",
         "index",
         "name",
         "on_demand",
@@ -2640,6 +2701,8 @@ class _Decoded:
         # started over decodes to reach it.
         self.prefix = 0
         self.done = False
+        # Of ``stream``, for the handle that reads it in place.
+        self.failed_checks: _FailedChecks | None = None
 
     def read(self, n: int = -1, /) -> bytes:
         if self.done:
@@ -3948,7 +4011,8 @@ class SequentialReaderAdapter(_PluginAdapter):
         unlocked = self._checked_verdict(span.unlocked)
         decoded: _Decoded | None = None
         if data is not None:
-            stream = self._decoded_stream(data, index, layer)
+            checks = _FailedChecks()
+            stream = self._decoded_stream(data, index, layer, checks)
             decoded = _Decoded(
                 stream,
                 span.checked,
@@ -3959,6 +4023,7 @@ class SequentialReaderAdapter(_PluginAdapter):
                 span.digests,
                 on_demand=_on_demand(data),
             )
+            decoded.failed_checks = checks
             decoded.opens_again = (
                 isinstance(data, _NestedData) and data.nest is not None
             )
@@ -4072,14 +4137,20 @@ class SequentialReaderAdapter(_PluginAdapter):
                     else None
                 )
                 verdict = [record.unlocked]
+                checks = decoded.failed_checks
                 stream: BinaryIO
                 if window is not None:
                     stream = window
                 else:
                     # The walk has moved past the member: a view of its own, from the
                     # start, unlocked by its own open.
-                    stream = self._decoded_by_walk(decoded, verdict=verdict)
-            return self._decoded_parts(member, record, decoded, stream, verdict=verdict)
+                    checks = _FailedChecks()
+                    stream = self._decoded_by_walk(
+                        decoded, verdict=verdict, checks=checks
+                    )
+            return self._decoded_parts(
+                member, record, decoded, stream, verdict=verdict, checks=checks
+            )
         shared = record.layer.shared
         assert shared is not None
 
@@ -4115,10 +4186,11 @@ class SequentialReaderAdapter(_PluginAdapter):
             # The verdict of the walk whose data the caller reads: each walk to the
             # member gives its own.
             verdict = [record.unlocked]
+            checks = _FailedChecks()
             if not self._streaming:
                 winners: dict[tuple[object, ...], SavedWinner] = {}
                 stream = self._decoded_by_walk(
-                    decoded, verdict=verdict, winners=winners
+                    decoded, verdict=verdict, winners=winners, checks=checks
                 )
                 if self._seek_declared():
                     # The caller asked for seekable members: a forward seek reads
@@ -4131,6 +4203,7 @@ class SequentialReaderAdapter(_PluginAdapter):
                             allow_provider=False,
                             verdict=verdict,
                             winners=winners,
+                            checks=checks,
                         ),
                         stream,
                         size=member.size,
@@ -4146,13 +4219,20 @@ class SequentialReaderAdapter(_PluginAdapter):
             elif self._decoded_in_place(decoded):
                 # No handle lock: see ``_SpanWindow`` below.
                 stream = _DecodedWindow(decoded)
+                checks = decoded.failed_checks
             else:
                 raise ArchiveyUsageError(
                     f"the data of {quoted(member.name)} is no longer readable: the "
                     "pass has moved on"
                 )
             return self._decoded_parts(
-                member, record, decoded, stream, rewind, verdict=verdict
+                member,
+                record,
+                decoded,
+                stream,
+                rewind,
+                verdict=verdict,
+                checks=checks,
             )
         if self._streaming:
             forward = self._forward
@@ -4206,6 +4286,7 @@ class SequentialReaderAdapter(_PluginAdapter):
         allow_provider: bool = True,
         verdict: list[PasswordConfirmVerdict | None] | None = None,
         winners: dict[tuple[object, ...], SavedWinner] | None = None,
+        checks: _FailedChecks | None = None,
     ) -> BinaryIO:
         """``decoded``'s data, reached by a walk of its own (random
         access): an idle one, when it is not past the member yet or is inside the
@@ -4244,10 +4325,10 @@ class SequentialReaderAdapter(_PluginAdapter):
                     walk.winners.update(winners)
                 data_walk = _DataWalk(walk, self._new_walk(walk))
             if data_walk.next_index > decoded.index:
-                target = self._reopen_passed(data_walk, decoded)
+                target = self._reopen_passed(data_walk, decoded, checks)
             else:
                 target = self._walk_to_decoded(
-                    data_walk, decoded, allow_provider=allow_provider
+                    data_walk, decoded, allow_provider=allow_provider, checks=checks
                 )
                 data_walk.next_index = decoded.index + 1
             data_walk.current = target
@@ -4294,7 +4375,12 @@ class SequentialReaderAdapter(_PluginAdapter):
             self._close_data_walk(walk)
         return None
 
-    def _reopen_passed(self, data_walk: _DataWalk, decoded: _Decoded) -> _Decoded:
+    def _reopen_passed(
+        self,
+        data_walk: _DataWalk,
+        decoded: _Decoded,
+        checks: _FailedChecks | None = None,
+    ) -> _Decoded:
         """The data of ``decoded``, a member ``data_walk`` passed inside the inner
         archive it is in, opened again from there. The walk stays where it is."""
         assert data_walk.nest is not None
@@ -4302,7 +4388,7 @@ class SequentialReaderAdapter(_PluginAdapter):
             data_walk.passed[decoded.index], self._listed[decoded.index]
         )
         return _Decoded(
-            self._decoded_stream(data, decoded.index, data_walk.walk.layer),
+            self._decoded_stream(data, decoded.index, data_walk.walk.layer, checks),
             decoded.checked,
             decoded.index,
             decoded.size,
@@ -4312,7 +4398,12 @@ class SequentialReaderAdapter(_PluginAdapter):
         )
 
     def _walk_to_decoded(
-        self, data_walk: _DataWalk, decoded: _Decoded, *, allow_provider: bool = True
+        self,
+        data_walk: _DataWalk,
+        decoded: _Decoded,
+        *,
+        allow_provider: bool = True,
+        checks: _FailedChecks | None = None,
     ) -> _Decoded:
         """Step ``data_walk`` to the member ``decoded`` describes and return its data
         as this walk's reader hands it over."""
@@ -4359,7 +4450,7 @@ class SequentialReaderAdapter(_PluginAdapter):
                     raise
                 data_walk.reached(index, data)
                 return _Decoded(
-                    self._decoded_stream(data, index, walk.layer),
+                    self._decoded_stream(data, index, walk.layer, checks),
                     span.checked,
                     index,
                     decoded.size,
@@ -4416,7 +4507,11 @@ class SequentialReaderAdapter(_PluginAdapter):
             decoded.finish()
 
     def _decoded_stream(
-        self, data: BinaryIO | io.RawIOBase, index: int, layer: _Layer | None
+        self,
+        data: BinaryIO | io.RawIOBase,
+        index: int,
+        layer: _Layer | None,
+        checks: _FailedChecks | None = None,
     ) -> BinaryIO:
         """A reader's decoded data as archivey reads it: full-count, counted as
         decompressed output, the drain's bytes too (``_decoded_parts`` does not count
@@ -4436,7 +4531,7 @@ class SequentialReaderAdapter(_PluginAdapter):
         )
         return self._ratio_guarded(
             self._track_decompressed(
-                _full_count(data),
+                _full_count(data, checks),
                 draw_budget=not drawn,
                 listing=not isinstance(data, (_NestedData, _HeldInnerData)),
             ),
@@ -4518,9 +4613,11 @@ class SequentialReaderAdapter(_PluginAdapter):
         rewind: RewindWarning | None = None,
         *,
         verdict: list[PasswordConfirmVerdict | None] | None = None,
+        checks: _FailedChecks | None = None,
     ) -> MemberStreamParts:
         """``member``'s parts over ``stream``, its decoded data. ``verdict`` is the
-        cell the walks to the member fill with their span's ``unlocked``."""
+        cell the walks to the member fill with their span's ``unlocked``, and ``checks``
+        is told of the streams under ``stream``."""
         expected = record.expected if record.expected is not None else member.hashes
         if verdict is None:
             verdict = [record.unlocked]
@@ -4534,7 +4631,7 @@ class SequentialReaderAdapter(_PluginAdapter):
             or rewind is not None
         ):
             stream, digest_error = self._watch_unlocked(stream, member, verdict)
-        return self._member_parts(
+        parts = self._member_parts(
             stream,
             member.name,
             size=member.size,
@@ -4552,6 +4649,9 @@ class SequentialReaderAdapter(_PluginAdapter):
             track_output=False,
             digest_error=digest_error,
         )
+        if checks is not None:
+            parts.return_failed = checks.return_failed
+        return parts
 
     def _span_parts(
         self,

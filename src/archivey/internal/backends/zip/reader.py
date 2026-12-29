@@ -247,6 +247,7 @@ from archivey.internal.base_reader import (
     BaseArchiveReader,
     pass_has_data,
 )
+from archivey.internal.caller_stop import SourceFailure
 from archivey.internal.config import (
     StreamConfig,
     stream_config_from_archivey,
@@ -444,9 +445,11 @@ _ZIP_MEMBER_READ_ERRORS: tuple[type[Exception], ...] = (
     ValueError,
 )
 # The same, plus the typed errors the parser raises for a damaged local header and the
-# overlap guard raises, so a member open stamps them with the member's name.
+# overlap guard raises, so a member open stamps them with the member's name, and an
+# archivey error of the caller's source, which is stamped the same.
 _LOCAL_HEADER_ERRORS: tuple[type[Exception], ...] = (
     ArchiveyError,
+    SourceFailure,
     *_ZIP_MEMBER_READ_ERRORS,
 )
 #: The code each ``LocalHeaderContext.field`` reports under.
