@@ -2358,8 +2358,8 @@ class _XzSegmentResume:
     (:meth:`feed`). The block named as failed can differ: the walk reaches only the
     blocks given to liblzma, so the blocks that may have failed
     (``FailedUnit.pending``) end there, and a long run of empty blocks past the
-    damage no longer hides the failed block (:func:`_failed_block` names none when
-    it meets such a run).
+    last piece walked no longer hides the failed block. A run inside the pieces
+    walked still does (:func:`_failed_block` names none when it meets such a run).
 
     Each block that passes is a seek point (``take_points``) and, when the check is
     one liblzma runs, a checked span (``take_checked``)."""
@@ -2551,11 +2551,11 @@ class _XzSegmentResume:
 
     def _next_piece(self) -> bytes:
         """The next bytes of the held input for liblzma, walked first: every block
-        that ends in the first ``_stride`` bytes not walked yet (more, until one
-        does), where ``_stride`` doubles with each walk, so sound data pays a few
-        more liblzma calls once per engine. A call that ends inside a block gives
-        that part as it is. Once the walk cannot follow the input, the piece is all
-        of it, as nothing is left to walk.
+        that ends in the first ``_stride`` bytes not walked yet (more, until one does),
+        where ``_stride`` doubles with each walk that leaves input past it, so sound
+        data pays a few more liblzma calls once per engine. A call that ends inside a
+        block gives that part as it is. Once the walk cannot follow the input, the piece
+        is all of it, as nothing is left to walk.
 
         The block-wise decoder is given the same pieces, which it cuts into blocks
         as it would cut the call given whole, up to where its own walk stops
@@ -2585,8 +2585,12 @@ class _XzSegmentResume:
             if self._walked >= size:
                 end, at_block_end = size, False
                 break
-            self._walk(min(size, self._walked + self._stride))
-            self._stride *= 2
+            ahead = self._walked + self._stride
+            self._walk(min(size, ahead))
+            if ahead < size:
+                # Only a step with input left past it grows: one that doubled
+                # with every call would grow without limit over a long segment.
+                self._stride *= 2
             uncut = walker.uncut_from if self._blockwise else None
         if end > size:
             # The block's padding and check are past the call's end.

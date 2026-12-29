@@ -1744,6 +1744,27 @@ def test_a_resume_fed_in_pieces_gives_what_one_liblzma_call_gives(
                     assert got == want, (kind, block, first, ask, call)
 
 
+def test_a_resumes_walk_step_stops_growing_once_it_covers_the_calls() -> None:
+    """The walk goes a step ahead that doubles while input is left past it. A
+    step that already reaches the end of every call stays as it is: one that
+    doubled with each call would be a number of as many bits as there were calls,
+    and the work on it would grow with the square of the input."""
+    data = _text(600 * 32, 3)
+    blob, starts = _stream(data, block=32)
+    engine = xz_decoder._XzSegmentResume(
+        starts[0][0],
+        xz_decoder.XzBlockStart(lzma.CHECK_CRC64, xz_decoder.IndexWalks(len(blob))),
+        io.BytesIO(blob),
+        DecoderLimits(),
+        lambda _check: None,
+    )
+    got = b""
+    for index in range(599):
+        got += engine.feed(blob[starts[index][0] : starts[index + 1][0]], -1)[0]
+    assert got == data[: len(got)] and len(got) >= 598 * 32
+    assert engine._stride <= 2 * xz_decoder._SEGMENT_FIRST_WALK
+
+
 @pytest.mark.parametrize("blockwise", [False, True])
 def test_a_resume_given_the_index_ends_its_blocks_there(blockwise: bool) -> None:
     """The engine is given the index after its blocks, in the same call or a later
