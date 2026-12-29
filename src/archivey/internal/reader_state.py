@@ -1044,11 +1044,13 @@ class ReaderState:
         with self._lock:
             if self._materializing_thread != threading.get_ident():
                 return
-            # The owner last, so an interrupted give-back can run once more. A name
-            # left beside another state does no harm, as above.
+            # The waiters first, as above, then the state, and the owner last: an
+            # interrupted give-back then runs once more and tells them again. They
+            # run once the lock is released. A name left beside another state does
+            # no harm, as above.
             if self.cache_state is CacheState.MATERIALIZING:
-                self.cache_state = CacheState.UNMATERIALIZED
                 self._materialization_cv.notify_all()
+                self.cache_state = CacheState.UNMATERIALIZED
             self._materializing_thread = None
 
     def give_back_materialization(self) -> None:

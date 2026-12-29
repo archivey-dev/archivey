@@ -2791,11 +2791,17 @@ def test_an_interrupt_as_a_listing_completes_keeps_the_listing() -> None:
     assert not wrong, wrong
 
 
-def _list_with_a_waiter(raw: bytes, line: int) -> tuple[list[object], bool, int]:
-    """List a ``concurrent_operations=True`` reader while a second thread waits for
-    that listing, and interrupt the ``line``-th line of the step that completes it.
-    Gives what the waiter ended with (the member names, an exception, or nothing when
-    it never returned), whether it was seen waiting, and how many lines of the step
+def _list_with_a_waiter(
+    raw: bytes,
+    line: int,
+    step: str = "complete_materialization",
+    call: Callable[[Any], object] = lambda reader: reader.members(),
+) -> tuple[list[object], bool, int]:
+    """Run ``call`` (a listing) on a ``concurrent_operations=True`` reader while a
+    second thread waits for that listing, and interrupt the ``line``-th line of the
+    function ``step`` that ends it, or of what the condition's ``notify_all`` runs under
+    it. Gives what the waiter ended with (the member names, an exception, or nothing
+    when it never returned), whether it was seen waiting, and how many lines of the step
     ran."""
     reader = open_archive(
         io.BytesIO(raw), config=_NO_ACCELERATOR, concurrent_operations=True
@@ -2829,7 +2835,14 @@ def _list_with_a_waiter(raw: bytes, line: int) -> tuple[list[object], bool, int]
     ran = [0]
 
     def each_line(frame: FrameType, event: str, arg: object) -> Any:
-        if frame.f_code.co_name != "complete_materialization":
+        name = frame.f_code.co_name
+        if name in ("notify_all", "notify"):
+            outer = frame.f_back
+            while outer is not None and outer.f_code.co_name != step:
+                outer = outer.f_back
+            if outer is None:
+                return each_line if event == "call" else None
+        elif name != step:
             return each_line if event == "call" else None
         if event == "line":
             if _never_counted(frame.f_code.co_filename, frame.f_lineno):
@@ -2841,7 +2854,7 @@ def _list_with_a_waiter(raw: bytes, line: int) -> tuple[list[object], bool, int]
 
     with _tracing(each_line, ran, line):
         try:
-            reader.members()
+            call(reader)
         except _Interrupt:
             pass
     waiter.join(20)
@@ -3049,4 +3062,32 @@ def test_an_interrupt_as_a_listing_claim_is_given_back_leaves_it_free(
             if ended != [list(_LAYER_MEMBERS)]:
                 wrong.append(f"line {line}: the next listing ended with {ended!r}")
     assert interrupts > 2, interrupts
+    assert not wrong, wrong
+
+
+@_in_its_own_thread
+def test_an_interrupt_as_a_listing_claim_is_given_back_wakes_a_waiting_thread() -> None:
+    """As the test before, with a second thread that already waits for the listing
+    when the claim is given back. The give-back stored the state before it told the
+    waiters, so after an interrupt between the two its second try found nothing to
+    give back and told nobody: the waiter slept until some other call listed the
+    archive. The waiters are now told first, while the state still says the claim
+    is taken, so the second try tells them again."""
+    raw = _layer_zip()
+    wrong: list[str] = []
+    for line in range(1, 80):
+        ended, seen_waiting, ran = _list_with_a_waiter(
+            raw,
+            line,
+            step="fail_materialization",
+            call=lambda reader: reader.members_report_if_available(),
+        )
+        assert seen_waiting, f"line {line}: the second thread never waited"
+        if ended != [list(_LAYER_MEMBERS)]:
+            # The first one ends the walk: a waiter left asleep costs its timeout.
+            wrong.append(f"line {line}: the waiter ended with {ended!r}")
+            break
+        if ran < line:
+            break
+    assert wrong or line > 4, "the claim was never given back under the tracer"
     assert not wrong, wrong
