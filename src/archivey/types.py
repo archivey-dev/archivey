@@ -2270,6 +2270,11 @@ class OnProblem(StrEnum):
     with an exception: a limit, damage that ends the list of members, an exception from
     a callback, or closing the reader.
 
+    An archive whose end marker is missing (``ARCHIVE_EOF_MARKER_MISSING``) raises
+    :class:`~archivey.TruncatedError` here and under no other value: a TAR cut between
+    two members shows it in no other way. Ignore that code in the config's
+    ``diagnostic_policy`` to accept such an archive.
+
     The destination must be missing or an empty folder. One that holds anything raises
     :class:`~archivey.exceptions.ExtractionError` before anything is written, so this
     value never touches files that were there, whatever ``overwrite`` says.
