@@ -67,6 +67,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, BinaryIO, Protocol, assert_never, cast
 
 from archivey.config import DecoderLimits, ExtractionLimits
+from archivey.diagnostics import DiagnosticCode
 from archivey.exceptions import (
     ArchiveyError,
     CorruptionError,
@@ -76,6 +77,7 @@ from archivey.exceptions import (
     LinkTargetNotFoundError,
     LinkTargetNotFoundReason,
     ResourceLimitError,
+    TruncatedError,
     _UsageTypeError,
     exception_detail,
 )
@@ -213,6 +215,25 @@ def _not_a_directory(dest: Path) -> ExtractionError:
     return ExtractionError(
         f"Destination exists and is not a directory: {display_path(dest)}"
     )
+
+
+def _refuse_missing_end(reader: BaseArchiveReader) -> None:
+    """Raise if the archive's end marker was reported missing, for ``OnProblem.DISCARD``.
+
+    A TAR cut between two members has nothing else that shows it, and ``DISCARD``
+    promises the whole archive. Looks at every report since the archive was opened, as
+    ``verify_all()`` does: a listing before this call may have made it. A code that the
+    policy ignores is not among them, which is how a caller accepts such archives.
+    """
+    for diagnostic in reader._diagnostics_collector.first_damage():
+        if diagnostic.code is DiagnosticCode.ARCHIVE_EOF_MARKER_MISSING:
+            raise TruncatedError(
+                f"{diagnostic.message} on_problem='discard' keeps only an archive that "
+                "is known to be whole. To accept this one, ignore the diagnostic "
+                "ARCHIVE_EOF_MARKER_MISSING in ArchiveyConfig(diagnostic_policy=...).",
+                source_format=reader.format,
+                archive_name=reader._archive_name,
+            )
 
 
 def _fixed_dest(dest: Path) -> Path:
@@ -1012,6 +1033,8 @@ class ExtractionCoordinator:
             self._dry = dry
             try:
                 results = self._run(reader, dry.scratch_given)
+                if self._discard:
+                    _refuse_missing_end(reader)
             except OSError as exc:
                 dry.rebase_os_error(exc)
                 raise
@@ -1054,6 +1077,7 @@ class ExtractionCoordinator:
             self._staged = staged
             try:
                 results = self._run(reader, staged.root)
+                _refuse_missing_end(reader)
                 # The last look at ``close()``: past it, the output lands.
                 self._checkpoint()
                 staged.move_into_place()
