@@ -755,11 +755,25 @@ def test_solid_windows_link_and_junction_demux() -> None:
             target = links[name].link_target
             assert target is not None
             assert re.match(r"[A-Za-z]:/", target) and target.endswith(tail), target
+
+        def raw_target(member: ArchiveMember) -> str:
+            raw = member._raw
+            assert isinstance(raw, RarMemberInfo) and raw.file_redir is not None
+            return raw.file_redir[2]
+
+        prefix = len("\\??\\")
+        for name in ("n_abs_file_link.txt", "o_junction"):
+            target = links[name].link_target
+            assert target is not None
+            assert links[name].size == len(target.encode()) + prefix
         for member in links.values():
             # RAR writes a size of 0 for a Windows link; it lists its target's length,
             # as every symlink does.
             assert member.link_target is not None
-            assert member.size == len(member.link_target.encode())
+            # The length of the target as the redirect record stores it: an absolute
+            # one keeps the four bytes of ``\\??\\`` that ``link_target`` drops.
+            assert raw_target(member).replace("\\", "/").endswith(member.link_target)
+            assert member.size == len(raw_target(member).encode())
             assert member.compressed_size == 0
             assert member.extra.get("is_reparse_point") is True
             raw = member._raw

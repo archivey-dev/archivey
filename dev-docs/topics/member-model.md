@@ -144,7 +144,10 @@ format: they describe the data that the member's own entry stores.
 - A plugin's members follow the rule without the plugin doing anything: archivey
   corrects the fields of each member a plugin lists, and raises nothing
   (`format_adapter._settle_data_fields`). A symlink that a plugin gave no size gets the
-  length of its `link_target` in UTF-8.
+  length of its `link_target` in UTF-8. A reader that holds the target's stored bytes
+  sets the size from them, so the size does not change with the codec that presents the
+  target: TAR, RAR5 (before the `\??\` prefix of a Windows link is dropped), SquashFS,
+  Rock Ridge, RPM, ARJ, HFS+ and APFS do.
 
 ## 4. What can still change
 

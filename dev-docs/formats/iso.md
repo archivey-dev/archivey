@@ -589,7 +589,8 @@ What is ISO-specific in turning a record into a member:
   independent files. Records with the hidden flag are listed like any other.
 - **Size.** The sum of the lengths of every extent record of the file. `compression` is
   one `STORED` entry. A directory has `size` 0 and no `compression`; a symlink has the
-  length of its target in UTF-8 ([Data fields](../topics/member-model.md#data-fields)).
+  length in bytes of the target its `SL` records store ([Data
+  fields](../topics/member-model.md#data-fields)).
 - **zisofs** ([zisofs rules](#zisofs-rules)). The file stores a 16-byte header, one
   32-bit pointer per block plus one, then each block as its own zlib stream, with two
   equal pointers standing for a block of zeros. `_ZisofsStream` inflates one block at a

@@ -137,8 +137,9 @@ whose output is a tar. So every compressed tar is solid: listing means decompres
 every byte, including the member data between headers (`REQUIRES_DECOMPRESSION`), and a
 random open is a seek in the decompressed stream (§2.3). Detection has to decompress a
 prefix to know it is a tar at all (§2.1). The tar layer itself stores data as-is, which
-is why `member.compression` is `(STORED,)` for a file or hardlink and `()` for everything
-else. The only data integrity check is the compressor's, and a plain tar has none.
+is why `member.compression` is `(STORED,)` for a file, and for a directory that declares
+data, and `()` for everything else. The only data integrity check is the compressor's,
+and a plain tar has none.
 
 **Metadata comes in three layers, and the later ones override the earlier.** The ustar
 header has fixed-width fields: a 100-byte name with a 155-byte prefix, 12-byte octal
@@ -595,7 +596,7 @@ pass.
 | `type` | By [Member type rules](#member-type-rules) and [Declared size rules](#declared-size-rules); the text after this table says how. `extra["tar.type"]` holds the typeflag byte |
 | `name` | The name the walker resolved: a PAX `GNU.sparse.name` or `path` record, else a GNU long name, else the header's `name` (with `prefix` joined under the ustar magic only). Decoded as below and normalized with `backslash_is_separator=False`, since a backslash is a legal POSIX filename character. `./` prefixes go and a directory gets a trailing `/`, with `MEMBER_NAME_NORMALIZED` for other changes (`//`, a `/./` inside the name, a trailing `/` on a link). A leading `./` alone is not reported (maintainer ruling 2026-10-31): `tar czf a.tar.gz .` writes it on every member, and every reader strips it |
 | `link_target` | The link name (a PAX `linkpath`, else a GNU long link name, else the header's `linkname`), decoded as below, for symlinks and hardlinks; the walker drops a link name on any other type before keeping it. A symlink's target stays as stored. A hardlink's target names a member, so it is normalized as a member name at registration (`normalize_hardlink_target`; maintainer ruling 2026-11-11): a tar made from `./d` stores `./d/b` and lists it as `d/b`, the `name` of the member it links to. A final `/` stays, so the target names only a directory, and a root-only target (`./`, `/`) lists as `.` and names no member. `link_target_member` is the resolved one |
-| `size` | The logical size for a file, which for a sparse member is the size its sparse records declare, not the bytes stored. A symlink: the length in bytes of its link name. 0 for a directory without data, a hard link, a device and every other type ([Data fields](../topics/member-model.md#data-fields)). `compressed_size` is never set, and `compression` is `STORED` for a file and empty for the rest |
+| `size` | The logical size for a file, which for a sparse member is the size its sparse records declare, not the bytes stored. A symlink: the length in bytes of its link name. 0 for a directory without data, a hard link, a device and every other type ([Data fields](../topics/member-model.md#data-fields)). `compressed_size` is never set, and `compression` is `STORED` for a file and for a directory with data, and empty for the rest |
 | `modified` | As the Guarantees say. The PAX record is parsed once, with its fraction. `HeaderBlock.mtime` is `None` for a field of NULs and blanks, which GNU tar 1.35 and `tarfile` read as 0 when it is all NULs (maintainer ruling 2026-10-30; §6). An octal zero stays the epoch |
 | `accessed`, `created`, `ctime` | PAX records only. A number is `-?digits(.digits*)?`, as in GNU tar 1.35. Python's wider float syntax (`+1000`, `1e3`, `1_000`, blanks, `.5`, `inf`) is not one. The report quotes the first 40 characters of the value |
 | `created` | libarchive writes `LIBARCHIVE.creationtime` when the source OS has a birth time. No other TAR writer is known to store one, so `created` is `None` for most archives |

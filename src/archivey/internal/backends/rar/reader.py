@@ -3222,7 +3222,10 @@ class RarReader(BaseArchiveReader):
         if member_type in (MemberType.HARDLINK, MemberType.OTHER):
             size = 0
         elif redirected_link and link_target is not None:
-            size = link_target_length(link_target)
+            # The target as the redirect record stores it: ``link_target`` drops a
+            # Windows link's ``\\??\\`` prefix, the size does not.
+            assert info.file_redir is not None
+            size = link_target_length(info.file_redir[2])
         elif _size_left_unknown(info):
             size = None
         else:

@@ -3263,9 +3263,14 @@ class TarReader(BaseArchiveReader):
         timestamp_issues: list[TimestampIssue] = []
         modified = _modified_time(entry, presented, timestamp_issues)
 
-        # Only a file has data in the archive for a method to describe: a hard
+        # Only a member with a data area has data for a method to describe: a file,
+        # or a directory that declares data (the same test as ``size`` below). A hard
         # link's bytes are its target's (member-model.md §Data fields).
-        compression = _STORED_COMPRESSION if member_type == MemberType.FILE else ()
+        compression = (
+            _STORED_COMPRESSION
+            if member_type == MemberType.FILE or _directory_has_data(entry)
+            else ()
+        )
         # Refuses a device or FIFO header that declares data.
         extra = self._member_extra(entry, name)
 

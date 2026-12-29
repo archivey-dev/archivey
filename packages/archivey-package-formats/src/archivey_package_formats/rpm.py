@@ -819,9 +819,10 @@ class RpmReader(SequentialReader):
             context.set_unix_time(member, "modified", mtimes[file.index], source="rpm")
         if member_type is MemberType.SYMLINK:
             assert package.targets is not None  # _files checked it
-            member.link_target, _ = context.decode_name_and_encoding(
-                package.targets[file.index]
-            )
+            target = package.targets[file.index]
+            member.link_target, _ = context.decode_name_and_encoding(target)
+            # The target as stored, whatever codec presents it.
+            member.size = len(target)
         if special is not None:
             member.extra[EXTRA_SPECIAL_FILE_TYPE] = special
         if special == "unknown":

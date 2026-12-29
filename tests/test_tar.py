@@ -1710,6 +1710,8 @@ def test_old_style_directory_data_is_reported(typeflag: bytes, streaming: bool) 
     ) as ar:
         directory, stream = next(iter(ar.stream_members()))
         assert stream is not None
+        # The data is stored as a file's is, so the method lists as a file's does.
+        assert [c.algo.value for c in directory.compression] == ["stored"]
         assert directory.type is MemberType.DIRECTORY
         assert directory.size == 15
         assert directory.extra["tar.type"] == typeflag

@@ -215,6 +215,32 @@ def test_a_zip_directory_sized_by_its_descriptor_lists_no_compression() -> None:
     assert_data_fields(folder)
 
 
+def test_a_zip_pipe_folder_loses_its_method_when_its_size_arrives() -> None:
+    """From a pipe a bit-3 folder is handed out before its descriptor is read. The
+    object the caller holds gets size 0 and no method once the walk has passed it,
+    and keeps both when the archive ends before its central directory."""
+    sink = _NoSeek()
+    with zipfile.ZipFile(sink, "w", zipfile.ZIP_DEFLATED) as zf:
+        zf.writestr(zipfile.ZipInfo("d/"), b"", zipfile.ZIP_DEFLATED)
+        zf.writestr("x.txt", b"hello\n")
+    data = bytes(sink.data)
+    for cut in (data, data[: data.index(b"PK\x01\x02")]):
+        with open_pipe(io.BytesIO(cut)) as archive:
+            held = []
+            try:
+                for member, _stream in archive.stream_members():
+                    if held:
+                        assert (held[0].size, held[0].compression) == (0, ())
+                    held.append(member)
+            except TruncatedError:
+                assert cut is not data
+            folder = archive.members_report().members[0]
+        # A cut archive never names the type from a pipe; the fields still follow.
+        assert (folder.size, folder.compression) == (0, ())
+        if cut is data:
+            assert_data_fields(folder)
+
+
 def test_a_deflated_zip_directory_keeps_its_compressed_size(tmp_path: Path) -> None:
     """``compressed_size`` is what the archive records: the empty deflate stream some
     writers store for a directory is 2 bytes. The other fields follow the rule."""
