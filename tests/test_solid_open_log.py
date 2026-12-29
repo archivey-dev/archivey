@@ -24,8 +24,8 @@ from archivey import ArchiveyConfig, DiagnosticCode, DiagnosticPolicy, open_arch
 from archivey.cli.logging_config import cli_logging, cli_opens_members
 from archivey.config import RarDecompressor, RarOptions
 from archivey.cost import AccessCost
-from archivey.diagnostics import SolidReopenContext
 from archivey.exceptions import CorruptionError, DiagnosticRaisedError
+from archivey.internal.diagnostic_contexts import SolidReopenContext
 from tests.conftest import binary_refusal
 
 _LOGGER = "archivey.backends"
@@ -167,7 +167,7 @@ def test_a_non_solid_7z_keeps_no_runs(caplog: pytest.LogCaptureFixture) -> None:
         for member in reader.members():
             if member.is_file:
                 reader.read(member.name)
-        assert reader._solid_decoded == {}
+        assert reader._solid_opens._decoded == {}
     assert _records(caplog) == []
 
 
@@ -408,4 +408,4 @@ def test_concurrent_first_opens_of_a_run_report_each_other() -> None:
             assert reader.diagnostics.counts == {
                 DiagnosticCode.SOLID_OPEN_REDECOMPRESSES: 1
             }
-            assert reader._solid_inflight == {}
+            assert reader._solid_opens._inflight == {}

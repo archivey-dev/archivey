@@ -48,7 +48,7 @@ from archivey.internal.format_args import (
     coerce_archive_format,
     coerce_stream_or_archive_format,
 )
-from archivey.internal.open_names import _MovedConstant, core_names
+from archivey.internal.open_names import core_names
 from archivey.types import _FORMAT_NAMES, ContainerFormat, FormatSupport
 from tests import moved_formats
 
@@ -299,28 +299,15 @@ def test_every_format_is_reachable_by_its_name_and_its_extension() -> None:
             )
 
 
-def test_a_moved_constants_name_is_still_a_spelling() -> None:
-    """A string that named a constant whose format left core works for as long as the
-    constant does, with its warning at the caller's line."""
-    archive = [
-        (name, attribute.value)
-        for name, attribute in vars(ArchiveFormat).items()
-        if isinstance(attribute, _MovedConstant)
-    ]
-    assert ("BROTLI", moved_formats.BROTLI) in archive
-    for name, fmt in archive:
-        with warnings.catch_warnings():
-            # Many names are also the package's own spelling ("CAB"): no warning.
-            warnings.simplefilter("ignore", DeprecationWarning)
-            assert coerce_archive_format(name, call="t()") == fmt, name
-    with pytest.warns(DeprecationWarning, match=r"ArchiveFormat\.BROTLI") as caught:
-        format_availability("brotli")
-    # A file an earlier test left open can add its ResourceWarning here.
-    ours = [w for w in caught if w.category is DeprecationWarning]
-    assert [w.filename for w in ours] == [__file__]
-    with pytest.warns(DeprecationWarning, match=r"StreamFormat\.UNIX_COMPRESS"):
-        found = coerce_stream_or_archive_format("unix-compress", call="t()")
-    assert found == StreamFormat("Z")
+@pytest.mark.parametrize("name", ["brotli", "unix-compress", "BZIP3"])
+def test_a_removed_constants_name_is_no_spelling(name: str) -> None:
+    """The name of a constant that left with its format in 0.8. The format's own name,
+    ``"br"`` for Brotli, is the spelling."""
+    with pytest.raises(ArchiveyUsageError, match="'br'"):
+        coerce_archive_format(name, call="t()")
+    with pytest.raises(ArchiveyUsageError, match="'br'"):
+        coerce_stream_or_archive_format(name, call="t()")
+    assert coerce_archive_format("BR", call="t()") == moved_formats.BROTLI
 
 
 @pytest.mark.parametrize("spelling", ["tar.lz4", "TAR_LZ4"])

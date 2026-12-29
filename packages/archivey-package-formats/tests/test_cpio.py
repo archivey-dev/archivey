@@ -35,12 +35,13 @@ from archivey import (
     detect_format,
     open_archive,
 )
-from archivey.diagnostics import (
+from archivey.diagnostics import DiagnosticCode
+from archivey.formats import (
     ArchiveEofContext,
-    DiagnosticCode,
+    ForwardStream,
+    SequentialReader,
     SpecialFileDataContext,
 )
-from archivey.formats import ForwardStream, SequentialReader
 from archivey.internal.listing_limits import member_metadata_bytes
 from tests.conftest import requires, requires_zstd, zstd_backend
 from tests.cpio_samples import (
@@ -455,6 +456,22 @@ def test_a_crc_mismatch_raises(tmp_path: Path) -> None:
         assert reader.read("dir/sub/text.txt") == CONTENT["dir/sub/text.txt"]
         with pytest.raises(CorruptionError, match="cpio-crc"):
             reader.read("dir/blocks.bin")
+
+
+@pytest.mark.parametrize("streaming", [False, True])
+def test_a_crc_file_lists_at_the_checksum_it_can_reach(streaming: bool) -> None:
+    # The sum in a crc header is checked by a read to the end, so the listing says
+    # CHECKSUM before any read: ``verified`` never passes ``verifiable``.
+    level = archivey.types.Verification
+    with open_archive(DATA / "gnu-crc.cpio", streaming=streaming) as reader:
+        seen = []
+        for member, stream in reader.stream_members():
+            if stream is not None and member.is_file:
+                before = member.verifiable
+                stream.read()
+                seen.append((before, member.verified))
+    assert seen
+    assert set(seen) == {(level.CHECKSUM, level.CHECKSUM)}
 
 
 def _crc_link(name: bytes, check: int, data: bytes = b"") -> bytes:

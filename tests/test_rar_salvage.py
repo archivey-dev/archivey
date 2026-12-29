@@ -20,7 +20,7 @@ import subprocess
 import threading
 import time
 import zlib
-from collections.abc import Iterator
+from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -40,13 +40,7 @@ from archivey.config import (
     SalvageLimits,
     SpoolLimits,
 )
-from archivey.diagnostics import (
-    Diagnostic,
-    MemberHeaderDamageContext,
-    RegionSkippedContext,
-    SalvageScanContext,
-    SalvageUnavailableContext,
-)
+from archivey.diagnostics import Diagnostic
 from archivey.exceptions import (
     ArchiveyError,
     CorruptionError,
@@ -64,13 +58,18 @@ from archivey.internal.backends.rar.search import (
     crc32_from_prefixes,
     is_rar5_qo_copy,
 )
-from archivey.types import ContainerFormat
+from archivey.internal.diagnostic_contexts import (
+    MemberHeaderDamageContext,
+    RegionSkippedContext,
+    SalvageScanContext,
+    SalvageUnavailableContext,
+)
 from tests.conftest import (
     requires,
     requires_binary,
     requires_unrar_cli,
-    unrar_reads_from_pipes,
 )
+from tests.memory_util import assert_costs_at_most
 from tests.rar_util import write_rar29_stored
 from tests.salvage_util import SALVAGE, salvage_kwargs, with_salvage
 
@@ -392,14 +391,21 @@ def test_no_false_header_in_random_bytes() -> None:
 
 def test_crafted_2mib_candidates_are_searched_in_bounded_time() -> None:
     """A candidate 2 MiB header every 16 bytes: each CRC comes from prefix CRCs, so
-    each byte is hashed about once (design §14)."""
-    size = (1 << 21) - 1
-    vint = bytes([0x80 | (size & 0x7F), 0x80 | ((size >> 7) & 0x7F), size >> 14])
-    unit = b"\0\0\0\0" + vint + b"\x02" + bytes(8)
-    data = unit * ((1 << 20) // len(unit)) + bytes(2 << 20)
-    started = time.perf_counter()
-    assert Rar5Finder().find(data, 0, None) is None
-    assert time.perf_counter() - started < 30
+    each byte is hashed about once (design §14), and a candidate costs no more for
+    declaring 2 MiB than for 32 KiB."""
+
+    def search(size: int) -> Callable[[], None]:
+        vint = bytes([0x80 | (size & 0x7F), 0x80 | ((size >> 7) & 0x7F), size >> 14])
+        # An end-of-archive header, the type whose own fields are the easiest to pass.
+        unit = b"\0\0\0\0" + vint + b"\x05" + bytes(8)
+        data = unit * ((1 << 16) // len(unit)) + bytes(2 << 20)
+
+        def run() -> None:
+            assert Rar5Finder().find(data, 0, None) is None
+
+        return run
+
+    assert_costs_at_most(10, search((1 << 21) - 1), search((1 << 15) - 1))
 
 
 def test_prefix_crcs_equal_direct_crcs() -> None:
@@ -1043,68 +1049,6 @@ def test_a_found_member_over_the_in_place_threshold_reads_from_a_copy(
             assert reader.read(member) == original[member.name]
 
 
-@pytest.mark.skipif(
-    not unrar_reads_from_pipes(), reason="reading RAR forward needs unrar 7.00+"
-)
-def test_a_rar_inside_another_archive_records_forward_only_reader() -> None:
-    """An inner archive is read forward only (``RarForwardReader``), where the
-    header search cannot run: ``SALVAGE_UNAVAILABLE`` with ``forward_only_reader``,
-    recorded once. Reading a member builds the inner reader again, and that repeat
-    reader records nothing."""
-    from archivey import StreamFormat
-    from archivey.formats import (
-        ForwardStream,
-        Magic,
-        MemberSpan,
-        ReaderContext,
-        SequentialFormatHandler,
-        SequentialReader,
-        register_format,
-    )
-    from archivey.internal.format_adapter import registration_scope
-
-    class BoxReader(SequentialReader):
-        def __init__(self, context: ReaderContext) -> None:
-            self._context = context
-
-        def walk(self, stream: ForwardStream) -> Iterator[MemberSpan]:
-            stream.read_exact(6)
-            yield from self._context.open_nested(stream, ArchiveFormat.RAR)
-
-    class BoxHandler(SequentialFormatHandler):
-        format = ArchiveFormat(ContainerFormat("rarbox"), StreamFormat.UNCOMPRESSED)
-        magic = (Magic(0, b"RARBOX"),)
-
-        def open_sequential(self, context: ReaderContext) -> BoxReader:
-            return BoxReader(context)
-
-    data = b"RARBOX" + (_RAR / "basic_nonsolid__.rar").read_bytes()
-    seen: list[Diagnostic] = []
-    with registration_scope():
-        register_format(BoxHandler)
-        with open_archive(
-            io.BytesIO(data),
-            config=with_salvage(ArchiveyConfig()),
-            on_diagnostic=seen.append,
-        ) as reader:
-            members = reader.members()
-            [member] = [m for m in members if m.name == "file1.txt"]
-            assert reader.read(member)
-            retained = list(reader.diagnostics.retained)
-
-    def reasons(diagnostics: list[Diagnostic]) -> list[str]:
-        return [
-            d.context.reason
-            for d in diagnostics
-            if d.code is DiagnosticCode.SALVAGE_UNAVAILABLE
-            and isinstance(d.context, SalvageUnavailableContext)
-            and d.context.format == "RAR"
-        ]
-
-    assert reasons(retained) == ["forward_only_reader"]
-    assert reasons(seen) == ["forward_only_reader"]
-
-
 def test_crafted_rar3_ext_time_candidates_parse_no_header(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -1123,10 +1067,8 @@ def test_crafted_rar3_ext_time_candidates_parse_no_header(
 
     monkeypatch.setattr(rar_search, "_parse_rar3_file_header", counting)
     data = bytes.fromhex("00 00 74 e0 10 ff ff 00") * ((1 << 20) // 8)
-    started = time.perf_counter()
     assert Rar3Finder().find(data, 0, None) is None
     assert parsed == 0
-    assert time.perf_counter() - started < 30
 
 
 @pytest.mark.parametrize(

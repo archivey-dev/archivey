@@ -24,12 +24,8 @@ finding too, except where the source decides by design (below).
 
 Known by-design differences that the targets leave out:
 
-- A ZIP from a pipe yields the members its local headers name, and the central
-  directory at the end can drop some of them (with a warning) or retype a symlink
-  that a local header cannot mark. A damaged data descriptor fails on a pipe but not
-  from a file, where the central directory gives the sizes. So the pipe comparison
-  skips ZIP. A forward reader over a seekable source reads the central directory,
-  so the forward comparison covers ZIP.
+- A ZIP from a pipe does not know its members' types until its end, so only the forward
+  comparison covers it; ``zip`` reads one from a pipe.
 - A codec over a pipe cannot decode the bytes before damage again, so it raises at
   the read that meets the damage. From a seekable source the codec hands those bytes
   back first, and damage past the TAR's end-of-archive marker is only a warning (the
@@ -62,7 +58,7 @@ from archivey.detection_cost import BALANCED_BUDGET
 from archivey.diagnostics import DiagnosticPolicy
 from archivey.types import ExtractionPolicyStr
 from tests.atheris_fuzz.targets import _FUZZ_DECODER_LIMITS, _PASSWORD_CANDIDATES
-from tests.streams_util import ShortReadBytesIO, ShortReadNonSeekable
+from tests.streams_util import ShortReadBytesIO, ShortReadNonSeekable, open_mode
 
 _CONFIG = ArchiveyConfig(
     detection_budget=BALANCED_BUDGET,
@@ -183,7 +179,10 @@ def _listing_forward(
     seen: list[tuple[Any, str | None]] = []
     total = 0
     with open_archive(
-        source, config=config, password=_password(container), streaming=True
+        source,
+        config=config,
+        password=_password(container),
+        **open_mode(source, streaming=True),
     ) as reader:
         for i, (member, stream) in enumerate(reader.stream_members()):
             if i >= _MAX_MEMBERS:

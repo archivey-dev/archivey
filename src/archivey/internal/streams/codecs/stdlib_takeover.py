@@ -39,7 +39,7 @@ from archivey.internal.streams.decompressor_stream import (
     redecodes_before_damage,
     redecoding_before_damage,
 )
-from archivey.internal.streams.resume import ResumeReachedStreamEnd, ask_resume_offset
+from archivey.internal.streams.resume import ResumeReachedStreamEnd
 from archivey.internal.streams.streamtools import (
     DelegatingStream,
     OverReadError,
@@ -230,6 +230,7 @@ class _StdlibOnAcceleratorError(DelegatingStream):
     decode costs nothing that matters: the stream produced no output.
     """
 
+    forwards_resume_offset = True
     readinto_passthrough = False
 
     def __init__(
@@ -370,9 +371,6 @@ class _StdlibOnAcceleratorError(DelegatingStream):
                 self._position = self._restarting(inner_decode)
         return self._position
 
-    def nearest_resume_offset(self, target: int) -> int | None:
-        return ask_resume_offset(self._inner, target)
-
     def keep_failed_units(self) -> None:
         """Have the standard library's stream keep the unit that failed, once it takes
         over (``DecompressorStream.keep_failed_units``)."""
@@ -476,6 +474,7 @@ class _EndCheckStream(DelegatingStream):
     own error to propagate.
     """
 
+    forwards_resume_offset = True
     # The read to the end seeks back on a failure; readinto goes through it.
     readinto_passthrough = False
 
@@ -500,11 +499,6 @@ class _EndCheckStream(DelegatingStream):
 
     def _read(self, size: int, /) -> bytes:
         raise NotImplementedError
-
-    def nearest_resume_offset(self, target: int) -> int | None:
-        # Each subclass defines its own as well: the resume-offset inventory
-        # (tests/test_stream_bases.py) wants every forwarding class to opt in.
-        return ask_resume_offset(self._inner, target)
 
 
 class _TypedAfterSwitch:
@@ -560,12 +554,23 @@ class _OutputChecksum:
 
     def __init__(self, fold: Callable[[memoryview, int], int], initial: int) -> None:
         self._fold = fold
-        self.value = initial
-        self.frontier = 0
+        # The value and the frontier it covers, kept as one object: an interrupt
+        # between two stores would leave a value that covers more than its frontier
+        # says, and the piece would be folded in twice when it is read again.
+        self._covered = (initial, 0)
+
+    @property
+    def value(self) -> int:
+        return self._covered[0]
+
+    @property
+    def frontier(self) -> int:
+        return self._covered[1]
 
     def feed(self, pos: int, data: bytes) -> None:
         """Fold in ``data``, the output at ``pos``, if it reaches past the frontier."""
+        value, frontier = self._covered
         end = pos + len(data)
-        if pos <= self.frontier < end:
-            self.value = self._fold(memoryview(data)[self.frontier - pos :], self.value)
-            self.frontier = end
+        if pos <= frontier < end:
+            value = self._fold(memoryview(data)[frontier - pos :], value)
+            self._covered = (value, end)

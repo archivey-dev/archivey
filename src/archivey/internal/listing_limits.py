@@ -11,7 +11,7 @@ listed. Parsers that keep metadata before members exist (7z, RAR, ISO) weigh it 
 from __future__ import annotations
 
 import threading
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from typing import TYPE_CHECKING
 
 from archivey.config import ListingLimits
@@ -329,6 +329,28 @@ class ListingLimitTracker:
         self.metadata_bytes = next_bytes
         self.member_count = next_count
 
+    def account_run(self, members: Sequence[ArchiveMember]) -> bool:
+        """:meth:`account_member` for all of ``members``, or ``False``, with none
+        counted, when one of them may be past a cap: count them one by one then."""
+        next_count = self.member_count + len(members)
+        next_bytes = self.metadata_bytes + sum(map(member_metadata_bytes, members))
+        limits = self._limits
+        if limits.max_members is not None and next_count > limits.max_members:
+            return False
+        if (
+            limits.max_metadata_bytes is not None
+            and next_bytes + self._nested_bytes > limits.max_metadata_bytes
+        ):
+            return False
+        if self._budget is not None:
+            try:
+                self._draw_budget_members(next_count)
+            except ResourceLimitError:
+                return False
+        self.metadata_bytes = next_bytes
+        self.member_count = next_count
+        return True
+
     def _draw_budget_members(self, next_count: int) -> None:
         """Draw the shared budget up to ``next_count`` members, past what this reader
         has drawn already; the budget refuses, counting none, past its cap."""
@@ -431,13 +453,13 @@ class ListingLimitTracker:
         """
         self._add_bytes(str_retained_bytes(target), enforce=enforce)
 
-    def account_retained_bytes(self, nbytes: int, *, enforce: bool = True) -> None:
+    def account_retained_bytes(self, nbytes: int) -> None:
         """Add metadata a backend retains for a member outside its public fields.
 
         TAR keeps a sparse member's map on the ``TarInfo`` it reads the data through,
         where :func:`member_metadata_bytes` cannot see it.
         """
-        self._add_bytes(nbytes, enforce=enforce)
+        self._add_bytes(nbytes, enforce=True)
 
     def _add_bytes(self, nbytes: int, *, enforce: bool) -> None:
         """Add ``nbytes``; ``enforce=False`` records them without refusing, for a
@@ -557,7 +579,7 @@ class ListingDecodeCount:
         "_owner",
         "_parent",
         "_started",
-        "_thread",
+        "entered_by",
     )
 
     def __init__(
@@ -576,7 +598,8 @@ class ListingDecodeCount:
         # not: this archive's share of the outer listing's total (``_own``).
         self._forwarded = 0
         self._started = False
-        self._thread: int | None = None
+        # The thread this count is on, if any: what :meth:`leave` puts back.
+        self.entered_by: int | None = None
 
     @property
     def drawn(self) -> int:
@@ -590,17 +613,17 @@ class ListingDecodeCount:
             self._drawn = 0
         self._started = True
 
-    def enter(self) -> int | None:
-        """Count on this thread until :meth:`leave`; returns what to pass to it."""
-        previous = self._thread
-        self._thread = threading.get_ident()
-        return previous
+    def enter(self) -> None:
+        """Count on this thread until :meth:`leave`. The caller reads
+        :attr:`entered_by` first, outside the ``try`` that leaves: an interrupt
+        between an ``enter`` and the store of what it returned would lose the answer."""
+        self.entered_by = threading.get_ident()
 
     def leave(self, previous: int | None) -> None:
-        self._thread = previous
+        self.entered_by = previous
 
     def _active(self) -> bool:
-        return self._thread is not None and self._thread == threading.get_ident()
+        return self.entered_by is not None and self.entered_by == threading.get_ident()
 
     def _outer(self) -> ListingDecodeCount | None:
         """The outer listing's count, when it runs on this thread."""

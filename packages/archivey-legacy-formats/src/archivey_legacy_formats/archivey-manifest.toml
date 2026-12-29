@@ -1,7 +1,7 @@
 # What archivey reads to find this package's codecs, before it runs any of its code.
 # archivey itself holds the same data for each, to recognise a file or a member where
 # this package is missing; tests/test_format_packages.py keeps the two equal.
-api = "1.1"
+api = "1.2"
 
 # archivey finds LHA and ARJ archives behind a self-extracting stub itself.
 [[format]]
@@ -37,6 +37,14 @@ handler = "archivey_legacy_formats.arj:ArjHandler"
 password = true
 encoding = true
 non_seekable_reason = "archivey finds each member by seeking past the one before"
+
+[[format]]
+name = "zoo"
+extensions = [".zoo"]
+signatures = [{ offset = 20, hex = "dca7c4fd" }]
+handler = "archivey_legacy_formats.zoo:ZooHandler"
+encoding = true
+non_seekable_reason = "its directory entries and comments can be anywhere in the file"
 
 [[codec]]
 name = "Z"

@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import io
 import os
+import random
 import shutil
 import subprocess
 import tarfile
@@ -480,6 +481,19 @@ def test_reproducible_across_trees(fmt: str, tree: Path, tmp_path: Path) -> None
     assert packed[0] == packed[1]
 
 
+def _on_disk(root: Path) -> dict[str, str | bytes | None]:
+    """What each path under ``root`` holds: a link's target, a file's bytes, or ``None``
+    for a directory."""
+    return {
+        path.relative_to(root).as_posix(): os.readlink(path)
+        if path.is_symlink()
+        else None
+        if path.is_dir()
+        else path.read_bytes()
+        for path in root.rglob("*")
+    }
+
+
 @posix
 @pytest.mark.skipif(not shutil.which("tar"), reason="needs tar")
 def test_gnu_tar_unpacks_the_same_tree(tree: Path, tmp_path: Path) -> None:
@@ -490,7 +504,7 @@ def test_gnu_tar_unpacks_the_same_tree(tree: Path, tmp_path: Path) -> None:
     out = tmp_path / "out"
     out.mkdir()
     subprocess.run(["tar", "-xf", tmp_path / "x.tar", "-C", out], check=True)
-    subprocess.run(["diff", "-r", "--no-dereference", tree, out / "proj"], check=True)
+    assert _on_disk(out / "proj") == _on_disk(tree)
 
 
 # -- from another archive ---------------------------------------------------------------
@@ -574,6 +588,19 @@ def test_7z_symlinks_keep_their_targets(tree: Path, tmp_path: Path) -> None:
             _convert(tmp_path / "x.7z", fmt, streaming=True)
 
 
+class _Pipe(io.RawIOBase):
+    """A stream that can only be read forward."""
+
+    def __init__(self, data: Any) -> None:
+        self._data = data
+
+    def readable(self) -> bool:
+        return True
+
+    def readinto(self, buffer: Any) -> int:
+        return self._data.readinto(buffer)
+
+
 def test_zip_to_tar(tmp_path: Path) -> None:
     path = tmp_path / "in.zip"
     with create_archive(path) as archive:
@@ -592,6 +619,12 @@ def test_zip_to_tar(tmp_path: Path) -> None:
         pytest.raises(UnsupportedFeatureError, match="from a pipe"),
     ):
         _build("tar", lambda a: a.add_members(reader))
+    with (
+        path.open("rb") as raw,
+        archivey.open_pipe(io.BufferedReader(_Pipe(raw)), allow_temp_copy=True) as copy,
+    ):
+        copied, _ = _build("tar", lambda a: a.add_members(copy))
+    assert _read(copied) == _read(data)
 
 
 def test_a_size_that_is_not_known(tmp_path: Path) -> None:
@@ -978,3 +1011,74 @@ def test_replacing_a_private_file_is_private_from_the_start(tmp_path: Path) -> N
         modes = {p.stat().st_mode & 0o777 for p in tmp_path.iterdir()}
     assert modes == {0o600}
     assert out.stat().st_mode & 0o777 == 0o600
+
+
+@pytest.mark.parametrize("name", ["..\\up", "a\\..\\..\\up", "\\up"])
+def test_a_name_that_climbs_on_windows_is_reported(name: str, tmp_path: Path) -> None:
+    path = tmp_path / "in.tar"
+    with tarfile.open(path, "w") as tar:
+        tar.addfile(tarfile.TarInfo(name))
+        tar.addfile(tarfile.TarInfo("a\\b"))  # an ordinary name on Linux
+    for fmt in FORMATS:
+        _, archive = _convert(path, fmt)
+        (report,) = archive.diagnostics.retained
+        assert report.code is DiagnosticCode.MEMBER_NAME_UNSAFE
+        assert report.context.member_name == name
+
+
+def _text(seed: int, length: int) -> bytes:
+    rng = random.Random(seed)
+    return bytes(rng.choices(b"abcdefghij \n", k=length))
+
+
+@pytest.mark.parametrize("size", [6_000, 1 << 20])
+@pytest.mark.parametrize("fmt", FORMATS)
+def test_a_member_damaged_in_the_middle_is_left_out(fmt: str, size: int) -> None:
+    source = io.BytesIO()
+    with zipfile.ZipFile(source, "w", zipfile.ZIP_DEFLATED) as archive:
+        for index, name in enumerate(("a", "b", "c")):
+            archive.writestr(name, _text(index, size))
+        info = archive.getinfo("b")
+    # The decoder returns the bytes before this place, and raises on the next read.
+    middle = info.header_offset + 31 + info.compress_size // 2
+    source.getbuffer()[middle : middle + 16] = b"\xff" * 16
+    with archivey.open_archive(io.BytesIO(source.getvalue())) as reader:
+        out, written = _build(
+            fmt, lambda a: a.add_members(reader, on_problem="continue")
+        )
+    assert list(_skipped(written)) == ["b"]
+    assert {name: data for name, (_, data) in _read(out).items()} == {
+        "a": _text(0, size),
+        "c": _text(2, size),
+    }
+
+
+@pytest.mark.parametrize("fmt", FORMATS)
+def test_a_small_file_that_shrinks_is_left_out(
+    fmt: str, tree: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    real = disk._Pieces
+
+    def pieces(file: Any, left: int | None, on_grown: Any) -> Any:
+        if left == 1:
+            os.truncate(tree / "a.txt", 0)
+        return real(file, left, on_grown)
+
+    (tree / "a.txt").write_bytes(b"1")
+    monkeypatch.setattr(disk, "_Pieces", pieces)
+    out, archive = _build(
+        fmt, lambda a: a.add_path(tree, name="", on_problem="continue")
+    )
+    assert list(_read(out)) == ["b.txt", "sub/", "sub/c", "sub/deep/", "sub/deep/d"]
+    assert list(_skipped(archive)) == ["a.txt"]
+
+
+@pytest.mark.parametrize("fmt", FORMATS)
+def test_a_wrong_name_for_a_path_is_a_usage_error(fmt: str, tree: Path) -> None:
+    archive = create_archive(io.BytesIO(), fmt)
+    with pytest.raises(ArchiveyUsageError, match="takes a str name"):
+        archive.add_path(tree / "a.txt", name=123)  # ty: ignore[invalid-argument-type]
+    with pytest.raises(ArchiveyUsageError, match="only a folder's name ends in '/'"):
+        archive.add_path(tree / "a.txt", name="x/")
+    archive.add_path(tree, name="x/")
+    archive.close()

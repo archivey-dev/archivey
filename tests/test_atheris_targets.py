@@ -2,7 +2,8 @@
 
 A seed that raises outside ``ArchiveyError`` would fail every fuzz run on its
 first iteration. These tests are that check, plus the paths the new targets
-exist to reach: an SFX payload, a ZIP pipe, a UDIF refusal, a filter decode.
+exist to reach: an SFX payload, a ZIP with no directory, a UDIF refusal, a filter
+decode.
 """
 
 from __future__ import annotations
@@ -62,7 +63,7 @@ from tests.atheris_fuzz.targets import (
     sevenzip_open_one,
     zip_open_one,
 )
-from tests.conftest import has_package, requires
+from tests.conftest import has_package, requires, requires_zstd, zstd_backend
 
 _PAYLOAD = b"sfx-member\n"
 
@@ -260,6 +261,25 @@ def test_a_salvage_target_fails_when_salvage_changes_a_default_member(
     monkeypatch.setattr(fuzz_salvage, "_SALVAGE_CONFIG", changed)
     with pytest.raises(AssertionError):
         make_salvage_one(StreamFormat.GZIP)(gzip.compress(_two_member_tar()))
+
+
+@requires_zstd()
+def test_a_salvage_target_allows_a_search_ended_by_the_decoder_memory_limit() -> None:
+    """A frame after the damage whose window is over ``max_decoder_memory`` ends
+    salvage's search with that error, where the default listing never reaches it."""
+    damaged = bytearray(_zstd_frame(b"first" * 100))
+    damaged[-1] ^= 1  # its content checksum
+    # A checksum flag, a 128 MiB window, and one empty block.
+    wide = b"\x28\xb5\x2f\xfd\x04" + bytes([17 << 3]) + b"\x01\0\0" + bytes(4)
+    data = bytes(damaged) + wide
+    format = ArchiveFormat(ContainerFormat.RAW_STREAM, StreamFormat.ZSTD)
+    assert _listing(data, format, _SALVAGE_CONFIG) is None
+    make_salvage_one(StreamFormat.ZSTD)(data)
+
+
+def _zstd_frame(data: bytes) -> bytes:
+    zstd = zstd_backend()
+    return zstd.compress(data, options={zstd.CompressionParameter.checksum_flag: 1})
 
 
 def _two_member_tar() -> bytes:

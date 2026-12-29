@@ -38,12 +38,13 @@ from archivey.diagnostics import (
     Diagnostic,
     DiagnosticCode,
     DiagnosticContext,
+    DiagnosticGroup,
     DiagnosticPolicy,
     DiagnosticSummary,
     OnDiagnostic,
     _diagnostic_case,
     _DiagnosticCase,
-    validate_code_context,
+    _validate_code_context,
 )
 from archivey.exceptions import ArchiveyUsageError, DiagnosticRaisedError
 from archivey.internal import logs
@@ -177,24 +178,58 @@ def joined_summaries(
 class _ScopeBlock:
     """The context manager :meth:`DiagnosticCollector.inside` returns."""
 
-    __slots__ = ("_scope", "_stack")
+    __slots__ = ("_depth", "_scope", "_stack")
 
     def __init__(self, scope: DiagnosticScope) -> None:
         self._scope = scope
         self._stack: list[DiagnosticScope] = []
+        self._depth: int | None = None
 
     def __enter__(self) -> DiagnosticScope:
         scope = self._scope
         self._stack = stack = scope._collector.scope_stack()
-        stack.append(scope)
-        return scope
+        self._depth = depth = len(stack)
+        try:
+            stack.append(scope)
+            return scope
+        except BaseException:
+            # An interrupt before ``with`` took over: ``__exit__`` will not run. Only
+            # what this call pushed goes: the scope may be on the stack already.
+            if len(stack) > depth:
+                leave_scope(stack, scope, depth)
+            raise
 
     def __exit__(self, *exc_info: object) -> None:
-        leave_scope(self._stack, self._scope)
+        stack, depth = self._stack, self._depth
+        try:
+            leave_scope(stack, self._scope, depth)
+        except BaseException:
+            # An interrupt before ``leave_scope`` could answer it: one more try.
+            if depth is not None and len(stack) > depth:
+                leave_scope(stack, self._scope, depth)
+            raise
 
 
-def leave_scope(stack: list[DiagnosticScope], scope: DiagnosticScope) -> None:
-    """Take ``scope`` off this thread's ``stack``, the last time it was entered."""
+def leave_scope(
+    stack: list[DiagnosticScope], scope: DiagnosticScope, depth: int | None = None
+) -> None:
+    """Take ``scope`` off this thread's ``stack``, the last time it was entered.
+
+    An interrupt (Ctrl-C) that lands in here is answered by one more try: a scope
+    left on the stack makes every later ``close()`` of its stream look like one made
+    from a callback. With ``depth``, the stack's length before the caller pushed, the
+    retry runs only while the stack is still longer than that (the removal is one C
+    call, so the length tells): a scope can be on the stack twice, and the second
+    entry is an outer call's."""
+    try:
+        _leave_scope(stack, scope)
+    except BaseException:
+        if depth is None or len(stack) > depth:
+            _leave_scope(stack, scope)
+        raise
+
+
+def _leave_scope(stack: list[DiagnosticScope], scope: DiagnosticScope) -> None:
     if stack and stack[-1] is scope:
         stack.pop()
         return
@@ -406,6 +441,9 @@ class DiagnosticCollector:
         self._sequence = 0
         self._total_count = 0
         self._counts: Counter[DiagnosticCode] = Counter()
+        # The first diagnostic of each ``DAMAGE`` code the policy does not ignore. Kept
+        # apart from the retained ones, whose budget can run out (``first_damage``).
+        self._first_damage: dict[DiagnosticCode, Diagnostic] = {}
         self._retained: list[_RetainedEntry] = []
         self._slots_used = 0
         # Per thread: scopes, member-id offset, muted, replay, deferred raises, and
@@ -582,6 +620,13 @@ class DiagnosticCollector:
     @property
     def max_retained(self) -> int:
         return self._max_retained
+
+    def first_damage(self) -> tuple[Diagnostic, ...]:
+        """The first diagnostic of each ``DAMAGE`` code emitted so far, in the order
+        they came. Codes the policy ignores are left out; the retention budget is not
+        applied, so none is missing."""
+        with self._lock:
+            return tuple(self._first_damage.values())
 
     def watermark(self) -> DiagnosticWatermark:
         with self._lock:
@@ -766,7 +811,7 @@ class DiagnosticCollector:
         """The first step of every emit path: check ``context`` fits ``code``, and
         shift its member ids by this thread's :meth:`member_ids_from` offset, so each
         names the member the caller sees. Returns this thread's state too."""
-        validate_code_context(code, context)
+        _validate_code_context(code, context)
         state = self._local
         return state, state.shifted(context)
 
@@ -880,7 +925,19 @@ class DiagnosticCollector:
                 scope._total += 1
                 scope._counts[code] = scope._counts.get(code, 0) + 1
 
-        if ignored or self._slots_used >= self._max_retained:
+        if ignored:
+            return diagnostic, False
+        if code.group is DiagnosticGroup.DAMAGE and not (
+            # A link the archive records no target for, as 7-Zip writes some Windows
+            # links: nothing is missing that the archive had. Not
+            # ``link_target_unrecorded``, which is false for a member that turned out
+            # to be a plain file flagged as a link and is listed as that file.
+            code is DiagnosticCode.SYMLINK_TARGET_UNAVAILABLE
+            and member is not None
+            and member._link_target_absent
+        ):
+            self._first_damage.setdefault(code, diagnostic)
+        if self._slots_used >= self._max_retained:
             return diagnostic, False
         self._retained.append(
             _RetainedEntry(sequence=sequence, diagnostic=diagnostic, scopes=scopes)

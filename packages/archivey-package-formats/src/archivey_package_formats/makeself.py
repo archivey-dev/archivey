@@ -51,7 +51,7 @@ from dataclasses import dataclass, field
 from operator import itemgetter
 from typing import TYPE_CHECKING, Any, BinaryIO, NamedTuple, Protocol, cast
 
-from archivey.diagnostics import ArchiveEofContext, DiagnosticCode
+from archivey.diagnostics import DiagnosticCode
 from archivey.exceptions import (
     ArchiveyUsageError,
     CorruptionError,
@@ -61,6 +61,7 @@ from archivey.exceptions import (
 )
 from archivey.formats import (
     DEFAULT_TRAILING_SCAN,
+    ArchiveEofContext,
     ForwardStream,
     Magic,
     MemberSpan,
@@ -68,6 +69,7 @@ from archivey.formats import (
     PasswordConfirmVerdict,
     ReaderArchiveInfo,
     ReaderContext,
+    ReadStream,
     SequentialFormatHandler,
     SequentialReader,
     SpanningCheck,
@@ -175,8 +177,8 @@ _PAYLOAD_EVAL = re.compile(
 # ``eval`` of the script's own variables (``"$script" $scriptargs``), not a command.
 _VARIABLE_EVAL = (b"$", b"\\$", b'\\"')
 
-# These four, spelled and not constants of ``StreamFormat``: their codecs leave archivey
-# for packages too, and a constant that leaves is deprecated.
+# These four are spelled: their codecs are in packages, so ``StreamFormat`` has no
+# constants for them.
 _UNIX_COMPRESS = StreamFormat("Z")
 _COMPRESSORS: dict[bytes, StreamFormat] = {
     b"gzip -cd": StreamFormat.GZIP,
@@ -1103,7 +1105,7 @@ class _Cksum:
         return _reverse32(state ^ 0xFFFFFFFF) ^ 0xFFFFFFFF
 
 
-class _Payload(io.RawIOBase):
+class _Payload(ReadStream):
     """One payload's bytes as stored, fed to its digests as they are read: first what
     the header read left over, then the archive's next bytes."""
 
@@ -1115,6 +1117,7 @@ class _Payload(io.RawIOBase):
         hashers: list[Any],
         index: int,
     ) -> None:
+        super().__init__()
         self._pending = pending
         self._stream = stream
         self._left = size
@@ -1123,14 +1126,14 @@ class _Payload(io.RawIOBase):
         self._taken: BinaryIO | None = None
 
     @override
-    def readable(self) -> bool:
-        return True
+    def read(self, n: int = -1, /) -> bytes:
+        return self._next(n)
 
-    @override
-    def readinto(self, buffer: Any) -> int:
-        want = min(len(buffer), self._left)
+    def _next(self, n: int) -> bytes:
+        """Up to ``n`` of the payload's next bytes, fed to its digests."""
+        want = min(n, self._left)
         if want == 0:
-            return 0
+            return b""
         pending = self._pending.data
         if pending:
             data = pending[:want]
@@ -1147,13 +1150,12 @@ class _Payload(io.RawIOBase):
         for hasher in self._hashers:
             hasher.update(data)
         self._left -= len(data)
-        buffer[: len(data)] = data
-        return len(data)
+        return data
 
     def drain(self) -> None:
         """Read what the TAR reader left of the payload, for its digests."""
-        buffer = bytearray(_READ_SIZE)
-        while self.readinto(buffer):
+        # Not ``read``: the TAR reader may have closed this stream by now.
+        while self._next(_READ_SIZE):
             pass
 
 

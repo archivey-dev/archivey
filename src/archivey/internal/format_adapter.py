@@ -60,8 +60,7 @@ from archivey.detection_cost import BALANCED_BUDGET
 from archivey.diagnostics import (
     DiagnosticCode,
     DiagnosticContext,
-    SalvageScanContext,
-    validate_code_context,
+    _validate_code_context,
 )
 from archivey.exceptions import (
     ArchiveyError,
@@ -79,7 +78,6 @@ from archivey.exceptions import (
 )
 from archivey.formats import (
     FormatHandler,
-    FormatReader,
     ForwardStream,
     Hasher,
     IndexedFormatHandler,
@@ -93,8 +91,10 @@ from archivey.formats import (
     ReaderArchiveInfo,
     ReaderContext,
     ReaderSource,
+    ReadStream,
     SequentialFormatHandler,
     SequentialReader,
+    _FormatReader,
     _TakenBytes,
     _TakenLayer,
     _TakenView,
@@ -102,7 +102,6 @@ from archivey.formats import (
 )
 from archivey.internal import format_args
 from archivey.internal.base_reader import (
-    MAX_LINK_TARGET_BYTES,
     BaseArchiveReader,
     ReadBackend,
     reject_start_offset,
@@ -116,6 +115,7 @@ from archivey.internal.config import (
 )
 from archivey.internal.dataclass_copy import copy_with
 from archivey.internal.detection import INNER_CONTAINER_PROBE_BYTES
+from archivey.internal.diagnostic_contexts import SalvageScanContext
 from archivey.internal.diagnostics_collector import DiagnosticCollector
 from archivey.internal.discovery import PluginRefusedError
 from archivey.internal.format_args import (
@@ -123,7 +123,9 @@ from archivey.internal.format_args import (
     plugin_spelling_clash,
 )
 from archivey.internal.format_table import HandlerEntry, load, replaceable_containers
+from archivey.internal.link_target_data import MAX_LINK_TARGET_BYTES
 from archivey.internal.logs import detection as detection_logger
+from archivey.internal.member_reports import locked_link_target_report
 from archivey.internal.naming import emit_member_name_normalized, normalize_member_name
 from archivey.internal.nesting import MAX_NESTED_DEPTH, reading_inside
 from archivey.internal.open_names import is_plugin_name
@@ -162,7 +164,11 @@ from archivey.internal.sfx import (
 from archivey.internal.source import ArchiveSource, seeks_to_end_are_cheap
 from archivey.internal.streams.archive_stream import MemberStreamParts, RewindWarning
 from archivey.internal.streams.blocks import BlockStream
-from archivey.internal.streams.callers_source import from_source_callback
+from archivey.internal.streams.callers_source import (
+    from_callers_source,
+    from_source_callback,
+    from_source_read,
+)
 from archivey.internal.streams.codecs import (
     Codec,
     CodecId,
@@ -175,11 +181,13 @@ from archivey.internal.streams.codecs import (
 )
 from archivey.internal.streams.codecs.registry import save_codec_state
 from archivey.internal.streams.decompressor_stream import StreamChecksumError
+from archivey.internal.streams.helper_streams import PrefixedStream
 from archivey.internal.streams.kept_errors import KeptError
 from archivey.internal.streams.read_hints import mark_read_span, read_span_hint
 from archivey.internal.streams.readahead import ReadAheadStream
 from archivey.internal.streams.respawn import RespawnStream
 from archivey.internal.streams.streamtools import (
+    CloseAlsoStream,
     FullCountStream,
     HandleLock,
     LockedStream,
@@ -248,6 +256,11 @@ def _type_reads_full(cls: type) -> bool:
     # A buffered stream from the ``io`` module itself only: a plugin's own
     # ``BufferedIOBase`` subclass inherits no promise about the ``read`` it wrote.
     module = cls.__module__
+    # Two of archivey's own do not read full: a ``ReadStream`` is a base for a plugin's
+    # raw stream (a ``WrapperStream`` used as it is reads what its inner one does), and
+    # a ``prefixed_stream()`` hands on one read of its source at a time.
+    if issubclass(cls, (ReadStream, PrefixedStream)):
+        return False
     return module.startswith("archivey.") or (
         module in _STDLIB_IO_MODULES and issubclass(cls, io.BufferedIOBase)
     )
@@ -281,7 +294,7 @@ class _PluginAdapter(BaseArchiveReader):
     """What the adapters of both reader shapes share: the context, errors, digests,
     archive info and close."""
 
-    _reader: FormatReader
+    _reader: _FormatReader
 
     @override
     def _note_reader_backend(self, format: ArchiveFormat) -> None:
@@ -451,7 +464,7 @@ class _PluginAdapter(BaseArchiveReader):
         # (``_validate_at_open``), if anything.
         self._info_open_error: KeptError | None = None
 
-    def _open_reader(self, context: ReaderContext) -> FormatReader:
+    def _open_reader(self, context: ReaderContext) -> _FormatReader:
         """Call the plugin's ``open``, and check what it returned."""
         raise NotImplementedError
 
@@ -908,7 +921,7 @@ class _PluginAdapter(BaseArchiveReader):
                 "ReaderContext.link_target_unavailable()"
             )
         try:
-            validate_code_context(code, details)
+            _validate_code_context(code, details)
         except ValueError as exc:
             raise self._plugin_error(f"ReaderContext.report(): {exc}") from None
         if self._walk_step == _REWALK and getattr(
@@ -958,9 +971,10 @@ class _PluginAdapter(BaseArchiveReader):
         """Emit one diagnostic, filling in the archive name and member id where the
         plugin left them ``None``."""
         fill: dict[str, object] = {}
-        if getattr(details, "archive_name", "") is None:
+        own = vars(details)  # without the shared fields this kind of context lacks
+        if own.get("archive_name", "") is None:
             fill["archive_name"] = self._archive_name
-        if getattr(details, "member_id", "") is None and member_id is not None:
+        if own.get("member_id", "") is None and member_id is not None:
             fill["member_id"] = member_id
         self._diagnostics_collector.emit(
             code=code,
@@ -1217,7 +1231,10 @@ class _PluginAdapter(BaseArchiveReader):
             replacement=policy._replacement_for(fmt),
             excluded=policy._libraries_off,
         )
-        if not backend_cls.SUPPORTS_STREAMING_NON_SEEKABLE:
+        if not (
+            backend_cls.SUPPORTS_STREAMING_NON_SEEKABLE
+            and backend_cls.PIPE_MEMBERS_COMPLETE
+        ):
             raise UnsupportedFeatureError(
                 f"{fmt.display_name} cannot be read inside another archive: it needs "
                 "a seekable source",
@@ -1314,7 +1331,10 @@ class _PluginAdapter(BaseArchiveReader):
             # What the inner reader attaches while the data is read reaches the
             # member the caller holds.
             found.attach_to(listed)
-        stream = _ParkOnClose(found, functools.partial(self._park_nest_walk, walk))
+        # Once closed, the inner archive's walk is free for the next member.
+        stream = CloseAlsoStream(
+            cast(BinaryIO, found), functools.partial(self._park_nest_walk, walk)
+        )
         return iter((span._replace(data=stream),))
 
     def _park_nest_walk(self, walk: _NestWalk) -> None:
@@ -1414,7 +1434,7 @@ class _PluginAdapter(BaseArchiveReader):
         ):
             reader = backend_cls().open_read(
                 ArchiveSource.for_stream(
-                    cast(BinaryIO, _Primed(head, data))
+                    cast(BinaryIO, PrefixedStream(head, data))
                     if head and not seekable
                     else data,
                     # The view's length is a fact: the outer source holds its bytes.
@@ -1505,7 +1525,7 @@ class _PluginAdapter(BaseArchiveReader):
         member.link_target = None
 
         def send(member_id: int | None) -> None:
-            self._emit_link_target_unavailable(
+            self._reports.link_target_unavailable(
                 member,
                 reason=reason,
                 message=message,
@@ -1647,7 +1667,7 @@ class _PluginAdapter(BaseArchiveReader):
                     f"ReaderArchiveInfo, not {type(info).__name__}"
                 )
         cost = self._cost(info)
-        # A plugin's keys are its own, namespaced by its format (``"zoo.method"``), so
+        # A plugin's keys are its own, namespaced by its format (``"ace.method"``), so
         # they are not in the inventory of built-in keys and are copied in as data. A
         # built-in format-API reader's keys (``"cpio.variant"``) are in that inventory.
         extra = ArchiveInfoExtra()
@@ -1692,13 +1712,13 @@ class _PluginAdapter(BaseArchiveReader):
             None if self._plugin._reports_own_name_fallback else member.name_encoding
         )
         if codec is not None and not member._name_fallback_reported:
-            self._emit_name_fallback_encoding(
+            self._reports.name_fallback_encoding(
                 member, index, codec=codec, format_label=self._format.display_name
             )
         if member.type is MemberType.DIRECTORY and member.size:
             # No format gives a directory content: the bytes are delivered by a read and
             # dropped by extraction, as for a built-in format (data model, DR-3).
-            self._emit_directory_data_ignored(member, index)
+            self._reports.directory_data_ignored(member, index)
 
     @override
     def _close_archive(self) -> None:
@@ -2002,8 +2022,7 @@ class IndexedReaderAdapter(_PluginAdapter):
         stream = cast(BinaryIO, data.stream)
         if not data.bounded and _bounded(stream, member.size):
             data = data._replace(bounded=True)
-        if not _reads_full(stream):
-            stream = FullCountStream(stream)
+        stream = _full_count(stream)
         if self._handle_lock is not None:
             stream = LockedStream(stream, self._handle_lock)
         return data, stream
@@ -2157,41 +2176,6 @@ def _outer_copy(member: ArchiveMember) -> ArchiveMember:
     copy._name_fallback_reported = member._name_fallback_reported
     copy._superseded_by_name = member._superseded_by_name
     return copy
-
-
-class _Primed(io.RawIOBase):
-    """``data`` with ``head``, its first bytes, read already, in front of it.
-
-    Closing it leaves ``data`` open, as ``ArchiveSource.for_stream`` leaves a stream
-    it did not open."""
-
-    def __init__(self, head: bytes, data: BinaryIO) -> None:
-        super().__init__()
-        self._head = head
-        self._data = data
-
-    @override
-    def readable(self) -> bool:
-        return True
-
-    @override
-    def readinto(self, buffer: Any) -> int:
-        # Both views are released before the return: ``RawIOBase.read`` resizes
-        # ``buffer`` next, which PyPy refuses while a dropped view waits for a collection.
-        with memoryview(buffer) as outer, outer.cast("B") as view:
-            head = self._head
-            if head:
-                n = min(len(view), len(head))
-                view[:n] = head[:n]
-                self._head = head[n:]
-                return n
-            # One read of the source's own, as a raw stream does it: a buffered
-            # ``read(n)`` loops until ``n`` bytes or the end, and so reaches a cut
-            # payload's missing end before the bytes ahead of it have been handed on.
-            read = getattr(self._data, "read1", self._data.read)
-            got = read(len(view)) or b""
-            view[: len(got)] = got
-            return len(got)
 
 
 class SpanningCheck:
@@ -2465,45 +2449,6 @@ class _NestWalk:
         cast(Generator[MemberSpan, None, None], self.spans).close()
 
 
-class _ParkOnClose(io.RawIOBase):
-    """A reopened inner member's data (``_reopen_nested``): once closed, its inner
-    archive's walk is free for the next member."""
-
-    # What close() reads, set before __init__ runs.
-    _stream: io.RawIOBase | BinaryIO | None = None
-    _park: Callable[[], None] | None = None
-
-    def __init__(
-        self, stream: io.RawIOBase | BinaryIO, park: Callable[[], None]
-    ) -> None:
-        self._stream = stream
-        self._park = park
-
-    @override
-    def readable(self) -> bool:
-        return True
-
-    @override
-    def readinto(self, buffer: Any) -> int:
-        assert self._stream is not None
-        data = self._stream.read(len(buffer)) or b""
-        buffer[: len(data)] = data
-        return len(data)
-
-    @override
-    def close(self) -> None:
-        if self.closed:
-            return
-        try:
-            if self._stream is not None:
-                self._stream.close()
-        finally:
-            super().close()
-            park, self._park = self._park, None
-            if park is not None:
-                park()
-
-
 class _Walk:
     """One walk of the archive: the layer it reads now (the archive's, or the last
     stream it decompressed), and, in random access, the buffered views it opened, one
@@ -2607,8 +2552,8 @@ def _with_fields(
     details: DiagnosticContext, fields: Mapping[str, object]
 ) -> DiagnosticContext:
     """``details`` with ``fields`` replaced: only fields the caller checked
-    ``details`` has (``getattr``). ``DiagnosticContext`` is a union of dataclasses,
-    some without those fields, so ``replace`` is called on it as ``Any``."""
+    ``details`` has. ``DiagnosticContext`` is the base of dataclasses and no dataclass
+    itself, so ``replace`` is called on it as ``Any``."""
     if not fields:
         return details
     return cast(DiagnosticContext, replace(cast(Any, details), **fields))
@@ -2624,7 +2569,21 @@ def _listed_name(span: MemberSpan) -> str:
 def _full_count(data: BinaryIO | io.RawIOBase) -> BinaryIO:
     """``data`` as archivey reads a reader's stream: full-count."""
     stream = cast(BinaryIO, data)
-    return stream if _reads_full(stream) else FullCountStream(stream)
+    if _reads_full(stream):
+        return stream
+    return FullCountStream(stream, holds=_may_wait)
+
+
+def _may_wait(exc: Exception) -> bool:
+    """Whether ``exc``, from a reader's stream, may wait behind the bytes read before
+    it: every error except one from the caller's own source or callback, a stream with
+    nothing ready, and a stream that cannot go on after an interrupt. The caller is
+    told of those at once."""
+    return not (
+        isinstance(exc, (BlockingIOError, ArchiveyUsageError))
+        or from_source_read(exc)
+        or from_callers_source(exc)
+    )
 
 
 class _Decoded:
@@ -3981,6 +3940,11 @@ class SequentialReaderAdapter(_PluginAdapter):
         custom: CustomDigests | None = None
         if span.digests:
             expected, custom = self._member_digests(member, span.digests, "walk")
+        if custom or span.checked:
+            # A checksum of the plugin's own kind, or a stream that checks itself, is
+            # not in ``hashes``, so the listing says here that a read to the end checks
+            # the member, as ``ReaderContext.mark_checked`` does for an indexed reader.
+            member._listing_checksum = True
         unlocked = self._checked_verdict(span.unlocked)
         decoded: _Decoded | None = None
         if data is not None:
@@ -4031,7 +3995,7 @@ class SequentialReaderAdapter(_PluginAdapter):
                     else read_exact(decoded, MAX_LINK_TARGET_BYTES + 1)
                 )
         if too_long or len(target) > MAX_LINK_TARGET_BYTES:
-            self._emit_link_target_too_long(member, member_id=index)
+            self._reports.link_target_too_long(member, member_id=index)
             return
         damage = self._link_target_damage(member, record, target)
         if damage is None:
@@ -4039,10 +4003,10 @@ class SequentialReaderAdapter(_PluginAdapter):
             # target ends in one, so the NULs at the end are the writer's.
             member.link_target = self._reader_context.decode_name(target.rstrip(b"\0"))
         elif record.unlocked is PasswordConfirmVerdict.INCONCLUSIVE:
-            reason, message = self._locked_link_target_report(
+            reason, message = locked_link_target_report(
                 member, unverified_data_error(damage.raw_message)
             )
-            self._emit_link_target_unavailable(
+            self._reports.link_target_unavailable(
                 member,
                 reason=reason,
                 message=message,
@@ -5250,7 +5214,7 @@ def register_found(
         )
     left_out: dict[str, ArchiveFormat] = {}
     for ext in entry.extensions:
-        # ``.zoo``, or a pair made from it (``.zoo.gz``).
+        # ``.ace``, or a pair made from it (``.ace.gz``).
         for owner in _taken_extensions(replace(entry, extensions=(ext,))).values():
             left_out.setdefault(ext, owner)
     entry = replace(
@@ -5747,6 +5711,5 @@ def registration_scope() -> Generator[None]:
         restore_registry()
         restore_codecs()
         restore_packages()
-        registry.codecs_changed()
         format_args._plugin_spellings.clear()
         format_args._plugin_spellings.update(spellings)

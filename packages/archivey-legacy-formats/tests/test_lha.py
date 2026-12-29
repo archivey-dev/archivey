@@ -94,6 +94,8 @@ def test_every_method_and_level_reads(method: str, level: int) -> None:
         read = {}
         for member, stream in reader.stream_members():
             assert stream is not None
+            # The header's CRC-16 is checked by the read, so the listing says so.
+            assert member.verifiable is Verification.CHECKSUM
             read[member.name] = stream.read()
             assert member.verified is Verification.CHECKSUM
             assert member.extra["lha.method"] == method
@@ -381,6 +383,7 @@ def test_the_macbinary_wrapper_is_stripped(method: str, level: int) -> None:
     with open_archive(io.BytesIO(raw)) as reader:
         (member,) = reader.members()
         assert member.size == len(_HELLO)
+        assert member.verifiable is Verification.CHECKSUM
         assert reader.read(member) == _HELLO
         assert member.verified is Verification.CHECKSUM
         # Small reads cross the end of the fork the same way.
@@ -541,6 +544,15 @@ def _cut_stream(cut: int) -> io.RawIOBase:
         charge_metadata=_unused,
     )
     return lha._MacBinaryStream(io.BytesIO(wrapped[:cut]), locator, context)
+
+
+def test_a_macbinary_fork_does_not_report_its_wrapper_offset() -> None:
+    # Its bytes are not at the offsets of the wrapped stream under it.
+    stream = _cut_stream(1 << 20)
+    assert stream.read(3) == _HELLO[:3]
+    assert not stream.seekable()
+    with pytest.raises(io.UnsupportedOperation):
+        stream.tell()
 
 
 @pytest.mark.parametrize(

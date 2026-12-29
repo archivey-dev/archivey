@@ -48,13 +48,7 @@ from archivey import (
 from archivey.config import DecoderLimits, SpoolLimits
 from archivey.cost import AccessCost, ListingCost, StreamCapability
 from archivey.detection import DetectionConfidence
-from archivey.diagnostics import (
-    Diagnostic,
-    DiagnosticCode,
-    DigestContext,
-    MemberTimestampContext,
-    SymlinkTargetContext,
-)
+from archivey.diagnostics import Diagnostic, DiagnosticCode
 from archivey.exceptions import PluginError
 from archivey.formats import (
     ForwardStream,
@@ -67,6 +61,11 @@ from archivey.formats import (
     SequentialFormatHandler,
     SequentialReader,
     register_format,
+)
+from archivey.internal.diagnostic_contexts import (
+    DigestContext,
+    MemberTimestampContext,
+    SymlinkTargetContext,
 )
 from archivey.internal.format_adapter import registration_scope
 from archivey.internal.listing_limits import member_metadata_bytes
@@ -2745,6 +2744,28 @@ def test_decoded_checked_data_counts_as_checksum(
     with open_archive(path, format=fmt) as reader, reader.open("b.bin") as stream:
         stream.read()
         assert stream.verified is archivey.types.Verification.CHECKSUM
+
+
+@pytest.mark.parametrize("streaming", [False, True])
+def test_decoded_checked_data_lists_at_the_checksum_it_can_reach(
+    decoded: _DecodedFixture, tmp_path: Path, streaming: bool
+) -> None:
+    # A stream that checks itself brings a read to CHECKSUM, so the listing says
+    # CHECKSUM before any read: ``verified`` never passes ``verifiable``.
+    fmt, reader_type = decoded
+    reader_type.with_digests = False
+    reader_type.checked = True
+    level = archivey.types.Verification
+    path = _write(tmp_path, build_decoded(_DECODED_ENTRIES))
+    seen = []
+    with open_archive(path, format=fmt, streaming=streaming) as reader:
+        for member, stream in reader.stream_members():
+            if stream is not None and member.is_file:
+                before = member.verifiable
+                stream.read()
+                seen.append((before, member.verified))
+    assert seen
+    assert set(seen) == {(level.CHECKSUM, level.CHECKSUM)}
 
 
 def test_decoded_data_and_data_length_is_a_plugin_bug(

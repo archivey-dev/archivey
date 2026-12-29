@@ -11,7 +11,7 @@ from __future__ import annotations
 
 import os
 import re
-from collections.abc import Callable
+from collections.abc import Callable, Container
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -118,12 +118,13 @@ def _enclosing_dir(archive: Path | UrlName, *, format: ArchiveFormat) -> Path:
     return free_name(dest, is_dir=True)
 
 
-def free_name(dest: Path, *, is_dir: bool) -> Path:
-    """First ``name (N)`` free on disk, spelled as extraction spells its renames."""
+def free_name(dest: Path, *, is_dir: bool, taken: Container[Path] = ()) -> Path:
+    """First ``name (N)`` free on disk and not in ``taken``, spelled as extraction
+    spells its renames."""
     n = 1
     while True:
         candidate = dest.parent / numbered_name(dest.name, n, is_dir=is_dir)
-        if not os.path.lexists(candidate):
+        if candidate not in taken and not os.path.lexists(candidate):
             return candidate
         n += 1
 

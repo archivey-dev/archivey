@@ -1236,10 +1236,6 @@ def _span_in_file(source: BinaryIO, data_offset: int, size: int) -> bool:
     finds the cut (:func:`_data_past_end`), so the members before it still list.
     """
     end = _packed_span_end(data_offset, size)
-    holds = getattr(source, "holds", None)
-    if holds is not None:
-        # A forward source (``rar.forward``) reads ahead to answer.
-        return bool(holds(data_offset, size))
     here = source.tell()
     file_end = source.seek(0, io.SEEK_END)
     source.seek(here)
@@ -1369,20 +1365,6 @@ def _unreadable_encryption(member: RarMemberInfo) -> str:
     return (
         f"The encryption record of RAR member {quoted(member.filename)} cannot be "
         f"read; its header starts at byte {member.header_offset}"
-    )
-
-
-def _forward_hold_note(source: BinaryIO) -> str:
-    """What to add to a damaged-header stop on a pipe whose held bytes ran out.
-
-    A forward source (``rar.forward``) keeps only its last bytes for a seek back, so
-    a damaged member longer than that cannot be confirmed there; a file can.
-    """
-    if source.seekable():
-        return ""
-    return (
-        "; from a file, the walk could check the header after it and go on: "
-        "save the archive to a file to read past the damage"
     )
 
 
@@ -1669,25 +1651,6 @@ def _merge_split_member(
         old.file_size = new.file_size
         old.size_unknown = False
     _settle_unknown_stored_size(old)
-
-
-class ForwardMember(NamedTuple):
-    """A FILE member a forward walk yields, with the source at its packed data."""
-
-    member: RarMemberInfo
-    data_offset: int
-    data_size: int
-
-
-class ForwardWalk(Protocol):
-    """A header walk read front to back (:func:`open_forward_walk`)."""
-
-    is_solid: bool
-    is_volume: bool
-
-    def walk(self) -> Iterator[ForwardMember]: ...
-
-    def result(self) -> RarArchive: ...
 
 
 def _emit_file_member(

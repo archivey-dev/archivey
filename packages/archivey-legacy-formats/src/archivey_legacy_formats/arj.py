@@ -44,15 +44,11 @@ import re
 import struct
 import typing
 import zlib
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterator, Sequence
 from typing import TYPE_CHECKING, BinaryIO, Literal, NamedTuple, cast
 
 from archivey.cost import ListingCost
-from archivey.diagnostics import (
-    ArchiveEofContext,
-    DiagnosticCode,
-    MemberHeaderDamageContext,
-)
+from archivey.diagnostics import DiagnosticCode
 from archivey.exceptions import (
     ArchiveyError,
     CorruptionError,
@@ -62,17 +58,21 @@ from archivey.exceptions import (
     UnsupportedFeatureError,
 )
 from archivey.formats import (
+    ArchiveEofContext,
     IndexedFormatHandler,
     IndexedReader,
     Magic,
     MemberData,
     MemberDigest,
+    MemberHeaderDamageContext,
     MemberRecord,
     NeedsPassword,
     PasswordConfirmVerdict,
     ReaderArchiveInfo,
     ReaderContext,
     ReaderSource,
+    ReadStream,
+    WrapperStream,
 )
 from archivey.speedups import LzhFactory
 from archivey.terminal import quoted
@@ -87,9 +87,6 @@ from archivey.types import (
 )
 from archivey_legacy_formats import ARJ, ArjExtra
 from archivey_legacy_formats.lzh_decoder import LzhReads, decompressor
-
-if TYPE_CHECKING:
-    from _typeshed import WriteableBuffer
 
 # ``typing.override`` (Python 3.12) where there is one. A format written outside
 # archivey carries the same lines, so the module imports no internal name for it.
@@ -129,6 +126,8 @@ _FILE_TYPES = frozenset({0, _TYPE_TEXT})
 _METHOD_STORED = 0
 _METHODS_LZH = frozenset({1, 2, 3})
 _METHOD_FAST = 4
+# The methods archivey decodes: the listing and the read both ask this set.
+_METHODS_READ = frozenset({_METHOD_STORED, *_METHODS_LZH, _METHOD_FAST})
 
 _OS_UNIX = 2
 _OS_NEXT = 8
@@ -613,8 +612,19 @@ class ArjReader(_Headers, IndexedReader[_Location]):
             member.size = None if missing else split.size
             member.compressed_size = None if missing else split.stored
             member.hashes = {}
+            if not missing and self._reads(split.parts):
+                # The stream checks every part's CRC-32 itself.
+                self._context.mark_checked(member)
         first, *more = split.parts
         return MemberRecord(member, first._replace(more=tuple(more), missing=missing))
+
+    def _reads(self, parts: Sequence[_Location]) -> bool:
+        """Whether a read of a member in ``parts`` can reach its checks: every part in
+        a method archivey decodes, and no GOST cipher (:meth:`open_member` refuses the
+        others)."""
+        return all(part.method in _METHODS_READ for part in parts) and not (
+            parts[0].flags & _FLAG_GARBLED and self._main.modifier >= _ENCRYPTION_GOST
+        )
 
     def _report_no_end(self) -> None:
         self._context.report(
@@ -764,9 +774,7 @@ class ArjReader(_Headers, IndexedReader[_Location]):
                 break
         for part in parts:
             method = part.method
-            if method != _METHOD_STORED and (
-                method not in _METHODS_LZH and method != _METHOD_FAST
-            ):
+            if method not in _METHODS_READ:
                 raise UnsupportedFeatureError(
                     f"{quoted(member.name)} uses ARJ method {method}, which archivey "
                     "does not read"
@@ -986,7 +994,7 @@ class ArjReader(_Headers, IndexedReader[_Location]):
         )
 
 
-class _ArjStream(io.RawIOBase):
+class _ArjStream(ReadStream):
     """One member's decoded bytes."""
 
     # close() reads these, even after a failed __init__.
@@ -1039,25 +1047,16 @@ class _ArjStream(io.RawIOBase):
         return data
 
     @override
-    def readable(self) -> bool:
-        return True
-
-    @override
-    def readinto(self, b: WriteableBuffer, /) -> int:
-        with memoryview(b) as outer, outer.cast("B") as view:
-            if not len(view):
-                return 0
-            try:
-                data = self._decoder.read(len(view))
-            except CorruptionError as exc:
-                if self._unconfirmed is None or self._source_failed:
-                    raise
-                raise EncryptionError(
-                    f"{self._unconfirmed} could not be decoded: the password may be "
-                    "wrong, or the data damaged"
-                ) from exc
-            view[: len(data)] = data
-            return len(data)
+    def read(self, n: int = -1, /) -> bytes:
+        try:
+            return self._decoder.read(n)
+        except CorruptionError as exc:
+            if self._unconfirmed is None or self._source_failed:
+                raise
+            raise EncryptionError(
+                f"{self._unconfirmed} could not be decoded: the password may be "
+                "wrong, or the data damaged"
+            ) from exc
 
     @override
     def close(self) -> None:
@@ -1070,7 +1069,7 @@ class _ArjStream(io.RawIOBase):
         super().close()
 
 
-class _SplitStream(io.RawIOBase):
+class _SplitStream(ReadStream):
     """The decoded bytes of a member split across volumes, one part after another,
     each held to its header's size and CRC-32 as it ends. Only the part being read is
     open."""
@@ -1095,41 +1094,10 @@ class _SplitStream(io.RawIOBase):
         self._index = 0
         self._crc = 0
         self._left = 0
-        # Bytes a read took before a later step of it raised: the next one returns
-        # them first. They are already in ``_crc`` and ``_left``.
-        self._unread = b""
 
     @override
-    def readable(self) -> bool:
-        return True
-
-    @override
-    def readinto(self, b: WriteableBuffer, /) -> int:
-        """Fills ``b`` across parts: archivey takes a short read from a built-in
-        reader's stream for its end."""
-        with memoryview(b) as outer, outer.cast("B") as view:
-            got = 0
-            while got < len(view):
-                try:
-                    data = self._read_some(len(view) - got)
-                except ArchiveyError:
-                    if got:
-                        break  # hand back what came before; the next read raises it
-                    raise
-                except BaseException:
-                    self._unread = bytes(view[:got])
-                    raise
-                if not data:
-                    break
-                view[got : got + len(data)] = data
-                got += len(data)
-            return got
-
-    def _read_some(self, n: int) -> bytes:
+    def read(self, n: int = -1, /) -> bytes:
         """Up to ``n`` bytes of the current part, or of the next one with any."""
-        if self._unread:
-            data, self._unread = self._unread[:n], self._unread[n:]
-            return data
         while self._index < len(self._parts):
             location = self._parts[self._index]
             if self._part is None:
@@ -1200,41 +1168,18 @@ def _degarble(data: bytes, key: bytes, pos: int) -> bytes:
     return value.to_bytes(len(data), "little")
 
 
-class _Degarbled(io.RawIOBase):
-    """A stored member's bytes degarbled, seekable when its view is."""
+class _Degarbled(WrapperStream):
+    """A stored member's bytes degarbled, seekable when its view is: the key's place
+    comes from the view's position, so a read keeps no state."""
 
     def __init__(self, view: BinaryIO, key: bytes) -> None:
-        self._view = view
+        super().__init__(view)
         self._key = key
 
     @override
-    def readable(self) -> bool:
-        return True
-
-    @override
-    def seekable(self) -> bool:
-        return self._view.seekable()
-
-    @override
-    def seek(self, offset: int, whence: int = io.SEEK_SET, /) -> int:
-        return self._view.seek(offset, whence)
-
-    @override
-    def tell(self) -> int:
-        return self._view.tell()
-
-    @override
-    def readinto(self, b: WriteableBuffer, /) -> int:
-        with memoryview(b) as outer, outer.cast("B") as view:
-            pos = self._view.tell()
-            data = self._view.read(len(view))
-            view[: len(data)] = _degarble(data, self._key, pos)
-            return len(data)
-
-    @override
-    def close(self) -> None:
-        self._view.close()
-        super().close()
+    def read(self, n: int = -1, /) -> bytes:
+        pos = self.inner.tell()
+        return _degarble(super().read(n), self._key, pos)
 
 
 class ArjHandler(IndexedFormatHandler):

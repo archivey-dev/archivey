@@ -183,7 +183,7 @@ If you know the encoding, set it as `ArchiveyConfig(fallback_encoding=...)`, and
 in place of that default for names that aren't valid UTF-8: a Latin-1 `café.txt` in a TAR is listed
 as `'caf\udce9.txt'` without it and `'café.txt'` with `fallback_encoding="latin-1"`. Archives opened
 inside that one with `parent=` use it too. Only ZIP, TAR, ISO, RAR, CPIO, ar, RPM, makeself,
-SquashFS, CAB, XAR, LHA and ARJ read it. The other formats decode names their own way.
+SquashFS, CAB, XAR, LHA, ARJ and Zoo read it. The other formats decode names their own way.
 
 ```python
 config = archivey.ArchiveyConfig(fallback_encoding="cp1252")
@@ -266,17 +266,16 @@ name, so `stream_members(members=["a.txt"])` gives you each version. To pick one
 
 A `stream_members` loop can give you a member before archivey has seen the rest of the archive, so
 it can't yet tell whether a later copy replaces it. Each member then has `is_current` set to `True`
-until the loop ends, and the members you kept are updated then. `member.member_state_final` tells
-you which case you have: it's `False` until archivey has finished working out a member's fields,
-and stays `False` if the loop stops before the end.
+until the loop ends, and the members you kept are updated then. If the loop stops before the end,
+they aren't.
 
 ## Times
 
 A time has no zone when the format records local time: a ZIP with only the DOS time, RAR 4, CAB, and
-LHA and ARJ archives from DOS or Windows. Other formats record UTC or an offset. To compare times
-from different archives, use `member.modified_utc()`, `accessed_utc()`, `created_utc()` and
-`ctime_utc()`. They take a time with no zone as your local time, or as the zone you pass
-(`tz_for_naive=`).
+LHA and ARJ archives from DOS or Windows, and Zoo archives that name no zone. Other formats record
+UTC or an offset. To compare times from different archives, use `member.modified_utc()`,
+`accessed_utc()`, `created_utc()` and `ctime_utc()`. They take a time with no zone as your local
+time, or as the zone you pass (`tz_for_naive=`).
 
 `ArchiveMember.created` is a birth time or `None`, never Unix `st_ctime` (the time of the last
 inode change). Several writers store `st_ctime` where a reader might expect a creation time, such

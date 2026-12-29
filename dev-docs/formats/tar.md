@@ -80,7 +80,7 @@ default listing, except the one on salvage mode.
 | --- | --- |
 | Both modes give the same members, and end in the same error or report, for the same bytes, except where a row or a rule names a forward-only limit | One archive gives one answer (DR-5) |
 | A header that does not parse, and that [Damaged header rules](#damaged-header-rules) do not follow, ends the listing with `CorruptionError` after the members before it, whatever the diagnostic policy and whatever comes after it. What counts as such a header: [End rules](#end-rules) 1 | A complete tar never has one there, so a quiet end would hide the members behind it (DR-1). The members before it are whole (DR-2) |
-| An archive with no trailer, or with part of one, lists and reads, and reports `ARCHIVE_EOF_MARKER_MISSING`; `STRICT` refuses it | A complete tar written without a trailer and a tar cut exactly between two members are the same bytes, so neither "fine" nor "damaged" can be proved |
+| An archive with no trailer, or with part of one, lists and reads, and reports `ARCHIVE_EOF_MARKER_MISSING`; `STRICT` refuses it, and so does `extract_all(on_problem="discard")` ([Extraction](../topics/extraction.md)) | A complete tar written without a trailer and a tar cut exactly between two members are the same bytes, so neither "fine" nor "damaged" can be proved |
 | A zero block followed by a block that is not zero, after at least one member, is the same report with `expected_marker="second_zero_block"` | The members ended at the zero block, so the listing is whole. GNU tar and 7-Zip list it with a warning (DR-6; §6) |
 | A tar cut inside a header or inside member data raises `TruncatedError` when the walk or a read reaches the cut, whatever the policy. A read with a size returns the bytes before the cut, and the next read raises; a read with no size raises and returns nothing | The caller can keep what the archive has, and never takes part of a member for the whole |
 | The first non-zero byte after the trailer, up to 1 MiB past it (4 MiB inside a compressor that can carry a checksum), is reported as `ARCHIVE_TRAILING_DATA`, and nothing after it is listed. Zeros there are silent. `STRICT` refuses the archive | Zeros are the padding every `tar` writes. Other bytes can be a second archive, which the caller should know about (DR-3; §6). The limit keeps the check from decoding a tail of any size (DR-9) |
@@ -627,16 +627,14 @@ link's, so it loses a member that follows a symlink header at once.
 `_directory_has_data` and `LinkData.FRAMED` are the cases with a PAX `size` (§6).
 
 A pass that is the listing (a streaming pass, or a random-access pass with no listing
-call before it) yields every member with `member_state_final=False`, since TAR has no
-index and the walk runs as the pass goes; it reads `True` when the pass reaches the end
-of the archive and resolves links. A pass left early, one that fails, and one that ends
-on damage (a truncated archive, salvage mode) leave it `False`, after the reader closes
-too; a later `members()` on a random-access reader settles the same objects. Until then
-a later copy of the name can still make the member `is_current=False`, and
-`link_target_member` is set then. A pass after `members()` yields members that already
-read `True`. A TAR link target is in the header, so nothing else is late: unlike a ZIP
-read from a pipe ([`zip.md`](zip.md) §2.2.2), no TAR member changes type, name or mode
-after it is yielded.
+call before it) yields each member before the walk has seen the rest, since TAR has no
+index. A later copy of the name makes the member `is_current=False`, and a link gets its
+`link_target_member`, when the pass reaches the end of the archive. A pass left early,
+or one that fails, updates nothing; a later `members()` on a random-access reader
+updates the same objects. After damage (a truncated archive, salvage mode) a later copy
+may be in the lost part. A pass after `members()` yields members already updated. A TAR
+link target is in the header, so nothing else is late: no TAR member changes type, name
+or mode after it is yielded.
 
 **How names are decoded** ([Name rules](#name-rules)). Names keep their bytes until
 `_to_member` decodes them, once, knowing where each came from. UTF-8 comes first for an

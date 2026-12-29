@@ -56,6 +56,7 @@ from archivey.internal.streams.resume import ask_seek_resume_offset
 from archivey.internal.streams.streamtools import DelegatingStream
 from archivey.internal.streams.streamtools.binaryio import (
     ask_resume_offset,
+    hold_output,
     read_blocking,
     resolve_seek,
     source_byte_size,
@@ -189,6 +190,8 @@ class KeptRangesStream(DelegatingStream):
         # (or a size it reported): never from a seek result, which may lie past the
         # end. Finding the end starts here.
         self._high = 0
+        # ``_high`` when the reads that ``hold_output`` announced started.
+        self._high_before_hold = 0
         # The furthest offset a seek has sent the decoder to, past the end included.
         # Before keeping, a seek back before it or ``_high`` starts keeping.
         self._reached = 0
@@ -307,6 +310,7 @@ class KeptRangesStream(DelegatingStream):
             return None
         return self._restart_offset(gap)[0] or 0
 
+    @override
     def nearest_resume_offset(self, target: int) -> int | None:
         """The decoder's own resume point for ``target``; kept bytes do not count.
 
@@ -384,6 +388,23 @@ class KeptRangesStream(DelegatingStream):
         del need
         return self.read(n)
 
+    def hold_output(self, held: bool) -> bool:
+        """The decoder's, until this layer keeps bytes: a kept byte could not be taken
+        back at an earlier end."""
+        if self._keeping:
+            return False
+        told = hold_output(self._inner, held)
+        if told and held:
+            self._high_before_hold = self._high
+        elif told:
+            # The end may lie before what the reads returned: forget the rest.
+            with contextlib.suppress(Exception):
+                end = self._inner.tell()
+                self._high = max(self._high_before_hold, end)
+                if self._inner_pos is not None:
+                    self._inner_pos = end
+        return told
+
     def _read_to_end(self) -> bytes:
         start = self._pos
         parts: list[bytes] = []
@@ -451,11 +472,13 @@ class KeptRangesStream(DelegatingStream):
         try:
             with _marked_room_short(self._owner if self._room_short else None):
                 data = read_blocking(self._inner, n)
+            # Counted inside the ``try``: an interrupt between the read and this
+            # line would leave the count behind the decoder.
+            assert self._inner_pos is not None
+            self._inner_pos += len(data)
         except BaseException:
             self._inner_pos = None
             raise
-        assert self._inner_pos is not None
-        self._inner_pos += len(data)
         if data:
             # A read after a seek past the end returns nothing and decodes nothing.
             self._high = max(self._high, self._inner_pos)
@@ -596,10 +619,10 @@ class KeptRangesStream(DelegatingStream):
         try:
             with _marked_room_short(self._owner if self._room_short else None):
                 result = self._inner.seek(offset, whence)
+            self._inner_pos = result
         except BaseException:
             self._inner_pos = None
             raise
-        self._inner_pos = result
         self._reached = max(self._reached, result)
         if whence == io.SEEK_END:
             # The decoder found its end to get there. A decoder clamps a seek before
@@ -725,18 +748,26 @@ class KeptRangesStream(DelegatingStream):
                             f"{len(rest) - len(view)} of {len(rest)}"
                         )
                     view = view[written:]
+            # Published inside the ``try``: an interrupt between the write and these
+            # lines would leave bytes in the store that no range names, and the
+            # next range would point at them.
+            self._add_range(at, at + len(data), where)
+            self._stored = where + len(data)
         except BaseException as exc:
-            # Undo this write and its charge, and keep nothing more: the read goes
-            # on, and a seek into what was not kept decodes again. An interrupt or a
-            # cancel still propagates, with the store and the charge in step.
-            del self._memory[in_memory:]
-            self._release(granted)
+            if self._kept_index(at) is not None:
+                # The range was published: the bytes and the charge are its own.
+                self._stored = where + len(data)
+            else:
+                # Undo this write and its charge: the store and the charge stay in
+                # step.
+                del self._memory[in_memory:]
+                self._release(granted)
+            # Keep nothing more: the read goes on, and a seek into what was not kept
+            # decodes again. An interrupt or a cancel still propagates.
             self._store_failed = True
             if not isinstance(exc, Exception):
                 raise
             return False
-        self._stored += len(data)
-        self._add_range(at, at + len(data), where)
         return granted == len(data)
 
     def _add_range(self, start: int, end: int, where: int) -> None:
@@ -750,9 +781,18 @@ class KeptRangesStream(DelegatingStream):
             # Continues the range before it, in the store too: one range.
             self._ends[before] = end
             return
-        self._starts.insert(index, start)
-        self._ends.insert(index, end)
-        self._where.insert(index, where)
+        count = len(self._starts)
+        try:
+            self._starts.insert(index, start)
+            self._ends.insert(index, end)
+            self._where.insert(index, where)
+        except BaseException:
+            # An interrupt between the inserts: take out the ones that ran, so the
+            # three lists stay one index.
+            for column in (self._starts, self._ends, self._where):
+                if len(column) > count:
+                    del column[index]
+            raise
 
     def _read_store(self, index: int, pos: int, want: int) -> bytes:
         count = min(want, self._ends[index] - pos)

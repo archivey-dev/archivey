@@ -11,8 +11,7 @@
   ZipCrypto password's failure as the ambiguity it is
   (:class:`_UnconfirmedZipCryptoStream`).
 
-Both readers use them: ``zip.reader`` from a file and ``zip.forward_reader`` from a
-pipe.
+``ZipReader`` (``zip.reader``) uses them.
 """
 
 from __future__ import annotations
@@ -55,7 +54,6 @@ from archivey.internal.password_confirm import (
     run_password_confirm_plan,
 )
 from archivey.internal.streams.codecs import Codec
-from archivey.internal.streams.resume import ask_resume_offset
 from archivey.internal.streams.streamtools import DelegatingStream
 from archivey.internal.streams.streamtools.binaryio import decode_to, readinto_via_read
 from archivey.internal.streams.verify import ask_digest_intact
@@ -218,9 +216,7 @@ class _ZipCipher:
 def _password_confirm_plans(
     size: int, *, method: int, crc_anchor: int | None, is_aes: bool
 ) -> tuple[PasswordConfirmPlan, bool, PasswordConfirmPlan | None]:
-    """How each password candidate is tested, from a file
-    (``ZipReader._open_encrypted_confirmed``) and from a pipe
-    (``_PassData._judge_sized``).
+    """How each password candidate is tested (``ZipReader._open_encrypted_confirmed``).
 
     Returns ``(per_candidate, reads_to_hmac, full)`` for a member of plaintext
     ``size`` whose plaintext uses ``method``, anchored on ``crc_anchor``
@@ -235,8 +231,7 @@ def _password_confirm_plans(
     - ``full`` is the walk to the member's end: its CRC, or for WinZip AES the HMAC.
       It runs for each candidate that passed ``per_candidate`` when several did,
       since only the end can tell them apart. ``None`` when ``per_candidate``
-      already confirms, or the end has nothing to check. A read from a pipe sees the
-      data once and never runs it.
+      already confirms, or the end has nothing to check.
     """
     codec_rejects = method in _ZIP_REJECTING_METHODS
     # One substream, the member itself: its CRC is the anchor when the member fits
@@ -280,14 +275,13 @@ def _judge_by_plan(
     plan: PasswordConfirmPlan,
     *,
     to_hmac: bool,
-    input_exhausted: Callable[[], bool] | None = None,
 ) -> PasswordConfirmVerdict:
     """Run ``plan`` over a candidate's ``decoded`` data (:func:`_password_confirm_plans`).
 
     ``to_hmac``: the plan reads a WinZip AES member to its end, and a confirmed plan
     then reads once more, because the read that finds the end is the one that checks
     the HMAC (a mismatch raises from it). Data past the declared size rejects the
-    candidate. ``input_exhausted`` is passed on (a pipe's kept bytes ran out).
+    candidate.
 
     A plan for an empty member reads nothing, so no decoder would run and every
     candidate past the cheap check would look alike. It reads once here too: an
@@ -295,7 +289,7 @@ def _judge_by_plan(
     as one), which a wrong key decrypts to garbage that the codec refuses or decodes
     to bytes.
     """
-    verdict = run_password_confirm_plan(decoded, plan, input_exhausted=input_exhausted)
+    verdict = run_password_confirm_plan(decoded, plan)
     reads_end = (to_hmac and verdict is PasswordConfirmVerdict.CONFIRMED) or (
         not plan.read_bytes and verdict is not PasswordConfirmVerdict.REJECTED
     )
@@ -315,17 +309,14 @@ def _try_candidate(
     is_aes: bool,
     size: int | None,
     payload_complete: Callable[[], bool],
-    ran_out: Callable[[], bool] | None = None,
 ) -> PasswordConfirmVerdict:
     """Judge one password candidate on its decrypt stage ``body``; never ``REJECTED``,
     which raises the error that rejects the candidate instead.
 
-    The trial both readers run: from a file for each candidate
-    (``ZipReader._open_encrypted_confirmed``) and from a pipe on the data's kept first
-    bytes (``_PassData._probe``). ``decode`` opens the codec over ``body``; ``track``
-    wraps the result so a trial decode counts and draws like the caller's stream (the
-    measurement counter, the nest's and the listing's decoded caps); ``judge`` reads
-    it and gives the verdict.
+    ``ZipReader._open_encrypted_confirmed`` runs it for each candidate. ``decode`` opens
+    the codec over ``body``; ``track`` wraps the result so a trial decode counts and
+    draws like the caller's stream (the measurement counter, the nest's and the
+    listing's decoded caps); ``judge`` reads it and gives the verdict.
 
     A wrong key raises its ``EncryptionError`` from the stage, before ``body`` exists,
     so nothing here mistakes a damaged header for garbage. Then:
@@ -333,17 +324,12 @@ def _try_candidate(
     - Codec settings a ZipCrypto key decrypted (``keyed_settings``) that trip a
       decoder limit fail the candidate (:meth:`_CandidateFailures.limit_failed`). A
       shortage (``ResourceUnavailableError``) is not what the settings asked for and
-      propagates. The candidate failure ``limit_failed`` builds is an
-      ``EncryptionError`` raised in here, and it propagates unchanged, ``ran_out``
-      or not.
+      propagates.
     - A WinZip AES candidate the plan rejects because its data ended before ``size``
       (``None``: no declared size to hold it to) fails with that ``TruncatedError``
       as its cause, the damage the one-password path reports.
     - An error the key may have caused (:func:`_is_candidate_integrity_failure`)
-      fails the candidate; any other propagates. ``ran_out``: damage the decoder
-      reports (a ``CorruptionError`` that is not a kernel panic) once the input given
-      ran out is not the key's doing, and leaves it ``INCONCLUSIVE``. A limit, an
-      unsupported feature or a kernel panic propagates whether or not it ran out.
+      fails the candidate; any other propagates.
 
     Closes what it opened over ``body``, not ``body`` itself.
     """
@@ -370,20 +356,9 @@ def _try_candidate(
                     f"Decompressed content ended after {got} of {size} expected bytes."
                 )
     except EncryptionError:
-        # The candidate failure ``limit_failed`` built above. It propagates as is,
-        # before the ``ran_out`` rule below could make the candidate INCONCLUSIVE.
+        # The candidate failure ``limit_failed`` built above. It propagates as is.
         raise
     except ArchiveyError as exc:
-        # Running out of the pipe's kept bytes explains only damage the decoder sees,
-        # never a limit, an unsupported feature or a kernel panic: those propagate
-        # whether or not the kept bytes ran out.
-        if (
-            ran_out is not None
-            and isinstance(exc, CorruptionError)
-            and not kernels.caused_by_panic(exc)
-            and ran_out()
-        ):
-            return PasswordConfirmVerdict.INCONCLUSIVE
         if not _is_candidate_integrity_failure(exc, payload_complete=payload_complete):
             raise
         raise failures.failed(exc) from exc
@@ -420,6 +395,7 @@ class _UnconfirmedZipCryptoStream(DelegatingStream):
     damage, as for an unencrypted member.
     """
 
+    forwards_resume_offset = True
     # Translates errors and changes no byte: the verification level looks through.
     forwards_verification = True
 
@@ -542,9 +518,6 @@ class _UnconfirmedZipCryptoStream(DelegatingStream):
         self._unread = b""
         return self._pos
 
-    def nearest_resume_offset(self, target: int) -> int | None:
-        return ask_resume_offset(self._inner, target)
-
     def decode_to(self, target: int) -> int:
         """Read forward to ``target`` (``binaryio.decode_to``) and drop the bytes.
 
@@ -606,10 +579,8 @@ def encryption_differences(
     """How a member's local header and central directory entry disagree on its
     encryption: empty when they agree, else one item per difference.
 
-    A file read decrypts by the directory's fields and a read from a pipe by the local
-    header's, so any difference means the two would read different data. A file read
-    refuses the member (``ZipReader._with_local_method``), and the pass refuses it when
-    it gets that far (``_header_disagreements``). The differences: WinZip AES
+    Any difference means the two headers describe different data, so the read refuses
+    the member (``ZipReader._with_local_method``). The differences: WinZip AES
     (method 99) on one side only, two AES records that differ
     (:func:`aes_record_differences`), and data encrypted on one side only
     (:func:`_is_encrypted_entry`, bit 0 or method 99).

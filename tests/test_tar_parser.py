@@ -21,7 +21,6 @@ from archivey import (
     DiagnosticPolicy,
     open_archive,
 )
-from archivey.diagnostics import HeaderAmbiguityContext
 from archivey.exceptions import (
     CorruptionError,
     DiagnosticRaisedError,
@@ -55,6 +54,7 @@ from archivey.internal.backends.tar.parser import (
     sparse_map_0_1,
     validate_sparse_map,
 )
+from archivey.internal.diagnostic_contexts import HeaderAmbiguityContext
 from archivey.types import ExtractionStatus
 from tests.tar_build import (
     END as _END,

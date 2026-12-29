@@ -78,13 +78,28 @@ with (
     archive.add_members(reader)
 ```
 
-`add_members` takes any archive archivey can read, except a ZIP read from a pipe. It takes `members`
-and `filter`, which work as in [`extract_all`](extracting.md#extracting-all-or-some-members). Names
-are kept exactly as they are. An unsafe or repeated one is [reported](#what-was-left-out).
+`add_members` takes any archive archivey can read, except a ZIP opened with `open_pipe`, unless it
+was opened with `allow_temp_copy=True`. It takes `members` and `filter`, which work as in
+[`extract_all`](extracting.md#extracting-all-or-some-members). Names are kept exactly as they are.
+An unsafe or repeated one is [reported](#what-was-left-out).
 
 `on_problem="continue"` leaves out a member that can't be read, as it does for a file. Damage in a
 member of more than 1 MiB shows only after part of it was written, and then the new archive can't be
-finished. Leave that member out with `members` to convert the rest.
+finished. To convert the rest of a damaged archive, check it first and leave those members out:
+
+```python
+with archivey.open_archive("damaged.zip") as reader:
+    damaged = {member.member_id for member, error in reader.verify_all().failures}
+    with create_archive("rescued.tar.gz") as archive:
+        archive.add_members(
+            reader,
+            members=lambda member: member.member_id not in damaged,
+            on_problem="continue",
+        )
+```
+
+If the archive is cut short or its list of members is damaged, `add_members` raises, whatever
+`on_problem` says. Let that error leave the `with` block, so that no shorter archive is left behind.
 
 It stops with `ResourceLimitError` once the members hold more than 2 GiB together, as `extract_all`
 does. For a larger archive from a source you trust, give a higher limit:
@@ -139,7 +154,7 @@ for diagnostic in archive.diagnostics.retained:
 | `MEMBER_NOT_WRITTEN` | A member isn't in the archive: it couldn't be read, or the format can't hold it |
 | `MEMBER_SOURCE_GREW` | A file grew after it was listed, and only its first part is in the archive |
 | `MEMBER_METADATA_DROPPED` | A member's data is there, but some of its details aren't |
-| `MEMBER_NAME_UNSAFE` | A converted member kept an absolute name, or one with a `..` part |
+| `MEMBER_NAME_UNSAFE` | A converted member kept an absolute name, or one with a `..` part. Here a `\` counts as a separator, as it does on Windows |
 | `MEMBER_NAME_DUPLICATE` | A converted member has a name that is already in the archive |
 
 A ZIP loses two more details, which aren't reported because nearly every file has them: the names of

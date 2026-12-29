@@ -46,11 +46,7 @@ from collections.abc import Iterable, Iterator, Sequence
 from contextlib import suppress
 from typing import TYPE_CHECKING, NamedTuple
 
-from archivey.diagnostics import (
-    ArchiveEofContext,
-    DiagnosticCode,
-    UnexpectedNameDuplicateContext,
-)
+from archivey.diagnostics import DiagnosticCode
 from archivey.exceptions import (
     ArchiveyError,
     CorruptionError,
@@ -60,6 +56,7 @@ from archivey.exceptions import (
 )
 from archivey.formats import (
     DEFAULT_TRAILING_SCAN,
+    ArchiveEofContext,
     IndexedFormatHandler,
     IndexedReader,
     Magic,
@@ -68,6 +65,8 @@ from archivey.formats import (
     ReaderArchiveInfo,
     ReaderContext,
     ReaderSource,
+    ReadStream,
+    UnexpectedNameDuplicateContext,
 )
 from archivey.speedups import LzxDecompressor, LzxFactory
 from archivey.terminal import quoted
@@ -84,9 +83,6 @@ from archivey_package_formats.lzx_decoder import (
     MIN_WINDOW_BITS,
     Decompressor as PythonLzx,
 )
-
-if TYPE_CHECKING:
-    from _typeshed import WriteableBuffer
 
 # ``typing.override`` (Python 3.12) where there is one. A format written outside
 # archivey carries the same lines, so the module imports no internal name for it.
@@ -1434,11 +1430,6 @@ class _FolderStream:
         self.position += len(data)
         return data
 
-    def unread(self, data: bytes) -> None:
-        """Take back ``data``, the last bytes :meth:`read` returned."""
-        self._pending = data + self._pending
-        self.position -= len(data)
-
     def skip(self, n: int) -> None:
         """Pass ``n`` bytes of output. A compressed folder decodes them, and draws
         them from the reader's budget here: a member's own stream draws only what
@@ -1466,44 +1457,27 @@ class _FolderStream:
             n -= len(self.read(n))
 
 
-class _MemberStream(io.RawIOBase):
+class _MemberStream(ReadStream):
     """One member: ``size`` bytes of its folder's output, from where it starts."""
 
     # Set before ``__init__`` runs, so ``close()`` works on any instance.
     _folder: _FolderStream | None = None
 
     def __init__(self, reader: CabReader, folder: _FolderStream, size: int) -> None:
+        super().__init__()
         self._reader = reader
         self._folder = folder
         self._left = size
 
     @override
-    def readable(self) -> bool:
-        return True
-
-    @override
-    def readinto(self, b: WriteableBuffer, /) -> int:
-        # Full-count (ADR 0014): archivey takes a short read from its own stream as
-        # the member's end, and a folder read stops at the end of each data block (at
-        # most 32 KiB) or LZX frame, so read on until the buffer is full or the member
-        # ends.
-        with memoryview(b) as outer, outer.cast("B") as view:
-            n = 0
-            while n < len(view) and self._left > 0 and self._folder is not None:
-                try:
-                    data = self._folder.read(min(len(view) - n, self._left))
-                except BaseException:
-                    # The caller gets none of this call's bytes: the next read starts
-                    # with them again.
-                    self._folder.unread(bytes(view[:n]))
-                    self._left += n
-                    raise
-                if not data:
-                    break
-                view[n : n + len(data)] = data
-                n += len(data)
-                self._left -= len(data)
-            return n
+    def read(self, n: int = -1, /) -> bytes:
+        # No further than the end of a data block (at most 32 KiB) or an LZX frame:
+        # archivey asks again for the rest.
+        if self._folder is None or self._left == 0:
+            return b""
+        data = self._folder.read(min(n, self._left))
+        self._left -= len(data)
+        return data
 
     @override
     def close(self) -> None:

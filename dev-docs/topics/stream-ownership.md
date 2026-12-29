@@ -95,13 +95,14 @@ to reach.
 | `_Bzip2EmptyStreamCheck` | the rapidgzip bzip2 decoder, or the `bz2` engine it retargeted to |
 | `_UnconfirmedZipCryptoStream` | the decoded ZipCrypto member and its CRC verifier |
 | `UnverifiedPasswordReadWatch` | the decoded encrypted member (zip and 7z) |
-| `_ClosesPayload` (ZIP) | the codec stream; then it closes the member's payload view or decrypt stage, which the codec borrows |
+| `CloseAlsoStream` | the stream it wraps; then it ends what that one reads from and does not close: a ZIP member's payload view or decrypt stage, a RAR member's temporary archive, the walk of a nested archive |
 
-The other three own too, but close themselves and tell the base to skip the second call:
+These own too, but close themselves and tell the base to skip the second call:
 
 | Class | Why `_SUBCLASS_CLOSES_INNER = True` |
 | --- | --- |
 | `ProcessOutputStream` (`_UnrarOwnedStream`, `UnarOutputStream`) | close the pipe, then reap the process, then mark closed |
+| `_LentFolder` (7z) | give the folder's decoder back for the next open, or close it when it is spent |
 
 The ones that ride the default would need `owns_inner=True` after a flip. A missed one
 leaks a handle the oracle does not pin: default `DelegatingStream` constructors wrap

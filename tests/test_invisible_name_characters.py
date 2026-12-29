@@ -24,12 +24,9 @@ import pytest
 
 import archivey
 from archivey import ArchiveyConfig
-from archivey.diagnostics import (
-    DiagnosticCode,
-    DiagnosticPolicy,
-    MemberNameControlsContext,
-)
+from archivey.diagnostics import DiagnosticCode, DiagnosticPolicy
 from archivey.exceptions import DiagnosticRaisedError
+from archivey.internal.diagnostic_contexts import MemberNameControlsContext
 
 _ZERO_WIDTH = DiagnosticCode.MEMBER_NAME_ZERO_WIDTH_CHARACTER
 _INVISIBLE = DiagnosticCode.MEMBER_NAME_INVISIBLE_CHARACTER

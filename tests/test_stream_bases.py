@@ -302,13 +302,69 @@ def test_delegating_peel_for_source_size_constructor_override() -> None:
     assert source_byte_size(peeled) == 10
 
 
-def test_delegating_stream_does_not_forward_resume_offset() -> None:
+def test_delegating_stream_forwards_resume_offset_only_when_its_class_says_so() -> None:
     class _Inner(io.BytesIO):
         def nearest_resume_offset(self, target: int) -> int:
             return 0
 
-    s = DelegatingStream(_Inner(b"x"))
-    assert not hasattr(s, "nearest_resume_offset")
+    class _SameOffsets(DelegatingStream):
+        forwards_resume_offset = True
+
+    assert DelegatingStream(_Inner(b"x")).nearest_resume_offset(1) is None
+    assert _SameOffsets(_Inner(b"x")).nearest_resume_offset(1) == 0
+    assert _SameOffsets(io.BytesIO(b"x")).nearest_resume_offset(1) is None
+
+
+def test_the_close_also_stream_forwards_its_inners_probes() -> None:
+    """It sits between a member stream and the codec stream, so the probes the member
+    stream asks of its inner (a native ``decode_to``, a cheap ``try_get_size``, a
+    resume offset) still reach the codec stream."""
+    from archivey.internal.streams.streamtools import CloseAlsoStream, source_byte_size
+    from archivey.internal.streams.streamtools.binaryio import (
+        ask_resume_offset,
+        decode_to,
+    )
+
+    asked: list[str] = []
+
+    class _Codec(io.BytesIO):
+        def decode_to(self, target: int) -> int:
+            asked.append("decode_to")
+            return min(target, 10)
+
+        def try_get_size(self) -> int | None:
+            asked.append("try_get_size")
+            return 10
+
+        def nearest_resume_offset(self, target: int) -> int:
+            asked.append("nearest_resume_offset")
+            return 3
+
+    closer = CloseAlsoStream(_Codec(bytes(10)), lambda: None)
+    assert decode_to(closer, 4) == 4
+    assert source_byte_size(closer) == 10
+    assert ask_resume_offset(closer, 5) == 3
+    assert asked == ["decode_to", "try_get_size", "nearest_resume_offset"]
+
+
+def test_the_close_also_stream_ends_the_rest_once_after_its_inner() -> None:
+    from archivey.internal.streams.streamtools import CloseAlsoStream
+
+    events: list[str] = []
+
+    class _Inner(io.BytesIO):
+        def close(self) -> None:
+            if not self.closed:
+                events.append("inner")
+                super().close()
+                raise OSError("close")
+
+    stream = CloseAlsoStream(_Inner(b"x"), lambda: events.append("also"))
+    with pytest.raises(OSError, match="close"):
+        stream.close()
+    assert stream.closed
+    stream.close()
+    assert events == ["inner", "also"]
 
 
 def test_ask_resume_offset_helper() -> None:
@@ -423,6 +479,7 @@ def test_readonly_stream_resume_offset_inventory() -> None:
     import archivey.internal.source as source_mod
     import archivey.internal.streams.codecs.bcj2_filter as bcj2
     import archivey.internal.streams.streamtools.slice as slice_mod
+    from archivey import formats
     from archivey.internal import (
         bomb_tracker,
         detection,
@@ -432,8 +489,6 @@ def test_readonly_stream_resume_offset_inventory() -> None:
     )
     from archivey.internal.backends.rar import (
         copy_sources as rar_copy_sources,
-        forward as rar_forward,
-        forward_reader as rar_forward_reader,
         reader as rar_reader,
     )
     from archivey.internal.backends.sevenzip import (
@@ -446,10 +501,8 @@ def test_readonly_stream_resume_offset_inventory() -> None:
     )
     from archivey.internal.backends.zip import (
         aes as zip_aes,
-        forward_reader as zip_forward_reader,
-        local_walk as zip_local_walk,
         passwords as zip_passwords,
-        reader as zip_reader,
+        pipe_reader as zip_pipe_reader,
         zipcrypto,
     )
     from archivey.internal.external import cli, unar
@@ -459,14 +512,18 @@ def test_readonly_stream_resume_offset_inventory() -> None:
         codecs,
         counting,
         crypto,
+        decode_ahead,
         decompressor_stream,
+        helper_streams,
         kept_ranges,
         readahead,
         respawn,
+        small_member_stream,
         verify,
     )
     from archivey.internal.streams.codecs import rapidgzip_child
     from archivey.internal.streams.streamtools import (
+        close_also,
         fullcount,
         locked,
         solid,
@@ -488,6 +545,13 @@ def test_readonly_stream_resume_offset_inventory() -> None:
         codecs.rapidgzip_select._StdlibSeekContract,
         counting.OutputCountingStream,
         counting.BudgetDrawStream,  # the decoded stream's offsets
+        counting.CountingReader,
+        counting.SeekCountingStream,
+        close_also.CloseAlsoStream,
+        # The member stream's offsets, for the verifier above it.
+        password_confirm.UnverifiedPasswordReadWatch,
+        zip_passwords._UnconfirmedZipCryptoStream,
+        walk_handoff.MemberDataView,  # the view's offsets
         bomb_tracker.DecodeRatioGuard,  # the codec's offsets
         readahead.ReadAheadStream,  # the inner's offsets
         # The decoder's resume points, forwarded; kept bytes do not count.
@@ -500,9 +564,7 @@ def test_readonly_stream_resume_offset_inventory() -> None:
         tar_reader._DecodeThroughSkips,  # the codec stream's offsets
         # Each segment's own points, moved to the segment's origin.
         codecs.segmented.SegmentedStream,
-        rar_reader._ClosesSyntheticFile,  # the member stream's offsets
         zip_aes.WinZipAesCodecEnd,  # the codec stream's offsets
-        zip_reader._ClosesPayload,  # the codec stream's offsets
         slice_mod.SlicingStream,  # translates remapped offset space; clamp at 0
         verify.VerifyingStream,
     }
@@ -517,15 +579,8 @@ def test_readonly_stream_resume_offset_inventory() -> None:
         locked.LockedStream,
         # Over a format plugin's own member stream, which has no table below it.
         fullcount.FullCountStream,
-        counting.CountingReader,
-        counting.SeekCountingStream,
         rar_reader._UnrarOwnedStream,
         rar_reader._RollingUnrarStream,  # the unrar pipe fed rolling volumes
-        rar_forward_reader._ForwardUnrarStream,  # the same, for a pipe source
-        rar_forward_reader._ForwardMemberStream,  # forward-only decoded member slice
-        # A pipe RAR walk's archive source: archive offsets under the header walk
-        # and the rolling volumes, never under a member's decompressed chain.
-        rar_forward.ForwardSource,
         respawn.RespawnStream,
         # Subprocess stdout, like the unrar pipe: nothing below it has a table.
         unar.UnarOutputStream,
@@ -551,15 +606,12 @@ def test_readonly_stream_resume_offset_inventory() -> None:
         source_mod.PipeView,
         # Decrypt stages below the codec: compressed-side offsets, no table.
         zip_aes.WinZipAesDecryptStream,
-        zip_aes.WinZipAesForwardStream,
         zipcrypto.ZipCryptoDecryptStream,
-        # Translates errors between the reader's unverified-read watch and the
-        # member's verifier; like the watch, nothing above it asks it for a resume
-        # offset.
-        zip_passwords._UnconfirmedZipCryptoStream,
-        # Wraps an encrypted member's decoded stream to watch for an abandoned read;
-        # nothing above it asks it for a resume offset.
-        password_confirm.UnverifiedPasswordReadWatch,
+        # A ZIP member read from a pipe: its stored bytes, and the check of its decoded
+        # data against sizes that come after it. Both only read forward.
+        zip_pipe_reader._EntryStream,
+        zip_pipe_reader._LateCheck,
+        zip_pipe_reader._Lent,
         detection._BoundedPeekReader,
         # Under a solid RAR pass's SolidBlockReader, which only reads forward.
         rar_copy_sources._TeeBlock,
@@ -577,8 +629,6 @@ def test_readonly_stream_resume_offset_inventory() -> None:
         # bytes the walk's window holds, read forward once; stored bytes, no codec
         # above it.
         tar_parser._HeldSlice,
-        # A random-access member's data view: the view's offsets, forwarded.
-        walk_handoff.MemberDataView,
         # A sequential plugin's member data in a streaming pass: stored bytes read
         # forward from the walk's stream, like TAR's slice; no codec above it.
         format_adapter._SpanWindow,
@@ -591,32 +641,22 @@ def test_readonly_stream_resume_offset_inventory() -> None:
         # (``ForwardStream.decompress``): the walk's buffer read forward, below the
         # codec, which keeps no table over it.
         format_adapter._ForwardInput,
-        # A ZIP member's compressed bytes, read forward from the local-header walk's
-        # stream in one pass, below any codec: compressed offsets, no table.
-        zip_local_walk.MemberData,
-        zip_local_walk._SizedData,
-        zip_local_walk._CodecData,
-        zip_local_walk._ScannedData,
-        # The bytes a pipe ZIP pass kept after its members, read forward once by a
-        # walk over a member the directory places there: the stream under the
-        # walk, archive offsets, no table.
-        zip_local_walk._HeldBytes,
-        # A pipe ZIP pass's member stream, over the codec stream the pass reads
-        # once: forward-only, so nothing seeks it or asks it for a resume offset.
-        zip_forward_reader._PassStream,
-        # The member's data under a pipe pass's decrypt stage: compressed offsets,
-        # read forward once.
-        zip_forward_reader._WatchedData,
-        # Kept ciphertext, read once from the start for a link target.
-        zip_forward_reader._KeptData,
-        # A password candidate's view of the spooled member data, and the winner's
-        # replay of that spool before the rest of the data: compressed offsets,
-        # read forward once, below any codec.
-        zip_forward_reader._SpoolView,
-        zip_forward_reader._Replay,
         # A 7z pass's member stream, forward-only like the folder decode under it:
         # nothing seeks it, so nothing asks it for a resume offset.
-        sevenzip_reader._ReadAheadStream,
+        sevenzip_reader._HeadThenRestStream,
+        # A pass's data decoded on other threads, forward-only.
+        decode_ahead.AheadStream,
+        # The plugin API's streams: the bases a plugin's own stream is made from,
+        # and the helpers' streams, over the plugin's data. A plugin decodes there,
+        # so no archivey codec below them keeps a table.
+        formats.ReadStream,
+        formats.WrapperStream,
+        helper_streams.DecoderStream,
+        helper_streams.PrefixedStream,
+        helper_streams.ReadAtStream,
+        # A pass's stream for a small member: forward-only, and once it needs a
+        # decoder it holds the ordinary stream's state.
+        small_member_stream.SmallMemberStream,
     }
 
     found = _readonly_stream_subclasses()
@@ -642,9 +682,11 @@ def test_readonly_stream_resume_offset_inventory() -> None:
         cls.__name__
         for cls in forwards_or_owns
         if "nearest_resume_offset" not in cls.__dict__
+        and not getattr(cls, "forwards_resume_offset", False)
     ]
     assert missing_method == [], (
-        "classified as forwards/owns but does not define nearest_resume_offset: "
+        "classified as forwards/owns but neither defines nearest_resume_offset nor "
+        "sets forwards_resume_offset: "
         f"{missing_method}"
     )
     wrong_inherit = [
@@ -658,6 +700,15 @@ def test_readonly_stream_resume_offset_inventory() -> None:
         "classified as inheriting SlicingStream's contiguous-window translation "
         f"but overrides it or does not inherit that method: {wrong_inherit}"
     )
+    flagged_remap = [
+        cls.__name__
+        for cls in remaps_or_not_on_chain
+        if getattr(cls, "forwards_resume_offset", False)
+    ]
+    assert flagged_remap == [], (
+        "classified as remaps / not on the chain but sets forwards_resume_offset "
+        f"(move it to forwards_or_owns, or drop the flag): {flagged_remap}"
+    )
     wrong_remap = [
         cls.__name__
         for cls in remaps_or_not_on_chain
@@ -666,8 +717,8 @@ def test_readonly_stream_resume_offset_inventory() -> None:
     ]
     assert wrong_remap == [], (
         "classified as remaps / not on the chain but inherits "
-        "SlicingStream.nearest_resume_offset (a contiguous-window translation; "
-        f"that class belongs in inherits_contiguous_translation): {wrong_remap}"
+        "SlicingStream.nearest_resume_offset (a contiguous-window translation; that "
+        f"class belongs in inherits_contiguous_translation): {wrong_remap}"
     )
 
 
@@ -734,7 +785,6 @@ def test_delegating_stream_close_inventory() -> None:
     from archivey.internal import bomb_tracker, password_confirm, walk_handoff
     from archivey.internal.backends.rar import (
         copy_sources as rar_copy_sources,
-        forward_reader as rar_forward_reader,
         reader as rar_reader,
     )
     from archivey.internal.backends.sevenzip import (
@@ -744,11 +794,16 @@ def test_delegating_stream_close_inventory() -> None:
     from archivey.internal.backends.zip import (
         aes as zip_aes,
         passwords as zip_passwords,
-        reader as zip_reader,
     )
     from archivey.internal.external import cli, unar
-    from archivey.internal.streams import codecs, counting, kept_ranges, readahead
+    from archivey.internal.streams import (
+        codecs,
+        counting,
+        kept_ranges,
+        readahead,
+    )
     from archivey.internal.streams.streamtools import (
+        close_also,
         fullcount,
         locked,
         sparse,
@@ -774,10 +829,8 @@ def test_delegating_stream_close_inventory() -> None:
         zip_passwords._UnconfirmedZipCryptoStream,
         password_confirm.UnverifiedPasswordReadWatch,
         rar_copy_sources._TeeBlock,
-        rar_reader._ClosesSyntheticFile,
         zip_aes.WinZipAesCodecEnd,
-        zip_reader._ClosesPayload,
-        rar_forward_reader._ForwardMemberStream,
+        close_also.CloseAlsoStream,
         sparse.SparseStream,
         readahead.ReadAheadStream,
         walk_handoff.MemberDataView,
@@ -788,7 +841,6 @@ def test_delegating_stream_close_inventory() -> None:
         cli.ProcessOutputStream,
         rar_reader._UnrarOwnedStream,
         rar_reader._RollingUnrarStream,
-        rar_forward_reader._ForwardUnrarStream,
         unar.UnarOutputStream,
         # Hands its decoder back to the reader, or closes a spent one.
         sevenzip_reader._LentFolder,

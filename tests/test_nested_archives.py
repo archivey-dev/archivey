@@ -66,7 +66,6 @@ from tests.conftest import (
     ARCHIVEY_TEST_CACHE,
     has_binary,
     importorskip,
-    unrar_reads_from_pipes,
 )
 from tests.sample_archives import (
     GENERATOR_VERSION,
@@ -96,9 +95,8 @@ CONTAINERS = (
 STREAMS = ("gz", "bz2", "xz", "zst", "lz4", "lz", "zz", "br")
 FORMATS = CONTAINERS + STREAMS
 
-# Formats that cannot be read at all from a forward-only source. RAR can, with RARLAB
-# unrar 7.00 or later (``_must_refuse_forward_only``).
-_NEEDS_SEEK = frozenset({"7z", "iso"})
+# Formats that cannot be read at all from a forward-only source.
+_NEEDS_SEEK = frozenset({"rar", "7z", "iso"})
 
 # Small, but past the 8 KiB and 64 KiB buffer and chunk sizes the stream layers use.
 LEAF = (
@@ -232,8 +230,6 @@ def _must_refuse_forward_only(fmt: str, config: ArchiveyConfig) -> bool:
     cannot seek: the format needs to seek, or an accelerator set to ON decodes it."""
     if fmt in _NEEDS_SEEK:
         return True
-    if fmt == "rar":
-        return not unrar_reads_from_pipes()
     if fmt in _RAPIDGZIP_FORMATS:
         return config.use_rapidgzip is AcceleratorMode.ON
     return False
@@ -277,11 +273,12 @@ def _walk(
             _open_level(source, fmt, seek=False, streaming=True, config=config)
         return
     if forward_only and fmt == "zip" and config.use_rapidgzip is AcceleratorMode.ON:
+        # A ZIP opens, and the accelerator that cannot seek refuses its first member.
         with (
-            archivey.open_archive(source, pipe=True, config=config) as reader,
+            archivey.open_pipe(source, config=config) as reader,
             pytest.raises(StreamNotSeekableError, match="use_rapidgzip"),
         ):
-            for _member, stream in reader.stream_members():
+            for _, stream in reader.stream_members():
                 if stream is not None:
                     stream.read()
         return

@@ -13,9 +13,10 @@ everything was written, so a failed write leaves an older file there untouched. 
 is left with output that readers refuse.
 
 The same calls give the same bytes. Nothing written holds the current time, the user or
-the machine, with one exception: a time without a zone is read as this machine's local
-time. Give a time with a zone, or ``reproducible=True``, where that matters. Compressed
-bytes do depend on the version of the compression library.
+the machine, with two exceptions: a time without a zone is read as this machine's local
+time, and a ZIP's old DOS time field, which has no zone, holds every time as this
+machine's local time. Pass ``reproducible=True`` where that matters. Compressed bytes do
+depend on the version of the compression library.
 """
 
 from __future__ import annotations
@@ -35,11 +36,6 @@ from archivey.cost import ListingCost, StreamCapability
 from archivey.diagnostics import (
     DiagnosticCode,
     DiagnosticSummary,
-    MemberMetadataDroppedContext,
-    MemberNameUnsafeContext,
-    MemberNotWrittenContext,
-    MemberSourceGrewContext,
-    NameDuplicateContext,
     OnDiagnostic,
 )
 from archivey.exceptions import (
@@ -58,6 +54,13 @@ from archivey.internal.arg_checks import (
 )
 from archivey.internal.backends.directory_reader import DirectoryReader
 from archivey.internal.base_reader import BaseArchiveReader
+from archivey.internal.diagnostic_contexts import (
+    MemberMetadataDroppedContext,
+    MemberNameUnsafeContext,
+    MemberNotWrittenContext,
+    MemberSourceGrewContext,
+    NameDuplicateContext,
+)
 from archivey.internal.diagnostics_collector import DiagnosticCollector, DiagnosticScope
 from archivey.internal.enum_args import coerce_enum
 from archivey.internal.format_args import (
@@ -488,10 +491,13 @@ class ArchiveWriter:
         call: str,
     ) -> None:
         method = None
-        if self._writer.backend.member_compression:
+        own = self._writer.backend.member_method
+        if own is not None:
             method = _zip_method(compression, call)
-            if method is not None and level is not None:
-                resolve_level(method, level, call=call)
+            if level is not None:
+                # Here, because the backend looks at no level for an empty member, a
+                # folder or a link.
+                resolve_level(method or own, level, call=call)
         elif compression is not None or level is not None:
             raise _tar_compression_error(call)
         if size is None and not self._writer.backend.unknown_size:
@@ -632,7 +638,8 @@ class ArchiveWriter:
         elif name == "" and member is None:
             base = ""
         else:
-            base = checked_name(name.rstrip("/"), is_dir=False, call=call)
+            # A folder may be named with or without its final "/".
+            base = checked_name(name, is_dir=member is None, call=call).rstrip("/")
         if not base and name is None:
             raise _UsageValueError(f"{call} needs name= for {quoted(source)}.")
         prefix = f"{base}/" if base else ""
@@ -754,7 +761,8 @@ class ArchiveWriter:
         ):
             raise UnsupportedFeatureError(
                 "A ZIP read from a pipe says only at its end which members are links or "
-                "folders, too late to write them. Save it to a file first."
+                "folders, too late to write them. Save it to a file, or open it with "
+                "open_pipe(allow_temp_copy=True)."
             )
         random = None
         if isinstance(reader, BaseArchiveReader) and not reader._streaming:

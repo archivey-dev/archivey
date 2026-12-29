@@ -32,7 +32,6 @@ from archivey.terminal import display_path
 from archivey.types import ExtractionStatus, OverwritePolicy
 from tests.conftest import case_sensitive
 from tests.extract_util import open_and_extract
-from tests.streams_util import NonSeekableBytesIO
 
 
 @contextmanager
@@ -43,16 +42,13 @@ def warnings_ignored() -> Iterator[None]:
         yield
 
 
-# How the archive is opened: from a file (random access), from a file with
-# ``streaming=True`` (a forward pass), and from a pipe (non-seekable: a ZIP is staged
-# and placed once its central directory is read).
-_MODES = ["file", "streaming", "pipe"]
+# How the archive is opened: from a file (random access), and from a file with
+# ``streaming=True`` (a forward pass).
+_MODES = ["file", "streaming"]
 
 
 def _source(src: Path, mode: str) -> tuple[object, bool]:
     """The source to open ``src`` from in ``mode``, and its ``streaming=``."""
-    if mode == "pipe":
-        return NonSeekableBytesIO(src.read_bytes()), True
     return src, mode == "streaming"
 
 
@@ -385,8 +381,7 @@ def test_a_member_longer_than_its_size_keeps_its_declared_bytes(
     tmp_path: Path, mode: str, method: int
 ) -> None:
     """The uncompressed size says 1000 bytes and the data holds more: the size check
-    fails, and the file keeps the 1000 declared bytes in every mode. From a pipe the
-    pass checks the size in its own reader, which returns the declared bytes first."""
+    fails, and the file keeps the 1000 declared bytes in every mode."""
     payload = bytes(range(256)) * 4000
     buf = io.BytesIO()
     with zipfile.ZipFile(buf, "w", compression=method) as zf:
@@ -455,8 +450,6 @@ def _zip_with_wrong_crcs(path: Path, entries: dict[str, bytes], bad: str) -> Pat
 
 @pytest.mark.parametrize("mode", _MODES)
 def test_a_kept_member_counts_once_toward_the_ratio(tmp_path: Path, mode: str) -> None:
-    # From a pipe the member is staged and then placed: its bytes count once, so a
-    # member under the archive-wide ratio from a file stays under it from a pipe.
     payload = (b"\0" * 900 + bytes(range(100))) * 3000
     src = _zip_with_wrong_crcs(
         tmp_path / "ratio.zip", {"bad.bin": payload, "good.txt": b"good"}, "bad.bin"

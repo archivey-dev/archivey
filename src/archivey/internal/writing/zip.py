@@ -100,7 +100,6 @@ class _Entry:
 
 class ZipWriteBackend(WriteBackend):
     unknown_size = True
-    member_compression = True
 
     def __init__(
         self,
@@ -112,7 +111,7 @@ class ZipWriteBackend(WriteBackend):
         naive_as_utc: bool = False,
     ) -> None:
         super().__init__(out, naive_as_utc=naive_as_utc)
-        self._method = method
+        self._method = self.member_method = method
         self._level = level
         self._to_pipe = to_pipe
         self._position = 0

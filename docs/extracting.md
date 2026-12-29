@@ -12,12 +12,8 @@ outside `out/`, and an archive that expands far beyond its size is stopped. [Wha
 with unusual members](#what-each-policy-does-with-unusual-members) has the details.
 
 To extract from a pipe, open it with `open_pipe`. Extraction reads each member once, in order,
-so it needs no other option. A ZIP keeps its index at the end, so from a pipe archivey first
-writes each member's data into one `.archivey-tmp-` folder inside the destination, and puts the
-members in place only once it has read the index, the same way it does from a file. If the run
-stops before then, nothing of it is left in the destination. When `members` is a function it's
-called twice for each member, and sees `member.member_state_final` as `False` the first time. A
-`filter` is called once, on the member as the index describes it.
+so it needs no other option. For a ZIP, and for formats that need to seek, pass
+[`allow_temp_copy=True`](reading.md#a-temporary-copy).
 
 Its `members` argument picks what to extract. It takes names,
 [`ArchiveMember`][archivey.ArchiveMember] objects from a listing, or a mix of both:
@@ -37,6 +33,9 @@ nothing is noted as the diagnostic `MEMBER_SELECTOR_UNMATCHED`, which logs a war
 with archivey.open_archive("download.zip") as archive:
     archive.extract_all("out/", members=lambda member: member.name.endswith(".txt"))
 ```
+
+archivey can call the function for every member before it extracts the first one, so decide only
+from the member it gets.
 
 `archivey.paths` builds such functions from wildcard patterns, with either of two sets of rules:
 
@@ -123,9 +122,39 @@ that leads out of the destination:
 | `"finish"` (default) | Every member is tried. If one failed or was refused, the call then raises the first one's error, with the full report as its `report` attribute |
 | `"continue"` | Every member is tried, and the call returns the report |
 | `"keep_partial"` | As `"continue"`, and a file whose data fails partway keeps the bytes written before the failure |
+| `"discard"` | The first failed or refused member raises at once, and everything the call wrote is removed |
 
 A refused member is never written, whatever `on_problem` says. After `"stop"` there's no report,
 and the files already written stay on disk.
+
+`"discard"` is for when half an archive is worse than none:
+
+```python
+with archivey.open_archive("release.zip") as archive:
+    archive.extract_all("release/", on_problem="discard")
+# Here release/ holds the whole archive. After an error it isn't there at all.
+```
+
+It also removes everything when a limit stops the extraction, when the list of members is damaged,
+and when your own callback raises.
+
+A TAR cut exactly between two members looks like a shorter TAR with its end marker missing.
+`"discard"` raises `TruncatedError` for it, and for any other archive reported as
+`ARCHIVE_EOF_MARKER_MISSING`, also when `members` picks only some of the members. The other values
+extract what is there and return normally, unless your [diagnostic
+policy](errors-and-diagnostics.md#raising-or-quieting-a-diagnostic) raises on that code, as
+`DiagnosticPolicy.STRICT` does. A few programs write whole TARs without that marker. To accept
+those, [ignore the code](errors-and-diagnostics.md#damaged-or-possibly-incomplete) when you open the
+archive.
+
+The destination must be missing or an empty folder. If it holds
+anything, the call raises `ExtractionError` before it writes, so your own files are never at risk.
+Archivey writes to a temporary folder first and moves the result into place at the end, so a new
+destination appears in one step, complete. A symlink that names its target by the full path of the
+destination is refused, unless `policy="trusted"`. So is one that goes up two or more folders above
+the destination and comes back down by their names, whatever the policy. When the destination is
+itself a symlink to an empty folder of another name beside it, so is one that goes up one folder and
+comes back by the symlink's own name.
 
 ??? note "Why does the default finish before it raises?"
     Refusing a member is the protection doing its job, and the rest of the archive is still safe
@@ -146,10 +175,7 @@ strings ignore case, and `-` works in place of `_`.
 
 `on_progress` gets a snapshot after each member and every so often during a large one: the member,
 the bytes and members done so far, and the expected totals when the archive records them. It's
-meant for progress bars. A ZIP read from a pipe reports each member as its data is read, before its
-index says whether the extraction keeps it, so the count of members done can include one that isn't
-extracted in the end. Its counts of members extracted and blocked stay at 0 until the members are
-in place, and one last snapshot gives them.
+meant for progress bars.
 
 `dry_run=True` runs the same extraction into a temporary folder, which is deleted before the call
 returns. Every member is decompressed and checked, but the files it creates stay empty, and nothing
@@ -159,11 +185,11 @@ listing of each folder of `out/` the extraction goes into, not a copy of everyth
 report shows what extracting into `out/` as it is now would do, with the path each member would be
 written to. It can't tell what only a write to `out/` would show, such as a full disk, or an exFAT
 drive or network share that doesn't take links: there the real run can still fail a member.
-And it refuses one link that the real run creates: when `out/` is itself a symlink to a folder, a
-link whose relative target leaves the destination and comes back through that symlink's name, such
-as `../out/x`. A member that would clash with a file already in `out/` fails under the default
-`overwrite="error"`, as it would for real, and is skipped, replaced or renamed under the other
-policies.
+And it refuses one link that the real run creates: when `out/` is itself a symlink to a folder of
+another name beside it, a link whose relative target leaves the destination and comes back through
+that symlink's name, such as `../out/x`. A member that would clash with a file already in `out/`
+fails under the default `overwrite="error"`, as it would for real, and is skipped, replaced or
+renamed under the other policies.
 
 ## What each policy does with unusual members
 
@@ -263,9 +289,7 @@ policy.
     `NameRewrite.PORTABLE_NAME` in `result.rewrites` say which ones those are.
 
 A `filter` sees each member before these checks run, so it can rename one they would refuse, such as
-`../evil.txt`, and that member is then written under its new name. A ZIP read from a pipe is the
-exception: there the checks also run on each member's name as it arrives, before its data is kept,
-so a member they refuse fails even if the filter renames it. Device files are refused whatever
+`../evil.txt`, and that member is then written under its new name. Device files are refused whatever
 the filter does, and a link pointing outside is refused unless the filter also changes its target.
 `sanitize_names`, from `archivey.paths`, is a ready-made filter for this, passed as `filter=`
 to `extract_all`. It drops a leading `/` or drive letter, resolves or drops `..`, removes those
@@ -332,12 +356,14 @@ archive expanding too much, stops the extraction even with `on_problem="continue
 sign that the whole archive is hostile. A single member that expands too much fails like any other
 member.
 
-If the damage is in the list of members itself, such as a TAR, RAR or ZIP cut short, the members
-before it are written and the call then raises, whatever `on_problem` says, and returns no report.
-Under `on_problem="keep_partial"`, a note on that error names each partial file the run kept. If
-a ZIP's central directory is damaged, archivey also finds the members after the damage from the
-header in front of each one's data, and writes those too before it raises. A damaged 7z index fails
-`open_archive` before anything is written.
+If the damage is in the list of members itself, such as a RAR or ZIP cut short or a TAR cut inside a
+member, the members before it are written and the call then raises, whatever `on_problem` says, and
+returns no report. A TAR cut exactly between two members raises only under [`"discard"`](#options)
+or a diagnostic policy that raises on the missing end marker. Under `on_problem="keep_partial"`, a
+note on that error names each partial file the run kept. If a ZIP's central directory is damaged,
+archivey also finds the members after the damage from the header in front of each one's data, and
+writes those too before it raises. A damaged 7z index fails `open_archive` before anything is
+written.
 
 A process killed during an extraction can leave a file or folder named `.archivey-tmp-` followed by
 random characters in the destination. Once no extraction is running there, it's safe to delete.
@@ -385,13 +411,6 @@ off. The expansion limit is `DecoderLimits.max_ratio`, set when you open the arc
 holds reads too:
 `config=archivey.ArchiveyConfig(decoder_limits=archivey.config.DecoderLimits(max_ratio=None))`
 turns it off.
-
-When a ZIP is read from a pipe, the contents of each file are first held in a temporary folder
-inside the destination, because only the end of a ZIP says which members to keep. Those held files
-count toward `max_entries` and `max_extracted_bytes` while they are held, also for a member that is
-then not written, such as one your `filter` drops. Close to a limit, a ZIP from a pipe can stop
-where the same file opened by path extracts. Files that `overwrite="skip"` or `"error"` keeps out
-because they already exist don't use up `max_entries`, up to that many of them.
 
 ??? note "Why ignore small outputs?"
     Small files compress very well without being dangerous. 1 MiB of zeros compresses about 1,000

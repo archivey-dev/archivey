@@ -24,6 +24,11 @@ def unsafe_name(name: str) -> str | None:
     return None
 
 
+def unsafe_on_windows(name: str) -> str | None:
+    """:func:`unsafe_name`, where a backslash separates too."""
+    return unsafe_name(name.replace("\\", "/"))
+
+
 def checked_name(name: object, *, is_dir: bool, call: str, what: str = "name") -> str:
     """``name`` as it is stored: no ``./`` or doubled slash, and a folder's ends in ``/``.
 

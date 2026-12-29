@@ -46,7 +46,6 @@ from tests.streams_util import (
     FailsOnce,
     NonSeekableBytesIO,
     ShortReadBytesIO,
-    SizedNonSeekable,
 )
 from tests.test_audit_tar_streams import _TRAILER, _gnu_sparse
 from tests.zipcrypto import build_zipcrypto_zip
@@ -237,7 +236,7 @@ def test_a_member_the_stream_fails_inside_counts_the_bytes_it_has() -> None:
         assert reader.read(report.members[1]) == small
 
 
-# A ZIP, TAR or 7z read straight from a pipe has no size to divide by and no codec
+# A TAR read straight from a pipe has no size to divide by and no codec
 # input counter: the bytes its source takes from the pipe are the live denominator.
 # The live floor is lowered so the test decodes megabytes, not the default 256 MiB.
 _LOW_LIVE_FLOOR = ArchiveyConfig(
@@ -249,34 +248,6 @@ def _small_bzip2_members(tmp_path: Path) -> bytes:
     # Each member stays under the 5 MiB per-member floor; together they are 24 MiB.
     path = _zip(tmp_path / "many.zip", [(f"z{i}", bytes(4 * _MIB)) for i in range(6)])
     return path.read_bytes()
-
-
-@pytest.mark.parametrize("sized", [False, True], ids=["bare", "size-claim"])
-def test_a_piped_zip_pass_is_held_to_the_live_ratio(
-    tmp_path: Path, sized: bool
-) -> None:
-    # A pipe's size attribute is the caller's claim and does not count as the
-    # archive's size, so the live denominator holds there too.
-    data = _small_bzip2_members(tmp_path)
-    pipe = SizedNonSeekable(data, len(data)) if sized else NonSeekableBytesIO(data)
-    with (
-        open_archive(pipe, pipe=True, config=_LOW_LIVE_FLOOR) as reader,
-        pytest.raises(AlwaysStopResourceLimitError, match="Live decompression ratio"),
-    ):
-        for _member, stream in reader.stream_members():
-            assert stream is not None
-            _drain(stream)
-
-
-def test_a_piped_zip_extraction_is_held_to_the_live_ratio(tmp_path: Path) -> None:
-    data = _small_bzip2_members(tmp_path)
-    with (
-        open_archive(
-            NonSeekableBytesIO(data), pipe=True, config=_LOW_LIVE_FLOOR
-        ) as reader,
-        pytest.raises(AlwaysStopResourceLimitError, match="Live decompression ratio"),
-    ):
-        reader.extract_all(tmp_path / "out")
 
 
 def test_a_piped_sparse_tar_is_held_to_the_live_ratio() -> None:
@@ -294,36 +265,10 @@ def test_a_piped_sparse_tar_is_held_to_the_live_ratio() -> None:
                 _drain(stream)
 
 
-def test_a_piped_zip_counts_the_bytes_taken_from_the_pipe(tmp_path: Path) -> None:
-    data = _small_bzip2_members(tmp_path)
-    with open_archive(NonSeekableBytesIO(data), pipe=True) as reader:
-        for _member, stream in reader.stream_members():
-            assert stream is not None
-            _drain(stream)
-        consumed = reader.compressed_bytes_consumed
-    assert consumed is not None
-    assert 0 < consumed <= len(data)
-
-
-def test_a_piped_zip_of_stored_data_passes_the_live_ratio(tmp_path: Path) -> None:
-    path = tmp_path / "stored.zip"
-    with zipfile.ZipFile(path, "w", zipfile.ZIP_STORED) as zf:
-        for i in range(3):
-            zf.writestr(f"s{i}", bytes(4 * _MIB))
-    with open_archive(
-        NonSeekableBytesIO(path.read_bytes()), pipe=True, config=_LOW_LIVE_FLOOR
-    ) as reader:
-        total = 0
-        for _member, stream in reader.stream_members():
-            assert stream is not None
-            total += _drain(stream)
-    assert total == 12 * _MIB
-
-
-def test_measurement_reports_the_piped_count(tmp_path: Path) -> None:
+def test_measurement_reports_the_piped_count() -> None:
     from archivey.internal.measurement import enable_measurement
 
-    data = _small_bzip2_members(tmp_path)
+    data = _gnu_sparse("holes", [(_MIB, 0)], _MIB, b"") + _TRAILER
     with (
         enable_measurement(),
         open_archive(NonSeekableBytesIO(data), pipe=True) as reader,
@@ -629,7 +574,8 @@ def test_a_zip_member_with_input_after_its_end_is_refused_on_seek_to_end(
     # Make the stored member a deflated one of the payload, its junk included in the
     # compressed size: the method, the CRC and the uncompressed size, in both headers.
     crc = zlib.crc32(payload)
-    for at in (0, data.find(b"PK\x01\x02") + 2):
+    # The last match: the random payload can hold the directory's signature too.
+    for at in (0, data.rfind(b"PK\x01\x02") + 2):
         struct.pack_into("<H", data, at + 8, zipfile.ZIP_DEFLATED)
         struct.pack_into("<I", data, at + 14, crc)
         struct.pack_into("<I", data, at + 22, len(payload))

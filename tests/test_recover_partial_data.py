@@ -257,12 +257,10 @@ def _read_in_chunks(stream: Any, n: int) -> tuple[bytes, type[BaseException] | N
     return bytes(got), None
 
 
-_SOURCES = ["file", "streaming", "pipe"]
+_SOURCES = ["file", "streaming"]
 
 
 def _open(data: bytes, how: str, config: ArchiveyConfig) -> Any:
-    if how == "pipe":
-        return open_archive(NonSeekableBytesIO(data), config=config, pipe=True)
     return open_archive(io.BytesIO(data), config=config, streaming=how == "streaming")
 
 
@@ -286,8 +284,7 @@ def test_all_returns_the_bytes_of_the_failing_read_and_the_next_read_raises(
 ) -> None:
     """``ALL``: reading a member whose CRC fails gives every byte, then the check's
     error. The default raises the same error and keeps back the failing read's
-    bytes, a ZIP pass from a pipe too: it checks a sized member on the read that
-    reaches its size."""
+    bytes."""
     data = _zip_with_a_bad_crc(method)
     results = {}
     for name, config in (("default", ArchiveyConfig()), ("all", _ALL)):
@@ -390,30 +387,10 @@ def _zip_one_byte_past_declared() -> bytes:
     return bytes(data)
 
 
-@pytest.mark.parametrize("reads_again", [True, False])
-def test_a_trimmed_overrun_never_verifies_the_member(reads_again: bool) -> None:
-    """At ALL a pipe's read returns the declared bytes of a member that runs past
-    them. Whether the caller then reads the error or moves on without reading again,
-    the pass that drains the member keeps the size verdict: the bytes it counted stop
-    at the declared size, and the CRC of those bytes matches."""
-    data = _zip_one_byte_past_declared()
-    with _open(data, "pipe", _ALL) as archive:
-        for member, stream in archive.stream_members():
-            if member.name != "big.bin":
-                continue
-            assert len(stream.read(4096)) == 1000
-            if reads_again:
-                with pytest.raises(CorruptionError):
-                    stream.read(4096)
-            big = member
-        assert big.verified is not Verification.CHECKSUM
-
-
 @pytest.mark.parametrize("how", _SOURCES)
 def test_an_overrun_read_returns_its_declared_bytes_only_at_all(how: str) -> None:
     """A read past a member's declared size raises at the default level and returns
-    nothing; at ALL it returns the declared bytes and the next read raises. From a
-    pipe the pass checks the size itself, below the handle's verifier."""
+    nothing; at ALL it returns the declared bytes and the next read raises."""
     data = _zip_longer_than_declared()
     expected = (bytes(range(256)) * 4)[:1000]
     for config in (ArchiveyConfig(), _ALL):
@@ -532,12 +509,11 @@ def test_all_returns_the_failing_read_of_a_zipcrypto_member(
     data = build_zipcrypto_zip(b"pw", b"bad.bin", content, compression=method).replace(
         crc.to_bytes(4, "little"), (crc ^ 1).to_bytes(4, "little")
     )
-    source: Any = NonSeekableBytesIO(data) if how == "pipe" else io.BytesIO(data)
+    source: Any = io.BytesIO(data)
     with open_archive(
         source,
         config=_ALL,
         password="pw",
-        pipe=how == "pipe",
         streaming=how == "streaming",
     ) as archive:
         for stream in _bad_member(archive, how):

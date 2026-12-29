@@ -52,6 +52,7 @@ from archivey.exceptions import (
 )
 from archivey.internal.backends.sevenzip.aes import SevenZipKeyCache
 from archivey.internal.backends.sevenzip.methods import (
+    METHOD_COPY,
     METHOD_DELTA,
     METHOD_LZMA,
     METHOD_LZMA2,
@@ -73,6 +74,7 @@ from archivey.internal.backends.sevenzip.parser import (
     check_packed_indices,
     encoded_header_slice,
     folder_is_encrypted,
+    folder_unpack_size,
 )
 from archivey.internal.config import (
     DEFAULT_STREAM_CONFIG,
@@ -111,7 +113,6 @@ from archivey.internal.streams.decompressor_stream import (
     retire_decoder_children,
 )
 from archivey.internal.streams.kept_errors import KeptError
-from archivey.internal.streams.resume import ask_resume_offset
 from archivey.internal.streams.streamtools import SlicingStream, read_exact
 from archivey.internal.streams.streamtools.base import DelegatingStream
 from archivey.internal.streams.streamtools.binaryio import (
@@ -864,6 +865,8 @@ class _DecodedPastSizeCheck(DelegatingStream):
     its last byte must not be added to :data:`_CODEC_LABELS` without revisiting this.
     """
 
+    forwards_resume_offset = True
+
     def __init__(self, inner: BinaryIO, *, size: int, label: str) -> None:
         super().__init__(inner)
         self._size = size
@@ -986,9 +989,6 @@ class _DecodedPastSizeCheck(DelegatingStream):
         self._checked = False
         self._held = b""
         self._verdict = None
-
-    def nearest_resume_offset(self, target: int) -> int | None:
-        return ask_resume_offset(self._inner, target)
 
 
 def _execute_stage(
@@ -1227,6 +1227,56 @@ def is_plain_lzma2(folder: SevenZipFolder) -> bool:
     )
 
 
+#: How much longer than its content the LZMA2 data of a member that
+#: :func:`decode_whole` decodes may be. LZMA2 adds 3 bytes to each 64 KiB it stores.
+LZMA2_GROWTH = 1024
+
+
+def decode_whole(
+    folder: SevenZipFolder, packed: bytes, *, config: StreamConfig
+) -> bytes | None:
+    """The output of a folder whose only coder is LZMA2 or Copy, from all of its packed
+    bytes, or ``None`` on any doubt, for :func:`open_folder_pipeline` to decode it.
+
+    Checked as that one checks it: data that ends with its end marker and at the end of
+    ``packed``, and the declared size. A dictionary over ``max_decoder_memory`` is a
+    doubt too, so the refusal is the ordinary one's.
+    """
+    (coder,) = folder.coders
+    size = folder_unpack_size(folder)
+    if lookup(coder.method) is METHOD_COPY:
+        data = packed
+    else:
+        try:
+            lzma_filter = _lzma_filter(coder)
+        except ArchiveyError:
+            return None
+        dictionary = lzma_filter.get("dict_size")
+        what = f"{LZMA_DICTIONARY_FILTERS[lzma.FILTER_LZMA2]} dictionary size"
+        cap = config.decoder_limits.max_decoder_memory
+        if dictionary is None or (cap is not None and dictionary > cap):
+            return None
+        if config.usage is not None:
+            config.usage.note_decoder_memory(dictionary, what)
+        decoder = config.natives.lzma_decompressor(
+            format=lzma.FORMAT_RAW, filters=[lzma_filter]
+        )
+        try:
+            data = decoder.decompress(packed, size + 1)
+        except lzma.LZMAError:
+            return None
+        if not decoder.eof or decoder.unused_data:
+            return None
+    return data if len(data) == size else None
+
+
+def plain_lzma2_filters(folder: SevenZipFolder) -> list[dict]:
+    """liblzma's filter chain for an :func:`is_plain_lzma2` folder: LZMA2 alone."""
+    (stage,) = plan_folder(folder).stages
+    assert isinstance(stage, _LzmaChainStage)
+    return stage.filters
+
+
 def _declared_decoder_memory(chain: _Chain, sources: Sequence[BinaryIO]) -> list[int]:
     """The decoder memory each decoder of a chain declares, over every BCJ2 branch.
 
@@ -1269,6 +1319,24 @@ def _declared_decoder_memory(chain: _Chain, sources: Sequence[BinaryIO]) -> list
             except ValueError:
                 declared.append(0)
     return declared
+
+
+def folder_decoder_memory(folder: SevenZipFolder) -> int | None:
+    """What the decoders of ``folder`` count for in ``max_decoder_memory`` together.
+    ``None`` when the coder properties do not say: a zstd window is in the data."""
+
+    def reads_zstd(chain: _Chain) -> bool:
+        return any(
+            isinstance(stage, _CodecStage) and stage.codec is Codec.ZSTD
+            for stage in chain.stages
+        ) or (
+            isinstance(chain.source, _Bcj2Stage)
+            and any(reads_zstd(branch) for branch in chain.source.branches)
+        )
+
+    plan = plan_folder(folder)
+    # Only a zstd stage reads a source.
+    return None if reads_zstd(plan) else sum(_declared_decoder_memory(plan, ()))
 
 
 def _zstd_first_frame_window(source: BinaryIO) -> int | None:

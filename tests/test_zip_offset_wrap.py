@@ -3,8 +3,7 @@
 Such a writer stores every offset modulo 2³², the end record's directory offset too.
 The archives here are laid out past 4 GiB without 4 GiB of storage: a sparse,
 seekable stream holds the headers and short members at their real offsets and reads
-zeros everywhere else, and the large members are stored zeros. Nothing reads them
-except the two pipe tests, which stream past them.
+zeros everywhere else, and the large members are stored zeros. Nothing reads them.
 """
 
 from __future__ import annotations
@@ -19,21 +18,17 @@ import pytest
 
 from archivey import open_archive
 from archivey.config import ArchiveyConfig, DecoderLimits
-from archivey.diagnostics import (
-    DiagnosticCode,
-    DiagnosticPolicy,
-    OffsetWrapContext,
-    SizeWrapContext,
-)
+from archivey.diagnostics import DiagnosticCode, DiagnosticPolicy
 from archivey.exceptions import CorruptionError, TruncatedError
 from archivey.internal.backends.zip.parser import (
     CentralDirectoryWalk,
     ReadAt,
-    find_end_record,
     local_header_at,
 )
+from archivey.internal.diagnostic_contexts import OffsetWrapContext, SizeWrapContext
 from archivey.types import ArchiveFormat
 from tests.streams_util import open_mode
+from tests.zip_descriptors import find_end_record
 
 _WRAP = 1 << 32
 _DOS_TIME, _DOS_DATE = 0x6000, 0x5A21
@@ -94,16 +89,6 @@ class _Sparse(io.RawIOBase):
         return n
 
 
-class _ForwardOnly(_Sparse):
-    """The same bytes, read forward only, as from a pipe."""
-
-    def seekable(self) -> bool:
-        return False
-
-    def seek(self, offset: int, whence: int = io.SEEK_SET, /) -> int:
-        raise io.UnsupportedOperation("seek")
-
-
 @dataclass(frozen=True)
 class _Layout:
     segments: list[tuple[int, bytes]]
@@ -122,8 +107,7 @@ def _layout(
     """A stored ZIP of ``members`` with every stored offset taken modulo 2³².
 
     Every short member has a data descriptor (bit 3) and a large one has its sizes in
-    the local header, as in the real archive: a pipe then skips the large member's
-    data instead of searching it for a descriptor.
+    the local header, as in the real archive.
 
     ``central_names`` renames entries in the central directory only, so the local
     header at an offset names another member. ``central_extras`` gives entries an
@@ -320,20 +304,6 @@ def test_a_header_with_another_name_keeps_the_stored_offset() -> None:
         assert [c.member_name for c in _wraps(reader)] == ["c.txt", ""]
 
 
-def test_a_header_with_another_name_fails_a_pipe_at_the_directory() -> None:
-    # The pass met b.txt's local header, but no directory entry points at it, and the
-    # entry renamed x.txt points at no local header: the pass fails at the directory,
-    # as it does for any entry without a local header.
-    layout = _layout(_PAST_4_GIB, central_names={"b.txt": "x.txt"})
-    source = _ForwardOnly(layout.segments, layout.size)
-    with open_archive(source, format=ArchiveFormat.ZIP, pipe=True) as reader:
-        with pytest.raises(CorruptionError, match="held no local header"):
-            for _member, _stream in reader.stream_members():
-                pass
-        codes = [d.code for d in reader.diagnostics.retained]
-    assert DiagnosticCode.ARCHIVE_UNLISTED_DATA in codes
-
-
 def test_members_after_one_over_4_gib_keep_their_stored_offsets() -> None:
     # The large member's sizes are stored modulo 2³² too, so its end falls 2³² short
     # and the offset after it is not below it: out of scope, and the member after it
@@ -388,26 +358,6 @@ def _small_reversed() -> bytes:
     size = (len(data) - 22 - cd) // 2
     first, second = data[cd : cd + size], data[cd + size : cd + 2 * size]
     return data[:cd] + second + first + data[cd + 2 * size :]
-
-
-def test_a_pipe_corrects_the_same_offsets() -> None:
-    # The pass streams past the 4 GiB member, so this test reads 4 GiB of zeros.
-    layout = _layout(_PAST_4_GIB)
-    source = _ForwardOnly(layout.segments, layout.size)
-    with open_archive(source, format=ArchiveFormat.ZIP, pipe=True) as reader:
-        names = [
-            (member.name, None if stream is None else stream.read())
-            for member, stream in reader.stream_members()
-            if member.name != "big.bin" or stream is None
-        ]
-        wraps = _wraps(reader)
-    assert ("b.txt", b"bee " * 8) in names
-    assert ("c.txt", b"sea " * 5) in names
-    assert [(c.record, c.member_name) for c in wraps] == [
-        ("local_header", "b.txt"),
-        ("local_header", "c.txt"),
-        ("central_directory", ""),
-    ]
 
 
 # -- members over 4 GiB in a macOS Archive Utility ZIP ---------------------------------
@@ -687,7 +637,6 @@ def test_a_mac_member_size_is_unknown_until_a_read_counts_it() -> None:
     with _open(layout, config=config) as reader:
         listed, after = reader.members()
         assert listed.size is None
-        assert listed.member_state_final is False
         assert listed.extra["size_mod_2_32"] == 100
         assert listed.compressed_size == len(stream)
         (wrap,) = _size_wraps(reader)
@@ -699,7 +648,6 @@ def test_a_mac_member_size_is_unknown_until_a_read_counts_it() -> None:
         with reader.open(listed) as data:
             assert _count(data) == _HUGE_ZEROS_SIZE
         assert listed.size == _HUGE_ZEROS_SIZE
-        assert listed.member_state_final is True
         # The key says what the archive stored; it stays once the size is known.
         assert listed.extra["size_mod_2_32"] == 100
         assert reader.read(after) == b"bee"
@@ -720,15 +668,13 @@ def _padded_mac_member(
     )
 
 
-def test_an_unknown_mac_size_is_not_final_until_a_read_fills_it() -> None:
+def test_an_unknown_mac_size_is_filled_in_by_a_read() -> None:
     data = bytes(range(100))
     with _open(_mac_layout([("small.bin", _padded_mac_member(data))])) as reader:
         (listed,) = reader.members()
         assert listed.size is None
-        assert listed.member_state_final is False
         assert reader.read(listed) == data
         assert listed.size == len(data)
-        assert listed.member_state_final is True
 
 
 def test_a_read_of_a_copy_fills_the_listed_member() -> None:
@@ -738,19 +684,8 @@ def test_a_read_of_a_copy_fills_the_listed_member() -> None:
         copy = listed.replace(name="renamed.bin")
         assert reader.read(copy) == data
         assert copy.size is None
-        assert (listed.size, listed.member_state_final) == (len(data), True)
+        assert listed.size == len(data)
         assert reader.get("small.bin").size == len(data)
-
-
-def test_an_unknown_mac_size_stays_provisional_after_the_reader_closes() -> None:
-    # Closing the reader stops any read that would count the size; it counts nothing.
-    # (Was: final once the reader closed.)
-    data = bytes(range(100))
-    with _open(_mac_layout([("small.bin", _padded_mac_member(data))])) as reader:
-        (listed,) = reader.members()
-        assert listed.member_state_final is False
-    assert listed.size is None
-    assert listed.member_state_final is False
 
 
 def test_a_length_the_stored_size_rules_out_is_refused() -> None:
@@ -776,109 +711,16 @@ def test_a_crc_mismatch_leaves_the_size_unknown() -> None:
         assert listed.size is None
 
 
-def test_a_pipe_reads_a_mac_stored_member_over_4_gib() -> None:
-    # The pass streams past the 4.5 GiB member, searching it for its descriptor.
-    huge = _HUGE_STORED
-    layout = _mac_layout([("a.txt", b"ay"), ("huge.bin", huge), ("c.txt", b"sea")])
-    source = _ForwardOnly(layout.segments, layout.size)
-    with open_archive(source, format=ArchiveFormat.ZIP, pipe=True) as reader:
-        got = [
-            (member, None if member.name == "huge.bin" else stream.read())
-            for member, stream in reader.stream_members()
-        ]
-        sizes = _size_wraps(reader)
-    assert [(m.name, data) for m, data in got] == [
-        ("a.txt", b"ay"),
-        ("huge.bin", None),
-        ("c.txt", b"sea"),
-    ]
-    assert (got[1][0].size, got[1][0].compressed_size) == (huge.size, huge.size)
-    assert [(c.member_name, c.size) for c in sizes] == [("huge.bin", huge.size)]
-
-
-def test_a_pipe_keeps_the_size_it_counted() -> None:
-    # The directory leaves the size unknown; the pass decoded the member to its end
-    # with a matching CRC-32, so the member keeps the count, as a file read fills it in.
-    data = bytes(100)
-    layout = _mac_layout([("p.bin", _padded_mac_member(data))])
-    source = _ForwardOnly(layout.segments, layout.size)
-    with open_archive(source, format=ArchiveFormat.ZIP, pipe=True) as reader:
-        ((member, read),) = [
-            (member, stream.read()) for member, stream in reader.stream_members()
-        ]
-        # The pass is over and filled the size: nothing changes it now.
-        assert member.size == 100
-        assert member.member_state_final is True
-    assert read == data
-    assert member.extra["size_mod_2_32"] == 100
-
-
-@pytest.mark.parametrize("forward_only", [True, False])
-def test_a_finished_pass_settles_only_a_size_it_counted(forward_only: bool) -> None:
+def test_a_finished_pass_fills_in_only_a_size_it_counted() -> None:
     # The caller never read the member, and a streaming reader cannot read it again,
-    # which counts no size: from a file the member stays provisional. From a pipe the
-    # pass decodes it anyway and keeps the size it counted, which settles it.
+    # which counts no size.
     layout = _mac_layout([("p.bin", _padded_mac_member(bytes(100)))])
-    source = (
-        _ForwardOnly(layout.segments, layout.size)
-        if forward_only
-        else _Sparse(layout.segments, layout.size)
-    )
+    source = _Sparse(layout.segments, layout.size)
     with open_archive(
         source, format=ArchiveFormat.ZIP, **open_mode(source, streaming=True)
     ) as reader:
         members = [member for member, _ in reader.stream_members()]
-        assert [m.size for m in members] == [100 if forward_only else None]
-        assert members[0].member_state_final is forward_only
-
-
-def test_a_pass_counts_no_size_past_the_target_cap_it_left_unknown() -> None:
-    # Data past the symlink target cap that nobody read is decoded only that far,
-    # so the pass counts no size, and the member lists with ``None`` as from a file,
-    # and stays provisional: nothing established the size.
-    layout = _mac_layout([("p.bin", _padded_mac_member(bytes(5000)))])
-    source = _ForwardOnly(layout.segments, layout.size)
-    with open_archive(source, format=ArchiveFormat.ZIP, pipe=True) as reader:
-        members = [member for member, _ in reader.stream_members()]
         assert [m.size for m in members] == [None]
-        assert members[0].member_state_final is False
-
-
-def test_a_pipe_descriptor_may_hold_the_full_size_of_a_marked_entry() -> None:
-    # A pass that decoded a deflated member past 4 GiB carries the size it counted;
-    # a marked entry stores it modulo 2³². Without the fingerprint it contradicts.
-    from archivey.internal.backends.zip.forward_reader import _contradicts
-    from archivey.internal.backends.zip.local_walk import DataDescriptor
-    from archivey.internal.backends.zip.parser import CentralEntry
-
-    def descriptor(size: int) -> DataDescriptor:
-        return DataDescriptor(7, 50, size, length=16, measured=50)
-
-    def entry(extra: bytes) -> CentralEntry:
-        return CentralEntry(
-            index=0,
-            version_made_by=_MADE_BY,
-            version_needed=20,
-            flags=_BIT3,
-            method=8,
-            dos_time=0,
-            dos_date=0,
-            crc=7,
-            compressed_size=50,
-            file_size=100,
-            header_offset=0,
-            disk_start=0,
-            internal_attr=0,
-            external_attr=0,
-            name=b"a",
-            extra=extra,
-            comment=b"",
-        )
-
-    counted = descriptor((1 << 32) + 100)
-    assert not _contradicts(counted, entry(_UX_CENTRAL))
-    assert _contradicts(counted, entry(b""))
-    assert _contradicts(descriptor((1 << 32) + 101), entry(_UX_CENTRAL))
 
 
 def _name_at(read_at: ReadAt, offset: int) -> bytes | None:
@@ -886,22 +728,13 @@ def _name_at(read_at: ReadAt, offset: int) -> bytes | None:
     return None if found is None else found[0]
 
 
-@pytest.mark.parametrize("forward_only", [True, False])
-def test_a_failed_pass_leaves_a_size_it_left_unknown_provisional(
-    forward_only: bool,
-) -> None:
-    # A listing limit fails the pass after it yielded the member; the pass cannot be
-    # walked again, so nothing can fill the size, and the member stays provisional.
-    # (Was: final, since nothing could change it.)
+def test_a_failed_pass_leaves_an_unread_size_unknown() -> None:
+    # A listing limit fails the pass after it yielded the member.
     from archivey.config import ListingLimits
     from archivey.exceptions import ResourceLimitError
 
     layout = _mac_layout([("p.bin", _padded_mac_member(bytes(100))), ("n" * 400, b"x")])
-    source = (
-        _ForwardOnly(layout.segments, layout.size)
-        if forward_only
-        else _Sparse(layout.segments, layout.size)
-    )
+    source = _Sparse(layout.segments, layout.size)
     config = ArchiveyConfig(listing_limits=ListingLimits(max_metadata_bytes=300))
     held = []
     with open_archive(
@@ -913,5 +746,4 @@ def test_a_failed_pass_leaves_a_size_it_left_unknown_provisional(
         with pytest.raises(ResourceLimitError):
             for member, _ in reader.stream_members():
                 held.append(member)
-        assert [m.name for m in held] == ["p.bin"]
-        assert held[0].member_state_final is False
+        assert [(m.name, m.size) for m in held] == [("p.bin", None)]

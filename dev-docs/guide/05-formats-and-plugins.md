@@ -4,7 +4,7 @@
 TAR, 7z, RAR, the single compressed file, the directory reader) subclasses
 `BaseArchiveReader` directly and can use every internal feature: volumes, self-extractor
 stubs, accelerators, hand-tuned fast paths. The **`archivey.formats` tier** (ISO,
-SquashFS, CAB, XAR, macOS packages, DMG, LHA, ARJ, CPIO, ar, RPM, deb, makeself) is
+SquashFS, CAB, XAR, macOS packages, DMG, LHA, ARJ, Zoo, CPIO, ar, RPM, deb, makeself) is
 written against the small public interface an outside plugin would use: a *handler* that
 declares the format and a *reader* that yields members and bytes. One adapter class
 turns such a reader into a full `BaseArchiveReader`, so names, limits, links, passwords,
@@ -52,7 +52,7 @@ are the formats that need something the public interface does not offer:
 
 | Format | What it needs from the internal tier |
 | --- | --- |
-| ZIP | Two readers (index-first from a file, front-to-back from a pipe), passwords with a shared confirmation ladder, ZipCrypto and WinZip AES, self-extractor stubs, 7-Zip split volumes, a hand-tuned listing fast path |
+| ZIP | A walk over the local headers beside the index, for damaged archives, passwords with a shared confirmation ladder, ZipCrypto and WinZip AES, self-extractor stubs, 7-Zip split volumes, a hand-tuned listing fast path |
 | TAR | Its own walk over every compression stream, reading data through the walk, sparse files, the accelerator and its seek points |
 | 7z | Solid folders and their coder graphs, encrypted headers, AES key derivation with a cost limit, multi-volume sets, stubs |
 | RAR | An external program for data, spooling, synthetic archives, multi-volume sets with gaps, file copies inside solid archives |
@@ -74,7 +74,7 @@ There are two reader shapes, because archive formats come in two shapes:
 | | `IndexedReader` | `SequentialReader` |
 | --- | --- | --- |
 | Layout | An index somewhere (often at the end) says where each member is | Header, data, header, data, … from start to end |
-| Examples | ISO, SquashFS, CAB, XAR, DMG, LHA, ARJ | CPIO, ar, RPM, deb, makeself |
+| Examples | ISO, SquashFS, CAB, XAR, DMG, LHA, ARJ, Zoo | CPIO, ar, RPM, deb, makeself |
 | Source | Always seekable (`ReaderSource`, with `view()`, `read_at()`) | A forward-only `ForwardStream`, so a pipe works |
 | Methods | `iter_members()` yields `MemberRecord(member, locator)`; `open_member(member, locator)` returns `MemberData` | `walk(stream)` yields `MemberSpan(member, data_length)`, or a span with `data`, a stream of decoded bytes |
 | Who reads member data | The reader opens a stream from its locator | **archivey**: the span says "the next N bytes are the data", and archivey reads or skips them |
@@ -204,7 +204,7 @@ by name. archivey's own packages are found the same way
 
 A plugin's format is a name like any other: `ContainerFormat` and `StreamFormat` are
 open string types with a constant for each name archivey ships, and
-`ArchiveFormat("zoo")` is a plugin's. Building a name checks its spelling only;
+`ArchiveFormat("ace")` is a plugin's. Building a name checks its spelling only;
 `open_archive` and the other calls refuse one no format goes by.
 `FormatInfo.provider` names the package that ships a format's code: `"archivey"`, or the
 `provider=` its registration gave.

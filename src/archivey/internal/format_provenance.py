@@ -18,8 +18,9 @@ backend uses it: adding a parameter would touch every backend for a fact none of
 reads.
 
 :func:`stamp_error_context` is the stamp itself: the reader applies it to every error
-it raises, and ``open_archive`` to an error a backend raises while its reader is built,
-before any reader exists to stamp it.
+it raises, ``open_archive`` to an error a backend raises while its reader is built,
+before any reader exists to stamp it, and ``open_stream`` to every error of the stream
+it returns, which has no reader.
 """
 
 from __future__ import annotations
@@ -29,7 +30,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Literal, NamedTuple
 
-from archivey.diagnostics import DiagnosticCode, UnconfirmedFormatContext
+from archivey.diagnostics import DiagnosticCode
 from archivey.exceptions import (
     ArchiveyError,
     CorruptionError,
@@ -37,6 +38,7 @@ from archivey.exceptions import (
     ResourceUnavailableError,
     _set_message,
 )
+from archivey.internal.diagnostic_contexts import UnconfirmedFormatContext
 from archivey.internal.streams.callers_source import from_source_callback
 
 if TYPE_CHECKING:

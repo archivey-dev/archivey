@@ -17,6 +17,7 @@ from archivey.exceptions import (
     UnsupportedFeatureError,
 )
 from archivey.internal.writing.names import checked_name
+from archivey.internal.writing.writer import CHUNK
 from archivey.terminal import quoted
 from archivey.types import MemberType
 
@@ -196,7 +197,7 @@ class Transfer:
                 raise UnsupportedFeatureError(
                     f"{quoted(member.name)} is a hard link to "
                     f"{quoted(member.link_target or '')}, whose data {gone}. Open the "
-                    f"source without streaming=True to write a copy.",
+                    f"source from a file, without streaming=True, to write a copy.",
                     member_name=member.name,
                 )
             member = member.replace(type=MemberType.FILE, link_target=None)
@@ -206,7 +207,8 @@ class Transfer:
             if member.is_link and member.link_target is None:
                 raise UnsupportedFeatureError(
                     f"The target of the link {quoted(member.name)} is not known in one "
-                    f"forward pass. Open the source without streaming=True.",
+                    f"forward pass. Open the source from a file, without "
+                    f"streaming=True.",
                     member_name=member.name,
                 )
             self._add(member, iter(()), 0)
@@ -243,6 +245,9 @@ class Transfer:
             level=None,
             call=self._call,
             names_from_archive=self._names_from_archive,
+            # One piece is not enough to pass over a damaged member: a stream returns
+            # the bytes before the damage first, and raises on the next read.
+            read_ahead=CHUNK,
             # A file on disk changed, or the archive says something wrong.
             size_error=CorruptionError if self._names_from_archive else OSError,
         )

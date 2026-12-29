@@ -31,7 +31,7 @@ from archivey import (
 )
 from archivey.config import ArchiveyConfig, ListingLimits
 from archivey.cost import AccessCost, ListingCost, StreamCapability
-from archivey.diagnostics import ArchiveEofContext, DiagnosticPolicy
+from archivey.diagnostics import DiagnosticPolicy
 from archivey.exceptions import (
     CorruptionError,
     DiagnosticRaisedError,
@@ -40,6 +40,7 @@ from archivey.exceptions import (
     TruncatedError,
     UnsupportedFeatureError,
 )
+from archivey.formats import ArchiveEofContext
 from archivey.internal.format_adapter import IndexedReaderAdapter
 from archivey.internal.source import ArchiveSource
 from archivey.internal.streams.streamtools import (
@@ -2360,6 +2361,20 @@ def test_a_damaged_zisofs_block_is_corruption() -> None:
         raises_corruption_not_truncation(),
     ):
         ar.read("zzz")
+
+
+def test_the_blocks_before_a_damaged_zisofs_block_are_read_first() -> None:
+    """One read that spans the damage returns the bytes before it, as reads of one
+    block each do, and the next read raises."""
+    plain = random.Random(3).randbytes(100_000)
+    data = bytearray(_zisofs_image(plain))
+    stored = _zisofs(plain)
+    at = data.index(stored) + struct.unpack_from("<I", stored, 16 + 4 * 2)[0]
+    data[at : at + 8] = b"\xff" * 8
+    with open_archive(io.BytesIO(bytes(data))) as ar, ar.open("zzz") as stream:
+        assert stream.read(90_000) == plain[: 2 * 32768]
+        with raises_corruption_not_truncation():
+            stream.read(1)
 
 
 @pytest.mark.parametrize(

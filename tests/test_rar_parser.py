@@ -7,6 +7,7 @@ import hmac
 import io
 import struct
 import subprocess
+import sys
 import zlib
 from pathlib import Path
 
@@ -24,17 +25,17 @@ from archivey.internal.backends.rar.crypto import (
     RarKdfCache,
     _HeaderDecryptStream,
     _rar3_key_iv,
+    _rar3_rounds_mutating,
+    _rar3_rounds_plain,
     _rar3_s2k,
     _Rar3Sha1,
     convert_crc_to_mac,
     rar5_data_key,
     rar5_hash_key,
 )
-from archivey.internal.backends.rar.forward import ForwardSource
 from archivey.internal.backends.rar.headers import _Rar3Comment
 from archivey.internal.backends.rar.parser import (
     _settle_rar15_solid,
-    open_forward_walk,
     parse_rar_archive,
     parse_rar_volumes,
 )
@@ -319,6 +320,42 @@ def test_rar3_s2k_matches_the_pinned_rarfile_key_for_a_long_password() -> None:
         bytes.fromhex("548d90a03d1323e2dbb745ea3cb7edd8"),
         bytes.fromhex("6cd51fd9a536aebc2b6749963f02c501"),
     )
+
+
+@pytest.mark.parametrize("size", [8, 24, 63, 64])
+def test_rar3_rounds_agree_for_a_seed_that_is_never_mutated(size: int) -> None:
+    seed = bytes(range(size))
+    assert _rar3_rounds_plain(seed) == _rar3_rounds_mutating(bytearray(seed))
+
+
+def test_rar3_key_takes_the_mutating_rounds_past_one_block() -> None:
+    """A seed of 65 bytes is still not mutated, one of 80 is: both sides of the switch
+    must give the mutating rounds' answer."""
+    for size in (64, 65, 80):
+        seed = bytes(range(size))
+        digest, iv = _rar3_rounds_mutating(bytearray(seed))
+        key, got_iv = _rar3_key_iv(seed[:-8], seed[-8:])
+        assert got_iv == iv
+        assert key == struct.pack("<4L", *struct.unpack(">4L", digest[:16]))
+
+
+def test_rar3_key_derivation_runs_no_python_function_per_round() -> None:
+    """At some call depths CPython maps and unmaps memory for each such call, and one
+    derivation took 1.4 s instead of 0.07."""
+    calls = 0
+
+    def count(frame: object, event: str, arg: object) -> None:
+        nonlocal calls
+        calls += event == "call"
+
+    before = sys.getprofile()
+    sys.setprofile(count)
+    try:
+        _rar3_key_iv("password".encode("utf-16le"), bytes(8))
+    finally:
+        sys.setprofile(before)
+    # 2**18 rounds. PyPy's hashlib is Python code, so each batch makes a few calls there.
+    assert calls < 1000
 
 
 _TINYVOL_HP = [f"tinyvol_hp.part{n}.rar" for n in range(1, 5)]
@@ -1344,25 +1381,14 @@ def test_a_header_encrypted_rar4_archive_shows_its_compressed_comment() -> None:
 
 @requires("cryptography")
 @pytest.mark.parametrize("low16", [False, True], ids=["utf-16", "low-16-bits"])
-@pytest.mark.parametrize("pipe", [False, True], ids=["file", "pipe"])
 def test_encrypted_rar4_headers_open_with_either_form_of_an_emoji_password(
-    low16: bool, pipe: bool
+    low16: bool,
 ) -> None:
     """``rar`` for Linux hashes the low 16 bits of a character above U+FFFF; a program
     with 16-bit characters hashes its two UTF-16 units."""
     password = "\U0001f600pw"
     member = _rar3_stored_file(b"a.txt", b"hello", flags=0x8000)
     data = _hp_rar4(password, (member, b"hello"), low16=low16)
-    if pipe:
-        _, walk = open_forward_walk(
-            ForwardSource(io.BytesIO(data)),
-            password=password,
-            kdf_cache=RarKdfCache(),
-            max_members=None,
-            max_metadata_bytes=None,
-        )
-        assert [found.member.filename for found in walk.walk()] == ["a.txt"]
-        return
     with open_archive(io.BytesIO(data), password=["other", password]) as archive:
         assert [m.name for m in archive.members()] == ["a.txt"]
         assert archive.read("a.txt") == b"hello"

@@ -104,8 +104,6 @@ def _model(params: CodecParams, config: StreamConfig) -> _Model:
             usage=config.usage,
         )
         return _Model(8, params.ppmd_order, params.ppmd_mem_size)
-    if params.input_runs_on:
-        raise ValueError("input_runs_on needs PPMd8: PPMd7 has no end mark")
     order, mem_size = parse_ppmd_var_h_properties(params.properties)
     check_decoder_memory(
         mem_size,
@@ -243,7 +241,6 @@ class PpmdCodec(StreamCodec):
             max_held_input=config.decoder_limits.max_ppmd_held_input,
             collector=config.collector,
             refuse_input_after_end=config.refuse_input_after_end,
-            input_runs_on=params.input_runs_on,
             isolation=config.process_isolation,
         )
 

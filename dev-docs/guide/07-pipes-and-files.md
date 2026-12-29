@@ -34,10 +34,9 @@ that (ADR [0004](../decisions/0004-streaming-bool-not-intent-enum.md)).
 `open_pipe(source)` reads the source once, front to back, as a pipe is
 read, whatever the object can do, with the rules of `streaming=True`. Nothing else reads
 a source that cannot seek: `open_archive()` raises `StreamNotSeekableError` at open for
-one, in both of its modes. Reading a pipe differs from a
-one-pass read of a file for some formats (a ZIP's modes and symlinks arrive with its
-index at the end), so the caller chooses it rather than getting it because the object
-they passed happened not to seek. A seekable source with `open_pipe()` is wrapped as a
+one, in both of its modes. A pipe can be read once, and only in some formats, so the
+caller chooses it rather than getting it because the object they passed happened not to
+seek. A seekable source with `open_pipe()` is wrapped as a
 forward-only view before anything measures it (`PipeView`,
 `ArchiveSource.read_as_pipe`), so the same call gives the same result on a pipe and on a
 file carrying the same bytes and name, and nothing seeks the caller's object.
@@ -45,12 +44,9 @@ file carrying the same bytes and name, and nothing seeks the caller's object.
 Until 0.7 this was the flag `open_archive(pipe=True)`. The maintainer moved it to a
 function of its own on 2026-12-22, when asked whether archivey should copy a pipe to
 disk for the formats that need to seek. The function takes only the arguments one
-forward read can use, and its docstring can open with how a pipe's members differ. An
-option to copy the pipe first could go there later; the maintainer ranked it less
-important, so archivey does not copy a whole pipe to make it seekable. (A RAR's data
-does pass through temporary volumes, one on disk at a time, within `SpoolLimits`:
-[below](#rar-an-external-program-that-wants-a-file).) The flag still works in 0.8 with a
-`DeprecationWarning` (DR-12a) and goes in 0.9.0.
+forward read can use. An option to copy the pipe first could go there later; the
+maintainer ranked it less important, so nothing copies a pipe today. The flag still
+works in 0.8 with a `DeprecationWarning` (DR-12a) and goes in 0.9.0.
 
 ### `seekable_members` and `concurrent_operations` (ADR 0003)
 
@@ -79,7 +75,7 @@ cannot fan out.
 ### No silent buffering (ADR 0010)
 
 `open_archive()` refuses a pipe at open. `open_pipe()` refuses a format that needs to
-seek. Archivey does not quietly copy the pipe to memory or a temp file "to make ZIP
+seek. Archivey does not quietly copy the pipe to memory or a temp file "to make 7z
 work". That copy has no bound, and a caller who thought they were streaming would never
 see it. The error says what to do: open with `open_pipe()`, or buffer it yourself (ADR
 [0010](../decisions/0010-no-silent-buffer-nonseekable.md)). The one place archivey does
@@ -96,9 +92,9 @@ the `ReadBackend`; `non_seekable_reason` on an indexed handler):
 | TAR, `.tar.gz` and every compressed TAR | Yes | Header, data, header, data: made for tapes |
 | CPIO, ar, RPM, deb | Yes | The same shape (sequential readers) |
 | Single compressed file (`.gz`, `.xz`, …) | Yes | One stream, decoded forward |
-| ZIP | Yes, with compromises | Each member has a local header in front of it; the index at the end arrives last |
+| ZIP | Yes, with unknown fields raising until the end, and no `extract_all()` | A header is in front of each member, and the rest is in the index at the end ([below](#zip-and-rar)) |
 | 7z | No | Its index is at the end of the file |
-| RAR | Yes, with RARLAB `unrar` 7.00 or later, one volume | Each member has its header in front of it; what arrives is written as RAR volumes for `unrar`, one at a time ([below](#rar-an-external-program-that-wants-a-file)) |
+| RAR | No, since 0.8.0 | Archivey reads its headers first and then goes back for the data, and `unrar` reads only files |
 | ISO, SquashFS, CAB, XAR | No | Their directories point at data anywhere in the file |
 
 For the "No" rows, `open_archive` refuses *before* checking optional packages, with a
@@ -123,45 +119,26 @@ The compromises:
 - **The size is unknown**, so checks that use it (the archive-wide ratio limit, the "is
   this ISO big enough" gate) fall back or wait.
 
-## ZIP from a pipe
+## ZIP and RAR
 
-A ZIP is laid out like this:
+Both have a header in front of each member, so both can be read front to back.
 
-```
-[ local header · data · data descriptor? ] × n      member by member
-[ central directory ] [ end record ]                 after the last member
-```
+- **ZIP.** The header in front of a member has no permissions and does not say that the
+  member is a symlink, and the index at the end can rename a member or leave it out.
+  Until 0.8.0 archivey gave each member a guess (a file, no mode) and corrected it at
+  the end, which took a staging step in extraction and a list of cases where a pipe and
+  a file differ, and let a loop save a link's target as a file's content. Now the fields
+  the index decides raise in the loop, `extract_all()` is refused, and an index that
+  contradicts what the loop gave ends the pass with `CorruptionError` (the maintainer,
+  2026-12-27). What stays silent is a loop that uses only names and data, so the user
+  docs say, first of all, to test on a ZIP.
+- **RAR.** Reading one needed `unrar` 7.00, one volume and one password, refused file
+  copies, and gave up the rest of the pass after a member that failed.
 
-From a file, archivey reads the end record and the central directory first
-(`zip/reader.py`). From a pipe it must read front to back (`zip/forward_reader.py` over
-`zip/local_walk.py`), and the central directory, which holds the authoritative metadata,
-arrives **after every member**. The consequences:
-
-- **Members are yielded before they are final.** The local header has the name, sizes and
-  method, but the permissions, the host system, the comment, and the facts that decide the
-  *type* (is this a symlink? a directory?) are only in the central directory. So members
-  are yielded with `member_state_final=False` and updated in place at the end of the pass.
-  A symlink is yielded looking like a file. The `stream_members()` docstring warns: do not
-  act on those fields in a way you cannot take back until the flag is true.
-- **Extraction stages, then places.** `extract_all()` from a pipe writes each member's data
-  into a private staging directory under the destination, and only after the central
-  directory has arrived places the members, in listing order, by rename
-  (`ExtractionCoordinator._stage_then_place`, PR 920). A member that turned out to be a
-  symlink is then created as a symlink, not left as a file.
-- **Sizes can come after the data.** With bit 3 set, the sizes and CRC are in a data
-  descriptor *after* the data. For a compressed member the decoder finds the end. For a
-  STORED member nothing marks the end, so the walk scans for a descriptor whose CRC matches
-  the bytes before it. A directory written that way gets no stream at all.
-- **Passwords.** With several candidate passwords, the pass cannot go back to try another.
-  The first candidate that passes the cheap key check is used, and the CRC or
-  authentication code at the member's end reports a wrong pick. The maintainer chose
-  this (2026-10-14) and recorded it as a choice that may change: spooling the encrypted
-  data to try each candidate is the known alternative.
-- **Damage shows late.** A truncated ZIP from a file fails at open (no end record). From a
-  pipe it fails when the walk reaches the cut, after the members before it were delivered.
-
-With a seekable source, `streaming=True` uses the index-first reader anyway: it reads the
-central directory first, so members are final from the start.
+RAR is refused since 0.8.0 (the maintainer, 2026-12-26). A caller who copies the archive
+to a file first, or passes `allow_temp_copy=True`, gets every feature and none of those
+limits, and the error says to do that (ADR
+[0010](../decisions/0010-no-silent-buffer-nonseekable.md)).
 
 ## TAR, and solid archives in general
 
@@ -204,14 +181,11 @@ parser, so listing needs no program at all.
   the start of its solid stream. Before this, the first read from a stream copied the
   whole archive to disk: 1,350 ms to read a 1.2 KB member of a 200 MiB archive from a
   `BytesIO`, against 7 ms from a path. The copies are bounded by `SpoolLimits.max_bytes`.
-- **A non-seekable source** (a pipe, a socket) is read once by `RarForwardReader`
-  (`rar/forward_reader.py`). The header walk runs as the bytes arrive, each member's
-  header and data go into **rolling volumes** (`rar/rolling.py`) of 16 MiB or half the
-  spool limit, and one `unrar -vp` run decodes the pass, asking for each next volume as
-  it finishes one. Only one volume is on disk at a time. What a pipe cannot do is in
-  [`rar.md`](../formats/rar.md) §2.6.
-- **Seeking** in a member read from a pipe uses `RespawnStream`: a forward seek reads and
-  drops, a backward seek starts `unrar` again from the start.
+- **A large copy** from a stream goes to `unrar` 7.00 or later as **rolling volumes**
+  (`rar/rolling.py`) of 16 MiB or half the spool limit: `unrar -vp` asks for each next
+  volume as it finishes one, so only one is on disk at a time.
+- **Seeking** in a member that `unrar` decodes uses `RespawnStream`: a forward seek
+  reads and drops, a backward seek starts `unrar` again from the start.
 
 ## Seeking inside a member
 
@@ -276,12 +250,10 @@ and bytes read per operation, and a PR that adds a seek to a common path fails i
 | Compromise | Where | Why it is acceptable |
 | --- | --- | --- |
 | A pipe with `streaming=False` is refused | `core.py` | The alternative is an unbounded hidden copy (ADR 0010) |
-| 7z, ISO, SquashFS, CAB, XAR cannot come from a pipe, nor RAR without `unrar` 7.00 | backend declarations | Their layouts need seeks (RAR's `unrar` needs files); the caller can buffer |
+| RAR, 7z, ISO, SquashFS, CAB, XAR cannot come from a pipe | backend declarations | Their layouts need seeks (RAR's `unrar` needs files); the caller can copy the archive first |
 | Member streams do not seek by default | ADR 0003 | Seeking backwards in compressed data can be very costly; opting in is one keyword |
 | One live member stream by default | ADR 0003 | Overlap on a solid archive thrashes the decoder |
 | `stream_members()` streams never seek | ADR 0003 amendment | A pass reads forward; that is its whole point |
-| Members from a ZIP pipe are not final until the end | `zip/forward_reader.py` | The central directory comes last; `member_state_final` says so, extraction waits |
-| Pipe ZIP extraction stages its data | `extraction.py` | Placement needs the central directory's types |
 | `open()` on a solid archive decodes the block again | 7z, RAR, compressed TAR | The caller asked for random access; the diagnostic and the cost receipt say what it costs |
 | Index-based seeks trust the index | threat-model O17 | Checking it would mean decoding everything |
 | A seek that jumps pauses the checksum | DR-4a | The skipped bytes were never decoded |

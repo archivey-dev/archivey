@@ -88,8 +88,8 @@ on:
 # Linux 3.11 [all] and 3.13t with extras run on pull requests to main and on the daily
 # run, not in the queue (so a stacked pull request first meets them in the daily run).
 # Only on the daily run and a dispatch (so before each release): the `test-daily` legs
-# (Linux [all] on 3.12, 3.13 and 3.14, macOS and Windows 3.11, core-only on 3.15 and on
-# the 3.16 prerelease, which is allowed to fail), 3.15t core-only, the distribution unar
+# (Linux [all] on 3.12, 3.13 and 3.14, macOS and Windows 3.11 to 3.14, core-only on 3.15 and
+# on the 3.16 prerelease, which is allowed to fail), 3.15t core-only, the distribution unar
 # packages, PyPy's core-only suite, the newest dependency releases (`test-newest`), the
 # minimum versions whatever changed, and the link parity soak (`link-parity-soak`). The
 # Atheris fuzz runs nightly in atheris-fuzz.yml, not here. The split exists because the
@@ -654,12 +654,10 @@ jobs:
     needs: scope
     if: ${{ !cancelled() && (github.event_name != 'pull_request' || (needs.scope.outputs.full != 'false' && github.event.pull_request.base.ref == 'main')) }}
     runs-on: ${{ github.event_name == 'merge_group' && matrix.os == 'ubuntu-latest' && 'ubuntu-26.04' || matrix.os }}
-    # 45 for Windows: between 2026-12-14 and 24 its 3.15 leg took 25 minutes (median of
-    # 122 passing runs) and up to 29.9, and on 2026-12-24 a 30-minute limit cut one off
-    # after its main test step had passed in 28. The runners differ that much: about the
-    # same tests took 16 minutes there on the same day. A merge group usually
-    # waits longer for the macOS leg in `test-queue` (36 minutes, median).
-    timeout-minutes: ${{ matrix.os == 'windows-latest' && 45 || 30 }}
+    # 55 for Windows: its 3.15 leg took 34 to 40 minutes in the daily and dispatched runs
+    # of 2026-12-26 to 28, up from 25 (median) in the two weeks before. The runners differ
+    # that much: about the same tests took 16 minutes there on 2026-12-24.
+    timeout-minutes: ${{ matrix.os == 'windows-latest' && 55 || 30 }}
     env: *test-env
     strategy:
       fail-fast: false
@@ -714,7 +712,7 @@ jobs:
       matrix:
         include:
           # macOS on the max Python (cross-platform path/symlink/junction surface; `test-main`
-          # has Windows on the max, `test-daily` both on the min).
+          # has Windows on the max, `test-daily` both on the rest).
           # On Intel: on 2026-12-22 GitHub was short of Apple silicon (macos-latest)
           # runners. 10 of the queue's 25 runs of this leg got none ("The job was not
           # acquired by Runner of type hosted"). That held a group up for as long as 90
@@ -788,7 +786,8 @@ jobs:
           - { os: ubuntu-latest, python-version: "3.15", install: all-newest }
     steps: *test-steps
 
-  # Linux [all] on the Pythons between min and max, macOS and Windows on the min, and
+  # Linux [all] on the Pythons between min and max, macOS and Windows on every one but
+  # the max, so the docs can say that every supported Python is tested on all three; and
   # core-only on the max and on the next Python's prerelease, on the daily run and a
   # dispatched run only (so before each release too: the release gates dispatch this
   # workflow). The min and max legs bracket the middle Pythons, and macOS 3.15 and Windows
@@ -802,10 +801,10 @@ jobs:
     name: ${{ matrix.os }} / py${{ matrix.python-version }} / ${{ matrix.install }}
     if: ${{ github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' }}
     runs-on: ${{ matrix.os }}
-    # macOS: see `test-queue`. Windows and Linux had grown close to their old limits in
-    # the daily runs of 2026-12-20 to 22: Windows 3.11 took 21 to 29m36s of 30 minutes,
-    # and Linux up to 18m55s of 20.
-    timeout-minutes: ${{ matrix.os == 'windows-latest' && 40 || matrix.os == 'macos-latest' && 35 || 30 }}
+    # macOS: see `test-queue`. Linux had grown to 18m55s of its old 20 minutes by
+    # 2026-12-22. 55 for Windows: from 2026-12-26 to 28 its legs took 25 to 39 minutes,
+    # and a 40-minute limit cut one off after its main test step had passed.
+    timeout-minutes: ${{ matrix.os == 'windows-latest' && 55 || matrix.os == 'macos-latest' && 35 || 30 }}
     # Prerelease legs (matrix.prerelease) report but cannot fail the run: a CPython
     # release candidate, or a dependency with no wheel for it yet, is not a regression.
     # A row without the key compares null to true, which GitHub evaluates as false, so
@@ -820,7 +819,13 @@ jobs:
           - { os: ubuntu-latest, python-version: "3.13", install: all }
           - { os: ubuntu-latest, python-version: "3.14", install: all }
           - { os: macos-latest, python-version: "3.11", install: all }
+          - { os: macos-latest, python-version: "3.12", install: all }
+          - { os: macos-latest, python-version: "3.13", install: all }
+          - { os: macos-latest, python-version: "3.14", install: all }
           - { os: windows-latest, python-version: "3.11", install: all }
+          - { os: windows-latest, python-version: "3.12", install: all }
+          - { os: windows-latest, python-version: "3.13", install: all }
+          - { os: windows-latest, python-version: "3.14", install: all }
           # Zero-dep core on the max Python (`test-main` has the min; the core path barely
           # varies across point releases, so min/max is enough).
           - { os: ubuntu-latest, python-version: "3.15", install: core-only }

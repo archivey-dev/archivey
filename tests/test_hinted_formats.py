@@ -50,23 +50,23 @@ from archivey.internal.format_table import HandlerEntry
 from archivey.internal.registry import get_registry
 from archivey.types import FormatSupport, TrailerSignature
 from tests.moved_formats import OUR_PROVIDERS
-from tests.plugin_packages import ZOO_MAGIC, ZOO_MANIFEST, install, zoo_package
+from tests.plugin_packages import ACE_MAGIC, ACE_MANIFEST, ace_package, install
 from tests.streams_util import SourceStop, StoppingSource
 from tests.test_codec_api import ToyHandler, toy_compress
 
-ZOO = ArchiveFormat("zoo")
-ZOO_GZ = ArchiveFormat("zoo", StreamFormat.GZIP)
-DATA = ZOO_MAGIC + b"hello"
-OWNER = "archivey-zoo"
-HINT = HandlerEntry(OWNER, ZOO, extensions=(".zoo",), magic=((0, ZOO_MAGIC),))
+ACE = ArchiveFormat("ace")
+ACE_GZ = ArchiveFormat("ace", StreamFormat.GZIP)
+DATA = ACE_MAGIC + b"hello"
+OWNER = "archivey-ace"
+HINT = HandlerEntry(OWNER, ACE, extensions=(".ace",), magic=((0, ACE_MAGIC),))
 SEQUENTIAL = HandlerEntry(
-    OWNER, ZOO, extensions=(".zoo",), magic=((0, ZOO_MAGIC),), sequential=True
+    OWNER, ACE, extensions=(".ace",), magic=((0, ACE_MAGIC),), sequential=True
 )
 
 
 @pytest.fixture
 def site(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[Path]:
-    """A directory on ``sys.path`` to install in, and a registry that knows no zoo."""
+    """A directory on ``sys.path`` to install in, and a registry that knows no ace."""
     path = tmp_path / "site"
     path.mkdir()
     monkeypatch.syspath_prepend(str(path))
@@ -78,7 +78,7 @@ def site(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[Path]:
         yield path
     discovery._exposing.cache_clear()
     for name in set(sys.modules) - before:
-        if name.startswith("zoo_"):
+        if name.startswith("ace_"):
             del sys.modules[name]
 
 
@@ -101,22 +101,22 @@ def _only_archivey() -> ArchiveyConfig:
 @pytest.mark.usefixtures("hint")
 def test_a_file_is_recognised_and_refused_with_what_to_install(tmp_path: Path) -> None:
     found = detect_format(io.BytesIO(DATA))
-    assert (found.format, found.provider) == (ZOO, OWNER)
-    named = tmp_path / "x.zoo"
+    assert (found.format, found.provider) == (ACE, OWNER)
+    named = tmp_path / "x.ace"
     named.write_bytes(b"no signature")
-    assert detect_format(named).format == ZOO
-    for kwargs in ({}, {"format": "zoo"}, {"format": ZOO}):
+    assert detect_format(named).format == ACE
+    for kwargs in ({}, {"format": "ace"}, {"format": ACE}):
         with pytest.raises(
-            PackageNotInstalledError, match="pip install archivey-zoo"
+            PackageNotInstalledError, match="pip install archivey-ace"
         ) as info:
             open_archive(io.BytesIO(DATA), **kwargs)
-        assert info.value.source_format == ZOO
+        assert info.value.source_format == ACE
         assert [m.name for m in info.value.missing] == [OWNER]
-    availability = format_availability(ZOO)
+    availability = format_availability(ACE)
     assert availability.support is FormatSupport.NONE
     assert availability.missing == info.value.missing
-    assert ZOO in list_known_formats()
-    assert ZOO not in list_supported_formats()
+    assert ACE in list_known_formats()
+    assert ACE not in list_supported_formats()
 
 
 def test_a_format_read_in_one_pass_is_known_inside_a_stream(site: Path) -> None:
@@ -124,35 +124,35 @@ def test_a_format_read_in_one_pass_is_known_inside_a_stream(site: Path) -> None:
     data = gzip.compress(DATA)
     # Never the plain ``.gz`` of an unknown file, with the package or without it.
     for config in (None, _only_archivey()):
-        assert detect_format(io.BytesIO(data), config=config).format == ZOO_GZ
-    with pytest.raises(PackageNotInstalledError, match="pip install archivey-zoo"):
+        assert detect_format(io.BytesIO(data), config=config).format == ACE_GZ
+    with pytest.raises(PackageNotInstalledError, match="pip install archivey-ace"):
         open_archive(io.BytesIO(data))
-    assert format_availability("zoo.gz").format == ZOO_GZ
+    assert format_availability("ace.gz").format == ACE_GZ
 
 
 @pytest.mark.usefixtures("hint")
 def test_a_policy_may_name_the_format_and_refuses_it_first() -> None:
     for policy in (
-        FormatPolicy(exclude={ContainerFormat("zoo")}),
+        FormatPolicy(exclude={ContainerFormat("ace")}),
         FormatPolicy(providers=OUR_PROVIDERS),
         FormatPolicy.COMMON,
     ):
-        assert not policy.allows(ZOO)
+        assert not policy.allows(ACE)
         config = ArchiveyConfig(formats=policy)
-        assert detect_format(io.BytesIO(DATA), config=config).format == ZOO
+        assert detect_format(io.BytesIO(DATA), config=config).format == ACE
         with pytest.raises(UnsupportedFeatureError, match="does not allow"):
             open_archive(io.BytesIO(DATA), config=config)
-    assert FormatPolicy(only={ContainerFormat("zoo")}).allows(ZOO)
+    assert FormatPolicy(only={ContainerFormat("ace")}).allows(ACE)
 
 
 def test_the_packages_it_reads_with_are_known(site: Path) -> None:
-    entry = HandlerEntry(OWNER, ZOO, magic=((0, ZOO_MAGIC),), requires=("zoo_codec",))
+    entry = HandlerEntry(OWNER, ACE, magic=((0, ACE_MAGIC),), requires=("ace_codec",))
     register_hint(get_registry(), entry)
-    assert "zoo_codec" in list_known_libraries()
-    policy = FormatPolicy(exclude_libraries={"zoo_codec"})
-    assert policy.allows(ZOO)
-    with pytest.raises(ArchiveyUsageError, match="archivey-zoo, which requires"):
-        FormatPolicy(only={ZOO.container}, exclude_libraries={"zoo_codec"})
+    assert "ace_codec" in list_known_libraries()
+    policy = FormatPolicy(exclude_libraries={"ace_codec"})
+    assert policy.allows(ACE)
+    with pytest.raises(ArchiveyUsageError, match="archivey-ace, which requires"):
+        FormatPolicy(only={ACE.container}, exclude_libraries={"ace_codec"})
 
 
 # -- the package is installed ----------------------------------------------------------
@@ -165,10 +165,10 @@ def test_a_plugin_s_stream_around_it_is_the_pair_under_every_policy(
     register_hint(get_registry(), SEQUENTIAL)
     register_codec(ToyHandler, provider="toy-dist")
     if installed:
-        manifest = ZOO_MANIFEST + "sequential = true\n"
-        install(site, OWNER, zoo_package(manifest), points="zoo = zoo_plugin")
+        manifest = ACE_MANIFEST + "sequential = true\n"
+        install(site, OWNER, ace_package(manifest), points="ace = ace_plugin")
         _load()
-    pair = ArchiveFormat("zoo", StreamFormat("toy"))
+    pair = ArchiveFormat("ace", StreamFormat("toy"))
     names = {"archivey", "toy-dist"}
     for policy in (
         FormatPolicy(),
@@ -181,7 +181,7 @@ def test_a_plugin_s_stream_around_it_is_the_pair_under_every_policy(
         if policy.providers == names:
             with pytest.raises(UnsupportedFeatureError, match="does not list 'archiv"):
                 open_archive(io.BytesIO(data), config=config)
-    assert "zoo_plugin" not in sys.modules
+    assert "ace_plugin" not in sys.modules
 
 
 @pytest.mark.parametrize("installed", [False, True])
@@ -191,85 +191,85 @@ def test_every_signal_of_the_table_counts_with_the_package_too(
     """A trailer, one that outranks a stream's signature, and a signature behind an
     executable stub: a manifest holds none of these."""
     trailers = (
-        TrailerSignature(16, b"zoo ends", ZOO),
-        TrailerSignature(16, b"zoo wins", ZOO, preempts=(ArchiveFormat.GZ,)),
+        TrailerSignature(16, b"ace ends", ACE),
+        TrailerSignature(16, b"ace wins", ACE, preempts=(ArchiveFormat.GZ,)),
     )
     hint = dataclasses.replace(
         HINT, trailers=trailers, behind_stub=True, stub_parser_scans=True
     )
     register_hint(get_registry(), hint)
     if installed:
-        install(site, OWNER, zoo_package(), points="zoo = zoo_plugin")
+        install(site, OWNER, ace_package(), points="ace = ace_plugin")
         _load()
 
     def found(data: bytes) -> ArchiveFormat | None:
         return detect_format(io.BytesIO(data)).format
 
     gz = gzip.compress(b"a block")
-    assert found(b"?" * 100 + b"zoo ends" + bytes(8)) == ZOO
-    assert found(gz + b"zoo wins" + bytes(8)) == ZOO
-    assert found(b"MZ" + bytes(500) + DATA + bytes(100)) == ZOO
-    backend = get_registry().registered_reader(ZOO)
+    assert found(b"?" * 100 + b"ace ends" + bytes(8)) == ACE
+    assert found(gz + b"ace wins" + bytes(8)) == ACE
+    assert found(b"MZ" + bytes(500) + DATA + bytes(100)) == ACE
+    backend = get_registry().registered_reader(ACE)
     assert backend is not None and backend.SFX_PARSER_SCANS
 
 
 @pytest.mark.usefixtures("hint")
 def test_the_package_fills_the_place(site: Path) -> None:
-    install(site, OWNER, zoo_package(), points="zoo = zoo_plugin")
+    install(site, OWNER, ace_package(), points="ace = ace_plugin")
     _load()
     with open_archive(io.BytesIO(DATA)) as archive:
         assert archive.read("a") == b"hello"
-    assert format_availability(ZOO).support is FormatSupport.FULL
-    assert list_known_formats().count(ZOO) == 1
+    assert format_availability(ACE).support is FormatSupport.FULL
+    assert list_known_formats().count(ACE) == 1
     (info,) = [p for p in list_providers() if p.name == OWNER]
     assert (info.status, info.formats, info.problems) == (
         ProviderStatus.LOADED,
-        (ZOO,),
+        (ACE,),
         (),
     )
 
 
 @pytest.mark.usefixtures("hint")
 def test_a_barred_package_s_file_is_refused_and_runs_nothing(site: Path) -> None:
-    install(site, OWNER, zoo_package(), points="zoo = zoo_plugin")
+    install(site, OWNER, ace_package(), points="ace = ace_plugin")
     _load()
     config = _only_archivey()
-    assert detect_format(io.BytesIO(DATA), config=config).format == ZOO
-    with pytest.raises(UnsupportedFeatureError, match="does not list 'archivey-zoo'"):
+    assert detect_format(io.BytesIO(DATA), config=config).format == ACE
+    with pytest.raises(UnsupportedFeatureError, match="does not list 'archivey-ace'"):
         open_archive(io.BytesIO(DATA), config=config)
-    assert "zoo_plugin" not in sys.modules
+    assert "ace_plugin" not in sys.modules
 
 
 _PROBE = {
-    "zoo_plugin/probe.py": """
+    "ace_plugin/probe.py": """
 from archivey.detection import DetectionConfidence as C
 
-def is_zoo(prefix):
+def is_ace(prefix):
     return C.PROBABLE if prefix[:1] == b"x" else C.REJECTED
 """
 }
-_PROBED = ZOO_MANIFEST + 'probe = "zoo_plugin.probe:is_zoo"\n'
+_PROBED = ACE_MANIFEST + 'probe = "ace_plugin.probe:is_ace"\n'
 
 
 @pytest.mark.usefixtures("hint")
 def test_an_excluded_format_is_detected_and_its_reader_does_not_run(site: Path) -> None:
-    install(site, OWNER, zoo_package(_PROBED, _PROBE), points="zoo = zoo_plugin")
+    install(site, OWNER, ace_package(_PROBED, _PROBE), points="ace = ace_plugin")
     _load()
-    path = site / "a.zoo"
+    path = site / "a.ace"
     path.write_bytes(b"x by probe" + bytes(100))
-    config = ArchiveyConfig(formats=FormatPolicy(exclude={ZOO.container}))
-    assert detect_format(path, config=config).format == ZOO
+    config = ArchiveyConfig(formats=FormatPolicy(exclude={ACE.container}))
+    assert detect_format(path, config=config).format == ACE
     with pytest.raises(UnsupportedFeatureError, match="exclude= lists"):
         open_archive(path, config=config)
-    assert "zoo_plugin.probe" in sys.modules
-    assert "zoo_plugin.reader" not in sys.modules
+    assert "ace_plugin.probe" in sys.modules
+    assert "ace_plugin.reader" not in sys.modules
 
 
 @pytest.mark.parametrize("hinted", [True, False])
 def test_its_probe_comes_after_archivey_s_own(site: Path, hinted: bool) -> None:
     if hinted:
         register_hint(get_registry(), HINT)
-    install(site, OWNER, zoo_package(_PROBED, _PROBE), points="zoo = zoo_plugin")
+    install(site, OWNER, ace_package(_PROBED, _PROBE), points="ace = ace_plugin")
     _load()
     config = ArchiveyConfig(always_probe_content=True)
 
@@ -277,7 +277,7 @@ def test_its_probe_comes_after_archivey_s_own(site: Path, hinted: bool) -> None:
         return detect_format(io.BytesIO(data), config=config).format
 
     assert found(zlib.compress(b"hello world " * 50)) == ArchiveFormat.ZLIB
-    assert found(b"x" + bytes(100)) == ZOO
+    assert found(b"x" + bytes(100)) == ACE
 
 
 @pytest.mark.parametrize("probe", [True, False])
@@ -285,14 +285,14 @@ def test_its_probe_comes_after_archivey_s_own(site: Path, hinted: bool) -> None:
 def test_a_barred_package_s_content_probe_was_not_tried(
     site: Path, probe: bool
 ) -> None:
-    files = zoo_package(_PROBED, _PROBE) if probe else zoo_package()
-    install(site, OWNER, files, points="zoo = zoo_plugin")
+    files = ace_package(_PROBED, _PROBE) if probe else ace_package()
+    install(site, OWNER, files, points="ace = ace_plugin")
     _load()
     config = dataclasses.replace(_only_archivey(), always_probe_content=True)
     with pytest.raises(FormatDetectionError) as info:
         detect_format(io.BytesIO(b"y" + bytes(600)), config=config)
-    assert ("the plugin formats ZOO (" in str(info.value)) is probe
-    assert "zoo_plugin.probe" not in sys.modules
+    assert ("the plugin formats ACE (" in str(info.value)) is probe
+    assert "ace_plugin.probe" not in sys.modules
 
 
 @pytest.mark.parametrize("allowed", [True, False])
@@ -305,22 +305,22 @@ def test_a_missing_package_is_not_among_what_was_not_tried(
     config = ArchiveyConfig(formats=FormatPolicy(providers=names))
     with pytest.raises(FormatDetectionError) as info:
         detect_format(io.BytesIO(bytes(600)), config=config)
-    assert "ZOO" not in str(info.value)
+    assert "ACE" not in str(info.value)
     assert ("the plugin formats TOY (" in str(info.value)) is not allowed
     if allowed:
-        path = site / "a.zoo.toy"
+        path = site / "a.ace.toy"
         path.write_bytes(bytes(600))
         assert detect_format(path, config=config).format == ArchiveFormat(
-            "zoo", StreamFormat("toy")
+            "ace", StreamFormat("toy")
         )
 
 
 @pytest.mark.usefixtures("hint")
 def test_only_the_signals_archivey_knows_are_used(site: Path) -> None:
-    manifest = ZOO_MANIFEST.replace('[".zoo"]', '[".zoo", ".ark"]').replace(
-        '"5a4f4f500001" }', '"5a4f4f500001" }, { offset = 0, hex = "504b0304ff" }'
+    manifest = ACE_MANIFEST.replace('[".ace"]', '[".ace", ".ark"]').replace(
+        '"414345500001" }', '"414345500001" }, { offset = 0, hex = "504b0304ff" }'
     )
-    install(site, OWNER, zoo_package(manifest), points="zoo = zoo_plugin")
+    install(site, OWNER, ace_package(manifest), points="ace = ace_plugin")
     _load()
     (info,) = [p for p in list_providers() if p.name == OWNER]
     assert info.status is ProviderStatus.LOADED
@@ -336,43 +336,43 @@ def test_only_the_signals_archivey_knows_are_used(site: Path) -> None:
 @pytest.mark.parametrize(
     ("manifest", "reason"),
     [
-        (ZOO_MANIFEST.replace("1.0", "9.0"), "9.0"),
-        (ZOO_MANIFEST + "colour = 1\n", "colour"),
-        (ZOO_MANIFEST + "sequential = true\n", "not read in one pass"),
-        (ZOO_MANIFEST.replace('"zoo"', '"zoo2"').replace(".zoo", ".zoo2"), "--upgrade"),
+        (ACE_MANIFEST.replace("1.0", "9.0"), "9.0"),
+        (ACE_MANIFEST + "colour = 1\n", "colour"),
+        (ACE_MANIFEST + "sequential = true\n", "not read in one pass"),
+        (ACE_MANIFEST.replace('"ace"', '"ace2"').replace(".ace", ".ace2"), "--upgrade"),
     ],
 )
 @pytest.mark.usefixtures("hint")
 def test_a_package_that_cannot_be_used_is_what_the_error_names(
     site: Path, manifest: str, reason: str
 ) -> None:
-    manifest = manifest.replace("5a4f4f500001", "5a4f4f500002")
-    install(site, OWNER, zoo_package(manifest), points="zoo = zoo_plugin")
+    manifest = manifest.replace("414345500001", "414345500002")
+    install(site, OWNER, ace_package(manifest), points="ace = ace_plugin")
     _load()
-    assert detect_format(io.BytesIO(DATA)).format == ZOO
-    with pytest.raises(PackageNotInstalledError, match="archivey-zoo 1.2") as info:
+    assert detect_format(io.BytesIO(DATA)).format == ACE
+    with pytest.raises(PackageNotInstalledError, match="archivey-ace 1.2") as info:
         open_archive(io.BytesIO(DATA))
     component = info.value.missing[0]
     assert reason in f"{component.reason} {component.install_hint}"
-    assert format_availability(ZOO).missing == info.value.missing
+    assert format_availability(ACE).missing == info.value.missing
 
 
 @pytest.mark.usefixtures("hint")
 def test_an_installed_package_that_was_not_loaded_says_so(
     site: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    install(site, OWNER, zoo_package(), points="zoo = zoo_plugin")
+    install(site, OWNER, ace_package(), points="ace = ace_plugin")
     monkeypatch.setattr(autoload._state, "listed", False)
     disable_autoload()
     _load()
     with pytest.raises(
         PackageNotInstalledError,
-        match=r"archivey-zoo 1\.\S+ is .*load_provider\('archiv",
+        match=r"archivey-ace 1\.\S+ is .*load_provider\('archiv",
     ) as info:
         open_archive(io.BytesIO(DATA))
     # Installing it again is no way out.
     assert [m.install_hint for m in info.value.missing] == [""]
-    assert format_availability(ZOO).missing == info.value.missing
+    assert format_availability(ACE).missing == info.value.missing
     load_provider(OWNER)
     with open_archive(io.BytesIO(DATA)) as archive:
         assert archive.read("a") == b"hello"
@@ -385,17 +385,17 @@ def test_an_installed_package_that_was_not_loaded_says_so(
 @pytest.mark.parametrize(
     ("change", "reason"),
     [
-        ({}, "keeps the name 'zoo' for the package archivey-zoo"),
-        ({'"zoo"': '"zoo"\nsalvage = true'}, "keeps the name 'zoo'"),
-        ({'"zoo"': '"menagerie"'}, "signature"),
-        ({'"zoo"': '"menagerie"\nsalvage = true'}, "signature"),
+        ({}, "keeps the name 'ace' for the package archivey-ace"),
+        ({'"ace"': '"ace"\nsalvage = true'}, "keeps the name 'ace'"),
+        ({'"ace"': '"menagerie"'}, "signature"),
+        ({'"ace"': '"menagerie"\nsalvage = true'}, "signature"),
     ],
 )
 @pytest.mark.usefixtures("hint")
 def test_another_package_does_not_get_its_name_or_signature(
     site: Path, change: dict[str, str], reason: str, owner_too: bool
 ) -> None:
-    manifest = ZOO_MANIFEST.replace("zoo_plugin", "aaa_plugin")
+    manifest = ACE_MANIFEST.replace("ace_plugin", "aaa_plugin")
     for old, new in change.items():
         manifest = manifest.replace(old, new)
     install(
@@ -405,7 +405,7 @@ def test_another_package_does_not_get_its_name_or_signature(
         points="a = aaa_plugin",
     )
     if owner_too:
-        install(site, OWNER, zoo_package(), points="zoo = zoo_plugin")
+        install(site, OWNER, ace_package(), points="ace = ace_plugin")
     _load()
     (rival,) = [p for p in list_providers() if p.name == "aaa-rival"]
     assert rival.status is ProviderStatus.REFUSED
@@ -415,16 +415,16 @@ def test_another_package_does_not_get_its_name_or_signature(
         with open_archive(io.BytesIO(DATA)) as archive:
             assert archive.read("a") == b"hello"
     else:
-        with pytest.raises(PackageNotInstalledError, match="pip install archivey-zoo"):
+        with pytest.raises(PackageNotInstalledError, match="pip install archivey-ace"):
             open_archive(io.BytesIO(DATA))
 
 
 @pytest.mark.usefixtures("hint")
 def test_another_package_does_not_get_its_extension(site: Path) -> None:
     manifest = (
-        ZOO_MANIFEST.replace("zoo_plugin", "aaa_plugin")
-        .replace('"zoo"', '"menagerie"')
-        .replace("5a4f4f500001", "4d454e41")
+        ACE_MANIFEST.replace("ace_plugin", "aaa_plugin")
+        .replace('"ace"', '"menagerie"')
+        .replace("414345500001", "4d454e41")
     )
     install(
         site,
@@ -435,19 +435,19 @@ def test_another_package_does_not_get_its_extension(site: Path) -> None:
     _load()
     (rival,) = [p for p in list_providers() if p.name == "aaa-rival"]
     assert rival.status is ProviderStatus.LOADED
-    assert "'.zoo'" in rival.problems[0]
-    assert get_registry().extension_map()[".zoo"] == ZOO
+    assert "'.ace'" in rival.problems[0]
+    assert get_registry().extension_map()[".ace"] == ACE
 
 
 @pytest.mark.usefixtures("hint")
-@pytest.mark.parametrize("name", ["zoo", "ZOO"])
+@pytest.mark.parametrize("name", ["ace", "ACE"])
 def test_a_program_does_not_get_its_name_either(name: str) -> None:
     class Handler(IndexedFormatHandler):
         format = ArchiveFormat(ContainerFormat(name))
-        extensions = (".zoo2",)
-        magic = (Magic(0, b"ZOO2"),)
+        extensions = (".ace2",)
+        magic = (Magic(0, b"ACE2"),)
 
-    with pytest.raises(ArchiveyUsageError, match="keeps the name 'zoo'"):
+    with pytest.raises(ArchiveyUsageError, match="keeps the name 'ace'"):
         register_format(Handler)
 
 
@@ -456,10 +456,10 @@ def test_a_program_that_has_its_signature_does_not_change_what_a_file_is() -> No
     class Handler(IndexedFormatHandler):
         format = ArchiveFormat("menagerie")
         extensions = (".men",)
-        magic = (Magic(0, ZOO_MAGIC),)
+        magic = (Magic(0, ACE_MAGIC),)
 
     register_format(Handler)
-    assert detect_format(io.BytesIO(DATA)).format == ZOO
+    assert detect_format(io.BytesIO(DATA)).format == ACE
 
 
 def test_a_replaceable_one_is_read_by_the_handler_the_caller_chose(
@@ -469,15 +469,15 @@ def test_a_replaceable_one_is_read_by_the_handler_the_caller_chose(
     monkeypatch.setattr(format_table, "HINTED_FORMATS", (entry,))
     format_table.replaceable_containers.cache_clear()
     register_hint(get_registry(), entry)
-    install(site, "another-zoo", zoo_package(None))
-    base = importlib.import_module("zoo_plugin.reader").ZooHandler
+    install(site, "another-ace", ace_package(None))
+    base = importlib.import_module("ace_plugin.reader").AceHandler
     handler = type("Chosen", (base,), {"extensions": (), "magic": ()})
-    policy = FormatPolicy(replace={ZOO.container: handler})
+    policy = FormatPolicy(replace={ACE.container: handler})
     try:
         with open_archive(
             io.BytesIO(DATA), config=ArchiveyConfig(formats=policy)
         ) as archive:
-            assert archive.format == ZOO
+            assert archive.format == ACE
             assert archive.format_info.provider == OWNER
             assert archive.read("a") == b"hello"
         with pytest.raises(PackageNotInstalledError):
@@ -492,22 +492,22 @@ def test_a_replaceable_one_is_read_by_the_handler_the_caller_chose(
 
 def test_a_hint_names_the_package_as_installed_ones_are_named(site: Path) -> None:
     with pytest.raises(AssertionError):
-        register_hint(get_registry(), dataclasses.replace(HINT, handler="Archivey_Zoo"))
+        register_hint(get_registry(), dataclasses.replace(HINT, handler="Archivey_Ace"))
 
 
 # -- a narrower format of the same package ---------------------------------------------
 
-ZOOPKG = ArchiveFormat("zoopkg")
-ZOOPKG_HINT = HandlerEntry(OWNER, ZOOPKG, extensions=(".zpkg",), refines=((ZOO, ""),))
+ACEPKG = ArchiveFormat("acepkg")
+ACEPKG_HINT = HandlerEntry(OWNER, ACEPKG, extensions=(".zpkg",), refines=((ACE, ""),))
 REFINING = """
 [[format]]
-name = "zoopkg"
+name = "acepkg"
 extensions = [".zpkg"]
-handler = "zoo_plugin.pkg:PkgHandler"
-refines = [{ format = "zoo", check = "zoo_plugin.pkg:is_package" }]
+handler = "ace_plugin.pkg:PkgHandler"
+refines = [{ format = "ace", check = "ace_plugin.pkg:is_package" }]
 """
 PKG = """
-from zoo_plugin.reader import ZooReader
+from ace_plugin.reader import AceReader
 from archivey.formats import IndexedFormatHandler
 from archivey.types import ArchiveFormat
 
@@ -517,24 +517,24 @@ def is_package(peek, name):
 
 
 class PkgHandler(IndexedFormatHandler):
-    format = ArchiveFormat("zoopkg")
+    format = ArchiveFormat("acepkg")
     extensions = (".zpkg",)
 
     def open(self, source, context):
-        return ZooReader(source)
+        return AceReader(source)
 """
-PACKAGE_DATA = ZOO_MAGIC + b"package"
+PACKAGE_DATA = ACE_MAGIC + b"package"
 
 
 def _install_refining(site: Path, pkg: str = PKG) -> None:
-    files = zoo_package(ZOO_MANIFEST + REFINING, {"zoo_plugin/pkg.py": pkg})
-    install(site, OWNER, files, points="zoo = zoo_plugin")
+    files = ace_package(ACE_MANIFEST + REFINING, {"ace_plugin/pkg.py": pkg})
+    install(site, OWNER, files, points="ace = ace_plugin")
     _load()
 
 
 @pytest.fixture
 def refining_hint(site: Path) -> None:
-    for entry in (HINT, ZOOPKG_HINT):
+    for entry in (HINT, ACEPKG_HINT):
         register_hint(get_registry(), entry)
 
 
@@ -552,12 +552,12 @@ def test_a_refinement_goes_by_the_name_where_its_check_cannot_run(
     if installed:
         _install_refining(site)
     config = _only_archivey() if installed else None
-    for name, wants in (("a.zpkg", ZOOPKG), ("a.zoo", ZOO), ("a.bin", ZOO)):
+    for name, wants in (("a.zpkg", ACEPKG), ("a.ace", ACE), ("a.bin", ACE)):
         path = _named(tmp_path, name, PACKAGE_DATA)
         assert detect_format(path, config=config).format == wants
         with pytest.raises((PackageNotInstalledError, UnsupportedFeatureError)):
             open_archive(path, config=config)
-    assert "zoo_plugin" not in sys.modules
+    assert "ace_plugin" not in sys.modules
 
 
 @pytest.mark.parametrize("hinted", [False, True])
@@ -565,15 +565,15 @@ def test_the_package_s_check_tells_the_narrower_format(
     site: Path, tmp_path: Path, hinted: bool
 ) -> None:
     if hinted:
-        for entry in (HINT, ZOOPKG_HINT):
+        for entry in (HINT, ACEPKG_HINT):
             register_hint(get_registry(), entry)
     _install_refining(site)
     (info,) = [p for p in list_providers() if p.name == OWNER]
-    assert (info.formats, info.problems) == ((ZOO, ZOOPKG), ())
-    assert detect_format(io.BytesIO(PACKAGE_DATA)).format == ZOOPKG
-    assert detect_format(io.BytesIO(DATA)).format == ZOO
+    assert (info.formats, info.problems) == ((ACE, ACEPKG), ())
+    assert detect_format(io.BytesIO(PACKAGE_DATA)).format == ACEPKG
+    assert detect_format(io.BytesIO(DATA)).format == ACE
     with open_archive(io.BytesIO(PACKAGE_DATA)) as archive:
-        assert archive.format == ZOOPKG
+        assert archive.format == ACEPKG
         assert archive.read("a") == b"package"
 
 
@@ -583,8 +583,8 @@ def test_a_check_that_fails_says_no(
 ) -> None:
     _install_refining(site, PKG.replace("return peek", f"raise {error}(peek)\n    #"))
     with caplog.at_level("WARNING", logger="archivey.detection"):
-        assert detect_format(io.BytesIO(PACKAGE_DATA)).format == ZOO
-    assert "zoo_plugin.pkg:is_package" in caplog.text
+        assert detect_format(io.BytesIO(PACKAGE_DATA)).format == ACE
+    assert "ace_plugin.pkg:is_package" in caplog.text
 
 
 @pytest.mark.parametrize(
@@ -605,8 +605,8 @@ def test_a_check_with_a_bad_read_says_no(
     """The mistake is the check's: it is not what the source raised."""
     _install_refining(site, PKG.replace("return peek", f"return {call} or peek"))
     with caplog.at_level("WARNING", logger="archivey.detection"):
-        assert detect_format(io.BytesIO(PACKAGE_DATA)).format == ZOO
-    assert "zoo_plugin.pkg:is_package" in caplog.text
+        assert detect_format(io.BytesIO(PACKAGE_DATA)).format == ACE
+    assert "ace_plugin.pkg:is_package" in caplog.text
 
 
 @pytest.mark.parametrize("catches", [False, True])
@@ -621,7 +621,7 @@ def test_what_the_source_raises_in_a_check_ends_the_detection(
         site, PKG.replace('return peek(14)[6:].startswith(b"package")', read)
     )
     data = PACKAGE_DATA + bytes(200_000)
-    assert detect_format(io.BytesIO(data)).format == ZOOPKG
+    assert detect_format(io.BytesIO(data)).format == ACEPKG
     with pytest.raises(SourceStop):
         detect_format(StoppingSource(data, 50_000))
     assert not caplog.records
@@ -629,11 +629,11 @@ def test_what_the_source_raises_in_a_check_ends_the_detection(
 
 def test_a_refinement_the_table_does_not_have_is_left_out(site: Path) -> None:
     register_hint(get_registry(), HINT)
-    register_hint(get_registry(), dataclasses.replace(ZOOPKG_HINT, refines=()))
+    register_hint(get_registry(), dataclasses.replace(ACEPKG_HINT, refines=()))
     _install_refining(site)
     (info,) = [p for p in list_providers() if p.name == OWNER]
-    assert "refinement of 'zoo'" in info.problems[0]
-    assert detect_format(io.BytesIO(PACKAGE_DATA)).format == ZOO
+    assert "refinement of 'ace'" in info.problems[0]
+    assert detect_format(io.BytesIO(PACKAGE_DATA)).format == ACE
 
 
 # -- a longer signature of archivey's own table -----------------------------------------

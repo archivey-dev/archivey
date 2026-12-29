@@ -24,6 +24,7 @@ from archivey.internal.config import (
     AcceleratorMode,
     StreamConfig,
 )
+from archivey.internal.cpus import usable_cpus
 from archivey.internal.dataclass_copy import copy_with
 from archivey.internal.excluded_libraries import LibrariesOff
 from archivey.internal.overrides import override
@@ -83,7 +84,6 @@ from archivey.internal.streams.decompressor_stream import (
     report_trailing_data,
     truncated_message,
 )
-from archivey.internal.streams.resume import ask_resume_offset
 from archivey.internal.streams.streamtools.slice import file_region
 from archivey.types import (
     ArchiveFormat,
@@ -111,25 +111,6 @@ def _bzip2_wanted(config: StreamConfig, *, available: bool) -> bool:
     )
 
 
-def _usable_cpus() -> int:
-    """The CPUs this process may run on: ``os.process_cpu_count()`` (Python 3.13), else
-    its affinity where the platform says, else every CPU.
-
-    None of these sees a cgroup CPU quota: a container limited to one CPU's time but
-    allowed on every core counts every core.
-    """
-    process_cpu_count = getattr(os, "process_cpu_count", None)
-    if process_cpu_count is not None:
-        return process_cpu_count() or 1
-    affinity = getattr(os, "sched_getaffinity", None)
-    if affinity is not None:
-        try:
-            return len(affinity(0))
-        except OSError:
-            pass
-    return os.cpu_count() or 1
-
-
 def _bzip2_sequential_read_pays(config: StreamConfig) -> bool:
     """Whether ``AUTO`` takes a bzip2 read with no declared seek demand through rapidgzip.
 
@@ -150,7 +131,7 @@ def _bzip2_sequential_read_pays(config: StreamConfig) -> bool:
     """
     if not (_sequential_gates_pass(config) and config.source_is_file):
         return False
-    return _usable_cpus() >= 2
+    return usable_cpus() >= 2
 
 
 def _sequential_gates_pass(config: StreamConfig) -> bool:
@@ -633,11 +614,6 @@ class _Bzip2EmptyStreamCheck(_EndCheckStream):
         takeover.switch_to_stdlib(gap)
         return True
 
-    @override
-    def nearest_resume_offset(self, target: int) -> int | None:
-        # Sits on the decompressed chain (accelerator, then maybe stdlib fallback).
-        return ask_resume_offset(self._inner, target)
-
     def _fall_back_to_stdlib(self) -> None:
         """Replace a decoder that read the stream as empty with the standard library,
         from the start; a read and a seek fall back here alike. The seek is why this is
@@ -972,14 +948,13 @@ class Bzip2Codec(StreamCodec):
 
     @override
     def decompressor(self, params: CodecParams, config: StreamConfig) -> Decompressor:
-        if config.probe_read_bound is not None or config.bounded_unchecked_read:
+        if config.probe_read_bound is not None:
             # A detection probe reads a few hundred bytes that never reach the
             # caller, so it takes them before the block's CRC is checked. Holding them
             # would decode and hold the whole first block's output, up to 46.6 MB for
             # a crafted block (dev-docs/formats/bzip2.md §2.3), and the open after
             # detection decodes that block again. That open checks every block, so a
-            # damaged first block raises there. A ZIP pass reading the start of a
-            # member nobody reads is the same (``bounded_unchecked_read``).
+            # damaged first block raises there.
             return config.natives.bz2_decompressor()
         # One block at a time, each block's output held until its CRC passes
         # (``bzip2_blocks``).

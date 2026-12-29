@@ -7,6 +7,7 @@ writer usable. One that fails later ends it for good, whatever the caller catche
 
 from __future__ import annotations
 
+import itertools
 import os
 import threading
 import warnings
@@ -20,7 +21,7 @@ from archivey.exceptions import (
     _UsageValueError,
 )
 from archivey.internal.arg_checks import describe_value
-from archivey.internal.writing.names import encode_name, unsafe_name
+from archivey.internal.writing.names import encode_name, unsafe_on_windows
 from archivey.terminal import quoted
 from archivey.types import MemberType
 
@@ -69,6 +70,20 @@ def stream_chunks(stream: BinaryIO, *, call: str) -> Iterator[bytes]:
         if not data:
             return
         yield bytes(data)
+
+
+def _read_ahead(chunks: Iterator[bytes], most: int) -> tuple[list[bytes], bool]:
+    """The first pieces, until they are more than ``most`` bytes, and whether they are
+    all there is."""
+    pieces: list[bytes] = []
+    got = 0
+    while got <= most:
+        piece = next(chunks, b"")
+        if not piece:
+            return pieces, True
+        pieces.append(piece)
+        got += len(piece)
+    return pieces, False
 
 
 def reproducible_time() -> datetime:
@@ -167,9 +182,11 @@ class MemberWriter:
         level: object,
         call: str,
         names_from_archive: bool = False,
+        read_ahead: int = 0,
         size_error: Callable[[str], Exception] = _UsageValueError,
     ) -> None:
-        """Write one member. ``size`` is ``None`` when it is not known."""
+        """Write one member. ``size`` is ``None`` when it is not known. A member of up
+        to ``read_ahead`` bytes is read whole before any of it is written."""
         with self:
             self.check_open()
             key = _key(member.name)
@@ -198,15 +215,18 @@ class MemberWriter:
                 raise _UsageValueError(text)
             if self._time is not None:
                 member = _reproducible(member, self._time)
-            # The first piece is read before the header is written, so that a source
+            # At least one piece is read before the header is written, so that a source
             # that cannot be read at all costs only its own member.
-            held = next(chunks, b"")
+            first, ended = _read_ahead(chunks, read_ahead)
             if size is not None:
-                _check_size(member.name, len(held), size, size_error)
-                if not held and size:
-                    raise _short(member.name, 0, size, size_error)
+                got = sum(map(len, first))
+                _check_size(member.name, got, size, size_error)
+                if ended and got < size:
+                    raise _short(member.name, got, size, size_error)
+            chunks = itertools.chain(first, chunks)
             if names_from_archive:
-                unsafe, earlier = unsafe_name(member.name), self._types.get(key)
+                unsafe = unsafe_on_windows(member.name)
+                earlier = self._types.get(key)
                 if earlier is MemberType.DIRECTORY and member.type is earlier:
                     earlier = None  # Every reader makes one folder of the two.
                 if unsafe is not None or earlier is not None:
@@ -218,7 +238,7 @@ class MemberWriter:
             try:
                 self.backend.begin(member, size, compression=compression, level=level)
                 begun = True
-                self._write_data(member, held, chunks, size, size_error)
+                self._write_data(member, chunks, size, size_error)
             except BaseException as exc:
                 if begun or self.output.taken != self._boundary:
                     self._fail(exc)
@@ -229,12 +249,12 @@ class MemberWriter:
     def _write_data(
         self,
         member: ArchiveMember,
-        held: bytes,
         chunks: Iterator[bytes],
         size: int | None,
         size_error: Callable[[str], Exception],
     ) -> None:
         done = 0
+        held = b""
         # One piece is always held back. A source that checks itself does so at its end,
         # and a member whose check failed must not be complete in the output.
         for chunk in chunks:
@@ -243,7 +263,8 @@ class MemberWriter:
             # not be left complete either.
             if size is not None:
                 _check_size(member.name, done + len(chunk), size, size_error)
-            self.backend.data(held)
+            if held:
+                self.backend.data(held)
             held = chunk
         if size is not None and done + len(held) != size:
             raise _short(member.name, done + len(held), size, size_error)

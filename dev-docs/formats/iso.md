@@ -78,7 +78,7 @@ extraction writes a lone surrogate, concurrent member streams) is not repeated h
 | --- | --- |
 | A malformed Rock Ridge entry costs its own record only ([System Use rules](#system-use-rules)) | One odd record would otherwise cost every file (DR-2) |
 | A damaged descriptor or directory record is `CorruptionError` at open; an image cut there is `TruncatedError` ([Parsing rules](#parsing-rules), [Cut image rules](#cut-image-rules)) | A caller with a partial download sees the type that every format uses for a cut (DR-4) |
-| An image that ends before the size it declares is reported at open as `ARCHIVE_EOF_MARKER_MISSING`, and reads as far as it goes ([Cut image rules](#cut-image-rules)) | Without it, a partial download lists as if it were whole (DR-1, DR-3) |
+| An image that ends before the size it declares is reported at open as `ARCHIVE_EOF_MARKER_MISSING`, and reads as far as it goes ([Cut image rules](#cut-image-rules)). `STRICT` refuses it, and so does `extract_all(on_problem="discard")` ([Extraction](../topics/extraction.md)) | Without it, a partial download lists as if it were whole (DR-1, DR-3) |
 | Non-zero bytes after the end of the image are reported as `ARCHIVE_TRAILING_DATA`. The EFI partition and the backup partition table of a hybrid image are part of it ([Image end rules](#image-end-rules)) | Hidden bytes must not go unnoticed, and a warning on every Linux installer would teach callers to ignore it (DR-3) |
 | Non-zero bytes in the padding of a directory block do not fail the open. Each such block is reported as `ARCHIVE_TRAILING_DATA` (`expected_marker="directory_padding"`) with the offset of its first such byte, in every tree | A record whose length byte was damaged to zero is lost there. No member data is damaged, so it is a report and not an error (DR-3) |
 
@@ -701,10 +701,9 @@ decoding apart from zisofs, no password and nothing to verify. Seeking is suppor
   that followed a file or a directory of the same identifier, and hid the records it
   linked into a chain, so archivey used to re-read such directories to work the entries
   out; the parser keeps every record, so nothing is re-read.
-- **Streaming passes.** A member reads `member_state_final=False` until the pass ends
-  (and for good if the pass is left early or fails):
-  the shared rule above stamps `is_current` then, and links get `link_target_member`
-  then. A Rock Ridge link target is in the directory record, so no link waits on a
+- **Streaming passes.** The shared rule above stamps `is_current` when the pass ends
+  (not when it is left early or fails), and links get `link_target_member` then. A Rock
+  Ridge link target is in the directory record, so no link waits on a
   data read.
 - **The boot catalog** is an ordinary record and reads from its extent like any other
   file, as far as the image goes (§4).

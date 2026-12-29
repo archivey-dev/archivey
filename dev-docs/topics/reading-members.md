@@ -53,6 +53,7 @@ this page describes how it works today and may change.
 | Guarantee | Why |
 | --- | --- |
 | It takes a function, or any iterable of names and members. A name selects every member that has it, and a member selects itself only | Two copies of a name can both matter to an audit |
+| A function is asked about the members in archive order, and can be asked before the pass reaches them: `extract_all()` does it when it has the listing, and `stream_members()` when it [decodes ahead](decode-ahead.md) | Only a choice known up front lets a pass prepare just the members it needs. A caller that must decide at each member can skip it in the loop |
 | An entry that matched nothing is reported once as `MEMBER_SELECTOR_UNMATCHED`. It is not reported by a pass that the caller left early or that ended on damage | A misspelt name would look like an empty archive. A member further on might have matched |
 | A member that was not selected is not opened, not decoded and asks for no password. Two exceptions: in a solid block it is decoded on the way to a later one, and link targets that are stored as data are read by default ([below](#1-link-targets-stored-as-data)) | The caller pays for what they chose |
 
@@ -60,11 +61,11 @@ this page describes how it works today and may change.
 
 | Guarantee | Why |
 | --- | --- |
-| `stream_members()` gives each member with its stream, in the archive's order, and keeps no decoded member. A member without data comes with `None`. Of the members that are no links, exactly those that `open()` reads have a stream, except for a ZIP folder with a data descriptor on a pipe | A solid archive of any size is read once, in fixed memory |
+| `stream_members()` gives each member with its stream, in the archive's order, and keeps no decoded member. A member without data comes with `None`. Of the members that are no links, exactly those that `open()` reads have a stream | A solid archive of any size is read once, in fixed memory |
 | **Damage that the format can detect in one member's data raises from that member**: from its stream, or from `open()` in a solid block. The pass goes on, and gives the members after it.  In a solid block they fail too, each from its own read, and the next block reads. Only damage to the archive's structure ends a pass. A format with no checksum on member data (TAR, ISO, ar) hands out damaged bytes without an error | One bad sector should cost one file. The caller learns which |
 | A stream from `stream_members()` lives until the pass moves on, and cannot seek, on any format | It would work on some formats only |
 | With `seekable_members=True` every stream from `open()` can seek, back too. It may decode again to do so | `reader.cost` tells the price, and code tested on one format works on all |
-| `read()` returns all of a member or raises, never part of it. `max_bytes=` is the caller's cap: a member over it raises `ResourceLimitError`, before any decoding when its size is recorded, and at the first byte past the cap otherwise. Without it only the [ratio](limits.md) holds the read | Cut data that looks whole is worse than an error. No default cap: `read()` would fail on ordinary large files |
+| `read()` returns all of a member or raises, never part of it. `max_bytes=` is the caller's cap: a member over it raises `ResourceLimitError`, before the member opens when its size is recorded (so also before a password is asked for or a solid block is judged), and at the first byte past the cap otherwise. Without it only the [ratio](limits.md) holds the read | Cut data that looks whole is worse than an error. No default cap: `read()` would fail on ordinary large files |
 | A folder without data, a device and an anti-item raise `ArchiveyUsageError` from `open()`, with the kind in `refused_member_type` | Empty bytes would say that the file is empty |
 | A stream's `name` is its member's name, and `open_stream()`'s stream has none | Detection uses it when the stream is opened as an archive |
 
@@ -150,13 +151,6 @@ caller has passed the last member. A `break` before that leaves them open, and
 **What `file_copy_streams=False` does.** RAR can store a file as "the same as an earlier
 one". `stream_members()` gives the bytes again by default. With `False` it gives `None`,
 and keeps nothing for them. The source is `link_target_member`.
-
-**Selecting on a ZIP from a pipe** happens twice, because a ZIP's index comes last and
-can change a member's name and type. `extract_all()` keeps the data of any member that a
-name in `members=` could still mean, and chooses for good once the index is read. A
-function there is called twice for each member. `filter=` is called once, at the end, on
-the final member. A member that the function leaves out the first time and takes the
-second time fails if its data has passed.
 
 ## 3. Keeping what a seek decoded
 

@@ -61,12 +61,14 @@ this page describes how it works today and may change.
 
 | Guarantee | Why |
 | --- | --- |
-| Each member that was tried has one result, in order, and its `status` says what became of it: on disk, left out by a rule the caller chose, refused, or failed with its error. An `OSError` from the filesystem while a member is written is that member's failure too, under every `on_problem` but `"stop"`, which raises it. A member that `members=` or the filter left out has none | It is the only record of what is on disk. Nothing about a member's outcome is only in the diagnostics |
+| Each member that was tried has one result, in order, and its `status` says what became of it: on disk, left out by a rule the caller chose, refused, or failed with its error. An `OSError` from the filesystem while a member is written is that member's failure too, under every `on_problem` but `"stop"` and `"discard"`, which raise it. A member that `members=` or the filter left out has none | It is the only record of what is on disk. Nothing about a member's outcome is only in the diagnostics |
 | A result does not say `EXTRACTED` for content that a later member removed. It becomes `OVERWRITTEN` | The list has to match the disk when the call ends |
 | `path` is where the member is, `None` when nothing was written, and `requested_path` is where its name would have put it. When both are set, they differ only when `RENAME` moved it, or a folder it is in, or when its path went through a symlink that the caller had in the destination and a later member replaced that link: the entry is still in the folder the link named, and `path` says so | A caller that renames can still join each file to its member |
-| **By default every member is tried and the call then raises the first problem**, with the whole report as `error.report`. `"stop"` raises at once, `"continue"` and `"keep_partial"` return the report | One bad name should not cost the rest, and a caller who looks at nothing must still hear of it |
+| **By default every member is tried and the call then raises the first problem**, with the whole report as `error.report`. `"stop"` and `"discard"` raise at once, `"continue"` and `"keep_partial"` return the report | One bad name should not cost the rest, and a caller who looks at nothing must still hear of it |
 | No part of a member that failed is left on disk, except under `"keep_partial"`, where the result has the path and the error | A short file looks like a good one. Somebody who saves what they can wants it |
-| A limit, a diagnostic that the policy raises on, damage that ends the member list, and an exception from the caller's own `on_progress` or `on_source_read` end the run under every value. What was written stays. A ZIP from a pipe that stops before its index was read leaves nothing ([below](#7-a-zip-from-a-pipe)) | None of these is about one member |
+| A limit, a diagnostic that the policy raises on, damage that ends the member list, and an exception from the caller's own `on_progress` or `on_source_read` end the run under every value. What was written stays, except under `"discard"`. | None of these is about one member |
+| **Under `"discard"`, an exception leaves the destination as it was before the call**: missing, or an empty folder. A destination that holds anything is refused before the first write, whatever `overwrite` says | Undoing a run in a folder with other files would mean telling the two apart, and putting replaced files back. A process that is killed can leave the staging folder, never half the output in place |
+| **`"discard"` raises `TruncatedError` when the archive's end marker was reported missing** (`ARCHIVE_EOF_MARKER_MISSING`, unless the policy ignores it). The other values do not | A TAR cut between two members shows it in no other way, and this value promises the whole archive. The others keep to what GNU tar does, as some writers leave the marker out |
 | When the member list is damaged and the archive could be opened, the members before the damage are extracted, and then the damage is raised | As `stream_members()`, `unrar` and 7-Zip do |
 | `report.ok` and `report.raise_for_failure()` say whether anything was refused or failed. Testing the report for truth raises `TypeError` | An empty archive's clean report would be false, and a failed one true |
 
@@ -86,13 +88,12 @@ this page describes how it works today and may change.
 | The run stops with `ResourceLimitError` once it writes more than `ExtractionLimits.max_extracted_bytes`, or more than `max_entries` files, folders and links. A folder that no member names, made for a member under it, counts once, by whatever path a later member reaches it, and is refused before it is made and, under `REPLACE`, before anything is removed to make room for it. Copies that the disk forces for hard links count | A small archive can fill a disk, or use up its inodes |
 | A member over `DecoderLimits.max_ratio` fails alone, before any of it is written when the archive records its sizes. The ratio of the whole archive stops the run. The rules are [below](#6-what-the-ratio-is-measured-against) | One odd member should not cost the others. An archive that is a bomb as a whole should |
 
-**Dry run, progress, a ZIP from a pipe**
+**Dry run and progress**
 
 | Guarantee | Why |
 | --- | --- |
-| **`dry_run=True` changes nothing in the destination, reads and checks everything, and gives the report that the real run would give** into the folder as it is now, paths included. A few refusals that only the real disk can give are missing ([below](#8-dry-run)) | It answers "what would this do" and not "is this archive all right", which is `verify_all()` |
+| **`dry_run=True` changes nothing in the destination, reads and checks everything, and gives the report that the real run would give** into the folder as it is now, paths included. A few refusals that only the real disk can give are missing ([below](#7-dry-run)) | It answers "what would this do" and not "is this archive all right", which is `verify_all()` |
 | `on_progress` is called at least once for each member that was tried. A large file gives several calls, and only the last has its full size. `members_total` and `total_bytes_estimated` are `None` when nobody can know them | A bar for each file can always be completed |
-| A ZIP from a pipe gives the tree that the same ZIP gives from a file. A run that is stopped before the ZIP's index leaves nothing in the destination; a ZIP cut short before its index gives the members that were complete. What differs is [below](#7-a-zip-from-a-pipe) | A ZIP says only at its end which members are links and which are current |
 
 ## 1. The order of the checks
 
@@ -233,38 +234,7 @@ compress very well.
   TAR's trailer (at most 4 MiB and one read more) does not count either: a tape's
   padding is zeros, which compress about 1000:1.
 
-## 7. A ZIP from a pipe
-
-The members' data goes into one folder, `.archivey-tmp-` and some random letters, inside
-the destination. When the index has come, each member is placed from there as from a
-file, with the selection, the filter, the checks and `overwrite` applied then. The
-checks also run on each member's first name, before its data is kept, so a hostile
-archive can be refused early.
-
-A run that stops before the index leaves nothing in the destination. One that stops
-while members are placed keeps those already placed, as from a file.
-
-It differs from a file in shapes that only a crafted archive has:
-
-- A member fails when the index contradicts what came with the data: its size, its
-  checksum, its name, or the order of two copies.
-- A name that was refused on arrival stays refused, even if the filter or the index
-  would give a good one.
-- Data that is held counts toward the limits while it is held, even if its member is
-  then not placed. Members that `SKIP` or `ERROR` will keep out are not counted as
-  entries, up to `max_entries` of them. A member whose name differs from such a
-  member's only in what the policy folds (`README` on disk, then `readme`) is one of
-  them, as placement keeps it out too.
-
-When the ZIP is cut short or its index is damaged, the complete members are placed
-before the error is raised, by what stood in front of their data. A symlink is then a
-small file that holds its target, because only the index says it is a link.
-
-Data that no index entry names is not placed, and is reported as
-`ARCHIVE_UNLISTED_DATA`. The folder is removed whatever happens. When the system refuses
-that, it stays and a warning says so.
-
-## 8. Dry run
+## 7. Dry run
 
 It is the real run, into a private folder in the system's temporary folder. Files are
 read and checked and stay empty there, and links are really made. Before the run looks
@@ -278,14 +248,12 @@ hard link across devices inside the destination, and links that leave the destin
 and come back. A link in the destination that the system will not make again in the
 temporary folder is an empty file there, and an entry that cannot be copied is missing.
 
-## 9. Progress
+## 8. Progress
 
 `members_done` counts what was tried, also what failed or the filter dropped, so it
-reaches `members_total`. `members_extracted` and `members_blocked` count results. From a
-piped ZIP the calls come while the data is held, those two stay 0, and one last call has
-the final numbers.
+reaches `members_total`. `members_extracted` and `members_blocked` count results.
 
-## 10. Decisions
+## 9. Decisions
 
 - **Only `reader.extract_all()`.** There is no function to extract an archive in one
   call and none for a single member ([ADR
@@ -297,15 +265,31 @@ the final numbers.
 - **A symlink is never replaced by a copy of its target**, as `tarfile` does where links
   are not supported. It fails, and says so.
 - **Old revisions cannot be extracted.** `open()` reads them.
-- **No switch to undo a run that stopped.** Extract into a new folder and move it.
+- **`"discard"` works only on a missing or empty folder** (maintainer, 2026-12-27; it
+  replaces "extract into a new folder and move it" as advice). It stages the run in a
+  private folder on the destination's filesystem (`internal/discard.py`). A new
+  destination is one rename. An empty one keeps its folder, as it may be a mount point,
+  a temporary directory with its own mode, or the current directory, so its entries are
+  renamed in one by one. Each move refuses a name that was taken meanwhile. Where
+  the filesystem has no rename that refuses a taken name, another program's new empty
+  folder that appears at the moment of the move can be replaced, and so can its new
+  file where the filesystem has no hard links either. An absolute symlink
+  target under the destination is refused, as nothing is there when the link is checked.
+  So is a relative one that climbs two or more levels above the destination and comes
+  back through its parents' names: the staging folder repeats only the destination's own
+  name. When the destination is a symlink to a folder of another name beside it, that is
+  the folder's name, so a relative target that comes back through the symlink's name
+  (`../link/x`) is refused too, where the other modes create it. No archive is known to
+  have one, as it would need to know the name of the caller's own symlink.
 
-## 11. Verify
+## 10. Verify
 
 ```bash
 ./scripts/test.sh tests/test_extraction.py tests/test_cross_os_extraction.py \
     tests/test_symlink_recheck.py tests/test_rooted_symlinks.py \
     tests/test_hardlink_target_rule.py tests/test_extraction_damaged_listing.py \
-    tests/test_extraction_keep_partial.py tests/test_extraction_dry_run.py \
-    tests/test_extract_on_blocked.py tests/test_zip_pipe_extract.py \
+    tests/test_extraction_keep_partial.py tests/test_extraction_discard.py \
+    tests/test_extraction_dry_run.py \
+    tests/test_extract_on_blocked.py \
     tests/test_member_read_ratio.py tests/test_cve_regressions.py
 ```

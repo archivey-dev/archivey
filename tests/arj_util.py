@@ -25,6 +25,7 @@ def header(
     mode: int = 0x20,
     part_start: int | None = None,
     times: bytes = b"",  # after ``part_start``, in a header of 46 bytes or more
+    modifier: int = 0,  # in the main header, the garble's version: 2 and later is GOST
 ) -> bytes:
     optional = b"" if part_start is None else struct.pack("<I", part_start)
     optional += times
@@ -37,7 +38,7 @@ def header(
         flags,
         method,
         file_type,
-        0,
+        modifier,
         modified,
         stored,
         size,

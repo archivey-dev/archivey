@@ -41,11 +41,7 @@ from archivey import (
     open_archive,
 )
 from archivey.detection import DetectionConfidence
-from archivey.diagnostics import (
-    DiagnosticCode,
-    MemberTimestampContext,
-    SymlinkTargetContext,
-)
+from archivey.diagnostics import DiagnosticCode
 from archivey.exceptions import PluginError
 from archivey.formats import (
     FormatHandler,
@@ -63,6 +59,10 @@ from archivey.formats import (
     register_format,
 )
 from archivey.internal import format_args
+from archivey.internal.diagnostic_contexts import (
+    MemberTimestampContext,
+    SymlinkTargetContext,
+)
 from archivey.internal.format_adapter import registration_scope
 from archivey.internal.listing_limits import member_metadata_bytes
 from archivey.internal.registry import get_registry
@@ -73,7 +73,6 @@ from archivey.types import (
     FormatSupport,
     HashAlgorithm,
 )
-from tests import moved_formats
 from tests.conftest import requires, requires_zstd
 from tests.streams_util import NonSeekableBytesIO
 
@@ -555,9 +554,6 @@ def _plugin_with(
     [
         ("tar.gz", "TAR_GZ"),
         ("TAR_GZ", "TAR_GZ"),
-        # The names of deprecated constants, whose formats left core.
-        ("brotli", "BR"),
-        ("unix-compress", "Z"),
     ],
 )
 def test_registration_refuses_a_taken_spelling(
@@ -577,13 +573,13 @@ def test_registration_refuses_a_taken_spelling(
         register_format(plugin)
 
 
-def test_a_refused_format_leaves_a_deprecated_spelling(clean_registry: None) -> None:
-    fmt = ArchiveFormat(ContainerFormat("brotli"))
-    body = {"format": fmt, "extensions": ()}
-    with pytest.raises(ArchiveyUsageError):
-        register_format(type("Taken", (ToyHandler,), body))
-    with pytest.warns(DeprecationWarning, match=r"ArchiveFormat\.BROTLI"):
-        assert format_availability("brotli").format == moved_formats.BROTLI
+def test_a_plugin_may_take_the_name_of_a_removed_constant(clean_registry: None) -> None:
+    """``ArchiveFormat.BROTLI`` is gone, so ``"brotli"`` is free. ``"br"`` is not."""
+    plugin = _plugin_with("brotli", extensions=(".toya",))
+    assert format_availability("brotli").format == plugin.format
+    assert format_availability("br").format == ArchiveFormat(
+        ContainerFormat.RAW_STREAM, StreamFormat("br")
+    )
 
 
 def test_unknown_format_message_lists_plugins(

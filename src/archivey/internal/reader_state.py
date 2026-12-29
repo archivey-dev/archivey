@@ -107,6 +107,18 @@ def _overlap_refused(message: str) -> ArchiveyUsageError:
     return exc
 
 
+def _what_to_do_about(active: OperationToken) -> str:
+    """The advice an overlap refusal ends with, when the pass in the way is a loop the
+    caller wrote: the usual cause is ``read()`` inside a ``stream_members()`` loop."""
+    if active.name != "stream_members":
+        return ""
+    return (
+        " Inside the loop, read the stream that stream_members() yields with each "
+        "member. After leaving the loop early, call close() on what stream_members() "
+        "returned."
+    )
+
+
 _CLOSED_MARK = "_archivey_reader_closed"
 
 
@@ -464,6 +476,7 @@ class ReaderState:
                 raise _overlap_refused(
                     f"Cannot start {name!r}: another reader operation "
                     f"({self._root.name!r}) is already active."
+                    f"{_what_to_do_about(self._root)}"
                 )
             if self._workers:
                 raise _overlap_refused(
@@ -688,6 +701,7 @@ class ReaderState:
                 raise _overlap_refused(
                     f"Cannot call {name!r}: another reader operation "
                     f"({self._root.name!r}) is already active."
+                    f"{_what_to_do_about(self._root)}"
                 )
             token = OperationToken(name=name, kind="worker")
             self._workers.add(token)
@@ -953,7 +967,9 @@ class ReaderState:
         """Elect a materialization owner or wait for a published snapshot.
 
         Returns ``True`` if the caller must perform materialization (and later call
-        :meth:`complete_materialization` or :meth:`fail_materialization`). Returns
+        :meth:`complete_materialization` or :meth:`fail_materialization`). Call it
+        inside the ``try`` that gives the claim back: an interrupt (Ctrl-C) can land
+        after the claim is taken and before the caller has the answer. Returns
         ``False`` if the immutable snapshot is already published (including after
         waiting under ``CONCURRENT``).
 
@@ -990,23 +1006,61 @@ class ReaderState:
                     self.refuse_wait_on_provider(self._materializing_thread)
                     self._materialization_cv.wait()
                     continue
-                # UNMATERIALIZED — elect this caller.
-                self.cache_state = CacheState.MATERIALIZING
+                # UNMATERIALIZED — elect this caller. The owner first: an interrupt
+                # (Ctrl-C) after the state says "taken" must find whose claim it is,
+                # or the caller's handler could not give it back
+                # (:meth:`fail_materialization`).
                 self._materializing_thread = threading.get_ident()
+                self.cache_state = CacheState.MATERIALIZING
                 return True
+
+    @property
+    def materialized(self) -> bool:
+        """Whether the listing is published. Read without the lock: for the owner of a
+        materialization, which alone moves the state there."""
+        return self.cache_state is CacheState.MATERIALIZED
 
     def complete_materialization(self) -> None:
         with self._lock:
+            # The state last: an interrupt (Ctrl-C) before the store leaves a
+            # materialization that failed, and the owner's handler then tells the
+            # waiters (:meth:`fail_materialization`). After a store that came first,
+            # no handler would undo it and nothing would wake them. The waiters told
+            # here run once the lock is released, after the store. The owner goes
+            # after it: that handler gives back only a claim that names its thread.
+            # A name left after the store does no harm: ``begin_materialization``
+            # reads it only while the state says "materializing", and
+            # ``fail_materialization`` only clears it.
+            self._materialization_cv.notify_all()
             self.cache_state = CacheState.MATERIALIZED
             self._materializing_thread = None
-            self._materialization_cv.notify_all()
 
     def fail_materialization(self) -> None:
+        """Give back this thread's claim on the materialization, unpublished, and
+        wake the waiters. Nothing when the claim is not this thread's: a caller
+        interrupted while it took the claim cannot tell whether it got it, and asks
+        here. Safe to run twice: a give-back on the normal way out is run once more
+        after an interrupt (:meth:`give_back_materialization`)."""
         with self._lock:
+            if self._materializing_thread != threading.get_ident():
+                return
+            # The waiters first, as above, then the state, and the owner last: an
+            # interrupted give-back then runs once more and tells them again. They
+            # run once the lock is released. A name left beside another state does
+            # no harm, as above.
             if self.cache_state is CacheState.MATERIALIZING:
-                self.cache_state = CacheState.UNMATERIALIZED
-                self._materializing_thread = None
                 self._materialization_cv.notify_all()
+                self.cache_state = CacheState.UNMATERIALIZED
+            self._materializing_thread = None
+
+    def give_back_materialization(self) -> None:
+        """:meth:`fail_materialization` for a way out that is not a handler: an
+        interrupt (Ctrl-C) inside it is answered by one more try."""
+        try:
+            self.fail_materialization()
+        except BaseException:
+            self.fail_materialization()
+            raise
 
     def reserve_live_stream(self) -> LiveStreamReservation:
         return _retry_after_collecting(
@@ -1033,10 +1087,18 @@ class ReaderState:
         self._refuse_second_stream_locked()
         self._lease_count += 1
 
-    def _refuse_second_stream_locked(self) -> None:
-        if not (self.concurrent or self._internal_opens_active_locked()) and (
+    def live_stream_blocks_open(self) -> bool:
+        """Whether an ``open()`` now would be refused for a member stream still open."""
+        with self._lock:
+            return self._second_stream_refused_locked()
+
+    def _second_stream_refused_locked(self) -> bool:
+        return not (self.concurrent or self._internal_opens_active_locked()) and bool(
             self._live_streams or self._reservations
-        ):
+        )
+
+    def _refuse_second_stream_locked(self) -> None:
+        if self._second_stream_refused_locked():
             site = self.open_site
             loc = site.location if site is not None else "<unknown>"
             raise _overlap_refused(

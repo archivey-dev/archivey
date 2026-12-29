@@ -118,8 +118,6 @@ def test_replace_copies_every_field_as_dataclasses_replace_does() -> None:
         fast = m.replace(**changes)
         slow = dataclasses.replace(m, **changes)
         for f in fields:
-            if f.name in ("_listing_pending", "_size_unread"):
-                continue  # replace() clears both on the copy
             assert getattr(fast, f.name) is getattr(slow, f.name), f.name
             assert getattr(fast, f.name) is changes.get(f.name, given[f.name]), f.name
     with pytest.raises(TypeError, match="unexpected keyword argument 'nope'"):
@@ -323,7 +321,7 @@ def test_an_extra_key_is_its_string() -> None:
     assert json.dumps({key: 8}) == '{"zip.compress_type": 8}'
     # Not a subclass: ``orjson`` and ``yaml.safe_dump`` refuse one as a key.
     assert type(key) is str
-    assert type(ExtraKey[int]("zoo.generation")) is str
+    assert type(ExtraKey[int]("ace.generation")) is str
     # A type checker allows any argument, as for ``str`` itself.
     assert ExtraKey[int](5) == "5"
     assert pickle.loads(pickle.dumps(key)) == key

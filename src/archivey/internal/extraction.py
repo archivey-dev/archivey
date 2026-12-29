@@ -26,18 +26,16 @@ comments mark its sections):
 1. **Entry point.** ``run`` calls ``_run``, under a dry run against a scratch copy of the
    destination (``archivey.internal.dry_run``). ``_run`` settles the selection and the
    progress totals, builds the ``_RunState``, and calls ``_run_pass``. However that
-   ends, it then removes the staging directory, remakes symlinks of the wrong kind
+   ends, it then remakes symlinks of the wrong kind
    (Windows) and applies the deferred directory metadata.
-2. **The first pass.** ``_run_pass`` hands each member to ``_handle_member``. A reader
-   whose walk changes members after it yields them (a ZIP read from a pipe) goes
-   through ``_stage_then_place`` instead: the data is staged during the walk, and the
-   members are placed once it ends. A streaming pass that meets a later copy of a name
-   takes the earlier copy back (``_park_earlier_copies``).
+2. **The first pass.** ``_run_pass`` hands each member to ``_handle_member``. A
+   streaming pass that meets a later copy of a name takes the earlier copy back
+   (``_park_earlier_copies``).
 3. **One member.** ``_transform`` applies the policy, the caller's filter and the
    universal safety check. ``_write_member`` puts the path in the one spelling the run
-   uses for each entry the disk keeps under several (``_settle_spelling``), so every
-   record below, all kept by path, is asked about one path per entry. It then resolves a
-   name collision (``_resolve_collision``) and writes the entry for its type
+   uses for each entry the disk keeps under several (``RunPaths.settle_spelling``), so
+   every record below, all kept by path, is asked about one path per entry. It then
+   resolves a name collision (``_resolve_collision``) and writes the entry for its type
    (``_dispatch_write``), where ``_make_room`` / ``_prepare_destination`` apply the
    overwrite policy first. The writers report what they did to the entry already there
    (``_OldEntry``) at the filesystem call that did it, and ``_old_entry_gone`` updates
@@ -62,13 +60,14 @@ import posixpath
 import re
 import stat
 import uuid
-from collections.abc import Callable, Generator, Iterator
+from collections.abc import Callable, Generator, Iterator, Mapping
 from dataclasses import dataclass, field
 from enum import Enum
 from pathlib import Path
 from typing import TYPE_CHECKING, BinaryIO, Protocol, assert_never, cast
 
 from archivey.config import DecoderLimits, ExtractionLimits
+from archivey.diagnostics import DiagnosticCode
 from archivey.exceptions import (
     ArchiveyError,
     CorruptionError,
@@ -78,6 +77,7 @@ from archivey.exceptions import (
     LinkTargetNotFoundError,
     LinkTargetNotFoundReason,
     ResourceLimitError,
+    TruncatedError,
     _UsageTypeError,
     exception_detail,
 )
@@ -89,6 +89,7 @@ from archivey.internal.bomb_tracker import (
 from archivey.internal.callback_scope import user_callback
 from archivey.internal.caller_stop import CallerStop, as_raised_to_caller
 from archivey.internal.dataclass_copy import copy_with
+from archivey.internal.discard import Staged, check_empty, staged_for
 from archivey.internal.dry_run import DryRun, scratch_for
 from archivey.internal.file_copy_pass import FileCopyPass
 from archivey.internal.filters import (
@@ -105,6 +106,7 @@ from archivey.internal.filters import (
     resolves_through_itself,
     trimmed_on_windows,
 )
+from archivey.internal.hardlink_sources import HardlinkSources, HeldLink as _HeldLink
 from archivey.internal.link_watch import LinkWatch
 from archivey.internal.logs import extraction as logger
 from archivey.internal.long_paths import (
@@ -115,10 +117,12 @@ from archivey.internal.long_paths import (
     utf16_length,
 )
 from archivey.internal.member_pass import MemberPassImpl
-from archivey.internal.overrides import override
 from archivey.internal.placements import Claim as _Claim, Placements
+from archivey.internal.run_directories import RunDirectories
+from archivey.internal.run_paths import RunPaths
+from archivey.internal.run_results import RunResults
 from archivey.internal.selection import CollectionSelector
-from archivey.internal.spellings import TMP_PREFIX, Spellings, is_entry_at
+from archivey.internal.spellings import TMP_PREFIX, is_entry_at
 from archivey.internal.streams.callers_source import from_source_callback
 from archivey.internal.win32_errors import (
     ERROR_FILENAME_EXCED_RANGE,
@@ -145,8 +149,6 @@ from archivey.types import (
 )
 
 if TYPE_CHECKING:
-    from _typeshed import WriteableBuffer
-
     from archivey.internal.base_reader import BaseArchiveReader
     from archivey.internal.reader_state import OperationToken
     from archivey.internal.streams.archive_stream import ArchiveStreamImpl
@@ -207,6 +209,31 @@ def _at_link_limit(exc: OSError) -> bool:
     return exc.errno == errno.EMLINK or (
         getattr(exc, "winerror", None) == ERROR_TOO_MANY_LINKS
     )
+
+
+def _not_a_directory(dest: Path) -> ExtractionError:
+    return ExtractionError(
+        f"Destination exists and is not a directory: {display_path(dest)}"
+    )
+
+
+def _refuse_missing_end(reader: BaseArchiveReader) -> None:
+    """Raise if the archive's end marker was reported missing, for ``OnProblem.DISCARD``.
+
+    A TAR cut between two members has nothing else that shows it, and ``DISCARD``
+    promises the whole archive. Looks at every report since the archive was opened, as
+    ``verify_all()`` does: a listing before this call may have made it. A code that the
+    policy ignores is not among them, which is how a caller accepts such archives.
+    """
+    for diagnostic in reader._diagnostics_collector.first_damage():
+        if diagnostic.code is DiagnosticCode.ARCHIVE_EOF_MARKER_MISSING:
+            raise TruncatedError(
+                f"{diagnostic.message} on_problem='discard' keeps only an archive that "
+                "is known to be whole. To accept this one, ignore the diagnostic "
+                "ARCHIVE_EOF_MARKER_MISSING in ArchiveyConfig(diagnostic_policy=...).",
+                source_format=reader.format,
+                archive_name=reader._archive_name,
+            )
 
 
 def _fixed_dest(dest: Path) -> Path:
@@ -462,7 +489,7 @@ def _open_new_file(path: Path, mode: int) -> int:
     return os.open(os.fspath(long_path(path)), _NEW_FILE_FLAGS, mode)
 
 
-def _recorded_as_spelled(path: Path, recorded: dict[Path, str]) -> bool:
+def _recorded_as_spelled(path: Path, recorded: Mapping[Path, str]) -> bool:
     """Whether ``recorded`` holds ``path`` under the same spelling.
 
     A Windows path compares and hashes case-insensitively, so ``A`` is found where
@@ -496,65 +523,6 @@ class _CountingSink:
         if data:
             self.wrote = True
         return self._sink.write(data)
-
-
-class _PassedData(io.RawIOBase):
-    """Stands in for a member's data that a forward pass has already passed: reading
-    it raises ``error``. The write runs up to its first read, so the overwrite policy
-    decides as it would with the data there (a member it would not write does not
-    fail)."""
-
-    def __init__(self, error: ArchiveyError | OSError) -> None:
-        super().__init__()
-        self._error = error
-
-    @override
-    def readable(self) -> bool:
-        return True
-
-    @override
-    def readinto(self, b: WriteableBuffer, /) -> int:
-        raise self._error
-
-
-def _passed_data(error: ArchiveyError | OSError) -> BinaryIO:
-    """A ``_PassedData`` that raises ``error``, as the member stream it stands in for."""
-    return cast("BinaryIO", _PassedData(error))
-
-
-class _PartialThenError(io.RawIOBase):
-    """Stands in for a member's data whose staging failed part-way under
-    ``OnProblem.KEEP_PARTIAL`` (``_placement_data``): it reads the bytes staged before
-    the failure from ``partial``, and then raises ``error``, as the stream did."""
-
-    # A class default, so close() works on an instance whose __init__ did not run.
-    _file: io.BufferedReader | None = None
-
-    def __init__(self, partial: Path, error: ArchiveyError | OSError) -> None:
-        super().__init__()
-        self._partial = partial
-        self._error = error
-
-    @override
-    def readable(self) -> bool:
-        return True
-
-    @override
-    def readinto(self, b: WriteableBuffer, /) -> int:
-        # Opened on the first read, inside the member's write, so a failure to open
-        # it is that member's failure, handled as any read failure is.
-        if self._file is None:
-            self._file = open(long_path(self._partial), "rb")  # noqa: SIM115
-        n = self._file.readinto(b)
-        if not n:
-            raise self._error
-        return n
-
-    @override
-    def close(self) -> None:
-        if self._file is not None:
-            self._file.close()
-        super().close()
 
 
 class _PartialKept(Exception):
@@ -598,44 +566,6 @@ def _report_stored_spelling(
         exc.member_name = member.name
     if exc.link_target is not None and exc.link_target == on_disk.link_target:
         exc.link_target = member.link_target
-
-
-def _final_members_only(
-    selector: Callable[[ArchiveMember], bool],
-) -> Callable[[ArchiveMember], bool]:
-    """``selector`` for the members the walk will not change, and yes for the rest,
-    which the pass selects provisionally (``_provisionally_selected``) and placement
-    for good (``_stage_then_place``)."""
-
-    def select(member: ArchiveMember) -> bool:
-        return not member.member_state_final or selector(member)
-
-    return select
-
-
-def _provisionally_selected(
-    selector: Callable[[ArchiveMember], bool], member: ArchiveMember
-) -> bool:
-    """Whether the pass stages a member the walk can still change, before placement
-    selects it for good (``_stage_then_place``).
-
-    A ``members=`` collection matches any name the member can end up with, so the
-    data of every member it may select is staged while the stream holds it, and
-    nothing is recorded as matched yet. A predicate is asked about the member as it
-    is now; the data of a member it leaves out is not staged, and cannot be placed
-    later.
-    """
-    if isinstance(selector, CollectionSelector):
-        return selector.would_select(member, _possible_names(member.name))
-    return selector(member)
-
-
-def _possible_names(name: str) -> set[str]:
-    """The names a member the walk has yet to settle can end with: a ZIP's
-    directory can make ``\\`` a separator (a DOS host) and a provisional directory
-    a file or a link, which drops the trailing ``/``."""
-    names = {name, name.replace("\\", "/")}
-    return names | {n[:-1] for n in names if n.endswith("/")}
 
 
 def _until_listing_damage(
@@ -686,85 +616,12 @@ def _closing_pass(passing: _Closable) -> Generator[None, None, None]:
 
 
 @dataclass
-class _HeldLink:
-    """A selected hardlink the first pass made as a placeholder: an empty file at its
-    place in archive order, which the second pass fills (``_fill_held_sources``).
-
-    ``transformed`` is the policy/filter-transformed copy from the first pass: it supplies
-    the on-disk identity (mode, timestamps) when the source's content lands at this
-    link's path (see ``dev-docs/topics/extraction.md`` §4).
-    ``path`` is the name it landed on, as the run records it (``source_paths``),
-    ``physical`` where that is, its parents resolved, and ``identity`` the file's
-    ``(st_dev, st_ino)``. ``live`` turns False once anything else goes to ``path``
-    (``_forget_source_path``). The second pass fills the name only while it is live and
-    still holds that file (``_holds_placeholder``), so a later member that replaced it,
-    or replaced a caller's symlink on its way, keeps what it put there. One found
-    stale only because ``path`` stopped reaching it (a directory on the way became a
-    file) stays live but leaves ``placeholder_at`` (``_forget_stale_source_path``):
-    from then on the identity-and-empty check alone guards its fill. ``spelled_from``
-    is ``transformed`` before its disk spelling, when that differs, so an error names it
-    as the first pass would (``_MemberState.spelled_from``).
-    """
-
-    result_index: int
-    source_id: int
-    original: ArchiveMember
-    transformed: ArchiveMember
-    path: Path
-    physical: Path
-    identity: tuple[int, int]
-    spelled_from: ArchiveMember | None = None
-    live: bool = True
-
-
-@dataclass
 class _HeldSource:
     """A hardlink source with no written copy on disk, and the links made to it as
     placeholders, in archive order (``_HeldLink``)."""
 
     source: ArchiveMember
     links: list[_HeldLink] = field(default_factory=list)
-
-
-@dataclass
-class _SupersededBytes:
-    """The size of a superseded FILE's content, and whether it counts toward the byte
-    cap (``_RunState.superseded_bytes``)."""
-
-    size: int
-    counted: bool
-
-
-@dataclass
-class _Staging:
-    """A member a pass that stages its members met, or one the walk lists that the
-    stream never held (``missing``), on its way to placement (``_stage_then_place``).
-
-    ``final``: the member was final when yielded, so the walk's selection already
-    took it. ``staged``: its data in the staging directory, and ``staged_bytes`` what
-    the bomb limits counted for it. ``counted``: it counts as an entry
-    (``_stage_member``, or ``_count_entry`` at placement). ``error``: the failure that
-    stopped its staging, or the failure of reading a FILE the pass did not stage
-    (``_verify_unstaged``). ``refused``: its local header's name was refused, so nothing
-    was staged. ``reported``: the pass reported it to ``on_progress``. ``reversed``: it
-    is the current copy of its name, though the stream holds another copy after it.
-    ``partial``: under ``OnProblem.KEEP_PARTIAL``, the bytes staged before ``error``,
-    which placement writes before it raises ``error`` again. ``held_data``: the
-    stream held data for a FILE the walk did not stage (``_verify_unstaged``).
-    """
-
-    member: ArchiveMember
-    final: bool
-    staged: Path | None = None
-    staged_bytes: int = 0
-    counted: bool = False
-    error: ArchiveyError | OSError | None = None
-    partial: Path | None = None
-    refused: bool = False
-    missing: CorruptionError | None = None
-    reported: bool = True
-    reversed: bool = False
-    held_data: bool = False
 
 
 @dataclass
@@ -782,57 +639,16 @@ class _RunState:
     # The symlinks this run created and the paths each one's resolution depends on,
     # so a later member that changes such a path gets them rechecked.
     links: LinkWatch
-    # Every symlink this run created, by ``(st_dev, st_ino)`` -> where it physically is:
-    # a member whose path goes through one is refused (``_refuse_through_run_link``).
-    # The place tells whether the link is still there: once it is gone, a symlink of the
-    # caller's that a dry run copies in can get its inode number
-    # (``_is_run_link_entry``). A link kept as stored under TRUSTED is here too. Where
-    # the filesystem reports inode 0, the link's ``_physical_key`` goes in
-    # ``run_symlink_keys`` instead.
-    run_symlinks: dict[tuple[int, int], Path] = field(default_factory=dict)
-    run_symlink_keys: set[str] = field(default_factory=set)
-    # Parent directory (as spelled) -> whether its path goes through one of
-    # ``run_symlinks``, on its own components or in the resolution of a caller's
-    # symlink among them. A link or directory removed clears it together with
-    # ``resolved_parents`` (``_resolutions_changed``). A run link made at a name such
-    # a resolution looked up clears it alone (``_record_run_symlink``).
-    through_run_link: dict[str, bool] = field(default_factory=dict)
     # Progress totals; see ``_run``.
     members_total: int | None = None
     total_estimate: int | None = None
-    results: list[ExtractionResult] = field(default_factory=list)
-    # Running counts of EXTRACTED and BLOCKED results, kept here rather than in the
-    # pass loop because a REPLACE collision, a link recheck or a streaming pass's
-    # superseded copy revises an *earlier* member's result and must correct the
-    # tally with it (progress reports tallies of results, not of writes attempted).
-    members_extracted: int = 0
-    members_blocked: int = 0
+    # The results recorded so far, with the counts progress reports of them. A REPLACE
+    # collision, a link recheck or a streaming pass's superseded copy revises an
+    # *earlier* member's result, and the counts follow.
+    results: RunResults = field(default_factory=RunResults)
     # Result index -> output bytes counted for it, for each member counted as an entry
     # (``_count_entry``): what a streaming take-back refunds.
     counted: dict[int, int] = field(default_factory=dict)
-    # Source member id -> the bytes of a FILE a take-back superseded, and whether they
-    # count toward the byte cap now: while a path of ``source_paths`` holds them. The
-    # last one going refunds them (``_forget_source_path``), and a hard link that
-    # adopts the parked file counts them again (``_record_source_path``).
-    superseded_bytes: dict[int, _SupersededBytes] = field(default_factory=dict)
-    # Source member id -> the on-disk paths holding that source's content, oldest
-    # first. A dict used as an ordered set: a hardlink checks and drops a path in
-    # constant time, so an archive of many links to one file stays linear. Each value
-    # is the key's spelling: a Windows path compares case-insensitively, so the key
-    # found can be a case variant (``_recorded_as_spelled``).
-    source_paths: dict[int, dict[Path, str]] = field(default_factory=dict)
-    # The reverse of ``source_paths``: path -> the one source whose content it holds,
-    # so forgetting a path is one lookup however many sources the run has.
-    source_of: dict[Path, int] = field(default_factory=dict)
-    # Path -> ``(st_dev, st_ino)`` of the file recorded there, where the filesystem
-    # reports an inode: a later member can replace that file under another spelling (a
-    # case variant on a case-insensitive filesystem), which ``_forget_source_path``,
-    # keyed by spelling, does not see (``_drop_replaced_source_paths``).
-    source_identity: dict[Path, tuple[int, int]] = field(default_factory=dict)
-    # Path -> the source it held when it was forgotten, until it is recorded again. A
-    # replaced or parked path is forgotten before the Windows read-only clear looks for
-    # its other names, and those names are still on this source.
-    forgotten_source: dict[Path, int] = field(default_factory=dict)
     # The entries this run has written under ``dest``.
     written_paths: set[Path] = field(default_factory=set)
     # O2 collision claims (``Placements``): which result owns each non-directory
@@ -871,11 +687,6 @@ class _RunState:
     # disk, by source member id, in archive order of each source's first link
     # (``_write_hardlink``): the second pass fills them (``_fill_held_sources``).
     held: dict[int, _HeldSource] = field(default_factory=dict)
-    # Each placeholder name, as recorded in ``source_paths``, -> its link, so the
-    # first thing that replaces it marks the link no longer live. A placeholder whose
-    # name stopped reaching it leaves this map but stays live while its file is
-    # intact (``_forget_stale_source_path``); ``_is_placeholder_file`` alone guards it.
-    placeholder_at: dict[Path, _HeldLink] = field(default_factory=dict)
     # Superseded copies the filesystem refused to remove, by archive name, as in
     # ``_MemberState.parked``: the next member of that name parks them again.
     unremoved: dict[str, dict[Path, int]] = field(default_factory=dict)
@@ -889,50 +700,16 @@ class _RunState:
     replaced_callers_links: list[Path] = field(default_factory=list)
     # The folders among them that counted toward ``max_entries`` as a parent of some
     # member (``_makedirs``): a directory member that names one is not counted again.
-    # Each is held by where it is (``_physical_path``), so one named through the
+    # Each is held by where it is (``RunPaths.physical_path``), so one named through the
     # caller's link, or made through it, is the same folder. A directory member that
     # finds something else there drops the record (``_write_directory``).
     parent_entries: set[Path] = field(default_factory=set)
-    # The collision keys of the names a staging pass found taken under SKIP or ERROR
-    # (``_looks_kept_out``): a later member with one of them is expected to be kept
-    # out too, as placement will keep it (``kept_out``).
-    staged_kept_out: set[str] = field(default_factory=set)
-    # Every directory this run wrote or created, by ``_physical_key`` -> where each one
-    # physically is (``_physical_path``), so a member that names one under another
-    # spelling is not taken for the caller's (``_is_run_directory``).
-    run_dirs: dict[str, set[Path]] = field(default_factory=dict)
-    # Directory members whose ownership, mode and times wait for the end of the run
-    # (``_apply_directory_metadata``): ``_physical_key`` -> where the directory physically
-    # is -> the directory's identity on disk (device, inode) when it was written, the
-    # number of components in that physical path relative to the root (so a deeper
-    # directory sorts first, and the root itself last), and the transformed member. In
-    # each key, in the order they were last written. Keyed by place, not identity: some
-    # filesystems report inode 0 for every entry (``_Identity.of`` in the directory
-    # reader). By the physical path, not the spelled one: two spellings through a
-    # symlink of the archive's share one entry, and the metadata pass opens the
-    # directory through shallower directories only, which it has not changed yet. Under
-    # a casefolded key, so a removal by a case variant finds the entry
-    # (``_drop_pending_dir``).
-    pending_dirs: dict[str, dict[Path, tuple[tuple[int, int], int, ArchiveMember]]] = (
-        field(default_factory=dict)
-    )
-    # ``_physical_rel``'s resolved parents, as spelled -> relative to the root with a
-    # trailing ``/``. Only a symlink created, replaced or removed changes a
-    # resolution, so each of those clears it (``_note_link_change`` and
-    # ``_resolutions_changed``).
-    resolved_parents: dict[str, str] = field(default_factory=dict)
-    # The last path ``_physical_rel`` answered for, and its answer: a member asks for
-    # its own destination several times. Reset with ``resolved_parents``.
-    resolved_last: tuple[Path | None, str] = (None, "")
     # Names of the run's temp files (``_new_temp_file``): a random token, then a count.
     temp_token: str = field(default_factory=lambda: uuid.uuid4().hex[:12])
     temp_count: int = 0
     # ``_hardlink_chain_end``'s memo: a hard link's ``_member_id`` -> the first
     # member on its chain that is not a HARDLINK, or ``None``.
     hardlink_ends: dict[int, ArchiveMember | None] = field(default_factory=dict)
-    # Member id -> the index of the result recorded for it, so a hard link can read
-    # what this run did with its source (``_source_refused``).
-    result_ids: dict[int, int] = field(default_factory=dict)
     # ``_source_refused``'s memo for hard-link sources this run recorded no result
     # for (a selector or filter excluded them): member id -> whether the policy would
     # refuse it.
@@ -964,30 +741,24 @@ class _RunState:
     # copy is then copied from that file if it still matches.
     streaming_now: int | None = None
     declined: set[int] = field(default_factory=set)
-    # The staging directory of a pass whose members can change once its walk ends
-    # (a ZIP from a pipe, whose central directory comes last;
-    # ``_REVISES_YIELDED_MEMBERS``): the pass writes each member's data there, and the
-    # members are placed from it once the walk has ended (``_stage_then_place``).
-    # Created on the first staged member; removed when the run ends.
-    staging: Path | None = None
     written_files: dict[tuple[int, Path], tuple[int, int, int, int]] = field(
         default_factory=dict
     )
 
-    # The string a ``dest / name`` join puts before ``name``, for ``_physical_path`` and
-    # ``_callers_parent``: built by pathlib's own join, so it agrees with pathlib's
-    # spelling (``""`` for ``Path(".")``, ``"/"`` for the root, ``"C:"`` for a drive).
-    dest_prefix: str = field(init=False, repr=False)
-    # The parent of a member at the top of the destination, as ``os.path.split`` spells
-    # it: ``""`` for ``Path(".")``.
-    dest_as_parent: str = field(init=False, repr=False)
-    # The one spelling the run uses for each entry the disk keeps under several.
-    spellings: Spellings = field(init=False, repr=False)
+    # Where each path physically is, the symlinks the run created, and the one
+    # spelling the run uses for each entry the disk keeps under several.
+    paths: RunPaths = field(init=False, repr=False)
+    # Which paths on disk hold each hardlink source's content, the placeholders made
+    # for held links, and the bytes of superseded files that still count.
+    sources: HardlinkSources = field(init=False, repr=False)
+    # The directories the run wrote or created, and the directory metadata that waits
+    # for the end of the run.
+    dirs: RunDirectories = field(init=False, repr=False)
 
     def __post_init__(self) -> None:
-        self.dest_prefix = os.fspath(self.dest / "_")[:-1]
-        self.dest_as_parent = os.path.dirname(self.dest_prefix)
-        self.spellings = Spellings(self.dest_prefix, self.dest_as_parent)
+        self.paths = RunPaths(self.dest, self.dest_root, self.links)
+        self.sources = HardlinkSources(self.tracker)
+        self.dirs = RunDirectories(self.paths)
 
 
 class _OldEntry(Enum):
@@ -1062,14 +833,6 @@ class _MemberState:
     # lets it in, and whether it was (``_count_entry``).
     entry_due: bool = False
     entry_counted: bool = False
-    # The member's data as the pass staged it (``_stage_then_place``): a FILE written
-    # from it lands by renaming or linking it (``_write_file_atomic``), and its bytes
-    # were counted when it was staged.
-    staged: Path | None = None
-    # The member's bytes were counted when the pass staged them, and its data is the
-    # partial file ``OnProblem.KEEP_PARTIAL`` kept then: the write copies it without
-    # counting it again (``_place_member``).
-    precounted: bool = False
     # A streaming pass's earlier copies of this member's name, left in place while it
     # is handled so it can replace one atomically: path -> index of the superseded
     # result. See ``_park_earlier_copies``.
@@ -1160,8 +923,13 @@ class ExtractionCoordinator:
                 | OnProblem.KEEP_PARTIAL
             ):
                 self._on_problem = on_problem
+            case OnProblem.DISCARD:
+                # Nothing is kept once a member has a problem, so the first one ends
+                # the run, and ``run`` removes what it wrote.
+                self._on_problem = OnProblem.STOP
             case _:
                 assert_never(on_problem)
+        self._discard = on_problem is OnProblem.DISCARD
         self._on_progress = on_progress
         # What ``on_progress`` last raised: the run stops on it (``_handling``).
         self._progress_error: BaseException | None = None
@@ -1180,6 +948,8 @@ class ExtractionCoordinator:
         self._current = _MemberState()
         # Set for the length of a dry run; ``None`` on a real run.
         self._dry: DryRun | None = None
+        # Set while an ``OnProblem.DISCARD`` run extracts into its staging folder.
+        self._staged: Staged | None = None
         # The reader's extract_all() pass, set by the reader before run(): this run's
         # own passes are filed under it by name, so a callback of the run (a filter,
         # on_progress, a password provider) is refused as re-entry if it calls the
@@ -1242,11 +1012,16 @@ class ExtractionCoordinator:
         mount point are not counted. That filesystem is the temp directory's: where it
         folds case and ``dest``'s does not, or the other way round, a name in another
         case meets a different entry, so a case variant of a symlink the run created is
-        refused in only one of the two runs (``_is_run_symlink`` asks the disk).
+        refused in only one of the two runs (``RunPaths.goes_through_run_link`` asks the
+        disk).
         """
         dest = Path(dest)
+        if self._discard:
+            check_empty(dest)
         if not self._dry_run:
             try:
+                if self._discard:
+                    return self._run_or_discard(reader, dest)
                 return self._run(reader, dest)
             except OSError as exc:
                 plain_os_error(exc)
@@ -1258,6 +1033,8 @@ class ExtractionCoordinator:
             self._dry = dry
             try:
                 results = self._run(reader, dry.scratch_given)
+                if self._discard:
+                    _refuse_missing_end(reader)
             except OSError as exc:
                 dry.rebase_os_error(exc)
                 raise
@@ -1282,10 +1059,44 @@ class ExtractionCoordinator:
             self.dry_run_links = record.links
             return [dry.rebase_result(result) for result in results]
 
+    def _run_or_discard(
+        self, reader: BaseArchiveReader, dest: Path
+    ) -> list[ExtractionResult]:
+        """``_run`` for ``OnProblem.DISCARD``: into a staging folder, and into ``dest``
+        only when it ends without an exception (``discard.Staged``).
+
+        The run stops at its first problem, so no result is ``BLOCKED`` or ``FAILED``
+        once it returns."""
+        # Refused before the staging folder is made; it creates nothing here, as the
+        # run creates the folder it extracts into.
+        if os.path.lexists(long_path(dest)) and not os.path.isdir(long_path(dest)):
+            raise _not_a_directory(dest)
+        with contextlib.suppress(OSError):  # a loop: refused below
+            dest = _fixed_dest(dest)
+        with staged_for(dest) as staged:
+            self._staged = staged
+            try:
+                results = self._run(reader, staged.root)
+                _refuse_missing_end(reader)
+                # The last look at ``close()``: past it, the output lands.
+                self._checkpoint()
+                staged.move_into_place()
+            except OSError as exc:
+                staged.rebase_os_error(exc)
+                raise
+            finally:
+                self._staged = None
+            return [staged.rebase_result(result) for result in results]
+
     @property
     def _on_disk(self) -> Callable[[str], str] | None:
-        """``check_universal``'s ``link_target_on_disk``: set on a dry run only."""
-        return self._dry.target_on_disk if self._dry is not None else None
+        """``check_universal``'s ``link_target_on_disk``: set on a dry run only, and not
+        under ``OnProblem.DISCARD``, whose real run resolves an absolute target under
+        dest while dest is still empty, and so refuses it unless the policy is
+        ``TRUSTED``, which keeps it as stored."""
+        if self._dry is None or self._discard:
+            return None
+        return self._dry.target_on_disk
 
     def _keeps_rooted_target(self, target: str) -> bool:
         """Whether a symlink to ``target`` (as stored) is written wherever it points:
@@ -1306,16 +1117,21 @@ class ExtractionCoordinator:
         """
         if _WINDOWS:
             target = target.replace("/", "\\")
-        return target if self._dry is None else self._dry.target_on_disk(target)
+        rewrite = self._on_disk
+        return target if rewrite is None else rewrite(target)
 
     def _shown(self, path: Path) -> Path:
-        """``path`` as the caller sees it (see ``DryRun.shown``)."""
+        """``path`` as the caller sees it (see ``DryRun.shown``, ``Staged.shown``)."""
+        if self._staged is not None:
+            return self._staged.shown(path)
         return path if self._dry is None else self._dry.shown(path)
 
     def _rebase_os_error(self, exc: OSError) -> None:
         """Point a filesystem error at the paths the caller sees, in place: without the
-        long-path prefix, and under a dry run at the caller's dest."""
+        long-path prefix, and under a dry run or in staging at the caller's dest."""
         plain_os_error(exc)
+        if self._staged is not None:
+            self._staged.rebase_os_error(exc)
         if self._dry is not None:
             self._dry.rebase_os_error(exc)
 
@@ -1324,6 +1140,8 @@ class ExtractionCoordinator:
         ``dest_root``, the resolved dest: a real run names it so, and a dry run shows
         it under the resolved dest too."""
         plain_os_error(exc)
+        if self._staged is not None:
+            self._staged.rebase_os_error(exc)
         if self._dry is not None:
             self._dry.rebase_os_error(exc, resolved=True)
 
@@ -1335,7 +1153,7 @@ class ExtractionCoordinator:
         ``members=`` entry that matched nothing when that is known before anything is
         written; create the destination root and build this run's ``_RunState``; run
         both passes (``_run_pass``); then, also when the passes raise, finish what the
-        run deferred to its end (staging, symlink kinds, directory metadata); and, when
+        run deferred to its end (symlink kinds, directory metadata); and, when
         it was not known before the passes, report a ``members=`` entry that matched
         nothing.
         """
@@ -1372,21 +1190,14 @@ class ExtractionCoordinator:
         # settled now: report the entries that matched nothing before anything is
         # written or created, so a RAISE disposition refuses the call with nothing on
         # disk.
-        # Without a free list the answer is known only at the end of the pass, or,
-        # for a pass that stages its members, once its walk has ended and before any
-        # member is placed (``_stage_then_place``).
+        # Without a free list the answer is known only at the end of the pass.
         unmatched_pending: CollectionSelector | None = None
-        # A pass that stages its members never has a free list here (its reader lists
-        # nothing up front, and ``extract_all`` refuses a streaming reader whose pass
-        # has started), so ``_stage_then_place`` is its only reporter: the report is
-        # made once.
-        assert not (reader._REVISES_YIELDED_MEMBERS and all_members is not None)
         if isinstance(selector, CollectionSelector):
             if all_members is not None and not listing_damaged:
                 selector.report_unmatched(
                     reader._diagnostics_collector, reader._archive_name
                 )
-            elif not reader._REVISES_YIELDED_MEMBERS:
+            else:
                 unmatched_pending = selector
         # Created only after that report, so a refusal leaves no directory behind.
         # The spelling is settled before that, as a dry run, which creates nothing, has
@@ -1459,11 +1270,8 @@ class ExtractionCoordinator:
             self._note_kept_partials(as_raised_to_caller(exc))
             raise
         finally:
-            # Also when the run stops early; first, while the destination root is
-            # still writable (its own deferred metadata comes last).
-            if self._state.staging is not None:
-                self._remove_staging()
-            # Links first: remaking one changes its directory, whose times come next.
+            # Also when the run stops early. Links first: remaking one changes its
+            # directory, whose times come next.
             self._settle_link_kinds()
             # The directories the run did write end with their stored metadata, as
             # the ones of a completed run do.
@@ -1475,7 +1283,7 @@ class ExtractionCoordinator:
             unmatched_pending.report_unmatched(
                 reader._diagnostics_collector, reader._archive_name
             )
-        return self._state.results
+        return self._state.results.recorded
 
     def _run_pass(
         self,
@@ -1503,37 +1311,29 @@ class ExtractionCoordinator:
         # traceback would keep it (and the unrar child) alive on CPython too.
         listing_damage: list[CorruptionError] = []
         try:
-            if reader._REVISES_YIELDED_MEMBERS:
-                self._stage_then_place(reader, stream_selector, copies, listing_damage)
-            else:
-                members_done = 0
-                # Archive name -> result index of the latest member of that name that
-                # went on to be written (or tried). Random access stamps last-entry-wins
-                # before the pass, so a shadowed copy reaches the SUPERSEDED branch of
-                # ``_handle_member`` and is never recorded here. A streaming pass learns
-                # of the later copy only when it arrives; see ``_park_earlier_copies``.
-                current_by_name: dict[str, int] = {}
-                pairs = _until_listing_damage(
-                    reader,
-                    reader._stream_members(
-                        stream_selector, copies, parent=self.pass_token
-                    ),
-                    listing_damage,
-                )
-                with _closing_pass(pairs):
-                    for original, stream in pairs:
-                        self._handle_member(
-                            original,
-                            stream,
-                            current_by_name=current_by_name,
-                            members_done=members_done,
-                        )
-                        members_done += 1
-                        if (
-                            selected_total is not None
-                            and members_done >= selected_total
-                        ):
-                            break
+            members_done = 0
+            # Archive name -> result index of the latest member of that name that
+            # went on to be written (or tried). Random access stamps last-entry-wins
+            # before the pass, so a shadowed copy reaches the SUPERSEDED branch of
+            # ``_handle_member`` and is never recorded here. A streaming pass learns
+            # of the later copy only when it arrives; see ``_park_earlier_copies``.
+            current_by_name: dict[str, int] = {}
+            pairs = _until_listing_damage(
+                reader,
+                reader._stream_members(stream_selector, copies, parent=self.pass_token),
+                listing_damage,
+            )
+            with _closing_pass(pairs):
+                for original, stream in pairs:
+                    self._handle_member(
+                        original,
+                        stream,
+                        current_by_name=current_by_name,
+                        members_done=members_done,
+                    )
+                    members_done += 1
+                    if selected_total is not None and members_done >= selected_total:
+                        break
         except BaseException as exc:
             if state.held:
                 self._fill_held_after(reader, exc)
@@ -1555,46 +1355,33 @@ class ExtractionCoordinator:
         original: ArchiveMember,
         stream: BinaryIO | None,
         *,
-        current_by_name: dict[str, int] | None,
+        current_by_name: dict[str, int],
         members_done: int,
-        staged: Path | None = None,
-        precounted: bool = False,
-        entry_counted: bool = False,
-        fail_with: ArchiveyError | OSError | None = None,
-        report: bool = True,
-    ) -> int | None:
+    ) -> None:
         """Handle one member of a pass: the filter, the policy checks, the overwrite
-        policy and the write, recording its result. Return the index of that result,
-        or ``None`` when no result was recorded (the filter dropped the member).
+        policy and the write, recording its result (none when the filter dropped the
+        member).
 
         ``current_by_name`` is the pass's record of the latest written member of each
-        name (``_run_pass``), or ``None`` where every member's ``is_current`` is final,
-        so no earlier copy is ever taken back (``_park_earlier_copies``).
-        ``members_done`` is the number of members handled before this one. ``staged``
-        is the member's data as a pass staged it (``_stage_then_place``): its bytes were
-        counted then, so they are not counted again. ``precounted`` says the same of a
-        partial file kept while staging, which ``stream`` reads. ``entry_counted`` says
-        that the member was counted as an entry while it was staged.
-        ``fail_with`` fails a member the pass knows is bad, once the filter and the
-        checks have let it through, for a type that reads no ``stream``.
-        ``report=False`` makes no progress report for it.
+        name (``_run_pass``). ``members_done`` is the number of members handled before
+        this one.
         """
         state = self._state
-        results = state.results
+        results = state.results.recorded
         tracker = state.tracker
         member_started = False
         recorded_index: int | None = None
         presented_name: str | None = None
         rewrites: frozenset[NameRewrite] = frozenset()
-        current = self._current = _MemberState(staged=staged, precounted=precounted)
+        current = self._current = _MemberState()
 
         def record(_error: object, failed: ExtractionResult) -> bool:
             nonlocal recorded_index
             if results and results[-1].member is failed.member:
                 recorded_index = len(results) - 1
-                self._set_result(recorded_index, failed)
+                self._state.results.replace(recorded_index, failed)
             else:
-                recorded_index = self._append_result(failed)
+                recorded_index = self._state.results.append(failed)
             return False
 
         def cleanup() -> None:
@@ -1605,7 +1392,7 @@ class ExtractionCoordinator:
         with self._handling(
             original, kind=original.type.value, record=record, cleanup=cleanup
         ):
-            if current_by_name is not None and original.is_current:
+            if original.is_current:
                 # A copy already marked superseded takes nothing back: the backend
                 # knew the current copy before listing it (a ZIP whose directory
                 # lists the copies in another order than their data).
@@ -1621,33 +1408,29 @@ class ExtractionCoordinator:
                 # (same as a selector exclusion). Still counts as processed for progress.
                 pass
             elif not original.is_current:
-                recorded_index = self._append_result(
+                recorded_index = self._state.results.append(
                     ExtractionResult(original, None, ExtractionStatus.SUPERSEDED, None)
                 )
             else:
-                result_index = recorded_index = self._append_result(
+                result_index = recorded_index = self._state.results.append(
                     ExtractionResult(original, None, ExtractionStatus.FAILED, None)
                 )
-                if current_by_name is not None:
-                    current_by_name[original.name] = result_index
-                if fail_with is not None and transformed.type is not MemberType.FILE:
-                    raise fail_with
+                current_by_name[original.name] = result_index
                 # Counted as an entry only once the overwrite policy lets it in
                 # (``_count_entry``): a member skipped or rejected before that does
                 # not count toward max_entries.
-                current.entry_due = not original.is_anti and not entry_counted
-                if not original.is_anti and staged is None and not precounted:
+                current.entry_due = not original.is_anti
+                if not original.is_anti:
                     tracker.start_member(original, entry=False)
                     member_started = True
-                    if report:
-                        current.emit_progress = self._intra_member_progress(
-                            original, members_done
-                        )
+                    current.emit_progress = self._intra_member_progress(
+                        original, members_done
+                    )
 
                 written = self._write_member(
                     original, transformed, stream, result_index
                 )
-                self._set_result(result_index, written)
+                self._state.results.replace(result_index, written)
 
         if current.entry_counted and recorded_index is not None:
             state.counted[recorded_index] = tracker.member_bytes
@@ -1655,7 +1438,7 @@ class ExtractionCoordinator:
         # A portable rewrite is recorded on whatever result this member ended up with,
         # including a BLOCKED/FAILED one: the rewrite happened before the outcome.
         if presented_name is not None and recorded_index is not None:
-            self._set_result(
+            self._state.results.replace(
                 recorded_index,
                 copy_with(
                     results[recorded_index],
@@ -1664,13 +1447,11 @@ class ExtractionCoordinator:
                 ),
             )
 
-        if report:
-            self._report_progress(
-                original,
-                members_done + 1,
-                tracker.member_bytes if member_started else 0,
-            )
-        return recorded_index
+        self._report_progress(
+            original,
+            members_done + 1,
+            tracker.member_bytes if member_started else 0,
+        )
 
     def _intra_member_progress(
         self, member: ArchiveMember, members_done: int
@@ -1689,547 +1470,6 @@ class ExtractionCoordinator:
             self._report_progress(member, members_done, tracker.member_bytes)
 
         return emit
-
-    # --- a pass that stages its members ----------------------------------------------
-
-    def _stage_then_place(
-        self,
-        reader: BaseArchiveReader,
-        selector: Callable[[ArchiveMember], bool] | None,
-        copies: FileCopyPass,
-        listing_damage: list[CorruptionError],
-    ) -> None:
-        """The pass of a reader whose walk changes the members it yielded once it ends
-        (``_REVISES_YIELDED_MEMBERS``: a ZIP from a pipe learns each member's type,
-        mode, host and current copy only from the central directory, after the last
-        member). ``dev-docs/topics/extraction.md`` §7 is the contract.
-
-        During the walk each member the selection may take is staged
-        (``_stage_member``): its data goes into one private directory under the
-        destination, and nothing else is written there. Once the walk has ended, the
-        members are placed in listing order by ``_handle_member``, as a pass over the
-        same archive from a file handles them, each FILE landing from its staged file
-        by a rename or a link (``_swap_into_place``).
-        """
-        # A member the walk can still rename or retype is selected on what it
-        # becomes, so the reader yields it whatever the selection says now.
-        walk_selector = None if selector is None else _final_members_only(selector)
-        staging: list[_Staging] = []
-        members_done = 0
-        pairs = _until_listing_damage(
-            reader,
-            reader._stream_members(walk_selector, copies, parent=self.pass_token),
-            listing_damage,
-        )
-        with _closing_pass(pairs):
-            for original, stream in pairs:
-                # A member already final when yielded was selected by ``walk_selector``.
-                entry = _Staging(original, final=original.member_state_final)
-                staging.append(entry)
-                if (
-                    not entry.final
-                    and selector is not None
-                    and not _provisionally_selected(selector, original)
-                ):
-                    # The selection is made again on what the member becomes, at
-                    # placement. Its data is not staged, and it is not counted as
-                    # handled.
-                    entry.reported = False
-                    self._verify_unstaged(reader, entry, stream)
-                    self._close(stream)
-                    continue
-                self._stage_member(
-                    reader, entry, stream, len(staging) - 1, members_done
-                )
-                members_done += 1
-
-        if listing_damage and any(
-            reader._is_listing_error(error) for _, error in reader._failed_at_end
-        ):
-            # The walk raised for a member placement deals with: its result carries
-            # the failure, unless a seekable read of the same bytes would not have
-            # read the member's data either (the selection or the filter left it out,
-            # the directory makes it not current, or an outcome decided before any
-            # of its data was read). Then nothing reports it, as from a file.
-            listing_damage.clear()
-
-        # A current copy of a name the stream holds again later: the directory
-        # reverses the two copies' order (``_placement_data``).
-        later: set[str] = set()
-        for entry in reversed(staging):
-            name = entry.member.name
-            entry.reversed = name in later and entry.member.is_current
-            later.add(name)
-        # The selection, made for good on what each member became. A member the walk
-        # took out of the listing is not placed.
-        failing = {id(member): error for member, error in reader._failed_at_end}
-        yielded = {id(entry.member) for entry in staging}
-        placing: list[_Staging] = []
-        for entry in staging:
-            member = entry.member
-            if member._member_id in reader._dropped_listed or (
-                not entry.final and selector is not None and not selector(member)
-            ):
-                self._unstage(entry, placed=False)
-                continue
-            placing.append(entry)
-        # A member the directory lists and the stream never held.
-        for member, error in reader._failed_at_end:
-            if id(member) in yielded:
-                continue
-            if selector is not None and not selector(member):
-                continue
-            placing.append(_Staging(member, final=True, missing=error, reported=False))
-        if isinstance(selector, CollectionSelector) and not listing_damage:
-            # Every member has been offered to the selection, before any is placed,
-            # as when the member list is free (``_run``).
-            selector.report_unmatched(
-                reader._diagnostics_collector, reader._archive_name
-            )
-
-        for entry in placing:
-            self._place_member(entry, failing, members_done)
-            if not entry.reported:
-                members_done += 1
-        if placing:
-            # The outcome tallies count placed results only: one report gives them,
-            # once placement ends.
-            last = placing[-1]
-            self._report_progress(last.member, members_done, last.staged_bytes)
-
-    def _place_member(
-        self,
-        entry: _Staging,
-        failing: dict[int, CorruptionError],
-        members_done: int,
-    ) -> None:
-        """Place ``entry``'s member once the walk has ended (``_stage_then_place``), and
-        drop what is left of its staged data."""
-        stream, fail_with = self._placement_data(entry, failing)
-        index: int | None = None
-        try:
-            index = self._handle_member(
-                entry.member,
-                stream,
-                current_by_name=None,
-                members_done=members_done,
-                staged=entry.staged if stream is None else None,
-                precounted=entry.partial is not None,
-                entry_counted=entry.counted,
-                fail_with=fail_with,
-                report=False,
-            )
-        finally:
-            results = self._state.results
-            placed = index is not None and (
-                results[index].status is ExtractionStatus.OVERWRITTEN
-                or _wrote_at_path(results[index])
-            )
-            entry.counted = entry.counted or self._current.entry_counted
-            self._unstage(entry, placed=placed)
-
-    def _stage_member(
-        self,
-        reader: BaseArchiveReader,
-        entry: _Staging,
-        stream: BinaryIO | None,
-        position: int,
-        members_done: int,
-    ) -> None:
-        """Stage ``entry``'s member while the pass holds its data, and report it to
-        ``on_progress``.
-
-        The universal path-safety checks and the name policy run first, on the member as
-        its local header names it (``_check_local_name``). A member they refuse is not
-        staged; the refusal stops the run at once under ``OnProblem.STOP``, and waits for
-        placement otherwise. A FILE with data, or whose size the local header does not
-        give, is then written to the staging directory,
-        counted toward the bomb limits as any write is, but not as an entry where the
-        overwrite policy looks set to keep it out (``_looks_kept_out``): placement
-        counts that one if it writes it after all, and at most ``max_entries`` of them
-        go uncounted (``BombTracker.start_staged``). A failure while it is written
-        stops an ``OnProblem.STOP`` run at once, and is otherwise kept for placement, as
-        is a refusal. A directory stages nothing. A FILE the walk does not stage,
-        refused or empty, may still be placed as empty, and an empty file's data still
-        has a CRC and a decoder to verify: its data is read here (``_verify_unstaged``),
-        and a failure waits for placement, so a member that placement drops counts
-        toward no limit and stops nothing, as from a file.
-        """
-        tracker = self._state.tracker
-        original = entry.member
-        started = False
-
-        def record(error: ArchiveyError | OSError, failed: ExtractionResult) -> bool:
-            if started:
-                entry.error = error
-            else:
-                entry.refused = True
-            # Under STOP it stops the run now (``_stop_or_log``); otherwise it waits
-            # for placement, which records and logs it.
-            return self._on_problem is not OnProblem.STOP
-
-        def cleanup() -> None:
-            if not started:
-                self._verify_unstaged(reader, entry, stream)
-            self._close(stream)
-
-        self._current = _MemberState()
-        with self._handling(
-            original, kind=original.type.value, record=record, cleanup=cleanup
-        ):
-            self._check_local_name(original)
-            if (
-                original.type is MemberType.FILE
-                and original.size != 0
-                and not original.is_anti
-            ):
-                counted = tracker.start_staged(
-                    original, kept_out=self._looks_kept_out(original)
-                )
-                started = True
-                emit = self._intra_member_progress(original, members_done)
-                kept: _PartialKept | None = None
-                try:
-                    entry.staged = self._write_staged(stream, position, emit)
-                except _PartialKept as partial:
-                    kept = partial
-                except BaseException:
-                    tracker.refund(tracker.member_bytes, entry=counted)
-                    raise
-                entry.counted = counted
-                if kept is not None:
-                    # Counted now, as a staged file is: placement copies the kept
-                    # bytes without counting them again, and ``_unstage`` refunds
-                    # them when the member is not placed.
-                    entry.partial = kept.path
-                    entry.staged_bytes = tracker.member_bytes
-                    raise kept.error
-                entry.staged_bytes = tracker.member_bytes
-        self._report_progress(original, members_done + 1, entry.staged_bytes)
-
-    def _verify_unstaged(
-        self, reader: BaseArchiveReader, entry: _Staging, stream: BinaryIO | None
-    ) -> None:
-        """Read the start of a FILE the pass does not stage (its local header gives a
-        size of 0, its local name was refused, or the selection waits for the directory)
-        when placement may place it as empty: a size of 0, or no size yet (a streamed
-        member, whose size the directory gives after the walk). A read that returns
-        nothing reached the end of the data, so the CRC and decoder checks there have
-        run, as a read from a file runs them; a failure waits on ``entry.error`` for
-        placement, which fails the member with it if it selects the member. A read that
-        returns data stops there, so a member the walk leaves out is never decoded
-        further, outside the limits: ``held_data`` records it, and placement fails the
-        member if the directory makes it empty. A FILE with a known non-zero size is not
-        read: its data is not kept, and placement fails it for that
-        (``_placement_data``).
-
-        The reader reads it (``_unread_member_has_data``): nobody reads the member, so
-        the reader may take the start without the checks a caller's read waits for,
-        as the ZIP pass does for a bzip2 member, whose block it would otherwise decode
-        whole."""
-        member = entry.member
-        if (
-            stream is None
-            or member.type is not MemberType.FILE
-            or member.size not in (0, None)
-            or member.is_anti
-        ):
-            return
-        try:
-            entry.held_data = reader._unread_member_has_data(member, stream)
-        except AlwaysStopResourceLimitError:
-            raise
-        except (ArchiveyError, OSError) as exc:
-            entry.error = exc
-
-    def _check_local_name(self, original: ArchiveMember) -> None:
-        """Run the universal checks and the name policy on ``original`` as its local
-        header names it, before its data is staged (``_stage_member``).
-
-        Raises the refusal. The directory can still make ``\\`` a separator (a DOS
-        host), so a member is refused only when every name it can end with is refused.
-        The caller's filter does not run: it runs once, at placement."""
-        refusal: ExtractionError | None = None
-        for candidate in self._names_it_can_get(original):
-            try:
-                self._check_policy_name(candidate)
-            except ExtractionError as exc:
-                refusal = refusal or exc
-            else:
-                return
-        assert refusal is not None
-        raise refusal
-
-    @staticmethod
-    def _names_it_can_get(original: ArchiveMember) -> list[ArchiveMember]:
-        """``original`` under each name the directory can still give it: the local
-        header's, and that with each ``\\`` as a separator."""
-        separated = original.name.replace("\\", "/")
-        if separated == original.name:
-            return [original]
-        return [original, original.replace(name=separated)]
-
-    def _check_policy_name(self, member: ArchiveMember) -> None:
-        """The checks of ``_check_local_name`` on one name: raise its refusal, as
-        ``_transform`` decides it without a filter."""
-        transformed, _ = policy_transform(member, self._policy)
-        self._check_universal(transformed)
-        portable = apply_name_policy(transformed, self._policy)
-        if portable is not transformed:
-            try:
-                self._check_universal(portable)
-            except ExtractionError as exc:
-                _report_stored_spelling(exc, portable, transformed)
-                raise
-
-    def _looks_kept_out(self, original: ArchiveMember) -> bool:
-        """Whether ``SKIP`` or ``ERROR`` would keep ``original`` out, by what the
-        destination holds at the name its local header gives (``_make_room``): an entry
-        there, or a parent that is no directory. So a second extraction into the same
-        folder counts only the files it is missing, as one from a file does. Only
-        ``max_entries`` waits on the answer, for a file staged and then removed, so the
-        name the directory gives may differ: placement decides and counts for good. One
-        of the names the directory can still give it is enough. A name that differs
-        from an earlier such member's only by what the policy folds (case, Unicode
-        form) is expected to be kept out with it."""
-        if self._overwrite not in (OverwritePolicy.SKIP, OverwritePolicy.ERROR):
-            return False
-        for candidate in self._names_it_can_get(original):
-            try:
-                named = apply_name_policy(
-                    policy_transform(candidate, self._policy)[0], self._policy
-                )
-            except ExtractionError:
-                continue
-            path = self._state.dest / named.name
-            key = self._collision_key(path)
-            if self._name_is_taken(path):
-                self._state.staged_kept_out.add(key)
-                return True
-            if key in self._state.staged_kept_out:
-                # A twin of a member that an entry keeps out (``README`` there, then
-                # ``readme``): placement keeps it out as well (``_note_kept_out``).
-                return True
-        return False
-
-    def _name_is_taken(self, path: Path) -> bool:
-        """Whether an entry stands at ``path`` in the destination, or a parent of it is
-        no directory."""
-        if self._occupied(path):
-            return True
-        for parent in path.parents:
-            if parent == self._state.dest:
-                break
-            if self._occupied(parent):
-                return not os.path.isdir(long_path(parent))
-        return False
-
-    def _write_staged(
-        self,
-        stream: BinaryIO | None,
-        position: int,
-        emit_progress: Callable[[], None] | None,
-    ) -> Path:
-        """Write a member's data from ``stream`` to the staging directory, under its
-        position in the pass (``_write_to_staging``)."""
-        return self._write_to_staging(stream, str(position), emit_progress)
-
-    def _write_to_staging(
-        self,
-        stream: BinaryIO | None,
-        name: str,
-        emit_progress: Callable[[], None] | None,
-    ) -> Path:
-        """Write data from ``stream`` to the staging directory under ``name``, and
-        return where; on any failure nothing of it stays, except where
-        ``OnProblem.KEEP_PARTIAL`` keeps what was written (``_keeps_partial``): then
-        ``_PartialKept`` is raised with the file.
-
-        The directory is ``.archivey-tmp-`` and a random suffix, directly under the
-        destination, created private on the first call. Each file is created at the
-        ordinary creation mode, which a placed file without a stored mode keeps
-        (``_write_file_atomic``). A dry run creates the file empty, as it creates
-        every file."""
-        state = self._state
-        if state.staging is None:
-            staging = self._temp_sibling(state.dest)
-            os.mkdir(long_path(staging), 0o700)
-            state.staging = staging
-        # Every check that could still skip the member has passed, so a member whose
-        # recorded size is already over the ratio is refused before its data is read.
-        state.tracker.check_recorded_size()
-        path = state.staging / name
-        fd = _open_new_file(path, 0o666)
-        self._return_failed_chunks(stream)
-        sink = None if self._dry is None else _CountingSink(self._dry.sink)
-        try:
-            with os.fdopen(fd, "wb") as dst:
-                self._copy_to_fileobj(
-                    stream,
-                    dst if sink is None else sink,
-                    state.tracker,
-                    emit_progress=emit_progress,
-                )
-        except BaseException as exc:
-            keep = False
-            if self._keeps_partial(exc):
-                if sink is not None:
-                    keep = sink.wrote
-                else:
-                    with contextlib.suppress(OSError):
-                        keep = os.stat(long_path(path)).st_size > 0
-            if not keep:
-                with contextlib.suppress(OSError):
-                    os.unlink(long_path(path))
-                raise
-            assert isinstance(exc, (ArchiveyError, OSError))
-            raise _PartialKept(path, exc) from exc
-        return path
-
-    def _placement_data(
-        self, entry: _Staging, failing: dict[int, CorruptionError]
-    ) -> tuple[BinaryIO | None, ArchiveyError | OSError | None]:
-        """The data ``_handle_member`` places ``entry``'s member from, and the error
-        that fails it where it reads none, as ``(stream, fail_with)``. A ``None``
-        stream with a staged file means the staged file.
-
-        The data stands in for what a pass over the same archive from a file reads.
-        A stream that raises (``_PassedData``) raises only when the write reads it,
-        so the overwrite policy decides first:
-
-        - A member with no local entry raises the walk's error where it reads data.
-        - Any other member the end of the walk fails (``_failed_at_end``) raises the
-          walk's error, whatever its type and whatever it staged.
-        - The current copy of a name the stream holds again after it (the directory
-          reverses the two copies' order) raises ``CorruptionError`` unless it is
-          empty, as the archive contradicts itself.
-        - A member whose staging failed raises that failure; a link among them fails
-          with it too, as its target came from the data that failed.
-        - A member with a staged file is placed from it.
-        - A member that needs no bytes (a directory, a link, an empty file) needs no
-          data. An empty file's data was read to its end while the stream held it,
-          staged or not, including a streamed one whose size the walk did not know
-          (``_verify_unstaged``), so any failure of it is ``error`` above; one whose
-          stream held data fails.
-        - Any other member's data went by unstaged: its local header's name was
-          refused, or the selection left it out during the pass.
-        """
-        member = entry.member
-        is_file = member.type is MemberType.FILE
-        missing = entry.missing
-        if missing is not None:
-            return (_passed_data(missing) if is_file else None), None
-        failed = failing.get(id(member))
-        if failed is not None:
-            return (_passed_data(failed) if is_file else None), failed
-        if entry.reversed and is_file and member.size != 0:
-            return (
-                _passed_data(
-                    CorruptionError(
-                        f"The archive's directory makes {quoted(member.name)} the "
-                        "current copy of its name, though the stream holds a later "
-                        "copy",
-                        member_name=member.name,
-                    )
-                ),
-                None,
-            )
-        if entry.error is not None:
-            if is_file and entry.partial is not None:
-                return cast(
-                    "BinaryIO", _PartialThenError(entry.partial, entry.error)
-                ), None
-            if is_file:
-                return _passed_data(entry.error), None
-            return None, entry.error if member.type is MemberType.SYMLINK else None
-        if entry.staged is not None or not is_file:
-            return None, None
-        if member.size == 0:
-            if entry.held_data:
-                return (
-                    _passed_data(
-                        CorruptionError(
-                            f"{quoted(member.name)} holds data past its recorded "
-                            "size of 0",
-                            member_name=member.name,
-                        )
-                    ),
-                    None,
-                )
-            return io.BytesIO(), None
-        why = (
-            "its local header's name was refused"
-            if entry.refused
-            else "the archive's directory changed the member"
-        )
-        return (
-            _passed_data(
-                ExtractionError(
-                    f"The data of {quoted(member.name)} was passed before {why}, "
-                    "and was not kept",
-                    member_name=member.name,
-                )
-            ),
-            None,
-        )
-
-    def _unstage(self, entry: _Staging, *, placed: bool) -> None:
-        """Remove ``entry``'s staged file if it is still there, and stop counting what
-        the bomb limits counted for it: its bytes, and its entry too if it was
-        ``counted`` and its member was not ``placed`` (a link is placed without its
-        data). The archive-wide ratio keeps its bytes: they were decoded. A partial file
-        ``OnProblem.KEEP_PARTIAL`` kept while staging is removed too, as placement copied
-        it; its bytes and entry are
-        refunded unless the member was ``placed`` (its partial file landed)."""
-        partial, entry.partial = entry.partial, None
-        if partial is not None:
-            if not placed:
-                self._state.tracker.refund(entry.staged_bytes, entry=entry.counted)
-            with contextlib.suppress(OSError):
-                os.unlink(long_path(partial))
-        staged = entry.staged
-        if staged is None:
-            return
-        entry.staged = None
-        if not os.path.lexists(long_path(staged)):
-            # Landed: it is the member's file now.
-            return
-        self._state.tracker.refund(
-            entry.staged_bytes, entry=entry.counted and not placed
-        )
-        with contextlib.suppress(OSError):
-            os.chmod(long_path(staged), stat.S_IREAD | stat.S_IWRITE)
-        with contextlib.suppress(OSError):
-            os.unlink(long_path(staged))
-
-    def _remove_staging(self) -> None:
-        """Remove the staging directory and whatever is left in it, when the run ends.
-        Each entry is made writable first, as a stored mode can leave a staged file
-        read-only, which Windows refuses to remove. A removal the filesystem refuses
-        leaves the directory, with a warning naming it: it is safe to delete."""
-        state = self._state
-        staging = state.staging
-        if staging is None:
-            return
-        state.staging = None
-        root = long_path(staging)
-        try:
-            with os.scandir(root) as entries:
-                names = [entry.name for entry in entries]
-            for name in names:
-                path = os.path.join(root, name)
-                with contextlib.suppress(OSError):
-                    os.chmod(path, stat.S_IREAD | stat.S_IWRITE)
-                os.unlink(path)
-            os.rmdir(root)
-        except OSError as exc:
-            self._rebase_os_error(exc)
-            logger.warning(
-                "Could not remove %r, where the members were staged before the "
-                "archive's directory was read: %s",
-                str(self._shown(staging)),
-                exc,
-            )
 
     # --- a streaming pass's earlier copies of a name -------------------------------
 
@@ -2271,11 +1511,11 @@ class ExtractionCoordinator:
         earlier result is dropped with it: random access never tried that copy.
         """
         self._take_back_written(index)
-        prior = self._state.results[index]
+        prior = self._state.results.recorded[index]
         # Built new, not derived with ``copy_with``: only the name rewrite stays, as
         # random access never tried to place this copy, and a field added to
         # ``ExtractionResult`` later is left out here by default.
-        self._set_result(
+        self._state.results.replace(
             index,
             ExtractionResult(
                 prior.member,
@@ -2299,7 +1539,7 @@ class ExtractionCoordinator:
         beside ``a/`` on a case-insensitive filesystem) stays for that one.
         """
         state = self._state
-        prior = state.results[index]
+        prior = state.results.recorded[index]
         path = prior.path
         if not _wrote_at_path(prior) or path is None:
             pass
@@ -2311,7 +1551,7 @@ class ExtractionCoordinator:
             # member replaced a caller's symlink on its way.
             physical = claim.physical if claim is not None else path
             self._release_claim(path)
-            self._forget_source_path(path)
+            self._state.sources.forget(path)
             state.written_paths.discard(path)
             if claim is None or claim.result_index != index:
                 # Parked only while the entry still holds this copy's claim.
@@ -2324,7 +1564,9 @@ class ExtractionCoordinator:
                 # copy's bytes (``_parked_copy_of``).
                 pass
             else:
-                if physical != path and physical != self._physical_path(path):
+                if physical != path and physical != self._state.paths.physical_path(
+                    path
+                ):
                     # The later copy lands where ``path`` leads now, so it does
                     # not replace this one: the copy is parked where it is, and
                     # removed with the other parked copies
@@ -2338,9 +1580,9 @@ class ExtractionCoordinator:
             # hardlink made to it before the later copy arrived, even where a member
             # of another name has replaced the copy itself since (``c``, ``hard h ->
             # c``, ``C``, ``c``). A held link's placeholder holds none.
-            kept = source_id in state.source_paths and source_id not in state.held
+            kept = state.sources.has_path(source_id) and source_id not in state.held
             if prior.member.type is MemberType.FILE:
-                state.superseded_bytes[source_id] = _SupersededBytes(member_bytes, kept)
+                state.sources.supersede(source_id, member_bytes, counted=kept)
             state.tracker.refund(0 if kept else member_bytes)
 
     def _take_back_directory(self, index: int, path: Path) -> None:
@@ -2361,13 +1603,13 @@ class ExtractionCoordinator:
         # entry with the directory.
         if sharing:
             heir, member = next(reversed(sharing.items()))
-            self._hand_pending_dir_to(place, member)
-            heir_path = state.results[heir].path
+            self._state.dirs.hand_pending_to(place, member)
+            heir_path = state.results.recorded[heir].path
             if path in state.written_paths and heir_path is not None:
                 state.written_paths.discard(path)
                 state.written_paths.add(heir_path)
             return
-        self._drop_pending_dir(place)
+        self._state.dirs.drop_pending(place)
         try:
             st = os.lstat(long_path(place))
         except OSError:
@@ -2379,13 +1621,13 @@ class ExtractionCoordinator:
         if (
             st is not None
             and stat.S_ISDIR(st.st_mode)
-            and self._is_run_directory(place, st)
+            and self._state.dirs.is_ours(place, st)
         ):
             with contextlib.suppress(OSError):  # not empty: members under it
                 os.rmdir(long_path(place))
                 self._off_disk(path)
-                # A later link may take the name (``_record_run_symlink``).
-                self._resolutions_changed()
+                # A later link may take the name (``RunPaths.record_run_symlink``).
+                self._state.paths.resolutions_changed()
         else:
             # Gone, or no longer the directory this run wrote: nothing of this copy
             # is left there to take back.
@@ -2405,7 +1647,9 @@ class ExtractionCoordinator:
         """
         state = self._state
         parked, self._current.parked = self._current.parked, {}
-        latest = state.results[result_index] if result_index is not None else None
+        latest = (
+            state.results.recorded[result_index] if result_index is not None else None
+        )
         # Only a path the member wrote: an anti-item also reports EXTRACTED at its
         # name, but writes nothing there.
         landed = (
@@ -2441,7 +1685,7 @@ class ExtractionCoordinator:
                 state.unremoved.setdefault(name, {})[path] = index
             else:
                 self._off_disk(path)
-                self._forget_source_path(path)
+                self._state.sources.forget(path)
 
     # --- selection / transform -----------------------------------------------------
 
@@ -2504,9 +1748,6 @@ class ExtractionCoordinator:
         # unsafe ones included, and can rename one to something safe. Whatever it
         # returns is what gets checked and written.
         if self._filter is not None:
-            # The copy keeps what ``original`` waits on (``ArchiveMember.replace``), so
-            # the filter is told, as a predicate is, when the walk can still change the
-            # member (``member_state_final``): it may see the member again.
             with user_callback():
                 filtered = self._filter(transformed)
             # The filter is user code, so it may have closed the reader.
@@ -2631,9 +1872,9 @@ class ExtractionCoordinator:
             # A targetless symlink: no bytes to refuse.
             return False
         member_id = source._member_id
-        index = state.result_ids.get(member_id)
+        index = state.results.index_of(member_id)
         if index is not None:
-            return state.results[index].status is ExtractionStatus.BLOCKED
+            return state.results.recorded[index].status is ExtractionStatus.BLOCKED
         refused = state.refusals.get(member_id)
         if refused is None:
             # Memoized, so N links to one excluded source run its checks once.
@@ -2728,11 +1969,11 @@ class ExtractionCoordinator:
         self._current.requested_path = requested
         # First of all, so that every record below is asked about one path per entry:
         # a folder RENAME moved is found by any spelling of its name.
-        spelled = self._settle_spelling(requested)
+        spelled = self._state.paths.settle_spelling(requested)
         followed = self._follow_renamed_dirs(
             spelled, is_dir=transformed.type == MemberType.DIRECTORY
         )
-        target = self._settle_spelling(followed)
+        target = self._state.paths.settle_spelling(followed)
         self._refuse_through_run_link(transformed, target)
 
         if original.is_anti:
@@ -2786,11 +2027,6 @@ class ExtractionCoordinator:
             result_index=result_index,
         )
 
-    def _settle_spelling(self, path: Path) -> Path:
-        """``path`` with each name in the spelling this run uses for that entry, where
-        the disk keeps one entry under several (``Spellings``)."""
-        return self._state.spellings.settle(path, self._physical_folder)
-
     def _settle_placement(
         self,
         result: ExtractionResult,
@@ -2807,8 +2043,8 @@ class ExtractionCoordinator:
         it affects are updated. Both passes; the caller records what it returns.
 
         ``requested`` is the path the member asked for, ``spelled`` the same path as
-        this run spells it (``_settle_spelling``), and ``target`` the path collision
-        resolution started from: ``spelled`` moved under a renamed directory
+        this run spells it (``RunPaths.settle_spelling``), and ``target`` the path
+        collision resolution started from: ``spelled`` moved under a renamed directory
         (``_follow_renamed_dirs``), or ``spelled`` itself."""
         # Record the intended destination. A REPLACE merge into a prior path is not a
         # rename, and nor is another spelling of the entry the member asked for, so both
@@ -2840,7 +2076,7 @@ class ExtractionCoordinator:
             if transformed.type == MemberType.DIRECTORY:
                 self._retire_owner()
             if transformed.type == MemberType.DIRECTORY and result.path is not None:
-                place = self._physical_path(result.path)
+                place = self._state.paths.physical_path(result.path)
                 self._state.written_dir_places[result_index] = place
                 if place is not result.path:
                     self._state.aliased[result_index] = place
@@ -2896,7 +2132,7 @@ class ExtractionCoordinator:
                 transformed.type == MemberType.SYMLINK
                 and transformed.link_target is not None
             ):
-                self._record_run_symlink(result.path)
+                self._state.paths.record_run_symlink(result.path)
                 on_disk = self._link_target_on_disk(transformed.link_target)
                 if not self._keeps_rooted_target(transformed.link_target):
                     self._state.links.track(result.path, on_disk, result_index)
@@ -2930,7 +2166,7 @@ class ExtractionCoordinator:
         if parent_entries:
             # By where it is: the caller's link can give one folder two paths, and a
             # member that replaces that link gives one path two folders.
-            physical = self._physical_path(dest_path)
+            physical = self._state.paths.physical_path(dest_path)
             if physical in parent_entries:
                 if _is_real_directory(dest_path):
                     # The run made this folder for a member under it, and counted it
@@ -2977,7 +2213,7 @@ class ExtractionCoordinator:
             self._defer_directory_metadata(dest_path, transformed)
         if not existed:
             self._state.written_paths.add(dest_path)
-            self._note_run_directory(dest_path)
+            self._state.dirs.note(dest_path)
         return ExtractionResult(
             original,
             dest_path,
@@ -3092,7 +2328,7 @@ class ExtractionCoordinator:
 
     def _count_entry(self) -> None:
         """Count the member toward ``max_entries``, now that the overwrite policy has
-        let it in, unless it was counted when it was staged."""
+        let it in."""
         current = self._current
         if current.entry_due:
             self._state.tracker.count_entry()
@@ -3150,7 +2386,9 @@ class ExtractionCoordinator:
         """
         if self._overwrite is OverwritePolicy.RENAME:
             # Settled again, as the names in the renamed parent are not yet recorded.
-            requested = self._settle_spelling(self._rename_callers_parent(requested))
+            requested = self._state.paths.settle_spelling(
+                self._rename_callers_parent(requested)
+            )
         if transformed.type == MemberType.DIRECTORY and not self._blocks_directory(
             requested
         ):
@@ -3209,27 +2447,26 @@ class ExtractionCoordinator:
 
     def _run_directory_at(self, path: Path) -> Path | None:
         """The directory this run wrote or created as a parent at ``path``, under any
-        spelling that reaches it (``_is_run_directory``), or ``None``.
+        spelling that reaches it (``RunDirectories.is_ours``), or ``None``.
 
         Returned as the directory member's result reports it when one wrote it, so a
         caller joins ``collided_with`` to that result by path; a directory the run
         only created as a parent has no result, and is returned as ``path``."""
         state = self._state
-        # Every directory the run created on disk is in ``run_dirs``: a run that made
-        # none under this key pays no ``lstat``. A directory that was already in
-        # ``dest`` is not there, even when a DIRECTORY member of this run merged into
-        # it and reports it: it is the caller's, so landing on it is no collision.
-        if not state.run_dirs.get(self._physical_key(path)):
+        # A directory that was already in ``dest`` is not one the run made, even when
+        # a DIRECTORY member of this run merged into it and reports it: it is the
+        # caller's, so landing on it is no collision.
+        if not state.dirs.made_any_like(path):
             return None
         try:
             st = os.lstat(long_path(path))
         except (OSError, ValueError):
             return None
-        if not stat.S_ISDIR(st.st_mode) or not self._is_run_directory(path, st):
+        if not stat.S_ISDIR(st.st_mode) or not self._state.dirs.is_ours(path, st):
             return None
-        place = os.fspath(self._physical_path(path))
+        place = os.fspath(self._state.paths.physical_path(path))
         for index in reversed(state.written_dirs.get(place, {})):
-            written = state.results[index].path
+            written = state.results.recorded[index].path
             if written is not None:
                 return written
         return path
@@ -3260,7 +2497,7 @@ class ExtractionCoordinator:
         names it."""
         dest = self._state.dest
         spelled = os.fspath(path)
-        if spelled == self._state.dest_prefix + os.path.basename(spelled):
+        if spelled == self._state.paths.dest_prefix + os.path.basename(spelled):
             # A member at the top of the destination, compared as strings: a
             # ``Path`` comparison of a new parent costs a few times more.
             return None
@@ -3301,7 +2538,7 @@ class ExtractionCoordinator:
         no parent of ``path`` is a non-directory: the lookup went through the ones
         above that entry, and the ones below it do not exist. ``False`` when it is
         anything else or cannot be looked at."""
-        top = self._state.dest_as_parent
+        top = self._state.paths.dest_as_parent
         directory = os.fspath(path)
         while directory != top:
             try:
@@ -3496,7 +2733,7 @@ class ExtractionCoordinator:
         ``OnProblem.KEEP_PARTIAL`` kept before it, so a caller can find them."""
         kept = [
             r.path
-            for r in self._state.results
+            for r in self._state.results.recorded
             if r.status is ExtractionStatus.FAILED and r.path is not None
         ]
         if kept:
@@ -3568,17 +2805,13 @@ class ExtractionCoordinator:
             )
             self._claim(result.path, result_index, replaced=replaced)
 
-    def _rel_name(self, path: Path) -> str:
-        """``path`` relative to the extraction root, as written, for messages."""
-        return path.relative_to(self._state.dest).as_posix()
-
     def _claim(self, path: Path, index: int, *, replaced: _Claim | None = None) -> None:
         """Claim ``path`` for result ``index``, keyed on where it physically is now,
         over the file of ``replaced`` when one was there (``Placements.land``).
 
         The key is remembered per path, so releasing the claim later finds it even after
         a symlink in ``path`` was replaced and ``path`` resolves somewhere else."""
-        physical = self._physical_path(path)
+        physical = self._state.paths.physical_path(path)
         self._state.placements.land(
             path, self._collision_key(path), physical, index, replaced=replaced
         )
@@ -3590,30 +2823,6 @@ class ExtractionCoordinator:
         key = self._state.placements.claimed_key(path)
         return key if key is not None else self._collision_key(path)
 
-    def _record_run_symlink(self, path: Path) -> None:
-        """Record the symlink this run just created at ``path``
-        (``_refuse_through_run_link``)."""
-        try:
-            st = os.lstat(long_path(path))
-        except OSError:
-            return
-        state = self._state
-        if st.st_ino:
-            state.run_symlinks[st.st_dev, st.st_ino] = self._physical_path(path)
-        else:
-            state.run_symlink_keys.add(self._physical_key(path))
-        # Only a name that is on disk is cached (``_goes_through_run_link``), and a
-        # new link's name held nothing, or what it held was removed first. A file's
-        # name has no cached answer, and every other removal this run makes clears
-        # the cache: a link it replaces or removes (``_note_link_change``), and a
-        # directory it replaces, takes back or removes for an anti-item
-        # (``_note_link_change``, ``_resolutions_changed``). What changes is the
-        # answer for a caller's symlink whose resolution looked up this name: caller
-        # ``c -> s/sub``, then the run's ``s -> e``.
-        if state.links.caller_walk_moved(path):
-            state.through_run_link.clear()
-            state.links.forget_caller_walks()
-
     def _refuse_through_run_link(self, member: ArchiveMember, path: Path) -> None:
         """Refuse ``member`` when its path goes through a symlink this run created:
         ``s -> e``, then ``s/x``. Under every policy (maintainer decision,
@@ -3622,221 +2831,15 @@ class ExtractionCoordinator:
         path is then fixed by its name and the caller's destination, never by a link
         the archive made. A symlink the caller had in the destination is followed,
         unless its own resolution goes through a link of this run
-        (``_is_run_symlink``)."""
-        if not self._state.run_symlinks and not self._state.run_symlink_keys:
+        (``RunPaths.goes_through_run_link``)."""
+        paths = self._state.paths
+        if not paths.has_run_symlinks():
             return
-        if self._goes_through_run_link(os.path.dirname(os.fspath(path))):
+        if paths.goes_through_run_link(os.path.dirname(os.fspath(path))):
             raise FilterRejectionError(
                 "Path goes through a symlink this extraction created",
                 member_name=member.name,
             )
-
-    def _goes_through_run_link(self, parent: str) -> bool:
-        """Whether the directory ``parent`` (as spelled under the destination) is, or
-        is under, a symlink this run created, or a caller's symlink that resolves
-        through one (``_is_run_symlink``). A loop, not recursion: a name can be
-        thousands of components deep.
-
-        Cached per directory or link on disk, so each costs one ``lstat`` (and a
-        caller's symlink one walk) until one is removed or replaced
-        (``_resolutions_changed``), or a run link is made at a name a caller's
-        symlink's walk looked up (``_record_run_symlink``). Any other name is not
-        cached: a later member may make a link there."""
-        state = self._state
-        cache = state.through_run_link
-        dest = os.fspath(state.dest)
-        # The directories from ``parent`` up to the first one already known. The walk
-        # stops at the destination, or above it. Compared with ``dest_prefix``, not
-        # ``dest``: under ``dest="."`` a member's path is ``s/x``, whose top
-        # directory ``s`` is as long as ``.``, and the prefix is ``""``.
-        prefix_len = len(state.dest_prefix)
-        unknown: list[str] = []
-        answer = False
-        current = parent
-        while True:
-            known = cache.get(current)
-            if known is not None:
-                answer = known
-                break
-            if current == dest or len(current) < prefix_len or not current:
-                break
-            unknown.append(current)
-            head = os.path.dirname(current)
-            if head == current:
-                break
-            current = head
-        # Down again: once one is under a run link, every directory below it is. Below
-        # a name that is not a directory or link on disk, nothing is.
-        for directory in reversed(unknown):
-            if not answer:
-                found = self._is_run_symlink(Path(directory))
-                if found is None:
-                    return False
-                answer = found
-            cache[directory] = answer
-        return answer
-
-    def _is_run_symlink(self, path: Path) -> bool | None:
-        """Whether the entry at ``path`` is a symlink this run created, the same
-        entry and not one put in its place since, or a symlink the caller had whose
-        resolution goes through one: the caller's ``c -> s/sub`` after the run's
-        ``s -> e`` (``LinkWatch.caller_link_reaches``). ``None`` when nothing, or a
-        file, is at ``path``: a later member may put a link there without removing a
-        directory or link, which is what clears the cache."""
-        try:
-            st = os.lstat(long_path(path))
-        except OSError:
-            return None
-        if not is_link(path, st):
-            return False if stat.S_ISDIR(st.st_mode) else None
-        if self._is_run_link_entry(path, st):
-            return True
-        return self._state.links.caller_link_reaches(
-            path, lambda found, found_st: self._is_run_link_entry(Path(found), found_st)
-        )
-
-    def _is_run_link_entry(self, path: Path, st: os.stat_result) -> bool:
-        """Whether the symlink at ``path``, ``lstat``-ed as ``st``, is one this run
-        created. Decided by identity, not by spelling, so a case variant, a name
-        Windows trims or an 8.3 short name that reaches the link is caught too. Where
-        the filesystem reports inode 0, by ``_physical_key``, which folds case and
-        trims a trailing dot or space.
-
-        The run's link must still be where it was made. Once it was replaced or removed,
-        another symlink can have its inode number: a dry run copies the caller's in as
-        the members name them, and some filesystems (ext4) reuse a number at once."""
-        if not st.st_ino:
-            return self._physical_key(path) in self._state.run_symlink_keys
-        identity = (st.st_dev, st.st_ino)
-        made_at = self._state.run_symlinks.get(identity)
-        if made_at is None:
-            return False
-        try:
-            there = os.lstat(long_path(made_at))
-        except (FileNotFoundError, NotADirectoryError):
-            return False
-        except OSError:
-            # Cannot tell: refused, as for the run's link.
-            return True
-        return (there.st_dev, there.st_ino) == identity
-
-    def _physical_rel(self, path: Path) -> str | None:
-        """Where ``path`` is, relative to the destination root and ``/``-separated, with
-        its parent resolved; ``None`` when that parent does not resolve inside the root.
-
-        It runs several times per member, so it works on strings and caches each
-        parent's answer, and the last path's, until a symlink changes
-        (``_resolutions_changed``)."""
-        state = self._state
-        if path is state.resolved_last[0]:
-            return state.resolved_last[1]
-        parent, name = os.path.split(os.fspath(path))
-        rel_parent = self._resolved_parent(parent)
-        if rel_parent is None:
-            return None
-        rel = rel_parent + name
-        state.resolved_last = (path, rel)
-        return rel
-
-    def _resolved_parent(self, parent: str) -> str | None:
-        """Where the directory ``parent`` is relative to the root, with a trailing
-        ``/`` unless it is the root, or ``None`` when that is not inside it."""
-        rel = self._state.resolved_parents.get(parent)
-        if rel is None:
-            rel = self._extend_resolved_parent(parent)
-        if rel is None:
-            rel = self._resolve_parent(parent)
-        return rel
-
-    def _resolve_parent(self, parent: str) -> str | None:
-        """``_physical_rel``'s answer for the directory ``parent``, by the full
-        resolution, cached when it is inside the root. It is in the spelling this run
-        uses (``_settle_spelling``): the caller's ``s -> B`` leads to the folder a
-        member names ``b``."""
-        root = os.fspath(self._state.dest_root)
-        try:
-            resolved = os.fspath(resolve_or_raise_on_loop(Path(parent)))
-        except OSError:
-            return None
-        prefix = root if root.endswith(os.sep) else root + os.sep
-        if os.path.normcase(resolved) == os.path.normcase(root):
-            rel_parent = ""
-        elif os.path.normcase(resolved).startswith(os.path.normcase(prefix)):
-            dest_prefix = self._state.dest_prefix
-            place = self._settle_spelling(Path(dest_prefix + resolved[len(prefix) :]))
-            rel_parent = os.fspath(place)[len(dest_prefix) :].replace(os.sep, "/") + "/"
-        else:
-            return None
-        self._state.resolved_parents[parent] = rel_parent
-        return rel_parent
-
-    def _extend_resolved_parent(self, parent: str) -> str | None:
-        """``_physical_rel``'s answer for the directory ``parent`` from the nearest
-        directory above it with a cached answer, with one ``lstat`` per level between
-        them; ``None`` when that needs the full resolution.
-
-        Resolving each directory of a deep chain from the root would cost one
-        ``lstat`` per level, the depth squared for the chain (about 20 s for a member
-        1500 levels deep). A last component that is not a symlink adds itself
-        to its parent's resolution, as the full walk does (a missing one is kept as a
-        name there too), and follows no link, so a loop is counted as before. POSIX
-        only: on Windows the resolution also takes the spelling the volume stores."""
-        if os.name == "nt":
-            return None
-        resolved_parents = self._state.resolved_parents
-        top = self._state.dest_as_parent
-        # ``parent`` and the directories above it with no answer yet, nearest first.
-        unknown: list[tuple[str, str]] = []
-        directory = parent
-        while (rel := resolved_parents.get(directory)) is None:
-            if directory == top:
-                # The walk up ends at the destination at the latest. ``_fixed_dest``
-                # keeps a member from moving it; it is still resolved here, once per
-                # link change, so that no answer in the cache is an assumption.
-                rel = self._resolve_parent(top)
-                if rel is None:
-                    return None
-                break
-            head, last = os.path.split(directory)
-            if last in ("", ".", ".."):
-                return None
-            unknown.append((directory, last))
-            directory = head
-        root = os.fspath(self._state.dest_root)
-        for directory, last in reversed(unknown):
-            try:
-                # Without a trailing "/", which would follow a symlink at ``last``.
-                mode = os.lstat(long_path(os.path.join(root, rel + last))).st_mode
-            except (FileNotFoundError, NotADirectoryError):
-                pass
-            except OSError:
-                return None
-            else:
-                if stat.S_ISLNK(mode):
-                    return None
-            rel = f"{rel}{last}/"
-            resolved_parents[directory] = rel
-        return rel
-
-    def _physical_folder(self, folder: str) -> str:
-        """Where the folder ``folder`` is, as ``_physical_rel`` says it for a name in
-        it; ``folder`` itself when it does not resolve inside the root."""
-        rel = self._resolved_parent(folder)
-        return folder if rel is None else self._state.dest_prefix + rel
-
-    def _physical_path(self, path: Path) -> Path:
-        """Where ``path`` is, under the destination as given, with its parent
-        resolved (``_physical_rel``); ``path`` itself when that parent does not resolve
-        inside the root."""
-        rel = self._physical_rel(path)
-        if rel is None:
-            return path
-        prefix = self._state.dest_prefix
-        if os.fspath(path) == prefix + rel.replace("/", os.sep):
-            # The common case, a parent that resolves to itself: ``path`` is already
-            # that path, and a join would only build an equal one (a few microseconds).
-            return path
-        return self._state.dest / rel
 
     def _collision_key(self, path: Path) -> str:
         """The collision-map key of the entry at ``path``: where it physically is.
@@ -3848,28 +2851,11 @@ class ExtractionCoordinator:
         was accepted, so only a later change can do that) falls back to the name as
         written.
         """
-        rel = self._physical_rel(path)
+        paths = self._state.paths
+        rel = paths.physical_rel(path)
         if rel is None:
-            rel = self._rel_name(path)
+            rel = paths.rel_name(path)
         return collision_key(rel, self._policy)
-
-    def _physical_key(self, path: Path) -> str:
-        """The key of the directory at ``path`` in ``run_dirs`` and ``pending_dirs``:
-        where it physically is, with case and Unicode normalization folded and a trailing
-        dot or space trimmed under every policy.
-
-        ``_collision_key`` folds only under ``STRICT`` and ``STANDARD``, because it
-        decides which member's result a name reaches. These two maps ask whether a
-        directory is one this run made, which does not depend on how the archive spelled
-        it: on a case-insensitive filesystem ``D/`` and ``d/`` are one directory under
-        ``TRUSTED`` too, as ``d.`` and ``d`` are on Windows. Where the folded key covers
-        two directories (``X/`` beside ``x/`` on a case-sensitive filesystem), the readers
-        tell them apart on disk.
-        """
-        rel = self._physical_rel(path)
-        if rel is None:
-            rel = self._rel_name(path)
-        return collision_key(rel, ExtractionPolicy.STANDARD)
 
     def _derive_free_name(
         self, requested: Path, *, is_dir: bool, name: str | None = None
@@ -3905,7 +2891,7 @@ class ExtractionCoordinator:
                 if not self._occupied(candidate):
                     rename_next[counter_key] = n + 1
                     # Free, so this only records the spelling.
-                    return self._settle_spelling(candidate)
+                    return self._state.paths.settle_spelling(candidate)
             n += 1
 
     def _apply_anti_item(
@@ -3918,8 +2904,9 @@ class ExtractionCoordinator:
         and STANDARD, an anti-item ``readme`` deletes the ``README`` this run wrote,
         which on a case-insensitive filesystem is the file it names. Under TRUSTED
         it does so only on such a filesystem, where ``dest_path`` already has the run's
-        spelling (``_settle_spelling``). Directories are not in the map, so a directory
-        matches only by its path. Nothing is deleted that this run did not write.
+        spelling (``RunPaths.settle_spelling``). Directories are not in the map, so a
+        directory matches only by its path. Nothing is deleted that this run did not
+        write.
         """
         written_paths = self._state.written_paths
         claim = self._state.placements.at_key(self._collision_key(dest_path))
@@ -3948,20 +2935,20 @@ class ExtractionCoordinator:
             if stat.S_ISDIR(st.st_mode):
                 os.rmdir(long_path(dest_path))
                 # Its member's metadata has no directory left to go on.
-                self._drop_pending_dir(dest_path)
+                self._state.dirs.drop_pending(dest_path)
                 # Their results stay as they are, and are not a later directory's.
                 self._state.written_dirs.pop(
-                    os.fspath(self._physical_path(dest_path)), None
+                    os.fspath(self._state.paths.physical_path(dest_path)), None
                 )
-                # A later link may take the name (``_record_run_symlink``).
-                self._resolutions_changed()
+                # A later link may take the name (``RunPaths.record_run_symlink``).
+                self._state.paths.resolutions_changed()
             else:
                 os.unlink(long_path(dest_path))
             if stat.S_ISLNK(st.st_mode):
                 self._note_link_change(dest_path)
         self._off_disk(dest_path)
         self._release_claim(dest_path)
-        self._forget_source_path(dest_path)
+        self._state.sources.forget(dest_path)
         return ExtractionResult(original, dest_path, ExtractionStatus.EXTRACTED, None)
 
     def _release_claim(self, path: Path) -> None:
@@ -3990,7 +2977,7 @@ class ExtractionCoordinator:
         The bytes come from one of three places: the member's data read again, for a
         member that was yielded as a link and turned out a file; the file this run
         wrote for a RAR file copy's source (``_open_written_source``); or else
-        ``stream``, or the staged file of a pass that stages its members.
+        ``stream``.
 
         Under ``OnProblem.KEEP_PARTIAL``, a copy that fails part-way returns a ``FAILED``
         result whose ``path`` is the partial file kept (``_PartialKept``); every
@@ -4015,7 +3002,7 @@ class ExtractionCoordinator:
 
         # Record this FILE's path under the ORIGINAL member id so later hardlinks whose
         # link_target_member is this member can os.link against it.
-        self._record_source_path(original.member_id, dest_path)
+        self._state.sources.record(original.member_id, dest_path)
         return ExtractionResult(
             original,
             dest_path,
@@ -4035,8 +3022,7 @@ class ExtractionCoordinator:
         it says, and return the name the file landed on. Raises ``_PartialKept`` when
         ``OnProblem.KEEP_PARTIAL`` kept a partial file."""
         state = self._state
-        staged = self._current.staged
-        if stream is None and staged is None and self._current.retyped:
+        if stream is None and self._current.retyped:
             # The pass yielded this member as a link, with no data stream, before its
             # data showed it is a file. Random access opens it now. A forward-only pass
             # is already past that data, so the content is out of reach: fail the member
@@ -4071,7 +3057,7 @@ class ExtractionCoordinator:
         state.streaming_now = id(original) if stream is not None else None
         try:
             return self._write_file_atomic(
-                stream, dest_path, transformed, staged=staged, keep_partial=True
+                stream, dest_path, transformed, keep_partial=True
             )
         finally:
             state.streaming_now = None
@@ -4111,7 +3097,7 @@ class ExtractionCoordinator:
             or source.size != original.size
         ):
             return None
-        for path in self._state.source_paths.get(source.member_id, ()):
+        for path in self._state.sources.paths_of(source.member_id):
             expected = self._state.written_files.get((source.member_id, path))
             # Never the copy's own destination: the atomic write would replace the
             # file it is reading.
@@ -4163,7 +3149,7 @@ class ExtractionCoordinator:
             # too long. The status above would claim success while dropping a member
             # the archive describes in full, so this is a per-member failure. The
             # reason is the backend's to report:
-            # `BaseArchiveReader._emit_link_target_unavailable`.
+            # `MemberReports.link_target_unavailable`.
             raise LinkTargetNotFoundError(
                 "Symlink has no target",
                 reason=LinkTargetNotFoundReason.UNREADABLE,
@@ -4219,7 +3205,7 @@ class ExtractionCoordinator:
                 if not self._taken_after_check(dest_path, atomic=False):
                     raise
                 raise self._refusal(dest_path, transformed) from exc
-        self._resolutions_changed(created=True)
+        self._state.paths.resolutions_changed(created=True)
 
         # Resolve the link now that it exists, through the real filesystem, and remove
         # it if it escapes. check_universal checked the target against the tree as it
@@ -4262,7 +3248,7 @@ class ExtractionCoordinator:
             else:
                 if replaced_link is not None:
                     self._put_back_symlink(dest_path, replaced_link, prior_kind)
-            self._resolutions_changed()
+            self._state.paths.resolutions_changed()
             raise refusal
 
         return ExtractionResult(original, dest_path, ExtractionStatus.EXTRACTED, None)
@@ -4495,8 +3481,8 @@ class ExtractionCoordinator:
             # `link_target_member` is the end of the link chain, so anything but a
             # file here (a directory, a device) cannot share an inode. A hard link to
             # a symlink whose target is known never gets here: `_as_written` writes it
-            # as a symlink. Only a FILE source is recorded in `source_paths`, so the
-            # branches below would report this source as excluded.
+            # as a symlink. Only a FILE source is recorded in ``HardlinkSources``, so
+            # the branches below would report this source as excluded.
             reason = (
                 "a directory, and a hard link to a directory cannot be created"
                 if source.type is MemberType.DIRECTORY
@@ -4509,16 +3495,16 @@ class ExtractionCoordinator:
             )
 
         state = self._state
-        if source.member_id not in state.source_paths and state.reader._streaming:
+        if not state.sources.has_path(source.member_id) and state.reader._streaming:
             # A streaming pass that meets a later copy of a name parks the earlier
             # copy until the later one is handled (``_park_earlier_copies``). A link
             # to that earlier copy (``file c``, then ``hard c -> c``) finds its
             # content there, as random access finds it in the archive.
             parked = self._parked_copy_of(source.member_id)
             if parked is not None:
-                self._record_source_path(source.member_id, parked)
-        self._drop_replaced_source_paths(source.member_id)
-        if source.member_id in state.source_paths:
+                self._state.sources.record(source.member_id, parked)
+        self._state.sources.drop_replaced(source.member_id)
+        if state.sources.has_path(source.member_id):
             declined = self._make_room(original, transformed, dest_path, atomic=True)
             if declined is not None:
                 return declined
@@ -4563,8 +3549,8 @@ class ExtractionCoordinator:
             return declined
         dest_path = self._write_placeholder(dest_path, transformed)
         # The second pass decodes the source again and counts its bytes then.
-        state.superseded_bytes.pop(source.member_id, None)
-        self._record_source_path(source.member_id, dest_path)
+        state.sources.drop_superseded(source.member_id)
+        self._state.sources.record(source.member_id, dest_path)
         self._hold(source, result_index, original, transformed, dest_path)
         return ExtractionResult(original, dest_path, ExtractionStatus.EXTRACTED, None)
 
@@ -4585,9 +3571,11 @@ class ExtractionCoordinator:
     def _parked_copy_of(self, source_id: int) -> Path | None:
         """The parked earlier copy of the current name that holds ``source_id``'s
         content (``_take_back_written`` forgot it as a source), or ``None``."""
-        forgotten = self._state.forgotten_source
+        sources = self._state.sources
         for path in self._current.parked:
-            if forgotten.get(path) == source_id and _is_regular_file(path):
+            if sources.forgotten_source_at(path) == source_id and _is_regular_file(
+                path
+            ):
                 return path
         return None
 
@@ -4603,7 +3591,7 @@ class ExtractionCoordinator:
         pass to fill (``_fill_held_sources``): where it physically is, and the file it
         names, so a later member that replaces a caller's symlink on its way, or the
         placeholder itself, does not make the second pass write elsewhere."""
-        physical = self._physical_path(landed)
+        physical = self._state.paths.physical_path(landed)
         try:
             st = os.lstat(long_path(physical))
         except OSError:
@@ -4611,7 +3599,7 @@ class ExtractionCoordinator:
             # (``_handling``): the empty file it landed is removed and no longer
             # offered as the source's path, so no empty file stands for it and no
             # later link is made to it unfilled.
-            self._forget_source_path(landed)
+            self._state.sources.forget(landed)
             with contextlib.suppress(OSError):
                 os.unlink(long_path(physical))
             self._off_disk(landed)
@@ -4628,30 +3616,17 @@ class ExtractionCoordinator:
             spelled_from=self._current.spelled_from,
         )
         held.links.append(link)
-        self._state.placeholder_at[landed] = link
+        self._state.sources.note_placeholder(link)
 
     def _holds_placeholder(self, link: _HeldLink) -> bool:
         """Whether ``link``'s name still holds the placeholder it was made as: a later
         member has not replaced it, nor taken it back. Both checks are needed. Every
-        replacement forgets the name as a source (``_forget_source_path``), which
+        replacement forgets the name as a source (``HardlinkSources.forget``), which
         ends ``live``, but a member spelled through a caller's symlink that a later
         member replaced does not name it. The identity alone can match a new file that
         reused the inode of a placeholder removed since; that file is then not
         empty, unless its content is."""
-        return link.live and self._is_placeholder_file(link)
-
-    @staticmethod
-    def _is_placeholder_file(link: _HeldLink) -> bool:
-        """Whether ``link.physical`` is the empty file made as ``link``'s placeholder."""
-        try:
-            st = os.lstat(long_path(link.physical))
-        except OSError:
-            return False
-        return (
-            stat.S_ISREG(st.st_mode)
-            and (st.st_dev, st.st_ino) == link.identity
-            and st.st_size == 0
-        )
+        return link.live and link.is_placeholder_file()
 
     def _fill_held_sources(self, reader: BaseArchiveReader) -> None:
         """The second pass: read each held source once and put its bytes in every
@@ -4756,7 +3731,9 @@ class ExtractionCoordinator:
                 source_error = error
                 return True  # stopped on or logged below, under the source's name
             link = pending.pop(0)
-            self._revise_to_failure(link.result_index, failed.status, error)
+            self._state.results.revise_to_failure(
+                link.result_index, failed.status, error
+            )
             self._remove_placeholder(link)
             return False  # this link's own failure, stopped on or logged as one
 
@@ -4769,7 +3746,7 @@ class ExtractionCoordinator:
                 self._state.tracker.check_recorded_size()
             source_fails = False
             for link in pending:
-                self._forget_source_path(link.path)
+                self._state.sources.forget(link.path)
             landed: Path | None = None
             while landed is None and pending and source_error is None:
                 first = pending[0]
@@ -4784,7 +3761,7 @@ class ExtractionCoordinator:
                         first.transformed,
                         copy_begins=copy_begins,
                     )
-                    self._record_source_path(source.member_id, landed)
+                    self._state.sources.record(source.member_id, landed)
                     pending.pop(0)
             if source_error is not None:
                 self._fail_held_source(held, source_error, live=pending)
@@ -4811,7 +3788,9 @@ class ExtractionCoordinator:
 
         def record(error: ArchiveyError | OSError, failed: ExtractionResult) -> bool:
             # A single link's failure, not a source fan-out: no group id.
-            self._revise_to_failure(link.result_index, failed.status, error)
+            self._state.results.revise_to_failure(
+                link.result_index, failed.status, error
+            )
             self._remove_placeholder(link)
             return False
 
@@ -4846,7 +3825,7 @@ class ExtractionCoordinator:
         """Remove ``link``'s empty placeholder, if its name still holds it, and give
         the name back: the link was not made."""
         state = self._state
-        if not self._is_placeholder_file(link):
+        if not link.is_placeholder_file():
             # Something else is there now: it is not this link's to remove.
             return
         try:
@@ -4860,9 +3839,9 @@ class ExtractionCoordinator:
                 exc,
             )
             return
-        self._forget_source_path(link.path)
+        self._state.sources.forget(link.path)
         self._off_disk(link.physical)
-        prior = state.results[link.result_index].path
+        prior = state.results.recorded[link.result_index].path
         if prior is not None:
             self._off_disk(prior)
             claim = state.placements.at_key(self._claimed_key(prior))
@@ -4889,70 +3868,13 @@ class ExtractionCoordinator:
         group_id = uuid.uuid4().hex
         group_size = len(group)
         for link in group:
-            self._revise_to_failure(
+            self._state.results.revise_to_failure(
                 link.result_index,
                 ExtractionStatus.FAILED,
                 error,
                 group_id=group_id,
                 group_size=group_size,
             )
-
-    def _revise_to_failure(
-        self,
-        index: int,
-        status: ExtractionStatus,
-        error: ArchiveyError | OSError,
-        *,
-        group_id: str | None = None,
-        group_size: int | None = None,
-    ) -> None:
-        """Revise result ``index``, a held link's, to the failure the second pass met.
-
-        Derived from the first-pass result, so every fact the first pass decided
-        stays: the path the member asked for (``requested_path``), the entry it
-        collided with (``collided_with``) and its name rewrite. Only the outcome
-        changes: no path, ``status`` and ``error``, and the failure group when the
-        link failed with its source (``_record_failure_group``)."""
-        self._set_result(
-            index,
-            copy_with(
-                self._state.results[index],
-                path=None,
-                status=status,
-                error=error,
-                failure_group_id=group_id,
-                failure_group_size=group_size,
-            ),
-        )
-
-    def _append_result(self, new: ExtractionResult) -> int:
-        """Record ``new`` as the next result, tallied, and return its index."""
-        self._tally(None, new.status)
-        self._state.results.append(new)
-        index = len(self._state.results) - 1
-        member_id = new.member._member_id
-        if member_id is not None:
-            self._state.result_ids[member_id] = index
-        return index
-
-    def _set_result(self, index: int, new: ExtractionResult) -> None:
-        """Replace recorded result ``index`` with ``new``. The progress tallies count
-        the results, so they follow the change; a report already sent is not resent."""
-        results = self._state.results
-        if results[index].status is not new.status:
-            self._tally(results[index].status, new.status)
-        results[index] = new
-
-    def _tally(
-        self, old: ExtractionStatus | None, new: ExtractionStatus | None
-    ) -> None:
-        """Move the EXTRACTED and BLOCKED counts from status ``old`` to ``new`` (either
-        can be ``None``: no result)."""
-        for status, step in ((old, -1), (new, 1)):
-            if status is ExtractionStatus.EXTRACTED:
-                self._state.members_extracted += step
-            elif status is ExtractionStatus.BLOCKED:
-                self._state.members_blocked += step
 
     # --- removals, link rechecks and result revisions ------------------------------
 
@@ -5016,13 +3938,14 @@ class ExtractionCoordinator:
             # recorded under its source. Only a path never recorded as a source looks
             # at every recorded path.
             identity = (st.st_dev, st.st_ino)
-            source_id = state.source_of.get(path)
+            sources = state.sources
+            source_id = sources.source_at(path)
             if source_id is None:
-                source_id = state.forgotten_source.get(path)
+                source_id = sources.forgotten_source_at(path)
             candidates: Iterator[Path] = (
-                reversed(state.source_paths.get(source_id, {}))
+                reversed(sources.paths_of(source_id))
                 if source_id is not None
-                else (p for paths in state.source_paths.values() for p in paths)
+                else sources.all_paths()
             )
             for other in candidates:
                 with contextlib.suppress(OSError):
@@ -5051,7 +3974,7 @@ class ExtractionCoordinator:
         it was.
 
         The entry stops being offered as a hardlink source, and a held link's
-        placeholder there stops being live (``_forget_source_path``). The member's
+        placeholder there stops being live (``HardlinkSources.forget``). The member's
         ``old_entry`` says what happened, for ``_write_member`` to revise the earlier
         member's result and claim if the write then fails. A copy this run parked
         (``_park_earlier_copies``) does not count: its result is already
@@ -5064,8 +3987,8 @@ class ExtractionCoordinator:
             current.old_entry = how
         if how is _OldEntry.REMOVED:
             current.entry_removed = True
-            self._state.spellings.entry_gone(path)
-        self._forget_source_path(path)
+            self._state.paths.spellings.entry_gone(path)
+        self._state.sources.forget(path)
         owner = current.owner
         if (
             owner is not None
@@ -5080,61 +4003,17 @@ class ExtractionCoordinator:
             # ``owner`` is then the claim the member avoided, and a landing on a free
             # name leaves it alone. The claim names one directory entry, so other
             # hard-link names of the file stay recorded.
-            self._forget_source_path(owner.path)
+            self._state.sources.forget(owner.path)
 
     def _off_disk(self, path: Path) -> None:
         """Record that the entry this run wrote at ``path`` is no longer on disk, so
         its spelling is free for the next member that uses another one."""
         self._state.written_paths.discard(path)
-        self._state.spellings.entry_gone(path)
-
-    def _forget_source_path(self, path: Path) -> None:
-        """Stop offering ``path`` as a hardlink source: something else is going there.
-
-        ``source_paths`` records where each source member's content was written, and a
-        later hardlink to that member is made against it. Once another member replaces
-        the entry at that path, it holds that member's content (or is a symlink that
-        ``os.link`` would follow), so a link made against it would get the wrong bytes.
-        A source left with no path is re-read by the second pass where the source is
-        seekable, as an excluded one is. When it held the content of a superseded
-        FILE, that content is off the disk now, and stops counting toward the byte cap
-        (``superseded_bytes``).
-        """
-        state = self._state
-        placeholder = state.placeholder_at.pop(path, None)
-        if placeholder is not None:
-            placeholder.live = False
-        state.source_identity.pop(path, None)
-        source_id = state.source_of.pop(path, None)
-        if source_id is None:
-            return
-        state.forgotten_source[path] = source_id
-        paths = state.source_paths[source_id]
-        del paths[path]
-        if paths:
-            return
-        del state.source_paths[source_id]
-        superseded = state.superseded_bytes.get(source_id)
-        if superseded is not None and superseded.counted:
-            superseded.counted = False
-            state.tracker.refund(superseded.size, entry=False)
-
-    def _resolutions_changed(self, *, created: bool = False) -> None:
-        """Forget the cached parent resolutions: a symlink was created or removed.
-        A symlink created at a free name changes no ``through_run_link`` answer for
-        a name it caches, which is on disk; it can change the answer for a caller's
-        symlink whose resolution passed that free name, which
-        ``_record_run_symlink`` checks once the link is recorded."""
-        self._state.resolved_parents.clear()
-        self._state.resolved_last = (None, "")
-        if not created:
-            self._state.spellings.forget_folders()
-            self._state.through_run_link.clear()
-            self._state.links.forget_caller_walks()
+        self._state.paths.spellings.entry_gone(path)
 
     def _note_link_change(self, path: Path) -> None:
         """Report a symlink or directory at ``path`` replaced or removed this member."""
-        self._resolutions_changed()
+        self._state.paths.resolutions_changed()
         self._state.links.note_change(path)
 
     def _recheck_links(self) -> ArchiveyError | OSError | None:
@@ -5142,7 +4021,7 @@ class ExtractionCoordinator:
 
         Called once per member, before the next one is handled, so no later member
         (or a progress callback) sees an escaping link. A removed link's result
-        becomes ``BLOCKED`` in place (``_set_result``).
+        becomes ``BLOCKED`` in place (``RunResults.replace``).
 
         It runs in a ``finally``, so it returns the error that must end the run
         instead of raising it, which would replace the member's own error: the
@@ -5190,10 +4069,10 @@ class ExtractionCoordinator:
             for link in outcome.unchecked
         ]
         if removed:
-            self._resolutions_changed()
+            self._state.paths.resolutions_changed()
         first: FilterRejectionError | None = None
         for link, message in removed:
-            prior = state.results[link.result_index]
+            prior = state.results.recorded[link.result_index]
             error = FilterRejectionError(
                 message,
                 member_name=prior.member.name,
@@ -5203,7 +4082,7 @@ class ExtractionCoordinator:
             self._off_disk(link.dest_path)
             self._release_claim(link.dest_path)
             if prior.status is ExtractionStatus.EXTRACTED:
-                self._set_result(
+                self._state.results.replace(
                     link.result_index,
                     copy_with(
                         prior, path=None, status=ExtractionStatus.BLOCKED, error=error
@@ -5272,7 +4151,7 @@ class ExtractionCoordinator:
         place in archive order, as a made one does."""
         if prior is None or self._overwrite is not OverwritePolicy.REPLACE:
             return
-        self._revise_to_overwritten(prior.result_index)
+        self._state.results.revise_to_overwritten(prior.result_index)
 
     def _repath_results_through_replaced_links(self) -> None:
         """Move each result whose ``path`` no longer leads to its entry, because a
@@ -5289,14 +4168,14 @@ class ExtractionCoordinator:
         and ``l -> d``, replacing ``l`` strands ``m/x``, which does not name ``l``."""
         state = self._state
         for index, physical in state.aliased.items():
-            result = state.results[index]
+            result = state.results.recorded[index]
             if (
                 result.path is not None
                 and _wrote_at_path(result)
-                and self._physical_path(result.path) != physical
+                and self._state.paths.physical_path(result.path) != physical
             ):
                 requested = result.requested_path
-                self._set_result(
+                self._state.results.replace(
                     index,
                     copy_with(
                         result,
@@ -5308,49 +4187,9 @@ class ExtractionCoordinator:
     def _revise_removed_directory(self, removed: Path) -> None:
         """Revise the results of the directory members this run wrote at ``removed``,
         which is gone, to OVERWRITTEN."""
-        place = os.fspath(self._physical_path(removed))
+        place = os.fspath(self._state.paths.physical_path(removed))
         for index in self._state.written_dirs.pop(place, ()):
-            self._revise_to_overwritten(index)
-
-    def _revise_to_overwritten(self, index: int) -> None:
-        """Revise result ``index`` to OVERWRITTEN, keeping where it had written."""
-        clobbered = self._state.results[index]
-        if clobbered.status is ExtractionStatus.SUPERSEDED:
-            # A superseded copy still on disk (a file the filesystem would not remove, or
-            # a directory other members were written into): it keeps its status.
-            return
-        if clobbered.status is ExtractionStatus.FAILED:
-            # A partial file ``OnProblem.KEEP_PARTIAL`` kept: it is gone, and the member
-            # still failed.
-            self._set_result(
-                index,
-                copy_with(
-                    clobbered,
-                    path=None,
-                    requested_path=(
-                        clobbered.requested_path
-                        if clobbered.requested_path is not None
-                        else clobbered.path
-                    ),
-                ),
-            )
-            return
-        # The clobbered member was tallied as EXTRACTED when it completed, and is
-        # no longer: ``_set_result`` moves the tally, or the final report would claim
-        # more extracted members than ``results`` contains.
-        self._set_result(
-            index,
-            copy_with(
-                clobbered,
-                path=None,
-                status=ExtractionStatus.OVERWRITTEN,
-                requested_path=(
-                    clobbered.requested_path
-                    if clobbered.requested_path is not None
-                    else clobbered.path
-                ),
-            ),
-        )
+            self._state.results.revise_to_overwritten(index)
 
     # --- filesystem helpers --------------------------------------------------------
 
@@ -5360,7 +4199,7 @@ class ExtractionCoordinator:
         state = self._state
         if self._run_wrote(path) or path in state.created_dirs:
             return False
-        return not (stat.S_ISDIR(st.st_mode) and self._is_run_directory(path, st))
+        return not (stat.S_ISDIR(st.st_mode) and self._state.dirs.is_ours(path, st))
 
     def _run_wrote(self, path: Path) -> bool:
         """Whether this run wrote the entry at ``path``, however the archive spelled
@@ -5380,7 +4219,7 @@ class ExtractionCoordinator:
         if (
             claim is not None
             and claim.path in written_paths
-            and claim.physical == self._physical_path(path)
+            and claim.physical == self._state.paths.physical_path(path)
         ):
             return True
         # Another name of the claimed file itself: a case variant on a case-insensitive
@@ -5423,9 +4262,7 @@ class ExtractionCoordinator:
         if os.path.lexists(long_path(named)):
             if os.path.isdir(long_path(named)):
                 return False
-            raise ExtractionError(
-                f"Destination exists and is not a directory: {display_path(named)}"
-            )
+            raise _not_a_directory(named)
         if self._dry is not None:
             self._dry.check_creatable()
             return True
@@ -5481,7 +4318,7 @@ class ExtractionCoordinator:
                 ):
                     raise ExtractionError(
                         f"Cannot create {quoted(member.name)}: "
-                        f"{quoted(self._rel_name(component))} is a "
+                        f"{quoted(self._state.paths.rel_name(component))} is a "
                         "non-directory already extracted from this archive",
                         member_name=member.name,
                     ) from exc
@@ -5491,17 +4328,17 @@ class ExtractionCoordinator:
         if parents:
             parent_entries = self._state.parent_entries
             for component in parents:
-                parent_entries.add(self._physical_path(component))
+                parent_entries.add(self._state.paths.physical_path(component))
         # Nearest the root first, so each resolution extends its parent's
-        # (``_extend_resolved_parent``).
+        # (``RunPaths.physical_rel``).
         for component in made:
-            self._note_run_directory(component)
+            self._state.dirs.note(component)
 
     def _is_callers_directory(self, path: Path) -> bool:
         """Whether ``path`` is a directory that was there before this run: the
         destination root unless this run created it, or a directory this run neither
-        wrote nor created (``_is_run_directory``). The root is decided by name, as it
-        may be the caller's symlink to a directory."""
+        wrote nor created (``RunDirectories.is_ours``). The root is decided by name, as
+        it may be the caller's symlink to a directory."""
         state = self._state
         if path == state.dest:
             return path not in state.created_dirs
@@ -5512,37 +4349,8 @@ class ExtractionCoordinator:
         return (
             stat.S_ISDIR(st.st_mode)
             and not is_link(path, st)
-            and not self._is_run_directory(path, st)
+            and not self._state.dirs.is_ours(path, st)
         )
-
-    def _note_run_directory(self, path: Path) -> None:
-        """Record that this run wrote or created the directory at ``path``."""
-        self._state.run_dirs.setdefault(self._physical_key(path), set()).add(
-            self._physical_path(path)
-        )
-
-    def _is_run_directory(self, path: Path, st: os.stat_result) -> bool:
-        """Whether the directory at ``path`` (``st`` its ``lstat``) is one this run
-        wrote or created, under any spelling: through a caller's symlink
-        (the same physical path), or a case variant on a case-insensitive filesystem
-        under every policy (one recorded under the same ``_physical_key`` that is the
-        same directory). Where
-        the filesystem reports inode 0, a case variant cannot be told from another
-        directory and is taken for the caller's, which keeps its mode."""
-        recorded = self._state.run_dirs.get(self._physical_key(path))
-        if not recorded:
-            return False
-        if self._physical_path(path) in recorded:
-            return True
-        if st.st_ino == 0:
-            return False
-        for other in recorded:
-            try:
-                if os.path.samestat(st, os.lstat(long_path(other))):
-                    return True
-            except OSError:
-                continue
-        return False
 
     def _prepare_destination(
         self,
@@ -5637,7 +4445,7 @@ class ExtractionCoordinator:
                 with self._readonly_cleared(dest_path):
                     os.rmdir(long_path(dest_path))
                 # Its member's metadata has no directory left to go on.
-                self._drop_pending_dir(dest_path)
+                self._state.dirs.drop_pending(dest_path)
                 self._old_entry_gone(dest_path, _OldEntry.REMOVED)
                 # A directory member of this run that wrote it no longer has it, so its
                 # result is revised (directories are never claimed, so there is no
@@ -5652,7 +4460,7 @@ class ExtractionCoordinator:
         if (
             self._state.aliased
             and stat.S_ISLNK(existing)
-            and not self._is_run_link_entry(dest_path, st)
+            and not self._state.paths.is_run_link_entry(dest_path, st)
         ):
             # A symlink of the caller's, which members were written through.
             self._state.replaced_callers_links.append(dest_path)
@@ -5687,7 +4495,6 @@ class ExtractionCoordinator:
         dest_path: Path,
         member: ArchiveMember,
         *,
-        staged: Path | None = None,
         copy_begins: Callable[[], None] | None = None,
         keep_partial: bool = False,
     ) -> Path:
@@ -5706,17 +4513,9 @@ class ExtractionCoordinator:
         final mode. STRICT and STANDARD give a mode-less member their own default instead
         (see ``_effective_mode``), so this arm is TRUSTED's alone.
 
-        ``staged`` is the member's data as a pass staged it (``_stage_then_place``),
-        created at the ordinary creation mode. It gets ``member``'s metadata and lands
-        by the same swap, and ``stream`` is not read: nothing is copied, and nothing is
-        counted again, since its bytes were counted when it was staged. Where the swap
-        cannot rename it (another filesystem mounted inside the destination), it is
-        copied, uncounted, as any stream is.
-
         ``copy_begins`` is called once the temp file exists, just before the first
         read of ``stream``: the hard-link fill blames a failure from then on on the
-        source, not the link (``_fill_held_source``). A staged write copies nothing, so
-        the two are never passed together.
+        source, not the link (``_fill_held_source``).
 
         Returns the name the file landed on: ``dest_path``, or under RENAME another
         free name when another writer took ``dest_path`` first (``_land_on_free_name``).
@@ -5727,15 +4526,10 @@ class ExtractionCoordinator:
         lands by the same swap, with none of ``member``'s metadata, and
         ``_PartialKept`` is raised with where it landed. When the swap fails too, the
         temp file is removed and the copy's error raised, as without it."""
-        assert copy_begins is None or staged is None
-        if staged is not None:
-            return self._land_staged(staged, dest_path, member)
-        precounted = self._current.precounted
         # Every check that could still skip the member has passed, so a member whose
         # recorded size is already over the ratio is refused before any temp file
-        # exists. A precounted member was checked when it was staged.
-        if not precounted:
-            self._state.tracker.check_recorded_size()
+        # exists.
+        self._state.tracker.check_recorded_size()
         if self._effective_mode(member) is None:
             tmp = self._temp_sibling(self._parent(dest_path))
             fd = _open_new_file(tmp, 0o666)
@@ -5758,23 +4552,17 @@ class ExtractionCoordinator:
                     self._copy_to_fileobj(
                         stream,
                         dst if sink is None else sink,
-                        None if precounted else self._state.tracker,
+                        self._state.tracker,
                         emit_progress=self._current.emit_progress,
                     )
             except (ArchiveyError, OSError) as exc:
                 if keep_partial and self._keeps_partial(exc):
-                    # A partial file kept at staging held bytes then, and a dry run's
-                    # staged file is empty as all its files are.
                     self._land_partial(
                         tmp,
                         dest_path,
                         member,
                         exc,
-                        wrote=(
-                            None
-                            if sink is None
-                            else sink.wrote or isinstance(stream, _PartialThenError)
-                        ),
+                        wrote=None if sink is None else sink.wrote,
                     )
                 raise
             self._apply_metadata(tmp, member)
@@ -5803,7 +4591,7 @@ class ExtractionCoordinator:
         """Have ``stream`` read at ``PartialDataRecovery.ALL`` when the write may keep
         a partial file (``_keeps_partial``): the read whose check fails returns its
         bytes and the next read raises, so a member whose only damage is a failed check
-        keeps every byte. A stream of no member handle (a staged copy) has no
+        keeps every byte. A stream of no member handle has no
         verifier to set."""
         if self._on_problem is not OnProblem.KEEP_PARTIAL:
             return
@@ -5840,43 +4628,11 @@ class ExtractionCoordinator:
             return
         raise _PartialKept(landed, exc) from exc
 
-    def _land_staged(
-        self, staged: Path, dest_path: Path, member: ArchiveMember
-    ) -> Path:
-        """Land the staged file ``staged`` on ``dest_path`` (``_write_file_atomic``),
-        returning the name it landed on."""
-        self._apply_metadata(staged, member)
-        try:
-            return self._swap_into_place(staged, dest_path, member)
-        except OSError as exc:
-            if exc.errno != errno.EXDEV:
-                raise
-        tmp = self._temp_sibling(dest_path.parent)
-        try:
-            with (
-                open(long_path(staged), "rb") as src,
-                os.fdopen(_open_new_file(tmp, 0o600), "wb") as dst,
-            ):
-                self._copy_to_fileobj(src, dst, None)
-            self._apply_metadata(tmp, member)
-            if self._effective_mode(member) is None:
-                os.chmod(
-                    long_path(tmp), stat.S_IMODE(os.stat(long_path(staged)).st_mode)
-                )
-            landed = self._swap_into_place(tmp, dest_path, member)
-        except BaseException:
-            with contextlib.suppress(OSError):
-                _remove_temp(tmp)
-            raise
-        with contextlib.suppress(OSError):
-            os.unlink(long_path(staged))
-        return landed
-
     @staticmethod
     def _copy_to_fileobj(
         stream: BinaryIO | None,
         dst: BinaryIO | _CountingSink,
-        tracker: BombTracker | None,
+        tracker: BombTracker,
         emit_progress: Callable[[], None] | None = None,
     ) -> None:
         """Copy ``stream`` into the already-open ``dst`` in chunks, counting each toward the
@@ -5905,8 +4661,7 @@ class ExtractionCoordinator:
                 break
             if report_due and emit_progress is not None:
                 emit_progress()
-            if tracker is not None:
-                tracker.count(len(chunk))
+            tracker.count(len(chunk))
             dst.write(chunk)
             report_due = len(chunk) == _CHUNK
 
@@ -5914,16 +4669,16 @@ class ExtractionCoordinator:
         self, source_id: int, new_path: Path, member: ArchiveMember
     ) -> Path:
         """Create ``new_path`` as a hardlink to the source's content, trying the
-        source's recorded on-disk paths (``source_paths``) newest first; when none takes
-        the link for a reason of its own (see ``_link_refused_here``), copy from an
-        existing path. ``_make_room`` leaves every one of those paths recorded, as it
+        source's recorded on-disk paths (``HardlinkSources``) newest first; when none
+        takes the link for a reason of its own (see ``_link_refused_here``), copy from
+        an existing path. ``_make_room`` leaves every one of those paths recorded, as it
         removes no file for an atomic landing (``_OldEntry.KEPT``), so they are read
         live rather than copied for each link, which would make a fan-out of n links
         cost n² steps. Records ``new_path`` under ``source_id`` so a later same-device
         link can reuse it — which is what keeps a fan-out across one device boundary to
         a single copy per device rather than one per link, and a fan-out past the
-        link-count limit to one copy per full file. ``_record_source_path`` keeps each
-        path once, as the newest.
+        link-count limit to one copy per full file. ``HardlinkSources.record`` keeps
+        each path once, as the newest.
 
         The first path at the link-count limit ends the search with a copy. The paths
         recorded before it are older names of the same file, of a file that filled up
@@ -5947,8 +4702,8 @@ class ExtractionCoordinator:
         the link landed on, which under RENAME can be another free name
         (``_land_on_free_name``); that is the name recorded."""
         if _recorded_as_spelled(
-            new_path, self._state.source_paths.get(source_id, {})
-        ) and self._source_path_current(new_path):
+            new_path, self._state.sources.paths_of(source_id)
+        ) and self._state.sources.is_current(new_path):
             # The link lands, under the same spelling (``_recorded_as_spelled``), on
             # a path that already holds its source's content (a link onto its
             # source's own name, such as ``hard s -> s`` when streaming). The callers'
@@ -5960,11 +4715,11 @@ class ExtractionCoordinator:
             # records go as for a swap: a held link's placeholder there now belongs
             # to this link, and the earlier link's is no longer live.
             self._old_entry_gone(new_path, _OldEntry.REPLACED)
-            self._record_source_path(source_id, new_path)
+            self._state.sources.record(source_id, new_path)
             return new_path
-        # Each path was a regular file this run wrote. ``_forget_source_path`` drops
+        # Each path was a regular file this run wrote. ``HardlinkSources.forget`` drops
         # one once another member replaces it under the same spelling;
-        # ``_drop_replaced_source_paths`` and the check below catch one replaced under
+        # ``HardlinkSources.drop_replaced`` and the check below catch one replaced under
         # another spelling (a case variant), by its recorded inode. ``new_path`` can be
         # stale too: the check above takes it only while it is still the recorded file,
         # and the check below forgets it when it is not. The check also matters because
@@ -5980,11 +4735,11 @@ class ExtractionCoordinator:
             linked = False
             at_link_limit = False
             copy_from: Path | None = None
-            # Nothing below changes ``source_paths`` before the loop ends: a path
+            # Nothing below changes the recorded paths before the loop ends: a path
             # found replaced is forgotten after it.
             stale: list[Path] = []
-            for candidate in reversed(self._state.source_paths.get(source_id, {})):
-                if not self._source_path_current(candidate):
+            for candidate in reversed(self._state.sources.paths_of(source_id)):
+                if not self._state.sources.is_current(candidate):
                     stale.append(candidate)
                     continue
                 if copy_from is None:
@@ -6002,7 +4757,7 @@ class ExtractionCoordinator:
                 linked_from = candidate
                 break
             for path in stale:
-                self._forget_stale_source_path(path)
+                self._state.sources.forget_stale(path)
             if not linked:
                 if copy_from is None:
                     raise ExtractionError(
@@ -6034,88 +4789,8 @@ class ExtractionCoordinator:
             with contextlib.suppress(OSError):
                 _remove_temp(tmp, shares_with=linked_from)
             raise
-        self._record_source_path(source_id, landed)
+        self._state.sources.record(source_id, landed)
         return landed
-
-    def _record_source_path(self, source_id: int, path: Path) -> None:
-        """Record ``path`` as the newest on-disk path holding ``source_id``'s content.
-
-        A path holds one file, so it belongs to one source: recorded again, it moves
-        to the newest place, and recorded under another source, it leaves the first.
-        The bytes of a superseded source that had stopped counting toward the byte cap
-        count again, as ``path`` keeps them on disk (``superseded_bytes``).
-        """
-        state = self._state
-        superseded = state.superseded_bytes.get(source_id)
-        if superseded is not None and not superseded.counted:
-            state.tracker.recount(superseded.size)
-            superseded.counted = True
-        if state.source_of.get(path, source_id) != source_id:
-            self._forget_source_path(path)
-        paths = state.source_paths.setdefault(source_id, {})
-        paths.pop(path, None)
-        paths[path] = os.fspath(path)
-        state.source_of[path] = source_id
-        state.forgotten_source.pop(path, None)
-        try:
-            st = os.lstat(long_path(path))
-        except OSError:
-            st = None
-        if st is not None and st.st_ino:
-            state.source_identity[path] = (st.st_dev, st.st_ino)
-        else:
-            state.source_identity.pop(path, None)
-
-    def _drop_replaced_source_paths(self, source_id: int) -> None:
-        """Forget the newest paths of ``source_id`` whose file a later member replaced
-        without ``_forget_source_path`` seeing it: under another spelling of the same
-        entry, as ``a`` replaces ``A`` on a case-insensitive filesystem. Such a path now
-        holds another member's bytes, or a directory.
-
-        Walks newest first, the order ``_place_link`` tries, and stops at the first path
-        that still holds the recorded file: a fan-out of n links to one source checks
-        one path per link, not n. A source left with no path takes the route of one not
-        on disk. ``_place_link`` checks each older path it reaches the same way."""
-        state = self._state
-        paths = state.source_paths.get(source_id)
-        if not paths:
-            return
-        stale: list[Path] = []
-        for path in reversed(paths):
-            if self._source_path_current(path):
-                break
-            stale.append(path)
-        for path in stale:
-            self._forget_stale_source_path(path)
-
-    def _forget_stale_source_path(self, path: Path) -> None:
-        """Forget ``path`` as a source path once ``_source_path_current`` finds it
-        stale. A placeholder made there stays to be filled while its own file is still
-        in place: its spelling can stop reaching it (a directory on the way became a
-        file) with the file left where it was made. One replaced under another
-        spelling fails ``_is_placeholder_file`` and is not filled."""
-        placeholder = self._state.placeholder_at.get(path)
-        source_id = self._state.source_of.get(path)
-        if source_id is not None:
-            # The file may still be on disk where ``path`` no longer leads, so bytes
-            # of it that count toward the byte cap go on counting.
-            self._state.superseded_bytes.pop(source_id, None)
-        self._forget_source_path(path)
-        if placeholder is not None and self._is_placeholder_file(placeholder):
-            placeholder.live = True
-
-    def _source_path_current(self, path: Path) -> bool:
-        """Whether ``path`` is still the regular file ``_record_source_path`` recorded.
-        Where the filesystem reports inode 0 a replaced file cannot be told from the
-        recorded one, so a regular file there counts as current."""
-        try:
-            st = os.lstat(long_path(path))
-        except OSError:
-            return False
-        if not stat.S_ISREG(st.st_mode):
-            return False
-        identity = self._state.source_identity.get(path)
-        return identity is None or (st.st_dev, st.st_ino) == identity
 
     def _already_exists(self, dest: Path, member: ArchiveMember) -> ExtractionError:
         """The error ``OverwritePolicy.ERROR`` raises for an entry at ``dest``, from the
@@ -6160,7 +4835,7 @@ class ExtractionCoordinator:
         self, tmp: Path, dest: Path, member: ArchiveMember, *, fresh: bool = False
     ) -> Path:
         """Move the staged temp ``tmp`` onto ``dest``, the last step of every atomic
-        write (``_write_file_atomic``, ``_land_staged``, ``_place_link``), and return
+        write (``_write_file_atomic``, ``_place_link``), and return
         the name it landed on. How depends on the policy: under ERROR, SKIP and RENAME,
         a ``dest`` the existence check found free lands with ``_land_on_free_name``,
         which does not replace a name taken since. Every other landing uses
@@ -6342,53 +5017,9 @@ class ExtractionCoordinator:
 
     def _defer_directory_metadata(self, path: Path, member: ArchiveMember) -> None:
         """Keep ``member``'s ownership, mode and times for the directory just made at
-        ``path`` until the run ends (``_apply_directory_metadata``).
-
-        Applied at once, a stored mode without owner write or search permission
-        (``0o555``, ``0o644``) refused every member inside the directory to a non-root
-        user, and each entry written inside moved the directory's mtime. GNU tar,
-        bsdtar and Python's ``tarfile`` defer them the same way.
-        """
-        try:
-            st = os.lstat(long_path(path))
-        except OSError:
-            return
-        physical = self._physical_path(path)
-        depth = len(physical.relative_to(self._state.dest).parts)
-        pending = self._state.pending_dirs.setdefault(self._physical_key(path), {})
-        # Moved to the end, so where two spellings reach one directory (a case
-        # variant), the member written last is applied last.
-        pending.pop(physical, None)
-        pending[physical] = ((st.st_dev, st.st_ino), depth, member)
-
-    def _drop_pending_dir(self, path: Path) -> None:
-        """Drop the deferred metadata of the directory at ``path``, which is being
-        removed, under whichever spelling it was written.
-
-        Found by ``_physical_key``, under every policy: the entry at the same physical
-        path is dropped, and so is one under a case variant that is gone from disk. A
-        casefolded key also covers another directory on a
-        case-sensitive filesystem (``X/`` beside ``x/``); that one is still there, and
-        keeps its entry."""
-        key = self._physical_key(path)
-        pending = self._state.pending_dirs.get(key)
-        if not pending:
-            return
-        physical = self._physical_path(path)
-        for other in list(pending):
-            if other == physical or not os.path.lexists(long_path(other)):
-                del pending[other]
-        if not pending:
-            del self._state.pending_dirs[key]
-
-    def _hand_pending_dir_to(self, path: Path, member: ArchiveMember) -> None:
-        """Make the deferred metadata of the directory at ``path`` that of ``member``.
-        A directory with none waiting is the caller's, and keeps its own."""
-        pending = self._state.pending_dirs.get(self._physical_key(path), {})
-        physical = self._physical_path(path)
-        if physical in pending:
-            identity, depth, _ = pending[physical]
-            pending[physical] = (identity, depth, member)
+        ``path`` until the run ends (``_apply_directory_metadata``). Why it waits is in
+        ``run_directories``. A method here, so a test can make it apply at once."""
+        self._state.dirs.defer_metadata(path, member)
 
     def _apply_directory_metadata(self) -> None:
         """Apply the deferred directory metadata (``_defer_directory_metadata``),
@@ -6405,7 +5036,7 @@ class ExtractionCoordinator:
         Elsewhere (Windows), or when the directory cannot be opened (a umask without
         owner read), the check is an ``lstat`` and the change goes by path.
         """
-        pending = self._state.pending_dirs
+        dirs = self._state.dirs
         # Windows has no ``os.chown`` and takes no descriptor here.
         by_fd = hasattr(os, "chown") and all(
             f in os.supports_fd for f in (os.chmod, os.utime, os.chown)
@@ -6417,10 +5048,7 @@ class ExtractionCoordinator:
         def is_ours(st: os.stat_result, identity: tuple[int, int]) -> bool:
             return stat.S_ISDIR(st.st_mode) and (st.st_dev, st.st_ino) == identity
 
-        entries = [item for by_key in pending.values() for item in by_key.items()]
-        for path, (identity, _depth, member) in sorted(
-            entries, key=lambda item: item[1][1], reverse=True
-        ):
+        for path, identity, member in dirs.pending_deepest_first():
             if by_fd:
                 try:
                     fd = os.open(long_path(path), flags)
@@ -6440,7 +5068,7 @@ class ExtractionCoordinator:
                     self._apply_metadata(path, member)
             except OSError:
                 pass
-        pending.clear()
+        dirs.clear_pending()
 
     def _effective_mode(self, member: ArchiveMember) -> int | None:
         """The mode to give what ``member`` writes; ``None`` means the creation default.
@@ -6533,8 +5161,8 @@ class ExtractionCoordinator:
                         members_done=members_done,
                         members_total=state.members_total,
                         member_bytes_written=member_bytes_written,
-                        members_extracted=state.members_extracted,
-                        members_blocked=state.members_blocked,
+                        members_extracted=state.results.extracted,
+                        members_blocked=state.results.blocked,
                     )
                 )
         except BaseException as exc:

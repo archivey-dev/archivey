@@ -22,6 +22,12 @@ archivey hash photos.zip            # print the SHA-256 of each file
 `list`, `test`, `extract` and `info` also answer to `l`, `t`, `x` and `i`, and `info` to `detect`.
 `archivey <command> --help` lists every option.
 
+`test`, `extract`, `cat`, `hash` and `convert` decompress the large files inside a ZIP, and most 7z
+archives, on all the CPU cores they may use, which can take a few hundred MiB of memory. An archive
+read from a pipe or a URL doesn't get the extra threads. In a container with a CPU quota, such as
+`docker run --cpus`, the command still starts one thread for each core. A program using the library
+[turns this on itself](reading.md#decoding-on-several-threads).
+
 ## Listing and inspecting
 
 `archivey list` prints one line per member: its type, permissions, size, modification time and
@@ -57,8 +63,11 @@ line for each member.
 It exits with `1` when a member fails, and also when a member couldn't be tested or its checksum
 couldn't be checked, even if nothing failed. That happens, for example, when the members after a
 damaged spot can't be reached, or when a gzip file's checksum sits past the point where archivey
-stops looking for it. The warning printed for each one says why. A member whose format stores no
-checksum at all, such as a Brotli or `.Z` file, passes once it reads to the end without an error.
+stops looking for it. Signs that the archive is damaged or cut short count too, such as a TAR with
+no end marker, which is what a cut between two members leaves. A few programs write TARs without
+that marker, so an archive that is whole can fail for it. The warning printed for each one says why.
+A member whose format stores no checksum at all, such as a Brotli or `.Z` file, passes once it reads
+to the end without an error.
 
 `--outer` checks only the compression layer, as `gzip -t` does. For a `.tar.gz`, archivey reads the
 whole decompressed tar and checks gzip's own checksum, without looking at the members inside. gzip,
@@ -306,6 +315,33 @@ the format.
 - **`diagnostics`** lists the warnings about the member, each with a `code` and a `message`.
 - **`found_by_salvage`** says how [`--salvage`](#reading-a-damaged-archive) found the member.
 
+`archivey extract --json` and `archivey test --json` print the same object for each member with
+what happened to it, and then one last object with a single key, `summary`:
+
+```bash
+archivey extract a.zip --json | jq -r 'select(.status == "extracted") | .path'
+archivey extract a.zip --json | jq -r 'select(.error) | "\(.name): \(.error.message)"'
+archivey test a.zip --json | jq -e 'select(.summary) | .summary.ok'
+```
+
+- **`extract`** adds the fields of [`ExtractionResult`](api.md) to each member. `status` is one of
+  `extracted`, `blocked`, `failed`, `not_overwritten`, `overwritten`, `superseded` and
+  `link_target_unavailable`. `path` is where the file is now, or `null` if it wasn't written, and
+  `error` says why a member was blocked or failed. With `--dry-run`, `path` is where it would go.
+- **`test`** adds `status`, one of `ok`, `failed`, `not_tested` and `no_data`, which is a folder or
+  a link with nothing to read, and `error`.
+- **`summary`** has `ok`, which is `true` when the exit code is `0`, the counts, the warnings about
+  the archive in `diagnostics`, and in `error` what stopped the command before the end, or `null`.
+  For `extract`, `dest` is the folder the files went into. If the files couldn't be moved out of the
+  new folder that `extract` made for them, `error` says why and `dest` is the folder that still
+  holds what didn't move. An extraction that stopped early, as
+  `--stop-on-error` does, prints only the summary, without the members written before the stop, and
+  the counts it doesn't know are `null`. For `test`, `failed` can also count a stop that belongs to
+  no single member, which only `error` describes.
+
+If the command couldn't start, for example because the file isn't an archive or no member matched a
+pattern, there's no `summary`: the reason is on stderr.
+
 `archivey hash --json` prints the same object for each file, with two more keys: `computed` holds
 the checksums it calculated, while `hashes` has the ones the archive stores, and `error` is `null`
 or says why the file couldn't be read. A damaged file has an object here, with `computed` set to
@@ -379,20 +415,21 @@ that can seek, so a pipe or `-` is refused.
 
 ## Reading from a pipe
 
-`archivey cat -` reads the archive from stdin. The other commands take a path, and a pipe can
-still reach them as `/dev/stdin` on Linux and macOS:
+Every command that reads an archive takes it from stdin when you give `-` for its name:
 
 ```bash
-cat backup.tar.gz | archivey list /dev/stdin
+curl -s https://example.com/backup.tar.gz | archivey extract -
 ```
 
+There's no name to take the folder's name from, so `extract -` calls it `stdin/`. Pass `-d` to
+choose another.
+
 A pipe can only be read once, from start to end, so archivey reads it in a single pass. That works
-for TAR (compressed or not), ZIP, cpio, ar, deb, RPM and makeself archives, single compressed files
-such as `.gz`, and RAR in one volume with RARLAB `unrar` 7.00 or later. 7z, ISO and the other
-formats need to jump around in the file, so from a pipe they fail with exit `1` and a message to
-copy the input to a file first. `extract --outer` and `test --outer` also need a file; for a pipe,
-use `archivey cat - --outer`. A redirect from a file, as in `archivey cat - < backup.7z`, isn't a
-pipe, so every format works that way.
+for TAR (compressed or not), cpio, ar, deb, RPM and makeself archives, and single compressed files
+such as `.gz`. ZIP, RAR, 7z, ISO and the other formats need to jump around in the file, so from a
+pipe they fail with exit `1` and a message to copy the input to a file first. `extract --outer` and
+`test --outer` also need a file; for a pipe, use `archivey cat - --outer`. A redirect from a file,
+as in `archivey list - < backup.7z`, isn't a pipe, so every format works that way.
 
 ## Reading from a URL
 

@@ -166,15 +166,52 @@ with archivey.open_archive("photos.toya") as archive:
 `detect_format("photos.toya").format` is `TOYA`, and `format="toya"` opens a TOYA file
 whatever its name is.
 
-Everything a reader is built from comes from `archivey.formats`. The other names on this page
-come from six modules:
+### The names you need, and the rest
+
+Everything a reader is built from comes from `archivey.formats`. These ten names are enough for a
+format with an index, such as the one above:
+
+| Name | What it is for |
+| --- | --- |
+| `IndexedFormatHandler` | The class that describes the format and opens a reader |
+| `Magic` | The bytes that identify the format |
+| `IndexedReader` | The class that lists the members and opens their data |
+| `MemberRecord` | One member, as the reader lists it |
+| `MemberData` | One member's data |
+| `ReaderSource` | The archive's bytes |
+| `ReaderContext` | What archivey does for the reader: names, times, limits, decoders, warnings |
+| `ReaderArchiveInfo` | What the reader knows about the archive as a whole |
+| `register_format` | Makes archivey read the format |
+| `API_VERSION` | The version of this interface, for a package that archivey finds by itself |
+
+The other names are for one kind of format or one need each. Skip them until you reach it:
+
+| For | Names |
+| --- | --- |
+| [A format read in one pass](#formats-read-in-one-pass) | `SequentialFormatHandler`, `SequentialReader`, `MemberSpan`, `ForwardStream` |
+| [A digest over an archive inside the archive](#an-archive-inside-the-archive) | `WatchedTake` |
+| [Checksums](#what-archivey-checks) | `MemberDigest`, `Hasher`, `SpanningCheck` |
+| [Encrypted archives](#encrypted-archives) | `NeedsPassword`, `PasswordConfirmVerdict` |
+| [Member data stored as blocks or read in small pieces](#reading-member-data) | `block_stream`, `buffered_stream` |
+| [A stream you make yourself](#streams-of-your-own) | `ReadStream`, `WrapperStream`, `decoder_stream`, `read_at_stream`, `prefixed_stream`, `resolve_seek` |
+| Listing members from Unix or DOS fields | `unix_member_type`, `TimeField` |
+| Reading a file the plugin opens itself | `ReadProgress` |
+| [Data after the archive's end](#reporting-problems-that-do-not-stop-the-read) | `DEFAULT_TRAILING_SCAN` |
+| [Exceptions from the caller's own code](#reporting-problems-that-do-not-stop-the-read) | `is_callback_error` |
+| [Untrusted names and sizes](#reading-untrusted-bytes) | `collision_key`, `extracted_segments`, `str_retained_bytes` |
+| [A compression format](#adding-a-compression-format) | `register_codec`, `CodecHandler`, `CodecCall`, `Decompressor`, `RestartableDecompressor`, `BlockStart`, `FrameCheck`, `StoredMetadata`, `StreamChecksumError`, `NativeError`, `ProbeContext` |
+| [Installed plugin packages](#registration-and-trust) | `list_providers`, `load_provider`, `disable_autoload`, `ProviderInfo`, `ProviderStatus` |
+| Type hints for either kind of format | `FormatHandler` |
+| [Details of a reported problem](#reporting-problems-that-do-not-stop-the-read) | `raw_name_to_base64` and the classes whose names end in `Context`, apart from `ReaderContext` and `ProbeContext` |
+
+The other names on this page come from six modules:
 
 | Import from | Names |
 | --- | --- |
 | `archivey` | `ArchiveFormat`, `ArchiveMember`, `ArchiveyConfig`, `FormatPolicy`, `MemberType` |
 | `archivey.types` | `CompressionAlgorithm`, `CompressionMethod`, `ContainerFormat`, `CreateSystem`, `ExtraKey`, `HashAlgorithm`, `MissingComponent`, `StreamFormat` |
 | `archivey.cost` | `ListingCost`, `StreamCapability` |
-| `archivey.diagnostics` | `DiagnosticCode`, and the context type of each code, such as `ArchiveEofContext` |
+| `archivey.diagnostics` | `DiagnosticCode` |
 | `archivey.detection` | `DetectionConfidence` |
 | `archivey.exceptions` | Every exception, such as `CorruptionError`, `TruncatedError` and `StreamNotSeekableError` |
 
@@ -206,7 +243,7 @@ your format stores: at least `type`, `name` and, for a file, `size`. The others 
 `modified`, `link_target` and so on) are the fields of
 [`ArchiveMember`](api.md#archivey.ArchiveMember). Two of them take a type of their own:
 `compression` is a tuple of `CompressionMethod`, such as
-`(CompressionMethod(CompressionAlgorithm.LZW),)`, and `create_system` is a
+`(CompressionMethod(CompressionAlgorithm.LZMA),)`, and `create_system` is a
 `CreateSystem`. `mode` holds the permission bits alone: give `stat.S_IMODE(st_mode)` when the format
 stores a whole Unix `st_mode`, whose file type goes in `type`. The name is decoded but not cleaned
 up. archivey normalizes it (`./a//b` becomes `a/b`) and reports `MEMBER_NAME_NORMALIZED` when that
@@ -439,6 +476,71 @@ that class promises full reads until the end, and so are the streams archivey ha
 (a view, a `decompress()` result, `block_stream()`). For a raw stream whose reads cost more than a
 copy, such as one call into a library per read, return `buffered_stream(stream)`, which
 puts an `io.BufferedReader` in front of it. Closing that also closes the stream it wraps.
+
+### Streams of your own
+
+When no stream archivey hands out fits, `archivey.formats` has the parts to make one, so
+a reader does not write an `io.RawIOBase` subclass by hand.
+
+| You have | Use |
+|---|---|
+| bytes you produce yourself, a few at a time | a subclass of `ReadStream` |
+| another stream whose bytes you change, count or check | a subclass of `WrapperStream` |
+| a decoder object of your own and the stored bytes | `decoder_stream(data, decompressor)` |
+| a function that reads at an offset | `read_at_stream(read_at, size)` |
+| a stream whose first bytes you already read | `prefixed_stream(head, stream)` |
+
+**`ReadStream`.** A subclass writes one method, `read(n)`. It is called only with `n` of 1
+or more, and returns up to `n` bytes, or `b""` at the end. `read(-1)`, `readall()`,
+`readinto()` and the refusal to read a closed stream are built on it. A stream that can
+seek also writes `seekable()`, `seek()` and `tell()`; `resolve_seek(offset, whence,
+pos=..., end=...)` returns the position a seek asks for, by the rules of `io.BytesIO`.
+A stream that holds something open writes `close()` and calls `super().close()` in it.
+Python calls `close()` even on a stream whose `__init__` raised, so it can use only what
+`__init__` had set by then.
+
+**`WrapperStream`.** It is a `ReadStream` over one inner stream. `seek()`, `tell()` and
+`seekable()` go to the inner stream, and closing the wrapper closes it. Every read goes
+through your `read`. When your `read` keeps state, such as a checksum or a count, also
+write `seekable()` to return `False`. Then your `read` sees each byte once. Without it, a
+seek shows it the same bytes again, and a read to the end that fails part-way seeks back
+to where it started.
+
+```python
+class Xored(WrapperStream):
+    def __init__(self, inner: BinaryIO, key: int) -> None:
+        super().__init__(inner)
+        self._key = key
+
+    def read(self, n: int = -1, /) -> bytes:
+        return bytes(b ^ self._key for b in super().read(n))
+```
+
+**`decoder_stream`.** It drives a decoder with the interface of `bz2.BZ2Decompressor`
+(`archivey.formats.Decompressor`) over the member's stored bytes, usually a
+`ReaderSource.view()`. A read decodes no more than it returns, so reading a header's
+worth of a member costs only those bytes. Stored bytes that end before the decoder does
+raise `TruncatedError`. Closing the stream closes the stored bytes, and calls the
+decoder's `close()` if it has one.
+
+**`read_at_stream`.** It makes a seekable stream of `size` bytes from a function
+`read_at(offset, n)`, for data that is not one run of the archive, such as a file your
+reader finds through a table of extents.
+
+**`prefixed_stream`.** It gives back the whole stream after you read its first bytes to
+find out what it holds: `head`, then the rest. Closing it leaves `stream` open, so you
+can still read what the other reader left of it; pass `close_stream=True` to close both.
+
+The streams that `decoder_stream()` and `read_at_stream()` return give full reads until
+the end, and archivey takes them at their word. A `prefixed_stream()` and your own
+subclasses may return short reads, and archivey asks again for the rest. When one of
+those later reads raises, archivey keeps the bytes that the earlier ones returned, so
+your stream never has to take them back. Bytes that the failing `read` itself took from
+its input are yours to keep.
+
+A sized read that meets an error in the data returns the bytes before it, and the next
+read raises the error. An error from the caller's own source or callback, an interrupt,
+and a `read()` to the end raise at once.
 
 ### What archivey checks
 
@@ -1078,15 +1180,16 @@ included. archivey refuses the calls itself, so a reader needs no check of its o
 Some damage is worth telling the caller about without refusing the archive: a date that
 is not a date, a header field that had to be skipped, bytes after the end of the
 archive. Report it with `ReaderContext.report()`, using one of archivey's own diagnostic
-codes and the context type that code takes. For bytes after the end, when the format
-says where the archive ends, `ReaderSource.first_nonzero(end)` gives the position of the
-first byte at or after `end` that is not zero padding (subtract `end` for the padding's
-length), looking at most `archivey.formats.DEFAULT_TRAILING_SCAN` bytes (1 MiB), as
+codes and the context type that code takes, which `archivey.formats` exports. For bytes after the
+end, when the format says where the archive ends, `ReaderSource.first_nonzero(end)` gives the
+position of the first byte at or after `end` that is not zero padding (subtract `end` for the
+padding's length), looking at most `archivey.formats.DEFAULT_TRAILING_SCAN` bytes (1 MiB), as
 archivey's own readers look. Report a hit as `ARCHIVE_TRAILING_DATA`, whose context is an
 `ArchiveEofContext`:
 
 ```python
-from archivey.diagnostics import ArchiveEofContext, DiagnosticCode
+from archivey.diagnostics import DiagnosticCode
+from archivey.formats import ArchiveEofContext
 
 hit = self._source.first_nonzero(end)
 if hit is not None:
@@ -1106,7 +1209,8 @@ if hit is not None:
 A report about one member, here a date that isn't one:
 
 ```python
-from archivey.diagnostics import DiagnosticCode, MemberTimestampContext
+from archivey.diagnostics import DiagnosticCode
+from archivey.formats import MemberTimestampContext
 
 self._context.report(
     DiagnosticCode.MEMBER_TIMESTAMP_INVALID,
@@ -1480,9 +1584,9 @@ The replacement is an indexed plugin whose `format` is the built-in one, here
 found by the built-in detection, which does not change. `reader.format` is the built-in
 format and `format_info.provider` is `"archivey"`, or the package that reads the format:
 `"archivey-package-formats"` for XAR and CAB, `"archivey-disk-images"` for ISO and SquashFS,
-`"archivey-dmg"` for DMG, `"archivey-legacy-formats"` for LHA and ARJ. ZIP, 7z,
-RAR, ISO, SquashFS, XAR, CAB, LHA, ARJ and DMG can be replaced. `FormatPolicy` checks the plugin
-when it is built, so a plugin that does not fit fails there, before any open.
+`"archivey-dmg"` for DMG, `"archivey-legacy-formats"` for LHA, ARJ and Zoo. ZIP, 7z, RAR,
+ISO, SquashFS, XAR, CAB, LHA, ARJ, Zoo and DMG can be replaced. `FormatPolicy` checks the
+plugin when it is built, so a plugin that does not fit fails there, before any open.
 
 The replacement gets what any indexed plugin gets: a source that can seek, from the
 start of the archive. archivey refuses, before `open()` runs, a multi-volume set and an
@@ -1537,10 +1641,6 @@ archivey raises `TruncatedError`.
 - `method_id` and `method_flags`: for a ZIP member, its method number and its
   general-purpose flags, for a codec whose settings are in them. `None` and `0`
   everywhere else.
-- `input_runs_on`: true when the input goes on after the codec's data, as for a ZIP
-  member read from a pipe with its sizes stored after it. A codec whose data has no end
-  mark cannot find its end there without `size`, and refuses it with
-  `UnsupportedFeatureError`.
 
 A format that wraps xz streams in a framing of its own, as Apple's pbzx does, gets
 archivey's xz decoder from `call.core_decompressor(StreamFormat.XZ)`, one decoder per
@@ -1971,7 +2071,7 @@ checksum checks on member data. They cannot cover the plugin's own parser, which
 unbounded memory or crash on a crafted file; [Reading untrusted bytes](#reading-untrusted-bytes)
 lists what a plugin's author can do about that. A program that reads untrusted archives
 can choose whose code runs in a call with
-`ArchiveyConfig(formats=FormatPolicy(providers={"archivey", "archivey-zoo"}))`, or keep every plugin
+`ArchiveyConfig(formats=FormatPolicy(providers={"archivey", "archivey-ace"}))`, or keep every plugin
 out with `providers={"archivey"}`, as `FormatPolicy.COMMON` does. A format whose provider is not
 listed is not detected either, so its code does not run. The rule holds inside an archive too: a
 `ReaderContext.decompress` or `ForwardStream.decompress` call that asks for such a codec raises
@@ -1982,7 +2082,7 @@ whose config names it in `replace=`.
 Give your package's name when you register, so that a program can list it:
 
 ```python
-register_format(ZooHandler, provider="archivey-zoo")
+register_format(AceHandler, provider="archivey-ace")
 ```
 
 A handler registered without `provider=` opens files under the default policy only: every value of
@@ -2050,7 +2150,10 @@ raises the major version, so a package that works keeps working until then.
 Ask for the lowest version that has what you use. `"1.0"` is archivey 0.7.0. `"1.1"` is
 archivey 0.8.0, and is for a package that uses one of these: a `refines` check's `inflate`,
 `ReaderContext.inflate()`, `ReaderSource.file_offset()`, `first_nonzero(archive_end=)`,
-`ForwardStream.take_watched()`, or `CodecHandler.checks_before_output`.
+`ForwardStream.take_watched()`, `CodecHandler.checks_before_output`, or, imported from
+`archivey.formats`, a diagnostic's context class or `raw_name_to_base64`. `"1.2"` is also archivey
+0.8.0, and is for a package that uses `ReadStream`, `WrapperStream`, `decoder_stream()`,
+`read_at_stream()`, `prefixed_stream()` or `resolve_seek()`.
 
 The other keys of a format are optional:
 
@@ -2069,11 +2172,11 @@ The other keys of a format are optional:
 | `salvage` | boolean | No attribute. For archivey's own packages only: the reader searches past damage |
 
 `refines` is for a narrower format, whose files another format of your package would also match: a
-`.zoopkg` that is a `.zoo` archive with a certain first member. `format` names the wider one, which
+`.acepkg` that is a `.ace` archive with a certain first member. `format` names the wider one, which
 has to come before it in the same manifest, and `check` is the path of a function
 `(peek, name) -> bool`. `peek(end)` returns the first `end` bytes of the file, or fewer if it is
 short or can't seek, and `name` is the file's name or `None`. If both formats are `sequential`,
-the check also runs inside a compressed file (`.zoo.gz`), where `peek` returns at most the first 512
+the check also runs inside a compressed file (`.ace.gz`), where `peek` returns at most the first 512
 decompressed bytes. A check that has to decode deflate data takes a third, keyword-only parameter
 named `inflate`, which works as `ReaderContext.inflate()` does. The manifest has to say
 `api = "1.1"` for that. The check runs every time the wider format's signature matches, so keep
@@ -2128,7 +2231,7 @@ neither one's code runs.
 
 To load only the packages your program names, set `ARCHIVEY_PLUGIN_AUTOLOAD=0` in the environment or
 call `archivey.formats.disable_autoload()` before anything else, then
-`archivey.formats.load_provider("archivey-zoo")` for each one.
+`archivey.formats.load_provider("archivey-ace")` for each one.
 
 ## What is not supported yet
 

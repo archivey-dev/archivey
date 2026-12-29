@@ -7,7 +7,7 @@ touches and walk through them.
 
 Scenario 1 is the founding use case (VISION). Scenario 2 is the maintainer's
 upload-server test, and scenario 9 is his too. Claude proposed scenarios 3 to 8; the
-maintainer accepted them all on 2026-10-09.
+maintainer accepted them all on 2026-10-09. Scenario 10 came with the plugin interface.
 
 Each scenario lists:
 - **Caller:** who it is.
@@ -25,7 +25,8 @@ them.
 - Detection by content, since extensions are wrong.
 - One pass over solid archives.
 - Stored hashes used without decoding.
-- Damaged files yield what they can, then a typed error, and the scan moves on.
+- Damaged files yield what they can, then a typed error, and the scan moves on. Salvage
+  mode, when asked for, searches past the damage for more.
 - `CorruptionError` and `UnsupportedFeatureError` are told apart.
 **Hurts:**
 - A crash or a hang on one file, which stops the whole run.
@@ -60,6 +61,8 @@ code from the README and docstrings in one try.
 - An option the agent must know about before the first call works.
 - A silent difference between formats.
 - A diagnostic it never reads that hides missing data.
+- A name or a file in the archive that gives the agent instructions. Archivey can't
+  filter those ([threat model](threat-model.md#archive-text-can-address-an-ai-agent)).
 
 ## 4. Safe extraction of untrusted archives
 
@@ -155,16 +158,32 @@ the whole archive once.
 - Spooling a whole RAR to disk before extracting one member.
 The study's measurements are in the project's HTTP range-reading report (2026-09-29).
 
-## Planned after 0.2.0
+## 10. Plugin author
 
-- **Salvage and recovery.** Resync past damage, for example by walking ZIP local headers
-  or resyncing a TAR stream, to recover members after a defect that today ends the
-  listing. Scenario 1 and 6 callers need this most.
-- **Converting between formats.** In scope once writing exists: read one format, write
-  another, keeping the metadata both formats can hold.
+**Caller:** someone, often a coding agent, who needs a format archivey doesn't read and
+adds it in a package of their own, from the [guide](../docs/adding-a-format.md) alone.
+**Code:** a handler and a reader class from `archivey.formats`, and a manifest, so that
+installing the package is enough for `open_archive` and the `archivey` command to read
+the format. **Needs:**
+- Only the format to write: where the members are and how to get their bytes. Name
+  checks, limits, links, checksums and extraction are archivey's part.
+- One complete example that works when copied.
+- Errors that name the mistake in the plugin, told apart from damage in the archive.
+- A way to try the reader on damaged and cut-short files (`archivey.testing`).
+- To know which archivey versions the package works with.
+**Hurts:**
+- A name that archivey's own packages use and the plugin can't.
+- A change in archivey that breaks the package with no line in the CHANGELOG.
+- A crafted archive that gets past a limit because the author had to know to check it.
+
+## New and experimental
+
+Creating archives and converting between formats ([guide](../docs/writing.md)) have no
+scenario of their own yet.
 
 ## Not designed for (yet)
 
-- Writing or modifying archives. Writing comes after reading is complete (VISION).
+- Changing an archive in place.
 - Async callers, which wrap archivey with `asyncio.to_thread` (ADR 0005).
-- Accepting a URL directly. Callers pass a file object instead (scenario 9).
+- Accepting a URL directly in the library. Callers pass a file object instead
+  (scenario 9). The command line does take URLs.

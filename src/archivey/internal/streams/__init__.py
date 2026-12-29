@@ -48,6 +48,8 @@ Package map:
 - :mod:`.archive_stream` — ``ArchiveStreamImpl``, the member/codec handle behind the
   public ``ArchiveStream``: exception translate+stamp, lazy open, nested collapse,
   fused digest verify, lease/finalizer.
+- :mod:`.small_member_stream` — ``SmallMemberStream``: a pass's stream,
+  which reads a small member in one step or turns into the ordinary one.
 - :mod:`.resume` — re-exports ``ask_resume_offset`` (rewind-cost query; the
   helper lives in ``streamtools.binaryio`` as generic ``getattr`` plumbing,
   named exception in that package's docstring).
@@ -68,8 +70,12 @@ Package map:
 - :mod:`.readahead` — ``ReadAheadStream``: a read buffer over a full-count stream
   that keeps its short-is-terminal rule and holds its errors one read. Outside
   ``streamtools`` because it knows archivey's kept errors and the caller's-source mark.
+- :mod:`.decode_ahead` — ``DecodeAhead`` / ``AheadStream``: worker threads decode the
+  independent parts of a pass's next members (``ArchiveyConfig.decode_threads``).
 - :mod:`.blocks` — ``BlockStream``: a file stored as fixed-size blocks that each
   decode on their own, for ``archivey.formats.block_stream``.
+- :mod:`.helper_streams` — the streams behind ``archivey.formats.decoder_stream``,
+  ``read_at_stream`` and ``prefixed_stream``; core uses the last two as well.
 - :mod:`.read_hints` — the span of the archive a plugin's view (or a decoder over
   one) reads, carried on the stream for the range hint archivey gives.
 - :mod:`.crypto` — AES decrypt stages (``[recommended]``). Key derivation stays with

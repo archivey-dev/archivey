@@ -85,7 +85,7 @@ What is read without a program, and with which options, is in
 | `archivey-package-formats` | RPM, Debian packages, ar, CPIO, XAR, macOS installer packages, pbzx, CAB, makeself |
 | `archivey-disk-images` | ISO 9660, UDF and raw CD images, SquashFS |
 | `archivey-dmg` | Apple disk images |
-| `archivey-legacy-formats` | LHA, ARJ, `.Z`, and ZIP's Shrink, Reduce, Implode and DCL Implode methods |
+| `archivey-legacy-formats` | LHA, ARJ, Zoo, `.Z`, and ZIP's Shrink, Reduce, Implode and DCL Implode methods |
 | `archivey-compressors` | LZ4, mozlz4, Brotli, lzop, LZO, bzip3, Snappy |
 
 | Guarantee | Why |
@@ -96,7 +96,7 @@ What is read without a program, and with which options, is in
 | `[recommended]` and `[free-threaded]` bring it, and so do `[all]` and `archivey-cli`. No extra is named after a package | It is installed alone by its own name |
 | `[bzip3]` brings `archivey-compressors` with the library | An extra has to make its format open |
 | A package defines what only its formats have: a constant for each format, and a class with the format's keys of `extra` (`archivey_dmg.DmgExtra`) | A third party's package does the same, since archivey cannot hold its names |
-| The constants that a moved format had (`ArchiveFormat.RPM`, `StreamFormat.LZ4`) or a method that only a package decodes (`CompressionAlgorithm.LZFSE`) work for one minor release after the move, with a `DeprecationWarning` that names the package. `OptionalLibrary` keeps its constants | [DR-12a](../design-rules.md). archivey's own extras install every library that `OptionalLibrary` names |
+| `archivey.types` has no constant for a format that a package reads, nor for a method that only a package decodes: write the package's constant (`archivey_package_formats.RPM`) or the name (`CompressionAlgorithm("lzfse")`). `OptionalLibrary` keeps its constants | An outside plugin's formats work the same way. The old constants warned for one minor release, 0.7 ([DR-12a](../design-rules.md)). archivey's own extras install every library that `OptionalLibrary` names |
 | `FormatPolicy(exclude=)` takes such a method by its name (`CompressionAlgorithm("lzfse")`), whether the package is installed or not | A policy reads the same on every install |
 
 **What can be imported**

@@ -52,7 +52,9 @@ the name of a constant (`seven_z`).
 adapter knows where each member's data starts. Decoded data (`MemberSpan.data`) does.
 The walk that reached a member is kept idle, and carries on when the next member is
 further on. With `data_on_demand`, the listing comes from a header, a stream that nobody
-read is closed instead of drained, and a second walk repeats none of the reports.
+read is closed instead of drained, and a second walk repeats none of the reports. The
+adapter reads the flag after the walk's first step, so a reader can set it on itself
+once it has read the header, as the RPM reader does for old packages.
 
 ## 2. An archive inside the archive
 
@@ -126,10 +128,7 @@ A plugin never sees `password=`. It hands over a `NeedsPassword`, and
   not mixed up.
 - **A library that is found but broken** is remembered for each place it can run in, the
   caller's process or a decoder child, because it can fail in one and work in the other.
-- **What a call says about a ZIP member**: its method number and flags, and in
-  `input_runs_on` that the input goes on after a member whose size is not known (a
-  pipe). A method that cannot find its own end, such as Shrink, refuses such a member
-  with `UnsupportedFeatureError`.
+- **What a call says about a ZIP member**: its method number and flags.
 - **A probe that decodes** is charged to detection's budget before the read. A
   `ResourceLimitError` from its `ProbeContext` means "cannot tell"
   ([detection](detection.md)).

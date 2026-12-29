@@ -135,20 +135,20 @@ in the lint job instead; leg 3 passes `tests/`, as CI's core-only leg does. `-n 
 (pytest-xdist) runs the suite on every core; it is not in `addopts`, so a plain `uv run
 pytest tests/test_zip.py` stays one process.
 
-CI also matrixes supported **Python versions** (3.11–3.15 on Linux; 3.11/3.15 on
-macOS/Windows, plus an allowed-to-fail 3.16 prerelease leg). A pull request push runs a
-reduced set (Linux 3.11 and 3.15, one core-only leg, Windows 3.15, free-threaded 3.13t,
-the benchmark and plugin jobs); a stacked pull request, whose base is another pull
-request's branch, runs only lint, Linux 3.15, the benchmark job and the format packages,
-and gets no new run when its base becomes `main`. The merge queue runs lint, Linux 3.15,
-one core-only leg (3.11), Windows 3.15, macOS 3.15, free-threaded 3.13t (core-only) and
+CI also matrixes supported **Python versions** (3.11–3.15 on Linux, macOS and Windows,
+plus an allowed-to-fail 3.16 prerelease leg). A pull request push runs a reduced set
+(Linux 3.11 and 3.15, one core-only leg, Windows 3.15, free-threaded 3.13t, the
+benchmark and plugin jobs); a stacked pull request, whose base is another pull request's
+branch, runs only lint, Linux 3.15, the benchmark job and the format packages, and gets
+no new run when its base becomes `main`. The merge queue runs lint, Linux 3.15, one
+core-only leg (3.11), Windows 3.15, macOS 3.15, free-threaded 3.13t (core-only) and
 3.15t (with extras), PyPy, the benchmark job and the format packages, plus the
 minimum-versions leg when the change touches `pyproject.toml`, `uv.lock`,
 `.python-version` or `ci.yml`, and a failure there takes the pull request out of the
 queue. Linux 3.11 with every optional package runs on pull requests to `main` but not in
 the queue, so a stacked pull request first meets it in the daily run. Linux 3.12–3.14,
-macOS and Windows 3.11, 3.15 core-only, the 3.16 prerelease, 3.15t core-only and the
-distribution unar packages run only on the daily run and a dispatched run, so the
+macOS and Windows 3.11–3.14, 3.15 core-only, the 3.16 prerelease, 3.15t core-only and
+the distribution unar packages run only on the daily run and a dispatched run, so the
 release gate's dispatch is their last run before a release; Atheris runs nightly and in
 the release gates. `python-distributions.yml` runs the suite daily on python.org, Ubuntu
 22.04, Fedora and conda-forge Pythons, whose liblzma, zlib and bzip2 differ from the
@@ -487,9 +487,9 @@ maintainer.
   merge queue run macOS and PyPy too. A bare `uv run pytest` runs both test folders.
 - **A test goes in the file of the feature it pins.** Name a file after what it tests,
   never after the sweep, review or bug that found the case: a reader looks for the
-  RAR pipe tests in `test_rar_forward.py`, not in a file named after an audit. Add to
-  the feature's existing file, and start a new one only for a feature no file covers.
-  A sweep that finds several cases adds each to its own feature's file.
+  tests of split RAR volumes in `test_rar_volume_gaps.py`, not in a file named after an
+  audit. Add to the feature's existing file, and start a new one only for a feature no
+  file covers. A sweep that finds several cases adds each to its own feature's file.
 - **Test behaviour, not internal implementation.** Assert on what a public API returns
   and does, so refactors don't break tests gratuitously. *Narrow exception:* the
   low-level building blocks — stream primitives/helpers, format parsers, the codec
@@ -507,6 +507,11 @@ maintainer.
   and keeps the collector off while it measures; its module docstring has the numbers.
   A test that bounds retained memory (`test_audit_tar_streams.py`, `test_codecs.py`) is
   unaffected: the collector's working memory is freed by the time the collection ends.
+- **Do not bound a test in seconds.** A loaded CI machine has taken twelve times as long
+  as a developer's. For "this stays linear", use `tests/memory_util.assert_linear`, and
+  for "this input costs no more than that one", `assert_costs_at_most`. For "this does
+  not wait" or "this ends", check no time at all: the suite's 60 s limit per test catches
+  a hang.
 - **Hit the corner cases.** Especially corrupt, truncated, and encrypted archives;
   wrong passwords; empty/zero-length members; unusual names and metadata; non-seekable
   sources. When porting or writing a reader, deliberately trigger each error path so the
@@ -634,9 +639,8 @@ archive is deliberately batched with a sibling change. The gate reads finished-n
 the checkboxes: an unchecked box is an honest "not done yet". Do not check the last box
 to make a progress report look tidy.
 
-**The open changes that still have delta specs** name `schema: library` in their
-`.openspec.yaml`. When one finishes, write the rules of its deltas on the handbook
-pages, then archive it with `--skip-specs`, so that the archive creates no spec files.
+**Archive with `--skip-specs`**, so that the archive creates no spec files. The rules
+that the change made are on the handbook pages by then.
 
 ## Working with the contract (please read)
 

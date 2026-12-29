@@ -1,6 +1,6 @@
 """``ContainerFormat``, ``StreamFormat``, ``OptionalLibrary`` and
 ``CompressionAlgorithm``: constants for archivey's own names, open to any other
-(``openspec/changes/plugin-platform`` design.md §2)."""
+(``openspec/changes/archive/2026-12-26-plugin-platform`` design.md §2)."""
 
 from __future__ import annotations
 
@@ -30,7 +30,7 @@ from archivey.exceptions import ArchiveyUsageError
 from archivey.formats import register_codec, register_format
 from archivey.internal.enum_args import normalize_spelling
 from archivey.internal.format_adapter import registration_scope
-from archivey.internal.open_names import core_names, is_core_name
+from archivey.internal.open_names import core_names
 from archivey.types import CompressionAlgorithm, HashAlgorithm, OptionalLibrary
 from tests.test_codec_api import ToyHandler as ToyCodec
 from tests.test_format_api_sequential import ToysHandler
@@ -60,26 +60,6 @@ def test_a_constant_is_the_one_object_of_its_value(cls: type, name: Any) -> None
 
 
 @pytest.mark.parametrize(
-    ("cls", "constant"),
-    [(cls, constant) for cls in _TYPES for constant in cls._moved],
-    ids=lambda v: v.__name__ if isinstance(v, type) else v,
-)
-def test_a_moved_constant_is_the_one_object_of_its_value_too(
-    cls: type, constant: str
-) -> None:
-    """Callers compare with ``is`` while archivey keeps the constant, and detection
-    builds the name from its text. It is a plugin's name all the same."""
-    with pytest.warns(DeprecationWarning, match=f"{cls.__name__}.{constant} moved to"):
-        name = getattr(cls, constant)
-    assert cls(name.value) is name
-    assert copy.deepcopy(name) is name
-    assert pickle.loads(pickle.dumps(name)) is name
-    assert not is_core_name(name)
-    if cls is ContainerFormat:
-        assert ArchiveFormat(name.value).container is name
-
-
-@pytest.mark.parametrize(
     "name",
     [
         ContainerFormat.ZIP,
@@ -101,14 +81,14 @@ def test_a_name_is_its_string(
 
 
 def test_any_other_name_is_a_value() -> None:
-    zoo = ContainerFormat("zoo")
-    assert zoo == "zoo" == ContainerFormat("zoo")
-    assert zoo.name == "ZOO"
-    assert repr(zoo) == "ContainerFormat('zoo')"
-    assert type(pickle.loads(pickle.dumps(zoo))) is ContainerFormat
+    ace = ContainerFormat("ace")
+    assert ace == "ace" == ContainerFormat("ace")
+    assert ace.name == "ACE"
+    assert repr(ace) == "ContainerFormat('ace')"
+    assert type(pickle.loads(pickle.dumps(ace))) is ContainerFormat
     # As written: a name is not folded, so this is no constant.
     assert ContainerFormat("ZIP") != ContainerFormat.ZIP
-    assert not hasattr(zoo, "__dict__")
+    assert not hasattr(ace, "__dict__")
 
 
 @pytest.mark.parametrize("cls", _TYPES)
@@ -141,66 +121,14 @@ def test_no_two_constants_share_a_spelling(cls: type) -> None:
             assert seen.setdefault(spelling, name) is name
 
 
-def test_what_the_enums_did_still_works_and_warns() -> None:
-    """One minor release of notice (DR-12a), from the caller's own line."""
-    uses: dict[str, tuple[Callable[[], object], object]] = {
-        "iterating over": (
-            lambda: list(ContainerFormat),
-            # The constants that moved to a package too, for the same one release.
-            [
-                *core_names(ContainerFormat),
-                *(
-                    ContainerFormat(name)
-                    for name in (
-                        "iso",
-                        "ar",
-                        "deb",
-                        "cpio",
-                        "rpm",
-                        "makeself",
-                        "squashfs",
-                        "xar",
-                        "pkg",
-                        "cab",
-                        "lha",
-                        "arj",
-                        "dmg",
-                    )
-                ),
-            ],
-        ),
-        "len(StreamFormat)": (
-            lambda: len(StreamFormat),
-            # The constants of the eight that moved to a package count too, for the same
-            # release.
-            len(core_names(StreamFormat)) + 8,
-        ),
-        "ContainerFormat['SEVEN_Z']": (
-            lambda: ContainerFormat["SEVEN_Z"],
-            ContainerFormat.SEVEN_Z,
-        ),
-        "StreamFormat.__members__": (
-            lambda: StreamFormat.__members__["GZIP"],
-            StreamFormat.GZIP,
-        ),
-        "iterating over OptionalLibrary": (
-            lambda: list(OptionalLibrary),
-            list(core_names(OptionalLibrary)),
-        ),
-        "CompressionAlgorithm['LZMA2']": (
-            lambda: CompressionAlgorithm["LZMA2"],
-            CompressionAlgorithm.LZMA2,
-        ),
-    }
-    for message, (use, expected) in uses.items():
-        with pytest.warns(DeprecationWarning, match=re.escape(message)) as caught:
-            assert use() == expected
-        # A file an earlier test left open can add its ResourceWarning here.
-        ours = [w for w in caught if w.category is DeprecationWarning]
-        assert {w.filename for w in ours} == {__file__}
-    with pytest.warns(DeprecationWarning), pytest.raises(KeyError):
-        ContainerFormat["ZOO"]
-    assert ContainerFormat  # true without counting the constants
+@pytest.mark.parametrize("cls", _TYPES)
+def test_a_name_type_is_no_enum(cls: Any) -> None:
+    """What the enums these were allowed, and 0.7 still did with a warning, is gone."""
+    for use in (iter, len, lambda c: c["LZ4"]):
+        with pytest.raises(TypeError):
+            use(cls)
+    assert not hasattr(cls, "__members__")
+    assert cls
 
 
 def test_a_method_is_no_string() -> None:
@@ -227,8 +155,8 @@ def test_a_pair_takes_plain_strings() -> None:
     # A constant's spelling in any case, as before; another name as it is written.
     assert ArchiveFormat("SEVEN-Z").container is ContainerFormat.SEVEN_Z
     assert ArchiveFormat("tar", "GZIP") == ArchiveFormat.TAR_GZ
-    assert ArchiveFormat("Zoo", "gz").container == "Zoo"
-    fmt = ArchiveFormat("zoo")
+    assert ArchiveFormat("Ace", "gz").container == "Ace"
+    fmt = ArchiveFormat("ace")
     assert type(fmt.container) is ContainerFormat
     assert fmt.stream is StreamFormat.UNCOMPRESSED
     assert pickle.loads(pickle.dumps(fmt)) == fmt
@@ -241,15 +169,15 @@ def test_a_string_of_a_subclass_is_its_text() -> None:
 
     assert ArchiveFormat(Text("ZIP"), Text("gz")) == ArchiveFormat("zip", "gz")
     assert ArchiveFormat(Text("zip")).container is ContainerFormat.ZIP
-    assert ArchiveFormat(Text("zoo")).container.value == "zoo"
-    assert type(ArchiveFormat(Text("zoo")).container) is ContainerFormat
+    assert ArchiveFormat(Text("ace")).container.value == "ace"
+    assert type(ArchiveFormat(Text("ace")).container) is ContainerFormat
 
 
 @pytest.mark.parametrize(
     "halves",
     [
         (StreamFormat.GZIP,),
-        (StreamFormat("zoo"),),
+        (StreamFormat("ace"),),
         (ContainerFormat.TAR, ContainerFormat.TAR),
         (HashAlgorithm.CRC32,),
         (None,),
@@ -305,8 +233,8 @@ class _Unread(io.BytesIO):
 @pytest.mark.parametrize(
     ("fmt", "message"),
     [
-        (ArchiveFormat("zoo"), "ContainerFormat('zoo'), which is no container"),
-        (ArchiveFormat("tar", "zoo"), "StreamFormat('zoo'), which is no compression"),
+        (ArchiveFormat("ace"), "ContainerFormat('ace'), which is no container"),
+        (ArchiveFormat("tar", "ace"), "StreamFormat('ace'), which is no compression"),
         # The other half's name: the message gives the pair that was meant.
         (ArchiveFormat("gz"), "'gz' is a compression, not a container: use Archive"),
         (ArchiveFormat("tar", "zip"), "'zip' is a container, not a compression"),
@@ -335,8 +263,8 @@ def test_a_registered_name_in_another_case_is_suggested() -> None:
 
 
 def test_open_stream_refuses_a_stream_name_nothing_goes_by() -> None:
-    with pytest.raises(ArchiveyUsageError, match="'zoo'"):
-        open_stream(_Unread(), format=StreamFormat("zoo"))
+    with pytest.raises(ArchiveyUsageError, match="'ace'"):
+        open_stream(_Unread(), format=StreamFormat("ace"))
 
 
 @pytest.mark.parametrize(
@@ -345,7 +273,7 @@ def test_open_stream_refuses_a_stream_name_nothing_goes_by() -> None:
         (FormatPolicy(exclude={ContainerFormat("xz")}), "use ArchiveFormat.XZ or Str"),
         (FormatPolicy(exclude={StreamFormat("rar")}), "use ContainerFormat.RAR"),
         (FormatPolicy(only={ContainerFormat("zpi")}), "ContainerFormat('zpi')"),
-        (FormatPolicy(exclude={StreamFormat("zoo")}), "StreamFormat('zoo')"),
+        (FormatPolicy(exclude={StreamFormat("ace")}), "StreamFormat('ace')"),
         (FormatPolicy(exclude={CompressionAlgorithm("lzma3")}), "Algorithm('lzma3')"),
         (
             FormatPolicy(exclude={CompressionAlgorithm("LZMA")}),
@@ -393,8 +321,8 @@ def test_a_policy_with_such_a_name_is_refused_when_a_call_starts(
 @pytest.mark.parametrize(
     ("fmt", "message"),
     [
-        (ArchiveFormat("zoo"), "ContainerFormat('zoo')"),
-        (ArchiveFormat("tar", "zoo"), "StreamFormat('zoo')"),
+        (ArchiveFormat("ace"), "ContainerFormat('ace')"),
+        (ArchiveFormat("tar", "ace"), "StreamFormat('ace')"),
         (ArchiveFormat("ZIPP"), "ContainerFormat('ZIPP')"),
     ],
 )

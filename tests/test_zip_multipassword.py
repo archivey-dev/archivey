@@ -23,7 +23,6 @@ from archivey import (
     open_archive,
 )
 from archivey.config import PasswordRequest
-from archivey.diagnostics import SymlinkTargetContext
 from archivey.exceptions import (
     ArchiveyError,
     ArchiveyUsageError,
@@ -40,12 +39,12 @@ from archivey.internal.backends.zip import (
     reader as zip_reader,
     zipcrypto,
 )
+from archivey.internal.diagnostic_contexts import SymlinkTargetContext
 from archivey.internal.password import is_wrong_password
 from archivey.internal.password_confirm import PASSWORD_CONFIRM_PREFIX_BYTES
 from archivey.types import HashAlgorithm
 from tests.conftest import assert_raised_again, requires, requires_zstd, zstd_backend
 from tests.corruption_util import raises_corruption_not_truncation
-from tests.streams_util import NonSeekableBytesIO
 from tests.zip_aes_fixture import build_aes_zip
 from tests.zipcrypto import (
     build_stored_zipcrypto_zip,
@@ -1180,27 +1179,16 @@ def test_zipcrypto_stage_matches_stdlib() -> None:
     assert _read_member(blob, RIGHT) == expected
 
 
-@pytest.mark.parametrize("piped", [False, True], ids=["file", "pipe"])
-def test_a_zero_central_crc_takes_the_check_byte_from_the_local_crc(
-    piped: bool,
-) -> None:
+def test_a_zero_central_crc_takes_the_check_byte_from_the_local_crc() -> None:
     """Without bit 3 the ZipCrypto check byte is the CRC-32's high byte. A central
     CRC-32 of 0 the local header's replaces gives the check byte too, so the right
     password is accepted."""
     blob = bytearray(build_zipcrypto_zip(RIGHT, NAME.encode(), DATA))
     cd = blob.index(b"PK\x01\x02")
     blob[cd + 16 : cd + 20] = b"\0\0\0\0"
-    source = NonSeekableBytesIO(bytes(blob)) if piped else io.BytesIO(bytes(blob))
-    with open_archive(source, pipe=piped, password=RIGHT) as ar:
-        if piped:
-            read = []
-            for _, stream in ar.stream_members():
-                assert stream is not None
-                read.append(stream.read())
-            assert ar.members_report().error is None
-            assert read == [DATA]
-        else:
-            assert ar.read(NAME) == DATA
+    source = io.BytesIO(bytes(blob))
+    with open_archive(source, password=RIGHT) as ar:
+        assert ar.read(NAME) == DATA
         counts = ar.diagnostics.counts
     assert counts[DiagnosticCode.MEMBER_LOCAL_CRC_USED] == 1
 
@@ -1335,13 +1323,12 @@ def test_a_walked_directory_with_data_is_checked_against_its_crc(
         }
 
 
-def test_a_limit_failed_candidate_stays_failed_once_the_kept_bytes_ran_out() -> None:
+def test_a_limit_failed_candidate_stays_failed() -> None:
     """The candidate failure a decoder limit builds propagates as is from the shared
-    trial, even when the pipe's kept bytes have run out: the ``ran_out`` rule, which
-    leaves an error raised past them ``INCONCLUSIVE``, must not swallow it.
+    trial.
 
     Mutation check: deleting ``except EncryptionError: raise`` in
-    ``_try_candidate`` makes this return ``INCONCLUSIVE``.
+    ``_try_candidate`` makes this raise another error.
     """
     failures = zip_passwords._CandidateFailures()
 
@@ -1359,7 +1346,6 @@ def test_a_limit_failed_candidate_stays_failed_once_the_kept_bytes_ran_out() -> 
             is_aes=False,
             size=None,
             payload_complete=lambda: True,
-            ran_out=lambda: True,
         )
     assert isinstance(raised.value.__cause__, ResourceLimitError)
     assert len(failures.limits) == 1
@@ -1391,14 +1377,11 @@ def _kernel_panic_corruption() -> CorruptionError:
     ],
     ids=["limit", "unsupported", "kernel-panic"],
 )
-def test_an_error_no_wrong_key_causes_propagates_once_the_kept_bytes_ran_out(
+def test_an_error_no_wrong_key_causes_propagates(
     error: ArchiveyError,
 ) -> None:
-    """Running out of the pipe's kept bytes can only explain damage the decoder sees
-    (``CorruptionError``, ``TruncatedError``). An error a wrong key cannot cause, raised
-    while judging a candidate, propagates as it does before the kept bytes run out; it
-    never becomes ``INCONCLUSIVE``, which would let the read go on past a limit.
-    """
+    """An error a wrong key cannot cause, raised while judging a candidate, propagates;
+    it never becomes ``INCONCLUSIVE``, which would let the read go on past a limit."""
 
     def judge(decoded: BinaryIO) -> password_confirm.PasswordConfirmVerdict:
         raise error
@@ -1414,28 +1397,5 @@ def test_an_error_no_wrong_key_causes_propagates_once_the_kept_bytes_ran_out(
             is_aes=False,
             size=None,
             payload_complete=lambda: True,
-            ran_out=lambda: True,
         )
     assert raised.value is error
-
-
-def test_damage_past_the_kept_bytes_stays_inconclusive() -> None:
-    """The other side of the ``ran_out`` rule: a ``CorruptionError`` raised once the
-    pipe's kept bytes ran out leaves the candidate ``INCONCLUSIVE``."""
-
-    def judge(decoded: BinaryIO) -> password_confirm.PasswordConfirmVerdict:
-        raise TruncatedError("the kept bytes ended")
-
-    verdict = zip_passwords._try_candidate(
-        io.BytesIO(b""),
-        decode=lambda body: body,
-        track=lambda stream: stream,
-        judge=judge,
-        failures=zip_passwords._CandidateFailures(),
-        keyed_settings=False,
-        is_aes=False,
-        size=None,
-        payload_complete=lambda: True,
-        ran_out=lambda: True,
-    )
-    assert verdict is password_confirm.PasswordConfirmVerdict.INCONCLUSIVE

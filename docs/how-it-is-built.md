@@ -88,8 +88,8 @@ ones](https://github.com/archivey-dev/archivey/pull/2244).
 Review catches mistakes in the reasoning. These checks catch the rest, and each one finds things the
 others miss.
 
-- **Tens of thousands of test cases.** They run on Linux with Python 3.11 to 3.15, on macOS and
-  Windows with 3.11 and 3.15, on free-threaded builds, on PyPy, with no optional packages installed,
+- **Tens of thousands of test cases.** They run with Python 3.11 to 3.15 on Linux, macOS and
+  Windows, on free-threaded builds, on PyPy, with no optional packages installed,
   and with both the oldest and the newest versions of the packages archivey uses. A code change runs
   on a selection of these, including all three systems, before it merges. All of them run every day
   and before every release.

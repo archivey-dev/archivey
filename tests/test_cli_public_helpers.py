@@ -20,11 +20,11 @@ from pathlib import Path
 import pytest
 
 import archivey
-from archivey import ExtractionPolicy, open_archive
+from archivey import DiagnosticCode, ExtractionPolicy, open_archive
 from archivey.cli.exit_codes import EXIT_OK
 from archivey.cli.main import main
 from archivey.exceptions import LinkTargetNotFoundError, LinkTargetNotFoundReason
-from archivey.internal.base_reader import MAX_LINK_TARGET_BYTES
+from archivey.internal.link_target_data import MAX_LINK_TARGET_BYTES
 from archivey.paths import numbered_name
 from archivey.types import (
     ArchiveMember,
@@ -234,8 +234,8 @@ def test_rewrites_survive_the_second_pass_for_an_orphaned_hardlink(
     tmp_path: Path,
 ) -> None:
     """A hardlink whose source the filter dropped is written in the second pass, which
-    revises its result only to fail it (``_revise_to_failure``); the first pass's
-    rewrites stay on it."""
+    revises its result only to fail it (``RunResults.revise_to_failure``); the first
+    pass's rewrites stay on it."""
     archive = _tar(
         tmp_path / "a.tar",
         [("file.txt", "file", b"data"), ("/etc/hard.txt", "hard", "file.txt")],
@@ -437,6 +437,9 @@ def test_cli_extract_and_test_treat_a_targetless_link_as_before(
 ) -> None:
     archive = _zip_symlinks(tmp_path / "a.zip", {"empty": b"", "inside": b"f.txt"})
     assert main(["test", str(archive)]) == EXIT_OK
+    with archivey.open_archive(archive) as reader:
+        assert reader.verify_all().ok
+        assert reader.diagnostics.counts[DiagnosticCode.SYMLINK_TARGET_UNAVAILABLE]
     capsys.readouterr()
     assert main(["x", str(archive), "-d", str(tmp_path / "out")]) == EXIT_OK
     err = capsys.readouterr().err

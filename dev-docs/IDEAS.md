@@ -43,6 +43,12 @@ Each idea carries a status:
   stream for `unrar` (`backends/rar/synthetic.py`), so the open part is the decoder. It
   could drop the `unrar` requirement for common cases, but RAR decode correctness is
   hard, and `unrar` stays the reference.
+- **Let the Rust LZH decoder report where its input ended.** *Open idea.* Zoo refuses
+  bytes left after a member's compressed data, so it decodes LZH in Python (about 10
+  MB/s against 230, on 18 KB compressed 2.6 times), because archivey-speedups' `lzh`
+  kernel does not say where it stopped. A property for that, passed on by the decoder
+  child too, would give Zoo the kernel back, and would let LHA and ARJ, which ignore
+  such bytes, make the same check.
 - **Lazy `ArchiveMember` derivation.** *Needs design.* The one known lever for faster ZIP
   open-and-list (`benchmarks/RESULTS.md`), and for the per-member memory that
   `max_members` has to account for (about 1 KB per 7z member). Measure the target
@@ -73,12 +79,6 @@ Each idea carries a status:
 
 ## CLI
 
-- **Read the archive from stdin in every verb.** *Open idea.* `archivey cat -` and
-  `archivey hash -` read a piped archive, and the other verbs read one through
-  `/dev/stdin` on Linux and macOS. They still refuse the `-` argument, and Windows has
-  no `/dev/stdin`.
-- **`--json` for `extract`.** *Open idea.* One object per member with what happened to
-  it and its final path, in the form that `list --json` has.
 - **Check an archive against a list of checksums.** *Open idea.*
   `archivey hash --check SUMS`, without extracting. A `diff` with the output of
   `archivey hash` does most of it today.

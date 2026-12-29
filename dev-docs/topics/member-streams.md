@@ -84,9 +84,42 @@ describes how it is done today and may change.
   rule](../guide/06-streams-and-codecs.md#the-full-count-rule)). [ADR
   0014](../decisions/0014-integrity-verdicts-from-reads-not-close.md) has the reasons
   and what was rejected.
+- **`readline()` and iteration read in steps of 8 KiB** and keep what comes past the
+  line (`_ahead`). `read()`, `tell()` and `seek()` count from the last byte the caller
+  got. A failed check withholds the last step, as for a caller who reads in chunks, and
+  a line from a live pipe waits until its step is full.
 - **A `read()` to the end of a member with a declared size loops in capped steps**, and
   does not pass `-1` down. The cap is what stops an over-long member from filling
   memory.
+
+### Small files in one step
+
+These layers cost several times the decode of a file of a few hundred bytes. So a
+random-access ZIP, a plain TAR, a folder on disk, or a 7z file packed on its own by
+LZMA2 or stored reads a file of up to 1 MiB in one step when the caller asks for all of
+it: by `read()` on the reader, or by a first `read()` of the whole file on a pass's
+stream (`SmallMemberStream`). The backend's `_small_member_data` reads the bytes and
+makes every check that the layers would make. It returns `None` on any doubt, and then
+the layers read the file from the start. So it never raises for damage and never reports
+anything: every error and diagnostic comes from the layers above.
+
+A pass's stream that is asked for anything else becomes an ordinary `ArchiveStreamImpl`,
+class included. Readers whose streams carry more than those checks do not use the step
+(`_reads_small_members_whole`): seekable streams, archives inside archives, a cap on
+decoded bytes, `recover_partial_data=ALL` and excluded packages or methods. A file near
+a decode limit does not use it either.
+
+Every stream of the default pass starts as a `SmallMemberStream`, whatever the format
+and the size. For a file the step cannot read, it becomes the ordinary stream on the
+first read. 7z's own pass does so only for a file alone in a folder that the step can
+decode: the files of a solid folder share its decoder and get the ordinary stream.
+
+ZIP has a second, older shortcut for files of up to 64 KiB inside the ordinary open
+(`_speculative_small_member`). It serves the reads that do not take this one, such as
+`open()`. Its limit is lower because a caller of `open()` may read only a part. It runs
+after the ordinary check of the local header, so that a header the quick check leaves
+in doubt (ZIP64 sizes, a Unicode path field) is not read twice: that costs time, and on
+a compressed source a decode from the start. Both decode through `inflate_whole`.
 
 One internal stream opts out of repeating its verdict: the codec stream under a
 random-access compressed TAR (`repeat_verdict=False`). No caller reads it. The reader's
@@ -116,10 +149,13 @@ input.
 
 ## 3. After an error or an interrupt
 
-**On a source that can seek**, the next read goes on. After an error of the source, the
-next feed first seeks to the first byte that the decoder was not given. A decoder that
-an interrupt stopped is never called again, because nobody knows what it had done: the
-next read decodes from the last seek point.
+**On a source that can seek**, the next read goes on, except after an interrupt under a
+walk that only reads forward: the TAR walk with `streaming=True`, and the walk of a
+format built on `ForwardStream` (CPIO, ar, plugin formats) on any source, a plain file
+without `streaming=True` included (see below). After an error of the
+source, the next feed first seeks to the first byte that the decoder was not given. A
+decoder that an interrupt stopped is never called again, because nobody knows what it
+had done: the next read decodes from the last seek point.
 
 **On a pipe**, a read that raised may have taken bytes with it, and they cannot be asked
 for again. So every later read that needs more of the pipe raises `ArchiveyUsageError`,
@@ -128,6 +164,64 @@ early. Two cases go on: a pipe that had nothing ready (its `read` returned `None
 the caller sees as `BlockingIOError`), and a pipe that is archivey's own stream. A
 `BlockingIOError` that the source itself raises is not the first case, since a buffer
 over a pipe drops what it had gathered.
+
+An interrupt counts as such a read when the layer it stopped cannot ask for the bytes
+again. A walk that only reads forward is such a layer, whatever its source: the TAR walk
+of a `stream_members()` pass or of a pipe, and the walk of a format built on
+`ForwardStream` (CPIO, ar and the other plugin formats). An interrupt that stops a read
+or a skip of such a walk, in the walk or in any layer under it, makes every later read
+of that walk raise `ArchiveyUsageError`. The walk does not ask the stream below where it
+stands: a layer that lost bytes between its read and its count answers with a position
+that looks right. An interrupt above the walk's read (in the member's own stream, in a
+check over it) loses nothing, and the next read goes on. The same holds for the ratio
+check over a member whose stream cannot say where it stands (a member of a pass over a
+pipe), when the interrupt landed on a line of the check itself. An interrupt raised
+inside that member stream's own read gave the check no bytes, so the stream below
+answers for it. What the member's verifier does next depends on what it owes. With
+nothing owed and no verdict given yet, it follows the stream below by asking where it
+stands; over one that cannot say, an interrupt during a read makes every later read
+raise `ArchiveyUsageError` until a seek places the stream. With bytes held for a retry,
+a verdict kept for the next read, or the member's end already concluded, it does not
+follow: its own count is the position. A whole `read()` that takes the data in steps
+keeps every piece the stream below gave, also the one in flight when the interrupt
+landed, and the next read returns them first. In those states an interrupt that lands
+while any read asks the stream below for bytes, or after the bytes arrived and before
+they were counted or handed back, is the exception: that stream may stand past the
+count. The verifier then asks where it stands, and refuses as above if it moved or
+cannot say. While a seek's read-through or a conclusion's restore is owed, the stream
+below is known to be elsewhere and the retry seeks it first, so nothing is asked.
+
+The verifier's own checks hold through an interrupt too. A flag that says a check
+ran stands only once that check's verdict was returned, or raised and kept: an
+interrupt during the end-of-member check puts the flags back, and the next read runs
+the check again and gives the verdict. The byte the check read past the declared size
+is kept for that retry, so the same byte is judged; an interrupt that landed inside
+that one read leaves it unknown, and every later read raises `ArchiveyUsageError`
+until a seek places the stream. While that byte is kept or unknown, the stream below
+stands past the caller, so `tell()` and a relative seek go by the verifier's own count
+and not by the stream below. An error or a stop of the caller's that ends that one read
+is not such an interrupt: the retry reads the byte again. An interrupt inside a
+digest's update leaves hashers that may hold a part of a piece, so no digest of that
+pass can be given: every later read raises `ArchiveyUsageError` until a seek to 0
+starts them again.
+
+The end check of a zlib stream that rapidgzip decodes (`use_rapidgzip="on"`) keeps a
+position and an Adler-32 of its own, and takes its bytes from the decoder before it
+counts them. After an interrupt it takes its position from the decoder, as the ratio
+check does. Bytes that were taken and not summed then lie between the sum's frontier
+and the position: the next read or seek reads them again before it goes on, so the
+check at the end still covers the whole output and judges it as it would have. If the
+decoder cannot say where it stands, every later read raises `ArchiveyUsageError`
+until a seek places the stream; a failed read to the end does not end that refusal.
+
+None of these refusals answers for a stop of the caller's own. An exception that the
+caller's `on_source_read` callback raises is kept by the layer it passed through and
+raised again by every later read, whatever its type: a `KeyboardInterrupt` raised there
+is that stop, not an interrupt that landed between two lines, so no read goes on past
+it and a refusal would hide it. The same holds for a member's open that such a stop
+ended. The zlib end check follows the same rule: it does not take such a stop
+for an interrupt, and when the stop ended the reading of a gap it could not get back
+from, it keeps the stop and raises it again.
 
 **Decoders that nothing restarts** (LZX and LZH in this process, and rapidgzip's) refuse
 after an interrupt until the member is opened again, or a seek back restarts them.

@@ -33,7 +33,7 @@ install) and to limit what a hostile file can reach.
 | --- | --- |
 | A format is an `ArchiveFormat` or its name as text: the file extension (`"tar.gz"`) or the constant's name (`"TAR_GZ"`). Case does not matter, and `-` and `_` are the same | A command line or a settings file has text |
 | Two formats never share a name | The text would mean one of them by accident |
-| The constant's name of a format that moved to a package (`"BROTLI"`) works as long as the constant does, with the constant's `DeprecationWarning`. A format that registers under it is refused | Text in a settings file breaks as late as code does |
+| When a constant is removed, its name (`"BROTLI"`) stops working with it, and a plugin's format may take that name. The format's own name (`"br"`) keeps working | Text in a settings file breaks when code does, after a release that warned (DR-12a) |
 | `open_stream()` also takes a `StreamFormat`, and a compressed TAR, of which it returns the TAR | A compressed stream has no container |
 | Anything else raises `ArchiveyUsageError` before the source is read. It never falls back to detection | The caller asked for something. `format=ContainerFormat.TAR` for a `.tar.gz` would otherwise report a good file as damaged |
 
@@ -82,9 +82,7 @@ Detection decides what a file is and the registry only looks the result up.
   `unar` does not count, because it reads fewer archives. `list_supported_formats()` and
   opening do not run it: a missing program never makes RAR `NONE`. With `config=`,
   `RarOptions.unrar_path` picks the program to look for.
-- `required_source` comes from the same declaration that the open checks. For RAR it
-  says "a pipe", since RAR can be read from one with `unrar` 7.00. The open says so when
-  that is not there.
+- `required_source` comes from the same declaration that the open checks.
 - `ArchiveFormat.UNKNOWN` answers `NONE` with nothing missing, and opening with it is a
   usage error.
 - `list_supported_formats()` has everything that is not `NONE`, also a format that the

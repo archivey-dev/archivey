@@ -4,6 +4,7 @@ writes only for a file of 4 GiB or more, and damaged packages."""
 
 from __future__ import annotations
 
+import gzip
 import hashlib
 import io
 import os
@@ -11,6 +12,7 @@ import random
 import struct
 from collections.abc import Callable
 from pathlib import Path
+from typing import Any
 
 import pytest
 from archivey_package_formats import RPM, rpm
@@ -30,14 +32,14 @@ from archivey import (
 )
 from archivey.config import ListingLimits
 from archivey.cost import AccessCost, ListingCost
-from archivey.diagnostics import (
-    DiagnosticCode,
+from archivey.diagnostics import DiagnosticCode
+from archivey.exceptions import DiagnosticRaisedError
+from archivey.formats import (
     DigestContext,
     HeaderAmbiguityContext,
+    SequentialReader,
     UnknownMemberTypeContext,
 )
-from archivey.exceptions import DiagnosticRaisedError
-from archivey.formats import SequentialReader
 from archivey.testing import (
     SAMPLE_CHECKS,
     FormatSample,
@@ -1783,3 +1785,277 @@ def test_no_other_file_is_an_rpm() -> None:
 
 def test_hostile_names_stay_inside() -> None:
     check_extraction_stays_inside(lambda name: _kit_package({name: b"x"}), RPM)
+
+
+# Packages whose payload order the header does not tell --------------------------------
+
+_OLD = {
+    "rpm-2.2": {"extra_tags": {1064: (_STRING, b"2.2.5")}, "drop_tags": (1124, 1125)},
+    "no-version": {"drop_tags": (1124, 1125)},
+    "rpm-4.0": {"extra_tags": {1064: (_STRING, b"4.0.2")}},
+    "rpm-4.11": {"extra_tags": {1064: (_STRING, b"4.11.3")}},
+    "rpm-5": {"extra_tags": {1064: (_STRING, b"5.4.9")}},
+}
+
+
+def _old_tree() -> list[_F]:
+    return [
+        _F(b"/a", data=b"alpha", inode=7),
+        _F(b"/b", data=b"bravo"),
+        _F(b"/c", data=b"alpha", inode=7),
+        _F(b"/d", data=b"delta"),
+        _F(b"/l", mode=0o120777, link=b"d"),
+    ]
+
+
+@pytest.mark.parametrize("pipe", [False, True], ids=["file", "pipe"])
+@pytest.mark.parametrize("old", _OLD.values(), ids=_OLD)
+def test_an_old_package_lists_in_the_order_of_its_payload(
+    old: dict[str, Any], pipe: bool
+) -> None:
+    """The order of a source package of rpm 2, or of a file whose other link is not in
+    the package: neither is in the header."""
+    data = _build(_Package(_old_tree(), order=[3, 0, 2, 4, 1], **old))
+    source = NonSeekableBytesIO(data) if pipe else io.BytesIO(data)
+    with open_archive(source, pipe=pipe) as reader:
+        assert reader.info.cost.listing_cost is ListingCost.REQUIRES_DECOMPRESSION
+        assert reader.info.extra["rpm.payload_compressor"] == "gzip"
+        found = [
+            (m.name, m.link_target, None if s is None else s.read())
+            for m, s in reader.stream_members()
+        ]
+    assert found == [
+        ("d", None, b"delta"),
+        ("c", None, b"alpha"),
+        ("a", "c", None),
+        ("l", "d", None),
+        ("b", None, b"bravo"),
+    ]
+
+
+def test_an_old_package_reads_its_files_in_any_order() -> None:
+    package = _Package(_old_tree(), order=[3, 0, 2, 4, 1], **_OLD["rpm-4.11"])
+    with _open(_build(package)) as reader:
+        assert reader.read("b") == b"bravo"
+        assert reader.read("a") == b"alpha"
+        assert reader.read("d") == b"delta"
+        assert reader.verify_all().ok
+
+
+@pytest.mark.parametrize(
+    "version",
+    [
+        (_STRING, b"4.12.0"),
+        (_STRING, b"4.20.1"),
+        (_STRING, b"6.0.0"),
+        (_STRING, b"a builder"),
+        (_INT32, [4]),
+        None,
+    ],
+    ids=["4.12", "4.20", "6", "text", "number", "none"],
+)
+def test_other_packages_list_from_the_header(
+    version: tuple[int, object] | None,
+) -> None:
+    tags = {} if version is None else {1064: version}
+    with _open(_build(_Package(_old_tree(), extra_tags=tags))) as reader:
+        assert reader.info.cost.listing_cost is ListingCost.INDEXED
+
+
+def test_a_set_that_only_the_cpio_inodes_tell() -> None:
+    """rpm before 2.4 stores no ``FILEINODES``."""
+    files = [
+        _F(b"/c++", data=b"driver", entry_inode=9),
+        _F(b"/doc", data=b"text"),
+        _F(b"/g++", data=b"driver", entry_inode=9),
+    ]
+    data = _build(_Package(files, drop_tags=(1095, 1096, 1124, 1125)))
+    with _open(data) as reader:
+        assert [(m.name, m.link_target) for m in reader.members()] == [
+            ("doc", None),
+            ("g++", None),
+            ("c++", "g++"),
+        ]
+        assert reader.verify_all().ok
+
+
+@pytest.mark.parametrize("version", [b"4.4.2", b"4.16.1"])
+@pytest.mark.parametrize("other", [b"alpha!!!", b"alpha"], ids=["size", "digest"])
+def test_a_link_the_header_describes_as_another_file_is_damage(
+    version: bytes, other: bytes
+) -> None:
+    """Nothing checks a link's own size and digest, so its set must agree on both."""
+    files = [_F(b"/a", data=other, inode=7), _F(b"/b", data=b"bravo", inode=7)]
+    data = _build(_Package(files, extra_tags={1064: (_STRING, version)}))
+    match = "hard link '/a' has another"
+    with _open(data) as reader, pytest.raises(CorruptionError, match=match):
+        reader.members()
+
+
+def test_a_set_that_only_the_cpio_inodes_tell_must_agree_too() -> None:
+    files = [
+        _F(b"/a", data=b"alpha!!!", entry_inode=9),
+        _F(b"/b", data=b"bravo", entry_inode=9),
+    ]
+    data = _build(_Package(files, drop_tags=(1095, 1096, 1124, 1125)))
+    match = "hard link '/a' has another"
+    with _open(data) as reader, pytest.raises(CorruptionError, match=match):
+        reader.members()
+
+
+def test_the_cpio_inodes_tell_no_set_when_the_header_has_its_own() -> None:
+    """The header lists two files; the payload alone cannot make one a link."""
+    files = [
+        _F(b"/a", data=b"bravo", entry_inode=9),
+        _F(b"/b", data=b"bravo", entry_inode=9),
+    ]
+    data = _build(_Package(files, extra_tags={1064: (_STRING, b"4.4.2")}))
+    with (
+        pytest.raises(CorruptionError, match="'/a' gives 0 bytes"),
+        _open(data) as reader,
+    ):
+        reader.members()
+
+
+@pytest.mark.parametrize(
+    ("version", "listed", "read"), [(b"4.4.2", 3, 3), (b"4.16.1", 0, 1)]
+)
+def test_when_an_unknown_digest_algorithm_is_reported(
+    version: bytes, listed: int, read: int
+) -> None:
+    """At the read of the bytes, which in an old package is the listing."""
+    files = [_F(b"/a", data=b"alpha"), _F(b"/b", data=b"bravo"), _F(b"/c", data=b"c")]
+    tags: dict[int, tuple[int, object]] = {
+        1064: (_STRING, version),
+        5011: (_INT32, [99]),
+    }
+
+    def reports(reader: archivey.ArchiveReader) -> int:
+        return reader.diagnostics.counts.get(DiagnosticCode.DIGEST_UNVERIFIABLE, 0)
+
+    with _open(_build(_Package(files, extra_tags=tags))) as reader:
+        reader.members()
+        assert reports(reader) == listed
+        assert reader.read("a") == b"alpha"
+        assert reports(reader) == read
+
+
+@pytest.mark.parametrize(
+    ("compressor", "cost"),
+    [
+        (b"gzip", ListingCost.REQUIRES_DECOMPRESSION),
+        (None, ListingCost.REQUIRES_SCANNING),
+    ],
+)
+def test_the_listing_cost_of_an_old_package(
+    compressor: bytes | None, cost: ListingCost
+) -> None:
+    package = _Package(
+        [_F(b"/a", data=b"alpha")],
+        compressor=compressor,
+        extra_tags={1064: (_STRING, b"4.4.2")},
+    )
+    with _open(_build(package)) as reader:
+        assert reader.info.cost.listing_cost is cost
+
+
+@pytest.mark.parametrize("in_header", [True, False])
+def test_an_empty_hard_link_set_of_an_old_package(in_header: bool) -> None:
+    inode, entry_inode = (7, 0) if in_header else (0, 9)
+    files = [
+        _F(name, inode=inode, entry_inode=entry_inode) for name in (b"/a", b"/b", b"/c")
+    ]
+    tags: dict[int, tuple[int, object]] = {1064: (_STRING, b"4.4.2")}
+    drop = () if in_header else (1095, 1096)
+    data = _build(_Package(files, extra_tags=tags, drop_tags=drop))
+    with _open(data) as reader:
+        assert [(m.name, m.type, m.link_target) for m in reader.members()] == [
+            ("a", MemberType.FILE, None),
+            ("b", MemberType.HARDLINK, "a"),
+            ("c", MemberType.HARDLINK, "a"),
+        ]
+        assert reader.verify_all().ok
+
+
+@pytest.mark.parametrize("version", [b"4.4.2", b"4.16.1"])
+@pytest.mark.parametrize(
+    ("odd", "expected"),
+    [
+        (_F(b"/odd", mode=0o040755, data=b"1234"), 0),
+        (_F(b"/odd", mode=0o010644, data=b"1234"), 0),
+        (_F(b"/odd", mode=0o120777, link=b"file"), 6),
+    ],
+    ids=["directory", "fifo", "symlink"],
+)
+def test_an_entry_of_another_size_than_rpm_reads_is_damage(
+    version: bytes, odd: _F, expected: int
+) -> None:
+    files = [odd, _F(b"/z", data=b"alpha")]
+    tags: dict[int, tuple[int, object]] = {
+        1064: (_STRING, version),
+        1028: (_INT32, [expected, 5]),
+    }
+    match = f"'/odd' gives 4 bytes; the header gives {expected}"
+    with (
+        pytest.raises(CorruptionError, match=match),
+        _open(_build(_Package(files, extra_tags=tags))) as reader,
+    ):
+        reader.read("z")
+
+
+def test_a_link_stored_after_its_data_in_an_old_package() -> None:
+    package = _Package(_old_tree(), order=[2, 0, 1, 3, 4], **_OLD["rpm-4.11"])
+    with _open(_build(package)) as reader:
+        links = [(m.name, m.link_target) for m in reader.members()]
+    assert links == [("c", None), ("a", "c"), ("b", None), ("d", None), ("l", "d")]
+
+
+@pytest.mark.parametrize(
+    ("order", "message"),
+    [([0, 2, 3, 4], "no entry for '/b'"), ([0, 1, 3, 4], "no entry for '/c'")],
+    ids=["file", "data-of-a-set"],
+)
+def test_an_old_package_that_lacks_a_file(order: list[int], message: str) -> None:
+    data = _build(_Package(_old_tree(), order=order, **_OLD["rpm-4.11"]))
+    with _open(data) as reader:
+        names = []
+        with pytest.raises(CorruptionError, match=message):
+            for member in reader:
+                names.append(member.name)
+    assert "d" in names
+
+
+def test_an_old_set_with_no_data() -> None:
+    files = [
+        _F(b"/a", data=b"alpha", entry_inode=9),
+        _F(b"/b", data=b"bravo", entry_inode=9),
+    ]
+    package = _Package(
+        files, extra_tags={1064: (_STRING, b"4.4.2")}, drop_tags=(1095, 1096)
+    )
+    raw = _build(package)
+    start = raw.index(b"\x1f\x8b\x08")
+    payload = gzip.decompress(raw[start:])
+    # The set's last entry gives no data either.
+    at = payload.rindex(b"070701", 0, payload.index(b"./b\0"))
+    size_at = at + 6 + 8 * 6
+    assert payload[size_at : size_at + 8] == b"00000005"
+    body = payload.index(b"bravo")
+    payload = (
+        payload[:size_at] + b"0" * 8 + payload[size_at + 8 : body] + payload[body + 8 :]
+    )
+    with (
+        pytest.raises(CorruptionError, match="holds no data for"),
+        _open(raw[:start] + gzip.compress(payload)) as reader,
+    ):
+        reader.members()
+
+
+def test_an_old_package_with_an_unread_compressor_lists_from_the_header() -> None:
+    package = _Package(
+        _old_tree(), compressor=b"lzip", extra_tags={1064: (_STRING, b"4.4.2")}
+    )
+    with _open(_build(package)) as reader:
+        assert len(reader.members()) == 5
+        with pytest.raises(UnsupportedFeatureError, match="lzip"):
+            reader.read("b")

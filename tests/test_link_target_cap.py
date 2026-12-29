@@ -37,7 +37,7 @@ from archivey.exceptions import (
 )
 from archivey.internal.backends.rar import parser as rar_parser
 from archivey.internal.backends.rar.headers import RarArchive
-from archivey.internal.base_reader import MAX_LINK_TARGET_BYTES
+from archivey.internal.link_target_data import MAX_LINK_TARGET_BYTES
 from archivey.reader import ArchiveReader
 from archivey.types import ArchiveMember, ExtractionStatus, MemberType
 from tests.conftest import complete_listing, requires_binary
