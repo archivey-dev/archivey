@@ -447,7 +447,7 @@ def test_a_decoder_stream_returns_the_bytes_before_damage_then_raises() -> None:
         WrapperStream,
         lambda stream: prefixed_stream(b"", stream),
     ],
-    ids=["alone", "wrapper", "prefixed", "buffered"],
+    ids=["alone", "wrapper", "prefixed"],
 )
 def test_the_bytes_of_a_failed_check_come_through_archiveys_wrappers(wrap: Any) -> None:
     """A plugin's ``decoder_stream()`` gives them at ``recover_partial_data=ALL``
