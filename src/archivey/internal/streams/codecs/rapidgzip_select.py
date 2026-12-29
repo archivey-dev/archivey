@@ -62,7 +62,6 @@ from archivey.internal.streams.decompressor_stream import (
     StreamChecksumError,
     truncated_message,
 )
-from archivey.internal.streams.resume import ask_resume_offset
 from archivey.internal.streams.streamtools import (
     DelegatingStream,
     is_seekable,
@@ -300,6 +299,8 @@ class _StdlibSeekContract(DelegatingStream):
     A read past the end still goes to the stream below, which is at its end.
     """
 
+    forwards_resume_offset = True
+
     def __init__(self, inner: BinaryIO) -> None:
         super().__init__(inner)
         # The position when a seek went past the end, which the stream below cannot hold.
@@ -336,9 +337,6 @@ class _StdlibSeekContract(DelegatingStream):
 
     def hold_output(self, held: bool) -> bool:
         return hold_output(self._inner, held)
-
-    def nearest_resume_offset(self, target: int) -> int | None:
-        return ask_resume_offset(self._inner, target)
 
 
 def _wrap_accelerated_length(stream: BinaryIO, config: StreamConfig) -> BinaryIO:

@@ -5,12 +5,14 @@
 on decompressing streams. Implementations:
 
 - own a table — ``DecompressorStream``, ``RapidgzipChildStream`` (the child's index)
-- preserve that offset space — ``ArchiveStream``, ``OutputCountingStream``,
-  ``VerifyingStream``
+- preserve that offset space — ``ArchiveStream``, ``VerifyingStream``, and each
+  ``DelegatingStream`` with ``forwards_resume_offset``
 - translate the offset space — ``AesDecryptStream`` (ciphertext to plaintext),
   ``SlicingStream`` (contiguous window; ``SharedView`` inherits it)
 
-``DelegatingStream`` does not grow it.
+A ``DelegatingStream`` answers ``None``, unless its class sets
+``forwards_resume_offset``: its offsets are then its inner's, and it passes the
+question on.
 
 The duck-typing helper itself is generic ``getattr`` plumbing, so it lives in
 :mod:`archivey.internal.streams.streamtools.binaryio` and this module

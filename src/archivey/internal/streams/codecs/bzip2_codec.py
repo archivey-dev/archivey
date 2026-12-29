@@ -84,7 +84,6 @@ from archivey.internal.streams.decompressor_stream import (
     report_trailing_data,
     truncated_message,
 )
-from archivey.internal.streams.resume import ask_resume_offset
 from archivey.internal.streams.streamtools.slice import file_region
 from archivey.types import (
     ArchiveFormat,
@@ -614,11 +613,6 @@ class _Bzip2EmptyStreamCheck(_EndCheckStream):
             return False
         takeover.switch_to_stdlib(gap)
         return True
-
-    @override
-    def nearest_resume_offset(self, target: int) -> int | None:
-        # Sits on the decompressed chain (accelerator, then maybe stdlib fallback).
-        return ask_resume_offset(self._inner, target)
 
     def _fall_back_to_stdlib(self) -> None:
         """Replace a decoder that read the stream as empty with the standard library,

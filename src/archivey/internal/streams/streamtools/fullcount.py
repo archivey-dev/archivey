@@ -2,29 +2,90 @@
 
 from __future__ import annotations
 
+import io
+from collections.abc import Callable
+from typing import BinaryIO
+
 from archivey.internal.overrides import override
 from archivey.internal.streams.streamtools.base import DelegatingStream
-from archivey.internal.streams.streamtools.binaryio import read_blocking, read_exact
+from archivey.internal.streams.streamtools.binaryio import read_blocking
+from archivey.internal.streams.streamtools.kept import (
+    KeptBytes,
+    read_exact_keeping,
+    read_keeping,
+)
+
+# The most one step of a read to the end asks for.
+_READ_STEP = 1 << 20
 
 
 class FullCountStream(DelegatingStream):
     """``inner``, with ``read(n)`` returning ``n`` bytes unless the stream ends.
 
     For an inner whose short read is not its end, as ``io.RawIOBase`` allows: a short
-    return is followed by more reads for the bytes still missing (:func:`read_exact`).
+    return is followed by more reads for the bytes still missing.
     Unlike ``io.BufferedReader`` it reads nothing ahead, so each ``read(n)`` takes
     exactly ``n`` bytes from ``inner`` and copies only when a read was short.
 
-    Owns ``inner``, as every :class:`DelegatingStream` does; ``seek`` and ``tell``
-    forward to it.
+    A read that raises loses nothing it took: the next one returns those bytes first,
+    and ``tell()`` is not past them. ``holds`` picks the errors that wait instead, such
+    as damage in the data: a sized read that took bytes before one returns them, and
+    the next read raises it. So a reader in chunks gets every byte before the damage,
+    whatever its chunk size. A read to the end raises at once, as its caller expects
+    every byte from that one call. A seek drops the bytes kept and an error held.
+
+    Owns ``inner``, as every :class:`DelegatingStream` does.
     """
 
     # ``readinto`` goes through ``read``, which is where the re-asking happens.
     readinto_passthrough = False
 
+    def __init__(
+        self, inner: BinaryIO, *, holds: Callable[[Exception], bool] | None = None
+    ) -> None:
+        super().__init__(inner)
+        self._holds = holds
+        self._kept = KeptBytes()
+
     @override
     def read(self, n: int = -1, /) -> bytes:
         self._checkClosed()
+        kept = self._kept
         if n is None or n < 0:
-            return read_blocking(self._inner)
-        return read_exact(self._inner, n)
+            # In steps, not ``inner.read(-1)``: ``io.RawIOBase``'s drops what it
+            # gathered when a later step raises.
+            return read_keeping(kept, -1, self._read_inner, _READ_STEP)
+        return read_exact_keeping(kept, self._inner, n, holds=self._holds)
+
+    def _read_inner(self, n: int) -> bytes:
+        return read_blocking(self._inner, n)
+
+    @override
+    def seek(self, offset: int, whence: int = io.SEEK_SET, /) -> int:
+        self._checkClosed()
+        kept = self._kept
+        if not kept.owed:
+            return self._inner.seek(offset, whence)
+        # ``inner`` is past the caller by the bytes kept.
+        ahead = len(kept.data)
+        before = self._inner.tell()
+        try:
+            position = self._inner.seek(
+                offset - ahead if whence == io.SEEK_CUR else offset, whence
+            )
+            self._drop_kept()
+            return position
+        except BaseException:
+            if self._inner.tell() != before:
+                # They, and the error, are no longer what comes next.
+                self._drop_kept()
+            raise
+
+    def _drop_kept(self) -> None:
+        self._kept.data = b""
+        self._kept.error = None
+
+    @override
+    def tell(self, /) -> int:
+        self._checkClosed()
+        return self._inner.tell() - len(self._kept.data)

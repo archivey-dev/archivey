@@ -1078,8 +1078,11 @@ def iter_target_specs() -> list[dict]:
             "fn": rar_open_one,
             "seeds": rar_seeds,
             "fixup": fixup_rar_header_crcs,
-            # unrar on a mutated solid archive is the hang class here.
-            "per_input_timeout": stream_timeout,
+            # unrar on a mutated solid archive is the hang class here. An encrypted
+            # RAR3 seed derives two keys in instrumented Python (about 0.5 s on an
+            # idle machine), so a busy runner needs more than the stream limit. The
+            # environment variable can raise this limit, not lower it.
+            "per_input_timeout": max(stream_timeout, 5.0),
             "skip_unless": rar_open_available,
         },
         {

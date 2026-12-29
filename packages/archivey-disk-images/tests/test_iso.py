@@ -2363,6 +2363,20 @@ def test_a_damaged_zisofs_block_is_corruption() -> None:
         ar.read("zzz")
 
 
+def test_the_blocks_before_a_damaged_zisofs_block_are_read_first() -> None:
+    """One read that spans the damage returns the bytes before it, as reads of one
+    block each do, and the next read raises."""
+    plain = random.Random(3).randbytes(100_000)
+    data = bytearray(_zisofs_image(plain))
+    stored = _zisofs(plain)
+    at = data.index(stored) + struct.unpack_from("<I", stored, 16 + 4 * 2)[0]
+    data[at : at + 8] = b"\xff" * 8
+    with open_archive(io.BytesIO(bytes(data))) as ar, ar.open("zzz") as stream:
+        assert stream.read(90_000) == plain[: 2 * 32768]
+        with raises_corruption_not_truncation():
+            stream.read(1)
+
+
 @pytest.mark.parametrize(
     ("mangle", "match"),
     [

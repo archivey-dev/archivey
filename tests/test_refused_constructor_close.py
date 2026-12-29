@@ -298,16 +298,12 @@ _CLOSE_STATE_FIRST = {
     "archivey.internal.backends.rar.reader._CheckedRun": (
         "assigns every field close() reads before ReadOnlyIOStream.__init__"
     ),
-    "archivey.internal.backends.rar.reader._ClosesSyntheticFile": (
-        "assigns _synthetic, all close() reads beyond the base, before "
-        "DelegatingStream.__init__"
-    ),
     "archivey.internal.backends.zip.aes.WinZipAesCodecEnd": (
         "assigns _stage, all close() reads beyond the base, before anything that "
         "can raise"
     ),
-    "archivey.internal.backends.zip.reader._ClosesPayload": (
-        "assigns _payload, all close() reads beyond the base, before "
+    "archivey.internal.streams.streamtools.close_also.CloseAlsoStream": (
+        "assigns _also, all close() reads beyond the base, before "
         "DelegatingStream.__init__"
     ),
     "archivey.internal.streams.streamtools.sparse.SparseStream": (
@@ -363,7 +359,7 @@ _CLOSE_STATE_FIRST = {
     "archivey.internal.backends.sevenzip.pipeline._DecodedPastSizeCheck": (
         "plain assignments only"
     ),
-    "archivey.internal.backends.sevenzip.reader._ReadAheadStream": (
+    "archivey.internal.backends.sevenzip.reader._HeadThenRestStream": (
         "plain assignments only"
     ),
     "archivey.internal.external.unar.UnarOutputStream": (

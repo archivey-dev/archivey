@@ -183,6 +183,14 @@ def hasher_factory(
     return None
 
 
+class _NotProbed:
+    """The type of :data:`_NOT_PROBED`."""
+
+
+#: No probe past the declared size has returned yet (``MemberVerifier._probed``).
+_NOT_PROBED = _NotProbed()
+
+
 def _probe_past_declared(inner: BinaryIO) -> bytes | None:
     """Read one byte past a member's declared size; ``b""`` means the member ends there,
     and ``None`` that the source was closed first (nothing more, but no end was seen).
@@ -324,11 +332,26 @@ class MemberVerifier:
     # inner may repeat its error until it is sought, so the next seek is passed on, not
     # deferred.
     _inner_needs_seek = False
-    # An interrupt stopped a hasher update part way (``_hash_span``).
+    # The hashers take no more bytes, and the digest goes unchecked: a hasher raised
+    # (``_hash_span``), or an interrupt stopped a deferred seek's read-through over an
+    # inner that cannot say where it stands (``_settle_read_through``).
     _hash_torn = False
     # An interrupt stopped a read over an inner that cannot say where it stands
     # (``_follow_after_interrupt``): every read raises until a seek places the inner.
     _position_lost = False
+    # An interrupt stopped a hasher update itself (``_hash_span``): the hashers may
+    # hold a part of a piece, so no digest can be given. Every read raises until a
+    # seek to 0 starts them again (``_rearm``).
+    _hashers_lost = False
+    # What the probe past the declared size read (``_conclude_now``), kept for a
+    # conclusion that an interrupt stopped before its verdict: the retry judges the
+    # same byte, where a second probe would read the one after it. ``_probing`` is
+    # set while the probe's read is out and its answer is not stored yet.
+    _probed: bytes | None | _NotProbed = _NOT_PROBED
+    _probing = False
+    # An interrupt stopped the probe's own read (``_unconclude``): whether it took its
+    # byte is not known. Every read raises until a seek places the inner.
+    _probe_lost = False
     # A read of the inner was asked for and its bytes are not counted yet (``read``).
     _asking = False
 
@@ -469,6 +492,10 @@ class MemberVerifier:
         self._furthest_read_pos = 0
         self._hashed_to = 0
         self._hash_torn = False
+        self._hashers_lost = False
+        self._probed = _NOT_PROBED
+        self._probing = False
+        self._probe_lost = False
         self._end_seen = None
         self._probe_found_end = False
         self._leave(_NOTHING_OWED)
@@ -598,10 +625,12 @@ class MemberVerifier:
         caller's position while a conclusion owes its restore seek, and behind the
         inner by the bytes held for a retry. With a verdict deferred to the next read,
         the probe past the declared size may have moved the inner a byte further than
-        the caller read. The inner is not asked where the position is known here."""
+        the caller read, and so it has when it found a byte or an interrupt took its
+        answer (``_probe_moved_inner``). The inner is not asked where the position is
+        known here."""
         owed = self._owed
         if owed is None:
-            return inner.tell()
+            return self._pos if self._probe_moved_inner else inner.tell()
         if owed.read_through is not None:
             # The record's own target, not ``_pos``: ``seek`` commits the record
             # first, and an interrupt (Ctrl-C) can land before ``_pos`` follows.
@@ -609,10 +638,20 @@ class MemberVerifier:
         if owed.resume is not None:
             return owed.resume
         held = len(owed.held)
-        if owed.deferred is not None:
+        if owed.deferred is not None or self._probe_moved_inner:
             return self._pos - held
         del owed  # the record holds bytes: not bound while inner.tell() can raise
         return inner.tell() - held
+
+    @property
+    def _probe_moved_inner(self) -> bool:
+        """Whether the probe past the declared size has, or may have, left the inner a
+        byte past what was read for the caller: it found a byte (``_probed``), or an
+        interrupt took its answer (``_probe_lost``). Until a seek places the inner
+        (``note_seek``), the caller's position is counted here, not asked of it."""
+        return self._probe_lost or bool(
+            isinstance(self._probed, bytes) and self._probed
+        )
 
     def _caller_position(self, inner_at: int) -> int:
         """The caller's position with the inner at ``inner_at``: see :meth:`tell`."""
@@ -621,7 +660,7 @@ class MemberVerifier:
             return owed.read_through[0]
         if owed.resume is not None:
             return owed.resume
-        if owed.deferred is not None:
+        if owed.deferred is not None or self._probe_moved_inner:
             return self._pos - len(owed.held)
         return inner_at - len(owed.held)
 
@@ -681,28 +720,59 @@ class MemberVerifier:
         """
         frontier = self._hashed_to
         end = start + len(data)
-        if not start <= frontier < end or self._hash_torn:
+        if not start <= frontier < end or self._hash_torn or self._hashers_lost:
             return
-        if self._digest_pending:
-            # Set while the hashers and the frontier are out of step. An interrupt
-            # (Ctrl-C) between these lines leaves it set, and the hashers then take
-            # no more bytes: the digest goes unchecked, where a hash of other bytes
-            # would call good data damaged. A seek to 0 starts them again.
-            self._hash_torn = True
+        if not self._digest_pending:
+            self._hashed_to = end
+            return
+        # 0 until the hashers start on the piece, 1 while they take it, 2 once every
+        # one has it: what an interrupt (Ctrl-C) between two of these lines left.
+        stage = 0
+        try:
             if start < frontier:
                 data = data[frontier - start :]
+            stage = 1
             for hasher in self._hashers.values():
                 hasher.update(data)
+            stage = 2
             self._hashed_to = end
-            self._hash_torn = False
-        else:
-            self._hashed_to = end
+        except BaseException as exc:
+            if stage == 2:
+                # Every hasher has the piece: the frontier follows them.
+                self._hashed_to = end
+            elif stage == 1:
+                if is_interrupt(exc):
+                    # Some hashers took the piece and the others did not, or all
+                    # did, and nothing says which: no digest of this pass can be
+                    # trusted, and a read on to the end would return the data
+                    # unchecked. Every read raises until a seek to 0 (``read``).
+                    self._hashers_lost = True
+                else:
+                    # A hasher's own error: the hashers take no more bytes, and
+                    # the digest goes unchecked. A seek to 0 starts them again.
+                    self._hash_torn = True
+            # At 0 nothing moved: the piece can be hashed again
+            # (``_taken_through_interrupt``).
+            raise
 
     def _check_digests_if_complete(self) -> None:
+        checked = self._digest_checked
+        settled = False
         try:
-            self._check_digests_now()
-        except Exception as exc:
-            self._keep_verdict(exc)
+            try:
+                self._check_digests_now()
+            except Exception as exc:
+                self._keep_verdict(exc)
+                settled = True
+                raise
+            settled = True
+        except BaseException as exc:
+            if not settled and is_interrupt(exc):
+                # ``_digest_checked`` is set before the verdict it stands for: an
+                # interrupt (Ctrl-C) between the two, or one that took the place of
+                # the verdict as it was raised or kept, would leave the digest
+                # unjudged for good. Put back, the retry gives the verdict.
+                self._digest_checked = checked
             raise
 
     def _check_digests_now(self) -> None:
@@ -743,11 +813,47 @@ class MemberVerifier:
             self._leave(owed._replace(kept=KeptError.of(exc)))
 
     def _conclude(self, inner: BinaryIO) -> None:
+        concluded, checked = self._concluded, self._digest_checked
+        settled = False
         try:
-            self._conclude_now(inner)
-        except Exception as exc:
-            self._keep_verdict(exc)
+            try:
+                self._conclude_now(inner)
+            except Exception as exc:
+                self._keep_verdict(exc)
+                settled = True
+                raise
+            settled = True
+        except BaseException as exc:
+            if not settled and is_interrupt(exc):
+                self._unconclude(concluded, checked, exc)
             raise
+
+    def _unconclude(
+        self, concluded: bool, checked: bool, interrupt: BaseException
+    ) -> None:
+        """Put the conclusion back as owed after an interrupt (Ctrl-C) stopped it
+        before its verdict was given: returned clean, or raised and kept.
+
+        ``_concluded`` and ``_digest_checked`` are set before the verdicts they stand
+        for, and the interrupt can also take the place of a verdict as it is raised
+        or kept. Left set, they would make the retry return the member's bytes with
+        no length, over-run or digest verdict. The retry runs the conclusion again:
+        the read frontier and the hashers are where the first attempt left them, and
+        the over-run probe's answer is kept (``_probed``), so the same byte is judged.
+
+        An interrupt that landed while the probe's read was out leaves its answer
+        unknown, and a second probe would read the byte after it. Every later read
+        then raises until a seek places the inner (``_probe_lost``), and the read
+        that next reaches the end probes from there. Not for a stop of the caller's
+        own (``lost_bytes_on_interrupt``), which the layer it passed through raises
+        again.
+        """
+        self._concluded = concluded
+        self._digest_checked = checked
+        if self._probing:
+            self._probing = False
+            if self._probed is _NOT_PROBED and lost_bytes_on_interrupt(interrupt):
+                self._probe_lost = True
 
     def _conclude_now(self, inner: BinaryIO) -> None:
         """Run end-of-stream checks once (read path only — never called from close).
@@ -800,7 +906,7 @@ class MemberVerifier:
                 # Any trailing byte is corruption independent of the checksum, so a
                 # seek that reached the size must not silence it. This probe also
                 # drains post-payload authenticators (e.g. WinZip AES HMAC).
-                past = None if self._bounded else _probe_past_declared(inner)
+                past = None if self._bounded else self._probe_once(inner)
             # Every inner call of the conclusion returned: the verdicts are given now.
             # An error from the inner before this point may be the caller's source
             # failing once, so the checks stay owed and the retry runs them again from
@@ -861,6 +967,25 @@ class MemberVerifier:
             # Also when a retry found no gap left (a seek to exactly the declared size
             # whose probe failed): the caller's position is the inner's again.
             self._leave(self._owing()._replace(resume=None))
+
+    def _probe_once(self, inner: BinaryIO) -> bytes | None:
+        """:func:`_probe_past_declared`, whose answer a conclusion run again after an
+        interrupt takes from the first attempt (``_unconclude``)."""
+        probed = self._probed
+        if not isinstance(probed, _NotProbed):
+            return probed
+        self._probing = True
+        try:
+            past = _probe_past_declared(inner)
+        except BaseException as exc:
+            if not is_interrupt(exc):
+                # An error or a caller's stop, not an interrupt: the probe gave no
+                # answer to keep, and the retry probes again.
+                self._probing = False
+            raise
+        self._probed = past
+        self._probing = False
+        return past
 
     def _read_gap(self, inner: BinaryIO, expected_size: int) -> None:
         """Read ``[_furthest_read_pos, expected_size)`` for a conclusion after a seek
@@ -1167,6 +1292,18 @@ class MemberVerifier:
                 "and the stream below cannot say how many bytes that read took. Seek, "
                 "or open the stream again."
             )
+        if self._probe_lost:
+            raise ArchiveyUsageError(
+                "Cannot read on in this stream: an interrupt stopped the check past "
+                "its declared size, so the answer of that check is not known. Seek, or "
+                "open the stream again."
+            )
+        if self._hashers_lost:
+            raise ArchiveyUsageError(
+                "Cannot read on in this stream: an interrupt stopped the checksum of "
+                "its data part way, so the data can no longer be checked. Seek to the "
+                "start, or open the stream again."
+            )
         try:
             if self._owed is not None:
                 return self._read_owed(inner, n)
@@ -1203,7 +1340,15 @@ class MemberVerifier:
         caller's own (``lost_bytes_on_interrupt``), which the layer it passed
         through raises again.
         """
-        if self._owed is not None or self._concluded:
+        if (
+            self._owed is not None
+            or self._concluded
+            # A conclusion put back as owed: its probe moved the inner past the end.
+            # A seek since then placed the inner and dropped the answer (``note_seek``).
+            or self._probed is not _NOT_PROBED
+            or self._position_lost
+            or self._probe_lost
+        ):
             return
         try:
             after = inner.tell()
@@ -1343,7 +1488,11 @@ class MemberVerifier:
                 # At or past the declared size after the length verdict: the end, as
                 # read(-1) would find it. Reading the inner again would hand over the
                 # bytes of a broken ``bounded`` promise, or ask once more for an end
-                # the verdict already saw.
+                # the verdict already saw. A verdict the frontier still owes (a digest
+                # check an interrupt stopped) is given here, as ``_read_capped_all``
+                # gives it: no read reports the end before it.
+                if self._frontier_pending:
+                    return self._after_conclusion(b"", at_eof=True)
                 return b""
             want = n
             if self._expected_size is not None:
@@ -1437,7 +1586,10 @@ class MemberVerifier:
             # The record is what an interrupted ``seek`` committed: ``_pos`` follows.
             self._pos = due[0]
         caller_behind = (
-            bool(owed.held) or owed.resume is not None or owed.deferred is not None
+            bool(owed.held)
+            or owed.resume is not None
+            or owed.deferred is not None
+            or self._probe_moved_inner
         )
         del owed  # a raise below must not pin the held bytes through this frame
         # Where the inner was, taken while anything is owed: what is owed goes once
@@ -1616,6 +1768,11 @@ class MemberVerifier:
         if result == 0:
             self._rearm()
             return
+        # The inner is placed, so a probe's kept answer no longer says where it
+        # stands: the read that next reaches the declared size probes again.
+        self._probed = _NOT_PROBED
+        self._probing = False
+        self._probe_lost = False
         owed = self._owed
         if owed is not None:
             # The caller's new position replaces a deferred seek, a failed

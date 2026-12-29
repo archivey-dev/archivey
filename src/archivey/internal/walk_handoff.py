@@ -17,7 +17,6 @@ from archivey.internal.streams.streamtools import (
     check_read_size,
 )
 from archivey.internal.streams.streamtools.binaryio import (
-    ask_resume_offset,
     read_blocking,
 )
 
@@ -35,6 +34,7 @@ class MemberDataView(DelegatingStream):
     ``what`` names the archive in the error ("TAR archive").
     """
 
+    forwards_resume_offset = True
     readinto_passthrough = False
 
     def __init__(
@@ -77,7 +77,3 @@ class MemberDataView(DelegatingStream):
                 f"{self._data_offset + position + len(data)}"
             )
         return data
-
-    def nearest_resume_offset(self, target: int) -> int | None:
-        # The member's offsets are the view's.
-        return ask_resume_offset(self._inner, target)

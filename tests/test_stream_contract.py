@@ -37,30 +37,31 @@ from _pytest.mark import ParameterSet
 
 from archivey import open_archive
 from archivey.config import DecoderLimits
+from archivey.exceptions import CorruptionError
 from archivey.formats import WrapperStream
 from archivey.internal.backends.rar.copy_sources import _TeeBlock
 from archivey.internal.backends.sevenzip.pipeline import _DecodedPastSizeCheck
 from archivey.internal.backends.sevenzip.reader import (
     _FolderChecks,
     _FolderEndCheck,
+    _HeadThenRestStream,
     _LentFolder,
-    _ReadAheadStream,
 )
 from archivey.internal.backends.tar.reader import _DecodeThroughSkips
 from archivey.internal.backends.zip.passwords import _UnconfirmedZipCryptoStream
-from archivey.internal.backends.zip.reader import _ClosesPayload
 from archivey.internal.backends.zip.zipcrypto import ZipCryptoDecryptStream, new_keys
 from archivey.internal.bomb_tracker import (
     DecodeRatioGuard,
     MemberRatioCheck,
     ReadRatioTally,
 )
-from archivey.internal.format_adapter import _ForwardInput
+from archivey.internal.format_adapter import _ForwardInput, _full_count
 from archivey.internal.measurement import ByteCounter, SeekCounter
 from archivey.internal.password_confirm import UnverifiedPasswordReadWatch
 from archivey.internal.source import PipeView
 from archivey.internal.streams.archive_stream import ArchiveStreamImpl
 from archivey.internal.streams.blocks import BlockStream
+from archivey.internal.streams.callers_source import mark_source_callback
 from archivey.internal.streams.codecs.rapidgzip_select import _StdlibSeekContract
 from archivey.internal.streams.codecs.segmented import SegmentedStream
 from archivey.internal.streams.codecs.zlib_codec import _ZlibAdlerCheckStream
@@ -85,6 +86,7 @@ from archivey.internal.streams.readahead import ReadAheadStream
 from archivey.internal.streams.respawn import RespawnStream
 from archivey.internal.streams.small_member_stream import SmallMemberStream
 from archivey.internal.streams.streamtools.binaryio import OverReadError
+from archivey.internal.streams.streamtools.close_also import CloseAlsoStream
 from archivey.internal.streams.streamtools.fullcount import FullCountStream
 from archivey.internal.streams.streamtools.kept import KeptBytes, read_exact_keeping
 from archivey.internal.streams.streamtools.locked import LockedStream
@@ -164,6 +166,7 @@ _FACTORIES: dict[type, Factory] = {
         lambda: inner, translate=lambda _e: None
     ),
     BlockStream: _blocks,
+    CloseAlsoStream: lambda inner: CloseAlsoStream(inner, lambda: None),
     CountingReader: CountingReader,
     DecodeRatioGuard: lambda inner: DecodeRatioGuard(
         inner, limits=DecoderLimits(), static_size=None, consumed=None
@@ -201,14 +204,13 @@ _FACTORIES: dict[type, Factory] = {
     ZipCryptoDecryptStream: lambda inner: ZipCryptoDecryptStream(
         inner, new_keys(b"pw"), length=len(DATA)
     ),
-    _ClosesPayload: lambda inner: _ClosesPayload(inner, io.BytesIO()),
     _DecodeThroughSkips: _DecodeThroughSkips,
     _DecodedPastSizeCheck: lambda inner: _DecodedPastSizeCheck(
         inner, size=len(DATA), label="folder"
     ),
     _FolderEndCheck: _FolderEndCheck,
     _ForwardInput: _ForwardInput,
-    _ReadAheadStream: lambda inner: _ReadAheadStream(b"ab", inner),
+    _HeadThenRestStream: lambda inner: _HeadThenRestStream(b"ab", inner),
     _LentFolder: lambda inner: _LentFolder(
         inner, 0, lambda kept, _at: kept.close(), lambda _at: None
     ),
@@ -228,7 +230,6 @@ _NOT_BUILT: dict[str, str] = {
     "_RollingUnrarStream": "a running unrar process and its volume feeder",
     "_UnrarOwnedStream": "a running unrar process",
     "_CheckedRun": "a RAR non-solid batch",
-    "_ClosesSyntheticFile": "a RAR synthetic-read handle",
     "_SolidPassPipe": "a RAR solid pass run supplier",
     "_FolderChecks": "a 7z folder with CRC anchors and callbacks",
     "_ForwardSlice": "a TAR walker",
@@ -1590,7 +1591,7 @@ def test_a_7z_read_ahead_keeps_its_head_when_the_rest_raises() -> None:
                 raise OSError("transient")
             return super().read(n)
 
-    stream = _ReadAheadStream(b"HEAD", _FailsFirst(DATA))
+    stream = _HeadThenRestStream(b"HEAD", _FailsFirst(DATA))
     with pytest.raises(OSError, match="transient"):
         stream.read(10)
     assert stream.read(10) == b"HEAD" + DATA[:6]
@@ -1910,6 +1911,178 @@ def test_an_exact_read_that_raised_keeps_the_chunks_it_took(n: int) -> None:
     assert read_exact_keeping(kept, source, n) == b""
 
 
+class _Steps(io.RawIOBase):
+    """A raw stream that gives ``steps`` one a read, raising those that are errors."""
+
+    def __init__(self, *steps: bytes | BaseException) -> None:
+        self._steps = list(steps)
+        self._pos = 0
+
+    def readable(self) -> bool:
+        return True
+
+    def tell(self) -> int:
+        return self._pos
+
+    def readinto(self, buffer: Any) -> int:
+        step = self._steps.pop(0) if self._steps else b""
+        if isinstance(step, BaseException):
+            raise step
+        assert len(step) <= len(buffer)
+        buffer[: len(step)] = step
+        self._pos += len(step)
+        return len(step)
+
+
+@pytest.mark.parametrize("n", [10, -1], ids=["sized", "to-end"])
+@pytest.mark.parametrize("error", [OSError, KeyboardInterrupt])
+def test_a_full_count_read_that_raised_loses_nothing_it_took(
+    n: int, error: type[BaseException]
+) -> None:
+    """The bytes of the short reads before the error are the next read's first, and
+    ``tell()`` is not past them. Fails when the loop drops what it gathered."""
+    inner = _Steps(b"abc", b"de", error("one"), error("two"), b"fgh", b"ij")
+    stream = FullCountStream(cast("BinaryIO", inner))
+    for message in ("one", "two"):
+        with pytest.raises(error, match=message):
+            stream.read(n)
+        assert stream.tell() == 0
+    assert stream.read(1) == b"a"
+    assert stream.tell() == 1
+    assert stream.read(n) == b"bcdefghij"
+    assert stream.read(n) == b""
+
+
+def test_a_full_count_read_returns_the_bytes_before_an_error_that_waits() -> None:
+    """An error ``holds`` picks comes on the next read, once. A read to the end raises
+    it at once, and one it does not pick never waits."""
+
+    def stream(*steps: bytes | BaseException) -> FullCountStream:
+        return FullCountStream(
+            cast("BinaryIO", _Steps(*steps)),
+            holds=lambda exc: isinstance(exc, CorruptionError),
+        )
+
+    damage = CorruptionError("damage")
+    sized = stream(b"abc", b"de", damage, b"x")
+    assert sized.read(10) == b"abcde"
+    assert sized.tell() == 5
+    with pytest.raises(CorruptionError):
+        sized.read(10)
+    assert sized.read(10) == b"x"
+
+    first = stream(damage, b"x")
+    with pytest.raises(CorruptionError):
+        first.read(10)
+    assert first.read(10) == b"x"
+
+    whole = stream(b"abc", damage)
+    with pytest.raises(CorruptionError):
+        whole.read()
+    assert whole.read(10) == b"abc"
+
+    other = stream(b"abc", OSError("source"), b"de")
+    with pytest.raises(OSError, match="source"):
+        other.read(10)
+    assert other.read(10) == b"abcde"
+
+
+def _stall() -> Exception:
+    return BlockingIOError("nothing ready")
+
+
+def _callback_stop() -> Exception:
+    error = RuntimeError("stop")
+    mark_source_callback(error)
+    return error
+
+
+@pytest.mark.parametrize("make", [_stall, _callback_stop])
+def test_a_stall_or_the_callers_stop_does_not_wait_behind_a_plugins_bytes(
+    make: Callable[[], Exception],
+) -> None:
+    """The caller is told on the read where it happened, and the next read has every
+    byte. ``_stall`` fails when ``_may_wait`` drops ``BlockingIOError``, and
+    ``_callback_stop`` when it drops ``from_callers_source``."""
+    error = make()
+    stream = _full_count(_Steps(b"abc", error, b"de"))
+    with pytest.raises(type(error)) as raised:
+        stream.read(10)
+    assert raised.value is error
+    assert stream.read(10) == b"abcde"
+
+
+class _TwoAtATime(io.BytesIO):
+    """At most two bytes a read; raises ``fails``'s errors at offset 4."""
+
+    def __init__(self, data: bytes, *fails: Exception) -> None:
+        super().__init__(data)
+        self._fails = list(fails)
+        self.seek_moves_then_raises = False
+
+    def read(self, n: int | None = -1, /) -> bytes:
+        if self._fails and self.tell() == 4:
+            raise self._fails.pop(0)
+        return super().read(2 if n is None or n < 0 else min(n, 2))
+
+    def seek(self, offset: int, whence: int = 0, /) -> int:
+        position = super().seek(offset, whence)
+        if self.seek_moves_then_raises:
+            self.seek_moves_then_raises = False
+            raise OSError("seek")
+        return position
+
+
+def test_a_seek_of_a_full_count_stream_counts_from_the_callers_position() -> None:
+    def failed(**kwargs: Any) -> tuple[_TwoAtATime, FullCountStream]:
+        inner = _TwoAtATime(b"abcdefgh", CorruptionError("damage"))
+        return inner, FullCountStream(inner, **kwargs)
+
+    # Bytes kept: a relative seek starts at tell(), and the kept bytes are dropped.
+    for offset, whence in ((3, io.SEEK_CUR), (3, io.SEEK_SET), (-5, io.SEEK_END)):
+        _, stream = failed()
+        with pytest.raises(CorruptionError):
+            stream.read(6)
+        assert stream.tell() == 0
+        assert stream.seek(offset, whence) == 3
+        assert stream.read(3) == b"def"
+
+    # An error held: the seek drops it.
+    _, stream = failed(holds=lambda exc: True)
+    assert stream.read(6) == b"abcd"
+    assert stream.seek(-1, io.SEEK_CUR) == 3
+    assert stream.read(3) == b"def"
+
+    # A seek that raises keeps the bytes only when it did not move the inner stream.
+    inner, stream = failed()
+    with pytest.raises(CorruptionError):
+        stream.read(6)
+    with pytest.raises(ValueError, match="egative"):
+        stream.seek(-1)
+    assert stream.read(3) == b"abc"
+    assert stream.tell() == 3
+    inner.seek_moves_then_raises = True
+    with pytest.raises(OSError, match="seek"):
+        stream.seek(6)
+    assert stream.tell() == 6
+    assert stream.read(2) == b"gh"
+
+    # The same for an error held: a seek that raised without moving keeps it, and one
+    # that moved drops it.
+    inner, stream = failed(holds=lambda exc: True)
+    assert stream.read(6) == b"abcd"
+    with pytest.raises(ValueError, match="egative"):
+        stream.seek(-1)
+    with pytest.raises(CorruptionError):
+        stream.read(1)
+    inner, stream = failed(holds=lambda exc: True)
+    assert stream.read(6) == b"abcd"
+    inner.seek_moves_then_raises = True
+    with pytest.raises(OSError, match="seek"):
+        stream.seek(6)
+    assert stream.read(2) == b"gh"
+
+
 def test_an_exact_read_keeping_refuses_an_over_long_read() -> None:
     source = io.BytesIO(b"abcdef")
     source.read = lambda n=-1, /: b"abcdef"  # type: ignore[method-assign]
@@ -1959,6 +2132,267 @@ def test_an_interrupt_on_the_append_keeps_a_chunk_equal_to_the_last(
     finally:
         sys.settrace(None)
     assert kept.data == b"".join(chunks)
+
+
+@pytest.mark.parametrize("exact", [False, True], ids=["keeping", "exact"])
+@pytest.mark.parametrize("n", [3, 4, 9, -1])
+@pytest.mark.parametrize("held", [b"", b"abc"], ids=["none-kept", "kept"])
+def test_an_interrupt_on_any_line_of_a_keeping_read_loses_nothing(
+    exact: bool, n: int, held: bytes
+) -> None:
+    """Ctrl-C on each line in turn: the reads after it return every byte, once. Fails
+    when a line that has taken bytes, or cleared the kept ones, is before the ``try``."""
+    import sys
+
+    from archivey.internal.streams.streamtools.kept import read_keeping
+
+    if sys.implementation.name != "cpython":
+        pytest.skip("the line trace needs CPython")
+    data = b"abcdefghijkl"
+    file = read_keeping.__code__.co_filename
+
+    def interrupted_at(line: int) -> bool:
+        """Whether the read has a ``line``-th line, which is then interrupted."""
+        source = _TwoAtATime(data[len(held) :])
+        kept = KeptBytes()
+        kept.data = held
+
+        def read(size: int) -> bytes:
+            if exact:
+                return read_exact_keeping(kept, source, size)
+            # Its bounded read below is full-count, so a short one is the end.
+            return read_keeping(kept, size, lambda k: io.BytesIO.read(source, k), 5)
+
+        ran = 0
+
+        def trace(frame: Any, event: str, _arg: object) -> Any:
+            nonlocal ran
+            if frame.f_code.co_filename != file:
+                return None
+            if event == "line":
+                ran += 1
+                if ran == line:
+                    raise KeyboardInterrupt
+            return trace
+
+        got = b""
+        before = sys.gettrace()
+        sys.settrace(trace)
+        try:
+            got = read(n)
+        except KeyboardInterrupt:
+            pass
+        finally:
+            sys.settrace(before)
+        assert source.tell() + len(held) - len(kept.data) == len(got), line
+        while part := read(n):
+            got += part
+        assert got == data, line
+        return ran >= line
+
+    line = 1
+    while interrupted_at(line):
+        line += 1
+    assert line > 3
+
+
+@pytest.mark.parametrize("exact", [False, True], ids=["keeping", "exact"])
+@pytest.mark.parametrize("held", [b"", b"ab"], ids=["none-kept", "kept"])
+def test_an_interrupt_while_an_error_is_held_back_loses_no_bytes_before_it(
+    exact: bool, held: bytes
+) -> None:
+    """Ctrl-C on each line of a sized read that meets damage: the reads after it return
+    the bytes before the damage, then its error. (``read_keeping`` holds an error only
+    behind bytes already kept, so all four are.) Fails when the handler queues the
+    error before the bytes are safe, or a queued error comes before kept bytes."""
+    import sys
+
+    from archivey.internal.streams.streamtools.kept import read_keeping
+
+    if sys.implementation.name != "cpython":
+        pytest.skip("the line trace needs CPython")
+    file = read_keeping.__code__.co_filename
+
+    class _Damaged(_TwoAtATime):
+        """Raises at offset 4, every time."""
+
+        def read(self, n: int | None = -1, /) -> bytes:
+            if self.tell() == 4:
+                raise CorruptionError("damage")
+            return super().read(n)
+
+    def interrupted_at(line: int) -> bool:
+        source = _Damaged(b"abcdefgh")
+        source.seek(len(held) if exact else 4)
+        kept = KeptBytes()
+        kept.data = held if exact else b"abcd"
+
+        def read(size: int) -> bytes:
+            if exact:
+                return read_exact_keeping(kept, source, size, holds=lambda exc: True)
+            return read_keeping(kept, size, source.read, 5)
+
+        ran = 0
+
+        def trace(frame: Any, event: str, _arg: object) -> Any:
+            nonlocal ran
+            if frame.f_code.co_filename != file:
+                return None
+            if event == "line":
+                ran += 1
+                if ran == line:
+                    raise KeyboardInterrupt
+            return trace
+
+        got = b""
+        before = sys.gettrace()
+        sys.settrace(trace)
+        try:
+            got = read(6)
+        except KeyboardInterrupt:
+            pass
+        finally:
+            sys.settrace(before)
+        assert source.tell() - len(kept.data) == len(got), line
+        with pytest.raises(CorruptionError):
+            while True:
+                part = read(6)
+                assert part, line
+                got += part
+        assert got == b"abcd", line
+        return ran >= line
+
+    line = 1
+    while interrupted_at(line):
+        line += 1
+    assert line > 10
+
+
+@pytest.mark.parametrize("fails", [False, True], ids=["whole", "fails-once"])
+@pytest.mark.parametrize("wraps", [False, True], ids=["read-stream", "wrapper"])
+def test_an_interrupt_on_any_line_of_a_plugin_readall_loses_nothing(
+    fails: bool, wraps: bool
+) -> None:
+    """Ctrl-C on each line of a forward-only ``ReadStream.readall()``, on the lines under
+    it too, with and without a read below that raises once: the next reads return every
+    byte once. Fails when ``readall()`` has to put state back after its steps."""
+    import sys
+
+    from archivey import formats
+    from archivey.internal.streams.streamtools import kept as kept_module
+
+    if sys.implementation.name != "cpython":
+        pytest.skip("the line trace needs CPython")
+    files = {formats.__file__, kept_module.__file__}
+
+    def interrupted_at(line: int) -> bool:
+        error = [OSError("once")] if fails else []
+        inner = _Steps(b"ab", *error, b"cd")
+
+        class _Plain(formats.ReadStream):
+            def read(self, n: int = -1, /) -> bytes:
+                assert type(n) is int
+                return inner.read(n) or b""
+
+        class _Wrapper(formats.WrapperStream):
+            def read(self, n: int = -1, /) -> bytes:
+                assert type(n) is int
+                return super().read(n)
+
+        stream = _Wrapper(inner) if wraps else _Plain()
+        ran = 0
+
+        def trace(frame: Any, event: str, _arg: object) -> Any:
+            nonlocal ran
+            if frame.f_code.co_filename not in files:
+                return None
+            if event == "line":
+                ran += 1
+                if ran == line:
+                    raise KeyboardInterrupt
+            return trace
+
+        got = b""
+        before = sys.gettrace()
+        sys.settrace(trace)
+        try:
+            got = stream.readall()
+        except (KeyboardInterrupt, OSError):
+            pass
+        finally:
+            sys.settrace(before)
+        for _ in range(2):
+            try:
+                got += stream.read()
+            except OSError:
+                assert fails, line
+        assert got == b"abcd", line
+        return ran >= line
+
+    line = 1
+    while interrupted_at(line):
+        line += 1
+    assert line > 10
+
+
+def test_a_read_to_the_end_raises_an_error_queued_behind_kept_bytes() -> None:
+    kept = KeptBytes()
+    kept.data = b"ab"
+    kept.error = CorruptionError("damage")
+    with pytest.raises(CorruptionError):
+        read_exact_keeping(kept, io.BytesIO(b"cd"), -1)
+    assert read_exact_keeping(kept, io.BytesIO(b"cd"), -1) == b"abcd"
+
+
+def test_an_interrupt_in_a_tar_read_the_kept_bytes_fill_loses_nothing() -> None:
+    """The same for the TAR member stream's own copy of that path. Fails when it takes
+    the bytes out of the kept ones with no ``try`` around the return."""
+    import sys
+    from types import SimpleNamespace
+
+    from archivey.internal.backends.tar.parser import _ForwardSlice
+    from archivey.internal.streams.streamtools import kept as kept_module
+
+    if sys.implementation.name != "cpython":
+        pytest.skip("the line trace needs CPython")
+    code = _ForwardSlice.read.__code__
+
+    def interrupted_at(line: int) -> bool:
+        walker = SimpleNamespace(_stream_pos=6, _raise_lost_position=lambda: None)
+        stream = _ForwardSlice(cast("Any", walker), 0, 6)
+        stream._done = 6
+        stream._kept.data = b"abcdef"
+        ran = 0
+
+        def trace(frame: Any, event: str, _arg: object) -> Any:
+            nonlocal ran
+            if frame.f_code is not code and (
+                frame.f_code.co_filename != kept_module.__file__
+            ):
+                return None
+            if event == "line":
+                ran += 1
+                if ran == line:
+                    raise KeyboardInterrupt
+            return trace
+
+        got = b""
+        before = sys.gettrace()
+        sys.settrace(trace)
+        try:
+            got = stream.read(4)
+        except KeyboardInterrupt:
+            pass
+        finally:
+            sys.settrace(before)
+        assert stream.tell() == len(got), line
+        assert got + stream.read(6 - len(got)) == b"abcdef", line
+        return ran >= line
+
+    line = 1
+    while interrupted_at(line):
+        line += 1
+    assert line > 3
 
 
 def test_an_interrupted_leave_takes_one_entry_of_a_scope_entered_twice() -> None:

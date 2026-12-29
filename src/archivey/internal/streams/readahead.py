@@ -35,7 +35,6 @@ from archivey.internal.streams.callers_source import from_callers_source
 from archivey.internal.streams.kept_errors import KeptError
 from archivey.internal.streams.streamtools.base import DelegatingStream
 from archivey.internal.streams.streamtools.binaryio import (
-    ask_resume_offset,
     check_read_size,
     check_seek_args,
     read_blocking,
@@ -101,6 +100,7 @@ class ReadAheadStream(DelegatingStream):
     after it.
     """
 
+    forwards_resume_offset = True
     readinto_passthrough = False
 
     def __init__(
@@ -354,7 +354,3 @@ class ReadAheadStream(DelegatingStream):
     def tell(self, /) -> int:
         self._checkClosed()
         return self._inner.tell() - (len(self._buffer) - self._offset)
-
-    def nearest_resume_offset(self, target: int) -> int | None:
-        # The buffer keeps the inner's offsets.
-        return ask_resume_offset(self._inner, target)
