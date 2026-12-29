@@ -1212,7 +1212,8 @@ known limitation due to being untestable" (2026-09-24).
 ### DR-22. Docs say what is true now, with reasons
 
 **Rule.**
-- VISION describes what the project wants to provide, not a claim that it is done.
+- [Why archivey](../docs/philosophy.md) (VISION) states goals as goals. What it says archivey
+  does is true now, as on every page in `docs/`.
 - `dev-docs/` is a clean set of developer docs, not task tracking.
 - The threat model is a model, not a list of known security issues.
 - Handbook and topic pages explain how things work today and why ("we do Y because X

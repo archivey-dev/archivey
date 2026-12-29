@@ -176,7 +176,7 @@ operation slower, and the comparison against the previous tag is how that shows.
       `extracting.md`, `security.md`, `errors-and-diagnostics.md`, `cli.md`,
       `formats.md`, `migrating.md`, `api.md`, `philosophy.md`.
 - [ ] `docs/philosophy.md` still states what the project wants to provide, and
-  `README.md` / `docs/` claim only what ships.
+      `README.md` / `docs/` claim only what ships.
 - [ ] `dev-docs/threat-model.md` §5 open design gaps: either closed, consciously
       deferred with wording, or called out in SECURITY or the user docs; each §4
       accepted non-guarantee still has its public line in `docs/security.md`.

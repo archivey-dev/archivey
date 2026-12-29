@@ -142,7 +142,7 @@ Archivey is a **sync-first, zero-dep-core Python library** for reading, streamin
 safely extracting archives (ZIP / TAR / ISO / directory / single-file codecs; native
 7z/RAR). There is no web UI, SQL/ORM, or HTTP product surface. The CLI is a **wedge
 and second consumer** of the library API — useful evidence of API gaps, not the main
-act (`VISION.md`).
+act.
 
 ### Load-bearing claims (rank findings against these)
 
