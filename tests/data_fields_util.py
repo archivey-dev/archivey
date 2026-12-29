@@ -4,7 +4,7 @@
 member's own entry stores. A member with none (a directory, a hard link, a device, an
 anti-item) lists ``size == 0``, no compression and no digest. A symlink's ``size`` is
 the length in bytes of the ``link_target`` it lists, in UTF-8; where the target is the
-member's data (ZIP, 7z, RAR 1.5-4, CPIO) it is the length the archive records for that
+member's data (ZIP, 7z, RAR 1.5-4) it is the length the archive records for that
 data, which is the same number unless the target is not UTF-8 or is a Windows reparse
 buffer. ``None`` keeps its one meaning: not known yet. See
 dev-docs/topics/member-model.md §Data fields.

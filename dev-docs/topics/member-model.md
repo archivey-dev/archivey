@@ -132,7 +132,7 @@ format: they describe the data that the member's own entry stores.
 | File | The length of its data, or `None` until a read finds it | The methods of its data | The stored digests of its data |
 | Directory, device, FIFO, socket, anti-item, with no data | 0 | Empty | None |
 | Directory that declares data | The declared length | As a file | As a file |
-| Symlink | The length in bytes of the `link_target` it lists, in UTF-8. Where the target is the member's data (ZIP, 7z, RAR 1.5-4, CPIO), the length the archive records for that data, which no listing reads; for a Windows reparse point that is the reparse data | Empty when the target is in a header (TAR, RAR5, most formats). The method of the target's data when the target is data (ZIP, 7z, RAR 1.5-4) | As `compression` |
+| Symlink | The length in bytes of the `link_target` it lists, in UTF-8. Where the target is the member's data and the index records its length (ZIP, 7z, RAR 1.5-4), the length the archive records for that data, which no listing reads; for a Windows reparse point that is the reparse data | Empty when the target is in a header (TAR, RAR5, most formats). The method of the target's data when the target is data (ZIP, 7z, RAR 1.5-4) | As `compression` |
 | Hard link | 0: its bytes are its target's | Empty | None |
 
 - `compressed_size` is what the archive records for that data, and `None` in a format
@@ -146,8 +146,9 @@ format: they describe the data that the member's own entry stores.
   (`format_adapter._settle_data_fields`). A symlink that a plugin gave no size gets the
   length of its `link_target` in UTF-8.
 - A symlink's size is counted on the listed text, not on the stored bytes, in every
-  format that keeps the target in a header. No reader measures it: TAR, RAR5 and the
-  folder reader call `link_target_length`, and the adapter does for a plugin. So the
+  format that keeps the target in a header, and in CPIO, whose listing reads the
+  target from the data. No reader measures it: TAR, RAR5 and the folder reader call
+  `link_target_length`, and the adapter does for a plugin. So the
   size is what the link has once extracted, a caller can check it against
   `link_target`, and it follows the codec that read a target that is not UTF-8. A
   RAR5 Windows link does not count the `\??\` prefix that `link_target` drops.

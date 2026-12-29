@@ -26,7 +26,8 @@ from archivey import (
     open_pipe,
 )
 from archivey.types import HashAlgorithm
-from tests.conftest import requires_for
+from tests import cpio_samples
+from tests.conftest import requires, requires_for
 from tests.data_fields_util import assert_data_fields
 
 _FIXTURES = Path(__file__).parent / "fixtures"
@@ -161,6 +162,33 @@ def test_a_symlinks_size_is_counted_on_its_listed_target(
         (member,) = archive.members()
     assert member.link_target == listed
     assert member.size == size
+    assert_data_fields(member)
+
+
+@requires("archivey_package_formats")
+@pytest.mark.parametrize(
+    ("data", "fallback", "listed", "size"),
+    [
+        # The kernel's writer counts the target's ending NUL; the listed target has
+        # none.
+        (b"a.txt\0", None, "a.txt", 5),
+        (b"\xe9.txt", "latin-1", "\u00e9.txt", 6),
+    ],
+)
+def test_a_cpio_symlinks_size_is_counted_on_its_listed_target(
+    data: bytes, fallback: str | None, listed: str, size: int
+) -> None:
+    """CPIO keeps the target in the member's data and a listing reads it, so the size
+    follows the listed target as it does where a header holds the target."""
+    archive_bytes = cpio_samples.newc((b"link", stat.S_IFLNK | 0o777, 1, 1, data))
+    config = (
+        ArchiveyConfig()
+        if fallback is None
+        else ArchiveyConfig(fallback_encoding=fallback)
+    )
+    with open_archive(io.BytesIO(archive_bytes), config=config) as archive:
+        (member,) = archive.members()
+    assert (member.type, member.link_target, member.size) == (_S, listed, size)
     assert_data_fields(member)
 
 

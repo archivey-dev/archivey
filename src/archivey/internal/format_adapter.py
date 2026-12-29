@@ -4010,8 +4010,9 @@ class SequentialReaderAdapter(_PluginAdapter):
             stored = target.rstrip(b"\0")
             member.link_target = self._reader_context.decode_name(stored)
             if member.size is None:
-                # The target is the symlink's data (member-model.md §Data fields).
-                member.size = len(stored)
+                # As for a target kept in a header: the length of the target as
+                # listed (member-model.md §Data fields).
+                member.size = link_target_length(member.link_target)
         elif record.unlocked is PasswordConfirmVerdict.INCONCLUSIVE:
             reason, message = locked_link_target_report(
                 member, unverified_data_error(damage.raw_message)
@@ -5694,10 +5695,10 @@ def _settle_data_fields(member: ArchiveMember) -> None:
 
     A directory or a special file that declares no data, a hard link and an
     anti-item hold none: ``size`` 0, no compression, no digest. A hard link's bytes
-    are its target's, whatever size the reader gave it. A symlink's data is its
-    target: one the reader gave no size gets the length of ``link_target`` in UTF-8
-    (bytes that were not UTF-8 count as stored); a reader whose format stores the
-    target in another encoding sets ``size`` itself.
+    are its target's, whatever size the reader gave it. A symlink the reader gave no
+    size gets the length of ``link_target`` in UTF-8 (bytes that were not UTF-8 count
+    as the one byte they were); so does one whose target archivey reads from the
+    member's data (``_read_link_target``).
     """
     member_type = member.type
     if member_type is MemberType.FILE:

@@ -250,8 +250,8 @@ stores a whole Unix `st_mode`, whose file type goes in `type`.
 `size`, `compression` and `hashes` describe the data of the member's own entry, in every format.
 archivey sets them for the members that have none, so you can leave them out there: a directory, a
 hard link and a device list `size` 0, no compression and no digest, whatever the record gave them.
-Leave a symlink's size `None`: it becomes the length of `link_target` in UTF-8. Give one only when
-the target is the member's data, as in CPIO: then it is that data's length. A directory or a special
+Leave a symlink's size `None`: it becomes the length of `link_target` in UTF-8, also when archivey
+reads the target from the member's data (`link_target_in_data`). A directory or a special
 file that you give a size above 0 keeps it, with its compression and digests: that is an entry that
 declares data.
 

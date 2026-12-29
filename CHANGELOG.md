@@ -29,8 +29,8 @@ line. How to write the entry: see
 - **Breaking:** `size`, `compression` and `hashes` now mean the same in every format for
   a member that is not a file: they describe the data of the member's own entry. A
   directory, a hard link and a device have `size` 0, no compression and no digest; a
-  symlink's `size` is the length of its `link_target` in UTF-8 (in ZIP, 7z, RAR 1.5-4
-  and CPIO, the length the archive records for the target's data). So
+  symlink's `size` is the length of its `link_target` in UTF-8 (in ZIP, 7z and RAR
+  1.5-4, the length the archive records for the target's data). So
   `sum(m.size for m in archive)` works on any archive, and `None` means only "not known
   yet". What changes: in TAR and the plugin formats these members had `size` `None`; a
   ZIP or RAR directory listed `STORED`, and so did a TAR hard link and a RAR5 link; a

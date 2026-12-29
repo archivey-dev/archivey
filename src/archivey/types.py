@@ -1563,7 +1563,7 @@ class ArchiveMember:
     with no data of its own has 0, so the sizes of an archive add up; a hard link's
     bytes are counted on its target. A symlink's size is the length in bytes of the
     ``link_target`` it lists, in UTF-8: what the link has once extracted. Where the
-    target is the member's data (ZIP, 7z, RAR 1.5-4, CPIO) it is the length the archive
+    target is the member's data (ZIP, 7z, RAR 1.5-4) it is the length the archive
     records for that data, known without a read; the two differ only for a target that
     is not UTF-8 and for a Windows reparse point, whose data is the reparse buffer.
     ``None`` never means "not a file".
