@@ -395,24 +395,22 @@ def public_boundary(fn: Callable[_P, _R]) -> Callable[_P, _R]:
     def boundary(*args: _P.args, **kwargs: _P.kwargs) -> _R:
         try:
             return fn(*args, **kwargs)
-        except (CallerStop, SourceFailure) as carrier:
-            if not _outermost(sys._getframe(0)):
-                raise
-            error = carrier.error
-        except (Exception, BaseExceptionGroup) as other:
-            if isinstance(other, ArchiveyError):
-                set_mark(other, _ARCHIVEYS_OWN)
+        except BaseException as raised:
+            if isinstance(raised, ArchiveyError):
+                set_mark(raised, _ARCHIVEYS_OWN)
             if (
-                other.__cause__ is None
-                and other.__context__ is None
-                and not isinstance(other, BaseExceptionGroup)
+                raised.__cause__ is None
+                and raised.__context__ is None
+                and not isinstance(
+                    raised, (CallerStop, SourceFailure, BaseExceptionGroup)
+                )
             ):
                 raise
             if not _outermost(sys._getframe(0)):
                 raise
             # A failed close joins others in a group, or is the cause of an error.
-            error = without_carriers(other)
-            if error is other:
+            error = without_carriers(raised)
+            if error is raised:
                 del error
                 raise
         # Raised outside the handler, so the carrier is not chained to it. This frame

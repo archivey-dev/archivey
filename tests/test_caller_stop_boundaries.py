@@ -1069,6 +1069,31 @@ def test_no_carrier_is_left_where_the_caller_can_look() -> None:
     assert shown.exceptions[1] is group.exceptions[1]
 
 
+@pytest.mark.parametrize("how", ["error", "carried stop", "interrupt"])
+def test_an_error_raised_over_a_source_failure_shows_the_callers_own(how: str) -> None:
+    """Whatever leaves the outermost call, what it was raised over is shown as the
+    caller knows it."""
+    error = CorruptionError("the caller's")
+    raised: BaseException = KeyboardInterrupt() if how == "interrupt" else ValueError()
+
+    @public_boundary
+    def call() -> None:
+        try:
+            raise SourceFailure(error)
+        except SourceFailure:
+            try:
+                raise raised
+            except ValueError as stop:
+                if how == "carried stop":
+                    raise CallerStop(stop) from None
+                raise
+
+    with pytest.raises(type(raised)) as caught:
+        call()
+    assert caught.value is raised
+    assert raised.__context__ is error
+
+
 def test_a_group_with_no_carrier_is_raised_as_it_is() -> None:
     group = ExceptionGroup("closing", [OSError("a"), OSError("b")])
 
