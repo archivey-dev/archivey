@@ -493,6 +493,28 @@ def test_a_link_through_the_parents_names_is_refused(tmp_path: Path) -> None:
                 assert not dest.exists()
 
 
+@pytest.mark.skipif(os.name == "nt", reason="needs the right to create symlinks")
+def test_a_link_through_a_symlinked_destinations_name_is_refused(
+    tmp_path: Path,
+) -> None:
+    """The staging folder has the name of the folder the destination leads to."""
+    source = tmp_path / "a.tar"
+    with tarfile.open(source, "w") as tar:
+        tar.addfile(tarfile.TarInfo("x"))
+        link = tarfile.TarInfo("l")
+        link.type, link.linkname = tarfile.SYMTYPE, "../out/x"
+        tar.addfile(link)
+    (tmp_path / "real").mkdir()
+    (tmp_path / "out").symlink_to("real")
+
+    with archivey.open_archive(source) as reader, pytest.raises(FilterRejectionError):
+        reader.extract_all(tmp_path / "out", on_problem="discard")
+    assert _tree(tmp_path / "real") == {}
+    with archivey.open_archive(source) as reader:
+        reader.extract_all(tmp_path / "out")
+    assert set(_tree(tmp_path / "real")) == {"l", "x"}
+
+
 def _no_such_call(src: object, dst: object) -> None:
     raise OSError(errno.EOPNOTSUPP, "not here")
 

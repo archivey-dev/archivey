@@ -141,7 +141,9 @@ anything, the call raises `ExtractionError` before it writes, so your own files 
 Archivey writes to a temporary folder first and moves the result into place at the end, so a new
 destination appears in one step, complete. A symlink that names its target by the full path of the
 destination is refused, unless `policy="trusted"`. So is one that goes up two or more folders above
-the destination and comes back down by their names, whatever the policy.
+the destination and comes back down by their names, whatever the policy. When the destination is
+itself a symlink to an empty folder, so is one that goes up one folder and comes back by the
+symlink's own name.
 
 ??? note "Why does the default finish before it raises?"
     Refusing a member is the protection doing its job, and the rest of the archive is still safe
