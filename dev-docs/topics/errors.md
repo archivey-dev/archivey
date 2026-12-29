@@ -90,7 +90,8 @@ These keep their own errors:
 
 ### A guessed format
 
-The flag is set on a damage or limit error, at open or on a read, in two cases:
+The flag is set on a damage or limit error, at open or on a read, from `open_archive`
+and `open_stream` alike, in two cases:
 
 - a check of the contents suggested the format, and nothing else agreed with it (zlib,
   Brotli and `.lzma` data, which have no signature);

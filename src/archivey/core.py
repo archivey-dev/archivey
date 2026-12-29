@@ -1968,7 +1968,7 @@ def _open_stream_from_source(
             "forward-only pass."
         )
 
-    opened_format, stream_format = _resolve_stream_format(
+    opened_format, stream_format, provenance = _resolve_stream_format(
         format, codec_input, collector, effective_config
     )
     # Only an explicit format= can be UNCOMPRESSED: detection never returns a
@@ -2017,6 +2017,9 @@ def _open_stream_from_source(
         codec,
         codec_source,
         config=stream_config,
+        stamp=_stream_error_stamp(
+            opened_format, source_name(codec_input), provenance, collector
+        ),
         collector=collector,
         seekable=seekable and source_is_seekable,
         on_close=codec_input.close,
@@ -2030,6 +2033,35 @@ def _open_stream_from_source(
             stream.close()
         raise
     return stream
+
+
+def _stream_error_stamp(
+    archive_format: ArchiveFormat,
+    archive_name: str | None,
+    provenance: FormatProvenance,
+    collector: DiagnosticCollector,
+) -> Callable[[ArchiveyError], None]:
+    """What a reader does to each error it raises, for a stream that has no reader: name
+    the source and the format, and say when only a guess chose that format. The guess is
+    one fact per stream, so its diagnostic is emitted for the first such error only."""
+    claimed = False
+
+    def claim() -> bool:
+        nonlocal claimed
+        first, claimed = not claimed, True
+        return first
+
+    def stamp(exc: ArchiveyError) -> None:
+        stamp_error_context(
+            exc,
+            archive_format=archive_format,
+            archive_name=archive_name,
+            provenance=provenance,
+            collector=collector,
+            claim_diagnostic=claim,
+        )
+
+    return stamp
 
 
 def _hold_stream_to_ratio(
@@ -2110,9 +2142,9 @@ def _resolve_stream_format(
     open_source: ArchiveSource,
     collector: DiagnosticCollector,
     config: ArchiveyConfig,
-) -> tuple[ArchiveFormat, StreamFormat]:
+) -> tuple[ArchiveFormat, StreamFormat, FormatProvenance]:
     """Map open_stream's ``format=`` argument (or auto-detect) to the format the source
-    is and the StreamFormat to decode.
+    is, the StreamFormat to decode, and what chose them.
 
     Only ``None`` reaches the detection branch below: ``open_stream`` has already
     converted a string spelling and refused a value of neither format type
@@ -2120,7 +2152,8 @@ def _resolve_stream_format(
     asked for auto-detection.
     """
     if isinstance(format, StreamFormat):
-        return ArchiveFormat(ContainerFormat.RAW_STREAM, format), format
+        given = ArchiveFormat(ContainerFormat.RAW_STREAM, format)
+        return given, format, _format_provenance(None, given, None)
     if isinstance(format, ArchiveFormat):
         # An UNKNOWN container never reaches here: open_stream refuses it before any I/O.
         outer = outer_stream_format(format)
@@ -2130,7 +2163,7 @@ def _resolve_stream_format(
                 "pass a StreamFormat, a raw-stream ArchiveFormat "
                 "(e.g. ArchiveFormat.GZ) or a compressed tar, or use open_archive."
             )
-        return format, outer
+        return format, outer, _format_provenance(None, format, None)
 
     # The invariant the docstring states, enforced rather than described: without it a
     # future caller of this private helper would auto-detect a value it was handed,
@@ -2151,4 +2184,4 @@ def _resolve_stream_format(
             "containers.",
             source_format=detected.format,
         )
-    return detected.format, outer
+    return detected.format, outer, _format_provenance(None, None, detected)
