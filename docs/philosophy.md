@@ -96,10 +96,11 @@ compression. [Everything else](install.md) is optional.
 
 ## Where it's going
 
-Reading is close to complete, so expect fewer changes from here, and mostly fixes. Two parts are
-still experimental: creating archives, and the plugin interface. Which parts of the plugin interface
-become stable has to be decided before 1.0.
-[Versioning](versioning.md) says what may change until then, and the [ideas
+Reading is close to complete, so expect fewer changes from here, and mostly fixes. Three parts are
+still experimental: creating archives, the plugin interface, and [verifying a whole
+archive](errors-and-diagnostics.md#damaged-archives). Which parts of the plugin interface become
+stable has to be decided before 1.0. [Versioning](versioning.md) says what may change until then,
+and the [ideas
 page](https://github.com/archivey-dev/archivey/blob/main/dev-docs/IDEAS.md) lists what might come
 next.
 
