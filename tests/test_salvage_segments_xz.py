@@ -1822,6 +1822,9 @@ def test_a_resume_fed_in_pieces_stops_at_an_excluded_filter_as_one_call_does(
         blob[starts[1] : starts[4]], lzma.CHECK_CRC64, blockwise, call, asks
     )
     assert b"".join(p or b"" for p in got) == b"".join(blocks[1:4])
+    # The refusal comes in the call that finds it with nothing left to give, not
+    # after an empty one.
+    assert b"" not in got
     assert got[: len(want)] == want
     assert engine._stopped is not None
     with pytest.raises(UnsupportedFeatureError):

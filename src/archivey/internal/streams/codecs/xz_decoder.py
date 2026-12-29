@@ -2507,6 +2507,15 @@ class _XzSegmentResume:
             and self._index_error is None
         ):
             self._end_blocks()
+        if (
+            self._stopped is not None
+            and not size
+            and not data
+            and self._dec.needs_input
+        ):
+            # The guard met the refused block in a piece of input held from an
+            # earlier call, which had the error ready for this one.
+            raise self._stopped
         return b"".join(got), []
 
     def _top_up(self, out: int) -> None:
