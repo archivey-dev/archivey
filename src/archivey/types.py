@@ -1564,8 +1564,11 @@ class ArchiveMember:
     bytes are counted on its target. A symlink's size is the length in bytes of the
     ``link_target`` it lists, in UTF-8: what the link has once extracted. Where the
     target is the member's data (ZIP, 7z, RAR 1.5-4) it is the length the archive
-    records for that data, known without a read; the two differ only for a target that
-    is not UTF-8 and for a Windows reparse point, whose data is the reparse buffer.
+    records for that data; the two differ only for a target that is not UTF-8 and for
+    a Windows reparse point, whose data is the reparse buffer. That length is known
+    without a read of the data: a listing reads the data to fill ``link_target``, and
+    ``ArchiveyConfig(read_link_targets=False)`` skips that read and leaves the size.
+    A plugin format that gives a symlink a size of its own keeps it.
     ``None`` never means "not a file".
 
     A single-file member (``.gz``, ``.bz2``, …) whose format records no size gets

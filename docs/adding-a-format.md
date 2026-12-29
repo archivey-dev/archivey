@@ -251,7 +251,9 @@ stores a whole Unix `st_mode`, whose file type goes in `type`.
 archivey sets them for the members that have none, so you can leave them out there: a directory, a
 hard link and a device list `size` 0, no compression and no digest, whatever the record gave them.
 Leave a symlink's size `None`: it becomes the length of `link_target` in UTF-8, also when archivey
-reads the target from the member's data (`link_target_in_data`). A directory or a special
+reads the target from the member's data (`link_target_in_data`). A size that you give a symlink is
+kept as it is, so give one only when you mean another number, such as the length your index records
+for a target that a listing does not read. A directory or a special
 file that you give a size above 0 keeps it, with its compression and digests: that is an entry that
 declares data.
 
