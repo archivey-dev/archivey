@@ -147,7 +147,7 @@ format: they describe the data that the member's own entry stores.
   length of its `link_target` in UTF-8. A reader that holds the target's stored bytes
   sets the size from them, so the size does not change with the codec that presents the
   target: TAR, RAR5 (before the `\??\` prefix of a Windows link is dropped), SquashFS,
-  Rock Ridge, RPM, ARJ, HFS+ and APFS do.
+  Rock Ridge, RPM, ARJ, LHA, HFS+ and APFS do.
 
 ## 4. What can still change
 

@@ -231,6 +231,26 @@ def _dos_datetime(stamp: int) -> datetime | None:
         return None
 
 
+def _stored_target_size(
+    raw: bytes, bars: int, target: str, encoding: str | None
+) -> int | None:
+    """The length in bytes of a symlink's target as stored in ``name|target``.
+
+    ``raw`` decoded to a text with ``bars`` bars, ``target`` is what follows the first.
+    When every ``0x7C`` in ``raw`` decoded as a bar, the first one is the separator and
+    the target is the bytes after it. Otherwise a ``0x7C`` is the second byte of a
+    character (cp932 ``83 7C``), and the target is as long as its text encodes to in
+    the codec that decoded it. ``None`` when that codec does not give the stored
+    bytes back, which leaves the size to archivey: the length of the text in UTF-8."""
+    if raw.count(b"|") == bars:
+        return len(raw) - raw.index(b"|") - 1
+    try:
+        stored = target.encode(encoding or "utf-8", "surrogateescape")
+    except (LookupError, UnicodeError):
+        return None
+    return len(stored) if raw.endswith(stored) else None
+
+
 class RunningCrc16:
     """A running CRC-16, for :class:`~archivey.formats.MemberDigest`."""
 
@@ -767,6 +787,7 @@ class LhaReader(_Headers, IndexedReader[_Location]):
             mode = _os9_mode(header.os9_perms)
         file_type = stat.S_IFMT(mode or 0)
         link_target: str | None = None
+        stored_target_size: int | None = None
         special = None
         if method == _DIRECTORY and file_type == stat.S_IFLNK:
             member_type = MemberType.SYMLINK
@@ -781,6 +802,9 @@ class LhaReader(_Headers, IndexedReader[_Location]):
                 # The codec covers name and target together. A name whose bytes up
                 # to the first 0x7C are valid UTF-8 and read the same alone owes it
                 # nothing: only the target needed the fallback.
+                stored_target_size = _stored_target_size(
+                    raw, bars, link_target, name_encoding
+                )
                 try:
                     alone = raw.split(b"|", 1)[0].decode("utf-8").replace("\\", "/")
                 except UnicodeDecodeError:
@@ -814,7 +838,8 @@ class LhaReader(_Headers, IndexedReader[_Location]):
             name=name,
             raw_name=raw,
             name_encoding=name_encoding,
-            size=header.size if member_type is MemberType.FILE else None,
+            # A symlink's data is its target, as stored (``_stored_target_size``).
+            size=header.size if member_type is MemberType.FILE else stored_target_size,
             compressed_size=header.stored if member_type is MemberType.FILE else None,
             mode=mode & 0o7777 if mode is not None else None,
             uid=header.uid,
