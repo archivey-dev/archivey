@@ -771,7 +771,7 @@ def test_solid_windows_link_and_junction_demux() -> None:
             # as every symlink does.
             assert member.link_target is not None
             # The length of the target as the redirect record stores it: an absolute
-            # one keeps the four bytes of ``\\??\\`` that ``link_target`` drops.
+            # one keeps the four bytes of ``\??\`` that ``link_target`` drops.
             assert raw_target(member).replace("\\", "/").endswith(member.link_target)
             assert member.size == len(raw_target(member).encode())
             assert member.compressed_size == 0
