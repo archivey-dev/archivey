@@ -214,7 +214,10 @@ from archivey.internal.external.unar import (
 from archivey.internal.file_copy_pass import DEFAULT_FILE_COPY_PASS, FileCopyPass
 from archivey.internal.hashing import crc32_digest
 from archivey.internal.hashing.blake2sp import Blake2sp
-from archivey.internal.link_target_data import MAX_LINK_TARGET_BYTES
+from archivey.internal.link_target_data import (
+    MAX_LINK_TARGET_BYTES,
+    link_target_length,
+)
 from archivey.internal.listing_limits import check_metadata_budget
 from archivey.internal.logs import integrity as integrity_logger
 from archivey.internal.name_encoding import NameFallback
@@ -941,9 +944,9 @@ def _size_left_unknown(info: RarMemberInfo) -> bool:
 
     A RAR5 hard link or file copy whose header leaves its size unknown counts too:
     it packs no bytes, so nothing sizes it. A file copy whose source is known then
-    lists the source's size (:func:`_share_unknown_copy_size`). A hard link does
-    not borrow its target's: the shared listing code resolves hard-link targets
-    for every format after this reader has typed the members, so ``None`` stays.
+    lists the source's size (:func:`_share_unknown_copy_size`). For a hard link
+    the answer is not used for the listing: ``_to_member`` gives every hard link a
+    size of 0 before it asks, since its bytes are its target's.
 
     RAR5 marks such a part with the "unpacked size unknown" flag, and the parse
     settles the flag when a later part, or a plaintext stored member's packed size,
@@ -3197,20 +3200,38 @@ class RarReader(BaseArchiveReader):
                 windows_attrs = info.mode & 0xFFFFFFFF
 
         owner = info.owner if info.owner is not None else _NO_OWNER
+        # The data fields describe the member's own data (member-model.md §Data
+        # fields). A RAR5 link keeps its target in a redirect record and stores no
+        # data: a symlink's size is that target's length (RAR writes 0 for a Windows
+        # link and the length for a Unix one), and a hard link's is 0, since its bytes
+        # are its target's. An unknown redirect and a device hold no data either
+        # (DR-25's OTHER). A RAR 1.5-4 symlink's target is its data, so the header's
+        # size, method and CRC-32 describe it and stay.
+        # A payload file no header part sizes lists no size until a verified read
+        # fills it in (``_size_left_unknown``).
+        redirected_link = info.file_redir is not None and member_type in (
+            MemberType.SYMLINK,
+            MemberType.HARDLINK,
+        )
+        no_data = (
+            member_type in (MemberType.HARDLINK, MemberType.OTHER)
+            or redirected_link
+            or (member_type is MemberType.DIRECTORY and not info.file_size)
+        )
+        size: int | None
+        if member_type in (MemberType.HARDLINK, MemberType.OTHER):
+            size = 0
+        elif redirected_link and link_target is not None:
+            size = link_target_length(link_target)
+        elif _size_left_unknown(info):
+            size = None
+        else:
+            size = info.file_size
         member = ArchiveMember(
             type=member_type,
             name=name,
             raw_name=raw_name,
-            # An unknown redirect's size field is its target's length. A symlink keeps
-            # that as its size, as every format lists a link; an unknown redirect is
-            # not a link and holds no data, so it has no size (DR-25's OTHER).
-            # A payload file no header part sizes lists no size until a verified
-            # read fills it in (``_size_left_unknown``).
-            size=(
-                None
-                if info.has_unknown_redirect() or _size_left_unknown(info)
-                else info.file_size
-            ),
+            size=size,
             compressed_size=info.compress_size,
             modified=info.mtime,
             accessed=info.atime,
@@ -3221,7 +3242,7 @@ class RarReader(BaseArchiveReader):
             gid=owner.gid,
             uname=owner.uname,
             gname=owner.gname,
-            compression=_compression_for(info),
+            compression=() if no_data else _compression_for(info),
             # Fails closed: a member whose header stopped before the encryption
             # record could be ruled out is presented as encrypted. Answering
             # "not encrypted" from a header nobody finished reading is a wrong
@@ -3232,7 +3253,8 @@ class RarReader(BaseArchiveReader):
             is_current=not version_history,
             create_system=create_system,
             windows_attrs=windows_attrs,
-            hashes=_member_hashes(info),
+            # RAR 1.5-4 writes a CRC-32 of zero in a directory's header.
+            hashes={} if no_data else _member_hashes(info),
             link_target=link_target,
             comment=member_comment,
             extra=extra,

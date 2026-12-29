@@ -574,6 +574,7 @@ class ZipPipeReader(ZipReader):
                 handed.size = member.size
                 handed.compressed_size = member.compressed_size
                 handed.hashes = member.hashes
+                handed.compression = member.compression
             entry = self._walker.next_entry()
         self._read_index()
 

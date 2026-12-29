@@ -124,7 +124,7 @@ class DiskReader(DirectoryReader):
         file = os.fdopen(fd, "rb", buffering=0)
         size, now = member.size, os.fstat(fd).st_size
         if member.type is MemberType.HARDLINK:
-            size = now  # The listing gives a hard link none.
+            size = now  # The listing gives a hard link 0: its bytes are its target's.
         elif size is not None and now < size:
             file.close()
             raise _changed_since_listing(

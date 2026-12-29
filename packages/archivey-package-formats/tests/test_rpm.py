@@ -1430,8 +1430,8 @@ def test_a_members_fields_come_from_the_header() -> None:
         members = {m.name: m for m in reader.members()}
     a, d, link = members["opt/a"], members["opt/d/"], members["opt/l"]
     assert a.size == 1
-    assert d.size is None
-    assert link.size is None
+    assert d.size == 0
+    assert link.size == len(link.link_target)
     assert a.mode == 0o4755
     assert d.mode == 0o2750
     assert a.modified is not None
@@ -1610,7 +1610,7 @@ def test_a_hard_link_set_of_three_takes_its_data_from_the_last(
     for name in ("opt/0", "opt/1"):
         assert members[name].type is MemberType.HARDLINK
         assert members[name].link_target == "opt/2"
-        assert members[name].size is None
+        assert members[name].size == 0
 
 
 def test_a_payload_name_of_one_byte_is_an_empty_name() -> None:

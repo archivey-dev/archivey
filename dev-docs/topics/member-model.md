@@ -24,6 +24,7 @@ in each field is on its page in [`formats/`](../formats/README.md), and `verifie
 | `info.is_encrypted` is about the member list, `member.is_encrypted` about its data | The first means "ask for a password before listing" |
 | `member.is_encrypted` is `True` also when archivey could not rule it out, with a diagnostic | "Not encrypted" would be a wrong answer |
 | Stored checksums are in `hashes` as `bytes`, under the name of their real algorithm | They can be compared with a computed value |
+| `size`, `compressed_size`, `compression` and `hashes` describe the data that the member's own entry stores, in every format, plugins included ([Data fields](#data-fields)). A directory, a hard link, a device and an anti-item have none: `size` is 0, `compression` is empty and `hashes` has no digest. A symlink's `size` is the length in bytes of the `link_target` it lists, in UTF-8 (where the target is the member's data, the length the archive records for it) | The sizes of an archive add up without a check of each type, and `None` keeps one meaning: not known yet |
 | Unknown compression methods and unknown keys in `extra` do not raise | An archive from a newer tool still lists |
 
 **Kinds of member**
@@ -110,16 +111,49 @@ The format's own type field decides, and bytes are never lost:
 | The same with data (`zip -FI` on a pipe) | `FILE`, `MEMBER_SPECIAL_FILE_HAS_DATA` |
 | TAR device or FIFO header with a size | `CorruptionError`: the type byte is the structure, and GNU tar ignores the size |
 | TAR type byte that archivey does not know | `FILE` with data and `OTHER` without, `MEMBER_TYPE_UNKNOWN` |
-| Directory with a size, or a body where an empty one is expected | `DIRECTORY`, `MEMBER_DATA_IGNORED`. Extraction makes the directory. A GNU dumpdir has no `size` and no report |
+| Directory with a size, or a body where an empty one is expected | `DIRECTORY`, `MEMBER_DATA_IGNORED`. Extraction makes the directory. A GNU dumpdir has a `size` of 0 and no report |
 | ZIP or 7z entry with the reparse bit, and data that is no link | `FILE`, and `is_reparse_point` stays |
 
 `open()` reads a directory that declares data where the bytes can be decoded, checked
-like a file's. A directory with no size, an `OTHER` and an `ANTI` are usage errors.
+like a file's. A directory with no data, an `OTHER` and an `ANTI` are usage errors.
 `stream_members()` gives a stream for the same members.
 
 Several of these shapes are written by no tool we have, so their tests build them: a
 junction with its data in a ZIP, RAR5 Windows links, a TAR device, and a 7z delete
 marker where the installed `7z` cannot write one. The tests say so.
+
+### Data fields
+
+`size`, `compressed_size`, `compression` and `hashes` say the same thing in every
+format: they describe the data that the member's own entry stores.
+
+| Member | `size` | `compression` | `hashes` |
+| --- | --- | --- | --- |
+| File | The length of its data, or `None` until a read finds it | The methods of its data | The stored digests of its data |
+| Directory, device, FIFO, socket, anti-item, with no data | 0 | Empty | None |
+| Directory that declares data | The declared length | As a file | As a file |
+| Symlink | The length in bytes of the `link_target` it lists, in UTF-8. Where the target is the member's data and the index records its length (ZIP, 7z, RAR 1.5-4), the length the archive records for that data, which is known without a read of the data (a listing reads the data to fill `link_target` unless `read_link_targets=False`, and the size does not wait for it); for a Windows reparse point that is the reparse data. A plugin that gives a symlink a size keeps it | Empty when the target is in a header (TAR, RAR5, most formats). The method of the target's data when the target is data (ZIP, 7z, RAR 1.5-4) | As `compression` |
+| Hard link | 0: its bytes are its target's | Empty | None |
+
+- `compressed_size` is what the archive records for that data, and `None` in a format
+  that records none per member (TAR, and a 7z member, which lists its folder's).
+- `None` in `size` means only "not known yet" (§4). No type of member has it as its
+  normal value.
+- A file that is a stored copy of an earlier member (`extra["is_file_copy"]`, RAR5) is
+  a file: it lists the size of the bytes it repeats.
+- A plugin's members follow the rule without the plugin doing anything: archivey
+  corrects the fields of each member a plugin lists, and raises nothing
+  (`format_adapter._settle_data_fields`). A symlink that a plugin gave no size gets the
+  length of its `link_target` in UTF-8. One that a plugin gave a size keeps that size:
+  it is how a plugin whose target is the member's data lists the recorded length, and
+  what a plugin written to the earlier guide gave for a target in another encoding.
+- A symlink's size is counted on the listed text, not on the stored bytes, in every
+  format that keeps the target in a header, and in CPIO, whose listing reads the
+  target from the data. No reader measures it: TAR, RAR5 and the folder reader call
+  `link_target_length`, and the adapter does for a plugin. So the
+  size is what the link has once extracted, a caller can check it against
+  `link_target`, and it follows the codec that read a target that is not UTF-8. A
+  RAR5 Windows link does not count the `\??\` prefix that `link_target` drops.
 
 ## 4. What can still change
 
@@ -163,6 +197,17 @@ later](../../docs/reading.md#members-that-change-later).
   streaming pass learns a member's size after it handed the member out.
 - **`is_encrypted` of the archive means the list, in every format** (maintainer,
   2026-12-23). It used to differ by format.
+- **The data fields describe the member's own data** (maintainer, 2026-12-29). Before, a
+  directory listed `size` 0 in ZIP, RAR and 7z and `None` in TAR and every plugin
+  format, a symlink listed its target's length everywhere but there, and a RAR 1.5-4
+  directory listed a CRC-32 of zero. The other rule considered was `None` for everything
+  that is not a file; it would break `sum(m.size for m in archive)` on the first
+  directory and give `None` a second meaning. A symlink's size is the length of the
+  target as listed, not as stored (maintainer, 2026-12-29, after three review rounds
+  found readers that could not count stored bytes): the stored length needs each reader
+  to keep raw bytes, and UDF, XAR and LHA hold none to count. A `raw_link_target` field
+  was considered and left until someone asks. A hard link lists 0 by the same rule
+  (maintainer, 2026-12-29, decision card): its bytes are counted once, on its target.
 - **The cost is right at the open** (maintainer, 2026-12-23). A cost that rises while the
   members are listed comes too late for a caller that listed because it was cheap.
 
@@ -171,4 +216,5 @@ later](../../docs/reading.md#members-that-change-later).
 `test_data_model.py`, `test_naming.py`, `test_open_names.py`,
 `test_duplicates_is_current.py`, `test_late_member_fields.py`,
 `test_single_file_size_fill.py`, `test_windows_reparse.py`,
-`test_extra_key_inventory.py` and `test_corpus_sweep.py`.
+`test_extra_key_inventory.py`, `test_member_data_fields.py`,
+`test_invariants_data_fields_property.py` and `test_corpus_sweep.py`.

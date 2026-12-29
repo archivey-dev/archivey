@@ -1176,7 +1176,8 @@ def _one(*headers: bytes) -> list:
     with open_archive(io.BytesIO(out)) as reader:
         members = reader.members()
         codes = [d.code for d in reader.diagnostics.retained]
-        reads = [reader.read(m) if m.size is not None else None for m in members]
+        # A file, or a directory that declares data: what open() reads.
+        reads = [reader.read(m) if m.is_file or m.size else None for m in members]
     return [members, codes, reads]
 
 

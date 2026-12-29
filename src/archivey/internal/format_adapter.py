@@ -124,7 +124,10 @@ from archivey.internal.format_args import (
     plugin_spelling_clash,
 )
 from archivey.internal.format_table import HandlerEntry, load, replaceable_containers
-from archivey.internal.link_target_data import MAX_LINK_TARGET_BYTES
+from archivey.internal.link_target_data import (
+    MAX_LINK_TARGET_BYTES,
+    link_target_length,
+)
 from archivey.internal.logs import detection as detection_logger
 from archivey.internal.member_reports import locked_link_target_report
 from archivey.internal.naming import emit_member_name_normalized, normalize_member_name
@@ -1042,6 +1045,7 @@ class _PluginAdapter(BaseArchiveReader):
         member.name = normalize_member_name(
             presented, member.type, backslash_is_separator=False
         )
+        _settle_data_fields(member)
         self._send_held_reports(member)
         self._report_listed(member, presented, index)
 
@@ -4003,6 +4007,8 @@ class SequentialReaderAdapter(_PluginAdapter):
         custom: CustomDigests | None = None
         if span.digests:
             expected, custom = self._member_digests(member, span.digests, "walk")
+            # A digest the walk gave a member with no data is not listed either.
+            _settle_data_fields(member)
         if custom or span.checked:
             # A checksum of the plugin's own kind, or a stream that checks itself, is
             # not in ``hashes``, so the listing says here that a read to the end checks
@@ -4066,7 +4072,12 @@ class SequentialReaderAdapter(_PluginAdapter):
         if damage is None:
             # The kernel's CPIO writer counts the target's ending NUL in its size. No
             # target ends in one, so the NULs at the end are the writer's.
-            member.link_target = self._reader_context.decode_name(target.rstrip(b"\0"))
+            stored = target.rstrip(b"\0")
+            member.link_target = self._reader_context.decode_name(stored)
+            if member.size is None:
+                # As for a target kept in a header: the length of the target as
+                # listed (member-model.md §Data fields).
+                member.size = link_target_length(member.link_target)
         elif record.unlocked is PasswordConfirmVerdict.INCONCLUSIVE:
             reason, message = locked_link_target_report(
                 member, unverified_data_error(damage.raw_message)
@@ -5774,6 +5785,36 @@ def register_plugin(
     provider = check_new_provider(provider, call="register_format()")
     _check_plugin(plugin)
     register_entry(get_registry(), entry_of(plugin), provider=provider)
+
+
+def _settle_data_fields(member: ArchiveMember) -> None:
+    """Make a plugin's member follow the rule every format lists by (member-model.md
+    §Data fields): ``size``, ``compression`` and ``hashes`` describe the member's own
+    data. Values are corrected, never refused, so a reader written before the rule
+    lists by it too.
+
+    A directory or a special file that declares no data, a hard link and an
+    anti-item hold none: ``size`` 0, no compression, no digest. A hard link's bytes
+    are its target's, whatever size the reader gave it. A symlink the reader gave no
+    size gets the length of ``link_target`` in UTF-8 (bytes that were not UTF-8 count
+    as the one byte they were); so does one whose target archivey reads from the
+    member's data (``_read_link_target``).
+    """
+    member_type = member.type
+    if member_type is MemberType.FILE:
+        return
+    if member_type is MemberType.SYMLINK:
+        if member.size is None and member.link_target is not None:
+            member.size = link_target_length(member.link_target)
+        return
+    if member.size and member_type in (MemberType.DIRECTORY, MemberType.OTHER):
+        # The entry declares data (DR-25): what describes that data stays.
+        return
+    member.size = 0
+    if member.compression:
+        member.compression = ()
+    if member.hashes:
+        member.hashes = {}
 
 
 def registered_needs() -> tuple[tuple[ContainerFormat, str, tuple[str, ...]], ...]:

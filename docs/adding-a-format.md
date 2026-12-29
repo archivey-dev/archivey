@@ -245,13 +245,24 @@ your format stores: at least `type`, `name` and, for a file, `size`. The others 
 `compression` is a tuple of `CompressionMethod`, such as
 `(CompressionMethod(CompressionAlgorithm.LZMA),)`, and `create_system` is a
 `CreateSystem`. `mode` holds the permission bits alone: give `stat.S_IMODE(st_mode)` when the format
-stores a whole Unix `st_mode`, whose file type goes in `type`. The name is decoded but not cleaned
-up. archivey normalizes it (`./a//b` becomes `a/b`) and reports `MEMBER_NAME_NORMALIZED` when that
-changes it, as for a built-in format. A leading `./` alone, or a directory's added `/`, is not
-reported. A hard link's `link_target` names another member, so archivey normalizes it the same way,
-as in every format: give it as the archive stores it too. Some formats store no such name, only
-several paths to one inode. Yield the first path as the `FILE` and each later one as a `HARDLINK`
-whose `link_target` is the first path, as the SquashFS reader does.
+stores a whole Unix `st_mode`, whose file type goes in `type`.
+
+`size`, `compression` and `hashes` describe the data of the member's own entry, in every format.
+archivey sets them for the members that have none, so you can leave them out there: a directory, a
+hard link and a device list `size` 0, no compression and no digest, whatever the record gave them.
+Leave a symlink's size `None`: it becomes the length of `link_target` in UTF-8, also when archivey
+reads the target from the member's data (`link_target_in_data`). A size that you give a symlink is
+kept as it is, so give one only when you mean another number, such as the length your index records
+for a target that a listing does not read. A directory or a special
+file that you give a size above 0 keeps it, with its compression and digests: that is an entry that
+declares data.
+
+The name is decoded but not cleaned up. archivey normalizes it (`./a//b` becomes `a/b`) and reports
+`MEMBER_NAME_NORMALIZED` when that changes it, as for a built-in format. A leading `./` alone, or a
+directory's added `/`, is not reported. A hard link's `link_target` names another member, so
+archivey normalizes it the same way, as in every format: give it as the archive stores it too. Some
+formats store no such name, only several paths to one inode. Yield the first path as the `FILE` and
+each later one as a `HARDLINK` whose `link_target` is the first path, as the SquashFS reader does.
 
 `ReaderContext.decode_name_and_encoding()` decodes a stored member name or link target the
 way the built-in formats do: valid UTF-8 wins, then the caller's

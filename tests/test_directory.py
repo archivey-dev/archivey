@@ -287,8 +287,8 @@ def test_members_file_sizes(simple_dir: Path) -> None:
         assert by_name["a.txt"].size == 5
         assert by_name["b.txt"].size == 5
         assert by_name["sub/c.txt"].size == 6
-        # Directories have no size
-        assert by_name["sub/"].size is None
+        # A directory has no data of its own
+        assert by_name["sub/"].size == 0
 
 
 def test_members_have_modified_timestamp(simple_dir: Path) -> None:
@@ -888,7 +888,8 @@ def test_hardlinked_names_list_as_hardlink_to_the_first(tmp_path: Path) -> None:
         for name in ("b.txt", "sub/c.txt"):
             assert members[name].type == MemberType.HARDLINK
             assert members[name].link_target == "a.txt"
-            assert members[name].size is None
+            # Its bytes are counted on the first name.
+            assert members[name].size == 0
             assert reader.read(name) == b"shared"
 
 

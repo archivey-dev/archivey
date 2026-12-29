@@ -69,6 +69,7 @@ from archivey.internal.registry import get_registry
 from archivey.internal.streams.streamtools import OverReadError
 from archivey.types import (
     CompressionAlgorithm,
+    CompressionMethod,
     ContainerFormat,
     FormatSupport,
     HashAlgorithm,
@@ -3233,3 +3234,65 @@ def test_reader_context_calls_raise_after_close() -> None:
             context.set_dos_time(member, "modified", 0, source="a late stamp")
         assert member.modified is None
         assert context.normalize_name("a/b", MemberType.FILE) == "a/b"
+
+
+def test_a_plugins_members_follow_the_data_field_rule(
+    clean_registry: None, tmp_path: Path
+) -> None:
+    """A reader written before the rule lists by it too: archivey corrects the data
+    fields of the members it lists (member-model.md §Data fields) and raises nothing.
+    A file, a symlink the reader sized and an entry that declares data keep theirs."""
+    stored = (CompressionMethod(CompressionAlgorithm.STORED),)
+    crc = {HashAlgorithm.CRC32: b"\0\0\0\0"}
+    shapes: dict[str, dict[str, object]] = {
+        "dir": {"type": MemberType.DIRECTORY, "size": None, "hashes": crc},
+        "dir-with-data": {"type": MemberType.DIRECTORY, "size": 4, "hashes": crc},
+        "hard": {"type": MemberType.HARDLINK, "size": 6, "link_target": "file"},
+        "link": {"type": MemberType.SYMLINK, "size": None, "link_target": "dé/x"},
+        "sized-link": {"type": MemberType.SYMLINK, "size": 9, "link_target": "file"},
+        "half-pair": {
+            "type": MemberType.SYMLINK,
+            "size": None,
+            "link_target": "\ud800",
+        },
+        "device": {"type": MemberType.OTHER, "size": None},
+        "anti": {"type": MemberType.ANTI, "size": None},
+    }
+
+    class Before(ToyReader):
+        def iter_members(self) -> Iterator[MemberRecord[tuple[int, int]]]:
+            for record in super().iter_members():
+                member = record.member
+                for field, value in shapes.get(member.name, {}).items():
+                    setattr(member, field, value)
+                member.compression = stored
+                yield record
+
+    _plugin_with("before", reader=Before)
+    entries: list[tuple[str | bytes, MemberType, bytes]] = [
+        ("file", MemberType.FILE, b"alpha\n"),
+        *((name, MemberType.FILE, b"") for name in shapes),
+    ]
+    path = _write(tmp_path, build_toya(entries), "t.before")
+    with open_archive(path) as reader:
+        members = {m.name.rstrip("/"): m for m in reader.members()}
+        # Nothing is reported for a corrected field: only the entry that declares data.
+        assert [d.code for d in reader.diagnostics.retained] == [
+            DiagnosticCode.MEMBER_DATA_IGNORED
+        ]
+
+    def fields(name: str) -> tuple[object, ...]:
+        member = members[name]
+        return member.size, member.compression, dict(member.hashes)
+
+    for name in ("dir", "hard", "device", "anti"):
+        assert fields(name) == (0, (), {}), name
+    assert fields("dir-with-data") == (4, stored, crc)
+    assert members["file"].size == 6 and members["file"].compression == stored
+    assert members["link"].size == len("dé/x".encode())
+    assert members["sized-link"].size == 9
+    # Half a UTF-16 pair has no stored byte behind it: three bytes, as written out.
+    assert members["half-pair"].size == 3
+    assert (
+        sum(m.size for m in members.values() if m.size is not None) == 6 + 4 + 5 + 9 + 3
+    )

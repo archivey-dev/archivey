@@ -1150,7 +1150,20 @@ class ArchiveMember:
       second byte of a cp932 character, as the cut cannot be placed in the bytes)."""
 
     size: int | None = None
-    """Uncompressed size in bytes, or ``None`` if unknown (e.g. a streaming entry).
+    """Uncompressed size in bytes of the data this member's own entry stores, or
+    ``None`` if not known yet (e.g. a streaming entry).
+
+    The same in every format. A directory, a hard link, a device and any other member
+    with no data of its own has 0, so the sizes of an archive add up; a hard link's
+    bytes are counted on its target. A symlink's size is the length in bytes of the
+    ``link_target`` it lists, in UTF-8: what the link has once extracted. Where the
+    target is the member's data (ZIP, 7z, RAR 1.5-4) it is the length the archive
+    records for that data; the two differ only for a target that is not UTF-8 and for
+    a Windows reparse point, whose data is the reparse buffer. That length is known
+    without a read of the data: a listing reads the data to fill ``link_target``, and
+    ``ArchiveyConfig(read_link_targets=False)`` skips that read and leaves the size.
+    A plugin format that gives a symlink a size of its own keeps it.
+    ``None`` never means "not a file".
 
     A single-file member (``.gz``, ``.bz2``, …) whose format records no size gets
     one from a read: a read from the start to the end that skips no byte, which the
@@ -1159,7 +1172,8 @@ class ArchiveMember:
     ``None`` and filled the same way, by a read whose length and CRC-32 check out."""
 
     compressed_size: int | None = None
-    """Compressed size in bytes, or ``None`` if unknown."""
+    """Compressed size in bytes of the member's own data, or ``None`` if unknown or
+    the format records none per member (TAR)."""
 
     modified: datetime | None = None
     """Last-modified time, if recorded."""
@@ -1231,7 +1245,10 @@ class ArchiveMember:
     it repeats."""
 
     compression: tuple[CompressionMethod, ...] = field(default_factory=tuple)
-    """Codec chain in compress order — pre-filters first, packing codec last."""
+    """Codec chain in compress order — pre-filters first, packing codec last.
+
+    Empty for a member with no data of its own in the archive: a directory, a hard
+    link, a device, and a symlink whose target is kept in a header."""
 
     is_encrypted: bool = False
     """Whether this member's data is encrypted.
@@ -1284,6 +1301,9 @@ class ArchiveMember:
 
     CRC-32 is four big-endian bytes: a CRC you computed yourself compares as
     ``zlib.crc32(data).to_bytes(4, "big")``. Excluded from equality.
+
+    A digest is listed only when it covers data the member has: a directory or a link
+    with no data lists none, whatever its header's checksum field holds.
     """
 
     # compare=False: format-specific bags must not affect logical identity.

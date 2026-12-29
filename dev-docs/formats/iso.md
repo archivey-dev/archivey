@@ -324,8 +324,8 @@ These rules are part of the guarantee about directory records: each numbered rul
 promise.
 
 1. Each directory extent is entered once.
-2. A Rock Ridge mode gives the type. A device, FIFO or socket is `OTHER` with no `size`
-   when its extent is empty. Over data it is a `FILE` with those bytes, and
+2. A Rock Ridge mode gives the type. A device, FIFO or socket is `OTHER` with a `size`
+   of 0 when its extent is empty. Over data it is a `FILE` with those bytes, and
    `MEMBER_SPECIAL_FILE_HAS_DATA` is reported. `extra["special_file_type"]` names the
    kind in both cases.
 3. In plain ISO 9660 and Joliet, a file loses its `;N` and the dot of an empty extension
@@ -600,7 +600,8 @@ What is ISO-specific in turning a record into a member:
   Everything else is a `FILE`. There is no `HARDLINK`: records sharing an extent are
   independent files. Records with the hidden flag are listed like any other.
 - **Size.** The sum of the lengths of every extent record of the file. `compression` is
-  one `STORED` entry. Directories and links have `size=None`.
+  one `STORED` entry. A directory has `size` 0 and no `compression`; a symlink has the
+  length of its target in UTF-8 ([Data fields](../topics/member-model.md#data-fields)).
 - **zisofs** ([zisofs rules](#zisofs-rules)). The file stores a 16-byte header, one
   32-bit pointer per block plus one, then each block as its own zlib stream, with two
   equal pointers standing for a block of zeros. `_ZisofsStream` inflates one block at a

@@ -44,6 +44,7 @@ from archivey.internal.base_reader import (
 from archivey.internal.diagnostic_contexts import ScanRaceContext
 from archivey.internal.diagnostics_collector import DiagnosticCollector
 from archivey.internal.filters import resolve_or_raise_on_loop
+from archivey.internal.link_target_data import link_target_length
 from archivey.internal.logs import backends as logger
 from archivey.internal.open_site import OpenSite
 from archivey.internal.overrides import override
@@ -593,11 +594,21 @@ class DirectoryReader(BaseArchiveReader):
         uid = st.st_uid
         gid = st.st_gid
 
-        size = st.st_size if member_type == MemberType.FILE else None
-        if size is not None and self._on_pseudo_filesystem(st.st_dev):
-            # procfs reports 0 and sysfs 4096 for files whose content is neither: the
-            # size is unknown, and the read goes to the end.
-            size = None
+        # The size of the member's own data (member-model.md §Data fields): a
+        # symlink's is its target, counted from the text as on every platform (Windows
+        # reports 0 for a link), and a directory, a later hard link and a device have
+        # none, whatever ``st_size`` their inode reports.
+        size: int | None
+        if member_type == MemberType.FILE:
+            size = st.st_size
+            if self._on_pseudo_filesystem(st.st_dev):
+                # procfs reports 0 and sysfs 4096 for files whose content is neither:
+                # the size is unknown, and the read goes to the end.
+                size = None
+        elif member_type == MemberType.SYMLINK and link_target is not None:
+            size = link_target_length(link_target)
+        else:
+            size = 0
 
         return ArchiveMember(
             type=member_type,
