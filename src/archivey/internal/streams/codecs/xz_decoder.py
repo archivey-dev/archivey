@@ -1055,17 +1055,14 @@ class _XzBlockWalker:
 
     def _chunk(self, field: bytes) -> None:
         self.chunks += 1
-        if (
-            self.uncut_from is None
-            and self.chunks
-            > _CHECK_WALK_SLACK + self._pos // _CHECK_WALK_BYTES_PER_CHUNK
-        ):
+        if self.chunks > _CHECK_WALK_SLACK + self._pos // _CHECK_WALK_BYTES_PER_CHUNK:
             # Each chunk header is a Python step: a stream of chunks far smaller than
             # an encoder writes would make the walk cost far more than liblzma's
             # decode. A walk kept only for block checks gives up; its members wait for
             # the stream's end. A walk for block points goes on (threat model, "No
             # CPU or wall-clock bound"), and notes where the other kind stops.
-            self.uncut_from = self._block_pos
+            if self.uncut_from is None:
+                self.uncut_from = self._block_pos
             if self.checks_only:
                 self.failed = True
                 self.gave_up = True
