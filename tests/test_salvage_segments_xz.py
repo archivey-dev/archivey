@@ -18,7 +18,7 @@ import struct
 import subprocess
 import tarfile
 import zlib
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable
 from dataclasses import replace
 from typing import Any, cast
 
@@ -1604,48 +1604,78 @@ def test_salvage_over_many_small_damaged_blocks_walks_each_block_a_few_times(
     assert steps[0] <= 40 * len(starts)
 
 
-def _one_call_reference(
-    blob: bytes, start: int, end: int, check: int, blockwise: bool, asks: list[int]
+def _calls(
+    decode: Callable[[bytes, int], bytes],
+    needs_input: Callable[[], bool],
+    data: bytes,
+    call: int | None,
+    asks: list[int],
 ) -> list[bytes | None]:
-    """What each call of ``asks`` (output sizes) gives when liblzma, or the
-    block-wise decoder over it, is given ``blob[start:end]`` whole in the first
-    call: the engine before it fed pieces. ``None`` is a call that raises."""
+    """What each of ``asks`` (output sizes) gives from ``decode``, fed as
+    ``DecompressorStream`` feeds a decoder: the next ``call`` bytes of ``data``
+    (all of it for ``None``) when it needs input, nothing otherwise, up to the end
+    of ``data``. A negative ``call`` gives that many bytes in every call, also while
+    the decoder holds input, which a decoder accepts. ``None`` is a call that
+    raises."""
+    out: list[bytes | None] = []
+    pos = 0
+    step = len(data) if call is None else abs(call)
+    eager = call is not None and call < 0
+    for ask in asks:
+        chunk = b""
+        if needs_input() or (eager and pos < len(data)):
+            if pos >= len(data):
+                break
+            chunk = data[pos : pos + step]
+            pos += len(chunk)
+        try:
+            out.append(decode(chunk, ask))
+        except (lzma.LZMAError, ArchiveyError):
+            out.append(None)
+            break
+    return out
+
+
+def _whole_call_reference(
+    data: bytes, check: int, blockwise: bool, call: int | None, asks: list[int]
+) -> list[bytes | None]:
+    """The calls of liblzma, or of the block-wise decoder over it, given each call's
+    input whole: the engine before it fed pieces."""
     dec: Any = lzma.LZMADecompressor(format=lzma.FORMAT_XZ)
     dec.decompress(xz_decoder.synthetic_stream_header(check))
     if blockwise:
         dec = xz_decoder._BlockwiseDecompressor(dec, check)
-    out: list[bytes | None] = []
-    data = blob[start:end]
-    for ask in asks:
-        try:
-            out.append(dec.decompress(data, ask))
-        except lzma.LZMAError:
-            out.append(None)
-            break
-        data = b""
-        if dec.needs_input:
-            break
-    return out
+    return _calls(dec.decompress, lambda: dec.needs_input, data, call, asks)
 
 
 def _engine_calls(
-    blob: bytes, start: int, end: int, check: int, blockwise: bool, asks: list[int]
-) -> list[bytes | None]:
-    engine = _segment_engine(blob, start, check)
+    blob: bytes,
+    start: int,
+    end: int,
+    check: int,
+    blockwise: bool,
+    call: int | None,
+    asks: list[int],
+    filters_off: frozenset[int] = frozenset(),
+) -> tuple[list[bytes | None], xz_decoder._XzSegmentResume]:
+    engine = xz_decoder._XzSegmentResume(
+        start,
+        xz_decoder.XzBlockStart(check, xz_decoder.IndexWalks(len(blob))),
+        io.BytesIO(blob),
+        DecoderLimits(),
+        lambda _check: None,
+        filters_off=filters_off,
+    )
     if blockwise:
         engine.stop_at_units()
-    out: list[bytes | None] = []
-    data = blob[start:end]
-    for ask in asks:
-        try:
-            out.append(engine.feed(data, ask)[0])
-        except CorruptionError:
-            out.append(None)
-            break
-        data = b""
-        if engine.needs_input:
-            break
-    return out
+    got = _calls(
+        lambda chunk, ask: engine.feed(chunk, ask)[0],
+        lambda: engine.needs_input,
+        blob[start:end],
+        call,
+        asks,
+    )
+    return got, engine
 
 
 @pytest.mark.parametrize("blockwise", [False, True])
@@ -1657,9 +1687,11 @@ def test_a_resume_fed_in_pieces_gives_what_one_liblzma_call_gives(
     """salvage-segments.md Guarantees: the bytes before damage are the ones a
     decode that asks for one byte per call gives. The segment engine hands liblzma
     its input in pieces; every call still returns the bytes, or raises, as when
-    liblzma has the whole call: also where a read ends with a block's last byte
-    and the block's check or the next header is damaged, which liblzma only
-    reports in that same call when it has those bytes."""
+    liblzma has that call's input whole: also where a read ends with a block's last
+    byte and the block's check or the next header is damaged, which liblzma only
+    reports in that same call when it has those bytes. The input comes in one call
+    or in calls of a few sizes, so that calls end inside blocks, inside a block's
+    check, and with input held over from the call before."""
     data = _text(40 * size, 3)
     blob, starts = _stream(data, check, block=size)
     index_at = len(blob) - 12 - (struct.unpack("<I", blob[-8:-4])[0] + 1) * 4
@@ -1683,17 +1715,80 @@ def test_a_resume_fed_in_pieces_gives_what_one_liblzma_call_gives(
         for first in (0, 3):
             start = starts[first][0]
             for ask in (-1, 1, size, size - 1, size + 1, 3 * size, 65536, 0):
-                asks = [ask] * (41 * size + 50) if ask else [0, size, 0, 1] * 400
-                if ask == 0:
-                    asks = [rng.choice([1, size, 2 * size, 7]) for _ in range(4000)]
-                # The engine is given the index too, and stops ahead of it itself.
-                got = _engine_calls(
-                    damaged, start, len(damaged), check, blockwise, asks
-                )
-                want = _one_call_reference(
-                    damaged, start, index_at, check, blockwise, asks
-                )
-                assert got == want, (kind, block, first, ask)
+                # One call, or calls of sizes that cut blocks in different places
+                # (the small ones only with the reads that make few calls), or 40
+                # bytes with every call, which leaves input held between calls.
+                calls = (None, 100, 1000) if ask in (-1, size, 65536) else (None, 777)
+                if ask in (1, size):
+                    calls += (-40,)
+                for call in calls:
+                    asks = [ask] * (41 * size + 50)
+                    if ask == 0:
+                        asks = [rng.choice([1, size, 2 * size, 7]) for _ in asks]
+                    got, _engine = _engine_calls(
+                        damaged, start, index_at, check, blockwise, call, asks
+                    )
+                    want = _whole_call_reference(
+                        damaged[start:index_at], check, blockwise, call, asks
+                    )
+                    assert got == want, (kind, block, first, ask, call)
+
+
+@pytest.mark.parametrize("blockwise", [False, True])
+def test_a_resume_given_the_index_ends_its_blocks_there(blockwise: bool) -> None:
+    """The engine is given the index after its blocks, in the same call or a later
+    one, and stops ahead of it itself: every block's bytes come out first, also
+    past the 32 small blocks the block-wise decoder cuts."""
+    data = _text(40 * 32, 3)
+    blob, starts = _stream(data, block=32)
+    for call in (None, 100, 1000):
+        got, engine = _engine_calls(
+            blob, starts[2][0], len(blob), lzma.CHECK_CRC64, blockwise, call, [50] * 400
+        )
+        assert b"".join(piece or b"" for piece in got) == data[64:]
+        assert engine.is_finished()
+        assert engine.handoff == len(blob)
+
+
+@pytest.mark.parametrize("blockwise", [False, True])
+@pytest.mark.parametrize("call", [None, 100])
+def test_a_resume_fed_in_pieces_stops_at_an_excluded_filter_as_one_call_does(
+    call: int | None, blockwise: bool
+) -> None:
+    """A block whose filter the policy excludes ends the input for liblzma where
+    the guard says, whichever piece it is in: the calls before it match liblzma's
+    over the input up to that block, and the next one raises the refusal."""
+    blocks = [_text(2000, i) for i in range(6)]
+    lzma2: list[dict[str, Any]] = [{"id": lzma.FILTER_LZMA2}]
+    flags = bytes([0, lzma.CHECK_CRC64])
+    out = bytearray(_MAGIC + flags + struct.pack("<I", zlib.crc32(flags)))
+    starts = []
+    for index, piece in enumerate(blocks):
+        chain = [{"id": lzma.FILTER_X86}, *lzma2] if index == 4 else lzma2
+        one = lzma.compress(piece, check=lzma.CHECK_CRC64, filters=chain)
+        index_size = (struct.unpack("<I", one[-8:-4])[0] + 1) * 4
+        starts.append(len(out))
+        out += one[12 : len(one) - 12 - index_size]
+    blob = bytes(out)
+    asks = [700] * 40
+    got, engine = _engine_calls(
+        blob,
+        starts[1],
+        len(blob),
+        lzma.CHECK_CRC64,
+        blockwise,
+        call,
+        asks,
+        filters_off=frozenset({lzma.FILTER_X86}),
+    )
+    want = _whole_call_reference(
+        blob[starts[1] : starts[4]], lzma.CHECK_CRC64, blockwise, call, asks
+    )
+    assert b"".join(p or b"" for p in got) == b"".join(blocks[1:4])
+    assert got[: len(want)] == want
+    assert engine._stopped is not None
+    with pytest.raises(ArchiveyError):
+        engine.feed(b"", 700)
 
 
 @pytest.mark.parametrize("damage", ["check", "next header"])

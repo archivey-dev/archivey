@@ -2356,9 +2356,13 @@ class _XzSegmentResume:
     (:meth:`_next_piece`). Salvage starts an engine at each block it finds after
     damage, and in a file of many small damaged blocks each engine fails a few dozen
     bytes in; an engine that walked its whole call first made such a file cost the
-    segment count times the call size. The pieces change nothing a caller sees: each
-    call gives the bytes, or raises the error, that it would if liblzma were given
-    the call's input whole (:meth:`feed`).
+    segment count times the call size. Each call gives the bytes, or raises the
+    error, that it would if liblzma were given the call's input whole
+    (:meth:`feed`). The block named as failed can differ: the walk reaches only the
+    blocks given to liblzma, so the blocks that may have failed
+    (``FailedUnit.pending``) end there, and a long run of empty blocks past the
+    damage no longer hides the failed block (:func:`_failed_block` names none when
+    it meets such a run).
 
     Each block that passes is a seek point (``take_points``) and, when the check is
     one liblzma runs, a checked span (``take_checked``)."""
@@ -2446,9 +2450,9 @@ class _XzSegmentResume:
         One thing liblzma does with all the input at hand needs a step of its own.
         When the output asked for ends with a block's last byte, liblzma goes on to
         the block's check and the header after it in the same call, and raises when
-        one is damaged. So where liblzma has handed out all the blocks it was given
-        hold and the output is full, it is given the next piece with no room for
-        output (:meth:`_top_up`).
+        one is damaged. So when the output asked for is full and liblzma has handed
+        out all that the blocks it was given decode to, it is given the next piece
+        with no room for output (:meth:`_top_up`).
 
         The block-wise decoder (``stop_at_units``) cuts the input at block ends
         itself and hands out a block before it gives liblzma the next one. While
