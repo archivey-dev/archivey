@@ -3299,11 +3299,11 @@ def test_an_interrupt_as_a_listing_claim_is_given_back_wakes_a_waiting_thread() 
     assert not wrong, wrong
 
 
-def _three_member_zip() -> bytes:
+def _three_member_zip(size: int = 50_000) -> bytes:
     buf = io.BytesIO()
     with zipfile.ZipFile(buf, "w") as zf:
         for name in ("a", "b", "c"):
-            zf.writestr(name, random.Random(name).randbytes(50_000))
+            zf.writestr(name, random.Random(name).randbytes(size))
     return buf.getvalue()
 
 
@@ -3315,7 +3315,9 @@ def test_what_archivey_says_about_its_own_source_is_not_a_failed_read(
     itself, below the source's reads. They keep the member's name, and
     ``verify_all()`` reports them instead of ending, unlike an error of the caller's
     own file object."""
-    data = _three_member_zip()
+    # Larger than a file object's buffer, 128 KiB on Python 3.15, so that the read
+    # after the change goes to the file. The cut is inside "b".
+    data, cut = _three_member_zip(400_000), 450_000
     config = ArchiveyConfig(max_read_through=0)
     source: Any
     if kind == "volume":
@@ -3325,7 +3327,7 @@ def test_what_archivey_says_about_its_own_source_is_not_a_failed_read(
         source[1].write_bytes(data[half:])
 
         def change() -> None:
-            source[0].write_bytes(data[:60_000])
+            source[0].write_bytes(data[:cut])
 
         expected: type[ArchiveyError] = TruncatedError
     else:
@@ -3335,7 +3337,7 @@ def test_what_archivey_says_about_its_own_source_is_not_a_failed_read(
         source = fsspec.open("memory://own-error/x.zip")
 
         def change() -> None:
-            fs.pipe("/own-error/x.zip", data[:60_000])
+            fs.pipe("/own-error/x.zip", data[:cut])
 
         expected = SourceChangedError
     with open_archive(source, config=config) as ar:
