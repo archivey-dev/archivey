@@ -11,6 +11,7 @@ afterwards (``boxes`` fixture).
 from __future__ import annotations
 
 import gzip
+import hashlib
 import inspect
 import io
 import itertools
@@ -18,6 +19,7 @@ import lzma
 import random
 import tarfile
 from collections.abc import Callable, Iterator
+from pathlib import Path
 from typing import Any
 
 import pytest
@@ -45,6 +47,7 @@ from archivey.formats import (
     IndexedReader,
     Magic,
     MemberData,
+    MemberDigest,
     MemberRecord,
     MemberSpan,
     ReaderContext,
@@ -1523,3 +1526,49 @@ def test_under_alone_resolves_no_symlink_target(
         io.BytesIO(data), format=BorderBoxesHandler.format, config=config
     ) as reader:
         assert len(reader.members()) == 21
+
+
+_NOT_ITS_SUM = MemberDigest("md4-of-ours", bytes(16), hashlib.md5)
+
+
+class _SumsReader(SequentialReader):
+    """``SUMS!``, then one member of 11 bytes that fails its checksum, one that only
+    this reader knows (a CRC-32 is listed, and an outer reader checks it too)."""
+
+    def __init__(self, context: ReaderContext) -> None:
+        pass
+
+    def walk(self, stream: ForwardStream) -> Iterator[MemberSpan]:
+        stream.read_exact(5)
+        # A stream and its size: the read that returns the last byte runs the check.
+        member = ArchiveMember(type=MemberType.FILE, name="sums", size=11)
+        yield MemberSpan(
+            member, data=io.BytesIO(stream.read_exact(11)), digests=(_NOT_ITS_SUM,)
+        )
+
+
+class _SumsHandler(SequentialFormatHandler):
+    format = ArchiveFormat(ContainerFormat("sums"), StreamFormat.UNCOMPRESSED)
+    magic = (Magic(0, b"SUMS!"),)
+
+    def open_sequential(self, context: ReaderContext) -> _SumsReader:
+        return _SumsReader(context)
+
+
+@pytest.mark.usefixtures("boxes")
+@pytest.mark.parametrize("nested", [False, True], ids=["alone", "nested"])
+@pytest.mark.parametrize("streaming", [False, True])
+def test_keep_partial_keeps_the_bytes_of_an_inner_failed_check(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, nested: bool, streaming: bool
+) -> None:
+    register_format(_SumsHandler)
+    monkeypatch.setitem(_KINDS, b"S", _SumsHandler.format)
+    data = b"SUMS!hello world"
+    data, name = (_boxes((b"S", data)), "0/sums") if nested else (data, "sums")
+    with open_archive(io.BytesIO(data), streaming=streaming) as reader:
+        report = reader.extract_all(tmp_path, on_problem="keep_partial")
+    (result,) = report.results
+    assert isinstance(result.error, CorruptionError)
+    assert result.path is not None
+    assert result.path.read_bytes() == b"hello world"
+    assert result.path.parent == (tmp_path / name).parent

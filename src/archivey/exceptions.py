@@ -263,8 +263,10 @@ class StreamChecksumError(CorruptionError):
     scan) re-raises this one, because the checksum covers bytes it has already handed
     out. Raised for a checksum over the whole decoded stream (or a member of it): gzip
     CRC-32 and ISIZE, zlib Adler-32, the zstd and lz4 content checksums, lzip CRC-32 and
-    data size. Not for a check that covers one block, and not for xz, whose
-    integrity-check failure liblzma reports with the same message as any corrupt input.
+    data size. A format reader's member stream that checks its own checksum raises it
+    too, and then no read returns bytes that failed the check. Not for a check that
+    covers one block, and not for xz, whose integrity-check failure liblzma reports with
+    the same message as any corrupt input.
     """
 
 

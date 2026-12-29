@@ -72,6 +72,7 @@ from archivey.formats import (
     ReaderContext,
     ReaderSource,
     ReadStream,
+    StreamChecksumError,
     WrapperStream,
 )
 from archivey.speedups import LzhFactory
@@ -1094,6 +1095,11 @@ class _SplitStream(ReadStream):
         self._index = 0
         self._crc = 0
         self._left = 0
+        self._returns_failed = False
+
+    def return_failed_chunks(self) -> None:
+        """Return a failed part's last bytes too, and raise on the next read."""
+        self._returns_failed = True
 
     @override
     def read(self, n: int = -1, /) -> bytes:
@@ -1113,6 +1119,10 @@ class _SplitStream(ReadStream):
             if data:
                 self._crc = zlib.crc32(data, self._crc)
                 self._left -= len(data)
+                if not self._left and not self._returns_failed:
+                    # Before the part's last bytes are returned. That nothing comes
+                    # after them is for the next read to see.
+                    self._check_part(location)
                 return data
             self._end_part(location)
         return b""
@@ -1124,16 +1134,23 @@ class _SplitStream(ReadStream):
                 f"{self._name}: part {number} ends {self._left} bytes before the "
                 f"{location.size} its header says"
             )
-        if self._crc != location.crc:
-            if self._unconfirmed:
-                raise EncryptionError(
-                    f"{self._name} fails its CRC-32: the password may be wrong, or the "
-                    "data damaged"
-                )
-            raise CorruptionError(f"{self._name}: part {number} fails its CRC-32")
+        self._check_part(location)
         # Before the close, which may raise: this part is read, and never opened again.
         self._index += 1
         self._close_part()
+
+    def _check_part(self, location: _Location) -> None:
+        if self._crc == location.crc:
+            return
+        failed = StreamChecksumError(
+            f"{self._name}: part {self._index + 1} fails its CRC-32"
+        )
+        if self._unconfirmed:
+            raise EncryptionError(
+                f"{self._name} fails its CRC-32: the password may be wrong, or the "
+                "data damaged"
+            ) from failed
+        raise failed
 
     def _close_part(self) -> None:
         if self._part is not None:

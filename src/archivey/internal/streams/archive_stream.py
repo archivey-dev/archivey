@@ -39,6 +39,7 @@ from archivey.exceptions import (
 )
 from archivey.internal.caller_stop import (
     CallerStop,
+    archivey_error_in,
     lost_bytes_on_interrupt,
 )
 from archivey.internal.diagnostic_contexts import StreamRewindContext
@@ -2665,8 +2666,9 @@ def _translation(
         # stamped even when it is an ``ArchiveyError`` (the reader's boundary checks
         # the mark first too, ``base_reader``).
         return None
-    if isinstance(e, ArchiveyError):
-        stamp(e)
+    typed = archivey_error_in(e)
+    if typed is not None:
+        stamp(typed)
         return None
     if isinstance(e, OverReadError):
         # A stream broke the read contract: a bug in the code behind it (a plugin's

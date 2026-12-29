@@ -12,6 +12,7 @@ import random
 import shutil
 import struct
 import subprocess
+import zlib
 from collections.abc import Callable, Generator
 from pathlib import Path
 from typing import IO, Any
@@ -2425,8 +2426,6 @@ def test_a_zisofs_member_cut_by_the_image_end_is_truncated(
 def test_a_zisofs_block_that_inflates_past_the_block_size_is_corruption() -> None:
     """The decoded length is capped one byte past the block, so an over-long block
     raises rather than being cut to fit."""
-    import zlib
-
     good = _zisofs(bytes(range(256)) * 128)  # one full 32 KiB block
     header, pointers = good[:16], good[16:24]
     packed = zlib.compress(bytes(range(256)) * 128 + b"!")
@@ -3244,3 +3243,26 @@ def test_an_iso_takes_the_joliet_name_before_a_guess() -> None:
         with open_archive(io.BytesIO(data), config=config) as reader:
             listed.append({(m.name, m.name_encoding) for m in reader.members()})
     assert listed[0] == listed[1]
+
+
+@pytest.mark.parametrize("size", [1000, 32_768, 65_536, 1 << 20])
+def test_a_bad_zisofs_block_gives_the_blocks_before_it_for_every_read_size(
+    size: int,
+) -> None:
+    """Each block has a checksum of its own, so a bad one says nothing about the
+    blocks before it."""
+    plain = random.Random(5).randbytes(3 * 32_768)
+    second = zlib.compress(plain[32_768:65_536])
+
+    def mangle(chunk: bytes) -> bytes:
+        return chunk[:-1] + bytes([chunk[-1] ^ 1]) if chunk == second else chunk
+
+    got = b""
+    with (
+        open_archive(io.BytesIO(_zisofs_image(plain, mangle=mangle))) as ar,
+        ar.open("zzz") as stream,
+        pytest.raises(CorruptionError, match="zisofs block 1"),
+    ):
+        while piece := stream.read(size):
+            got += piece
+    assert got == plain[:32_768]

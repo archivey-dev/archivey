@@ -79,7 +79,7 @@ from archivey.internal.backends.zip.detect import (
     ZIP_LONE_PART_MSG,
     is_zip_split_segment_name,
 )
-from archivey.internal.caller_stop import public_boundary
+from archivey.internal.caller_stop import archivey_error_in, public_boundary
 from archivey.internal.config import stream_config_from_archivey
 from archivey.internal.config_copy import config_with_callbacks
 from archivey.internal.detection import (
@@ -1749,10 +1749,11 @@ def _open_resolved(
     except BaseException as exc:
         if reader is not None:
             reader.close()
-        if isinstance(exc, ArchiveyError) and reader is None and detected is None:
-            _name_script_archive(exc, archive_source, resolved_format)
-        if isinstance(exc, ArchiveyError) and (
-            reader is None or isinstance(exc, SourceChangedError)
+        typed = archivey_error_in(exc)
+        if typed is not None and reader is None and detected is None:
+            _name_script_archive(typed, archive_source, resolved_format)
+        if typed is not None and (
+            reader is None or isinstance(typed, SourceChangedError)
         ):
             # A backend that reads its first headers while it is built (7z, RAR,
             # ZIP) raises before the reader that stamps its errors exists, and the
@@ -1761,7 +1762,7 @@ def _open_resolved(
             # filename chose that format, as every later error does. An error from
             # the built reader's own check is the reader's to stamp.
             stamp_error_context(
-                exc,
+                typed,
                 archive_format=resolved_format,
                 archive_name=archive_name,
                 provenance=provenance,

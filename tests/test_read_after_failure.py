@@ -24,6 +24,7 @@ import zipfile
 import zlib
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
+from pathlib import Path
 from types import FrameType, ModuleType
 from typing import Any, BinaryIO, cast
 
@@ -34,6 +35,7 @@ from archivey import ArchiveyConfig, ArchiveyUsageError, open_archive, open_stre
 from archivey.exceptions import (
     ArchiveyError,
     CorruptionError,
+    SourceChangedError,
     StreamChecksumError,
     TruncatedError,
 )
@@ -63,7 +65,7 @@ from archivey.internal.streams.codecs.framed_decoder import FramedDecoder
 from archivey.internal.streams.codecs.xz_decoder import XzDecoder
 from archivey.internal.streams.decompressor_stream import DecodeOut, DecompressorStream
 from archivey.internal.streams.streamtools import binaryio, kept, slice as slice_stream
-from tests.conftest import requires
+from tests.conftest import requires, requires_for
 from tests.streams_util import (
     FailsAfter,
     NonSeekableBytesIO,
@@ -493,6 +495,7 @@ def test_a_pipe_whose_read_raised_a_verdict_raises_it_again() -> None:
             raise TruncatedError("the archive ends here")
 
     source = ArchiveSource.for_stream(_Cut())  # type: ignore[arg-type]
+    source.reads_archiveys_own()
     for _ in range(2):
         with pytest.raises(TruncatedError, match="the archive ends here"):
             source.read(10)
@@ -2644,6 +2647,289 @@ def test_an_interrupt_while_a_member_opens_closes_what_the_open_made(
     assert not left_open, left_open
 
 
+class _RaisesOnce(io.BytesIO):
+    """A caller's own source that raises ``error`` once, ``skip`` reads after it is set."""
+
+    def __init__(self, data: bytes) -> None:
+        super().__init__(data)
+        self.error: Exception | None = None
+        self.skip = 0
+
+    def _check(self) -> None:
+        if self.error is None:
+            return
+        if self.skip:
+            self.skip -= 1
+            return
+        error, self.error = self.error, None
+        raise error
+
+    def read(self, n: int | None = -1, /) -> bytes:
+        self._check()
+        return super().read(n)
+
+    def readinto(self, buffer: Any, /) -> int:
+        self._check()
+        return super().readinto(buffer)
+
+
+def _one_member_archive(kind: str) -> bytes:
+    data = random.Random(91).randbytes(150_000).hex().encode()
+    out = io.BytesIO()
+    if kind.startswith("zip"):
+        method = {"zip-stored": 0, "zip-deflate": 8, "zip-bzip2": 12, "zip-lzma": 14}
+        with zipfile.ZipFile(out, "w", method[kind]) as archive:
+            archive.writestr("a.bin", data)
+    else:
+        mode = cast(Any, "w:" + kind.removeprefix("tar").removeprefix("."))
+        with tarfile.open(fileobj=out, mode=mode) as tar:
+            info = tarfile.TarInfo("a.bin")
+            info.size = len(data)
+            tar.addfile(info, io.BytesIO(data))
+    return out.getvalue()
+
+
+_FIXTURES = Path(__file__).parent / "fixtures"
+_ONE_TIME_CASES = [
+    "zip-stored",
+    "zip-deflate",
+    "zip-bzip2",
+    "zip-lzma",
+    "tar",
+    "tar.gz",
+    "tar.bz2",
+    "tar.xz",
+    pytest.param("external/zoo_210/multiblock.zoo", id="zoo"),
+]
+
+
+@requires_for("archivey_legacy_formats", "zoo")
+@pytest.mark.parametrize("level", ["off", "before_damage", "all"])
+@pytest.mark.parametrize("size", [1000, 1 << 20])
+@pytest.mark.parametrize("case", _ONE_TIME_CASES)
+@pytest.mark.parametrize(
+    "error_type", [CorruptionError, StreamChecksumError, TruncatedError]
+)
+def test_a_corruption_error_of_the_callers_source_is_raised_once(
+    error_type: type[CorruptionError], case: str, size: int, level: Any
+) -> None:
+    """A caller's own object may raise any type. A ``CorruptionError`` from it says
+    nothing about the member, so the next read goes on, as after an ``OSError``."""
+    path = _FIXTURES / case
+    raw = path.read_bytes() if path.is_file() else _one_member_archive(case)
+    config = ArchiveyConfig(recover_partial_data=level, use_rapidgzip="off")
+    fired = 0
+    for skip in range(3):
+        source = _RaisesOnce(raw)
+        with open_archive(source, config=config) as archive:
+            member = max(archive.members(), key=lambda m: m.size or 0)
+            data = archive.read(member)
+            with archive.open(member) as stream:
+                error = error_type("the caller's object")
+                source.error, source.skip = error, skip
+                got, raised = b"", []
+                while len(raised) < 3:
+                    try:
+                        piece = stream.read(size)
+                    except CorruptionError as exc:
+                        raised.append(exc)
+                        assert stream.tell() == len(got)
+                        continue
+                    if not piece:
+                        break
+                    got += piece
+                if source.error is None:
+                    fired += 1
+                    assert raised == [error]
+                assert got == data
+    assert fired
+
+
+@pytest.mark.parametrize("kind", ["zip-stored", "tar", "tar.gz"])
+@pytest.mark.parametrize("error_type", [CorruptionError, StreamChecksumError])
+def test_a_listing_starts_over_after_the_callers_source_raised_once(
+    error_type: type[CorruptionError], kind: str
+) -> None:
+    """The error ends that call, as an ``OSError`` does, and is not kept as damage."""
+    source = _RaisesOnce(_one_member_archive(kind))
+    with open_archive(source) as archive:
+        source.error = error = error_type("the caller's object")
+        with pytest.raises(error_type) as raised:
+            archive.members_report()
+        assert raised.value is error
+        report = archive.members_report()
+        assert [m.name for m in report.members] == ["a.bin"]
+        assert report.error is None
+
+
+def test_detection_raises_what_the_callers_source_raised() -> None:
+    """At any read, and not taken by a probe for data that does not match."""
+    raw = _one_member_archive("tar.gz")
+    for skip in range(20):
+        source = _RaisesOnce(raw)
+        source.error = error = CorruptionError("the caller's object")
+        source.skip = skip
+        try:
+            archivey.detect_format(source)
+        except CorruptionError as raised:
+            assert raised is error
+        else:
+            break
+    assert skip
+    assert source.error is error
+
+
+class _RaisesAtCall(io.BytesIO):
+    """A caller's own source, ``error`` raised once by call number ``at`` of any of its
+    methods that detection uses."""
+
+    def __init__(self, data: bytes, at: int, *, seekable: bool) -> None:
+        super().__init__(data)
+        self.error = CorruptionError("the caller's object")
+        self._at = at
+        self._seekable = seekable
+        self.fired: str | None = None
+
+    def _call(self, name: str) -> None:
+        self._at -= 1
+        if self._at == -1:
+            self.fired = name
+            raise self.error
+
+    def seekable(self) -> bool:
+        return self._seekable
+
+    def read(self, n: int | None = -1, /) -> bytes:
+        self._call("read")
+        return super().read(n)
+
+    def read1(self, n: int | None = -1, /) -> bytes:
+        self._call("read")
+        return super().read1(-1 if n is None else n)
+
+    def readinto(self, buffer: Any, /) -> int:
+        self._call("read")
+        return super().readinto(buffer)
+
+    def seek(self, offset: int, whence: int = io.SEEK_SET, /) -> int:
+        if not self._seekable:
+            raise io.UnsupportedOperation("seek")
+        self._call("seek")
+        return super().seek(offset, whence)
+
+    def tell(self, /) -> int:
+        if not self._seekable:
+            raise io.UnsupportedOperation("tell")
+        self._call("tell")
+        return super().tell()
+
+
+def _tar_gz_with_a_long_comment() -> bytes:
+    """Its compressed data starts past the bytes detection reads first."""
+    raw = gzip.compress(gzip.decompress(_one_member_archive("tar.gz")))
+    assert raw[3] == 0
+    return raw[:3] + b"\x10" + raw[4:10] + b"c" * 5000 + b"\0" + raw[10:]
+
+
+@pytest.mark.parametrize("seekable", [False, True], ids=["pipe", "seekable"])
+@pytest.mark.parametrize("kind", ["tar.gz", "tar.gz-comment", "tar.xz", "zip-deflate"])
+def test_detection_raises_the_callers_error_at_every_call(
+    kind: str, seekable: bool
+) -> None:
+    """Whichever call of the source raises it: a read for what a pipe has, a ``tell()``
+    or a ``seek()`` too."""
+    raw = (
+        _tar_gz_with_a_long_comment()
+        if kind == "tar.gz-comment"
+        else _one_member_archive(kind)
+    )
+    fired = set()
+    for at in range(200):
+        source = _RaisesAtCall(raw, at, seekable=seekable)
+        try:
+            archivey.detect_format(source)
+        except CorruptionError as raised:
+            assert raised is source.error, (at, source.fired)
+        else:
+            assert source.fired is None, (at, source.fired)
+            break
+        fired.add(source.fired)
+    else:
+        pytest.fail("detection never got through")
+    assert fired == ({"read", "seek", "tell"} if seekable else {"read"})
+
+
+def test_an_extraction_reports_what_the_callers_source_raised(tmp_path: Path) -> None:
+    source = _RaisesOnce(_one_member_archive("zip-deflate"))
+    with open_archive(source) as archive:
+        archive.members()
+        source.error, source.skip = CorruptionError("the caller's object"), 1
+        error = source.error
+        (result,) = archive.extract_all(tmp_path, on_problem="continue").results
+        assert result.error is error
+
+        source.error = error = CorruptionError("the caller's object")
+        with pytest.raises(CorruptionError) as raised:
+            archive.extract_all(tmp_path)
+        assert raised.value is error
+
+
+class _Wrapper(io.RawIOBase):
+    """A caller's own object around a member stream of another archive."""
+
+    def __init__(self, stream: BinaryIO) -> None:
+        super().__init__()
+        self._stream = stream
+
+    def readable(self) -> bool:
+        return True
+
+    def seekable(self) -> bool:
+        return True
+
+    def seek(self, offset: int, whence: int = 0, /) -> int:
+        return self._stream.seek(offset, whence)
+
+    def readinto(self, buffer: Any, /) -> int:
+        data = self._stream.read(len(buffer))
+        buffer[: len(data)] = data
+        return len(data)
+
+
+@pytest.mark.parametrize(
+    "wrap", [_Wrapper, lambda stream: io.BufferedReader(stream)], ids=["own", "io"]
+)
+def test_damage_under_a_callers_wrapper_is_still_damage(
+    wrap: Callable[[Any], BinaryIO],
+) -> None:
+    """archivey raised that error itself, further down, so the listing ends on it: it
+    gives the members before the damage, each time."""
+    members = [random.Random(n).randbytes(200_000).hex().encode() for n in range(6)]
+    inner = io.BytesIO()
+    with tarfile.open(fileobj=inner, mode="w") as tar:
+        for n, data in enumerate(members):
+            info = tarfile.TarInfo(str(n))
+            info.size = len(data)
+            tar.addfile(info, io.BytesIO(data))
+    out = io.BytesIO()
+    with zipfile.ZipFile(out, "w", zipfile.ZIP_BZIP2) as archive:
+        archive.writestr("a.tar", inner.getvalue())
+    raw = bytearray(out.getvalue())
+    raw[len(raw) // 2 : len(raw) // 2 + 40] = b"\xff" * 40
+
+    with (
+        open_archive(io.BytesIO(raw), seekable_members=True) as outer,
+        outer.open("a.tar") as stream,
+        open_archive(wrap(stream)) as archive,
+    ):
+        for _ in range(2):
+            report = archive.members_report()
+            assert isinstance(report.error, CorruptionError)
+            assert "bzip2" in str(report.error)
+            assert 1 <= len(report.members) < len(members)
+        assert not archive.verify_all().ok
+
+
 def _landed_on(e: BaseException, module: ModuleType) -> str:
     """The text of the line of ``module`` that the interrupt ``e`` landed on."""
     path, text = module.__file__, ""
@@ -3091,3 +3377,79 @@ def test_an_interrupt_as_a_listing_claim_is_given_back_wakes_a_waiting_thread() 
             break
     assert wrong or line > 4, "the claim was never given back under the tracer"
     assert not wrong, wrong
+
+
+def _three_member_zip(size: int = 50_000) -> bytes:
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w") as zf:
+        for name in ("a", "b", "c"):
+            zf.writestr(name, random.Random(name).randbytes(size))
+    return buf.getvalue()
+
+
+@pytest.mark.parametrize("kind", ["remote object", "volume"])
+def test_what_archivey_says_about_its_own_source_is_not_a_failed_read(
+    kind: str, tmp_path: Path
+) -> None:
+    """A remote object that changed and a volume that got shorter: archivey finds both
+    itself, below the source's reads. They keep the member's name, and
+    ``verify_all()`` reports them instead of ending, unlike an error of the caller's
+    own file object."""
+    # Larger than a file object's buffer, 128 KiB on Python 3.15, so that the read
+    # after the change goes to the file. The cut is inside "b".
+    data, cut = _three_member_zip(400_000), 450_000
+    config = ArchiveyConfig(max_read_through=0)
+    source: Any
+    if kind == "volume":
+        half = len(data) // 2
+        source = [tmp_path / "x.zip.001", tmp_path / "x.zip.002"]
+        source[0].write_bytes(data[:half])
+        source[1].write_bytes(data[half:])
+
+        def change() -> None:
+            source[0].write_bytes(data[:cut])
+
+        expected: type[ArchiveyError] = TruncatedError
+    else:
+        fsspec = pytest.importorskip("fsspec")
+        fs = fsspec.filesystem("memory")
+        fs.pipe("/own-error/x.zip", data)
+        source = fsspec.open("memory://own-error/x.zip")
+
+        def change() -> None:
+            fs.pipe("/own-error/x.zip", data[:cut])
+
+        expected = SourceChangedError
+    with open_archive(source, config=config) as ar:
+        assert len(ar.members()) == 3
+        change()
+        with pytest.raises(expected) as caught:
+            ar.read("b")
+        assert caught.value.member_name == "b"
+        assert not ar.verify_all().ok
+
+
+def test_an_error_of_the_callers_source_names_the_member() -> None:
+    """The caller gets its own error back, with the archive's format and the member
+    written on it, whichever of the member's reads failed."""
+    data = _three_member_zip()
+
+    class _Source(io.BytesIO):
+        fail_at: int | None = None
+
+        def read(self, size: int | None = -1, /) -> bytes:
+            if self.fail_at is not None and self.tell() + (size or 0) > self.fail_at:
+                raise raised
+            return super().read(size)
+
+    for fail_at in (data.index(b"PK\x03\x04", 1), data.index(b"PK\x03\x04", 1) + 5000):
+        raised = CorruptionError("the caller's")
+        source = _Source(data)
+        with open_archive(source) as ar:
+            ar.members()
+            source.fail_at = fail_at
+            with pytest.raises(CorruptionError) as caught:
+                ar.read("b")
+        assert caught.value is raised
+        assert raised.member_name == "b"
+        assert raised.source_format == archivey.ArchiveFormat.ZIP

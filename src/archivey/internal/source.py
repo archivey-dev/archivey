@@ -91,7 +91,11 @@ from typing import TYPE_CHECKING, BinaryIO, Protocol, cast
 
 from archivey.exceptions import ArchiveyError, ArchiveyUsageError, TruncatedError
 from archivey.internal.arg_checks import raise_if_text_stream
-from archivey.internal.caller_stop import raise_recarried
+from archivey.internal.caller_stop import (
+    is_archiveys_own,
+    raise_as_source_failure,
+    raise_recarried,
+)
 from archivey.internal.overrides import override
 from archivey.internal.read_progress import LocalPartsReporter, SourceReadReporter
 
@@ -479,6 +483,9 @@ class ArchiveSource(ReadOnlyIOStream):
     _reporter: SourceReadReporter | None = None
     _owned_beneath: BinaryIO | None = None
     _fsspec_decompressed: FsspecDecompressed | None = None
+    # Whether the stream is archivey's own, so that an ``ArchiveyError`` from it is a
+    # verdict on the data (:meth:`_is_verdict`).
+    _archiveys_own = False
     # The size ``on_source_read`` reports for a source read as a pipe
     # (:meth:`read_as_pipe`): it has no length to clamp to and no size hint, which
     # detection would read, yet the file it reads has a size worth showing.
@@ -1348,10 +1355,11 @@ class ArchiveSource(ReadOnlyIOStream):
         It is marked first (:func:`~.streams.callers_source.from_source_read`), so the
         error boundaries raise it as itself. That includes what the source raises for a
         seek to an offset read from the archive, which the readers guard. Two kinds are
-        not marked, because the readers may translate them: an ``ArchiveyError``, which
-        is the verdict of an archivey stream under this one, and
-        ``io.UnsupportedOperation``, which becomes
-        ``StreamNotSeekableError``."""
+        not marked, because the readers may translate them: an ``ArchiveyError`` that is
+        a verdict on the data (:meth:`_is_verdict`), and ``io.UnsupportedOperation``,
+        which becomes ``StreamNotSeekableError``. Any other ``ArchiveyError`` is raised
+        as a :class:`~.caller_stop.SourceFailure`, an ``OSError``, until it reaches the
+        caller."""
         try:
             raise_if_source_ended_early(exc)
         except TruncatedError as ended:
@@ -1360,8 +1368,24 @@ class ArchiveSource(ReadOnlyIOStream):
         self._resync(exc)
         if isinstance(exc, Exception):
             raise_recarried(exc)
-            if not isinstance(exc, (ArchiveyError, io.UnsupportedOperation)):
+            if self._is_verdict(exc):
+                return
+            raise_as_source_failure(exc)
+            if not isinstance(exc, io.UnsupportedOperation):
                 mark_source_read(exc)
+
+    def reads_archiveys_own(self) -> None:
+        """Say that the stream under this source is archivey's own, not the caller's: an
+        ``ArchiveyError`` from it is a verdict on the data."""
+        self._archiveys_own = True
+
+    def _is_verdict(self, exc: BaseException) -> bool:
+        """Whether ``exc``, from a read or seek of the source, says that the data is
+        damaged: an ``ArchiveyError`` that archivey's own code raised below this source,
+        in a stream of its own or under the caller's wrapper around one."""
+        return isinstance(exc, ArchiveyError) and (
+            self._archiveys_own or is_archiveys_own(exc)
+        )
 
     def _resync(self, exc: BaseException) -> None:
         """After a read that raised ``exc``, have the next read put a seekable source
@@ -1409,7 +1433,7 @@ class ArchiveSource(ReadOnlyIOStream):
             or isinstance(read, ArchiveStreamImpl)
         ):
             return
-        if isinstance(exc, ArchiveyError):
+        if self._is_verdict(exc):
             self._refusal = KeptError.of(exc)
             return
         refusal = ArchiveyUsageError(

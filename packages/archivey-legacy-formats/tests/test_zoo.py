@@ -23,9 +23,11 @@ from archivey.detection import DetectionConfidence
 from archivey.diagnostics import DiagnosticCode, DiagnosticPolicy
 from archivey.exceptions import (
     ArchiveyError,
+    ArchiveyUsageError,
     CorruptionError,
     DiagnosticRaisedError,
     ResourceLimitError,
+    StreamChecksumError,
     StreamNotSeekableError,
     TruncatedError,
     UnsupportedFeatureError,
@@ -599,6 +601,73 @@ def test_data_crc_mismatch_and_size_errors() -> None:
         pytest.raises(TruncatedError),
     ):
         reader.read("a.txt")
+
+
+@pytest.mark.parametrize(
+    ("end", "error"), [([], TruncatedError), ([400, 257], CorruptionError)]
+)
+def test_damaged_lzw_gives_the_same_bytes_for_every_read_size(
+    end: list[int], error: type[CorruptionError]
+) -> None:
+    codes = [256, *b"ABCDE", *end]
+    bits = sum(code << (9 * at) for at, code in enumerate(codes))
+    packed = bits.to_bytes((9 * len(codes) + 7) // 8, "little")
+    raw = build_zoo([Entry(name=b"cut.txt", data=packed, method=1, org_size=10)])
+    for size in (1, 3, 10):
+        got = b""
+        with (
+            archivey.open_archive(io.BytesIO(raw)) as reader,
+            reader.open("cut.txt") as stream,
+        ):
+            with pytest.raises(error):
+                while chunk := stream.read(size):
+                    got += chunk
+            with pytest.raises(error):
+                stream.read(1)
+        assert got == b"ABCDE"
+
+
+@pytest.mark.parametrize("error_type", [CorruptionError, StreamChecksumError])
+def test_lzw_raises_the_error_of_the_stream_it_reads(
+    error_type: type[CorruptionError],
+) -> None:
+    """Damage of the archive that a Zoo archive is stored in: the error is not taken for
+    damage of the LZW data, and keeps what it says."""
+    from archivey_legacy_formats.zoo_lzw_decoder import ZooLzwStream
+
+    error = error_type("outer", member_name="outer.zoo")
+
+    class Fails(io.BytesIO):
+        def read(self, n: int | None = -1, /) -> bytes:
+            data = super().read(n)
+            if not data:
+                raise error
+            return data
+
+    codes = [256, *b"ABCDE", *b"ABC"]  # 9 bits each, so whole bytes: 72 bits
+    packed = sum(code << 9 * i for i, code in enumerate(codes)).to_bytes(11, "little")
+    stream = ZooLzwStream(Fails(packed[:9]), 100)
+    got = stream.read(100)
+    assert b"ABCDEABC".startswith(got)
+    assert got
+    for _ in range(2):
+        with pytest.raises(error_type) as raised:
+            stream.read(100)
+        assert raised.value is error
+
+
+def test_an_interrupted_lzw_read_is_not_gone_on_with() -> None:
+    from archivey_legacy_formats.zoo_lzw_decoder import ZooLzwStream
+
+    class Interrupted(io.BytesIO):
+        def read(self, n: int | None = -1, /) -> bytes:
+            raise KeyboardInterrupt
+
+    stream = ZooLzwStream(Interrupted(), 10)
+    with pytest.raises(KeyboardInterrupt):
+        stream.read(5)
+    with pytest.raises(ArchiveyUsageError, match="open the member again"):
+        stream.read(5)
 
 
 def test_hostile_lzw_streams() -> None:

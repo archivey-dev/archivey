@@ -32,6 +32,10 @@ from archivey.internal import base_reader
 from archivey.internal.backends.sevenzip import reader as sevenzip_reader
 from archivey.internal.backends.zip import reader as zip_reader
 from archivey.internal.streams import decode_ahead
+from archivey.internal.streams.callers_source import (
+    mark_source_callback,
+    mark_source_read,
+)
 from archivey.internal.streams.codecs import lzma2_restarts, rapidgzip_select
 from archivey.internal.streams.decode_ahead import (
     AheadFailed,
@@ -462,25 +466,21 @@ def test_a_function_selector_that_raises_ends_the_pass(
 
 
 @pytest.mark.parametrize("seed", range(12))
-def test_damage_gives_the_same_errors(archive: bytes, seed: int) -> None:
-    """The bytes given before an error may differ, by less than a decoder call's."""
+@pytest.mark.parametrize("level", ["before_damage", "all"])
+@pytest.mark.parametrize("read_size", [10_000, 3 * _MIB])
+def test_damage_gives_the_same_bytes_and_errors(
+    archive: bytes, seed: int, read_size: int, level: Any
+) -> None:
     rng = random.Random(seed)
     damaged = bytearray(archive)
     for _ in range(3):
         damaged[rng.randrange(100, len(archive) - 2000)] ^= 1 << rng.randrange(8)
     data = bytes(damaged)
 
-    serial = _pass(data, ArchiveyConfig(), read_size=10_000)
-    ahead = _pass(data, _THREADED, read_size=10_000)
-
-    assert [(name, error) for name, _, error in ahead] == [
-        (name, error) for name, _, error in serial
-    ]
-    for (_, a, error), (_, b, _) in zip(ahead, serial, strict=True):
-        if error is None:
-            assert a == b
-        else:
-            assert a.startswith(b) or b.startswith(a)
+    threaded = ArchiveyConfig(decode_threads=3, recover_partial_data=level)
+    ahead = _pass(data, threaded, read_size=read_size)
+    alone = ArchiveyConfig(recover_partial_data=level)
+    assert ahead == _pass(data, alone, read_size=read_size)
 
 
 def test_extract_all_and_verify_all_use_it(
@@ -537,6 +537,27 @@ def test_a_callback_that_raises_stops_the_read(archive: bytes) -> None:
         for _, stream in reader.stream_members():
             if stream is not None:
                 stream.read()
+
+
+def test_a_callback_s_damage_error_stops_the_read_at_once(archive: bytes) -> None:
+    """It is the caller's stop whatever its type, not damage in the data: no read
+    returns the bytes before it."""
+    fails = False
+
+    def on_source_read(*args: object) -> None:
+        if fails:
+            raise CorruptionError("the caller's own")
+
+    with (
+        open_archive(
+            io.BytesIO(archive), config=_THREADED, on_source_read=on_source_read
+        ) as reader,
+        pytest.raises(CorruptionError, match="the caller's own"),
+    ):
+        for member, stream in reader.stream_members():
+            if stream is not None:
+                assert len(stream.read(1 << 30)) == member.size
+                fails = True
 
 
 def test_leaving_a_pass_early_stops_the_threads(archive: bytes) -> None:
@@ -1031,6 +1052,30 @@ def test_a_read_that_raises_keeps_the_bytes_before_it() -> None:
         with pytest.raises(OSError, match="damaged"):
             stream.read(400_000)
     assert stream.read(340_000) == (data * 2)[:340_000]
+    stream.close()
+    ahead.close()
+
+
+@pytest.mark.parametrize("mark", [mark_source_callback, mark_source_read])
+def test_a_marked_error_of_the_caller_is_not_taken_for_damage(
+    mark: Callable[[BaseException], None],
+) -> None:
+    data = _content("x", 300_000)
+    error = CorruptionError("the caller's own")
+    mark(error)
+
+    class Raises(_Forward):
+        def read(self, n: int | None = -1, /) -> bytes:
+            if self.tell() >= len(data):
+                raise error
+            return super().read(n)
+
+    ahead = DecodeAhead([_unit(0, data)], 2)
+    stream = AheadStream(ahead, [0, 1], Raises(data))
+    for _ in range(2):
+        with pytest.raises(CorruptionError, match="the caller's own"):
+            stream.read(400_000)
+    assert stream.read(len(data)) == data
     stream.close()
     ahead.close()
 

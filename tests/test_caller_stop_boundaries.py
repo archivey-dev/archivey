@@ -10,6 +10,7 @@ would take for archive damage if it ever saw the stop as itself.
 from __future__ import annotations
 
 import contextlib
+import copy
 import gzip
 import io
 import random
@@ -33,7 +34,8 @@ from archivey import (
     open_archive,
     open_stream,
 )
-from archivey.internal.caller_stop import CallerStop
+from archivey.internal.caller_stop import CallerStop, SourceFailure, public_boundary
+from archivey.internal.extraction import ExtractionCoordinator
 from archivey.internal.overrides import override
 from archivey.internal.streams.decompressor_stream import StreamChecksumError
 from archivey.types import SourceProgress
@@ -644,7 +646,8 @@ def test_the_source_carries_again_a_stop_its_caller_object_lets_pass(
 ) -> None:
     """Each read and seek of the source carries a marked exception from the caller's
     object in a new ``CallerStop``, so the reader above it does not take it for
-    damage (one row per guarded method); an unmarked one passes as itself."""
+    damage (one row per guarded method). Any other ``ArchiveyError`` goes in a
+    ``SourceFailure``, unless archivey raised it."""
     from archivey.internal.source import ArchiveSource
     from archivey.internal.streams.callers_source import mark_diagnostic_delivery
 
@@ -661,9 +664,31 @@ def test_the_source_carries_again_a_stop_its_caller_object_lets_pass(
     source = ArchiveSource.for_stream(
         cast("BinaryIO", _RaisingSource(plain, seekable=seekable))
     )
+    with pytest.raises(SourceFailure) as failed:
+        call(source)
+    assert failed.value.error is plain
+
+    # An error that archivey raised, let pass by the caller's object, is a verdict.
+    @public_boundary
+    def archivey_raises() -> None:
+        raise plain
+
+    with pytest.raises(_CallerStop):
+        archivey_raises()
+    source = ArchiveSource.for_stream(
+        cast("BinaryIO", _RaisingSource(plain, seekable=seekable))
+    )
     with pytest.raises(_CallerStop) as raised:
         call(source)
     assert raised.value is plain
+
+
+def test_a_source_failure_copies_with_what_it_carries() -> None:
+    """A decoder that keeps the error raises a copy of it later (``KeptError``)."""
+    error = _CallerStop("source damage")
+    again = copy.copy(SourceFailure(error))
+    assert again.error is error
+    assert str(again) == "source damage"
 
 
 # Under PyPy the source fills a buffer with the caller's ``read``, never its
@@ -969,3 +994,130 @@ def test_a_key_error_stop_reaches_items_view_membership_as_itself() -> None:
     assert caught.value is stop
     plain = ArchiveyFileSystem(fo=io.BytesIO(_tar())).get_mapper()
     assert ("missing.bin", b"x") not in plain.items()
+
+
+class _FailsToClose(io.BytesIO):
+    """A caller's source that raises ``error`` for each read once it is set."""
+
+    error: Exception | None = None
+
+    @override
+    def read(self, size: int | None = -1, /) -> bytes:
+        if self.error is not None:
+            raise self.error
+        return super().read(size)
+
+
+def _reads_while_it_closes(reader: ArchiveReader, monkeypatch: Any) -> None:
+    """Have the backend's close read the source, as a decoder that winds down can."""
+    inner = cast("Any", reader)
+    close = inner._close_archive
+
+    def reads_then_closes() -> None:
+        try:
+            inner._source.seek(0)
+            inner._source.read(1)
+        finally:
+            close()
+
+    monkeypatch.setattr(inner, "_close_archive", reads_then_closes)
+
+
+def test_a_source_error_in_a_group_is_the_callers_own(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Two failures of one ``close()``, a member stream's and the source's: the group
+    holds the error the caller's source raised, so ``except* CorruptionError`` finds
+    it, and the other failure as it was."""
+    source = _FailsToClose(_zip())
+    reader = open_archive(source)
+    stream_failure = OSError("the member stream did not close")
+
+    inner = cast("Any", reader)
+    monkeypatch.setattr(inner, "_finish_stream_shutdown_step", lambda: stream_failure)
+    _reads_while_it_closes(reader, monkeypatch)
+    source.error = CorruptionError("the caller's")
+    with pytest.raises(ExceptionGroup) as caught:
+        reader.close()
+    assert list(caught.value.exceptions) == [stream_failure, source.error]
+    assert caught.value.exceptions[1] is source.error
+
+
+def test_no_carrier_is_left_where_the_caller_can_look() -> None:
+    """In a nested group, as a cause and as a context, with the rest kept as it was."""
+    error, plain = CorruptionError("the caller's"), OSError("plain")
+    inner = ExceptionGroup("inner", [SourceFailure(error), plain])
+    inner.add_note("a note")
+    group = ExceptionGroup("outer", [inner, KeyError("k")])
+    group.__cause__ = SourceFailure(error)
+    failed = ValueError("closed")
+    failed.__context__ = group
+
+    @public_boundary
+    def call(exc: Exception) -> None:
+        raise exc
+
+    with pytest.raises(ValueError, match="closed") as raised:
+        call(failed)
+    assert raised.value is failed
+    assert not failed.__suppress_context__
+    shown = cast("ExceptionGroup[Exception]", failed.__context__)
+    assert shown.message == "outer"
+    assert shown.__cause__ is error
+    nested = cast("ExceptionGroup[Exception]", shown.exceptions[0])
+    assert nested.exceptions == (error, plain)
+    assert nested.__notes__ == ["a note"]
+    assert shown.exceptions[1] is group.exceptions[1]
+
+
+def test_no_carrier_is_in_the_errors_of_an_extraction_report(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The report hands its errors to the caller as values, which no boundary sees."""
+    error, failed = CorruptionError("the caller's"), CorruptionError("failed")
+
+    def fails(*_args: Any, **_kwargs: Any) -> None:
+        raise failed from SourceFailure(error)
+
+    monkeypatch.setattr(ExtractionCoordinator, "_copy_to_fileobj", fails)
+    with open_archive(io.BytesIO(_tar())) as reader:
+        report = reader.extract_all(tmp_path, on_problem="continue")
+    assert report.results[0].error is failed
+    assert failed.__cause__ is error
+
+
+@pytest.mark.parametrize("how", ["error", "carried stop", "interrupt"])
+def test_an_error_raised_over_a_source_failure_shows_the_callers_own(how: str) -> None:
+    """Whatever leaves the outermost call, what it was raised over is shown as the
+    caller knows it."""
+    error = CorruptionError("the caller's")
+    raised: BaseException = KeyboardInterrupt() if how == "interrupt" else ValueError()
+
+    @public_boundary
+    def call() -> None:
+        try:
+            raise SourceFailure(error)
+        except SourceFailure:
+            try:
+                raise raised
+            except ValueError as stop:
+                if how == "carried stop":
+                    raise CallerStop(stop) from None
+                raise
+
+    with pytest.raises(type(raised)) as caught:
+        call()
+    assert caught.value is raised
+    assert raised.__context__ is error
+
+
+def test_a_group_with_no_carrier_is_raised_as_it_is() -> None:
+    group = ExceptionGroup("closing", [OSError("a"), OSError("b")])
+
+    @public_boundary
+    def call() -> None:
+        raise group
+
+    with pytest.raises(ExceptionGroup) as raised:
+        call()
+    assert raised.value is group

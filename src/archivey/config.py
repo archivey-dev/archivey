@@ -265,15 +265,18 @@ class PartialDataRecovery(Enum):
     gzip, zlib or deflate decoder copies its state before each step.
 
     A read that meets a failed checksum or size check (a CRC that does not match, a
-    member longer than its declared size) raises and returns none of its bytes."""
+    member longer than its declared size) raises and returns none of its bytes. So does
+    the read that takes a member's last byte when the checks cannot run, because the
+    stored data after that byte is damaged or missing."""
     ALL = "all"
-    """As ``BEFORE_DAMAGE``, and a read that meets a failed checksum or size check also
-    returns its bytes: the next read raises the check's error. Reading such a member to
-    its end then gives every byte the decoder produced, the bytes that fail the check
-    included. For a caller who keeps what it can of a damaged member and still wants
-    to hear that it failed. A caller that stops once it has the member's size, or
-    after one ``read()`` to the end, without reading again, never sees the error; keep
-    reading until a read returns ``b""`` or raises. :meth:`ArchiveReader.read
+    """As ``BEFORE_DAMAGE``, and a read that meets a failed checksum or size check, or
+    one that cannot run, also returns its bytes: the next read raises the error. Reading
+    such a member to its end then gives every byte the decoder produced, the bytes that
+    fail the check included. For a caller who keeps what it can of a damaged member and
+    still wants to hear that it failed. A caller that stops once it has the member's
+    size, or after one ``read()`` to the end, without reading again, never sees the
+    error; keep reading until a read returns ``b""`` or raises.
+    :meth:`ArchiveReader.read
     <archivey.ArchiveReader.read>` does, so it raises at every level."""
 
 

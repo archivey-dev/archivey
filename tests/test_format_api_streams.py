@@ -7,11 +7,18 @@ from __future__ import annotations
 import bz2
 import io
 import lzma
-from typing import Any
+from typing import Any, cast
 
 import pytest
 
-from archivey.exceptions import ArchiveyUsageError, PluginError, TruncatedError
+from archivey.exceptions import (
+    ArchiveyUsageError,
+    CorruptionError,
+    EncryptionError,
+    PluginError,
+    StreamChecksumError,
+    TruncatedError,
+)
 from archivey.formats import (
     ForwardStream,
     ReadStream,
@@ -24,6 +31,7 @@ from archivey.formats import (
 )
 from archivey.internal import format_adapter
 from archivey.internal.streams import helper_streams
+from archivey.internal.streams.helper_streams import DecoderStream
 from archivey.internal.streams.streamtools import binaryio
 from tests.streams_util import hold_views
 
@@ -396,6 +404,64 @@ def test_a_decoder_stream_s_data_that_ends_early_is_truncated() -> None:
     stream = decoder_stream(io.BytesIO(stored), lzma.LZMADecompressor())
     with pytest.raises(TruncatedError, match="ends inside"):
         stream.read()
+
+
+def test_a_decoder_stream_returns_the_bytes_before_damage_then_raises() -> None:
+    cut = lzma.compress(_PLAIN)[:-20]
+    for size in (1000, len(_PLAIN)):
+        stream = decoder_stream(io.BytesIO(cut), lzma.LZMADecompressor())
+        got = b""
+        with pytest.raises(TruncatedError):
+            while chunk := stream.read(size):
+                got += chunk
+        assert _PLAIN.startswith(got)
+        assert got
+        # The error stays, and a read of nothing does not raise it.
+        assert stream.read(0) == b""
+        with pytest.raises(TruncatedError):
+            stream.read(1)
+
+    # What the decompressor raises waits the same way, except a failed checksum.
+    stream = decoder_stream(_FourAtATime(b"aaaabbbb"), _Stored(CorruptionError("bad")))
+    assert stream.read(8) == b"aaaa"
+    with pytest.raises(CorruptionError):
+        stream.read(8)
+    # An ``EncryptionError`` for a password that may be wrong has it as the cause.
+    maybe_password = EncryptionError("password")
+    maybe_password.__cause__ = StreamChecksumError("sum")
+    for failed in (StreamChecksumError("sum"), maybe_password):
+        for returned in (False, True):
+            stream = decoder_stream(_FourAtATime(b"aaaabbbb"), _Stored(failed))
+            if returned:
+                cast(DecoderStream, stream).return_failed_chunks()
+                assert stream.read(8) == b"aaaa"
+            for _ in range(2):
+                with pytest.raises(type(failed)):
+                    stream.read(8)
+
+
+@pytest.mark.parametrize(
+    "wrap",
+    [
+        lambda stream: stream,
+        WrapperStream,
+        lambda stream: prefixed_stream(b"", stream),
+    ],
+    ids=["alone", "wrapper", "prefixed"],
+)
+def test_the_bytes_of_a_failed_check_come_through_archiveys_wrappers(wrap: Any) -> None:
+    """A plugin's ``decoder_stream()`` gives them at ``recover_partial_data=ALL``
+    however it is wrapped."""
+    for returned in (False, True):
+        checks = format_adapter._FailedChecks()
+        fails = _Stored(StreamChecksumError("sum"))
+        inner = decoder_stream(_FourAtATime(b"aaaabbbb"), fails)
+        stream = format_adapter._full_count(wrap(inner), checks)
+        if returned:
+            checks.return_failed()
+            assert stream.read(8) == b"aaaa"
+        with pytest.raises(StreamChecksumError):
+            stream.read(8)
 
 
 class _NoEndMark:
@@ -781,6 +847,33 @@ def test_a_prefixed_stream_makes_one_read_of_its_stream_per_read() -> None:
             raise AssertionError("read1 is the one read")
 
     assert prefixed_stream(b"", Buffered(b"xyz")).read(2) == b"xy"
+
+
+def test_a_prefixed_stream_reads_a_buffered_stream_that_has_no_read1() -> None:
+    class Source(io.BufferedIOBase):
+        def __init__(self, data: bytes) -> None:
+            self._data = io.BytesIO(data)
+
+        def read(self, n: int | None = -1, /) -> bytes:
+            return self._data.read(n)
+
+    assert prefixed_stream(b"ab", Source(b"cdef")).read() == b"abcdef"
+    stream = prefixed_stream(b"ab", Source(b"cdef"))
+    assert [stream.read(2) for _ in range(4)] == [b"ab", b"cd", b"ef", b""]
+
+
+def test_a_prefixed_stream_read_of_nothing_leaves_a_held_error() -> None:
+    class Failing(io.RawIOBase):
+        def read(self, n: int = -1, /) -> bytes:
+            raise OSError("no")
+
+    stream = prefixed_stream(b"abc", Failing())
+    with pytest.raises(OSError, match="no"):
+        stream.read()
+    assert stream.read(10) == b"abc"
+    assert stream.read(0) == b""
+    with pytest.raises(OSError, match="no"):
+        stream.read(1)
 
 
 def test_a_prefixed_stream_reads_a_forward_stream() -> None:

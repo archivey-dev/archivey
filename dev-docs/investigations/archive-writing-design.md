@@ -15,10 +15,10 @@ the `CompressionSpec` resolution matrix, the `add_members` conversion semantics,
 `add_file` naming argument are all decisions someone reached once. Treat it as a
 starting point for the writing phase's own exploration, not as a design to implement.
 This page is the home for the writing work until an OpenSpec change takes it over.
-Writing is not a 1.0 requirement (`VISION.md`). The planned scope is an `ArchiveWriter`
-ABC, ZIP and TAR writers (including compressed-tar output such as `w:zst`),
-`CompressionSpec`, and streaming conversion (`tar.gz` to `zip` and back) with bounded
-memory. §Before re-specifying below is the entry gate for that change.
+Writing was not a 1.0 requirement when this was written. The planned scope is an
+`ArchiveWriter` ABC, ZIP and TAR writers (including compressed-tar output such as
+`w:zst`), `CompressionSpec`, and streaming conversion (`tar.gz` to `zip` and back) with
+bounded memory. §Before re-specifying below is the entry gate for that change.
 
 ## The writer surface as specified
 

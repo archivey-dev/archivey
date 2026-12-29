@@ -75,6 +75,7 @@ from archivey.exceptions import (
     SourceChangedError,
     _UsageValueError,
 )
+from archivey.internal.caller_stop import archiveys_own
 from archivey.internal.logs import streams as streams_logger
 from archivey.internal.overrides import override
 from archivey.internal.streams.streamtools.binaryio import resolve_seek
@@ -1066,7 +1067,7 @@ class RangeSource(io.RawIOBase):
                 f"{self.url}: the object changed while it was read: the store has "
                 f"another version of it than at open, or has deleted it"
             )
-            raise SourceChangedError(self.change) from exc
+            raise archiveys_own(SourceChangedError(self.change)) from exc
 
     def _version_at_open(self, info: dict[str, Any]) -> None:
         """Keep the version that fsspec's HTTP ``info`` names."""
@@ -1109,7 +1110,7 @@ class RangeSource(io.RawIOBase):
         # gather every traceback, and a later ``raise ... from`` would rewrite its
         # cause for every holder.
         if self.change is not None:
-            raise SourceChangedError(self.change)
+            raise archiveys_own(SourceChangedError(self.change))
 
     @override
     def readable(self) -> bool:

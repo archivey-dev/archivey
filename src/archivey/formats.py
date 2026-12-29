@@ -3799,7 +3799,9 @@ def buffered_stream(stream: BinaryIO | io.RawIOBase) -> BinaryIO:
     is for an :class:`io.RawIOBase` whose reads cost more than a buffer copy, such as
     one call into a library per read. A stream that is already buffered is returned as it
     is; any other object that is not an :class:`io.RawIOBase` raises ``TypeError``.
-    Closing the result closes ``stream``.
+    Closing the result closes ``stream``. It is an :class:`io.BufferedReader`: a read
+    that meets an error raises it at once, and the bytes that read took before the error
+    are lost.
     """
     return cast(BinaryIO, ensure_bufferedio(stream, owns=True))
 
@@ -3989,7 +3991,10 @@ def decoder_stream(
     that ``data`` ended, and read until ``eof``. ``data`` that ends before ``eof``
     raises ``TruncatedError``; what the decompressor raises passes through, for your
     ``translate_exception``, and every later read raises it again: the bytes it was
-    given are gone, so decoding on would skip them. After an interrupt
+    given are gone, so decoding on would skip them. A sized read that decoded some
+    bytes before either error returns them, and the next read raises, except for a
+    ``StreamChecksumError``, which raises at once unless the caller reads at
+    ``recover_partial_data="all"``. After an interrupt
     (``KeyboardInterrupt``) or a ``MemoryError`` anywhere in a read, every later
     read raises ``ArchiveyUsageError`` instead. Bytes of ``data`` after the
     stream's end are not read back out of the decompressor.
@@ -4005,7 +4010,9 @@ def decoder_stream(
     reading ahead in it costs nothing. To change the stored bytes first (decrypt
     them), pass a :class:`WrapperStream` over them as ``data``. When callers read a
     few bytes at a time and each call into the decoder is slow, put
-    :func:`buffered_stream` around the result.
+    :func:`buffered_stream` around the result, but not when the stream checks a
+    checksum or can meet damage: the buffer loses the bytes of a read that meets an
+    error, and those a failed check returns at ``recover_partial_data="all"``.
     """
     return cast(BinaryIO, DecoderStream(data, decompressor))
 

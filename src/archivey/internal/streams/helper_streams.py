@@ -14,12 +14,16 @@ from __future__ import annotations
 
 import io
 from collections.abc import Callable
-from typing import Any, Protocol
+from typing import Any, NoReturn, Protocol
 
-from archivey.exceptions import ArchiveyUsageError, PluginError, TruncatedError
+from archivey.exceptions import (
+    ArchiveyUsageError,
+    PluginError,
+    TruncatedError,
+)
 from archivey.internal.caller_stop import is_interrupt
 from archivey.internal.overrides import override
-from archivey.internal.streams.kept_errors import KeptError
+from archivey.internal.streams.kept_errors import KeptError, is_failed_check
 from archivey.internal.streams.streamtools import ReadOnlyIOStream, resolve_seek
 from archivey.internal.streams.streamtools.binaryio import (
     OverReadError,
@@ -72,12 +76,15 @@ class PrefixedStream(ReadOnlyIOStream):
         self._read_rest: Callable[[int], bytes | None] = getattr(
             data, "read1", data.read
         )
+        self._data = data
 
     @override
     def read(self, n: int = -1, /) -> bytes:
         self._checkClosed()
         if n is None:
             n = -1
+        if n == 0:
+            return b""  # a held error is for the next read that asks for bytes
         if n < 0 or self._kept.owed:
             return read_keeping(self._kept, n, self._read_one, _READ_STEP)
         return self._read_one(n)
@@ -87,9 +94,16 @@ class PrefixedStream(ReadOnlyIOStream):
         if head:
             self._head = head[n:]
             return head[:n]
-        if n == 0:
-            return b""
-        return self._read_rest(n) or b""
+        try:
+            return self._read_rest(n) or b""
+        except io.UnsupportedOperation:
+            read = self._data.read
+            if self._read_rest == read:
+                raise
+            # ``io.BufferedIOBase`` has a ``read1`` that only raises this, and a class
+            # built on it need not write one of its own.
+            self._read_rest = read
+            return read(n) or b""
 
     @override
     def close(self) -> None:
@@ -191,9 +205,11 @@ class DecoderStream(ReadOnlyIOStream):
 
     A read of ``data`` that raises an ordinary error took nothing from the decoder,
     so the next read goes on, and returns first what the failed one had decoded. Once
-    the decompressor raises, or an interrupt or a ``MemoryError`` lands anywhere in a
-    read, the bytes it was fed cannot be fed again: every later read raises
-    (:meth:`_fail`).
+    the decompressor raises, or its data ends early, or an interrupt or a
+    ``MemoryError`` lands anywhere in a read, every later read raises (:meth:`_fail`).
+    When the data is what failed, a sized read returns what it had decoded before that,
+    and the next read raises. A failed checksum (:func:`is_failed_check`) raises at
+    once, unless :meth:`return_failed_chunks` was called.
     """
 
     # close() reads these, even after a failed __init__.
@@ -210,10 +226,18 @@ class DecoderStream(ReadOnlyIOStream):
         self._kept = b""
         # Set once the decoder cannot go on: what every later read raises.
         self._spent: KeptError | None = None
+        self._returns_failed = False
+
+    def return_failed_chunks(self) -> None:
+        """Read at ``PartialDataRecovery.ALL``: a failed checksum waits for the next
+        read too."""
+        self._returns_failed = True
 
     @override
     def read(self, n: int = -1, /) -> bytes:
         self._checkClosed()
+        if n == 0:
+            return b""
         if self._spent is not None:
             self._spent.raise_again()
         try:
@@ -240,11 +264,19 @@ class DecoderStream(ReadOnlyIOStream):
                     break
                 parts.append(data)
                 got += len(data)
-        except Exception:
+        except Exception as exc:
             if self._spent is None:
                 # An ordinary error from the read of ``data``.
                 self._kept = b"".join(parts)
-            raise
+                raise
+            if (
+                n < 0
+                or not parts
+                or isinstance(exc, MemoryError)
+                or (is_failed_check(exc) and not self._returns_failed)
+            ):
+                raise
+            # Else the bytes before the damage, and the next read raises.
         out = parts[0] if len(parts) == 1 else b"".join(parts)
         rest = b""
         if 0 <= n < len(out):
@@ -261,7 +293,7 @@ class DecoderStream(ReadOnlyIOStream):
                 out = self._decompress(b"", want)
                 if not out and not decompressor.eof:
                     if self._input_ended:
-                        raise TruncatedError(_ENDS_INSIDE)
+                        self._raise_truncated()
                     if not decompressor.needs_input:
                         # It would be asked the same again, without end.
                         raise PluginError(
@@ -269,7 +301,7 @@ class DecoderStream(ReadOnlyIOStream):
                             "neither ended nor asked for input"
                         )
             elif self._input_ended:
-                raise TruncatedError(_ENDS_INSIDE)
+                self._raise_truncated()
             else:
                 assert self._data is not None
                 chunk = read_blocking(self._data, _INPUT_CHUNK)
@@ -318,7 +350,7 @@ class DecoderStream(ReadOnlyIOStream):
         if end_input is None:
             # Only a format with no end mark can end where its input does, and its
             # decompressor has an ``end_input()`` to say so.
-            raise TruncatedError(_ENDS_INSIDE)
+            self._raise_truncated()
         try:
             end_input()
         except BaseException as exc:
@@ -329,8 +361,13 @@ class DecoderStream(ReadOnlyIOStream):
             return b""
         out = self._decompress(b"", want)
         if not out and not self._decompressor.eof:
-            raise TruncatedError(_ENDS_INSIDE)
+            self._raise_truncated()
         return out
+
+    def _raise_truncated(self) -> NoReturn:
+        exc = TruncatedError(_ENDS_INSIDE)
+        self._fail(exc)
+        raise exc
 
     @override
     def close(self) -> None:

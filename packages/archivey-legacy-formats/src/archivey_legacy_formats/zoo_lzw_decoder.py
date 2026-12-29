@@ -14,7 +14,7 @@ from __future__ import annotations
 import typing
 from typing import TYPE_CHECKING, BinaryIO
 
-from archivey.exceptions import CorruptionError, TruncatedError
+from archivey.exceptions import ArchiveyUsageError, CorruptionError, TruncatedError
 from archivey.formats import ReadStream
 
 # ``typing.override`` (Python 3.12) where there is one. A format written outside
@@ -35,6 +35,16 @@ _DECODE = 1 << 16
 # How many input bytes join the bit buffer at once: a longer integer makes each shift
 # slower, and a shorter one makes more of them.
 _REFILL = 32
+
+
+class _Damage(Exception):
+    """The LZW data itself is damaged: apart from the errors of the stream it is read
+    from, which are raised as they are."""
+
+    def __init__(self, error: type[CorruptionError], message: str) -> None:
+        super().__init__(message)
+        self.error = error
+        self.message = message
 
 
 class ZooLzwStream(ReadStream):
@@ -62,6 +72,11 @@ class ZooLzwStream(ReadStream):
         self._suffix = bytearray(_MAX_CODES)
         self._out = b""
         self._out_at = 0
+        # The damage met after what is left in ``_out``, as its type and text: an
+        # exception that was raised would keep the frames it passed.
+        self._damage: tuple[type[CorruptionError], str] | None = None
+        # An interrupt or a MemoryError left the table part-way through a code.
+        self._broken = False
 
     def _refill(self) -> None:
         """Add some input to the bit buffer."""
@@ -70,15 +85,38 @@ class ZooLzwStream(ReadStream):
             self._input = self._view.read(_READ)
             self._input_at = 0
             if not self._input:
-                raise TruncatedError("the Zoo LZW data ends before its end code")
+                raise _Damage(
+                    TruncatedError, "the Zoo LZW data ends before its end code"
+                )
         data = self._input[self._input_at : self._input_at + _REFILL]
         self._input_at += len(data)
         self._bits |= int.from_bytes(data, "little") << self._bit_count
         self._bit_count += 8 * len(data)
 
     def _decode(self, want: int) -> bytes:
-        """At least ``want`` bytes, or fewer when the member ends."""
+        """At least ``want`` bytes, or fewer when the member ends, or before damage,
+        which the next read then raises."""
         out = bytearray()
+        try:
+            self._decode_into(out, want)
+        except _Damage as damage:
+            self._damage = damage.error, damage.message
+        except BaseException as exc:
+            if isinstance(exc, MemoryError) or not isinstance(exc, Exception):
+                # It can land between two steps of one code, and decoding on would
+                # return wrong bytes.
+                self._broken = True
+            else:
+                # A read of the stored bytes that failed took nothing from the decoder.
+                if out and isinstance(exc, CorruptionError):
+                    # Those are damaged: their stream raises that again on the next
+                    # read, after the bytes before it.
+                    return bytes(out)
+                self._out, self._out_at = bytes(out), 0
+            raise
+        return bytes(out)
+
+    def _decode_into(self, out: bytearray, want: int) -> None:
         prefix, suffix = self._prefix, self._suffix
         while len(out) < want:
             width = self._width
@@ -99,15 +137,17 @@ class ZooLzwStream(ReadStream):
             new = self._next
             if self._previous < 0:
                 if code > 0xFF:
-                    raise CorruptionError(
-                        f"the Zoo LZW data has code {code} where a byte must be"
+                    raise _Damage(
+                        CorruptionError,
+                        f"the Zoo LZW data has code {code} where a byte must be",
                     )
                 entry = bytearray((code,))
             else:
                 if code > new or code >= _MAX_CODES:
-                    raise CorruptionError(
+                    raise _Damage(
+                        CorruptionError,
                         f"the Zoo LZW data has code {code}, and the table ends at "
-                        f"{new - 1}"
+                        f"{new - 1}",
                     )
                 entry = bytearray()
                 at = code
@@ -129,14 +169,14 @@ class ZooLzwStream(ReadStream):
                     if new + 1 == 1 << width and width < _MAX_BITS:
                         self._width = width + 1
             if len(entry) > self._left:
-                raise CorruptionError(
-                    "the Zoo LZW data decodes to more than the member's size"
+                raise _Damage(
+                    CorruptionError,
+                    "the Zoo LZW data decodes to more than the member's size",
                 )
             self._left -= len(entry)
             out += entry
             self._previous = code
             self._first = entry[0]
-        return bytes(out)
 
     def _check_rest(self) -> None:
         """Refuse a set bit after the end code. What it finds stays in the buffer, so
@@ -152,7 +192,15 @@ class ZooLzwStream(ReadStream):
 
     @override
     def read(self, n: int = -1, /) -> bytes:
+        if self._broken:
+            raise ArchiveyUsageError(
+                "an interrupt or a MemoryError stopped an earlier read part-way: open "
+                "the member again"
+            )
         while self._out_at >= len(self._out):
+            if self._damage is not None:
+                error, message = self._damage
+                raise error(message)
             if self._ended:
                 self._check_rest()
                 return b""

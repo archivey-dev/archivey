@@ -25,10 +25,12 @@ import pytest
 from archivey import ArchiveMember, open_archive
 from archivey.exceptions import (
     ArchiveyUsageError,
+    CorruptionError,
     LinkTargetNotFoundError,
     ReadError,
 )
 from archivey.internal.base_reader import BaseArchiveReader
+from archivey.internal.caller_stop import CallerStop, SourceFailure
 from archivey.internal.reader_state import (
     LifecycleState,
     ReaderState,
@@ -796,6 +798,13 @@ def test_a_failed_pass_close_does_not_hide_the_extraction_error() -> None:
     assert any("close failed" in note for note in excinfo.value.__notes__)
     with pytest.raises(OSError, match="close failed"), _closing_pass(FailingClose()):
         pass
+
+    # The note is on what the caller will see, not on what carries it.
+    for carrier in (SourceFailure, CallerStop):
+        error = CorruptionError("the caller's")
+        with pytest.raises(carrier), _closing_pass(FailingClose()):
+            raise carrier(error)
+        assert any("close failed" in note for note in error.__notes__)
 
 
 @pytest.mark.parametrize("last", ["dangling", "cycle"])

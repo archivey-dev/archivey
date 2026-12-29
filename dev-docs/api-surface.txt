@@ -1448,6 +1448,8 @@ module archivey.fsspec
 class archivey.fsspec.ArchiveyFileSystem(AbstractArchiveFileSystem)
 init archivey.fsspec.ArchiveyFileSystem(fo: str | os.PathLike[str] | OpenFile | BinaryIO = '', *, target_protocol: str | None = None, target_options: dict[str, Any] | None = None, format: ArchiveFormat | str | None = None, password: PasswordInput = None, config: ArchiveyConfig | None = None, on_diagnostic: OnDiagnostic | None = None, policy: ExtractionPolicy | ExtractionPolicyStr = ExtractionPolicy.STRICT, **kwargs: Any) -> None
 attribute archivey.fsspec.ArchiveyFileSystem.cachable = False
+method archivey.fsspec.ArchiveyFileSystem.cat(self, path: Any, recursive: bool = False, on_error: Any = 'raise', **kwargs: Any) -> Any
+method archivey.fsspec.ArchiveyFileSystem.cat_ranges(self, paths: Any, starts: Any, ends: Any, max_gap: Any = None, on_error: Any = 'return', **kwargs: Any) -> list[Any]
 method archivey.fsspec.ArchiveyFileSystem.close(self) -> None
 method archivey.fsspec.ArchiveyFileSystem.cp_file(self, *args: Any, **kwargs: Any) -> Any
 method archivey.fsspec.ArchiveyFileSystem.exists(self, path: str, **kwargs: Any) -> bool

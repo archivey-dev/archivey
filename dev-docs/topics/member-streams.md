@@ -25,7 +25,7 @@ describes how it is done today and may change.
 | --- | --- |
 | **`read(n)` returns `n` bytes, unless the data ends or an error comes next.** `read(0)` returns `b""`, reads nothing and raises no data error | Python allows short reads anywhere, and code that parses a header with one `read(n)` breaks on them. Here a short read always means something |
 | **A read that reaches the end runs the checks**: the declared length, and every digest the archive stores for the member that archivey can compute. The read that delivers the last declared byte counts, so `read(member.size)` is checked | The caller has to be told by a call that can still act on it, without making an extra one |
-| **When a check fails, that read raises `CorruptionError` and returns none of its bytes.** Only `recover_partial_data=ALL` returns them, on a member stream from `open()` or `stream_members()`, and then the next read raises. For a stream whose length was not known, all bytes may have been returned already, and the next read raises | The last chunk is the last chance to stop. With no length, nothing says which chunk is the last |
+| **When a check fails, that read raises `CorruptionError` and returns none of its bytes.** So does one whose check cannot run because of damage after the data. Only `recover_partial_data=ALL` returns them, on a member stream from `open()` or `stream_members()`, and then the next read raises. For a stream whose length was not known, all bytes may have been returned already, and the next read raises | The last chunk is the last chance to stop. With no length, nothing says which chunk is the last |
 | **A `read()` to the end returns all of the data or raises.** The exception is again `recover_partial_data=ALL` on a member stream from `open()` or `stream_members()`: `stream.read()` returns what it has, and only the next read raises, so keep reading until `b""` or an error. `reader.read()`, and a stream from `open_stream()`, raise at every level | `data = stream.read()` is how most code reads a member, and it looks at nothing else |
 | **Data that ends early is delivered, then reported.** A sized read returns what there is, and the next read raises `TruncatedError` | The start of a cut file is worth having. Code that makes one sized read and stops has to compare the length |
 | **Reading in chunks gives the bytes before damaged compressed data first, the same ones for every chunk size**, on a source that can seek and with no seek by an index before it. (A failed check is the row above: it withholds the last chunk, whatever its size.) On a pipe the decoder step that fails can lose up to 64 KiB of output. A damaged bzip2 block gives none of its own bytes, on a pipe or in a file; the blocks before it are delivered. `recover_partial_data=OFF` gives up this work, and never changes the error | How much of a damaged file can be saved must not depend on a buffer size. A pipe cannot be read twice |
@@ -148,6 +148,25 @@ input.
   an error from the caller's callback are raised at once at every level.
 
 ## 3. After an error or an interrupt
+
+**What an error means depends on where it started, not on its type.** The caller's own
+file object can raise the `CorruptionError` or `StreamChecksumError` that archivey uses
+for damage. The three cases need different answers:
+
+| What happened | What the reader does |
+| --- | --- |
+| A read of the caller's source raised | It raises on this call. The position and the bytes already decoded stay, so the next read goes on. A listing starts over. Nothing is kept as damage |
+| The data does not decode | It returns the bytes before the damage as `recover_partial_data` says, then raises, and raises again on later reads |
+| A check failed, or damage kept it from running | The bytes that the check covers are withheld, or returned first at `ALL`. The error is raised again on later reads |
+
+No layer has to tell the first case from the others. `ArchiveSource` raises an
+`ArchiveyError` of the caller's source as a `SourceFailure`, which is an `OSError`, so
+every layer does what it does for an `OSError` of the source. The public call that the
+caller made raises the original again (`caller_stop.py`). An error that archivey itself
+raised is damage, also when it comes through a wrapper that the caller wrote around a
+member stream of another archive: the public calls mark each error they raise, and the
+source checks the mark. Code below the source that finds a fault itself marks its own
+error (`archiveys_own`): a remote object that changed, a volume that ended early.
 
 **On a source that can seek**, the next read goes on, except after an interrupt under a
 walk that only reads forward: the TAR walk with `streaming=True`, and the walk of a

@@ -2,8 +2,9 @@
 
 Thanks for working on Archivey! This file is the **coding and testing standards**, the
 gates, and the OpenSpec mechanics. The *design* is authoritative elsewhere: the handbook
-under `dev-docs/`, the promises in `docs/`, and `VISION.md`.
-[`dev-docs/index.md`](dev-docs/index.md) maps where everything lives.
+under `dev-docs/` and the promises in `docs/`, starting with [Why
+archivey](docs/philosophy.md). [`dev-docs/index.md`](dev-docs/index.md) maps where
+everything lives.
 
 ## Getting started
 
