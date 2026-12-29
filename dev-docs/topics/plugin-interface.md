@@ -117,7 +117,10 @@ A plugin never sees `password=`. It hands over a `NeedsPassword`, and
 - **Seek points.** The points a decoder reports, those of `seek_index` and those of
   `further_stream_restarts` go into the one seek table that archivey's own codecs use,
   with its caps ([`seeking.md`](seeking.md)). An index is taken one block at a time,
-  so that a file of millions of tiny blocks costs no more memory than the caps.
+  so that a file of millions of tiny blocks costs no more memory than the caps. An
+  index with a block at or past the end of the data is dropped and reported, because a
+  plugin may copy an offset from a damaged header; archivey's own indexes cannot give
+  one.
 - **Why a block's state is limited to 256 bytes of plain values.** It is kept for each
   block, compared between decodes, and sent to a decoder child. The charge is fixed and
   at least what CPython uses.

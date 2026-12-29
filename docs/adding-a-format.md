@@ -1991,8 +1991,8 @@ gets there:
   `PluginError`, as it does a result that is not an iterator and a returned size that is not
   a non-negative `int`. A decode that then reports another input offset or state for an indexed
   block raises `CorruptionError`. An `ArchiveyError`, or an error `translate_exception` maps, raised
-  from the walk drops the whole index and reports `SEEK_INDEX_DEGRADED`; any other error
-  propagates.
+  from the walk drops the whole index and reports `SEEK_INDEX_DEGRADED`, and so does a block at or
+  past the end of the data; any other error propagates.
 
 ```python
     def seek_index(self, source):
