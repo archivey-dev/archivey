@@ -2790,22 +2790,36 @@ def test_an_interrupt_as_a_listing_completes_keeps_the_listing() -> None:
     assert not wrong, wrong
 
 
-def _waiter_left_asleep(raw: bytes, line: int) -> tuple[bool, int]:
+def _list_with_a_waiter(raw: bytes, line: int) -> tuple[list[object], bool, int]:
     """List a ``concurrent_operations=True`` reader while a second thread waits for
     that listing, and interrupt the ``line``-th line of the step that completes it.
-    Gives whether the waiter never returned, and how many lines of the step ran."""
+    Gives what the waiter ended with (the member names, an exception, or nothing when
+    it never returned), whether it was seen waiting, and how many lines of the step
+    ran."""
     reader = open_archive(
         io.BytesIO(raw), config=_NO_ACCELERATOR, concurrent_operations=True
     )
     impl = cast("Any", reader)
-    waiter = threading.Thread(target=reader.members, daemon=True)
+    ended: list[object] = []
+    seen_waiting: list[bool] = []
+
+    def wait_for_the_listing() -> None:
+        try:
+            ended.append([member.name for member in reader.members()])
+        except BaseException as e:  # noqa: BLE001 - the test judges it
+            ended.append(e)
+
+    waiter = threading.Thread(target=wait_for_the_listing, daemon=True)
     drain = impl._drain_walk
 
     def drain_with_a_waiter() -> None:
+        # Once: the waiter runs the reader's own drain if it lists the archive itself.
+        impl._drain_walk = drain
         waiter.start()
         # Until the waiter sleeps on the listing: it holds nothing while it does.
-        for _ in range(2_000):
+        for _ in range(20_000):
             if impl._state._materialization_cv._waiters:
+                seen_waiting.append(True)
                 break
             threading.Event().wait(0.001)
         drain()
@@ -2830,10 +2844,9 @@ def _waiter_left_asleep(raw: bytes, line: int) -> tuple[bool, int]:
         except _Interrupt:
             pass
     waiter.join(20)
-    if waiter.is_alive():
-        return True, ran[0]
-    reader.close()
-    return False, ran[0]
+    if not waiter.is_alive():
+        reader.close()
+    return ended, bool(seen_waiting), ran[0]
 
 
 @_in_its_own_thread
@@ -2842,14 +2855,16 @@ def test_an_interrupt_as_a_listing_completes_wakes_a_thread_that_waits_for_it() 
     listing waits for the first one's. The state said "listed" before the waiters
     were told: an interrupt between the two left a state that no handler undoes and
     a waiter that nothing wakes. The store is now the last step, so an interrupt
-    before it leaves a listing that failed, and the handler tells the waiters."""
+    before it leaves a listing that failed, and the handler tells the waiters. The
+    waiter then gets the members: the first thread's list, or one it makes itself."""
     raw = _layer_zip()
-    stuck: list[int] = []
+    wrong: list[str] = []
     for line in range(1, 50):
-        asleep, ran = _waiter_left_asleep(raw, line)
-        if asleep:
-            stuck.append(line)
+        ended, seen_waiting, ran = _list_with_a_waiter(raw, line)
+        assert seen_waiting, f"line {line}: the second thread never waited"
+        if ended != [list(_LAYER_MEMBERS)]:
+            wrong.append(f"line {line}: the waiter ended with {ended!r}")
         if ran < line:
             break
     assert line > 2, "the listing never completed under the tracer"
-    assert not stuck, stuck
+    assert not wrong, wrong
