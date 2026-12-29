@@ -354,7 +354,8 @@ def test_rar3_key_derivation_runs_no_python_function_per_round() -> None:
         _rar3_key_iv("password".encode("utf-16le"), bytes(8))
     finally:
         sys.setprofile(before)
-    assert calls < 100
+    # 2**18 rounds. PyPy's hashlib is Python code, so each batch makes a few calls there.
+    assert calls < 1000
 
 
 _TINYVOL_HP = [f"tinyvol_hp.part{n}.rar" for n in range(1, 5)]
