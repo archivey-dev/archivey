@@ -33,9 +33,7 @@ from archivey.internal import format_adapter
 from archivey.internal.streams import helper_streams
 
 # ── ReadStream ─────────────────────────────────────────────────────────────────────
-from archivey.internal.streams.callers_source import mark_source_read
 from archivey.internal.streams.helper_streams import DecoderStream
-from archivey.internal.streams.kept_errors import is_failed_check
 from archivey.internal.streams.streamtools import binaryio
 from tests.streams_util import hold_views
 
@@ -440,21 +438,6 @@ def test_a_decoder_stream_returns_the_bytes_before_damage_then_raises() -> None:
             for _ in range(2):
                 with pytest.raises(type(failed)):
                     stream.read(8)
-
-
-def test_a_checksum_error_of_the_callers_source_is_no_failed_check() -> None:
-    """It says nothing about the bytes that a read took before it, so they are kept."""
-
-    def damage_wrapping(cause: Exception) -> Exception:
-        error = EncryptionError("password")
-        error.__cause__ = cause
-        return error
-
-    for make in (lambda error: error, damage_wrapping):
-        assert is_failed_check(make(StreamChecksumError("sum")))
-        own = StreamChecksumError("the source's own")
-        mark_source_read(own)
-        assert not is_failed_check(make(own))
 
 
 @pytest.mark.parametrize(

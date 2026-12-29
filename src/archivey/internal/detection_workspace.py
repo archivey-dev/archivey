@@ -32,7 +32,7 @@ from archivey.detection_cost import (
     DetectionCostReceipt,
     TierSkipReason,
 )
-from archivey.internal.caller_stop import as_raised_to_caller
+from archivey.internal.caller_stop import as_raised_to_caller, raise_as_source_failure
 from archivey.internal.detection_cost_receipt import MutableDetectionCostReceipt
 from archivey.internal.excluded_libraries import (
     NO_EXCLUSIONS,
@@ -65,6 +65,17 @@ DETECTION_LIMIT = 4096
 # buffering [0, N). 1 MiB covers a second link after a 4- or 5-nibble first block; a
 # 6-nibble first block (up to 16 MiB) is declined (``None`` → cannot disprove).
 PROBE_READ_AT_MAX_OFFSET_NONSEEKABLE = 1 << 20
+
+
+def _read_source(stream: BinaryIO, n: int) -> bytes:
+    """``n`` bytes of the source, for a probe. The caller's object may be read here
+    without an ``ArchiveSource``, so an ``ArchiveyError`` of its own is carried past the
+    probes as that class does it."""
+    try:
+        return read_exact(stream, n)
+    except Exception as exc:
+        raise_as_source_failure(exc)
+        raise
 
 
 @contextmanager
@@ -588,7 +599,7 @@ class PrefixWorkspace:
         with _source_end_translated():
             try:
                 handle.seek(entry + offset)
-                data = read_exact(handle, length)
+                data = _read_source(handle, length)
             except BaseException as exc:
                 try:
                     handle.seek(restore)
@@ -784,12 +795,12 @@ class PrefixWorkspace:
             expected = self._entry_pos + len(self._buf)
             if self._handle.tell() != expected:
                 self._handle.seek(expected)
-            data = read_exact(self._handle, nbytes)
+            data = _read_source(self._handle, nbytes)
             return data, len(data) < nbytes
         if self._raw_forward is not None:
             if arrived:
                 data = read_arrived(self._raw_forward, nbytes)
                 return data, not data
-            data = read_exact(self._raw_forward, nbytes)
+            data = _read_source(self._raw_forward, nbytes)
             return data, len(data) < nbytes
         return b"", True

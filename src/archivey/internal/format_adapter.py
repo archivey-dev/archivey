@@ -1434,14 +1434,18 @@ class _PluginAdapter(BaseArchiveReader):
             ),
             quiet(),
         ):
+            source = ArchiveSource.for_stream(
+                cast(BinaryIO, PrefixedStream(head, data))
+                if head and not seekable
+                else data,
+                # The view's length is a fact: the outer source holds its bytes.
+                length=data.size if isinstance(data, _TakenView) else None,
+            )
+            # What reads it is the outer reader's own code: its errors are about the
+            # data.
+            source.reads_archiveys_own()
             reader = backend_cls().open_read(
-                ArchiveSource.for_stream(
-                    cast(BinaryIO, PrefixedStream(head, data))
-                    if head and not seekable
-                    else data,
-                    # The view's length is a fact: the outer source holds its bytes.
-                    length=data.size if isinstance(data, _TakenView) else None,
-                ),
+                source,
                 format=fmt,
                 streaming=not seekable,
                 passwords=None,

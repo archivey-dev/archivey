@@ -2751,6 +2751,11 @@ class ExtractionCoordinator:
         not the filesystem's state, so they become typed failures, as does Windows
         refusing a symlink for want of privilege: see ``_typed_os_error``.
         """
+        carried = as_raised_to_caller(exc)
+        if carried is not exc:
+            # The caller's own source raised it, for the report to show as itself.
+            assert isinstance(carried, ArchiveyError)
+            return carried, ExtractionStatus.FAILED
         # Typed first: whether a path was too long is read from the path the call took.
         error = _typed_os_error(exc, member_name)
         if isinstance(exc, OSError):
@@ -2774,8 +2779,8 @@ class ExtractionCoordinator:
         # STOP raises on a failure and on a refusal alike; the recorded results are
         # discarded with the rest of the report.
         if self._on_problem is OnProblem.STOP:
-            if error is exc:
-                raise error
+            if error is exc or error is as_raised_to_caller(exc):
+                raise exc
             raise error from exc
         # No diagnostic: the recorded result is the whole record of this outcome ("When
         # to add a code" in dev-docs/topics/diagnostics.md).

@@ -77,10 +77,7 @@ from archivey.internal.diagnostics_collector import (
 from archivey.internal.hashing.blake2sp import Blake2sp
 from archivey.internal.logs import integrity as logger
 from archivey.internal.overrides import override
-from archivey.internal.streams.callers_source import (
-    from_source_callback,
-    from_source_read,
-)
+from archivey.internal.streams.callers_source import from_source_callback
 from archivey.internal.streams.decompressor_stream import (
     _LARGE_READ_STEP,
     retire_decoder_children,
@@ -234,14 +231,10 @@ def deferrable_failure(exc: BaseException) -> bool:
 
 def raised_from_corruption(exc: BaseException) -> bool:
     """Whether ``exc``, or an error it was raised from (``__cause__``), is a
-    ``CorruptionError``: a verdict that the member's data is damaged. What the caller's
-    own source raised is no such verdict, whatever its type, nor is an error raised from
-    it: the source may answer the next read."""
+    ``CorruptionError``: a verdict that the member's data is damaged."""
     seen: set[int] = set()
     current: BaseException | None = exc
     while current is not None and id(current) not in seen:
-        if from_source_read(current):
-            return False
         if isinstance(current, CorruptionError):
             return True
         seen.add(id(current))

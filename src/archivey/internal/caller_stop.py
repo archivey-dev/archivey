@@ -30,6 +30,16 @@ keeps its mark (``from_source_callback``), and the source's reads and seeks rais
 marked exception in a new :class:`CallerStop` (:func:`raise_recarried`), so the
 reader reading that source does not take it for damage of its own.
 
+**A failed read of the caller's source** has the same problem and the other answer. The
+caller's own object can raise ``CorruptionError`` too, and that says nothing about the
+archive in it: the next read may work. An ``OSError`` from it is handled right
+everywhere, so ``ArchiveSource`` raises a :class:`SourceFailure`, an ``OSError``, in its
+place (:func:`raise_as_source_failure`), and the same public boundaries raise what it
+carries. The exception is an error that archivey itself raised, below a wrapper that the
+caller wrote around a member stream: that is damage, and it passes as it is. The public
+boundaries mark each ``ArchiveyError`` they let through, which tells the two apart
+(:func:`is_archiveys_own`).
+
 **The rule for an ``except`` arm.** An arm that records damage or keeps an error to
 raise later must not see a stop, and it does not. An arm whose work applies to any
 exit (a note on the exception, a rewind, a seek back, closing the rest of a list)
@@ -54,12 +64,14 @@ from collections.abc import Callable, Iterator
 from types import FrameType
 from typing import Any, ParamSpec, TypeVar, cast
 
-from archivey.internal.callback_scope import dispatcher_frame
+from archivey.exceptions import ArchiveyError
+from archivey.internal.callback_scope import dispatcher_frame, has_mark, set_mark
 from archivey.internal.overrides import override
 from archivey.internal.streams.callers_source import (
     from_callers_source,
     from_source_callback,
     mark_source_callback,
+    mark_source_read,
 )
 
 _P = ParamSpec("_P")
@@ -101,10 +113,26 @@ class ProviderStop(CallerStop):
     __slots__ = ()
 
 
+class SourceFailure(OSError):
+    """Carries ``error``, an ``ArchiveyError`` that the caller's own source raised, to
+    the public call that raises it as itself. In between it is what it means: a read of
+    the source that failed, to be handled as any ``OSError`` of the source is."""
+
+    def __init__(self, error: ArchiveyError) -> None:
+        super().__init__(str(error))
+        self.error = error
+        mark_source_read(self)
+
+    @override
+    def __reduce__(self) -> tuple[Any, ...]:
+        return (SourceFailure, (self.error,))
+
+
 def as_raised_to_caller(exc: BaseException) -> BaseException:
     """The exception the caller will see for ``exc``: the one a carrier carries, or
-    ``exc`` itself. For code that adds a note or a cause on the way out."""
-    return exc.error if isinstance(exc, CallerStop) else exc
+    ``exc`` itself. For code that adds a note or a cause on the way out, or that hands
+    the exception to the caller as a value."""
+    return exc.error if isinstance(exc, (CallerStop, SourceFailure)) else exc
 
 
 def is_interrupt(exc: BaseException) -> bool:
@@ -200,6 +228,23 @@ def raise_recarried(exc: Exception) -> None:
         raise CallerStop(exc) from None
 
 
+_ARCHIVEYS_OWN = "_archivey_raised_by_a_public_call"
+
+
+def is_archiveys_own(exc: BaseException) -> bool:
+    """Whether a public call of archivey raised ``exc``. An ``ArchiveyError`` from the
+    caller's source without the mark was made by the caller's own code."""
+    return has_mark(exc, _ARCHIVEYS_OWN)
+
+
+def raise_as_source_failure(exc: Exception) -> None:
+    """Raise ``exc``, out of a read or seek of the caller's source, in a
+    :class:`SourceFailure` when it is an ``ArchiveyError`` that is not archivey's own
+    (:func:`is_archiveys_own`); return otherwise."""
+    if isinstance(exc, ArchiveyError) and not is_archiveys_own(exc):
+        raise SourceFailure(exc) from None
+
+
 def _library_dirs() -> tuple[str, ...]:
     """Where code that is not the caller's lives: archivey itself, the standard
     library and installed packages."""
@@ -272,7 +317,8 @@ def _outermost(boundary: FrameType) -> bool:
 
 def public_boundary(fn: Callable[_P, _R]) -> Callable[_P, _R]:
     """``fn`` as a public entry point: the outermost one on the stack raises the
-    exception a :class:`CallerStop` carries.
+    exception a :class:`CallerStop` or a :class:`SourceFailure` carries. Every one marks
+    an ``ArchiveyError`` that passes it as archivey's own (:func:`is_archiveys_own`).
 
     On a generator function the boundary covers only making the generator: the
     caller's loop runs its steps after the boundary returned. A generator whose steps
@@ -283,10 +329,13 @@ def public_boundary(fn: Callable[_P, _R]) -> Callable[_P, _R]:
     def boundary(*args: _P.args, **kwargs: _P.kwargs) -> _R:
         try:
             return fn(*args, **kwargs)
-        except CallerStop as stop:
+        except (CallerStop, SourceFailure) as carrier:
             if not _outermost(sys._getframe(0)):
                 raise
-            error = stop.error
+            error = carrier.error
+        except ArchiveyError as own:
+            set_mark(own, _ARCHIVEYS_OWN)
+            raise
         # Raised outside the handler, so the carrier is not chained to it. This frame
         # joins the error's traceback, so it must not hold the error.
         try:

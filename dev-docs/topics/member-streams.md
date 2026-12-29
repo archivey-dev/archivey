@@ -149,17 +149,31 @@ input.
 
 ## 3. After an error or an interrupt
 
+**What an error means depends on where it started, not on its type.** The caller's own
+file object can raise the `CorruptionError` or `StreamChecksumError` that archivey uses
+for damage. The three cases need different answers:
+
+| What happened | What the reader does |
+| --- | --- |
+| A read of the caller's source raised | It raises on this call. The position and the bytes already decoded stay, so the next read goes on. A listing starts over. Nothing is kept as damage |
+| The data does not decode | It returns the bytes before the damage as `recover_partial_data` says, then raises, and raises again on later reads |
+| A check failed, or damage kept it from running | The bytes that the check covers are withheld, or returned first at `ALL`. The error is raised again on later reads |
+
+No layer has to tell the first case from the others. `ArchiveSource` raises an
+`ArchiveyError` of the caller's source as a `SourceFailure`, which is an `OSError`, so
+every layer does what it does for an `OSError` of the source. The public call that the
+caller made raises the original again (`caller_stop.py`). An error that archivey itself
+raised is damage, also when it comes through a wrapper that the caller wrote around a
+member stream of another archive: the public calls mark each error they raise, and the
+source checks the mark.
+
 **On a source that can seek**, the next read goes on, except after an interrupt under a
 walk that only reads forward: the TAR walk with `streaming=True`, and the walk of a
 format built on `ForwardStream` (CPIO, ar, plugin formats) on any source, a plain file
 without `streaming=True` included (see below). After an error of the
-source, the next feed first seeks to the first byte that the decoder was not given. The
-type of that error does not matter: a `CorruptionError` that the caller's own object
-raises says nothing about the member, so it is raised once, as an `OSError` is, and not
-kept as the member's verdict. (When the source is itself an archivey stream, its
-`CorruptionError` is a verdict on the data and is kept.) A decoder that an interrupt
-stopped is never called again, because nobody knows what it had done: the next read
-decodes from the last seek point.
+source, the next feed first seeks to the first byte that the decoder was not given. A
+decoder that an interrupt stopped is never called again, because nobody knows what it
+had done: the next read decodes from the last seek point.
 
 **On a pipe**, a read that raised may have taken bytes with it, and they cannot be asked
 for again. So every later read that needs more of the pipe raises `ArchiveyUsageError`,

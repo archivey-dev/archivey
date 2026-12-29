@@ -10,6 +10,7 @@ would take for archive damage if it ever saw the stop as itself.
 from __future__ import annotations
 
 import contextlib
+import copy
 import gzip
 import io
 import random
@@ -33,7 +34,7 @@ from archivey import (
     open_archive,
     open_stream,
 )
-from archivey.internal.caller_stop import CallerStop
+from archivey.internal.caller_stop import CallerStop, SourceFailure, public_boundary
 from archivey.internal.overrides import override
 from archivey.internal.streams.decompressor_stream import StreamChecksumError
 from archivey.types import SourceProgress
@@ -644,7 +645,8 @@ def test_the_source_carries_again_a_stop_its_caller_object_lets_pass(
 ) -> None:
     """Each read and seek of the source carries a marked exception from the caller's
     object in a new ``CallerStop``, so the reader above it does not take it for
-    damage (one row per guarded method); an unmarked one passes as itself."""
+    damage (one row per guarded method). Any other ``ArchiveyError`` goes in a
+    ``SourceFailure``, unless archivey raised it."""
     from archivey.internal.source import ArchiveSource
     from archivey.internal.streams.callers_source import mark_diagnostic_delivery
 
@@ -661,9 +663,31 @@ def test_the_source_carries_again_a_stop_its_caller_object_lets_pass(
     source = ArchiveSource.for_stream(
         cast("BinaryIO", _RaisingSource(plain, seekable=seekable))
     )
+    with pytest.raises(SourceFailure) as failed:
+        call(source)
+    assert failed.value.error is plain
+
+    # An error that archivey raised, let pass by the caller's object, is a verdict.
+    @public_boundary
+    def archivey_raises() -> None:
+        raise plain
+
+    with pytest.raises(_CallerStop):
+        archivey_raises()
+    source = ArchiveSource.for_stream(
+        cast("BinaryIO", _RaisingSource(plain, seekable=seekable))
+    )
     with pytest.raises(_CallerStop) as raised:
         call(source)
     assert raised.value is plain
+
+
+def test_a_source_failure_copies_with_what_it_carries() -> None:
+    """A decoder that keeps the error raises a copy of it later (``KeptError``)."""
+    error = _CallerStop("source damage")
+    again = copy.copy(SourceFailure(error))
+    assert again.error is error
+    assert str(again) == "source damage"
 
 
 # Under PyPy the source fills a buffer with the caller's ``read``, never its

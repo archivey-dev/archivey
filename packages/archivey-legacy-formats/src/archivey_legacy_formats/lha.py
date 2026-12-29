@@ -1145,8 +1145,7 @@ class _MacBinaryStream(WrapperStream):
         if not self._drop():
             raise TruncatedError("the LHA member ends inside its MacBinary wrapper")
         if int.from_bytes(self._crc.digest(), "big") != self._expected:
-            # Dropped here, and not for the type of an error above: the source's own
-            # error can have the same type, and the read after it returns these bytes.
+            # The bytes failed the check: no later read returns them.
             self._last = b""
             raise StreamChecksumError(
                 "Digest mismatch for 'crc16': stored value does not match the "
