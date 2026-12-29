@@ -26,9 +26,14 @@ from collections.abc import Callable, Iterable, Iterator
 from dataclasses import dataclass, field
 from typing import Any, BinaryIO, Protocol
 
-from archivey.exceptions import CorruptionError, StreamChecksumError
+from archivey.exceptions import CorruptionError
 from archivey.internal.overrides import override
-from archivey.internal.streams.callers_source import from_source_callback
+from archivey.internal.streams.callers_source import (
+    from_callers_source,
+    from_source_callback,
+    from_source_read,
+)
+from archivey.internal.streams.kept_errors import is_failed_check
 from archivey.internal.streams.streamtools.base import ReadOnlyIOStream
 
 # The most decoded bytes held for units the pass has not read. The unit it reads now can
@@ -486,7 +491,10 @@ class AheadStream(ReadOnlyIOStream):
                 and parts
                 and isinstance(exc, CorruptionError)
                 # No unit's codec has a checksum of its own today.
-                and not isinstance(exc, StreamChecksumError)
+                and not is_failed_check(exc)
+                # The caller's own source or callback raised it: not damage.
+                and not from_source_read(exc)
+                and not from_callers_source(exc)
             ):
                 self._kept = b"".join(parts) + self._kept
                 raise

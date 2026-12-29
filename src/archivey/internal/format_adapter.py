@@ -183,7 +183,7 @@ from archivey.internal.streams.codecs import (
 from archivey.internal.streams.codecs.registry import save_codec_state
 from archivey.internal.streams.decompressor_stream import StreamChecksumError
 from archivey.internal.streams.helper_streams import PrefixedStream
-from archivey.internal.streams.kept_errors import KeptError
+from archivey.internal.streams.kept_errors import KeptError, is_failed_check
 from archivey.internal.streams.read_hints import mark_read_span, read_span_hint
 from archivey.internal.streams.readahead import ReadAheadStream
 from archivey.internal.streams.respawn import RespawnStream
@@ -2621,7 +2621,7 @@ def _full_count(
     stream = cast(BinaryIO, data)
     full = stream
     if not _reads_full(stream):
-        full = FullCountStream(stream, holds=_may_wait, drops=_failed_check)
+        full = FullCountStream(stream, holds=_may_wait, drops=is_failed_check)
     if checks is not None:
         checks.watch(*((stream,) if full is stream else (stream, full)))
     return full
@@ -2636,16 +2636,6 @@ def _may_wait(exc: Exception) -> bool:
         isinstance(exc, (BlockingIOError, ArchiveyUsageError))
         or from_source_read(exc)
         or from_callers_source(exc)
-    )
-
-
-def _failed_check(exc: Exception) -> bool:
-    """Whether ``exc``, from a reader's stream, says that a checksum over the bytes read
-    so far failed. An ``EncryptionError`` for a password that may be wrong has the
-    failed
-    check as its cause."""
-    return isinstance(exc, StreamChecksumError) or isinstance(
-        exc.__cause__, StreamChecksumError
     )
 
 

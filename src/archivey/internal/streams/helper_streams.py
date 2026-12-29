@@ -19,12 +19,11 @@ from typing import Any, NoReturn, Protocol
 from archivey.exceptions import (
     ArchiveyUsageError,
     PluginError,
-    StreamChecksumError,
     TruncatedError,
 )
 from archivey.internal.caller_stop import is_interrupt
 from archivey.internal.overrides import override
-from archivey.internal.streams.kept_errors import KeptError
+from archivey.internal.streams.kept_errors import KeptError, is_failed_check
 from archivey.internal.streams.streamtools import ReadOnlyIOStream, resolve_seek
 from archivey.internal.streams.streamtools.binaryio import (
     OverReadError,
@@ -209,7 +208,7 @@ class DecoderStream(ReadOnlyIOStream):
     the decompressor raises, or its data ends early, or an interrupt or a
     ``MemoryError`` lands anywhere in a read, every later read raises (:meth:`_fail`).
     When the data is what failed, a sized read returns what it had decoded before that,
-    and the next read raises. A failed checksum (``StreamChecksumError``) raises at
+    and the next read raises. A failed checksum (:func:`is_failed_check`) raises at
     once, unless :meth:`return_failed_chunks` was called.
     """
 
@@ -274,7 +273,7 @@ class DecoderStream(ReadOnlyIOStream):
                 n < 0
                 or not parts
                 or isinstance(exc, MemoryError)
-                or (isinstance(exc, StreamChecksumError) and not self._returns_failed)
+                or (is_failed_check(exc) and not self._returns_failed)
             ):
                 raise
             # Else the bytes before the damage, and the next read raises.

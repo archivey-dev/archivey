@@ -14,6 +14,7 @@ import pytest
 from archivey.exceptions import (
     ArchiveyUsageError,
     CorruptionError,
+    EncryptionError,
     PluginError,
     StreamChecksumError,
     TruncatedError,
@@ -425,19 +426,18 @@ def test_a_decoder_stream_returns_the_bytes_before_damage_then_raises() -> None:
     assert stream.read(8) == b"aaaa"
     with pytest.raises(CorruptionError):
         stream.read(8)
-    stream = decoder_stream(
-        _FourAtATime(b"aaaabbbb"), _Stored(StreamChecksumError("sum"))
-    )
-    for _ in range(2):
-        with pytest.raises(StreamChecksumError):
-            stream.read(8)
-    stream = decoder_stream(
-        _FourAtATime(b"aaaabbbb"), _Stored(StreamChecksumError("sum"))
-    )
-    cast(DecoderStream, stream).return_failed_chunks()
-    assert stream.read(8) == b"aaaa"
-    with pytest.raises(StreamChecksumError):
-        stream.read(8)
+    # An ``EncryptionError`` for a password that may be wrong has it as the cause.
+    maybe_password = EncryptionError("password")
+    maybe_password.__cause__ = StreamChecksumError("sum")
+    for failed in (StreamChecksumError("sum"), maybe_password):
+        for returned in (False, True):
+            stream = decoder_stream(_FourAtATime(b"aaaabbbb"), _Stored(failed))
+            if returned:
+                cast(DecoderStream, stream).return_failed_chunks()
+                assert stream.read(8) == b"aaaa"
+            for _ in range(2):
+                with pytest.raises(type(failed)):
+                    stream.read(8)
 
 
 @pytest.mark.parametrize(

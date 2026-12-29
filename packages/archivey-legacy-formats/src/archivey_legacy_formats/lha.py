@@ -43,7 +43,7 @@ import struct
 import typing
 from collections.abc import Iterator
 from datetime import UTC, datetime, timedelta
-from typing import TYPE_CHECKING, BinaryIO, NamedTuple, NoReturn
+from typing import TYPE_CHECKING, BinaryIO, NamedTuple
 
 from archivey.cost import ListingCost
 from archivey.diagnostics import DiagnosticCode
@@ -1077,10 +1077,14 @@ class _MacBinaryStream(WrapperStream):
         self._context = context
         self._crc = RunningCrc16(crc)
         self._expected = locator.crc
-        self._skip = _MACBINARY_SIZE
+        # Wrapper bytes to drop next: the header's, then those after the fork.
+        self._drop_next = _MACBINARY_SIZE
+        self._in_header = True
         self._left = locator.fork
         self._rest = locator.size - _MACBINARY_SIZE - locator.fork
-        self._failed = False
+        # The fork's last bytes, until they are returned.
+        self._last = b""
+        self._checked = False
         self._returns_failed = False
 
     def return_failed_chunks(self) -> None:
@@ -1093,14 +1097,18 @@ class _MacBinaryStream(WrapperStream):
         self._crc.update(data)
         return data
 
-    def _drop(self, n: int) -> bool:
-        """Read and drop ``n`` bytes, which count toward the nested archives'
-        decoded-byte cap as the member's own do; ``False`` when the member ends
-        first."""
-        dropped = self._context.skip_decoded(
-            lambda k: self._take(min(k, _DATA_CHUNK)), n
-        )
-        return dropped == n
+    def _drop(self) -> bool:
+        """Read and drop the ``_drop_next`` bytes, which count toward the nested
+        archives' decoded-byte cap as the member's own do; ``False`` when the member
+        ends first. After an error, a new call goes on from where it was."""
+
+        def take(k: int) -> bytes:
+            data = self._take(min(k, _DATA_CHUNK))
+            self._drop_next -= len(data)
+            return data
+
+        self._context.skip_decoded(take, self._drop_next)
+        return not self._drop_next
 
     @override
     def seekable(self) -> bool:
@@ -1113,41 +1121,45 @@ class _MacBinaryStream(WrapperStream):
 
     @override
     def read(self, n: int = -1, /) -> bytes:
-        if self._failed:
-            self._raise_failed()
-        if self._skip:
-            if not self._drop(self._skip):
+        if self._in_header:
+            if not self._drop():
                 raise TruncatedError("the LHA member ends inside its MacBinary header")
-            self._skip = 0
-            if not self._left:
-                self._finish()
-        if not self._left:
-            return b""
-        data = self._take(min(n, self._left))
-        self._left -= len(data)
-        if not self._left:
-            # The last byte of the fork: archivey reads no further, so the other
-            # fork is decoded and the CRC checked now.
+            self._in_header = False
+            self._drop_next = self._rest
+        if self._left:
+            data = self._take(min(n, self._left))
+            self._left -= len(data)
+            if self._left:
+                return data
+            self._last = data
+        if not self._checked:
+            # The last byte of the fork: the other fork is decoded and the CRC checked
+            # before the fork's last bytes are returned.
             try:
                 self._finish()
             except StreamChecksumError:
-                if not self._returns_failed:
+                if not self._last or not self._returns_failed:
+                    self._last = b""
                     raise
+            except CorruptionError:
+                # Damage after the fork, whose bytes are all before it. The member
+                # handle decides what its caller gets of them.
+                if not self._last:
+                    raise
+            # The next read raises the error again.
+        cut = len(self._last) if n < 0 else n
+        data, self._last = self._last[:cut], self._last[cut:]
         return data
 
     def _finish(self) -> None:
-        if not self._drop(self._rest):
+        if not self._drop():
             raise TruncatedError("the LHA member ends inside its MacBinary wrapper")
-        self._rest = 0
         if int.from_bytes(self._crc.digest(), "big") != self._expected:
-            self._failed = True
-            self._raise_failed()
-
-    def _raise_failed(self) -> NoReturn:
-        raise StreamChecksumError(
-            "Digest mismatch for 'crc16': stored value does not match the "
-            "decompressed content."
-        )
+            raise StreamChecksumError(
+                "Digest mismatch for 'crc16': stored value does not match the "
+                "decompressed content."
+            )
+        self._checked = True
 
 
 class LhaHandler(IndexedFormatHandler):
