@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import errno
+import gzip
 import io
 import os
 import shutil
@@ -16,9 +17,20 @@ from pathlib import Path
 import pytest
 
 import archivey
-from archivey import ArchiveyUsageError, CorruptionError, ResourceLimitError
+from archivey import (
+    ArchiveyConfig,
+    ArchiveyUsageError,
+    CorruptionError,
+    DiagnosticPolicy,
+    ResourceLimitError,
+)
 from archivey.config import ExtractionLimits
-from archivey.exceptions import ExtractionError, FilterRejectionError
+from archivey.diagnostics import DiagnosticCode
+from archivey.exceptions import (
+    ExtractionError,
+    FilterRejectionError,
+    TruncatedError,
+)
 from archivey.internal import discard
 from archivey.internal.writing import exclusive_rename
 from archivey.types import ExtractionProgress, ExtractionStatus, OnProblem
@@ -130,6 +142,79 @@ def test_a_cut_member_list_leaves_nothing(
     with archivey.open_archive(path) as reader, pytest.raises(CorruptionError):
         reader.extract_all(dest, on_problem="discard")
     unchanged()
+
+
+@pytest.fixture(params=["tar", "tar.gz"])
+def cut_between(request: pytest.FixtureRequest, tmp_path: Path) -> Path:
+    """A TAR cut exactly between two members: nothing in it fails a check."""
+    out = io.BytesIO()
+    with tarfile.open(fileobj=out, mode="w") as tf:
+        for name in ("a", "b"):
+            info = tarfile.TarInfo(name)
+            info.size = 512
+            tf.addfile(info, io.BytesIO(b"x" * 512))
+    data = out.getvalue()[:1024]
+    path = tmp_path / f"cut.{request.param}"
+    path.write_bytes(gzip.compress(data) if request.param == "tar.gz" else data)
+    return path
+
+
+@pytest.mark.parametrize("listed_before", [False, True])
+@pytest.mark.parametrize("dry_run", [False, True])
+@pytest.mark.parametrize("members", [None, ["a"]])
+def test_an_archive_with_no_end_marker_leaves_nothing(
+    cut_between: Path,
+    dest: Path,
+    unchanged: Callable[[], None],
+    listed_before: bool,
+    dry_run: bool,
+    members: list[str] | None,
+) -> None:
+    with archivey.open_archive(cut_between) as reader:
+        if listed_before:
+            assert [m.name for m in reader.members()] == ["a"]
+        with pytest.raises(TruncatedError, match="end-of-archive marker") as caught:
+            reader.extract_all(
+                dest, members=members, on_problem="discard", dry_run=dry_run
+            )
+    assert caught.value.archive_name == str(cut_between)
+    unchanged()
+
+
+def test_an_archive_with_no_end_marker_leaves_nothing_when_streamed(
+    cut_between: Path, dest: Path, unchanged: Callable[[], None]
+) -> None:
+    with (
+        archivey.open_archive(cut_between, streaming=True) as reader,
+        pytest.raises(TruncatedError),
+    ):
+        reader.extract_all(dest, on_problem="discard")
+    unchanged()
+
+
+def test_ignoring_the_missing_end_marker_accepts_the_archive(
+    cut_between: Path, dest: Path
+) -> None:
+    config = ArchiveyConfig(
+        diagnostic_policy=DiagnosticPolicy(
+            ignore=[DiagnosticCode.ARCHIVE_EOF_MARKER_MISSING]
+        )
+    )
+    with archivey.open_archive(cut_between, config=config) as reader:
+        assert reader.extract_all(dest, on_problem="discard").ok
+    assert _tree(dest) == {"a": b"x" * 512}
+
+
+@pytest.mark.parametrize(
+    "on_problem", [p for p in OnProblem if p is not OnProblem.DISCARD]
+)
+def test_the_other_values_accept_an_archive_with_no_end_marker(
+    cut_between: Path, dest: Path, on_problem: OnProblem
+) -> None:
+    with archivey.open_archive(cut_between) as reader:
+        report = reader.extract_all(dest, on_problem=on_problem)
+    assert report.ok
+    assert _tree(dest) == {"a": b"x" * 512}
 
 
 @pytest.mark.parametrize("exception", [RuntimeError, KeyboardInterrupt])
@@ -491,6 +576,36 @@ def test_a_link_through_the_parents_names_is_refused(tmp_path: Path) -> None:
                 with pytest.raises(FilterRejectionError):
                     reader.extract_all(dest, on_problem="discard")
                 assert not dest.exists()
+
+
+@pytest.mark.skipif(os.name == "nt", reason="needs the right to create symlinks")
+def test_a_link_through_a_symlinked_destinations_name_is_refused(
+    tmp_path: Path,
+) -> None:
+    """The staging folder has the name of the folder the destination leads to, so a
+    folder of the same name elsewhere is no problem."""
+    source = tmp_path / "a.tar"
+    with tarfile.open(source, "w") as tar:
+        tar.addfile(tarfile.TarInfo("x"))
+        link = tarfile.TarInfo("l")
+        link.type, link.linkname = tarfile.SYMTYPE, "../out/x"
+        tar.addfile(link)
+    (tmp_path / "real").mkdir()
+    (tmp_path / "out").symlink_to("real")
+
+    with archivey.open_archive(source) as reader, pytest.raises(FilterRejectionError):
+        reader.extract_all(tmp_path / "out", on_problem="discard")
+    assert _tree(tmp_path / "real") == {}
+    with archivey.open_archive(source) as reader:
+        reader.extract_all(tmp_path / "out")
+    assert set(_tree(tmp_path / "real")) == {"l", "x"}
+
+    (tmp_path / "out").unlink()
+    (tmp_path / "other" / "out").mkdir(parents=True)
+    (tmp_path / "out").symlink_to("other/out")
+    with archivey.open_archive(source) as reader:
+        reader.extract_all(tmp_path / "out", on_problem="discard")
+    assert set(_tree(tmp_path / "other" / "out")) == {"l", "x"}
 
 
 def _no_such_call(src: object, dst: object) -> None:

@@ -68,6 +68,7 @@ this page describes how it works today and may change.
 | No part of a member that failed is left on disk, except under `"keep_partial"`, where the result has the path and the error | A short file looks like a good one. Somebody who saves what they can wants it |
 | A limit, a diagnostic that the policy raises on, damage that ends the member list, and an exception from the caller's own `on_progress` or `on_source_read` end the run under every value. What was written stays, except under `"discard"`. | None of these is about one member |
 | **Under `"discard"`, an exception leaves the destination as it was before the call**: missing, or an empty folder. A destination that holds anything is refused before the first write, whatever `overwrite` says | Undoing a run in a folder with other files would mean telling the two apart, and putting replaced files back. A process that is killed can leave the staging folder, never half the output in place |
+| **`"discard"` raises `TruncatedError` when the archive's end marker was reported missing** (`ARCHIVE_EOF_MARKER_MISSING`, unless the policy ignores it). The other values do not | A TAR cut between two members shows it in no other way, and this value promises the whole archive. The others keep to what GNU tar does, as some writers leave the marker out |
 | When the member list is damaged and the archive could be opened, the members before the damage are extracted, and then the damage is raised | As `stream_members()`, `unrar` and 7-Zip do |
 | `report.ok` and `report.raise_for_failure()` say whether anything was refused or failed. Testing the report for truth raises `TypeError` | An empty archive's clean report would be false, and a failed one true |
 
@@ -276,7 +277,10 @@ reaches `members_total`. `members_extracted` and `members_blocked` count results
   target under the destination is refused, as nothing is there when the link is checked.
   So is a relative one that climbs two or more levels above the destination and comes
   back through its parents' names: the staging folder repeats only the destination's own
-  name.
+  name. When the destination is a symlink to a folder of another name beside it, that is
+  the folder's name, so a relative target that comes back through the symlink's name
+  (`../link/x`) is refused too, where the other modes create it. No archive is known to
+  have one, as it would need to know the name of the caller's own symlink.
 
 ## 10. Verify
 

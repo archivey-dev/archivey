@@ -15,6 +15,17 @@ line. How to write the entry: see
 
 ### Breaking changes
 
+- **Breaking:** These names warned in 0.7 and are gone:
+
+  | Gone | Use |
+  |---|---|
+  | constants of formats that a package reads, such as `ArchiveFormat.CAB`, `ContainerFormat.ISO` and `StreamFormat.LZ4` | `archivey_package_formats.CAB`, or the name: `"cab"`, `ContainerFormat("iso")`, `StreamFormat("lz4")` |
+  | constants of methods that only a package decodes, such as `CompressionAlgorithm.LZ4` | `CompressionAlgorithm("lz4")` |
+  | `format="brotli"`, `"bzip3"`, `"lzop"`, `"snappy"` and `"unix_compress"`, the names of such constants | `"br"`, `"bz3"`, `"lzo"`, `"sz"`, `"Z"` |
+  | `FormatPolicy(plugins=False)`, `FormatPolicy.plugins` | `providers={"archivey"}`, `FormatPolicy.providers` |
+  | iterating over `ContainerFormat`, `StreamFormat` or `OptionalLibrary`, `len()`, `X["NAME"]`, `X.__members__` | `archivey.core.list_known_formats()`, `list_known_libraries()` |
+  | the same on `CompressionAlgorithm` | the names in its documentation |
+
 - **Breaking:** RAR archives can no longer be read from a source that cannot seek. They
   raise `StreamNotSeekableError`, as 7z and ISO do. Copy the archive to a file or an
   `io.BytesIO` first, or pass `allow_temp_copy=True` to `open_pipe()`.
@@ -70,7 +81,8 @@ line. How to write the entry: see
   cores.
 - `extract_all(dest, on_problem="discard")` extracts the whole archive or nothing: when
   a member fails or is refused, or anything else ends the call with an error, everything
-  it wrote is removed. `dest` must be missing or an empty folder.
+  it wrote is removed. `dest` must be missing or an empty folder. An archive with no end
+  marker, such as a TAR cut between two members, raises `TruncatedError`.
 - `archivey.open_pipe(source)` reads an archive from a pipe, a socket or any other
   source that cannot seek, once and from start to end. It replaces
   `open_archive(source, pipe=True)` and reads the same way.
@@ -151,6 +163,10 @@ line. How to write the entry: see
   (encrypted). This needs archivey and `archivey-package-formats` from this release.
 - Opening an archive is faster, which shows with many small ones: about 0.45 ms instead
   of 0.8 for a ZIP, and 1.3 ms instead of 1.7 for a `.tar.gz`.
+- Encrypted RAR archives in the older format (RAR 2.9 to 4) open faster: deriving a key
+  from a password of up to 28 characters (fewer with emoji and rare scripts, whose
+  characters count as two) takes about 0.03 s instead of 0.07. In some programs it took
+  over a second, depending on how deep in the call stack they opened the archive.
 
 ## [0.7.0] - 2026-12-26
 

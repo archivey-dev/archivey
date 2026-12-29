@@ -136,12 +136,25 @@ with archivey.open_archive("release.zip") as archive:
 ```
 
 It also removes everything when a limit stops the extraction, when the list of members is damaged,
-and when your own callback raises. The destination must be missing or an empty folder. If it holds
+and when your own callback raises.
+
+A TAR cut exactly between two members looks like a shorter TAR with its end marker missing.
+`"discard"` raises `TruncatedError` for it, and for any other archive reported as
+`ARCHIVE_EOF_MARKER_MISSING`, also when `members` picks only some of the members. The other values
+extract what is there and return normally, unless your [diagnostic
+policy](errors-and-diagnostics.md#raising-or-quieting-a-diagnostic) raises on that code, as
+`DiagnosticPolicy.STRICT` does. A few programs write whole TARs without that marker. To accept
+those, [ignore the code](errors-and-diagnostics.md#damaged-or-possibly-incomplete) when you open the
+archive.
+
+The destination must be missing or an empty folder. If it holds
 anything, the call raises `ExtractionError` before it writes, so your own files are never at risk.
 Archivey writes to a temporary folder first and moves the result into place at the end, so a new
 destination appears in one step, complete. A symlink that names its target by the full path of the
 destination is refused, unless `policy="trusted"`. So is one that goes up two or more folders above
-the destination and comes back down by their names, whatever the policy.
+the destination and comes back down by their names, whatever the policy. When the destination is
+itself a symlink to an empty folder of another name beside it, so is one that goes up one folder and
+comes back by the symlink's own name.
 
 ??? note "Why does the default finish before it raises?"
     Refusing a member is the protection doing its job, and the rest of the archive is still safe
@@ -172,11 +185,11 @@ listing of each folder of `out/` the extraction goes into, not a copy of everyth
 report shows what extracting into `out/` as it is now would do, with the path each member would be
 written to. It can't tell what only a write to `out/` would show, such as a full disk, or an exFAT
 drive or network share that doesn't take links: there the real run can still fail a member.
-And it refuses one link that the real run creates: when `out/` is itself a symlink to a folder, a
-link whose relative target leaves the destination and comes back through that symlink's name, such
-as `../out/x`. A member that would clash with a file already in `out/` fails under the default
-`overwrite="error"`, as it would for real, and is skipped, replaced or renamed under the other
-policies.
+And it refuses one link that the real run creates: when `out/` is itself a symlink to a folder of
+another name beside it, a link whose relative target leaves the destination and comes back through
+that symlink's name, such as `../out/x`. A member that would clash with a file already in `out/`
+fails under the default `overwrite="error"`, as it would for real, and is skipped, replaced or
+renamed under the other policies.
 
 ## What each policy does with unusual members
 
@@ -343,12 +356,14 @@ archive expanding too much, stops the extraction even with `on_problem="continue
 sign that the whole archive is hostile. A single member that expands too much fails like any other
 member.
 
-If the damage is in the list of members itself, such as a TAR, RAR or ZIP cut short, the members
-before it are written and the call then raises, whatever `on_problem` says, and returns no report.
-Under `on_problem="keep_partial"`, a note on that error names each partial file the run kept. If
-a ZIP's central directory is damaged, archivey also finds the members after the damage from the
-header in front of each one's data, and writes those too before it raises. A damaged 7z index fails
-`open_archive` before anything is written.
+If the damage is in the list of members itself, such as a RAR or ZIP cut short or a TAR cut inside a
+member, the members before it are written and the call then raises, whatever `on_problem` says, and
+returns no report. A TAR cut exactly between two members raises only under [`"discard"`](#options)
+or a diagnostic policy that raises on the missing end marker. Under `on_problem="keep_partial"`, a
+note on that error names each partial file the run kept. If a ZIP's central directory is damaged,
+archivey also finds the members after the damage from the header in front of each one's data, and
+writes those too before it raises. A damaged 7z index fails `open_archive` before anything is
+written.
 
 A process killed during an extraction can leave a file or folder named `.archivey-tmp-` followed by
 random characters in the destination. Once no extraction is running there, it's safe to delete.

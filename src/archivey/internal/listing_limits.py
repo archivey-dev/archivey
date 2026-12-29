@@ -579,7 +579,7 @@ class ListingDecodeCount:
         "_owner",
         "_parent",
         "_started",
-        "_thread",
+        "entered_by",
     )
 
     def __init__(
@@ -598,7 +598,8 @@ class ListingDecodeCount:
         # not: this archive's share of the outer listing's total (``_own``).
         self._forwarded = 0
         self._started = False
-        self._thread: int | None = None
+        # The thread this count is on, if any: what :meth:`leave` puts back.
+        self.entered_by: int | None = None
 
     @property
     def drawn(self) -> int:
@@ -612,17 +613,17 @@ class ListingDecodeCount:
             self._drawn = 0
         self._started = True
 
-    def enter(self) -> int | None:
-        """Count on this thread until :meth:`leave`; returns what to pass to it."""
-        previous = self._thread
-        self._thread = threading.get_ident()
-        return previous
+    def enter(self) -> None:
+        """Count on this thread until :meth:`leave`. The caller reads
+        :attr:`entered_by` first, outside the ``try`` that leaves: an interrupt
+        between an ``enter`` and the store of what it returned would lose the answer."""
+        self.entered_by = threading.get_ident()
 
     def leave(self, previous: int | None) -> None:
-        self._thread = previous
+        self.entered_by = previous
 
     def _active(self) -> bool:
-        return self._thread is not None and self._thread == threading.get_ident()
+        return self.entered_by is not None and self.entered_by == threading.get_ident()
 
     def _outer(self) -> ListingDecodeCount | None:
         """The outer listing's count, when it runs on this thread."""

@@ -71,6 +71,14 @@ def _src_text() -> str:
     return "\n".join(p.read_text(encoding="utf-8") for p in _SRC.rglob("*.py"))
 
 
+def _in_format_table(dist: str) -> bool:
+    """Whether core's format table names ``dist``, as it does each format package.
+
+    Core never imports one by name: its entry point says what to import."""
+    table = _SRC / "archivey" / "internal" / "format_table.py"
+    return f'"{dist}"' in table.read_text(encoding="utf-8")
+
+
 def test_every_extra_package_is_used_by_src() -> None:
     extras = _load_optional_dependencies()
     leaves = _leaf_packages(extras)
@@ -81,6 +89,8 @@ def test_every_extra_package_is_used_by_src() -> None:
         if dist in _PENDING_IMPLEMENTATION:
             continue
         module = _IMPORT_NAME.get(dist, dist.replace("-", "_"))
+        if _in_format_table(dist):
+            continue
         if not re.search(rf"\b{re.escape(module)}\b", src_text):
             unused.append(dist)
 
@@ -148,18 +158,20 @@ def test_speedups_or_the_packages_they_replace(
 
 
 def test_pending_allowlist_entries_are_still_unimplemented() -> None:
-    """Tighten the allowlist automatically: once a pending package IS imported, drop it."""
+    """Tighten the allowlist automatically: once a pending package IS used, drop it."""
     src_text = _src_text()
     became_used: list[str] = []
     for dist in _PENDING_IMPLEMENTATION:
         module = _IMPORT_NAME.get(dist, dist.replace("-", "_"))
         # A bare-word match in a docstring/comment is fine to ignore; require an import-ish use.
-        if re.search(
-            rf"(?m)^\s*(import|from)\s+{re.escape(module)}\b", src_text
-        ) or re.search(rf'import_module\(\s*["\']{re.escape(module)}', src_text):
+        if (
+            _in_format_table(dist)
+            or re.search(rf"(?m)^\s*(import|from)\s+{re.escape(module)}\b", src_text)
+            or re.search(rf'import_module\(\s*["\']{re.escape(module)}', src_text)
+        ):
             became_used.append(dist)
     assert not became_used, (
-        f"{became_used} are now imported by src/; remove them from _PENDING_IMPLEMENTATION "
+        f"{became_used} are now used by src/; remove them from _PENDING_IMPLEMENTATION "
         "so the guard covers them like every other extra package."
     )
 

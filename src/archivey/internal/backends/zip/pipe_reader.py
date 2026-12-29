@@ -585,6 +585,8 @@ class ZipPipeReader(ZipReader):
             if data.decoder is None:
                 self._check_member_method(member)
                 super()._open_member(member)
+                # Nobody else opens this member, so nothing it reads is kept.
+                data.settle_start()
             decoder = data.decoder
             assert decoder is not None
             if data.failed is None:

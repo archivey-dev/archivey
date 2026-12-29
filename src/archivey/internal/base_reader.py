@@ -296,6 +296,7 @@ from archivey.internal.streams.verification import (
     raise_member_level,
 )
 from archivey.internal.streams.verify import CustomDigests
+from archivey.internal.unreached_streams import UnreachedStreams
 from archivey.reader import ArchiveReader, MemberPass
 from archivey.terminal import quoted
 from archivey.types import (
@@ -899,6 +900,60 @@ def _seek_back_decodes(stream: object) -> bool:
     return resume is not None and resume < 1
 
 
+class _ListingWork:
+    """The block :meth:`BaseArchiveReader._listing_work` returns.
+
+    A class, not a generator: a generator's ``finally`` runs only once the ``with``
+    has the block, and an interrupt (Ctrl-C) can land in ``contextlib`` after the
+    generator's first step and before that. Here the entry takes back what it put on
+    when it does not finish."""
+
+    __slots__ = ("_decode", "_depth", "_outer", "_scope", "_stack")
+
+    def __init__(
+        self, scope: DiagnosticScope, decode: ListingDecodeCount | None
+    ) -> None:
+        self._scope = scope
+        self._decode = decode
+        self._stack: list[DiagnosticScope] = []
+        self._depth = 0
+        self._outer: int | None = None
+
+    def __enter__(self) -> None:
+        scope, decode = self._scope, self._decode
+        self._stack = stack = scope._collector.scope_stack()
+        self._depth = len(stack)
+        # Read before the ``try``, and the count turned on inside it: an interrupt
+        # between the two would leave the count on for this thread, and the caller's
+        # own reads would then count toward the listing's cap.
+        self._outer = None if decode is None else decode.entered_by
+        try:
+            stack.append(scope)
+            if decode is not None:
+                decode.enter()
+        except BaseException:
+            # An interrupt before ``with`` took over: ``__exit__`` will not run.
+            self._leave()
+            raise
+
+    def __exit__(self, *exc_info: object) -> None:
+        try:
+            self._leave()
+        except BaseException:
+            # An interrupt in the line above: once more.
+            self._leave()
+            raise
+
+    def _leave(self) -> None:
+        """Take the count and the scope off again. May run twice: each step puts
+        back what was there before the entry."""
+        if self._decode is not None:
+            self._decode.leave(self._outer)
+        # Only what the entry pushed goes: the scope may be on the stack already.
+        if len(self._stack) > self._depth:
+            leave_scope(self._stack, self._scope, self._depth)
+
+
 class BaseArchiveReader(ArchiveReader):
     """Internal helper base for all format readers — the backend contract lives here.
 
@@ -1239,24 +1294,12 @@ class BaseArchiveReader(ArchiveReader):
         # The id of the last member a walk listed before it ended on damage, whose
         # recorded size nothing vouches for (``_end_walk``); ``None`` otherwise.
         self._size_unvouched: int | None = None
-        # The positions in ``_stream_checks_unreached`` whose report has gone through
-        # (``_judge_found_by_name``).
-        self._found_in_damage_reported: set[int] = set()
         # The compressed streams the members sit in that a walk which ended on damage
-        # had not read to their end (``_end_walk``), so their checks never ran, each
-        # with its codec stream.
-        self._stream_checks_unreached: tuple[
-            tuple[StreamFormat, BinaryIO | None], ...
-        ] = ()
-        # By member id, the positions in ``_stream_checks_unreached`` of the streams a
-        # lookup of that member reads through, its chain of links included
-        # (``_chain_unreached_streams``).
-        self._found_in_damage_streams: dict[int, frozenset[int]] = {}
-        # The same for a chain that stops at a link with no target: the streams so
-        # far, and that link. Read only while the link still has no target.
-        self._found_in_damage_waiting: dict[
-            int, tuple[frozenset[int], ArchiveMember]
-        ] = {}
+        # had not read to their end (``_end_walk``), so their checks never ran, with
+        # what a lookup by name has worked out and reported about them
+        # (``_judge_found_by_name``). Internal state: nothing outside the reader and
+        # this record may change it.
+        self._unreached_streams: UnreachedStreams = UnreachedStreams(())
         # The published listing (``_publish_materialized``); ``None`` until then.
         self._materialized: _Materialized | None = None
         self._listing_tracker = ListingLimitTracker(
@@ -2300,22 +2343,12 @@ class BaseArchiveReader(ArchiveReader):
             return stream
         return BudgetDrawStream(stream, budget)
 
-    @contextlib.contextmanager
-    def _listing_work(self) -> Generator[None]:
+    def _listing_work(self) -> _ListingWork:
         """Count what the reader decodes in this block, on this thread, toward
         ``ListingLimits.max_decoded_bytes``, and what it emits in the listing's
         diagnostics (``_listing_scope``): listing work the caller does not control, as
         a walk step's is (``_pull_members_locked``)."""
-        with self._diagnostics_collector.inside(self._listing_scope):
-            listing_decode = self._listing_decode
-            if listing_decode is None:
-                yield
-                return
-            entered = listing_decode.enter()
-            try:
-                yield
-            finally:
-                listing_decode.leave(entered)
+        return _ListingWork(self._listing_scope, self._listing_decode)
 
     def _seek_handle_wrapper(self) -> Callable[[BinaryIO], BinaryIO] | None:
         """Return a ``SharedSource(wrap_handle=…)`` callback when measurement is on."""
@@ -3058,15 +3091,22 @@ class BaseArchiveReader(ArchiveReader):
                 "thread (e.g. from a diagnostic callback). Callbacks must not call "
                 "back into the reader that triggered them."
             )
-        self._walk_pulling = True
         # What the walk decodes from here to the end of the step counts toward the
         # listing's cap, and what it emits is the listing's; a caller's reads between
         # steps are neither.
         listing_decode = self._listing_decode
-        entered = listing_decode.enter() if listing_decode is not None else None
+        outer = listing_decode.entered_by if listing_decode is not None else None
+        scope = self._listing_scope
         scopes = self._diagnostics_collector.scope_stack()
-        scopes.append(self._listing_scope)
+        depth = len(scopes)
+        # The mark, the count and the scope go on inside the ``try`` that takes them
+        # off: an interrupt (Ctrl-C) between the two would leave them for good, and
+        # every later listing would be refused as a reader re-entered from a callback.
         try:
+            self._walk_pulling = True
+            if listing_decode is not None:
+                listing_decode.enter()
+            scopes.append(scope)
             if self._walk is None:
                 if listing_decode is not None:
                     listing_decode.start_pass()
@@ -3129,10 +3169,20 @@ class BaseArchiveReader(ArchiveReader):
                 raise closed from exc
             raise
         finally:
-            self._walk_pulling = False
-            leave_scope(scopes, self._listing_scope)
-            if listing_decode is not None:
-                listing_decode.leave(entered)
+            try:
+                self._walk_pulling = False
+                if len(scopes) > depth:
+                    leave_scope(scopes, scope, depth)
+                if listing_decode is not None:
+                    listing_decode.leave(outer)
+            except BaseException:
+                # An interrupt on a line above: each step is safe to run again.
+                self._walk_pulling = False
+                if len(scopes) > depth:
+                    leave_scope(scopes, scope, depth)
+                if listing_decode is not None:
+                    listing_decode.leave(outer)
+                raise
 
     def _pull_replayable(self, position: int) -> ArchiveMember | list[ArchiveMember]:
         """Advance a random-access walk to ``position``, replaying what a failed one did.
@@ -3212,14 +3262,14 @@ class BaseArchiveReader(ArchiveReader):
         self._walk = None
         if error is not None:
             # Asked here, where the walk stopped: a later read can move the streams.
-            self._stream_checks_unreached = tuple(
-                (stream, codec)
-                for stream, codec in self._streams_members_sit_in()
-                if stream in STREAMS_WITH_CHECKSUM
-                and not (codec is not None and ask_verification_proofs(codec).ended)
+            self._unreached_streams = UnreachedStreams(
+                tuple(
+                    (stream, codec)
+                    for stream, codec in self._streams_members_sit_in()
+                    if stream in STREAMS_WITH_CHECKSUM
+                    and not (codec is not None and ask_verification_proofs(codec).ended)
+                ),
             )
-            self._found_in_damage_streams = {}
-            self._found_in_damage_waiting = {}
         if error is not None and self._listed:
             # The walk went past the data of every member but the last one it listed,
             # so only that one's recorded size can pass the bytes the archive has: a
@@ -3293,152 +3343,44 @@ class BaseArchiveReader(ArchiveReader):
         ``members_report()`` returns the members with the error, and a member from that
         report opens. Any other damage goes to :meth:`_found_in_damaged_listing`, for
         each stream that ``found``, a link on the way from it, or the member the chain
-        ends at sits in (``_unreached_streams_a_name_reads_through``,
+        ends at sits in (``UnreachedStreams.a_name_reads_through``,
         ``_stream_holds_member``):
         a member outside a stream is read as it is."""
         if self._walk_error is None:
             return
         if isinstance(self._walk_error, StreamChecksumError):
             self._raise_listing_error()
-        if not self._stream_checks_unreached:
+        unreached = self._unreached_streams
+        if unreached.all_reported():
+            # No stream, or every report has gone through: nothing is left to say
+            # for any name.
             return
-        unreached = self._stream_checks_unreached
-        if len(self._found_in_damage_reported) == len(unreached):
-            # Every report has gone through: nothing is left to say for any name.
-            return
-        for at in sorted(self._unreached_streams_a_name_reads_through(found)):
-            if at in self._found_in_damage_reported:
+        for at in sorted(
+            unreached.a_name_reads_through(
+                found,
+                holds=self._stream_holds_member,
+                find_target=self._find_link_target,
+                lock=self._walk_lock,
+            )
+        ):
+            if at in unreached.reported:
                 continue
-            stream = unreached[at][0]
+            stream = unreached.streams[at][0]
             with (
                 self._diagnostics_collector.inside(self._listing_scope),
                 self._walk_lock,
             ):
-                if at not in self._found_in_damage_reported:
+                if at not in unreached.reported:
                     self._record_once(
                         _FOUND_IN_DAMAGE_KEY - at,
                         lambda stream=stream: self._found_in_damaged_listing(stream),
                     )
                     # After the report went through: a policy or a callback that
                     # raised there refuses every later lookup too (``_record_once``).
-                    self._found_in_damage_reported.add(at)
+                    unreached.reported.add(at)
             # The report ran the caller's callback, after the listing's own closed
             # check: one that closed the reader there cancels this lookup.
             self._state.check_open("a lookup by name")
-
-    def _unreached_streams_holding(self, member: ArchiveMember) -> frozenset[int]:
-        """The positions in ``_stream_checks_unreached`` of the streams ``member``
-        sits in (``_stream_holds_member``)."""
-        return frozenset(
-            at
-            for at, (_stream, codec) in enumerate(self._stream_checks_unreached)
-            if self._stream_holds_member(codec, member)
-        )
-
-    def _unreached_streams_a_name_reads_through(
-        self, found: ArchiveMember
-    ) -> frozenset[int]:
-        """The positions in ``_stream_checks_unreached`` of the streams that ``found``,
-        a link its chain passes through, or the member the chain ends at sits in.
-
-        A link's target text chooses which bytes a read by name returns, so a link in a
-        stream whose check was not reached counts as much as the member read at the
-        end: ``link_target_member`` alone names only that end. A cycle or a dead end
-        stops the walk where it is; the read that follows raises for those.
-
-        The answer for a chain is kept by member id (``_found_in_damage_streams``), for
-        every member on it: a walk depends only on the node it is at, and the names it
-        looks up are fixed once the listing has ended, as in :meth:`_resolve_link`. So
-        a lookup follows each link of the archive once, however many lookups there are
-        and however long the chain: a report that a policy refuses is made again on
-        every lookup, and a chain outside every unreached stream is never reported, so
-        neither can end the question by itself.
-
-        A chain that stops at a link with no target is kept as well, with that link
-        (``_found_in_damage_waiting``): most such links never get one (an empty or
-        refused target), and a lookup then costs one check of the link. One whose
-        target arrives later, read from member data, is followed from there on the
-        next lookup, so no answer worked out without the target outlives it."""
-        streams = self._chain_unreached_streams(found)
-        end = found.link_target_member
-        if end is not None:
-            streams |= self._unreached_streams_holding(end)
-        return streams
-
-    def _chain_unreached_streams(self, found: ArchiveMember) -> frozenset[int]:
-        """:meth:`_unreached_streams_a_name_reads_through` without the chain's recorded
-        end: the streams of ``found`` and of each member its links lead to in turn."""
-        kept = self._found_in_damage_streams
-        waiting = self._found_in_damage_waiting
-        if found._member_id is not None:
-            known = kept.get(found._member_id)
-            if known is not None:
-                return known
-        # Under the walk lock: a ``CONCURRENT`` reader's threads share what is kept.
-        with self._walk_lock:
-            path: list[ArchiveMember] = []
-            # Beside ``path``: the streams of the members a step from that member
-            # passed over, when it went straight to the link a kept answer waited on.
-            passed: list[frozenset[int]] = []
-            on_path: dict[int, int] = {}
-            streams: frozenset[int] = frozenset()
-            cycle_from: int | None = None
-            # The link the chain stops at for want of a target. One stored as member
-            # data may still get it on a later read, so the answer is kept with the
-            # link (``_found_in_damage_waiting``) and holds while that has no target.
-            waits_on: ArchiveMember | None = None
-            current = found
-            while True:
-                member_id = current._member_id
-                held = None
-                if member_id is not None:
-                    known = kept.get(member_id)
-                    if known is not None:
-                        streams = known
-                        break
-                    held = waiting.get(member_id)
-                    if held is not None and not held[1].link_target:
-                        streams, waits_on = held
-                        break
-                on_path[id(current)] = len(path)
-                path.append(current)
-                passed.append(frozenset())
-                if held is not None and held[1] is not current:
-                    # The link this answer waited on has its target now: what was
-                    # kept still covers the way to it, and the walk goes on from it.
-                    passed[-1] = held[0]
-                    target = held[1]
-                else:
-                    if not current.is_link:
-                        break
-                    if not current.link_target:
-                        waits_on = current
-                        break
-                    target = self._find_link_target(current)
-                    if target is None:
-                        break
-                cycle_from = on_path.get(id(target))
-                if cycle_from is not None:
-                    break
-                current = target
-            if cycle_from is not None:
-                # From any member of a cycle the walk passes every other one.
-                for at in range(cycle_from, len(path)):
-                    streams |= self._unreached_streams_holding(path[at]) | passed[at]
-            for at in range(len(path) - 1, -1, -1):
-                member = path[at]
-                if cycle_from is None or at < cycle_from:
-                    own = self._unreached_streams_holding(member) | passed[at]
-                    if not own <= streams:
-                        streams |= own
-                if member._member_id is None:
-                    continue
-                if waits_on is None:
-                    kept[member._member_id] = streams
-                    waiting.pop(member._member_id, None)
-                else:
-                    waiting[member._member_id] = (streams, waits_on)
-            return streams
 
     def _stream_holds_member(
         self, codec: BinaryIO | None, member: ArchiveMember
@@ -3592,16 +3534,26 @@ class BaseArchiveReader(ArchiveReader):
         at the end of the walk is left to the pass as well.
         """
         assert self._streaming
-        if self._walk_done or not self._state.begin_materialization():
+        if self._walk_done:
             return
+        claimed = False
         try:
-            self._drain_walk()
+            claimed = self._state.begin_materialization()
+            if claimed:
+                self._drain_walk()
         except (Exception, CallerStop) as exc:
             if exc is not self._walk_failure:
                 raise
             self._walk_failure_unraised = True
+        except BaseException:
+            # An interrupt, perhaps while the claim was taken, before this call
+            # had the answer: ``fail_materialization`` gives back only this
+            # thread's own claim.
+            claimed = True
+            raise
         finally:
-            self._state.fail_materialization()
+            if claimed:
+                self._state.give_back_materialization()
 
     def _ensure_walked(self) -> None:
         """Drain the walk under the first-touch election, without resolving links.
@@ -3614,13 +3566,21 @@ class BaseArchiveReader(ArchiveReader):
         """
         # A walk published while we waited on the election has ended too. One a caller's
         # stop ended is pulled again, which raises the stop again.
-        if (
-            not self._walk_done or self._walk_stop is not None
-        ) and self._state.begin_materialization():
+        if not self._walk_done or self._walk_stop is not None:
+            claimed = False
             try:
-                self._drain_walk()
+                claimed = self._state.begin_materialization()
+                if claimed:
+                    self._drain_walk()
+            except BaseException as exc:
+                # An interrupt may have landed while the claim was taken, before
+                # this call had the answer: ``fail_materialization`` gives back only
+                # this thread's own claim.
+                claimed = claimed or not isinstance(exc, Exception)
+                raise
             finally:
-                self._state.fail_materialization()
+                if claimed:
+                    self._state.give_back_materialization()
         self._listing_tracker.assert_within_limits()
 
     def _own_member(self, member: ArchiveMember) -> ArchiveMember | None:
@@ -3693,13 +3653,17 @@ class BaseArchiveReader(ArchiveReader):
         if published is not None:
             return published
 
-        if not self._state.begin_materialization():
-            # Another thread published while we waited (or cache was already ready).
-            published = self._published_within_limits()
-            assert published is not None
-            return published
-
+        claimed = False
         try:
+            # The claim is taken inside the ``try``: an interrupt (Ctrl-C) can land
+            # after it is taken and before this call has the answer.
+            claimed = self._state.begin_materialization()
+            if not claimed:
+                # Another thread published while we waited (or cache was already
+                # ready).
+                published = self._published_within_limits()
+                assert published is not None
+                return published
             self._drain_walk()
             # Prefer the original listing error on the report; leave unresolved links
             # as-is when a secondary link-target fault is swallowed.
@@ -3708,7 +3672,7 @@ class BaseArchiveReader(ArchiveReader):
             self._state.check_open("listing")
             self._state.complete_materialization()
             return holder
-        except BaseException:
+        except BaseException as exc:
             # MUST be BaseException, not Exception: a KeyboardInterrupt/MemoryError/
             # SystemExit raised mid-scan (7z folder decode, TAR header walk, a bomb) would
             # otherwise leave cache_state stuck at MATERIALIZING forever — a non-concurrent
@@ -3716,8 +3680,16 @@ class BaseArchiveReader(ArchiveReader):
             # CONCURRENT waiter blocks on the CV with no owner left to notify it. We reset
             # the election state and re-raise so the interrupt still propagates unchanged.
             # The walk has already discarded itself, if it was the walk that failed.
-            self._materialized = None
-            self._state.fail_materialization()
+            # Not once the listing is complete: an interrupt after that store keeps
+            # the published list, which the state says is there.
+            if claimed:
+                if not self._state.materialized:
+                    self._materialized = None
+                    self._state.fail_materialization()
+            elif not isinstance(exc, Exception):
+                # An interrupt while the claim was taken: only this thread's own
+                # claim is given back, and nothing was built under it.
+                self._state.fail_materialization()
             raise
 
     def _published_within_limits(self) -> _Materialized | None:
@@ -4505,14 +4477,23 @@ class BaseArchiveReader(ArchiveReader):
         # opens no child scope either. The pass has the reader to itself, so no
         # members() call can be publishing now; the election is kept as a defence,
         # and if it is lost this publishes nothing.
-        if not self._state.begin_materialization():
-            return
+        claimed = False
         try:
+            claimed = self._state.begin_materialization()
+            if not claimed:
+                return
             self._finalize_and_publish(error, child_scope=False)
             self._state.complete_materialization()
-        except BaseException:
-            self._materialized = None
-            self._state.fail_materialization()
+        except BaseException as exc:
+            # Not once the listing is complete: an interrupt after that store keeps
+            # the published list, which the state says is there.
+            if claimed:
+                if not self._state.materialized:
+                    self._materialized = None
+                    self._state.fail_materialization()
+            elif not isinstance(exc, Exception):
+                # An interrupt while the claim was taken, as in ``members()``.
+                self._state.fail_materialization()
             raise
 
     def _link_progressive_member(self, member: ArchiveMember) -> None:
@@ -5705,18 +5686,28 @@ class BaseArchiveReader(ArchiveReader):
         # a callback under the read is refused what it is refused under those.
         scope = self._small_member_scope
         stack = self._diagnostics_collector.scope_stack()
-        stack.append(scope)
         data: bytes | None = None
         failed: Exception | None = None
         in_open = False
+        # The push is inside the ``try``: an interrupt (Ctrl-C) that left the scope on
+        # the stack would make every later close of a member stream, and every pass,
+        # look like one made from a callback. This scope is never on the stack twice
+        # (a callback under the read cannot read from this reader), so leaving it
+        # when the push never ran, or a second time, takes nothing off.
         try:
-            data = self._small_member_data(member)
-        except SmallMemberOpenError as exc:
-            failed, in_open = exc.error, True
-        except Exception as exc:  # noqa: BLE001 - re-raised below, translated
-            failed = exc
-        finally:
+            try:
+                stack.append(scope)
+                data = self._small_member_data(member)
+            except SmallMemberOpenError as exc:
+                failed, in_open = exc.error, True
+            except Exception as exc:  # noqa: BLE001 - re-raised below, translated
+                failed = exc
+            finally:
+                leave_scope(stack, scope)
+        except BaseException:
+            # An interrupt on the line that calls ``leave_scope``: one more try.
             leave_scope(stack, scope)
+            raise
         if failed is not None and self._state.lifecycle is LifecycleState.OPEN:
             # The source failed, which is no doubt about the data: reading again could
             # hide it.

@@ -33,7 +33,7 @@ install) and to limit what a hostile file can reach.
 | --- | --- |
 | A format is an `ArchiveFormat` or its name as text: the file extension (`"tar.gz"`) or the constant's name (`"TAR_GZ"`). Case does not matter, and `-` and `_` are the same | A command line or a settings file has text |
 | Two formats never share a name | The text would mean one of them by accident |
-| The constant's name of a format that moved to a package (`"BROTLI"`) works as long as the constant does, with the constant's `DeprecationWarning`. A format that registers under it is refused | Text in a settings file breaks as late as code does |
+| When a constant is removed, its name (`"BROTLI"`) stops working with it, and a plugin's format may take that name. The format's own name (`"br"`) keeps working | Text in a settings file breaks when code does, after a release that warned (DR-12a) |
 | `open_stream()` also takes a `StreamFormat`, and a compressed TAR, of which it returns the TAR | A compressed stream has no container |
 | Anything else raises `ArchiveyUsageError` before the source is read. It never falls back to detection | The caller asked for something. `format=ContainerFormat.TAR` for a `.tar.gz` would otherwise report a good file as damaged |
 

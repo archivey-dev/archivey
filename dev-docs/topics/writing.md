@@ -20,10 +20,10 @@ contract. Everything else on this page describes how it works today and may chan
 | An error before a member's first byte costs only that member. One after it ends the writer for good: every later call raises, `close()` included | Half a member can't be taken out of the output again, and a caller that catches the error must not be able to finish the archive |
 | The `with` block finishes the archive only when it ends without an exception. A writer that is never closed is given up, with a `ResourceWarning` | An exception means that something is missing |
 | A member whose data is longer or shorter than its declared size fails, before its last piece is written | A TAR stores the size first, so every later member would be misread |
-| The same calls give the same bytes with the same version of the compression library, to a path or a stream. No time, name or process id of the machine gets in. A member with no `modified=` has no time stored; a TAR says 1970-01-01, because p7zip 16.02 and the like, still on many systems, refuse a header with a blank time. One exception: a time without a zone is read as this machine's local time, as extraction reads it, unless `reproducible=True` | Reproducible builds compare the bytes |
+| The same calls give the same bytes with the same version of the compression library, to a path or a stream. No time, name or process id of the machine gets in. A member with no `modified=` has no time stored; a TAR says 1970-01-01, because p7zip 16.02 and the like, still on many systems, refuse a header with a blank time. Two exceptions, unless `reproducible=True`: a time without a zone is read as this machine's local time, as extraction reads it, and a ZIP's DOS time field holds every time as this machine's local time (maintainer, 2026-12-29) | Reproducible builds compare the bytes. The DOS field has no zone, and old tools show it as it is |
 | `reproducible=True` also gives every member one time, no owner and plain permissions | The same files on two machines differ in these |
 | Names that the caller gives follow one rule in every format: no absolute name, no `..` part, no NUL, and none twice. Only `/` separates; a backslash is stored as a character. This holds for a name that a filter of `add_path()` chooses | An archive nobody can unpack safely should not be made by accident |
-| `add_members()` keeps the names of the source, unsafe and repeated ones too, and reports them: `MEMBER_NAME_UNSAFE`, `MEMBER_NAME_DUPLICATE`. One with a NUL is refused | Converting must not lose or rename files, and whoever unpacks the result should have been warned. Readers end a name at its NUL, so that one would come out as another name |
+| `add_members()` keeps the names of the source, unsafe and repeated ones too, and reports them: `MEMBER_NAME_UNSAFE`, `MEMBER_NAME_DUPLICATE`. One with a NUL is refused | Converting must not lose or rename files, and whoever unpacks the result should have been warned. Readers end a name at its NUL, so that one would come out as another name. For the report a backslash separates too, because an unpacking tool on Windows takes `..\x` for a path |
 | What the format can't hold is reported: `MEMBER_METADATA_DROPPED` for a field, `MEMBER_NOT_WRITTEN` for a member. §3 names two exceptions in a ZIP | A caller who needs everything sets these codes to raise |
 | `add_members()` is held to `ExtractionLimits`, as `extract_all()` is, copies of hard links included. `add_path()` has no limit | An archive from outside can expand without end; the caller's own files don't |
 | `add_path()` follows no symlink, and refuses a file that was swapped between listing and opening | It opens files the way [the folder reader](../formats/directory.md) does |
@@ -138,8 +138,11 @@ the link goes to the newest other name of its data, or becomes a copy when there
 none. A copy is written after all other members, so one whose name a later member has
 taken in the new archive is left out and reported.
 
-`on_problem="continue"` passes over a member only while none of it is in the output.
-Limits always stop.
+`on_problem="continue"` passes over a member only while none of it is in the output. So
+`add_path()` and `add_members()` read a member of up to 1 MiB whole before they write
+its header, and hold about 2 MiB of a larger one at most: a stream over damaged data
+returns the bytes before the damage first. `add_stream()` does not read ahead, and a
+stream that fails part-way ends the archive. Limits always stop.
 
 - A file that grows after it was listed is cut at the size it was listed with, and
   reported with `MEMBER_SOURCE_GREW`. One that shrinks can't be stored. It ends the

@@ -243,7 +243,7 @@ your format stores: at least `type`, `name` and, for a file, `size`. The others 
 `modified`, `link_target` and so on) are the fields of
 [`ArchiveMember`](api.md#archivey.ArchiveMember). Two of them take a type of their own:
 `compression` is a tuple of `CompressionMethod`, such as
-`(CompressionMethod(CompressionAlgorithm.LZW),)`, and `create_system` is a
+`(CompressionMethod(CompressionAlgorithm.LZMA),)`, and `create_system` is a
 `CreateSystem`. `mode` holds the permission bits alone: give `stat.S_IMODE(st_mode)` when the format
 stores a whole Unix `st_mode`, whose file type goes in `type`. The name is decoded but not cleaned
 up. archivey normalizes it (`./a//b` becomes `a/b`) and reports `MEMBER_NAME_NORMALIZED` when that

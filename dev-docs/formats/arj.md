@@ -80,7 +80,7 @@ repeated here. The tests in the files §8 names explore each row's cases.
 
 | Guarantee | Why |
 | --- | --- |
-| A file that ends right after its last member's data lists every member and reports `ARCHIVE_EOF_MARKER_MISSING` with `expected_marker="end_of_archive_header"` | The members are whole, so the missing end header is damage outside them: a diagnostic, refused only under strict (DR-3) |
+| A file that ends right after its last member's data lists every member and reports `ARCHIVE_EOF_MARKER_MISSING` with `expected_marker="end_of_archive_header"` | The members are whole, so the missing end header is damage outside them: a diagnostic, refused only under strict (DR-3) and by `extract_all(on_problem="discard")` ([Extraction](../topics/extraction.md)) |
 | `0x00` and `0x1A` bytes after the end header (in a set, the last volume's) are padding and report nothing. Any other byte in the 64 KiB after it reports `ARCHIVE_TRAILING_DATA` | Zero padding is silent (DR-3), and `0x1A` is the end-of-file byte DOS tools add. Other bytes may be something the caller wants to know about, and a bounded search keeps the check cheap |
 | An ARJ-SECURITY envelope that starts right after the end header, where the main header places it, is skipped and not checked. The row above then counts from the envelope's end | The envelope is a part of a signed archive, not stray data. Archivey does not claim that a signature holds (§2.2) |
 
