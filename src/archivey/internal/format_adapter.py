@@ -94,6 +94,7 @@ from archivey.formats import (
     ReadStream,
     SequentialFormatHandler,
     SequentialReader,
+    WrapperStream,
     _FormatReader,
     _TakenBytes,
     _TakenLayer,
@@ -188,6 +189,7 @@ from archivey.internal.streams.readahead import ReadAheadStream
 from archivey.internal.streams.respawn import RespawnStream
 from archivey.internal.streams.streamtools import (
     CloseAlsoStream,
+    DelegatingStream,
     FullCountStream,
     HandleLock,
     LockedStream,
@@ -2570,6 +2572,17 @@ def _listed_name(span: MemberSpan) -> str:
     return normalize_member_name(member.name, member.type, backslash_is_separator=False)
 
 
+def _wrapped(stream: object) -> object | None:
+    """The stream that one of the wrappers archivey gives a plugin reads, or ``None``."""
+    if isinstance(stream, WrapperStream):
+        return getattr(stream, "inner", None)
+    if isinstance(stream, PrefixedStream):
+        return stream._data
+    if isinstance(stream, DelegatingStream):
+        return stream._inner
+    return None
+
+
 class _FailedChecks:
     """What the streams of one member's data do with bytes that failed the reader's own
     check: withhold them, or, once :meth:`return_failed` is called
@@ -2590,11 +2603,14 @@ class _FailedChecks:
 
     def return_failed(self) -> None:
         self._returned = True
-        for stream in self._streams:
-            # Optional on a plugin's stream (docs/adding-a-format.md).
-            tell = getattr(stream, "return_failed_chunks", None)
-            if tell is not None:
-                tell()
+        for outer in self._streams:
+            stream: object = outer
+            while stream is not None:
+                # Optional on a plugin's stream (docs/adding-a-format.md).
+                tell = getattr(stream, "return_failed_chunks", None)
+                if tell is not None:
+                    tell()
+                stream = _wrapped(stream)
 
 
 def _full_count(

@@ -462,9 +462,10 @@ def test_a_function_selector_that_raises_ends_the_pass(
 
 
 @pytest.mark.parametrize("seed", range(12))
+@pytest.mark.parametrize("level", ["before_damage", "all"])
 @pytest.mark.parametrize("read_size", [10_000, 3 * _MIB])
 def test_damage_gives_the_same_bytes_and_errors(
-    archive: bytes, seed: int, read_size: int
+    archive: bytes, seed: int, read_size: int, level: Any
 ) -> None:
     rng = random.Random(seed)
     damaged = bytearray(archive)
@@ -472,8 +473,10 @@ def test_damage_gives_the_same_bytes_and_errors(
         damaged[rng.randrange(100, len(archive) - 2000)] ^= 1 << rng.randrange(8)
     data = bytes(damaged)
 
-    ahead = _pass(data, _THREADED, read_size=read_size)
-    assert ahead == _pass(data, ArchiveyConfig(), read_size=read_size)
+    threaded = ArchiveyConfig(decode_threads=3, recover_partial_data=level)
+    ahead = _pass(data, threaded, read_size=read_size)
+    alone = ArchiveyConfig(recover_partial_data=level)
+    assert ahead == _pass(data, alone, read_size=read_size)
 
 
 def test_extract_all_and_verify_all_use_it(

@@ -440,6 +440,30 @@ def test_a_decoder_stream_returns_the_bytes_before_damage_then_raises() -> None:
         stream.read(8)
 
 
+@pytest.mark.parametrize(
+    "wrap",
+    [
+        lambda stream: stream,
+        WrapperStream,
+        lambda stream: prefixed_stream(b"", stream),
+    ],
+    ids=["alone", "wrapper", "prefixed", "buffered"],
+)
+def test_the_bytes_of_a_failed_check_come_through_archiveys_wrappers(wrap: Any) -> None:
+    """A plugin's ``decoder_stream()`` gives them at ``recover_partial_data=ALL``
+    however it is wrapped."""
+    for returned in (False, True):
+        checks = format_adapter._FailedChecks()
+        fails = _Stored(StreamChecksumError("sum"))
+        inner = decoder_stream(_FourAtATime(b"aaaabbbb"), fails)
+        stream = format_adapter._full_count(wrap(inner), checks)
+        if returned:
+            checks.return_failed()
+            assert stream.read(8) == b"aaaa"
+        with pytest.raises(StreamChecksumError):
+            stream.read(8)
+
+
 class _NoEndMark:
     """Doubles each byte, and holds the last one back until the input ends."""
 

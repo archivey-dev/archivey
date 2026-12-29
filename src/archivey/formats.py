@@ -3799,7 +3799,9 @@ def buffered_stream(stream: BinaryIO | io.RawIOBase) -> BinaryIO:
     is for an :class:`io.RawIOBase` whose reads cost more than a buffer copy, such as
     one call into a library per read. A stream that is already buffered is returned as it
     is; any other object that is not an :class:`io.RawIOBase` raises ``TypeError``.
-    Closing the result closes ``stream``.
+    Closing the result closes ``stream``. It is an :class:`io.BufferedReader`: a read
+    that meets an error raises it at once, and the bytes that read took before the error
+    are lost.
     """
     return cast(BinaryIO, ensure_bufferedio(stream, owns=True))
 

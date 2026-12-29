@@ -440,7 +440,8 @@ class AheadStream(ReadOnlyIOStream):
 
     ``read(n)`` is full-count, as ``ArchiveStream`` requires of its inner stream. A
     sized read that meets damage returns the bytes before it, and the next one raises,
-    as it does without threads. A read that raises keeps the bytes it had, for a retry.
+    as it does without threads (at ``recover_partial_data=OFF`` how many can differ). A
+    read that raises keeps the bytes it had, for a retry.
     """
 
     def __init__(
