@@ -154,7 +154,7 @@ for diagnostic in archive.diagnostics.retained:
 | `MEMBER_NOT_WRITTEN` | A member isn't in the archive: it couldn't be read, or the format can't hold it |
 | `MEMBER_SOURCE_GREW` | A file grew after it was listed, and only its first part is in the archive |
 | `MEMBER_METADATA_DROPPED` | A member's data is there, but some of its details aren't |
-| `MEMBER_NAME_UNSAFE` | A converted member kept an absolute name, or one with a `..` part |
+| `MEMBER_NAME_UNSAFE` | A converted member kept an absolute name, or one with a `..` part. Here a `\` counts as a separator, as it does on Windows |
 | `MEMBER_NAME_DUPLICATE` | A converted member has a name that is already in the archive |
 
 A ZIP loses two more details, which aren't reported because nearly every file has them: the names of

@@ -1120,3 +1120,14 @@ def test_stream_format_choice(tmp_path: Path) -> None:
         create_stream(tmp_path / "a", "tar.gz")
     with pytest.raises(ArchiveyUsageError, match="cannot tell"):
         create_stream(tmp_path / "a.txt")
+
+
+@pytest.mark.parametrize("reproducible", [False, True])
+@pytest.mark.parametrize("fmt", ["tar", "zip"])
+def test_a_symlink_with_no_mode_gets_0777(fmt: str, reproducible: bool) -> None:
+    link = ArchiveMember(type=MemberType.SYMLINK, name="now", link_target="v2")
+    out = io.BytesIO()
+    with create_archive(out, fmt, reproducible=reproducible) as archive:
+        archive.add_member(link)
+    with archivey.open_archive(io.BytesIO(out.getvalue())) as reader:
+        assert reader.members()[0].mode == 0o777
