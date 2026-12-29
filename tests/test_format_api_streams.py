@@ -31,11 +31,11 @@ from archivey.formats import (
 )
 from archivey.internal import format_adapter
 from archivey.internal.streams import helper_streams
-
-# ── ReadStream ─────────────────────────────────────────────────────────────────────
 from archivey.internal.streams.helper_streams import DecoderStream
 from archivey.internal.streams.streamtools import binaryio
 from tests.streams_util import hold_views
+
+# ── ReadStream ─────────────────────────────────────────────────────────────────────
 
 
 class _Pieces(ReadStream):
