@@ -3216,3 +3216,26 @@ def test_a_report_in_a_walk_started_over_names_the_listed_member(
             ]
     assert len(pairs) > 2  # the reads walked again
     assert set(pairs) == set(listed.items())
+
+
+def test_a_walk_digest_on_a_member_with_no_data_is_not_listed() -> None:
+    """A reader that gives a digest with the span of a directory (a CRC-32 of zero
+    from its header) lists none: the data fields describe data the member has
+    (member-model.md §Data fields). A file's digest stays."""
+
+    class DigestsEverything(ToysReader):
+        def walk(self, stream: ForwardStream) -> Iterator[MemberSpan]:
+            for span in super().walk(stream):
+                digests = span.digests or (MemberDigest("crc32", bytes(4)),)
+                yield MemberSpan(span.member, span.data_length, digests)
+
+    class Handler(ToysHandler):
+        def open_sequential(self, context: ReaderContext) -> ToysReader:
+            return DigestsEverything(context)
+
+    with registration_scope():
+        register_format(Handler)
+        with open_archive(io.BytesIO(build_toys(_ENTRIES))) as reader:
+            members = {m.name.rstrip("/"): m for m in reader.members()}
+    assert (members["docs"].size, dict(members["docs"].hashes)) == (0, {})
+    assert archivey.types.HashAlgorithm.CRC32 in members["docs/a.txt"].hashes

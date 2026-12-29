@@ -41,6 +41,5 @@ def assert_data_fields(member: ArchiveMember) -> None:
         return
     assert member.compression == (), f"{where}: compression {member.compression!r}"
     assert not member.hashes, f"{where}: hashes {dict(member.hashes)!r}"
-    assert member.compressed_size in (0, None), (
-        f"{where}: compressed_size {member.compressed_size!r}"
-    )
+    # ``compressed_size`` is what the archive records, so it is not checked: the empty
+    # deflate stream of a ZIP directory is 2 bytes.

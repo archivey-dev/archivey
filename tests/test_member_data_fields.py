@@ -18,7 +18,7 @@ from pathlib import Path
 
 import pytest
 
-from archivey import MemberType, open_archive
+from archivey import MemberType, PackageNotInstalledError, open_archive
 from archivey.types import HashAlgorithm
 from tests.data_fields_util import assert_data_fields
 
@@ -74,7 +74,10 @@ def test_fixture_follows_the_data_field_rule(case: str) -> None:
     path = _FIXTURES / fixture
     if not path.exists():
         pytest.skip(f"fixture {fixture} is not in this checkout")
-    _check_archive(path, needs)
+    try:
+        _check_archive(path, needs)
+    except PackageNotInstalledError as error:
+        pytest.skip(str(error))
 
 
 def _tar(tmp_path: Path, fmt: int) -> Path:
@@ -138,6 +141,21 @@ def test_zip_follows_the_data_field_rule(tmp_path: Path) -> None:
     # The target is the symlink's data, so what describes that data stays.
     assert link_member.compression != ()
     assert HashAlgorithm.CRC32 in link_member.hashes
+
+
+def test_a_deflated_zip_directory_keeps_its_compressed_size(tmp_path: Path) -> None:
+    """``compressed_size`` is what the archive records: the empty deflate stream some
+    writers store for a directory is 2 bytes. The other fields follow the rule."""
+    path = tmp_path / "t.zip"
+    with zipfile.ZipFile(path, "w") as zf:
+        info = zipfile.ZipInfo("dir/")
+        info.compress_type = zipfile.ZIP_DEFLATED
+        zf.writestr(info, b"")
+    with open_archive(path) as archive:
+        (member,) = archive.members()
+    assert_data_fields(member)
+    assert (member.size, member.compressed_size) == (0, 2)
+    assert member.compression == () and not member.hashes
 
 
 def test_directory_follows_the_data_field_rule(tmp_path: Path) -> None:

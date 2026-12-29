@@ -944,9 +944,9 @@ def _size_left_unknown(info: RarMemberInfo) -> bool:
 
     A RAR5 hard link or file copy whose header leaves its size unknown counts too:
     it packs no bytes, so nothing sizes it. A file copy whose source is known then
-    lists the source's size (:func:`_share_unknown_copy_size`). A hard link does
-    not borrow its target's: the shared listing code resolves hard-link targets
-    for every format after this reader has typed the members, so ``None`` stays.
+    lists the source's size (:func:`_share_unknown_copy_size`). For a hard link
+    the answer is not used for the listing: ``_to_member`` gives every hard link a
+    size of 0 before it asks, since its bytes are its target's.
 
     RAR5 marks such a part with the "unpacked size unknown" flag, and the parse
     settles the flag when a later part, or a plaintext stored member's packed size,

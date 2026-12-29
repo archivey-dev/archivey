@@ -3944,6 +3944,8 @@ class SequentialReaderAdapter(_PluginAdapter):
         custom: CustomDigests | None = None
         if span.digests:
             expected, custom = self._member_digests(member, span.digests, "walk")
+            # A digest the walk gave a member with no data is not listed either.
+            _settle_data_fields(member)
         if custom or span.checked:
             # A checksum of the plugin's own kind, or a stream that checks itself, is
             # not in ``hashes``, so the listing says here that a read to the end checks
