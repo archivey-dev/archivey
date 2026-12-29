@@ -18,8 +18,9 @@ from pathlib import Path
 
 import pytest
 
-from archivey import MemberType, PackageNotInstalledError, open_archive
+from archivey import MemberType, open_archive
 from archivey.types import HashAlgorithm
+from tests.conftest import requires_for
 from tests.data_fields_util import assert_data_fields
 
 _FIXTURES = Path(__file__).parent / "fixtures"
@@ -68,16 +69,17 @@ def _check_archive(path: Path, needs: tuple[MemberType, ...]) -> None:
     assert all(member.size is not None for member in members)
 
 
+@requires_for("archivey_legacy_formats", "arj", "lha")
+@requires_for("archivey_package_formats", "cpio", "deb", "makeself", "rpm", "xar")
+@requires_for("archivey_disk_images", "squashfs")
+@requires_for("archivey_dmg", "dmg")
 @pytest.mark.parametrize("case", sorted(_CASES))
 def test_fixture_follows_the_data_field_rule(case: str) -> None:
     fixture, needs = _CASES[case]
     path = _FIXTURES / fixture
     if not path.exists():
         pytest.skip(f"fixture {fixture} is not in this checkout")
-    try:
-        _check_archive(path, needs)
-    except PackageNotInstalledError as error:
-        pytest.skip(str(error))
+    _check_archive(path, needs)
 
 
 def _tar(tmp_path: Path, fmt: int) -> Path:

@@ -479,8 +479,8 @@ listing.
    PAX record, its own or a global one.
 2. For a `5`, `2` or `1` header with a size in its own field, the next block decides.
    When it is a header, the size names no data: the member lists the `size` its type has
-   without data (0, or a symlink's target length), that
-   header is read next, and `MEMBER_HEADER_AMBIGUOUS` says `size_on_no_data`.
+   without data (0, or a symlink's target length), that header is read next, and
+   `MEMBER_HEADER_AMBIGUOUS` says `size_on_no_data`.
 3. When it is not, and the header is a `5`: if the walk ends on a zero block inside the
    declared span, the directory lists with a `size` of 0 and `MEMBER_DATA_IGNORED` is
    reported. It has no data to open, and the end of the archive is judged as after a
