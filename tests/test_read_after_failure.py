@@ -35,6 +35,7 @@ from archivey import ArchiveyConfig, ArchiveyUsageError, open_archive, open_stre
 from archivey.exceptions import (
     ArchiveyError,
     CorruptionError,
+    EncryptionError,
     SourceChangedError,
     StreamChecksumError,
     TruncatedError,
@@ -51,6 +52,7 @@ from archivey.internal.backends.tar import parser as tar_parser
 from archivey.internal.source import ArchiveSource
 from archivey.internal.streams import (
     archive_stream,
+    blocks,
     checked_spans,
     counting,
     decompressor_stream,
@@ -3453,3 +3455,258 @@ def test_an_error_of_the_callers_source_names_the_member() -> None:
         assert caught.value is raised
         assert raised.member_name == "b"
         assert raised.source_format == archivey.ArchiveFormat.ZIP
+
+
+# Streams that hand on bytes from a buffer or a list of their own. The tests interrupt
+# one read on each line of their module in turn.
+
+
+class _GivesBack:
+    """An LZH decompressor whose output is its input."""
+
+    def __init__(self, method: str, size: int) -> None:
+        self._waiting = b""
+        self._left = size
+
+    @property
+    def eof(self) -> bool:
+        return not self._left
+
+    @property
+    def needs_input(self) -> bool:
+        return not self._waiting
+
+    def decompress(self, data: bytes, max_length: int = -1) -> bytes:
+        data = self._waiting + data
+        out, self._waiting = data[:max_length], data[max_length:]
+        self._left -= len(out)
+        return out
+
+    def flush(self, max_length: int = -1) -> bytes:
+        return self.decompress(b"", max_length)
+
+    def close(self) -> None:
+        pass
+
+
+def _in_chunks(stream: BinaryIO, size: int) -> Iterator[bytes]:
+    while chunk := stream.read(size):
+        yield chunk
+
+
+def _wrong_after_an_interrupt(
+    module: ModuleType,
+    opened: Callable[[], contextlib.AbstractContextManager[BinaryIO]],
+    data: bytes,
+    size: int,
+) -> list[str]:
+    """Read ``data`` in reads of ``size`` bytes, interrupt one on each line of
+    ``module`` in turn, and read on: which lines lost bytes, or made sound data raise
+    anything but a refusal (``ArchiveyUsageError``)."""
+    wrong: list[str] = []
+    for line in range(1, 100_000):
+        got = bytearray()
+        with opened() as stream:
+            with _interrupt_in(module, line) as ran, contextlib.suppress(_Interrupt):
+                for chunk in _in_chunks(stream, size):
+                    got += chunk
+            if ran[0] < line:
+                break
+            try:
+                for chunk in _in_chunks(stream, size):
+                    got += chunk
+            except ArchiveyUsageError:
+                right = data.startswith(got)
+            except Exception as e:  # noqa: BLE001
+                wrong.append(f"line {line}: {type(e).__name__}: {e}")
+                continue
+            else:
+                right = got == data
+            if not right:
+                wrong.append(f"line {line}: other bytes, {len(got)} of {len(data)}")
+    assert line > 5, "the call never ran the module"
+    return wrong
+
+
+@_in_its_own_thread
+def test_an_interrupt_in_a_block_stream_loses_no_bytes() -> None:
+    data = _LAYER_DATA[:1000]
+    wrong = _wrong_after_an_interrupt(
+        blocks,
+        lambda: contextlib.closing(
+            blocks.BlockStream(len(data), 64, lambda i: data[i * 64 : (i + 1) * 64])
+        ),
+        data,
+        100,
+    )
+    assert not wrong, wrong
+
+
+@_in_its_own_thread
+@requires("archivey_disk_images")
+def test_an_interrupt_in_a_squashfs_read_loses_no_bytes() -> None:
+    from archivey_disk_images import squashfs
+
+    with open_archive(_FIXTURES / "squashfs/gzip.sqfs") as reader:
+        data = reader.read("dir/blocks.bin")
+
+        @contextmanager
+        def opened() -> Iterator[BinaryIO]:
+            with reader.open("dir/blocks.bin") as stream:
+                yield stream
+
+        wrong = _wrong_after_an_interrupt(squashfs, opened, data, 3000)
+    assert not wrong, wrong
+
+
+@_in_its_own_thread
+@requires("archivey_legacy_formats")
+def test_an_interrupt_in_an_lzh_read_loses_no_bytes() -> None:
+    from archivey_legacy_formats import lzh_decoder
+
+    data = _LAYER_DATA[:1000]
+    wrong = _wrong_after_an_interrupt(
+        lzh_decoder,
+        lambda: lzh_decoder.LzhStream(
+            io.BytesIO(data), "-lh5-", len(data), cast(Any, _GivesBack)
+        ),
+        data,
+        300,
+    )
+    assert not wrong, wrong
+
+
+@_in_its_own_thread
+@requires("archivey_legacy_formats")
+def test_an_interrupt_in_an_arj_read_loses_no_bytes() -> None:
+    from archivey_legacy_formats import arj
+
+    with open_archive(_FIXTURES / "external/arj_310/method1.arj") as reader:
+        data = reader.read("words.txt")
+
+        @contextmanager
+        def opened() -> Iterator[BinaryIO]:
+            with reader.open("words.txt") as stream:
+                yield stream
+
+        wrong = _wrong_after_an_interrupt(arj, opened, data, 5000)
+    assert not wrong, wrong
+
+
+@_in_its_own_thread
+@requires("archivey_legacy_formats")
+def test_an_interrupt_in_a_zoo_lzw_read_loses_no_bytes() -> None:
+    from archivey_legacy_formats import zoo_lzw_decoder
+
+    data = b"abcdefghijklmnopqrstuvwxyz"
+    codes = [256, *data, 257]  # 9 bits each: a clear, the bytes, the end
+    raw = sum(code << 9 * i for i, code in enumerate(codes)).to_bytes(32, "little")
+    wrong = _wrong_after_an_interrupt(
+        zoo_lzw_decoder,
+        lambda: zoo_lzw_decoder.ZooLzwStream(io.BytesIO(raw), len(data)),
+        data,
+        7,
+    )
+    assert not wrong, wrong
+
+
+@requires("archivey_legacy_formats")
+def test_an_lzh_read_goes_on_after_the_callers_source_raised_an_interrupt() -> None:
+    """A read of the source that raised took nothing from the decoder."""
+    from archivey_legacy_formats import lzh_decoder
+
+    class Source(io.BytesIO):
+        armed = False
+
+        def read(self, n: int | None = -1, /) -> bytes:
+            data = super().read(n)
+            if self.armed and data:
+                self.armed = False
+                raise KeyboardInterrupt
+            return data
+
+    data = random.Random(7).randbytes(200_000)
+    source = Source(data)
+    stream = lzh_decoder.LzhStream(source, "-lh5-", len(data), cast(Any, _GivesBack))
+    got = stream.read(10)
+    source.armed = True
+    with pytest.raises(KeyboardInterrupt):
+        while True:
+            got += stream.read(30_000)
+    got += b"".join(_in_chunks(stream, 30_000))
+    assert got == data
+
+
+@requires("archivey_legacy_formats")
+def test_a_retry_after_a_failed_source_read_still_doubts_the_arj_password() -> None:
+    """``EncryptionError`` for a wrong password, not ``CorruptionError``, also when an
+    earlier read of the archive's file failed."""
+
+    class FailsOnce(io.BytesIO):
+        armed = False
+
+        def read(self, n: int | None = -1, /) -> bytes:
+            if self.armed:
+                self.armed = False
+                raise OSError("once")
+            return super().read(n)
+
+    source = FailsOnce((_FIXTURES / "external/arj_310/garbled_m1.arj").read_bytes())
+    with open_archive(source, password="wrong") as reader:
+        reader.members()
+        with pytest.raises(EncryptionError):
+            reader.read("words.txt")
+        with reader.open("words.txt") as stream:
+            source.armed = True
+            with pytest.raises(OSError, match="once"):
+                stream.read(100)
+            with pytest.raises(EncryptionError):
+                stream.read()
+
+
+# A large read of blocks that decode on their own.
+
+
+def _damaged_blocks(error: Exception) -> tuple[BinaryIO, bytes]:
+    data = _LAYER_DATA[:1000]
+
+    def read_block(index: int) -> bytes:
+        if index == 5:
+            raise error
+        return data[index * 100 : (index + 1) * 100]
+
+    return blocks.BlockStream(len(data), 100, read_block), data
+
+
+@pytest.mark.parametrize("size", [30, 100, 450, 1000, 5000])
+def test_a_sized_read_returns_the_blocks_before_a_damaged_one(size: int) -> None:
+    stream, data = _damaged_blocks(CorruptionError("block 5"))
+    got = b""
+    with pytest.raises(CorruptionError, match="block 5"):
+        while True:
+            got += stream.read(size)
+    assert got == data[:500]
+    with pytest.raises(CorruptionError, match="block 5"):
+        stream.read(size)
+    stream.seek(600)
+    assert stream.read(400) == data[600:]
+
+
+def test_a_whole_read_of_blocks_raises_at_a_damaged_one() -> None:
+    stream, data = _damaged_blocks(CorruptionError("block 5"))
+    with pytest.raises(CorruptionError, match="block 5"):
+        stream.read()
+    assert stream.tell() == 0
+    assert stream.read(1000) == data[:500]
+
+
+@pytest.mark.parametrize(
+    "error", [ArchiveyUsageError("no"), MemoryError(), BlockingIOError()], ids=repr
+)
+def test_a_sized_read_of_blocks_tells_an_error_that_is_not_damage_at_once(
+    error: Exception,
+) -> None:
+    stream, _ = _damaged_blocks(error)
+    with pytest.raises(type(error)):
+        stream.read(1000)
+    assert stream.tell() == 0
