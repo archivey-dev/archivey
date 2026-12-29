@@ -445,9 +445,21 @@ descriptors (version, zero fields, both-endian copies, a block size of 512, 1024
 directory extent once. A second primary or Joliet descriptor is ignored, and a record's
 data length is read little-endian only. Rock Ridge is parsed in the primary tree only; a
 Joliet record's System Use area is not read. Path tables are not read to list, as
-Linux's isofs and 7-Zip do not, so an image lists when they are damaged: only a source
-that takes read hints (a URL) reads the little-endian table of each tree, once, to hint
-where the directories are (`directory_hints`), and that read never raises.
+Linux's isofs and 7-Zip do not, so an image lists when they are damaged.
+
+Over a remote source (a URL) the volume reads the directories before the walk, in disc
+order (`_read_directories_ahead`), and the walk takes them from memory. Some CD-writing
+programs store each directory beside its files, all over the disc, and the walk goes
+level by level through one tree and then the other: on a 1997 disc of 1,127 directories
+that cost 1,299 requests, and disc order costs 53. The little-endian path table of each
+tree says where the directories are; those at most 1 MiB apart (or `max_read_through`,
+when less) are read as one span of at most 8 MiB. It changes no result: the walk uses a
+directory read ahead only where a record gives that place and length, a damaged table or
+sector there is no error, and past 16 MiB (or `max_metadata_bytes`, when less) the walk
+reads for itself. The pass only moves forward, so a crafted table costs at most one read
+of the image and those 16 MiB again. `max_read_through=0` turns it off, and a raw image
+of several sessions does not use it.
+
 `udf.UdfVolume` parses the UDF tree right after, whole, under the same budget (§2.6).
 
 That is where the cost is, so `ListingLimits` are checked there, as the parser reads,
@@ -911,8 +923,8 @@ ISO-specific only. General extraction and name hazards are §2.4.
   over-limit image costs about the budget, not the image.
 - **Path tables are not read to list.** `pycdlib` read the size the volume descriptor
   declares and parsed it into one object per record, about 29 times the size, which took
-  three hooks to bound. The parser reads a path table only to hint a remote source, at
-  most 4 MiB of it, and a damaged one hints nothing.
+  three hooks to bound. The parser reads a path table only to read a remote image's
+  directories in disc order, at most 4 MiB of it, and a damaged one is left out.
 - **A Rock Ridge `CE` entry names its area's length.** An area that runs past its
   logical block is not read (Linux's `rock_continue` refuses the same entry); the record
   lists from its other entries, with `MEMBER_HEADER_RECORD_SKIPPED`. A chain stops at 32

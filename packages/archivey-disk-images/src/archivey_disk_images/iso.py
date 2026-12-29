@@ -119,6 +119,7 @@ from archivey_disk_images.cd_sectors import (
     RawSectorLayout,
     cooked_source,
     raw_sector_layout,
+    read_span_at,
 )
 from archivey_disk_images.cd_sessions import last_session_source
 from archivey_disk_images.cue_sheet import (
@@ -133,6 +134,7 @@ from archivey_disk_images.iso9660 import (
     IsoEntry,
     IsoVolume,
     RawDate,
+    ReadAhead,
     RockRidge,
     Zisofs,
     date_fields,
@@ -364,13 +366,16 @@ def _gpt_end(fp: BinaryIO, gpt: bytes, *, image_length: int) -> int:
     return end
 
 
-# Directory extents closer than this are hinted as one span. A clustering threshold:
-# small enough that a span is mostly directories, large enough that a mastering tool's
-# padding or a few small files between directories do not split it. A span is capped
-# at the planner's maximum fetch whatever its length. The gaps are a guess, unlike the
-# directories, so the threshold is also capped at ``ArchiveyConfig.max_read_through``:
-# a span reads through no gap that ordinary reads would not, and ``0`` hints nothing.
+# Directories closer than this are read as one span. A clustering threshold: small
+# enough that a span is mostly directories, large enough that a mastering tool's padding
+# or a few small files between directories do not split it. The gaps are a guess, unlike
+# the directories, so the threshold is also capped at ``ArchiveyConfig.max_read_through``:
+# a span reads through no gap that ordinary reads would not, and at ``0`` no directory
+# is read ahead.
 _DIRECTORY_CLUSTER_GAP = 1024 * 1024
+# The most directory bytes held between reading them in disc order and parsing them. A
+# disc of a thousand directories in two trees has a few megabytes.
+_MAX_DIRECTORIES_AHEAD = 16 * 1024 * 1024
 
 
 # ECMA-119: the volume descriptors start at block 16 and are one 2048-byte sector each,
@@ -790,9 +795,16 @@ class IsoReader(IndexedReader["IsoEntry | UdfEntry"]):
         self, source: ReaderSource, budget: _ParseBudget | None
     ) -> IsoVolume:
         """Parse the image's ISO 9660 and Joliet trees."""
-        # A raw sector image's offsets are not the file's, so it is not hinted.
         gap = min(_DIRECTORY_CLUSTER_GAP, self._context.config.max_read_through)
-        max_hints = 0 if isinstance(source, CookedSource) else source.max_read_hints
+        # Only a remote source takes read hints; elsewhere a seek costs nothing.
+        read_span = functools.partial(read_span_at, source.read_at)
+        remote = source.max_read_hints > 0
+        if isinstance(source, CookedSource):
+            read_span, remote = source.read_span, source.remote
+        ahead_bytes = _MAX_DIRECTORIES_AHEAD
+        max_metadata = self._context.config.listing_limits.max_metadata_bytes
+        if max_metadata is not None:
+            ahead_bytes = min(ahead_bytes, max_metadata)
         describe_cut: Callable[[int], str] | None = None
         if isinstance(source, CookedSource):
             raw_size = source.raw_size
@@ -811,10 +823,8 @@ class IsoReader(IndexedReader["IsoEntry | UdfEntry"]):
             self._image_length,
             archive_name=self._archive_name,
             budget=budget,
-            hint=(
-                None
-                if max_hints == 0 or gap == 0
-                else (source.will_read, gap, max_hints)
+            read_ahead=(
+                ReadAhead(read_span, gap, ahead_bytes) if remote and gap else None
             ),
             describe_cut=describe_cut,
         )

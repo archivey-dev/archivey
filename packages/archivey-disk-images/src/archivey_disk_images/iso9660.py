@@ -32,8 +32,9 @@ and one tree's directories may together declare no more than the image holds, so
 bytes read stay within one image per tree. An image over them is refused
 before any member is listed, and a listing reads nothing more. Path tables are not read
 to list: a reader that walks the directories needs none, as Linux's isofs and 7-Zip do
-not. Only a source that takes read hints reads one, to hint where the directories are
-(:func:`directory_hints`).
+not. Only over a source that takes read hints (a URL) are they read, to fetch the
+directories of both trees in disc order before the walk
+(:meth:`IsoVolume._read_directories_ahead`).
 
 How damage is handled:
 
@@ -240,8 +241,6 @@ class IsoTree:
 
     kind: int  # ``PRIMARY_TREE`` or ``JOLIET_TREE``
     root: IsoEntry
-    path_table_size: int
-    path_table_le: int  # the little-endian path table's first block
 
 
 _UINT16_LE = struct.Struct("<H")
@@ -271,12 +270,24 @@ _PX_LE = struct.Struct("<I4xI4xI4xI")
 _PX_BE = struct.Struct(">I4xI4xI4xI")
 
 
+@dataclass(frozen=True, slots=True)
+class ReadAhead:
+    """How :class:`IsoVolume` may read directories before its walk needs them."""
+
+    read_span: Callable[[int, int], Callable[[int, int], bytes]]
+    """Fetch the image from one offset up to another in one read, and return a
+    ``read_at`` that answers from it."""
+    max_gap: int
+    """The longest gap between two directories that one span may cover."""
+    max_bytes: int
+    """The most directory bytes to hold for the walk."""
+
+
 class IsoVolume:
     """The ISO 9660 trees of an image, parsed at construction.
 
-    ``hint`` is the source's read-hint callback, the longest gap a cluster of
-    directories may span and how many hints the source keeps
-    (``ReaderSource.max_read_hints``); ``None`` when the source takes no hints.
+    ``read_ahead`` says how to read the directories in disc order before the walk;
+    ``None`` when the source takes no read hints.
     """
 
     def __init__(
@@ -286,7 +297,7 @@ class IsoVolume:
         *,
         archive_name: str | None,
         budget: IsoBudget | None,
-        hint: tuple[Callable[[int, int], None], int, int] | None = None,
+        read_ahead: ReadAhead | None = None,
         describe_cut: Callable[[int], str] | None = None,
     ) -> None:
         self._read_at = read_at
@@ -324,9 +335,13 @@ class IsoVolume:
         self._xa = primary[1024:1032] == b"CD-XA001"
         self._declared_end = max(self._declared_end, self.space_size * self.block_size)
 
+        # Directories read before the walk, by image offset, until it takes them.
+        self._ahead: dict[int, bytes] = {}
+        if read_ahead is not None:
+            tables = [primary] if joliet is None else [primary, joliet[0]]
+            self._read_directories_ahead(tables, read_ahead)
+
         self.primary = self._tree(primary, primary_at, PRIMARY_TREE)
-        if hint is not None:
-            directory_hints(self, self.primary, *hint)
         self._walk(self.primary)
         # Rock Ridge needs both entries on some record and an ``ER`` that names RRIP.
         self.rock_ridge = (
@@ -336,9 +351,8 @@ class IsoVolume:
         self.joliet: IsoTree | None = None
         if joliet is not None:
             self.joliet = self._tree(*joliet, JOLIET_TREE)
-            if hint is not None:
-                directory_hints(self, self.joliet, *hint)
             self._walk(self.joliet)
+        self._ahead.clear()
 
     # --- errors and reads -------------------------------------------------------
 
@@ -489,12 +503,7 @@ class IsoVolume:
             rr=None,
             parent=None,
         )
-        return IsoTree(
-            kind=kind,
-            root=root,
-            path_table_size=int.from_bytes(vd[132:136], "little"),
-            path_table_le=int.from_bytes(vd[140:144], "little"),
-        )
+        return IsoTree(kind=kind, root=root)
 
     def _extent_and_length(self, record: bytes, what: str) -> tuple[int, int]:
         """The first block of a record's data, and the data's length in bytes."""
@@ -511,6 +520,71 @@ class IsoVolume:
         return extent + record[1], int.from_bytes(record[10:14], "little")
 
     # --- directories ------------------------------------------------------------
+
+    def _read_directories_ahead(self, descriptors: list[bytes], how: ReadAhead) -> None:
+        """Read the directories the descriptors' path tables name, in disc order, and
+        hold them for the walk.
+
+        The walk goes level by level through one tree and then the other. Where the
+        mastering tool put each directory beside its files, that goes back and forth
+        across the whole disc once per tree, and over a remote source every jump is a
+        request. The path tables name every directory's first block, so one pass from
+        the start of the disc to its end reads both trees. Directories closer than
+        ``how.max_gap`` are read as one span, which is one request.
+
+        It changes how the image is read, never what is listed or refused: the walk
+        still finds the directories by their records, and takes from here only those
+        whose record gives the same place and length. A table that does not parse, a
+        directory that does not start with its own ``.`` record or cannot be read, and
+        all past ``how.max_bytes``, are left for the walk to read and judge. The pass
+        moves forward and the lengths it follows add up to ``how.max_bytes``, so a
+        crafted table costs at most one read of the image and that much again.
+        """
+        block_size = self.block_size
+        starts: set[int] = set()
+        for vd in descriptors:
+            size = int.from_bytes(vd[132:136], "little")
+            at = int.from_bytes(vd[140:144], "little") * block_size
+            if 0 < size <= _MAX_PATH_TABLE and at + size <= self._image_length:
+                table = self._try_read(at, size, self._read_at)
+                starts.update(b * block_size for b in path_table_blocks(table))
+        ordered = sorted(s for s in starts if s + block_size <= self._image_length)
+        room = how.max_bytes
+        for cluster in directory_clusters(ordered, block_size, how.max_gap):
+            first = ordered[cluster[0]]
+            read_at = self._read_at
+            if len(cluster) > 1:
+                end = ordered[cluster[-1]] + block_size + _CLUSTER_TAIL
+                read_at = how.read_span(first, min(end, self._image_length))
+            for i in cluster:
+                start = ordered[i]
+                head = self._try_read(start, block_size, read_at)
+                # A directory's first record is ``.``: its own extent and length.
+                if len(head) < block_size or head[0] < 34 or head[32:34] != b"\x01\x00":
+                    continue
+                length = int.from_bytes(head[10:14], "little")
+                own = int.from_bytes(head[2:6], "little") + head[1]
+                if own * block_size != start or not 0 < length <= (
+                    self._image_length - start
+                ):
+                    continue
+                if length > room:
+                    return
+                if length > block_size:
+                    rest = length - block_size
+                    head += self._try_read(start + block_size, rest, read_at)
+                self._ahead[start] = head[:length]
+                room -= length
+
+    def _try_read(
+        self, offset: int, n: int, read_at: Callable[[int, int], bytes]
+    ) -> bytes:
+        """``n`` bytes at ``offset``, or none when the image is damaged or cut there:
+        the read that needs them reports it."""
+        try:
+            return read_at(offset, n)
+        except (CorruptionError, TruncatedError):
+            return b""
 
     def _walk(self, tree: IsoTree) -> None:
         """Parse every directory of ``tree``, breadth first, each extent once.
@@ -596,7 +670,9 @@ class IsoVolume:
         self._directory_bytes[tree.kind] = declared
         # Read a chunk at a time, so each record is weighed (``add_iso_bytes``)
         # before more of a large directory is read.
-        buffer = b""
+        buffer = self._ahead.pop(start, b"")
+        if len(buffer) != length:
+            buffer = b""  # not read ahead, or its own record gives another length
         buffer_at = 0  # the directory offset of ``buffer[0]``
 
         def view(at: int, n: int) -> bytes:
@@ -1007,33 +1083,9 @@ def _symlink_target(components: list[tuple[int, bytes]]) -> bytes | None:
     return b"/".join(parts)
 
 
-def directory_hints(
-    volume: IsoVolume,
-    tree: IsoTree,
-    hint: Callable[[int, int], None],
-    max_gap: int,
-    max_hints: int,
-) -> None:
-    """Hint where a tree's directories lie, from its little-endian path table.
-
-    The walk reads each directory in turn, back and forth across the area the
-    mastering tool put them in, and a remote source would fetch that area in growing
-    pieces and fetch parts of it again. The path table names every directory's first
-    block, so the area is known before the walk starts: each cluster of directories
-    (blocks closer than ``max_gap`` apart) becomes one hint, and the source fetches
-    it in one request, up to its maximum fetch. A cluster of one directory is not
-    hinted: its read costs one request either way. A hint never changes the bytes a
-    read returns, so a path table that does not parse, or lies past the image, gives
-    no hints and no error.
-    """
-    block_size = volume.block_size
-    size = tree.path_table_size
-    start = tree.path_table_le * block_size
-    if not 0 < size <= _MAX_HINT_TABLE or start + size > volume._image_length:
-        return
-    table = volume._read_at(start, size)
-    if len(table) != size:
-        return
+def path_table_blocks(table: bytes) -> list[int]:
+    """The first block of every directory a little-endian path table names, or none
+    when the table does not parse."""
     blocks: list[int] = []
     at = 0
     while at < len(table):
@@ -1042,32 +1094,41 @@ def directory_hints(
             break
         end = at + 8 + name_length + name_length % 2  # with its padding byte
         if end > len(table):
-            return  # an entry cut short: the table does not parse
+            return []  # an entry cut short
         block = int.from_bytes(table[at + 2 : at + 6], "little")
         if block > 0:
-            blocks.append(block)
+            # The data starts after the extended attribute record, as in a
+            # directory record (``_extent_and_length``).
+            blocks.append(block + table[at + 1])
         at = end
-    blocks.sort()
-    clusters: list[tuple[int, int, int]] = []  # (first block, last block, directories)
-    for block in blocks:
-        if clusters and (block - clusters[-1][1]) * block_size <= max_gap:
-            first, _, count = clusters[-1]
-            clusters[-1] = (first, block, count + 1)
-        else:
-            clusters.append((block, block, 1))
-    # The clusters holding the most directories, at most as many as the source keeps.
-    chosen = sorted(
-        (c for c in clusters if c[2] > 1), key=lambda c: c[2], reverse=True
-    )[:max_hints]
-    for first, last, _ in sorted(chosen):
-        # The last directory's extent is at least one block; a longer one is read on
-        # past the span as an ordinary forward read.
-        hint(first * block_size, (last + 1) * block_size)
+    return blocks
 
 
-# The largest path table read for hints. A DVD's table is tens of kilobytes; one
-# larger than this is not worth reading to save requests.
-_MAX_HINT_TABLE = 4 * 1024 * 1024
+def directory_clusters(starts: list[int], block_size: int, max_gap: int) -> list[range]:
+    """Sorted directory offsets grouped for one read each, as ranges of indexes into
+    ``starts``: neighbours at most ``max_gap`` apart, spanning at most
+    :data:`_MAX_CLUSTER`."""
+    clusters: list[range] = []
+    first = 0
+    for i in range(1, len(starts) + 1):
+        if (
+            i == len(starts)
+            or starts[i] - starts[i - 1] > max_gap
+            or starts[i] + block_size - starts[first] > _MAX_CLUSTER
+        ):
+            clusters.append(range(first, i))
+            first = i
+    return clusters
+
+
+# The largest path table read ahead. A DVD's table is tens of kilobytes; one larger
+# than this is not worth reading to save requests.
+_MAX_PATH_TABLE = 4 * 1024 * 1024
+# The longest span read at once: as long as a remote source's largest fetch.
+_MAX_CLUSTER = 8 * 1024 * 1024
+# How far past the first block of its last directory a span reads. The path table does
+# not say how long a directory is, and most are a few blocks.
+_CLUSTER_TAIL = 16 * 1024
 
 
 # --- dates --------------------------------------------------------------------
