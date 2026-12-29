@@ -35,6 +35,8 @@ src/archivey/
     │                    what a Windows reparse buffer says about a member
     ├── solid_opens.py   what open() has decoded of each solid run, for the report of
     │                    a second decode (SOLID_OPEN_REDECOMPRESSES)
+    ├── unreached_streams.py  the compressed streams a damaged listing did not read to
+    │                    their end, and which of them a lookup by name reads through
     ├── backend_contract.py  the part of BaseArchiveReader a format reader may use:
     │                    its hooks, helpers, flags and state, checked by a test
     ├── extraction.py    extraction coordinator
