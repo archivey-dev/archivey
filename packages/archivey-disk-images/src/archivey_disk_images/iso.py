@@ -1811,10 +1811,6 @@ class IsoReader(IndexedReader["IsoEntry | UdfEntry"]):
         mode = stat.S_IMODE(raw_mode) if raw_mode is not None else None
         link_target = self._symlink_target(member_type, entry, rr)
         size, compressed_size, compression = self._stored_data(entry, member_type)
-        if link_target is not None and rr is not None and rr.symlink:
-            # A symlink's data is its target: the bytes its Rock Ridge components
-            # give, whatever codec presents them.
-            size = len(rr.symlink)
 
         member = ArchiveMember(
             type=member_type,

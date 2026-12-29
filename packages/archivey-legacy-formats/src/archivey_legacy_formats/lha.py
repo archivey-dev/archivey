@@ -36,7 +36,6 @@ PMarc's methods and any other are listed and refused when read. The handbook pag
 from __future__ import annotations
 
 import calendar
-import codecs
 import functools
 import io
 import stat
@@ -230,30 +229,6 @@ def _dos_datetime(stamp: int) -> datetime | None:
         )
     except ValueError:
         return None
-
-
-def _stored_target_size(raw: bytes, bars: int, encoding: str | None) -> int | None:
-    """The length in bytes of a symlink's target as stored in ``name|target``.
-
-    ``raw`` decoded to a text with ``bars`` bars. When every ``0x7C`` in ``raw``
-    decoded as a bar, the first one is the separator and the target is the bytes
-    after it. Otherwise a ``0x7C`` is the second byte of a character (cp932
-    ``83 7C``): the separator is then the byte at which the codec that decoded the
-    name first gives a bar, found by decoding ``raw`` a byte at a time. The target is
-    never encoded again, since a codec can read two spellings of one character (cp932
-    reads ``87 90`` and ``81 E0`` as the same sign). ``None`` when the codec gives no
-    bar that way, which leaves the size to archivey: the length of the text in
-    UTF-8."""
-    if raw.count(b"|") == bars:
-        return len(raw) - raw.index(b"|") - 1
-    try:
-        decoder = codecs.getincrementaldecoder(encoding or "utf-8")("replace")
-    except LookupError:
-        return None
-    for at in range(len(raw)):
-        if "|" in decoder.decode(raw[at : at + 1]):
-            return len(raw) - at - 1
-    return None
 
 
 class RunningCrc16:
@@ -781,8 +756,8 @@ class LhaReader(_Headers, IndexedReader[_Location]):
             directory = header.directory.replace(b"\xff", b"/").rstrip(b"/")
             raw = directory + b"/" + raw if raw else directory
         raw = raw.replace(b"\xff", b"/")
-        decoded, name_encoding = context.decode_name_and_encoding(raw)
-        name = decoded.replace("\\", "/")
+        name, name_encoding = context.decode_name_and_encoding(raw)
+        name = name.replace("\\", "/")
         method = header.method
         mode = header.mode
         if header.os_id == _OS_OS9_68K and mode is not None:
@@ -792,7 +767,6 @@ class LhaReader(_Headers, IndexedReader[_Location]):
             mode = _os9_mode(header.os9_perms)
         file_type = stat.S_IFMT(mode or 0)
         link_target: str | None = None
-        stored_target_size: int | None = None
         special = None
         if method == _DIRECTORY and file_type == stat.S_IFLNK:
             member_type = MemberType.SYMLINK
@@ -804,8 +778,6 @@ class LhaReader(_Headers, IndexedReader[_Location]):
             if not bar:
                 link_target = None
             else:
-                # Measured on the stored bytes, before any presentation of them.
-                stored_target_size = _stored_target_size(raw, bars, name_encoding)
                 # The codec covers name and target together. A name whose bytes up
                 # to the first 0x7C are valid UTF-8 and read the same alone owes it
                 # nothing: only the target needed the fallback.
@@ -842,8 +814,7 @@ class LhaReader(_Headers, IndexedReader[_Location]):
             name=name,
             raw_name=raw,
             name_encoding=name_encoding,
-            # A symlink's data is its target, as stored (``_stored_target_size``).
-            size=header.size if member_type is MemberType.FILE else stored_target_size,
+            size=header.size if member_type is MemberType.FILE else None,
             compressed_size=header.stored if member_type is MemberType.FILE else None,
             mode=mode & 0o7777 if mode is not None else None,
             uid=header.uid,

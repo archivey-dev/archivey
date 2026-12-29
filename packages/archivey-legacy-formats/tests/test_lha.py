@@ -732,60 +732,6 @@ def test_a_cp932_symlink_keeps_its_stored_name() -> None:
     assert got.raw_name == stored
 
 
-@pytest.mark.parametrize("fallback", [None, "latin-1"])
-def test_a_symlink_lists_the_length_of_its_stored_target(fallback: str | None) -> None:
-    """``size`` counts the target's bytes as stored (member-model.md §Data fields):
-    five here, whatever codec presents them."""
-    member = Member(b"link|\xe9.txt", method="-lhd-", level=2, mode=0o120777)
-    config = (
-        archivey.ArchiveyConfig()
-        if fallback is None
-        else archivey.ArchiveyConfig(fallback_encoding=fallback)
-    )
-    with _open(archive([member]), config=config) as reader:
-        (got,) = reader.members()
-    assert got.type is MemberType.SYMLINK
-    assert got.size == 5
-
-
-def test_a_cp932_symlink_target_is_counted_in_stored_bytes() -> None:
-    # ポ is 83 7C: the bar that separates is the third byte, and the target is the
-    # two bytes after it, not the three of its UTF-8 text.
-    stored = "ポ|ポ".encode("cp932")
-    assert stored == b"\x83\x7c\x7c\x83\x7c"
-    member = Member(stored, method="-lhd-", level=2, mode=0o120777)
-    with _open(
-        archive([member]), config=archivey.ArchiveyConfig(fallback_encoding="cp932")
-    ) as reader:
-        (got,) = reader.members()
-    assert (got.name, got.link_target, got.size) == ("ポ", "ポ", 2)
-
-
-def test_a_cp932_symlink_target_with_a_backslash_is_counted_in_stored_bytes() -> None:
-    # The target's 5C is presented as "/", and still one stored byte: 83 7C 5C 78.
-    stored = "ポ|ポ\\x".encode("cp932")
-    assert stored == b"\x83\x7c\x7c\x83\x7c\x5c\x78"
-    member = Member(stored, method="-lhd-", level=2, mode=0o120777)
-    with _open(
-        archive([member]), config=archivey.ArchiveyConfig(fallback_encoding="cp932")
-    ) as reader:
-        (got,) = reader.members()
-    assert (got.link_target, got.size) == ("ポ/x", 4)
-
-
-def test_a_cp932_symlink_target_in_an_alias_spelling_is_counted_as_stored() -> None:
-    # cp932 reads 87 90 as ≒ and writes ≒ as 81 E0: the stored two bytes count, and
-    # no re-encoding of the text can find them.
-    stored = b"\x83\x7c\x7c\x87\x90"
-    assert "≒".encode("cp932") == b"\x81\xe0"
-    member = Member(stored, method="-lhd-", level=2, mode=0o120777)
-    with _open(
-        archive([member]), config=archivey.ArchiveyConfig(fallback_encoding="cp932")
-    ) as reader:
-        (got,) = reader.members()
-    assert (got.name, got.link_target, got.size) == ("ポ", "≒", 2)
-
-
 def test_a_dos_name_uses_backslashes() -> None:
     member = Member(b"dir\\file", b"x", method="-lh0-", level=0)
     with _open(archive([member])) as reader:

@@ -675,7 +675,6 @@ class ArjReader(_Headers, IndexedReader[_Location]):
             name = name.replace("\\", "/")
         file_type = header.file_type
         link_target: str | None = None
-        stored_target: bytes | None = None
         special: str | None = None
         is_file = False
         if file_type in _FILE_TYPES:
@@ -688,7 +687,6 @@ class ArjReader(_Headers, IndexedReader[_Location]):
             if kind == _UX_SYMLINK:
                 member_type = MemberType.SYMLINK
                 link_target, _ = context.decode_name_and_encoding(data)
-                stored_target = data
             elif kind == _UX_HARDLINK:
                 member_type = MemberType.HARDLINK
                 link_target, _ = context.decode_name_and_encoding(data)
@@ -719,12 +717,7 @@ class ArjReader(_Headers, IndexedReader[_Location]):
             name=name,
             raw_name=raw,
             name_encoding=name_encoding,
-            # A symlink's data is its target, as stored, whatever codec presents it.
-            size=header.size
-            if has_data
-            else None
-            if stored_target is None
-            else len(stored_target),
+            size=header.size if has_data else None,
             compressed_size=header.stored if has_data else None,
             mode=header.mode & 0o7777 if unix else None,
             # The other hosts store DOS attributes there.

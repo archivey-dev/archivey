@@ -540,28 +540,6 @@ def test_hard_links_do_not_read_their_inode_again(
     assert len(decoded) <= len(symlink) + 4
 
 
-@pytest.mark.parametrize("fallback", [None, "latin-1"])
-def test_a_symlink_lists_the_length_of_its_stored_target(
-    tmp_path: Path, fallback: str | None
-) -> None:
-    """``size`` counts the target as stored (member-model.md §Data fields): five bytes
-    here, whatever codec ``link_target`` is presented in."""
-    target = b"\xe9.txt"
-    symlink = _inode_header(3, 2) + struct.pack("<II", 1, len(target)) + target
-    path = _image(tmp_path, _flat_image(_metadata(symlink), [(b"link", 3, 0, 0)]))
-    config = (
-        ArchiveyConfig()
-        if fallback is None
-        else ArchiveyConfig(fallback_encoding=fallback)
-    )
-    with open_archive(path, config=config) as archive:
-        (member,) = archive.members()
-    assert member.type is MemberType.SYMLINK
-    assert member.size == len(target)
-    if fallback is not None:
-        assert member.link_target == "\u00e9.txt"
-
-
 def test_an_inode_longer_than_the_cache_is_read_once(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

@@ -248,12 +248,12 @@ your format stores: at least `type`, `name` and, for a file, `size`. The others 
 stores a whole Unix `st_mode`, whose file type goes in `type`.
 
 `size`, `compression` and `hashes` describe the data of the member's own entry, in every format.
-archivey sets them for the members that have none, so you can leave them out there: a directory,
-a hard link and a device list `size` 0, no compression and no digest, whatever the record gave
-them. A symlink's size is the length of its target in bytes. Give it when the format stores the
-target in another encoding than UTF-8; left `None`, it becomes the length of `link_target` in
-UTF-8. A directory or a special file that you give a size above 0 keeps it, with its compression
-and digests: that is an entry that declares data.
+archivey sets them for the members that have none, so you can leave them out there: a directory, a
+hard link and a device list `size` 0, no compression and no digest, whatever the record gave them.
+Leave a symlink's size `None`: it becomes the length of `link_target` in UTF-8. Give one only when
+the target is the member's data, as in CPIO: then it is that data's length. A directory or a special
+file that you give a size above 0 keeps it, with its compression and digests: that is an entry that
+declares data.
 
 The name is decoded but not cleaned up. archivey normalizes it (`./a//b` becomes `a/b`) and reports
 `MEMBER_NAME_NORMALIZED` when that changes it, as for a built-in format. A leading `./` alone, or a

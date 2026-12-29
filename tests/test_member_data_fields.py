@@ -18,7 +18,13 @@ from pathlib import Path
 
 import pytest
 
-from archivey import MemberType, TruncatedError, open_archive, open_pipe
+from archivey import (
+    ArchiveyConfig,
+    MemberType,
+    TruncatedError,
+    open_archive,
+    open_pipe,
+)
 from archivey.types import HashAlgorithm
 from tests.conftest import requires_for
 from tests.data_fields_util import assert_data_fields
@@ -126,6 +132,36 @@ def test_a_tar_symlink_with_a_long_pax_target_lists_its_length(tmp_path: Path) -
         (member,) = archive.members()
     assert member.link_target == target
     assert member.size == len(target.encode())
+
+
+@pytest.mark.parametrize(
+    ("fallback", "listed", "size"),
+    [(None, "\udce9.txt", 5), ("latin-1", "\u00e9.txt", 6)],
+)
+def test_a_symlinks_size_is_counted_on_its_listed_target(
+    tmp_path: Path, fallback: str | None, listed: str, size: int
+) -> None:
+    """A link's size is the UTF-8 length of the ``link_target`` it lists: what the
+    link has once extracted, which a caller can check. For a target that is not
+    UTF-8 it follows the codec the caller chose, not the five stored bytes."""
+    path = tmp_path / "t.tar"
+    header = tarfile.TarInfo("link")
+    header.type = tarfile.SYMTYPE
+    header.linkname = "\udce9.txt"
+    with tarfile.open(
+        path, "w", format=tarfile.GNU_FORMAT, errors="surrogateescape"
+    ) as tar:
+        tar.addfile(header)
+    config = (
+        ArchiveyConfig()
+        if fallback is None
+        else ArchiveyConfig(fallback_encoding=fallback)
+    )
+    with open_archive(path, config=config) as archive:
+        (member,) = archive.members()
+    assert member.link_target == listed
+    assert member.size == size
+    assert_data_fields(member)
 
 
 def test_zip_follows_the_data_field_rule(tmp_path: Path) -> None:

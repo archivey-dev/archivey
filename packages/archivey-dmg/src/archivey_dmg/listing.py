@@ -501,8 +501,6 @@ class HfsWalk:
             _target_unreadable(self._context, member, "HFS+", exc)
             return
         member.link_target, _ = self._context.decode_name_and_encoding(raw)
-        # The target as stored, whatever codec presents it.
-        member.size = len(raw)
 
     def _add_xattrs(
         self, member: ArchiveMember, cnid: int, *, compressed: bool
@@ -881,10 +879,9 @@ class ApfsWalk:
                 raise
             _target_unreadable(self._context, member, "APFS", exc)
             return
-        stored = raw.split(b"\0", 1)[0]
-        member.link_target, _ = self._context.decode_name_and_encoding(stored)
-        # The target as stored, whatever codec presents it.
-        member.size = len(stored)
+        member.link_target, _ = self._context.decode_name_and_encoding(
+            raw.split(b"\0", 1)[0]
+        )
 
     def _add_xattrs(self, member: ArchiveMember, oid: int, *, compressed: bool) -> None:
         """D2, as for HFS+: names and small values in ``extra``. The symlink target,

@@ -123,6 +123,7 @@ from archivey.internal.diagnostic_contexts import (
     UnknownMemberTypeContext,
 )
 from archivey.internal.diagnostics_collector import DiagnosticCollector
+from archivey.internal.link_target_data import link_target_length
 from archivey.internal.listing_limits import TEXT_ENTRY_BYTES, metadata_limit_error
 from archivey.internal.logs import (
     backends as backends_logger,
@@ -3278,17 +3279,18 @@ class TarReader(BaseArchiveReader):
             type=member_type,
             name=name,
             raw_name=entry.name,
-            # The size of the member's own data (member-model.md §Data fields).
-            # An old-style directory keeps its declared size: its regular-file
-            # typeflag gives it a data area, which open() and a pass deliver (DR-3), and
-            # so does a DIRTYPE one whose size is a PAX record. A DIRTYPE header's own
-            # size names no data area, so it is dropped here and judged at the end of
-            # the walk (_verify_tar_eof). A symlink's data is its target, which TAR
-            # keeps in the header. A hard link, a device and a FIFO hold none.
+            # The size of the member's own data (member-model.md §Data fields). An
+            # old-style directory keeps its declared size: its regular-file typeflag
+            # gives it a data area, which open() and a pass deliver (DR-3), and so does
+            # a DIRTYPE one whose size is a PAX record. A DIRTYPE header's own size
+            # names no data area, so it is dropped here and judged at the end of the
+            # walk (_verify_tar_eof). A symlink lists the length of its target as
+            # listed, which TAR keeps in the header. A hard link, a device and a FIFO
+            # hold none.
             size=entry.size
             if member_type == MemberType.FILE or _directory_has_data(entry)
-            else len(entry.linkname)
-            if member_type == MemberType.SYMLINK and entry.linkname is not None
+            else link_target_length(link_target)
+            if member_type == MemberType.SYMLINK and link_target is not None
             else 0,
             modified=modified,
             # The permission bits are the low twelve, which is what stat.S_IMODE
