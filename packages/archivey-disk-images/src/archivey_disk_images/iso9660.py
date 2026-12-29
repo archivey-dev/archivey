@@ -538,8 +538,9 @@ class IsoVolume:
         all past ``how.max_bytes``, are left for the walk to read and judge. The pass
         stops at the first place that does not hold a directory (its own ``.`` record):
         an honest table names no such place, so one that does costs at most one span.
-        Going further takes a real directory every ``how.max_gap``, and an image that
-        has those can make the walk itself fetch as much.
+        Going further takes a block that starts with its own ``.`` record every
+        ``how.max_gap``, in a tree or not. An image can make the walk itself fetch as
+        much by putting such directories in its tree.
         """
         block_size = self.block_size
         starts: set[int] = set()
