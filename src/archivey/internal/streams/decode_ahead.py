@@ -440,8 +440,10 @@ class AheadStream(ReadOnlyIOStream):
 
     ``read(n)`` is full-count, as ``ArchiveStream`` requires of its inner stream. A
     sized read that meets damage returns the bytes before it, and the next one raises,
-    as it does without threads (at ``recover_partial_data=OFF`` how many can differ). A
-    read that raises keeps the bytes it had, for a retry.
+    as it does without threads. At ``recover_partial_data=OFF`` the number of those
+    bytes can differ, by less than one decoder call's output
+    (``dev-docs/topics/decode-ahead.md``, rule 1). A read that raises keeps the bytes it
+    had, for a retry.
     """
 
     def __init__(

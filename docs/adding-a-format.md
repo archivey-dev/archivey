@@ -605,8 +605,10 @@ archivey checks every member stream against what the listing said.
   for the failed bytes too (`recover_partial_data="all"`, or extraction that keeps partial
   files). If your stream checks its last bytes before it returns them, give it a method
   `return_failed_chunks()`. Archivey calls it before the first read, and from then on the
-  stream returns those bytes and raises on the read after them. Leave `bounded` off then,
-  so that archivey makes that read.
+  stream returns those bytes and raises on the read after them. The call reaches your
+  stream through `WrapperStream` and `prefixed_stream()` too. Don't put the stream in
+  `buffered_stream()`, which loses the bytes of a read that meets an error. Leave
+  `bounded` off, so that archivey makes the read after the last byte.
 - **Checksums of a block.** Some formats store a checksum for each compressed block, and
   a block may hold several members. Check it when a member read loads the block, raise
   `CorruptionError` if it does not match, and set `checked=True` on the `MemberData`. While
