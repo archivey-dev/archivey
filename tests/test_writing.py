@@ -343,17 +343,17 @@ def test_same_calls_same_bytes(fmt: str, tmp_path: Path) -> None:
 
 
 @pytest.mark.skipif(not hasattr(time, "tzset"), reason="needs time.tzset")
-def test_only_a_time_without_a_zone_depends_on_the_machine(
+def test_what_depends_on_the_machines_time_zone(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    def build(when: datetime, **kwargs: Any) -> set[bytes]:
+    def build(when: datetime, fmt: str = "tar", **kwargs: Any) -> set[bytes]:
         found = set()
         for zone in ("UTC", "<-03>3"):
             with monkeypatch.context() as patched:
                 patched.setenv("TZ", zone)
                 time.tzset()
                 out = io.BytesIO()
-                with create_archive(out, "tar", **kwargs) as archive:
+                with create_archive(out, fmt, **kwargs) as archive:
                     archive.add_bytes("a", b"x", modified=when)
                 found.add(out.getvalue())
         time.tzset()
@@ -362,6 +362,9 @@ def test_only_a_time_without_a_zone_depends_on_the_machine(
     assert len(build(WHEN)) == 1
     assert len(build(WHEN.replace(tzinfo=None))) == 2
     assert len(build(WHEN.replace(tzinfo=None), reproducible=True)) == 1
+    # A ZIP's DOS field has no zone, and holds the local time.
+    assert len(build(WHEN, "zip")) == 2
+    assert len(build(WHEN, "zip", reproducible=True)) == 1
 
 
 def test_reproducible(monkeypatch: pytest.MonkeyPatch) -> None:
