@@ -13,9 +13,10 @@ everything was written, so a failed write leaves an older file there untouched. 
 is left with output that readers refuse.
 
 The same calls give the same bytes. Nothing written holds the current time, the user or
-the machine, with one exception: a time without a zone is read as this machine's local
-time. Give a time with a zone, or ``reproducible=True``, where that matters. Compressed
-bytes do depend on the version of the compression library.
+the machine, with two exceptions: a time without a zone is read as this machine's local
+time, and a ZIP's old DOS time field, which has no zone, holds every time as this
+machine's local time. Pass ``reproducible=True`` where that matters. Compressed bytes do
+depend on the version of the compression library.
 """
 
 from __future__ import annotations

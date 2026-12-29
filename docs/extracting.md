@@ -152,7 +152,9 @@ anything, the call raises `ExtractionError` before it writes, so your own files 
 Archivey writes to a temporary folder first and moves the result into place at the end, so a new
 destination appears in one step, complete. A symlink that names its target by the full path of the
 destination is refused, unless `policy="trusted"`. So is one that goes up two or more folders above
-the destination and comes back down by their names, whatever the policy.
+the destination and comes back down by their names, whatever the policy. When the destination is
+itself a symlink to an empty folder of another name beside it, so is one that goes up one folder and
+comes back by the symlink's own name.
 
 ??? note "Why does the default finish before it raises?"
     Refusing a member is the protection doing its job, and the rest of the archive is still safe
@@ -183,11 +185,11 @@ listing of each folder of `out/` the extraction goes into, not a copy of everyth
 report shows what extracting into `out/` as it is now would do, with the path each member would be
 written to. It can't tell what only a write to `out/` would show, such as a full disk, or an exFAT
 drive or network share that doesn't take links: there the real run can still fail a member.
-And it refuses one link that the real run creates: when `out/` is itself a symlink to a folder, a
-link whose relative target leaves the destination and comes back through that symlink's name, such
-as `../out/x`. A member that would clash with a file already in `out/` fails under the default
-`overwrite="error"`, as it would for real, and is skipped, replaced or renamed under the other
-policies.
+And it refuses one link that the real run creates: when `out/` is itself a symlink to a folder of
+another name beside it, a link whose relative target leaves the destination and comes back through
+that symlink's name, such as `../out/x`. A member that would clash with a file already in `out/`
+fails under the default `overwrite="error"`, as it would for real, and is skipped, replaced or
+renamed under the other policies.
 
 ## What each policy does with unusual members
 
