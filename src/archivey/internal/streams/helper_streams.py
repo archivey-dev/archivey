@@ -210,7 +210,7 @@ class DecoderStream(ReadOnlyIOStream):
     ``MemoryError`` lands anywhere in a read, every later read raises (:meth:`_fail`).
     When the data is what failed, a sized read returns what it had decoded before that,
     and the next read raises. A failed checksum (``StreamChecksumError``) raises at
-    once.
+    once, unless :meth:`return_failed_chunks` was called.
     """
 
     # close() reads these, even after a failed __init__.
@@ -227,6 +227,12 @@ class DecoderStream(ReadOnlyIOStream):
         self._kept = b""
         # Set once the decoder cannot go on: what every later read raises.
         self._spent: KeptError | None = None
+        self._returns_failed = False
+
+    def return_failed_chunks(self) -> None:
+        """Read at ``PartialDataRecovery.ALL``: a failed checksum waits for the next
+        read too."""
+        self._returns_failed = True
 
     @override
     def read(self, n: int = -1, /) -> bytes:
@@ -267,7 +273,8 @@ class DecoderStream(ReadOnlyIOStream):
             if (
                 n < 0
                 or not parts
-                or isinstance(exc, (MemoryError, StreamChecksumError))
+                or isinstance(exc, MemoryError)
+                or (isinstance(exc, StreamChecksumError) and not self._returns_failed)
             ):
                 raise
             # Else the bytes before the damage, and the next read raises.

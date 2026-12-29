@@ -403,6 +403,19 @@ def test_a_macbinary_member_that_fails_its_crc_returns_no_bytes() -> None:
                     stream.read(len(data))
             assert stream.tell() == 0
 
+    # A caller that asks for the failed bytes gets all of them, then the error.
+    config = ArchiveyConfig(recover_partial_data="all")
+    for size in (40_000, len(data), -1):
+        with (
+            open_archive(io.BytesIO(raw), config=config) as reader,
+            reader.open("hello.txt") as stream,
+        ):
+            got = b""
+            with pytest.raises(CorruptionError, match="crc16"):
+                while chunk := stream.read(size):
+                    got += chunk
+            assert got == data
+
 
 def test_a_damaged_member_gives_the_same_bytes_for_every_read_size() -> None:
     rng = random.Random(3)

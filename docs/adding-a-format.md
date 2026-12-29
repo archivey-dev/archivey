@@ -601,7 +601,12 @@ archivey checks every member stream against what the listing said.
   `MemberData`. A read to the end then counts as `Verification.CHECKSUM` too. Raise
   `StreamChecksumError`, or an `EncryptionError` with one as its `__cause__`: the read
   that meets it then returns none of the bytes that failed. After any other error, a
-  sized read first returns the bytes before it, and the next read raises.
+  sized read first returns the bytes before it, and the next read raises. A caller can ask
+  for the failed bytes too (`recover_partial_data="all"`, or extraction that keeps partial
+  files). If your stream checks its last bytes before it returns them, give it a method
+  `return_failed_chunks()`. Archivey calls it before the first read, and from then on the
+  stream returns those bytes and raises on the read after them. Leave `bounded` off then,
+  so that archivey makes that read.
 - **Checksums of a block.** Some formats store a checksum for each compressed block, and
   a block may hold several members. Check it when a member read loads the block, raise
   `CorruptionError` if it does not match, and set `checked=True` on the `MemberData`. While

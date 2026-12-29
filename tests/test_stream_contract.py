@@ -1963,6 +1963,29 @@ def test_a_full_count_read_drops_the_bytes_that_failed_a_check() -> None:
         for size in (n, 1):
             with pytest.raises(StreamChecksumError):
                 stream.read(size)
+            # The caller received nothing.
+            assert stream.tell() == 0
+
+
+def test_a_full_count_read_returns_failed_bytes_when_told() -> None:
+    """``drops`` decides over ``holds``, until ``return_failed_chunks()``."""
+
+    def stream() -> FullCountStream:
+        failed = StreamChecksumError("check")
+        return FullCountStream(
+            cast("BinaryIO", _Steps(b"abc", failed, failed)),
+            holds=lambda exc: True,
+            drops=lambda exc: isinstance(exc, StreamChecksumError),
+        )
+
+    with pytest.raises(StreamChecksumError):
+        stream().read(10)
+    told = stream()
+    told.return_failed_chunks()
+    assert told.read(10) == b"abc"
+    assert told.tell() == 3
+    with pytest.raises(StreamChecksumError):
+        told.read(10)
 
 
 def test_a_full_count_read_returns_the_bytes_before_an_error_that_waits() -> None:

@@ -1095,6 +1095,11 @@ class _SplitStream(ReadStream):
         self._index = 0
         self._crc = 0
         self._left = 0
+        self._returns_failed = False
+
+    def return_failed_chunks(self) -> None:
+        """Return a failed part's last bytes too, and raise on the next read."""
+        self._returns_failed = True
 
     @override
     def read(self, n: int = -1, /) -> bytes:
@@ -1114,7 +1119,7 @@ class _SplitStream(ReadStream):
             if data:
                 self._crc = zlib.crc32(data, self._crc)
                 self._left -= len(data)
-                if not self._left:
+                if not self._left and not self._returns_failed:
                     # Before the part's last bytes are returned. That nothing comes
                     # after them is for the next read to see.
                     self._check_part(location)

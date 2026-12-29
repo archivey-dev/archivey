@@ -43,7 +43,7 @@ import struct
 import typing
 from collections.abc import Iterator
 from datetime import UTC, datetime, timedelta
-from typing import TYPE_CHECKING, BinaryIO, NamedTuple
+from typing import TYPE_CHECKING, BinaryIO, NamedTuple, NoReturn
 
 from archivey.cost import ListingCost
 from archivey.diagnostics import DiagnosticCode
@@ -950,9 +950,9 @@ class LhaReader(_Headers, IndexedReader[_Location]):
             # The CRC covers the whole wrapper, so the stream checks it itself.
             unwrapped = _MacBinaryStream(stream, locator, self._context, self._crc16)
             # With both forks empty, only a read past the end reaches the CRC.
-            return MemberData(
-                unwrapped, checked=True, bounded=locator.fork > 0, ranges=span
-            )
+            # Not ``bounded``: at ``recover_partial_data=ALL`` the read past the end is
+            # what raises a failed CRC-16.
+            return MemberData(unwrapped, checked=True, ranges=span)
         digests = (
             MemberDigest(
                 "crc16",
@@ -1080,6 +1080,13 @@ class _MacBinaryStream(WrapperStream):
         self._skip = _MACBINARY_SIZE
         self._left = locator.fork
         self._rest = locator.size - _MACBINARY_SIZE - locator.fork
+        self._failed = False
+        self._returns_failed = False
+
+    def return_failed_chunks(self) -> None:
+        """Return the fork's last bytes when the CRC-16 fails too, and raise on the
+        next read."""
+        self._returns_failed = True
 
     def _take(self, n: int) -> bytes:
         data = super().read(n)
@@ -1106,6 +1113,8 @@ class _MacBinaryStream(WrapperStream):
 
     @override
     def read(self, n: int = -1, /) -> bytes:
+        if self._failed:
+            self._raise_failed()
         if self._skip:
             if not self._drop(self._skip):
                 raise TruncatedError("the LHA member ends inside its MacBinary header")
@@ -1119,7 +1128,11 @@ class _MacBinaryStream(WrapperStream):
         if not self._left:
             # The last byte of the fork: archivey reads no further, so the other
             # fork is decoded and the CRC checked now.
-            self._finish()
+            try:
+                self._finish()
+            except StreamChecksumError:
+                if not self._returns_failed:
+                    raise
         return data
 
     def _finish(self) -> None:
@@ -1127,10 +1140,14 @@ class _MacBinaryStream(WrapperStream):
             raise TruncatedError("the LHA member ends inside its MacBinary wrapper")
         self._rest = 0
         if int.from_bytes(self._crc.digest(), "big") != self._expected:
-            raise StreamChecksumError(
-                "Digest mismatch for 'crc16': stored value does not match the "
-                "decompressed content."
-            )
+            self._failed = True
+            self._raise_failed()
+
+    def _raise_failed(self) -> NoReturn:
+        raise StreamChecksumError(
+            "Digest mismatch for 'crc16': stored value does not match the "
+            "decompressed content."
+        )
 
 
 class LhaHandler(IndexedFormatHandler):

@@ -26,7 +26,7 @@ from collections.abc import Callable, Iterable, Iterator
 from dataclasses import dataclass, field
 from typing import Any, BinaryIO, Protocol
 
-from archivey.exceptions import CorruptionError
+from archivey.exceptions import CorruptionError, StreamChecksumError
 from archivey.internal.overrides import override
 from archivey.internal.streams.callers_source import from_source_callback
 from archivey.internal.streams.streamtools.base import ReadOnlyIOStream
@@ -478,7 +478,13 @@ class AheadStream(ReadOnlyIOStream):
                 self._position += len(data)
                 left -= len(data) if n > 0 else 0
         except BaseException as exc:
-            if not (n > 0 and parts and isinstance(exc, CorruptionError)):
+            if not (
+                n > 0
+                and parts
+                and isinstance(exc, CorruptionError)
+                # No unit's codec has a checksum of its own today.
+                and not isinstance(exc, StreamChecksumError)
+            ):
                 self._kept = b"".join(parts) + self._kept
                 raise
             # ``serial`` raises it again on the next read.

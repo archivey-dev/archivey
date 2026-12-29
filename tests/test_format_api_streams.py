@@ -7,7 +7,7 @@ from __future__ import annotations
 import bz2
 import io
 import lzma
-from typing import Any
+from typing import Any, cast
 
 import pytest
 
@@ -30,6 +30,7 @@ from archivey.formats import (
 )
 from archivey.internal import format_adapter
 from archivey.internal.streams import helper_streams
+from archivey.internal.streams.helper_streams import DecoderStream
 from archivey.internal.streams.streamtools import binaryio
 from tests.streams_util import hold_views
 
@@ -430,6 +431,13 @@ def test_a_decoder_stream_returns_the_bytes_before_damage_then_raises() -> None:
     for _ in range(2):
         with pytest.raises(StreamChecksumError):
             stream.read(8)
+    stream = decoder_stream(
+        _FourAtATime(b"aaaabbbb"), _Stored(StreamChecksumError("sum"))
+    )
+    cast(DecoderStream, stream).return_failed_chunks()
+    assert stream.read(8) == b"aaaa"
+    with pytest.raises(StreamChecksumError):
+        stream.read(8)
 
 
 class _NoEndMark:

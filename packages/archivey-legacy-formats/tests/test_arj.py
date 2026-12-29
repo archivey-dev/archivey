@@ -853,6 +853,30 @@ def test_a_damaged_part_is_corruption() -> None:
         assert reader.read("end") == b"two"
 
 
+@pytest.mark.parametrize("size", [1, 4, 7, 9, -1])
+def test_a_damaged_part_s_bytes_on_request(size: int, tmp_path: Path) -> None:
+    """``recover_partial_data="all"``, and extraction that keeps partial files, give
+    the bytes that failed the check too. The parts after them are not read."""
+    middle = _volume(1, (b"cut", b"defg", 0x0C, 3), crc=1)
+    volumes = [_FIRST, middle, _LAST]
+    config = ArchiveyConfig(recover_partial_data="all")
+    with (
+        open_archive([io.BytesIO(part) for part in volumes], config=config) as reader,
+        reader.open("cut") as stream,
+    ):
+        got = b""
+        with pytest.raises(CorruptionError, match="part 2 fails its CRC-32"):
+            while chunk := stream.read(size):
+                got += chunk
+        assert got == b"abcdefg"
+        with pytest.raises(CorruptionError, match="part 2 fails its CRC-32"):
+            stream.read(1)
+    with open_archive([io.BytesIO(part) for part in volumes]) as reader:
+        reader.extract_all(tmp_path, on_problem="keep_partial", members=["cut"])
+    (partial,) = tmp_path.iterdir()
+    assert partial.read_bytes() == b"abcdefg"
+
+
 @pytest.mark.parametrize("damage", ["crc", "longer"])
 def test_a_damaged_last_part_is_corruption(damage: str) -> None:
     """archivey reads one past the member's size, so the last part is checked too."""

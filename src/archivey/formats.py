@@ -3991,7 +3991,8 @@ def decoder_stream(
     ``translate_exception``, and every later read raises it again: the bytes it was
     given are gone, so decoding on would skip them. A sized read that decoded some
     bytes before either error returns them, and the next read raises, except for a
-    ``StreamChecksumError``, which raises at once. After an interrupt
+    ``StreamChecksumError``, which raises at once unless the caller reads at
+    ``recover_partial_data="all"``. After an interrupt
     (``KeyboardInterrupt``) or a ``MemoryError`` anywhere in a read, every later
     read raises ``ArchiveyUsageError`` instead. Bytes of ``data`` after the
     stream's end are not read back out of the decompressor.

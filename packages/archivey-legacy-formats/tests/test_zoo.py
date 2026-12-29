@@ -23,6 +23,7 @@ from archivey.detection import DetectionConfidence
 from archivey.diagnostics import DiagnosticCode, DiagnosticPolicy
 from archivey.exceptions import (
     ArchiveyError,
+    ArchiveyUsageError,
     CorruptionError,
     DiagnosticRaisedError,
     ResourceLimitError,
@@ -623,6 +624,20 @@ def test_damaged_lzw_gives_the_same_bytes_for_every_read_size(
             with pytest.raises(error):
                 stream.read(1)
         assert got == b"ABCDE"
+
+
+def test_an_interrupted_lzw_read_is_not_gone_on_with() -> None:
+    from archivey_legacy_formats.zoo_lzw_decoder import ZooLzwStream
+
+    class Interrupted(io.BytesIO):
+        def read(self, n: int | None = -1, /) -> bytes:
+            raise KeyboardInterrupt
+
+    stream = ZooLzwStream(Interrupted(), 10)
+    with pytest.raises(KeyboardInterrupt):
+        stream.read(5)
+    with pytest.raises(ArchiveyUsageError, match="open the member again"):
+        stream.read(5)
 
 
 def test_hostile_lzw_streams() -> None:

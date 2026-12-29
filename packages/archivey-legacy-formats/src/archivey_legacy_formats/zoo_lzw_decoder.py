@@ -14,7 +14,7 @@ from __future__ import annotations
 import typing
 from typing import TYPE_CHECKING, BinaryIO
 
-from archivey.exceptions import CorruptionError, TruncatedError
+from archivey.exceptions import ArchiveyUsageError, CorruptionError, TruncatedError
 from archivey.formats import ReadStream
 
 # ``typing.override`` (Python 3.12) where there is one. A format written outside
@@ -65,6 +65,8 @@ class ZooLzwStream(ReadStream):
         # The damage met after what is left in ``_out``, as its type and text: an
         # exception that was raised would keep the frames it passed.
         self._damage: tuple[type[CorruptionError], str] | None = None
+        # An interrupt or a MemoryError left the table part-way through a code.
+        self._broken = False
 
     def _refill(self) -> None:
         """Add some input to the bit buffer."""
@@ -87,9 +89,14 @@ class ZooLzwStream(ReadStream):
             self._decode_into(out, want)
         except CorruptionError as exc:
             self._damage = type(exc), str(exc)
-        except BaseException:
-            # A read of the source that failed took nothing from the decoder.
-            self._out, self._out_at = bytes(out), 0
+        except BaseException as exc:
+            if isinstance(exc, MemoryError) or not isinstance(exc, Exception):
+                # It can land between two steps of one code, and decoding on would
+                # return wrong bytes.
+                self._broken = True
+            else:
+                # A read of the source that failed took nothing from the decoder.
+                self._out, self._out_at = bytes(out), 0
             raise
         return bytes(out)
 
@@ -166,6 +173,11 @@ class ZooLzwStream(ReadStream):
 
     @override
     def read(self, n: int = -1, /) -> bytes:
+        if self._broken:
+            raise ArchiveyUsageError(
+                "an interrupt or a MemoryError stopped an earlier read part-way: open "
+                "the member again"
+            )
         while self._out_at >= len(self._out):
             if self._damage is not None:
                 error, message = self._damage
