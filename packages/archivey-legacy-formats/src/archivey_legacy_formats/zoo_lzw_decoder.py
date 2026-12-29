@@ -37,6 +37,16 @@ _DECODE = 1 << 16
 _REFILL = 32
 
 
+class _Damage(Exception):
+    """The LZW data itself is damaged: apart from the errors of the stream it is read
+    from, which are raised as they are."""
+
+    def __init__(self, error: type[CorruptionError], message: str) -> None:
+        super().__init__(message)
+        self.error = error
+        self.message = message
+
+
 class ZooLzwStream(ReadStream):
     """The decoded bytes of one member of ``size`` bytes, whose stored bytes are
     ``view``. A member that decodes to more than ``size`` is damaged, and so is one
@@ -75,7 +85,9 @@ class ZooLzwStream(ReadStream):
             self._input = self._view.read(_READ)
             self._input_at = 0
             if not self._input:
-                raise TruncatedError("the Zoo LZW data ends before its end code")
+                raise _Damage(
+                    TruncatedError, "the Zoo LZW data ends before its end code"
+                )
         data = self._input[self._input_at : self._input_at + _REFILL]
         self._input_at += len(data)
         self._bits |= int.from_bytes(data, "little") << self._bit_count
@@ -87,15 +99,19 @@ class ZooLzwStream(ReadStream):
         out = bytearray()
         try:
             self._decode_into(out, want)
-        except CorruptionError as exc:
-            self._damage = type(exc), str(exc)
+        except _Damage as damage:
+            self._damage = damage.error, damage.message
         except BaseException as exc:
             if isinstance(exc, MemoryError) or not isinstance(exc, Exception):
                 # It can land between two steps of one code, and decoding on would
                 # return wrong bytes.
                 self._broken = True
             else:
-                # A read of the source that failed took nothing from the decoder.
+                # A read of the stored bytes that failed took nothing from the decoder.
+                if out and isinstance(exc, CorruptionError):
+                    # Those are damaged: their stream raises that again on the next
+                    # read, after the bytes before it.
+                    return bytes(out)
                 self._out, self._out_at = bytes(out), 0
             raise
         return bytes(out)
@@ -121,15 +137,17 @@ class ZooLzwStream(ReadStream):
             new = self._next
             if self._previous < 0:
                 if code > 0xFF:
-                    raise CorruptionError(
-                        f"the Zoo LZW data has code {code} where a byte must be"
+                    raise _Damage(
+                        CorruptionError,
+                        f"the Zoo LZW data has code {code} where a byte must be",
                     )
                 entry = bytearray((code,))
             else:
                 if code > new or code >= _MAX_CODES:
-                    raise CorruptionError(
+                    raise _Damage(
+                        CorruptionError,
                         f"the Zoo LZW data has code {code}, and the table ends at "
-                        f"{new - 1}"
+                        f"{new - 1}",
                     )
                 entry = bytearray()
                 at = code
@@ -151,8 +169,9 @@ class ZooLzwStream(ReadStream):
                     if new + 1 == 1 << width and width < _MAX_BITS:
                         self._width = width + 1
             if len(entry) > self._left:
-                raise CorruptionError(
-                    "the Zoo LZW data decodes to more than the member's size"
+                raise _Damage(
+                    CorruptionError,
+                    "the Zoo LZW data decodes to more than the member's size",
                 )
             self._left -= len(entry)
             out += entry

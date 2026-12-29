@@ -4010,7 +4010,9 @@ def decoder_stream(
     reading ahead in it costs nothing. To change the stored bytes first (decrypt
     them), pass a :class:`WrapperStream` over them as ``data``. When callers read a
     few bytes at a time and each call into the decoder is slow, put
-    :func:`buffered_stream` around the result.
+    :func:`buffered_stream` around the result, but not when the stream checks a
+    checksum or can meet damage: the buffer loses the bytes of a read that meets an
+    error, and those a failed check returns at ``recover_partial_data="all"``.
     """
     return cast(BinaryIO, DecoderStream(data, decompressor))
 

@@ -2779,6 +2779,86 @@ def test_detection_raises_what_the_callers_source_raised() -> None:
     assert source.error is error
 
 
+class _RaisesAtCall(io.BytesIO):
+    """A caller's own source, ``error`` raised once by call number ``at`` of any of its
+    methods that detection uses."""
+
+    def __init__(self, data: bytes, at: int, *, seekable: bool) -> None:
+        super().__init__(data)
+        self.error = CorruptionError("the caller's object")
+        self._at = at
+        self._seekable = seekable
+        self.fired: str | None = None
+
+    def _call(self, name: str) -> None:
+        self._at -= 1
+        if self._at == -1:
+            self.fired = name
+            raise self.error
+
+    def seekable(self) -> bool:
+        return self._seekable
+
+    def read(self, n: int | None = -1, /) -> bytes:
+        self._call("read")
+        return super().read(n)
+
+    def read1(self, n: int | None = -1, /) -> bytes:
+        self._call("read")
+        return super().read1(-1 if n is None else n)
+
+    def readinto(self, buffer: Any, /) -> int:
+        self._call("read")
+        return super().readinto(buffer)
+
+    def seek(self, offset: int, whence: int = io.SEEK_SET, /) -> int:
+        if not self._seekable:
+            raise io.UnsupportedOperation("seek")
+        self._call("seek")
+        return super().seek(offset, whence)
+
+    def tell(self, /) -> int:
+        if not self._seekable:
+            raise io.UnsupportedOperation("tell")
+        self._call("tell")
+        return super().tell()
+
+
+def _tar_gz_with_a_long_comment() -> bytes:
+    """Its compressed data starts past the bytes detection reads first."""
+    raw = gzip.compress(gzip.decompress(_one_member_archive("tar.gz")))
+    assert raw[3] == 0
+    return raw[:3] + b"\x10" + raw[4:10] + b"c" * 5000 + b"\0" + raw[10:]
+
+
+@pytest.mark.parametrize("seekable", [False, True], ids=["pipe", "seekable"])
+@pytest.mark.parametrize("kind", ["tar.gz", "tar.gz-comment", "tar.xz", "zip-deflate"])
+def test_detection_raises_the_callers_error_at_every_call(
+    kind: str, seekable: bool
+) -> None:
+    """Whichever call of the source raises it: a read for what a pipe has, a ``tell()``
+    or a ``seek()`` too."""
+    raw = (
+        _tar_gz_with_a_long_comment()
+        if kind == "tar.gz-comment"
+        else _one_member_archive(kind)
+    )
+    fired = set()
+    for at in range(200):
+        source = _RaisesAtCall(raw, at, seekable=seekable)
+        try:
+            archivey.detect_format(source)
+        except CorruptionError as raised:
+            assert raised is source.error, (at, source.fired)
+        else:
+            assert source.fired is None, (at, source.fired)
+            break
+        fired.add(source.fired)
+    else:
+        pytest.fail("detection never got through")
+    assert fired == ({"read", "seek", "tell"} if seekable else {"read"})
+
+
 def test_an_extraction_reports_what_the_callers_source_raised(tmp_path: Path) -> None:
     source = _RaisesOnce(_one_member_archive("zip-deflate"))
     with open_archive(source) as archive:

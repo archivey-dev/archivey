@@ -2022,6 +2022,18 @@ def test_a_full_count_read_returns_the_bytes_before_an_error_that_waits() -> Non
     assert other.read(10) == b"abcde"
 
 
+def test_an_empty_read_leaves_the_error_that_waits_for_the_next_read() -> None:
+    damage = CorruptionError("damage")
+    stream = FullCountStream(
+        cast("BinaryIO", _Steps(b"abc", damage, b"x")), holds=lambda exc: True
+    )
+    assert stream.read(10) == b"abc"
+    assert stream.read(0) == b""
+    assert stream.readinto(bytearray()) == 0
+    with pytest.raises(CorruptionError):
+        stream.read(10)
+
+
 def _stall() -> Exception:
     return BlockingIOError("nothing ready")
 

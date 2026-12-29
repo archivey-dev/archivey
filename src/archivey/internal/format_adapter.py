@@ -2577,13 +2577,16 @@ def _listed_name(span: MemberSpan) -> str:
 
 
 def _wrapped(stream: object) -> object | None:
-    """The stream that one of the wrappers archivey gives a plugin reads, or ``None``."""
+    """The stream that one of the wrappers archivey gives a plugin reads, or that an
+    inner member's data reads, or ``None``."""
     if isinstance(stream, WrapperStream):
         return getattr(stream, "inner", None)
     if isinstance(stream, PrefixedStream):
         return stream._data
     if isinstance(stream, DelegatingStream):
         return stream._inner
+    if isinstance(stream, _NestedData):
+        return stream._stream
     return None
 
 

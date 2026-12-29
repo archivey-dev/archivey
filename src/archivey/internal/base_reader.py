@@ -5379,7 +5379,7 @@ class BaseArchiveReader(ArchiveReader):
                         except Exception as close_exc:
                             # Don't replace the in-flight open/register error.
                             if pending is not None:
-                                pending.add_note(
+                                as_raised_to_caller(pending).add_note(
                                     "closing the unbound member stream also failed: "
                                     f"{close_exc}"
                                 )

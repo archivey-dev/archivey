@@ -991,6 +991,37 @@ def test_an_error_of_the_callers_source_is_handed_over_as_itself() -> None:
         assert second == b"2" * 9
 
 
+def test_no_carrier_is_in_an_error_given_as_a_value(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """In a group and as a cause too, as when a read raises it."""
+    from archivey.internal.caller_stop import SourceFailure
+
+    error, other = CorruptionError("the caller's"), OSError("other")
+    with ArchiveyFileSystem(io.BytesIO(_tar_bytes({"a.txt": b"1"}))) as fs:
+
+        def raises(exc: Exception) -> Callable[..., Any]:
+            def fail(*_args: Any, **_kwargs: Any) -> Any:
+                raise exc
+
+            return fail
+
+        group = ExceptionGroup("closing", [SourceFailure(error), other])
+        monkeypatch.setattr(fs, "cat_file", raises(group))
+        shown = fs.cat(["a.txt"], on_error="return")["a.txt"]
+        assert shown.exceptions == (error, other)
+        (shown,) = fs.cat_ranges(["a.txt"], 0, 1)
+        assert shown.exceptions == (error, other)
+
+        caused = OSError("caused")
+        caused.__cause__ = SourceFailure(error)
+        monkeypatch.setattr(fs, "ls", raises(caused))
+        seen: list[BaseException] = []
+        assert list(fs.walk("", on_error=seen.append)) == []
+        assert seen == [caused]
+        assert caused.__cause__ is error
+
+
 def test_walk_matches_fsspecs_own(memfs: Any) -> None:
     """The stack-based ``walk`` yields what fsspec's recursive one does."""
     from fsspec.spec import AbstractFileSystem

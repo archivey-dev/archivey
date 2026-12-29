@@ -87,7 +87,11 @@ from archivey.internal.bomb_tracker import (
     BombTracker,
 )
 from archivey.internal.callback_scope import user_callback
-from archivey.internal.caller_stop import CallerStop, as_raised_to_caller
+from archivey.internal.caller_stop import (
+    CallerStop,
+    as_raised_to_caller,
+    without_carriers,
+)
 from archivey.internal.dataclass_copy import copy_with
 from archivey.internal.discard import Staged, check_empty, staged_for
 from archivey.internal.dry_run import DryRun, scratch_for
@@ -607,7 +611,7 @@ def _closing_pass(passing: _Closable) -> Generator[None, None, None]:
         try:
             passing.close()
         except Exception as close_exc:  # noqa: BLE001  # kept as a note, not raised
-            exc.add_note(
+            as_raised_to_caller(exc).add_note(
                 "Closing the member pass also failed: "
                 + exception_detail(as_raised_to_caller(close_exc), with_type=True)
             )
@@ -2751,7 +2755,7 @@ class ExtractionCoordinator:
         not the filesystem's state, so they become typed failures, as does Windows
         refusing a symlink for want of privilege: see ``_typed_os_error``.
         """
-        carried = as_raised_to_caller(exc)
+        carried = without_carriers(exc)
         if carried is not exc:
             # The caller's own source raised it, for the report to show as itself.
             assert isinstance(carried, ArchiveyError)
@@ -3696,7 +3700,7 @@ class ExtractionCoordinator:
             ):
                 self._fill_held_sources(reader)
         except Exception as fill_exc:  # noqa: BLE001  # kept as a note, not raised
-            exc.add_note(
+            as_raised_to_caller(exc).add_note(
                 "Filling the hard links made before the stop also failed: "
                 + exception_detail(as_raised_to_caller(fill_exc), with_type=True)
             )

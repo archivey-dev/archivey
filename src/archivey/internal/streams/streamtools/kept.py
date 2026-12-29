@@ -193,9 +193,11 @@ def read_exact_keeping(
 
 
 def _kept_alone_answer(kept: KeptBytes, n: int) -> bool:
-    """Whether ``read(n)`` returns kept bytes only. Raises the error ``kept`` holds when
-    nothing is before it, and for a read to the end, whose caller expects every byte
-    from that one call."""
+    """Whether ``read(n)`` returns kept bytes only, as an empty read does. Raises the
+    error ``kept`` holds when nothing is before it, and for a read to the end, whose
+    caller expects every byte from that one call."""
+    if n == 0:
+        return True
     if kept.error is None:
         return 0 <= n <= len(kept.data)
     if n < 0 or not kept.data:

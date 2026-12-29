@@ -27,6 +27,7 @@ from archivey.exceptions import (
     CorruptionError,
     DiagnosticRaisedError,
     ResourceLimitError,
+    StreamChecksumError,
     StreamNotSeekableError,
     TruncatedError,
     UnsupportedFeatureError,
@@ -624,6 +625,35 @@ def test_damaged_lzw_gives_the_same_bytes_for_every_read_size(
             with pytest.raises(error):
                 stream.read(1)
         assert got == b"ABCDE"
+
+
+@pytest.mark.parametrize("error_type", [CorruptionError, StreamChecksumError])
+def test_lzw_raises_the_error_of_the_stream_it_reads(
+    error_type: type[CorruptionError],
+) -> None:
+    """Damage of the archive that a Zoo archive is stored in: the error is not taken for
+    damage of the LZW data, and keeps what it says."""
+    from archivey_legacy_formats.zoo_lzw_decoder import ZooLzwStream
+
+    error = error_type("outer", member_name="outer.zoo")
+
+    class Fails(io.BytesIO):
+        def read(self, n: int | None = -1, /) -> bytes:
+            data = super().read(n)
+            if not data:
+                raise error
+            return data
+
+    codes = [256, *b"ABCDE", *b"ABC"]  # 9 bits each, so whole bytes: 72 bits
+    packed = sum(code << 9 * i for i, code in enumerate(codes)).to_bytes(11, "little")
+    stream = ZooLzwStream(Fails(packed[:9]), 100)
+    got = stream.read(100)
+    assert b"ABCDEABC".startswith(got)
+    assert got
+    for _ in range(2):
+        with pytest.raises(error_type) as raised:
+            stream.read(100)
+        assert raised.value is error
 
 
 def test_an_interrupted_lzw_read_is_not_gone_on_with() -> None:

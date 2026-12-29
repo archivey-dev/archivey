@@ -37,7 +37,7 @@ from dataclasses import dataclass, field
 from types import TracebackType
 from typing import NoReturn, TypeVar
 
-from archivey.exceptions import StreamChecksumError
+from archivey.exceptions import EncryptionError, StreamChecksumError
 from archivey.internal.caller_stop import CallerStop, carried
 from archivey.internal.streams.callers_source import (
     from_callers_source,
@@ -53,9 +53,11 @@ _E = TypeVar("_E", bound=BaseException)
 def is_failed_check(exc: BaseException) -> bool:
     """Whether ``exc`` says that a checksum over the bytes a stream decoded so far
     failed. An ``EncryptionError`` for a password that may be wrong has the failed check
-    as its cause."""
-    return isinstance(exc, StreamChecksumError) or isinstance(
-        exc.__cause__, StreamChecksumError
+    as its cause. Another error with that cause says it of a part (a zisofs block), and
+    is damage: the bytes before the part are good."""
+    return isinstance(exc, StreamChecksumError) or (
+        isinstance(exc, EncryptionError)
+        and isinstance(exc.__cause__, StreamChecksumError)
     )
 
 

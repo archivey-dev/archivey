@@ -37,9 +37,9 @@ from archivey.exceptions import (
     _UsageTypeError,
 )
 from archivey.internal.caller_stop import (
-    as_raised_to_caller,
     each_step_public,
     public_methods,
+    without_carriers,
 )
 from archivey.internal.diagnostic_contexts import PathRefusedContext
 from archivey.internal.enum_args import coerce_enum
@@ -567,7 +567,7 @@ def _slashed(view: ArchiveMember) -> ArchiveMember:
 
 def _as_value(value: Any) -> Any:
     """``value`` for the caller: an exception as a read would raise it."""
-    return as_raised_to_caller(value) if isinstance(value, Exception) else value
+    return without_carriers(value) if isinstance(value, Exception) else value
 
 
 class ArchiveyFileSystem(AbstractArchiveFileSystem):
@@ -857,7 +857,7 @@ class ArchiveyFileSystem(AbstractArchiveFileSystem):
         **kwargs: Any,
     ) -> Any:
         """fsspec's ``cat``. With ``on_error="return"`` its values can be exceptions,
-        and each is the one that a read would raise (``as_raised_to_caller``)."""
+        and each is the one that a read would raise (``without_carriers``)."""
         found = super().cat(path, recursive=recursive, on_error=on_error, **kwargs)
         if on_error == "return" and isinstance(found, dict):
             return {name: _as_value(value) for name, value in found.items()}
@@ -975,7 +975,7 @@ class ArchiveyFileSystem(AbstractArchiveFileSystem):
                     if on_error == "raise":
                         raise
                     if callable(on_error):
-                        on_error(as_raised_to_caller(exc))
+                        on_error(without_carriers(exc))
                     continue
                 node = self._listed_dir(self._get_tree(), top.rstrip("/"))
             full_dirs: dict[str, str] = {}

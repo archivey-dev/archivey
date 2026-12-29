@@ -35,6 +35,7 @@ from archivey import (
     open_stream,
 )
 from archivey.internal.caller_stop import CallerStop, SourceFailure, public_boundary
+from archivey.internal.extraction import ExtractionCoordinator
 from archivey.internal.overrides import override
 from archivey.internal.streams.decompressor_stream import StreamChecksumError
 from archivey.types import SourceProgress
@@ -1067,6 +1068,22 @@ def test_no_carrier_is_left_where_the_caller_can_look() -> None:
     assert nested.exceptions == (error, plain)
     assert nested.__notes__ == ["a note"]
     assert shown.exceptions[1] is group.exceptions[1]
+
+
+def test_no_carrier_is_in_the_errors_of_an_extraction_report(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The report hands its errors to the caller as values, which no boundary sees."""
+    error, failed = CorruptionError("the caller's"), CorruptionError("failed")
+
+    def fails(*_args: Any, **_kwargs: Any) -> None:
+        raise failed from SourceFailure(error)
+
+    monkeypatch.setattr(ExtractionCoordinator, "_copy_to_fileobj", fails)
+    with open_archive(io.BytesIO(_tar())) as reader:
+        report = reader.extract_all(tmp_path, on_problem="continue")
+    assert report.results[0].error is failed
+    assert failed.__cause__ is error
 
 
 @pytest.mark.parametrize("how", ["error", "carried stop", "interrupt"])
