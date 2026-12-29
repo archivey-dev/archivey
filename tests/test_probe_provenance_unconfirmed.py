@@ -6,6 +6,7 @@ evidence — at any ``DetectionConfidence`` — and leaves corroborated hits alo
 
 from __future__ import annotations
 
+import gzip
 import io
 import lzma
 import random
@@ -23,6 +24,7 @@ from archivey import (
     DiagnosticPolicy,
     detect_format,
     open_archive,
+    open_stream,
 )
 from archivey.config import DecoderLimits, ProcessIsolation
 from archivey.detection import DetectionConfidence
@@ -601,3 +603,82 @@ def test_a_refused_damaged_listing_does_not_come_back_empty(
         ):
             with pytest.raises(KeyError, match="the caller's own"):
                 ask()
+
+
+def test_open_stream_marks_a_failure_on_the_name_alone(tmp_path: Path) -> None:
+    """The stream's errors say what ``open_archive``'s say about the same file."""
+    path = tmp_path / "backup.gz"
+    path.write_bytes(bytes(5000))
+    diagnostics: list[Diagnostic] = []
+    with open_stream(path, seekable=True, on_diagnostic=diagnostics.append) as stream:
+        # A read after a rewind fails anew, where a second read repeats the first error.
+        for _ in range(2):
+            stream.seek(0)
+            with pytest.raises(CorruptionError) as caught:
+                stream.read()
+            assert caught.value.format_unconfirmed is True
+            assert caught.value.source_format == ArchiveFormat.GZ
+            assert caught.value.archive_name == str(path)
+            assert caught.value.raw_message.count("unconfirmed") == 1
+    # One provenance fact per stream, however many reads fail.
+    assert [d.code for d in diagnostics] == [
+        DiagnosticCode.EXTENSION_FORMAT_UNCONFIRMED
+    ]
+
+    with pytest.raises(CorruptionError) as from_archive:
+        _open_and_read(path)
+    assert from_archive.value.raw_message == caught.value.raw_message
+
+
+def test_open_stream_marks_a_failure_on_a_probe_alone() -> None:
+    diagnostics: list[Diagnostic] = []
+    source = io.BytesIO(_lzma_alone_probe_only_residual())
+    config = ArchiveyConfig(decoder_limits=DecoderLimits(max_decoder_memory=None))
+    with (
+        open_stream(source, config=config, on_diagnostic=diagnostics.append) as stream,
+        pytest.raises(CorruptionError) as caught,
+    ):
+        stream.read()
+    assert caught.value.format_unconfirmed is True
+    assert caught.value.source_format == ArchiveFormat.LZMA_ALONE
+    assert [d.code for d in diagnostics] == [DiagnosticCode.PROBE_FORMAT_UNCONFIRMED]
+
+
+def test_open_stream_marks_a_limit_refusal_on_a_probe_alone() -> None:
+    with (
+        open_stream(io.BytesIO(_lzma_alone_probe_only_residual())) as stream,
+        pytest.raises(ResourceLimitError) as caught,
+    ):
+        stream.read()
+    assert caught.value.format_unconfirmed is True
+
+
+def test_open_stream_keeps_the_typed_error_under_strict(tmp_path: Path) -> None:
+    path = tmp_path / "backup.gz"
+    path.write_bytes(bytes(5000))
+    config = ArchiveyConfig(diagnostic_policy=DiagnosticPolicy.STRICT)
+    with (
+        open_stream(path, config=config) as stream,
+        pytest.raises(CorruptionError) as caught,
+    ):
+        stream.read()
+    assert caught.value.format_unconfirmed is True
+
+
+@pytest.mark.parametrize("asked", [None, ArchiveFormat.GZ, StreamFormat.GZIP])
+def test_open_stream_does_not_mark_a_confirmed_or_given_format(
+    tmp_path: Path, asked: ArchiveFormat | StreamFormat | None
+) -> None:
+    data = gzip.compress(random.Random(3).randbytes(5000))
+    path = tmp_path / "cut.gz"
+    path.write_bytes(data[:3000] if asked is None else bytes(5000))
+    diagnostics: list[Diagnostic] = []
+    with (
+        open_stream(path, format=asked, on_diagnostic=diagnostics.append) as stream,
+        pytest.raises(CorruptionError) as caught,
+    ):
+        stream.read()
+    assert caught.value.format_unconfirmed is False
+    assert caught.value.source_format == ArchiveFormat.GZ
+    assert caught.value.archive_name == str(path)
+    assert diagnostics == []
