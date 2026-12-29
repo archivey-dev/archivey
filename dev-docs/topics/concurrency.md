@@ -107,7 +107,8 @@ the reader is listing, the listing's count of decoded bytes, and the scope of a 
 step or of a one-step read of a small member. Each goes on inside the `try` that takes
 it off, and taking it off is safe to do twice, so an interrupt in the cleanup is
 answered by one more try. A listing that was already published stays published when the
-interrupt lands after that store.
+interrupt lands after that store, and a thread that waits for a listing is woken
+whichever line of its completion the interrupt lands on.
 
 Three things an interrupt can still leave, all of them a refusal or a late release and
 never wrong bytes:
