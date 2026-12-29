@@ -276,7 +276,7 @@ def _rar3_key_iv(wstr: bytes, salt: bytes) -> tuple[bytes, bytes]:
 
 def _rar3_rounds_plain(seed: bytes) -> tuple[bytes, bytes]:
     """The final digest and the IV for a seed :class:`_Rar3Sha1` never mutates (at most
-    one SHA-1 block, so a password of up to 28 characters).
+    one SHA-1 block, so a password of up to 28 UTF-16 units).
 
     Hashes many rounds per call and runs no Python function per round. Speed is one
     reason. The other is that CPython keeps Python frames in 16 KiB chunks and frees a
@@ -321,8 +321,8 @@ class RarKdfCache:
 
     RAR5's cost is the archive's choice: ``2**kdf_count`` PBKDF2 rounds, accepted up
     to ``2**24`` (about 3-4 s each). RAR3's is a fixed 2**18-round SHA-1 chain:
-    ``hashlib`` batches for a password of up to 28 characters, a Python loop for a
-    longer one. RARLAB writes one salt per archiving run, so every volume of a
+    ``hashlib`` batches for a password of up to 28 UTF-16 units, a Python loop for
+    a longer one. RARLAB writes one salt per archiving run, so every volume of a
     header-encrypted set repeats the same derivation; without a cache each volume paid
     it again.
 
