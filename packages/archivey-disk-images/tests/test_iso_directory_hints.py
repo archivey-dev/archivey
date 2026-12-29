@@ -253,6 +253,42 @@ def test_a_wrong_path_table_changes_nothing_listed(damage: str) -> None:
     assert names == _local(bytes(data))
 
 
+def test_a_path_table_that_lies_does_not_fetch_the_image() -> None:
+    # The table names a block every 1 MiB of a long run of zeros, where there is no
+    # directory: the pass stops at the first one, so the table alone fetches at most
+    # one span.
+    data = bytearray(_image(3))
+    end = len(data) // 2048
+    data += bytes(40 * 2**20)
+    table = b"".join(
+        bytes([1, 0]) + (end + i * 512).to_bytes(4, "little") + b"\x01\x00A\x00"
+        for i in range(40)
+    )
+    at = len(data)
+    data += table + bytes(-len(table) % 2048)
+    size = len(table)
+    for vd in (16 * 2048, 17 * 2048):
+        data[vd + 132 : vd + 140] = size.to_bytes(4, "little") + size.to_bytes(4, "big")
+        data[vd + 140 : vd + 144] = (at // 2048).to_bytes(4, "little")
+    spans: list[int] = []
+
+    def read_span(start: int, stop: int) -> Any:
+        spans.append(stop - start)
+        return lambda offset, n: bytes(data[offset : offset + n])
+
+    volume = iso9660.IsoVolume(
+        lambda offset, n: bytes(data[offset : offset + n]),
+        len(data),
+        archive_name=None,
+        budget=None,
+        read_ahead=iso9660.ReadAhead(read_span, 2**20, 2**24),
+    )
+    assert volume.primary.root.children
+    assert len(spans) == 1
+    names, _ = _list_remote(bytes(data))
+    assert names == _local(bytes(data))
+
+
 def test_a_path_table_naming_a_bad_raw_sector_is_no_error() -> None:
     # Reading ahead follows the path table to a sector the listing never reads, so
     # damage there is not the listing's to report.

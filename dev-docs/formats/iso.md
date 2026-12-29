@@ -456,9 +456,9 @@ tree says where the directories are; those at most 1 MiB apart (or `max_read_thr
 when less) are read as one span of at most 8 MiB. It changes no result: the walk uses a
 directory read ahead only where a record gives that place and length, a damaged table or
 sector there is no error, and past 16 MiB (or `max_metadata_bytes`, when less) the walk
-reads for itself. The pass only moves forward, so a crafted table costs at most one read
-of the image and those 16 MiB again. `max_read_through=0` turns it off, and a raw image
-of several sessions does not use it.
+reads for itself. The pass stops at the first place the table names that holds no
+directory, so a table that lies costs one span and not the image.
+`max_read_through=0` turns it off, and a raw image of several sessions does not use it.
 
 `udf.UdfVolume` parses the UDF tree right after, whole, under the same budget (§2.6).
 

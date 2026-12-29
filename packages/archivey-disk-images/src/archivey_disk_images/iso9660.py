@@ -534,11 +534,12 @@ class IsoVolume:
 
         It changes how the image is read, never what is listed or refused: the walk
         still finds the directories by their records, and takes from here only those
-        whose record gives the same place and length. A table that does not parse, a
-        directory that does not start with its own ``.`` record or cannot be read, and
+        whose record gives the same place and length. A table that does not parse, and
         all past ``how.max_bytes``, are left for the walk to read and judge. The pass
-        moves forward and the lengths it follows add up to ``how.max_bytes``, so a
-        crafted table costs at most one read of the image and that much again.
+        stops at the first place that does not hold a directory (its own ``.`` record):
+        an honest table names no such place, so one that does costs at most one span.
+        Going further takes a real directory every ``how.max_gap``, and an image that
+        has those can make the walk itself fetch as much.
         """
         block_size = self.block_size
         starts: set[int] = set()
@@ -561,13 +562,13 @@ class IsoVolume:
                 head = self._try_read(start, block_size, read_at)
                 # A directory's first record is ``.``: its own extent and length.
                 if len(head) < block_size or head[0] < 34 or head[32:34] != b"\x01\x00":
-                    continue
+                    return
                 length = int.from_bytes(head[10:14], "little")
                 own = int.from_bytes(head[2:6], "little") + head[1]
                 if own * block_size != start or not 0 < length <= (
                     self._image_length - start
                 ):
-                    continue
+                    return
                 if length > room:
                     return
                 if length > block_size:
@@ -669,7 +670,8 @@ class IsoVolume:
             )
         self._directory_bytes[tree.kind] = declared
         # Read a chunk at a time, so each record is weighed (``add_iso_bytes``)
-        # before more of a large directory is read.
+        # before more of a large directory is read. One read ahead is held whole
+        # already, within ``ReadAhead.max_bytes``.
         buffer = self._ahead.pop(start, b"")
         if len(buffer) != length:
             buffer = b""  # not read ahead, or its own record gives another length
