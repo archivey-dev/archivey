@@ -1610,13 +1610,14 @@ def _calls(
     data: bytes,
     call: int | None,
     asks: list[int],
+    errors: tuple[type[Exception], ...],
 ) -> list[bytes | None]:
     """What each of ``asks`` (output sizes) gives from ``decode``, fed as
     ``DecompressorStream`` feeds a decoder: the next ``call`` bytes of ``data``
     (all of it for ``None``) when it needs input, nothing otherwise, up to the end
     of ``data``. A negative ``call`` gives that many bytes in every call, also while
     the decoder holds input, which a decoder accepts. ``None`` is a call that
-    raises."""
+    raises one of ``errors``."""
     out: list[bytes | None] = []
     pos = 0
     step = len(data) if call is None else abs(call)
@@ -1630,7 +1631,7 @@ def _calls(
             pos += len(chunk)
         try:
             out.append(decode(chunk, ask))
-        except (lzma.LZMAError, ArchiveyError):
+        except errors:
             out.append(None)
             break
     return out
@@ -1645,7 +1646,9 @@ def _whole_call_reference(
     dec.decompress(xz_decoder.synthetic_stream_header(check))
     if blockwise:
         dec = xz_decoder._BlockwiseDecompressor(dec, check)
-    return _calls(dec.decompress, lambda: dec.needs_input, data, call, asks)
+    return _calls(
+        dec.decompress, lambda: dec.needs_input, data, call, asks, (lzma.LZMAError,)
+    )
 
 
 def _engine_calls(
@@ -1657,6 +1660,7 @@ def _engine_calls(
     call: int | None,
     asks: list[int],
     filters_off: frozenset[int] = frozenset(),
+    errors: tuple[type[Exception], ...] = (CorruptionError,),
 ) -> tuple[list[bytes | None], xz_decoder._XzSegmentResume]:
     engine = xz_decoder._XzSegmentResume(
         start,
@@ -1674,6 +1678,7 @@ def _engine_calls(
         blob[start:end],
         call,
         asks,
+        errors,
     )
     return got, engine
 
@@ -1715,16 +1720,21 @@ def test_a_resume_fed_in_pieces_gives_what_one_liblzma_call_gives(
         for first in (0, 3):
             start = starts[first][0]
             for ask in (-1, 1, size, size - 1, size + 1, 3 * size, 65536, 0):
-                # One call, or calls of sizes that cut blocks in different places
-                # (the small ones only with the reads that make few calls), or 40
-                # bytes with every call, which leaves input held between calls.
-                calls = (None, 100, 1000) if ask in (-1, size, 65536) else (None, 777)
-                if ask in (1, size):
+                # One call, or calls of sizes that cut blocks in different places,
+                # or 40 bytes with every call, which leaves input held between
+                # calls. The large blocks keep one call for the reads that make
+                # many calls, which the per-test time limit has no room for.
+                calls: tuple[int | None, ...] = (None,)
+                if ask in (-1, size, 65536):
+                    calls += (100, 1000)
+                elif size <= 1000:
+                    calls += (777,)
+                if ask in (1, size) and size <= 1000:
                     calls += (-40,)
                 for call in calls:
                     asks = [ask] * (41 * size + 50)
                     if ask == 0:
-                        asks = [rng.choice([1, size, 2 * size, 7]) for _ in asks]
+                        asks = [rng.choice([1, size, 2 * size, 7]) for _ in range(4000)]
                     got, _engine = _engine_calls(
                         damaged, start, index_at, check, blockwise, call, asks
                     )
@@ -1748,6 +1758,32 @@ def test_a_resume_given_the_index_ends_its_blocks_there(blockwise: bool) -> None
         assert b"".join(piece or b"" for piece in got) == data[64:]
         assert engine.is_finished()
         assert engine.handoff == len(blob)
+    # The index behind a damaged last block: a read that ends with that block's
+    # last byte is given the index in the piece that shows the damage.
+    index_at = len(blob) - 12 - (struct.unpack("<I", blob[-8:-4])[0] + 1) * 4
+    damaged = _flipped(blob, index_at - 1)
+    for call in (None, 100, 1000, -40):
+        for ask in (32, 1, 50, -1):
+            asks = [ask] * 1400
+            got, _engine = _engine_calls(
+                damaged,
+                starts[2][0],
+                len(blob),
+                lzma.CHECK_CRC64,
+                blockwise,
+                call,
+                asks,
+            )
+            want = _whole_call_reference(
+                damaged[starts[2][0] : index_at],
+                lzma.CHECK_CRC64,
+                blockwise,
+                call,
+                asks,
+            )
+            assert want[-1] is None
+            assert got[: len(want)] == want, (call, ask)
+            assert not any(got[len(want) :]), (call, ask)
 
 
 @pytest.mark.parametrize("blockwise", [False, True])
@@ -1780,6 +1816,7 @@ def test_a_resume_fed_in_pieces_stops_at_an_excluded_filter_as_one_call_does(
         call,
         asks,
         filters_off=frozenset({lzma.FILTER_X86}),
+        errors=(UnsupportedFeatureError,),
     )
     want = _whole_call_reference(
         blob[starts[1] : starts[4]], lzma.CHECK_CRC64, blockwise, call, asks
@@ -1787,7 +1824,7 @@ def test_a_resume_fed_in_pieces_stops_at_an_excluded_filter_as_one_call_does(
     assert b"".join(p or b"" for p in got) == b"".join(blocks[1:4])
     assert got[: len(want)] == want
     assert engine._stopped is not None
-    with pytest.raises(ArchiveyError):
+    with pytest.raises(UnsupportedFeatureError):
         engine.feed(b"", 700)
 
 
