@@ -994,6 +994,13 @@ class _XzBlockWalker:
         self._empty_run = 0
         # Where the index starts, once the walk reaches it.
         self.index_at: int | None = None
+        # Where the last block walked ends, its check included; ``pos`` before any.
+        self.last_end = pos
+        # The start of the block in which a walk kept for block checks stops: where
+        # it gives up on tiny chunks (``_chunk``), whether or not this walk is one,
+        # or where this walk met a chunk it cannot follow.
+        # ``_BlockwiseDecompressor`` cuts its input at no block end past it.
+        self.uncut_from: int | None = None
 
     @property
     def decompressed_size(self) -> int:
@@ -1048,19 +1055,18 @@ class _XzBlockWalker:
 
     def _chunk(self, field: bytes) -> None:
         self.chunks += 1
-        if (
-            self.checks_only
-            and self.chunks
-            > _CHECK_WALK_SLACK + self._pos // _CHECK_WALK_BYTES_PER_CHUNK
-        ):
+        if self.chunks > _CHECK_WALK_SLACK + self._pos // _CHECK_WALK_BYTES_PER_CHUNK:
             # Each chunk header is a Python step: a stream of chunks far smaller than
             # an encoder writes would make the walk cost far more than liblzma's
             # decode. A walk kept only for block checks gives up; its members wait for
             # the stream's end. A walk for block points goes on (threat model, "No
-            # CPU or wall-clock bound").
-            self.failed = True
-            self.gave_up = True
-            return
+            # CPU or wall-clock bound"), and notes where the other kind stops.
+            if self.uncut_from is None:
+                self.uncut_from = self._block_pos
+            if self.checks_only:
+                self.failed = True
+                self.gave_up = True
+                return
         control = field[0]
         if control == 0:
             self._end_block()
@@ -1073,6 +1079,8 @@ class _XzBlockWalker:
             self._expect(5 if control >= 0xC0 else 4, self._lzma_chunk)
         else:
             self.failed = True
+            if self.uncut_from is None:
+                self.uncut_from = self._block_pos
 
     def _uncompressed_chunk(self, field: bytes) -> None:
         size = int.from_bytes(field, "big") + 1
@@ -1100,6 +1108,7 @@ class _XzBlockWalker:
         self._out += self._block_out
         padding = -self._pos % 4
         end = self._pos + padding + self._check_size
+        self.last_end = end
         ends = self.block_ends
         if self._block_out:
             self._empty_run = 0
@@ -2321,6 +2330,12 @@ def _index_end(
     return at + padded + 4 + _STREAM_FOOTER_SIZE
 
 
+# The least of its input a salvaged segment's engine walks to find the next piece
+# for liblzma; each later walk is twice the one before
+# (``_XzSegmentResume._next_piece``).
+_SEGMENT_FIRST_WALK = 256
+
+
 class _XzSegmentResume:
     """Decode an xz stream from a block salvage found (:class:`XzBlockStart`) to the
     end of that stream's blocks, with no index to say where they end.
@@ -2332,6 +2347,19 @@ class _XzSegmentResume:
     it, since the index lists blocks before the segment too. The index and footer
     then say where the stream ends (:func:`_index_end`), and ``XzDecoder`` goes on
     with any later stream. An index that does not parse fails the segment there.
+
+    The walk is one Python step per LZMA2 chunk, so it stays just ahead of liblzma:
+    a call's input is walked and handed on in pieces of whole blocks
+    (:meth:`_next_piece`). Salvage starts an engine at each block it finds after
+    damage, and in a file of many small damaged blocks each engine fails a few dozen
+    bytes in; an engine that walked its whole call first made such a file cost the
+    segment count times the call size. Each call gives the bytes, or raises the
+    error, that it would if liblzma were given the call's input whole
+    (:meth:`feed`). The block named as failed can differ: the walk reaches only the
+    blocks given to liblzma, so the blocks that may have failed
+    (``FailedUnit.pending``) end there, and a long run of empty blocks past the
+    last piece walked no longer hides the failed block. A run inside the pieces
+    walked still does (:func:`_failed_block` names none when it meets such a run).
 
     Each block that passes is a seek point (``take_points``) and, when the check is
     one liblzma runs, a checked span (``take_checked``)."""
@@ -2372,8 +2400,24 @@ class _XzSegmentResume:
         self._verified_out = 0
         self._points: list[tuple[int, int]] = []
         self._checked: list[tuple[int, int]] = []
+        # The input of ``feed`` calls not all given to liblzma yet: ``_given`` bytes
+        # of it are, and the walk has read ``_walked`` (at least as many).
+        # ``_held_pos`` is where its first byte is, as the walker counts.
+        self._held = b""
+        self._given = 0
+        self._walked = 0
+        self._held_pos = STREAM_HEADER_SIZE
+        self._stride = _SEGMENT_FIRST_WALK
+        # The decoded size of the blocks given to liblzma, while every piece so far
+        # ended at a block end; ``None`` once liblzma was given all of a call that
+        # ends inside a block, until a piece ends at a block end again.
+        self._given_out: int | None = 0
+        # The decoder is the block-wise one (``stop_at_units``), up to where it
+        # stops cutting.
+        self._blockwise = False
         inner.seek(offset)
         self._dec: Decompressor = new_capped_decompressor(limits, natives=natives)
+        self._raw = self._dec
         try:
             self._dec.decompress(synthetic_stream_header(check))
         except lzma.LZMAError as e:
@@ -2383,6 +2427,7 @@ class _XzSegmentResume:
     def stop_at_units(self) -> None:
         """As :meth:`_XzState.stop_at_units`."""
         self._dec = _BlockwiseDecompressor(self._dec, self._check)
+        self._blockwise = True
 
     def _source(self, pos: int) -> int:
         """The source offset of walk offset ``pos``."""
@@ -2391,43 +2436,179 @@ class _XzSegmentResume:
     def feed(
         self, data: bytes, max_length: int = -1
     ) -> tuple[bytes, list[_StreamUnit]]:
+        """Decode ``data`` after the input held from earlier calls.
+
+        liblzma gets the input in pieces (:meth:`_next_piece`), and this goes on
+        with the next piece until it has the output asked for, the input is used
+        up, or liblzma raises, so a call ends as one liblzma call over all its
+        input does. That call's output would be dropped when it raises; here the
+        output of the pieces before the one that raised is dropped too.
+
+        One thing liblzma does with all the input at hand needs a step of its own.
+        When the output asked for ends with a block's last byte, liblzma goes on to
+        the block's check and the header after it in the same call, and raises when
+        one is damaged. So when the output asked for is full and liblzma has handed
+        out all that the blocks it was given decode to, it is given the next piece
+        with no room for output (:meth:`_top_up`).
+
+        The block-wise decoder (``stop_at_units``) cuts the input at block ends
+        itself and hands out a block before it gives liblzma the next one. While
+        it cuts, a call ends with the first output, as it does when that decoder
+        is given the call whole."""
         if self._finished:
             return b"", []
         if self._index_error is not None:
             raise self._index_error
         if self._stopped is not None and self._dec.needs_input:
             raise self._stopped
-        chunk = b"" if self._at_index else data
-        if chunk:
-            walker = self._walker
-            before = walker._pos
-            walker.feed(chunk)
-            if walker.index_at is not None:
-                chunk = chunk[: walker.index_at - before]
-                self._at_index = True
-        guard = self._guard
-        if guard is not None and chunk:
-            allowed = guard.feed(chunk)
-            if guard.error is not None:
-                chunk = chunk[:allowed]
-                self._stopped = guard.error
+        if data and not self._at_index and self._stopped is None:
+            given = self._given
+            self._held = self._held[given:] + data if given < len(self._held) else data
+            self._held_pos += given
+            self._walked -= given
+            self._given = 0
+        got: list[bytes] = []
+        size = 0
         try:
-            plain = self._dec.decompress(chunk, max_length)
+            while True:
+                piece = self._next_piece() if self._dec.needs_input else b""
+                plain = self._dec.decompress(
+                    piece, max_length - size if max_length >= 0 else -1
+                )
+                if plain:
+                    got.append(plain)
+                    size += len(plain)
+                if 0 <= max_length <= size:
+                    if not self._blockwise:
+                        self._top_up(self.output + size)
+                    break
+                if (
+                    # The block-wise decoder holds blocks of the piece, or (at the
+                    # index only) liblzma met the end of its stream.
+                    not self._dec.needs_input
+                    or self._given >= len(self._held)
+                    or (size and self._blockwise)
+                ):
+                    break
         except lzma.LZMAError as e:
             self._fail(in_call=True)
             raise lzma_error_to_archivey(
                 e, "XZ block decompression error", self._limits
             ) from e
-        self.output += len(plain)
+        self.output += size
         self._verify(self.output)
+        # The byte after the blocks given so far says whether the index is next.
+        self._walk(self._given + 1)
         if (
             self._at_index
             and self._dec.needs_input
+            and self._given >= len(self._held)
             and self._stopped is None
             and self._index_error is None
         ):
             self._end_blocks()
-        return plain, []
+        if (
+            self._stopped is not None
+            and not size
+            and not data
+            and self._dec.needs_input
+        ):
+            # The guard met the refused block in a piece of input held from an
+            # earlier call, which had the error ready for this one.
+            raise self._stopped
+        return b"".join(got), []
+
+    def _top_up(self, out: int) -> None:
+        """Give liblzma, with no room for output, the pieces it would read at once
+        if it had the whole input: while it has handed out (``out`` bytes) all that
+        the blocks it was given decode to, the next piece, up to a block with
+        output. liblzma reads on through checks, headers and blocks that decode to
+        nothing, and raises here on damage in them."""
+        while (
+            self._given_out is not None
+            and out >= self._given_out
+            and self._given < len(self._held)
+            and self._stopped is None
+        ):
+            piece = self._next_piece()
+            if piece:
+                self._raw.decompress(piece, 0)
+
+    def _walk(self, end: int) -> None:
+        """Walk the held input up to offset ``end`` of it. At the index the held
+        input ends: liblzma is fed nothing from there on."""
+        walked = self._walked
+        end = min(end, len(self._held))
+        if end <= walked or self._at_index:
+            return
+        walker = self._walker
+        walker.feed(self._held[walked:end])
+        self._walked = end
+        if walker.index_at is not None:
+            self._at_index = True
+            self._held = self._held[: walker.index_at - self._held_pos]
+            self._walked = len(self._held)
+
+    def _next_piece(self) -> bytes:
+        """The next bytes of the held input for liblzma, walked first: every block
+        that ends in the first ``_stride`` bytes not walked yet (more, until one does),
+        where ``_stride`` doubles with each walk that leaves input past it, so sound
+        data pays a few more liblzma calls once per engine. A call that ends inside a
+        block gives that part as it is. Once the walk cannot follow the input, the piece
+        is all of it, as nothing is left to walk.
+
+        The block-wise decoder is given the same pieces, which it cuts into blocks
+        as it would cut the call given whole, up to where its own walk stops
+        (``_XzBlockWalker.uncut_from``): past that it cuts nothing, and liblzma
+        takes its place."""
+        walker = self._walker
+        held_pos = self._held_pos
+        given = self._given
+        uncut = walker.uncut_from if self._blockwise else None
+        while True:
+            size = len(self._held)
+            if given >= size:
+                return b""
+            if uncut is not None and uncut - held_pos <= given:
+                self._blockwise = False
+                self._dec = self._raw
+                uncut = None
+            if walker.failed and uncut is None:
+                end, at_block_end = size, False
+                break
+            block_end = (
+                walker.last_end if uncut is None else min(walker.last_end, uncut)
+            )
+            if block_end - held_pos > given:
+                end, at_block_end = block_end - held_pos, True
+                break
+            if self._walked >= size:
+                end, at_block_end = size, False
+                break
+            ahead = self._walked + self._stride
+            self._walk(min(size, ahead))
+            if ahead < size:
+                # Only a step with input left past it grows: one that doubled
+                # with every call would grow without limit over a long segment.
+                self._stride *= 2
+            uncut = walker.uncut_from if self._blockwise else None
+        if end > size:
+            # The block's padding and check are past the call's end.
+            end, at_block_end = size, False
+        self._walk(end)
+        piece = self._held[given:end]
+        self._given = end
+        self._given_out = walker.decompressed_size if at_block_end else None
+        guard = self._guard
+        if guard is not None and piece:
+            allowed = guard.feed(piece)
+            if guard.error is not None:
+                piece = piece[:allowed]
+                self._stopped = guard.error
+                self._held_pos += len(self._held)
+                self._held = b""
+                self._given = self._walked = 0
+        return piece
 
     def _verify(self, out: int) -> None:
         """Note the walked blocks liblzma has passed: those whose output ends before
@@ -2512,7 +2693,9 @@ class _XzSegmentResume:
 
     @property
     def needs_input(self) -> bool:
-        return self._finished or self._dec.needs_input
+        return self._finished or (
+            self._dec.needs_input and self._given >= len(self._held)
+        )
 
 
 def _add_block_points(
