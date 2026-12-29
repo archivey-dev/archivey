@@ -610,8 +610,10 @@ def test_open_stream_marks_a_failure_on_the_name_alone(tmp_path: Path) -> None:
     path = tmp_path / "backup.gz"
     path.write_bytes(bytes(5000))
     diagnostics: list[Diagnostic] = []
-    with open_stream(path, on_diagnostic=diagnostics.append) as stream:
+    with open_stream(path, seekable=True, on_diagnostic=diagnostics.append) as stream:
+        # A read after a rewind fails anew, where a second read repeats the first error.
         for _ in range(2):
+            stream.seek(0)
             with pytest.raises(CorruptionError) as caught:
                 stream.read()
             assert caught.value.format_unconfirmed is True
