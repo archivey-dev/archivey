@@ -497,7 +497,8 @@ def test_a_link_through_the_parents_names_is_refused(tmp_path: Path) -> None:
 def test_a_link_through_a_symlinked_destinations_name_is_refused(
     tmp_path: Path,
 ) -> None:
-    """The staging folder has the name of the folder the destination leads to."""
+    """The staging folder has the name of the folder the destination leads to, so a
+    folder of the same name elsewhere is no problem."""
     source = tmp_path / "a.tar"
     with tarfile.open(source, "w") as tar:
         tar.addfile(tarfile.TarInfo("x"))
@@ -513,6 +514,13 @@ def test_a_link_through_a_symlinked_destinations_name_is_refused(
     with archivey.open_archive(source) as reader:
         reader.extract_all(tmp_path / "out")
     assert set(_tree(tmp_path / "real")) == {"l", "x"}
+
+    (tmp_path / "out").unlink()
+    (tmp_path / "other" / "out").mkdir(parents=True)
+    (tmp_path / "out").symlink_to("other/out")
+    with archivey.open_archive(source) as reader:
+        reader.extract_all(tmp_path / "out", on_problem="discard")
+    assert set(_tree(tmp_path / "other" / "out")) == {"l", "x"}
 
 
 def _no_such_call(src: object, dst: object) -> None:

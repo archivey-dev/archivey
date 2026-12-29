@@ -276,10 +276,10 @@ reaches `members_total`. `members_extracted` and `members_blocked` count results
   target under the destination is refused, as nothing is there when the link is checked.
   So is a relative one that climbs two or more levels above the destination and comes
   back through its parents' names: the staging folder repeats only the destination's own
-  name. When the destination is a symlink, that is the name of the folder it leads to,
-  so a relative target that comes back through the symlink's name (`../link/x`) is
-  refused too, where the other modes create it. No archive is known to have one, as it
-  would need to know the name of the caller's own symlink.
+  name. When the destination is a symlink to a folder of another name beside it, that is
+  the folder's name, so a relative target that comes back through the symlink's name
+  (`../link/x`) is refused too, where the other modes create it. No archive is known to
+  have one, as it would need to know the name of the caller's own symlink.
 
 ## 10. Verify
 
