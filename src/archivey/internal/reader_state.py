@@ -1045,7 +1045,7 @@ class ReaderState:
             if self._materializing_thread != threading.get_ident():
                 return
             # The owner last, so an interrupted give-back can run once more. A name
-            # left beside another state does no harm, as below.
+            # left beside another state does no harm, as above.
             if self.cache_state is CacheState.MATERIALIZING:
                 self.cache_state = CacheState.UNMATERIALIZED
                 self._materialization_cv.notify_all()
