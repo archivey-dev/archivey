@@ -193,8 +193,9 @@ later](../../docs/reading.md#members-that-change-later).
   format, a symlink listed its target's length everywhere but there, and a RAR 1.5-4
   directory listed a CRC-32 of zero. The other rule considered was `None` for
   everything that is not a file; it would break `sum(m.size for m in archive)` on the
-  first directory and give `None` a second meaning. A hard link's 0 follows from the
-  rule and was not ruled on its own.
+  first directory and give `None` a second meaning. A hard link lists 0 by the
+  same rule (maintainer, 2026-12-29, decision card): its bytes are counted once, on its
+  target.
 - **The cost is right at the open** (maintainer, 2026-12-23). A cost that rises while the
   members are listed comes too late for a caller that listed because it was cheap.
 
