@@ -3753,9 +3753,9 @@ class ZipReader(BaseArchiveReader):
         created, ctime = _zip_created(CreateSystem.UNKNOWN, ntfs_ctime, ut_ctime)
         deferred = entry.deferred
         if member_type in _NO_DATA_TYPES and not deferred and not header.file_size:
-            # As in ``_to_member``: a directory or a device with no data lists no
-            # method. A bit-3 one is settled when its descriptor gives the size
-            # (``_set_deferred_fields``).
+            # As in ``_to_member``: a directory with no data lists no method. A local
+            # header holds no attributes, so no device is typed here. A bit-3 directory
+            # is settled when its descriptor gives the size (``_set_deferred_fields``).
             compression = ()
         hashes = (
             _ZipHashes(header.crc)
