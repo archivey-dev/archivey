@@ -9,6 +9,7 @@ same rules for padding, further streams and trailing data as those codecs have.
 from __future__ import annotations
 
 import functools
+import io
 import logging
 import weakref
 from collections.abc import Callable, Iterable, Iterator
@@ -21,6 +22,7 @@ from archivey.diagnostics import DiagnosticCode
 from archivey.exceptions import (
     ArchiveyError,
     ArchiveyUsageError,
+    CorruptionError,
     PackageNotInstalledError,
     PluginError,
 )
@@ -376,6 +378,11 @@ def handler_seek_points(
     empty block), the last is kept: a decode reports the block that holds the bytes
     there, and two index points at one output offset could not both match it.
 
+    An index with a block at or past the end of ``inner`` is dropped and reported: a
+    header a damaged file gives can name any offset, and a seek there would raise for
+    data that decodes. The archivey indexes need no such check, since each counts its
+    offsets inside the file. The blocks come in order, so the last one decides.
+
     ``inner`` is handed to the hook at offset 0, wherever the decode has reached; the
     caller (``DecompressorStream._scan_index``) puts it back afterwards."""
     inner.seek(0)
@@ -431,6 +438,16 @@ def handler_seek_points(
         raise codec_plugin_error(
             f"{codec_name}: seek_index() gave a block past its size"
         )
+    if last is not None and last[0] >= (end := inner.seek(0, io.SEEK_END)):
+        _report_dropped_index(
+            collector,
+            codec_name,
+            CorruptionError(
+                f"it gives a block at compressed offset {last[0]}, at or past the end "
+                f"of the data ({end} bytes)"
+            ),
+        )
+        return [], None
     if held is not None:
         kept.add(held)
     if kept.thinned:
@@ -498,20 +515,27 @@ def _call_index_hook(
         )
         if error is None:
             raise
-        resolve_collector(collector).emit(
-            code=DiagnosticCode.SEEK_INDEX_DEGRADED,
-            message=(
-                f"{codec_name} index could not be read, so seeks decode from an "
-                f"earlier point: {error}"
-            ),
-            context=SeekIndexContext(
-                codec=codec_name,
-                scan="plugin_seek_index",
-                error_type=type(error).__name__,
-            ),
-            logger=logs.streams,
-        )
+        _report_dropped_index(collector, codec_name, error)
         return _INDEX_FAILED
+
+
+def _report_dropped_index(
+    collector: DiagnosticCollector | None, codec_name: str, error: ArchiveyError
+) -> None:
+    """Report that a handler's seek index is not used, because of ``error``."""
+    resolve_collector(collector).emit(
+        code=DiagnosticCode.SEEK_INDEX_DEGRADED,
+        message=(
+            f"{codec_name} index could not be read, so seeks decode from an "
+            f"earlier point: {error}"
+        ),
+        context=SeekIndexContext(
+            codec=codec_name,
+            scan="plugin_seek_index",
+            error_type=type(error).__name__,
+        ),
+        logger=logs.streams,
+    )
 
 
 def _index_block_problem(block: object, last: tuple[int, int] | None) -> str | None:

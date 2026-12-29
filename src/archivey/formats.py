@@ -3673,11 +3673,11 @@ class CodecHandler(ABC):
         that looks wrong: the blocks before it stand, and the decode raises when it
         gets there. An ``ArchiveyError`` or an error :meth:`translate_exception` maps,
         raised from the walk, drops the whole index and reports
-        ``SEEK_INDEX_DEGRADED``; any other error propagates, as a bug in the hook. A
-        result that is not an iterator, a block out of order, a state
-        :class:`BlockStart` refuses, a returned size that is not a non-negative
-        ``int``, or a block past that size raises ``PluginError``. Default: no
-        blocks."""
+        ``SEEK_INDEX_DEGRADED``, and so does a block at or past the end of ``source``;
+        any other error propagates, as a bug in the hook. A result that is not an
+        iterator, a block out of order, a state :class:`BlockStart` refuses, a returned
+        size that is not a non-negative ``int``, or a block past that size raises
+        ``PluginError``. Default: no blocks."""
         del source
         yield from ()
         return None

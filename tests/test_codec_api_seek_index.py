@@ -249,6 +249,44 @@ def test_a_hook_that_raised_is_not_called_again_on_a_retry(indexed: None) -> Non
     assert _IndexedHandler.walks == 1
 
 
+@pytest.mark.parametrize("sized", [False, True], ids=["no-size", "size"])
+@pytest.mark.parametrize(
+    "offset",
+    [len(blk_compress(*_BLOCKS)), 10**6, 2**62, 2**63 + 5, 2**64],
+    ids=["at-end", "past-end", "2**62", "past-2**63", "2**64"],
+)
+def test_an_index_block_past_the_end_of_the_source_drops_the_index(
+    indexed: None, offset: int, sized: bool
+) -> None:
+    """A block copied from a damaged header can lie where the source has no bytes. The
+    seek went there: the source's own ``ValueError`` ("cannot fit 'int' into an
+    offset-sized integer") from 2**63 up, and "File is empty" below."""
+
+    def index() -> Generator[BlockStart, None, int | None]:
+        blocks = list(_walk(io.BytesIO(blk_compress(*_BLOCKS))))[:6]
+        blocks[5] = BlockStart(offset, _OUT[5], 5)
+        return _index(blocks, len(_DATA) if sized else None)
+
+    data = blk_compress(*_BLOCKS)
+    _IndexedHandler.index = index()
+    with open_stream(io.BytesIO(data), seekable=True) as stream:
+        stream.seek(_OUT[5] + 3)
+        assert stream.read() == _DATA[_OUT[5] + 3 :]
+        assert stream.diagnostics.counts[DiagnosticCode.SEEK_INDEX_DEGRADED] == 1
+        assert stream.seek(0, io.SEEK_END) == len(_DATA)
+
+    _IndexedHandler.index = index()
+    config = ArchiveyConfig(diagnostic_policy=DiagnosticPolicy.STRICT)
+    with open_stream(io.BytesIO(data), seekable=True, config=config) as stream:
+        with pytest.raises(DiagnosticRaisedError, match="at or past the end") as raised:
+            stream.seek(_OUT[5] + 3)
+            stream.read()
+        assert raised.value.diagnostic.code == DiagnosticCode.SEEK_INDEX_DEGRADED
+        # The stream reads on from where it stands.
+        at = stream.tell()
+        assert stream.read() == _DATA[at:]
+
+
 # --- further streams -----------------------------------------------------------------
 
 
@@ -326,6 +364,13 @@ def test_an_empty_block_in_the_index_is_not_corruption(
         assert stream.read() == data[target:]
 
 
+class _LargeSource(io.BytesIO):
+    """An empty source that says it is large, so that no block is past its end."""
+
+    def seek(self, offset: int, whence: int = io.SEEK_SET, /) -> int:
+        return 2**40 if whence == io.SEEK_END else super().seek(offset, whence)
+
+
 def _points(
     count: int, monkeypatch: pytest.MonkeyPatch, collector: DiagnosticCollector
 ) -> tuple[list[SeekPoint], int | None]:
@@ -336,7 +381,7 @@ def _points(
 
     monkeypatch.setattr(_IndexedHandler, "seek_index", lambda self, source: blocks())
     return handler_seek_points(
-        _IndexedHandler(), io.BytesIO(), SeekPoint(0, 0), collector, "blk"
+        _IndexedHandler(), _LargeSource(), SeekPoint(0, 0), collector, "blk"
     )
 
 
@@ -433,7 +478,7 @@ def test_the_walk_keeps_block_states_within_their_cap(
     monkeypatch.setattr(_IndexedHandler, "seek_index", lambda self, source: blocks())
     collector = DiagnosticCollector()
     points, _size = handler_seek_points(
-        _IndexedHandler(), io.BytesIO(), SeekPoint(0, 0), collector, "blk"
+        _IndexedHandler(), _LargeSource(), SeekPoint(0, 0), collector, "blk"
     )
     states = [p.state for p in points]
     assert all(isinstance(s, BlockState) for s in states)
