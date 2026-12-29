@@ -474,9 +474,13 @@ with create_archive(io.BytesIO(), "zip", compression="lzma", level=9) as archive
 
 
 @pytest.mark.parametrize("compression", [None, "bzip2"])
-def test_a_wrong_level_is_refused_for_an_empty_member(compression: Any) -> None:
+def test_a_wrong_level_is_refused_for_a_member_with_no_data(compression: Any) -> None:
     with create_archive(io.BytesIO(), "zip") as archive:
         for level in ("bogus", 99):
             with pytest.raises(ArchiveyUsageError, match="level="):
                 archive.add_bytes("a", b"", compression=compression, level=level)  # type: ignore[arg-type]
+            # A folder or a link has no data either.
+            folder = ArchiveMember(type=MemberType.DIRECTORY, name="d/")
+            with pytest.raises(ArchiveyUsageError, match="level="):
+                archive.add_member(folder, compression=compression, level=level)  # type: ignore[arg-type]
         archive.add_bytes("a", b"", compression=compression, level="max")

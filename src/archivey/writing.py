@@ -494,7 +494,8 @@ class ArchiveWriter:
         if own is not None:
             method = _zip_method(compression, call)
             if level is not None:
-                # Here, because the backend looks at no level for an empty member.
+                # Here, because the backend looks at no level for an empty member, a
+                # folder or a link.
                 resolve_level(method or own, level, call=call)
         elif compression is not None or level is not None:
             raise _tar_compression_error(call)

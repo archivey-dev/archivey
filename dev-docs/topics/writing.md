@@ -139,10 +139,10 @@ none. A copy is written after all other members, so one whose name a later membe
 taken in the new archive is left out and reported.
 
 `on_problem="continue"` passes over a member only while none of it is in the output. So
-`add_path()` and `add_members()` read up to 1 MiB of a member before they write its
-header: a stream over damaged data returns the bytes before the damage first.
-`add_stream()` does not read ahead, and a stream that fails part-way ends the archive.
-Limits always stop.
+`add_path()` and `add_members()` read a member of up to 1 MiB whole before they write
+its header, and hold about 2 MiB of a larger one at most: a stream over damaged data
+returns the bytes before the damage first. `add_stream()` does not read ahead, and a
+stream that fails part-way ends the archive. Limits always stop.
 
 - A file that grows after it was listed is cut at the size it was listed with, and
   reported with `MEMBER_SOURCE_GREW`. One that shrinks can't be stored. It ends the
