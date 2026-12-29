@@ -1694,3 +1694,23 @@ def test_a_resume_fed_in_pieces_gives_what_one_liblzma_call_gives(
                     damaged, start, index_at, check, blockwise, asks
                 )
                 assert got == want, (kind, block, first, ask)
+
+
+@pytest.mark.parametrize("damage", ["check", "next header"])
+def test_a_read_that_ends_with_a_blocks_last_byte_meets_the_damage_behind_it(
+    damage: str,
+) -> None:
+    """The case the pieces must not change: a call that asks for exactly the bytes
+    up to a block's end. liblzma, with the whole call, reads on to the block's check
+    and the next header before it returns, and raises when one is damaged, so the
+    call gives no bytes. An engine that gave liblzma only the piece that ends with
+    the block would return them and raise one call later, and the second decode
+    would then hand out a different last byte than a decode of the whole call."""
+    blob, starts = _tiny_blocks(40)
+    at = starts[4][0] - 1 if damage == "check" else starts[4][0] + 1
+    damaged = _flipped(blob, at)
+    engine = _segment_engine(damaged, starts[0][0])
+    # Blocks 0 to 3 are the first piece (256 bytes of 56-byte blocks).
+    with pytest.raises(CorruptionError):
+        engine.feed(damaged[starts[0][0] :], 4 * 32)
+    assert engine.output == 0
