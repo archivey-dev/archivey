@@ -177,6 +177,11 @@ def _coerce_providers(values: object) -> frozenset[str]:
     return providers
 
 
+#: The class of ``FormatPolicy.providers`` in 0.7. A pickle of a policy made there names
+#: it, so the name stays for those to load.
+_PolicyProviders = frozenset
+
+
 def _check_named_plugins(
     replace: Mapping[ContainerFormat, type[IndexedFormatHandler]],
     only: frozenset[_FormatEntry] | None,

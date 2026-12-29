@@ -7,9 +7,11 @@ variants from ``tests/test_format_api.py``.
 
 from __future__ import annotations
 
+import base64
 import dataclasses
 import gzip
 import io
+import pickle
 import re
 import tarfile
 import warnings
@@ -433,6 +435,25 @@ def test_extending_common_with_a_packages_format_names_the_package() -> None:
     assert not policy.allows(moved_formats.BROTLI)
     with pytest.raises(ArchiveyUsageError, match="providers="):
         dataclasses.replace(common, only=common.only | {S("lz4")})
+
+
+# ``pickle.dumps(FormatPolicy(providers={"archivey", "archivey-dmg"}), 4)`` in 0.7.0.
+_POLICY_PICKLED_BY_0_7 = base64.b64decode(
+    "gASVWQEAAAAAAACMFmFyY2hpdmV5LmZvcm1hdF9wb2xpY3mUjAxGb3JtYXRQb2xpY3mUk5QpgZR9"
+    "lCiMB3JlcGxhY2WUaACMDV9SZXBsYWNlbWVudHOUk5QpgZROfZSMBl9pdGVtc5R9lHOGlGKMEWV4"
+    "Y2x1ZGVfbGlicmFyaWVzlCiRlIwOb25seV9saWJyYXJpZXOUTowOX2xpYnJhcmllc19vZmaUjCRh"
+    "cmNoaXZleS5pbnRlcm5hbC5leGNsdWRlZF9saWJyYXJpZXOUjA9Qb2xpY3lMaWJyYXJpZXOUk5Qp"
+    "gZR9lCiMB2V4Y2x1ZGWUaA6MBG9ubHmUTowJcHJvdmlkZXJzlGgAjBBfUG9saWN5UHJvdmlkZXJz"
+    "lJOUXZQojAxhcmNoaXZleS1kbWeUjAhhcmNoaXZleZRlhZRSlHViaBdOaBYokZRoGGgfjA1fcGx1"
+    "Z2luX25hbWVzlCl1Yi4="
+)
+
+
+def test_a_policy_pickled_by_0_7_loads() -> None:
+    policy = pickle.loads(_POLICY_PICKLED_BY_0_7)
+    assert policy == FormatPolicy(providers={"archivey", "archivey-dmg"})
+    # A new pickle does not name the class that 0.7 used.
+    assert b"_PolicyProviders" not in pickle.dumps(policy)
 
 
 def test_replacing_another_field_keeps_providers() -> None:
