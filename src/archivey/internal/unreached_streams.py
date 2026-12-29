@@ -37,16 +37,14 @@ class UnreachedStreams:
     def __init__(
         self,
         streams: tuple[tuple[StreamFormat, BinaryIO | None], ...],
-        *,
-        reported: set[int] | None = None,
     ) -> None:
         # Each stream with its codec stream, or ``None`` where the reader holds none
         # to ask. The other fields name a stream by its position here.
         self.streams = streams
         # The positions whose report has gone through. The reader adds one after its
-        # report, under the walk lock, and gives the set to the record that replaces
-        # this one. Internal state: only the reader changes it.
-        self.reported: set[int] = set() if reported is None else reported
+        # report, under the walk lock. A position has a meaning only in ``streams``,
+        # so a new record starts with none. Internal state: only the reader changes it.
+        self.reported: set[int] = set()
         # By member id, the positions of the streams a lookup of that member reads
         # through, its chain of links included (``_chain``).
         self._kept: dict[int, frozenset[int]] = {}
@@ -57,7 +55,7 @@ class UnreachedStreams:
     def all_reported(self) -> bool:
         """Whether a report has gone through for every stream, so that no lookup has
         anything left to say. True when there is no stream."""
-        return not self.streams or len(self.reported) == len(self.streams)
+        return len(self.reported) == len(self.streams)
 
     def holding(self, member: ArchiveMember, holds: Holds) -> frozenset[int]:
         """The positions of the streams ``member`` sits in."""

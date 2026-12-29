@@ -3202,8 +3202,7 @@ class BaseArchiveReader(ArchiveReader):
         if error is not None:
             # Asked here, where the walk stopped: a later read can move the streams.
             self._unreached_streams = UnreachedStreams(
-                reported=self._unreached_streams.reported,
-                streams=tuple(
+                tuple(
                     (stream, codec)
                     for stream, codec in self._streams_members_sit_in()
                     if stream in STREAMS_WITH_CHECKSUM

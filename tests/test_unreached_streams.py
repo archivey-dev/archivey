@@ -61,8 +61,6 @@ class _Archive:
 
 def test_no_stream_means_everything_is_reported() -> None:
     assert UnreachedStreams(()).all_reported()
-    # Also with positions carried over from an earlier record.
-    assert UnreachedStreams((), reported={0}).all_reported()
 
 
 def test_all_reported_once_every_position_is_in() -> None:
@@ -74,11 +72,10 @@ def test_all_reported_once_every_position_is_in() -> None:
     assert unreached.all_reported()
 
 
-def test_a_new_record_can_take_over_the_reported_set() -> None:
+def test_a_new_record_starts_with_nothing_reported() -> None:
     first = UnreachedStreams(((StreamFormat.GZIP, None),))
     first.reported.add(0)
-    second = UnreachedStreams(((StreamFormat.GZIP, None),), reported=first.reported)
-    assert second.all_reported()
+    assert not UnreachedStreams(((StreamFormat.GZIP, None),)).all_reported()
 
 
 def test_holding_asks_the_hook_with_each_codec_stream() -> None:
