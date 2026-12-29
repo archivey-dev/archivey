@@ -1088,8 +1088,8 @@ class _MacBinaryStream(WrapperStream):
         self._returns_failed = False
 
     def return_failed_chunks(self) -> None:
-        """Return the fork's last bytes when the CRC-16 fails too, and raise on the
-        next read."""
+        """Return the fork's last bytes before the CRC-16 is checked, which the next
+        read does."""
         self._returns_failed = True
 
     def _take(self, n: int) -> bytes:
@@ -1132,21 +1132,15 @@ class _MacBinaryStream(WrapperStream):
             if self._left:
                 return data
             self._last = data
-        if not self._checked:
+        if not self._checked and not (self._last and self._returns_failed):
             # The last byte of the fork: the other fork is decoded and the CRC checked
-            # before the fork's last bytes are returned.
+            # before the fork's last bytes are returned, or, when the caller wants them
+            # whatever the check says, by the read after them.
             try:
                 self._finish()
             except StreamChecksumError:
-                if not self._last or not self._returns_failed:
-                    self._last = b""
-                    raise
-            except CorruptionError:
-                # Damage after the fork, whose bytes are all before it. The member
-                # handle decides what its caller gets of them.
-                if not self._last:
-                    raise
-            # The next read raises the error again.
+                self._last = b""
+                raise
         cut = len(self._last) if n < 0 else n
         data, self._last = self._last[:cut], self._last[cut:]
         return data

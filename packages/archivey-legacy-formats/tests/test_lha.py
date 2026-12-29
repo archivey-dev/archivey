@@ -447,6 +447,46 @@ def test_damage_after_a_macbinary_fork_leaves_its_bytes_to_the_level(
         reader.read("hello.txt")
 
 
+@pytest.mark.parametrize("level", ["before_damage", "all"])
+def test_a_source_s_own_corruption_error_after_a_macbinary_fork_is_raised(
+    level: str,
+) -> None:
+    """The source fails once, with the type that damage has too: the error is not
+    swallowed by a retry that works."""
+    data = bytes(range(256)) * 240
+    raw = archive(
+        [_mac_member(_macbinary(data=data, resource=b"r" * 40_000), method="-lh0-")]
+    )
+    fork_end = raw.index(data) + len(data)
+
+    class FailsOnce(io.BytesIO):
+        armed = False
+
+        def read(self, n: int | None = -1, /) -> bytes:
+            if self.armed and self.tell() >= fork_end:
+                self.armed = False
+                raise CorruptionError("the source's own")
+            return super().read(n)
+
+        def readinto(self, buffer: Any, /) -> int:
+            got = self.read(len(buffer))
+            buffer[: len(got)] = got
+            return len(got)
+
+    source = FailsOnce(raw)
+    config = ArchiveyConfig(recover_partial_data=level)  # type: ignore[arg-type]
+    with (
+        open_archive(source, config=config) as reader,
+        reader.open("hello.txt") as stream,
+    ):
+        assert stream.read(1) == data[:1]
+        source.armed = True
+        if level == "all":
+            assert stream.read(len(data)) == data[1:]
+        with pytest.raises(CorruptionError, match="the source's own"):
+            stream.read(len(data))
+
+
 def test_a_source_error_after_a_macbinary_fork_costs_none_of_its_bytes() -> None:
     wrapped = _macbinary(resource=b"r" * 500)
 
