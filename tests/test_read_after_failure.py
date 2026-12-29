@@ -2994,3 +2994,59 @@ def test_an_interrupt_as_listing_work_is_entered_leaves_no_count_or_scope() -> N
                 decode.entered_by = None
     assert interrupts, "no interrupt landed as listing work was entered"
     assert not wrong, wrong
+
+
+@_in_its_own_thread
+@pytest.mark.parametrize("concurrent", [False, True], ids=["default", "concurrent"])
+def test_an_interrupt_as_a_listing_claim_is_given_back_leaves_it_free(
+    concurrent: bool,
+) -> None:
+    """A call that walks the archive without publishing the listing
+    (``members_report_if_available()`` as the first call) gives its claim back on
+    the normal way out. That give-back was one bare call, and it cleared the owner
+    before the state: an interrupt inside it left the claim taken, and after the
+    owner was cleared no later call could give it back. The next listing was then
+    refused, or on a ``concurrent_operations=True`` reader waited for good. The
+    give-back now clears the owner last, so it is safe to run twice, and the caller
+    runs it once more after an interrupt."""
+    raw = _layer_zip()
+    wrong: list[str] = []
+    interrupts = 0
+    for line in range(1, 100):
+        with open_archive(
+            io.BytesIO(raw), config=_NO_ACCELERATOR, concurrent_operations=concurrent
+        ) as reader:
+            interrupted = False
+            with _interrupt_in_function("fail_materialization", line) as ran:
+                try:
+                    reader.members_report_if_available()
+                except _Interrupt:
+                    interrupted = True
+            if ran[0] < line:
+                break
+            if not interrupted:
+                continue
+            interrupts += 1
+            ended: list[object] = []
+
+            def list_it(reader: Any = reader, ended: list[object] = ended) -> None:
+                try:
+                    ended.append([m.name for m in reader.members()])
+                except ArchiveyUsageError as e:
+                    ended.append(e)
+
+            # In a thread: on a concurrent reader a claim left taken makes it wait.
+            other = threading.Thread(target=list_it, daemon=True)
+            other.start()
+            other.join(5)
+            if other.is_alive():
+                wrong.append(f"line {line}: the next listing waits")
+                # Not closed: the close would wait for it too.
+                cast(
+                    "Any", reader
+                )._state.cache_state = reader_state.CacheState.UNMATERIALIZED
+                continue
+            if ended != [list(_LAYER_MEMBERS)]:
+                wrong.append(f"line {line}: the next listing ended with {ended!r}")
+    assert interrupts > 2, interrupts
+    assert not wrong, wrong

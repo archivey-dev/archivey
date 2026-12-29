@@ -3672,7 +3672,7 @@ class BaseArchiveReader(ArchiveReader):
             raise
         finally:
             if claimed:
-                self._state.fail_materialization()
+                self._state.give_back_materialization()
 
     def _ensure_walked(self) -> None:
         """Drain the walk under the first-touch election, without resolving links.
@@ -3699,7 +3699,7 @@ class BaseArchiveReader(ArchiveReader):
                 raise
             finally:
                 if claimed:
-                    self._state.fail_materialization()
+                    self._state.give_back_materialization()
         self._listing_tracker.assert_within_limits()
 
     def _own_member(self, member: ArchiveMember) -> ArchiveMember | None:

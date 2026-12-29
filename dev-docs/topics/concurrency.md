@@ -111,7 +111,9 @@ interrupt lands after that store, and a thread that waits for a listing is woken
 whichever line of its completion the interrupt lands on. The claim on the listing
 (`ReaderState.begin_materialization`) names its thread before the state says it is
 taken, and is taken inside the `try` that gives it back, so a call interrupted while it
-took the claim gives back its own and never another thread's.
+took the claim gives back its own and never another thread's. Giving the claim back is
+safe to do twice, and a call that gives it back on its normal way out tries once more
+after an interrupt.
 
 Three things an interrupt can still leave, all of them a refusal or a late release and
 never wrong bytes:

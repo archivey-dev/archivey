@@ -1027,8 +1027,10 @@ class ReaderState:
             # waiters (:meth:`fail_materialization`). After a store that came first,
             # no handler would undo it and nothing would wake them. The waiters told
             # here run once the lock is released, after the store. The owner goes
-            # after it: that handler gives back only a claim that names its thread,
-            # and the name is read only while the state says "materializing".
+            # after it: that handler gives back only a claim that names its thread.
+            # A name left after the store does no harm: ``begin_materialization``
+            # reads it only while the state says "materializing", and
+            # ``fail_materialization`` only clears it.
             self._materialization_cv.notify_all()
             self.cache_state = CacheState.MATERIALIZED
             self._materializing_thread = None
@@ -1037,14 +1039,26 @@ class ReaderState:
         """Give back this thread's claim on the materialization, unpublished, and
         wake the waiters. Nothing when the claim is not this thread's: a caller
         interrupted while it took the claim cannot tell whether it got it, and asks
-        here."""
+        here. Safe to run twice: a give-back on the normal way out is run once more
+        after an interrupt (:meth:`give_back_materialization`)."""
         with self._lock:
             if self._materializing_thread != threading.get_ident():
                 return
-            self._materializing_thread = None
+            # The owner last, so an interrupted give-back can run once more. A name
+            # left beside another state does no harm, as below.
             if self.cache_state is CacheState.MATERIALIZING:
                 self.cache_state = CacheState.UNMATERIALIZED
                 self._materialization_cv.notify_all()
+            self._materializing_thread = None
+
+    def give_back_materialization(self) -> None:
+        """:meth:`fail_materialization` for a way out that is not a handler: an
+        interrupt (Ctrl-C) inside it is answered by one more try."""
+        try:
+            self.fail_materialization()
+        except BaseException:
+            self.fail_materialization()
+            raise
 
     def reserve_live_stream(self) -> LiveStreamReservation:
         return _retry_after_collecting(
