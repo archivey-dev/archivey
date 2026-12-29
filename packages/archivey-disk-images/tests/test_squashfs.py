@@ -1131,6 +1131,28 @@ def test_a_data_block_shorter_than_the_file_needs(tmp_path: Path) -> None:
         archive.read("dir/blocks.bin")
 
 
+@pytest.mark.parametrize("size", [1000, 4096, 9000, 10_000])
+def test_a_damaged_file_gives_the_same_bytes_for_every_read_size(
+    tmp_path: Path, size: int
+) -> None:
+    """The blocks before the damaged one, also when one read asks for both."""
+    data = _uncompressed()
+    with open_archive(_image(tmp_path, bytes(data), "good.sqfs")) as archive:
+        content = archive.read("dir/blocks.bin")
+    second = _inode_offset(data, b"blocks.bin") + 36
+    assert struct.unpack_from("<I", data, second) == (4096 | 1 << 24,)
+    struct.pack_into("<I", data, second, 4000 | 1 << 24)
+    got = b""
+    with (
+        open_archive(_image(tmp_path, bytes(data))) as archive,
+        archive.open("dir/blocks.bin") as stream,
+        pytest.raises(CorruptionError, match="holds 4000 bytes, not 4096"),
+    ):
+        while True:
+            got += stream.read(size)
+    assert got == content[:4096]
+
+
 def _one_block_file(number: int, start: int, size: int) -> bytes:
     """A file inode of one uncompressed block of ``size`` bytes at ``start``."""
     return (

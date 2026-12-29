@@ -229,10 +229,17 @@ class SolidOpens:
         hits damage) is not recorded either, so a later re-decode of that part goes
         unreported. That miss is accepted: it loses an advisory, where recording it
         could refuse an open.
+
+        A second call for one open does nothing: an interrupt (Ctrl-C) can land after
+        the first and before ``open()`` notes that it ran.
         """
         with self._lock:
-            entries = self._inflight[run.key]
-            entries.remove(run)
+            entries = self._inflight.get(run.key, [])
+            # By identity: another open of the same member has an equal run.
+            at = next((i for i, entry in enumerate(entries) if entry is run), None)
+            if at is None:
+                return
+            del entries[at]
             if not entries:
                 del self._inflight[run.key]
             if decoded:

@@ -714,7 +714,9 @@ class Decompressor(Protocol):
 
 class LzhReads:
     """``read(n)`` and ``read_head(n)`` over a decompressor fed from ``more``, which
-    returns the next run of the member's stored bytes, or ``None`` at their end.
+    returns the next run of the member's stored bytes, or ``None`` at their end. A
+    ``more`` that raises, an interrupt included, has taken nothing: its next call
+    returns the same run.
 
     :meth:`read` decodes a whole chunk at a time for speed and keeps what it does not
     return; :meth:`read_head` decodes only what its bytes need, for a probe that reads
@@ -728,6 +730,9 @@ class LzhReads:
         self._more = more
         self._ended = False
         self._held = b""
+        # An interrupt stopped a call: stored bytes or output may be lost.
+        self._lost = False
+        self._more_raised = False
 
     def read_head(self, n: int) -> bytes:
         return self._take(n, n)
@@ -738,10 +743,24 @@ class LzhReads:
     def _take(self, n: int, decode: int) -> bytes:
         if n <= 0:
             return b""
-        if not self._held:
-            self._held = self._next(decode)
-        data, self._held = self._held[:n], self._held[n:]
-        return data
+        if self._lost:
+            raise ArchiveyUsageError(
+                "an interrupt stopped an earlier read part-way: open the member again"
+            )
+        self._more_raised = False
+        try:
+            if not self._held:
+                self._held = self._next(decode)
+            data, self._held = self._held[:n], self._held[n:]
+            return data
+        except Exception:
+            raise
+        except BaseException:
+            # An interrupt (Ctrl-C) can land after bytes left the decoder or ``_held``
+            # and before the line that keeps them: reading on would skip them. One
+            # that ``more`` raised took nothing, and may be the caller's own stop.
+            self._lost = not self._more_raised
+            raise
 
     def _next(self, want: int) -> bytes:
         """At most ``want`` bytes of output; ``b""`` only at the member's end."""
@@ -754,7 +773,11 @@ class LzhReads:
                 if out:
                     return out
                 continue
-            data = self._more()
+            try:
+                data = self._more()
+            except BaseException:
+                self._more_raised = True
+                raise
             if data is None:
                 self._ended = True
             elif data:
@@ -762,6 +785,12 @@ class LzhReads:
                 if out:
                     return out
         return b""
+
+
+def back_to(view: BinaryIO, start: int) -> None:
+    """Put ``view`` back where a read that an interrupt stopped began."""
+    if view.tell() != start:
+        view.seek(start)
 
 
 class LzhStream(ReadStream):
@@ -776,14 +805,24 @@ class LzhStream(ReadStream):
         self, view: BinaryIO, method: str, size: int, make: LzhFactory
     ) -> None:
         self._view = view
+        self._pos = 0
         decoder = make(method, size)
         self._closer = decoder.close
         self._decoder = LzhReads(decoder, self._more)
 
     def _more(self) -> bytes | None:
         assert self._view is not None
-        data = self._view.read(_CHUNK)
-        return data or None
+        start = self._pos
+        try:
+            data = self._view.read(_CHUNK)
+            self._pos = start + len(data)
+            return data or None
+        except Exception:
+            raise
+        except BaseException:
+            back_to(self._view, start)
+            self._pos = start
+            raise
 
     def read_head(self, n: int) -> bytes:
         """Up to ``n`` bytes, decoding no more than they need."""

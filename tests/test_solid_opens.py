@@ -4,8 +4,11 @@ tests cover real archives; these hold the record's rules."""
 
 from __future__ import annotations
 
+from pathlib import Path
+
 import pytest
 
+from archivey import open_archive
 from archivey.diagnostics import Diagnostic, DiagnosticCode, DiagnosticPolicy
 from archivey.exceptions import ArchiveyError
 from archivey.internal.diagnostics_collector import DiagnosticCollector
@@ -140,3 +143,37 @@ def test_a_stop_for_a_stream_nothing_judged_is_ignored() -> None:
     opens, _ = _opens()
     opens.stopped("k", 0, 100, 40)
     assert opens._decoded == {}
+
+
+def test_an_interrupt_after_an_open_was_settled_reaches_the_caller(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """``open()`` settles again on its way out: a Ctrl-C between the two came out as a
+    ``KeyError``."""
+    settle = SolidOpens.settle
+
+    def interrupted(self: SolidOpens, run: SolidRun, *, decoded: bool) -> None:
+        settle(self, run, decoded=decoded)
+        if decoded:
+            raise KeyboardInterrupt
+
+    path = Path(__file__).parent / "fixtures" / "sevenzip" / "solid_three_members.7z"
+    with open_archive(path) as reader:
+        with monkeypatch.context() as patched:
+            patched.setattr(SolidOpens, "settle", interrupted)
+            with pytest.raises(KeyboardInterrupt):
+                reader.open("b.txt")
+        assert len(reader.read("b.txt")) == 50
+
+
+def test_settling_one_open_twice_leaves_another_open_of_the_member() -> None:
+    opens, _ = _opens()
+    # Two opens at once of one member have equal runs, each its own object.
+    first, other = (SolidRun("k", offset=100, size=50) for _ in range(2))
+    opens.note(_member(), first)
+    opens.note(_member(), other)
+    opens.settle(first, decoded=False)
+    opens.settle(first, decoded=False)
+    assert opens.starts("k", 100) == {0}
+    opens.settle(other, decoded=True)
+    assert opens.starts("k", 100) == set()

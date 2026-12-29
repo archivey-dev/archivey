@@ -54,6 +54,7 @@ from archivey.internal.arg_checks import (
 )
 from archivey.internal.backends.directory_reader import DirectoryReader
 from archivey.internal.base_reader import BaseArchiveReader
+from archivey.internal.caller_stop import public_methods
 from archivey.internal.diagnostic_contexts import (
     MemberMetadataDroppedContext,
     MemberNameUnsafeContext,
@@ -293,6 +294,7 @@ def create_archive(
         raise
 
 
+@public_methods
 class ArchiveWriter:
     """An archive being written. :func:`create_archive` makes one.
 

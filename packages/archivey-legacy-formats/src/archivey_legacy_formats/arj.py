@@ -87,7 +87,7 @@ from archivey.types import (
     MemberType,
 )
 from archivey_legacy_formats import ARJ, ArjExtra
-from archivey_legacy_formats.lzh_decoder import LzhReads, decompressor
+from archivey_legacy_formats.lzh_decoder import LzhReads, back_to, decompressor
 
 # ``typing.override`` (Python 3.12) where there is one. A format written outside
 # archivey carries the same lines, so the module imports no internal name for it.
@@ -1033,18 +1033,30 @@ class _ArjStream(ReadStream):
 
     def _more(self) -> bytes | None:
         assert self._view is not None
+        start = self._pos
         try:
-            data = self._view.read(_DATA_CHUNK)
+            return self._more_from(self._view, start)
+        except Exception:
+            raise
+        except BaseException:
+            back_to(self._view, start)
+            self._pos = start
+            raise
+
+    def _more_from(self, view: BinaryIO, start: int) -> bytes | None:
+        try:
+            data = view.read(_DATA_CHUNK)
         except BaseException:
             self._source_failed = True
             raise
+        self._source_failed = False  # a retry after a failed read got its bytes
         if not data:
-            if self._pos < self._stored:
+            if start < self._stored:
                 self._source_failed = True  # the source ends inside the member
             return None
         if self._key is not None:
-            data = _degarble(data, self._key, self._pos)
-        self._pos += len(data)
+            data = _degarble(data, self._key, start)
+        self._pos = start + len(data)
         return data
 
     @override

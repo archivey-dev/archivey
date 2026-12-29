@@ -197,6 +197,17 @@ class ZooLzwStream(ReadStream):
                 "an interrupt or a MemoryError stopped an earlier read part-way: open "
                 "the member again"
             )
+        try:
+            return self._read(n)
+        except Exception:
+            raise
+        except BaseException:
+            # An interrupt can land after bytes left ``_out`` or the decoder and
+            # before the line that keeps them: reading on would skip them.
+            self._broken = True
+            raise
+
+    def _read(self, n: int) -> bytes:
         while self._out_at >= len(self._out):
             if self._damage is not None:
                 error, message = self._damage

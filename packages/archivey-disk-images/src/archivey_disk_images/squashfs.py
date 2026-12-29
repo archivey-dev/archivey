@@ -1162,13 +1162,27 @@ class SquashfsReader(IndexedReader[FileLocation | None]):
         stored: list[int] = []
         starts = [location.blocks_start]
 
+        def read_list(count: int) -> None:
+            nonlocal block_list
+            try:
+                while len(stored) < count:
+                    (size,) = struct.unpack("<I", block_list.read(4))
+                    stored.append(size)
+                    starts.append(starts[-1] + (size & ~_BLOCK_UNCOMPRESSED))
+            except Exception:
+                raise  # the list did not move, and no size was added
+            except BaseException:
+                # An interrupt (Ctrl-C) can land between those lines, and the list and
+                # the sizes then disagree: the next read starts the list over.
+                stored.clear()
+                del starts[1:]
+                block_list = self.block_list(location)
+                raise
+
         def read_block(index: int) -> bytes:
             if index == location.block_count:
                 return self.fragment_tail(location, location.size % block_size)
-            while len(stored) <= index:
-                (size,) = struct.unpack("<I", block_list.read(4))
-                stored.append(size)
-                starts.append(starts[-1] + (size & ~_BLOCK_UNCOMPRESSED))
+            read_list(index + 1)
             expected = min(block_size, location.size - index * block_size)
             if stored[index] == 0:  # a sparse block: zeros, nothing stored
                 return bytes(expected)

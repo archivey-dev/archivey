@@ -19,7 +19,7 @@ import tarfile
 import zipfile
 from collections.abc import Callable
 from pathlib import Path
-from typing import Any, BinaryIO, cast
+from typing import Any, BinaryIO, Literal, cast
 
 import pytest
 
@@ -27,6 +27,7 @@ from archivey import (
     ArchiveReader,
     ArchiveyError,
     CorruptionError,
+    Diagnostic,
     DiagnosticCode,
     ResourceLimitError,
     UnsupportedFeatureError,
@@ -39,6 +40,7 @@ from archivey.internal.extraction import ExtractionCoordinator
 from archivey.internal.overrides import override
 from archivey.internal.streams.decompressor_stream import StreamChecksumError
 from archivey.types import SourceProgress
+from archivey.writing import create_archive
 
 _BODY = bytes(range(256)) * 512  # 128 KiB: reading it takes source reads of its own
 
@@ -75,7 +77,7 @@ class _ArmedStop:
 
     def __init__(self) -> None:
         self.armed = False
-        self.stop = _CallerStop("caller stop")
+        self.stop: Exception = _CallerStop("caller stop")
 
     def __call__(self, progress: SourceProgress) -> None:
         if self.armed:
@@ -1121,3 +1123,56 @@ def test_a_group_with_no_carrier_is_raised_as_it_is() -> None:
     with pytest.raises(ExceptionGroup) as raised:
         call()
     assert raised.value is group
+
+
+# --- the writer ---------------------------------------------------------------------
+
+
+def _unsafe_and_plain() -> bytes:
+    data = io.BytesIO()
+    with zipfile.ZipFile(data, "w") as archive:
+        archive.writestr("../up.txt", b"up")
+        archive.writestr("a.bin", _BODY)
+    return data.getvalue()
+
+
+@pytest.mark.parametrize("on_problem", ["stop", "continue"])
+def test_a_writers_diagnostic_stop_reaches_the_caller_as_itself(
+    on_problem: Literal["stop", "continue"],
+) -> None:
+    stop = _CallerStop("caller stop")
+
+    def on_diagnostic(diagnostic: Diagnostic) -> None:
+        raise stop
+
+    with (
+        open_archive(io.BytesIO(_unsafe_and_plain())) as reader,
+        create_archive(io.BytesIO(), "zip", on_diagnostic=on_diagnostic) as writer,
+    ):
+        with pytest.raises(_CallerStop) as caught:
+            writer.add_members(reader, on_problem=on_problem)
+        assert caught.value is stop
+        writer.abort()
+
+
+@pytest.mark.parametrize("error", [_CallerStop, OSError])
+def test_a_source_read_stop_ends_add_members_that_goes_on(
+    error: type[Exception],
+) -> None:
+    """``on_problem="continue"`` leaves out a member that cannot be read. The caller's
+    own stop says nothing about the member, so it ends the call."""
+    on_source_read = _ArmedStop()
+    on_source_read.stop = stop = error("caller stop")
+    with (
+        open_archive(
+            io.BytesIO(_zip()), on_source_read=on_source_read, source_read_step=0
+        ) as reader,
+        create_archive(io.BytesIO(), "zip") as writer,
+    ):
+        reader.members()
+        on_source_read.armed = True
+        with pytest.raises(error) as caught:
+            writer.add_members(reader, on_problem="continue")
+        assert caught.value is stop
+        assert writer.diagnostics.total_count == 0
+        writer.abort()

@@ -12,8 +12,9 @@ import io
 from collections.abc import Callable
 from typing import BinaryIO
 
-from archivey.exceptions import CorruptionError
+from archivey.exceptions import ArchiveyUsageError, CorruptionError
 from archivey.internal.overrides import override
+from archivey.internal.streams.callers_source import from_source_read
 from archivey.internal.streams.read_hints import read_span_hint
 from archivey.internal.streams.streamtools import (
     ReadOnlyIOStream,
@@ -112,21 +113,44 @@ class BlockStream(ReadOnlyIOStream):
         remaining = self._size - self._pos
         if remaining <= 0 or n == 0:
             return b""
-        if n < 0 or n > remaining:
+        # The position moves once every block is in, so an error leaves the read where
+        # it started. A sized read returns the blocks before a damaged one, and the next
+        # read decodes that one again and raises: a reader in chunks gets the same bytes
+        # whatever its chunk size. Only a verdict on a block's data waits like that. An
+        # error that says nothing about the data is raised at once: a failed read of the
+        # source, a ``MemoryError``, a source with nothing ready (``BlockingIOError``)
+        # or a usage error.
+        whole = n < 0
+        if whole or n > remaining:
             n = remaining
-        # The position moves once every block is in: a block that fails to decode
-        # leaves the read where it started, so a retry returns the blocks before it.
-        pos = self._pos
+        start = pos = self._pos
         chunks: list[bytes] = []
         while n:
             index, within = divmod(pos, self._block_size)
-            block = self._block_at(index)
+            try:
+                block = self._block_at(index)
+            except Exception as exc:
+                if (
+                    whole
+                    or not chunks
+                    or isinstance(
+                        exc, (BlockingIOError, MemoryError, ArchiveyUsageError)
+                    )
+                    or from_source_read(exc)
+                ):
+                    raise
+                break
             chunk = block[within : within + n]
             chunks.append(chunk)
             pos += len(chunk)
             n -= len(chunk)
-        self._pos = pos
-        return chunks[0] if len(chunks) == 1 else b"".join(chunks)
+        try:
+            self._pos = pos
+            return chunks[0] if len(chunks) == 1 else b"".join(chunks)
+        except BaseException:
+            # An interrupt (Ctrl-C) before the bytes are returned: they are not read.
+            self._pos = start
+            raise
 
     def nearest_resume_offset(self, target: int) -> int:
         """The start of the block ``target`` is in: each block decodes on its own, so
