@@ -100,6 +100,9 @@ class _Entry:
 
 class ZipWriteBackend(WriteBackend):
     unknown_size = True
+    # Python's ``zipfile`` cannot extract an archive that has one, and Info-ZIP unpacks
+    # it as a file named ``_``.
+    root_entry = False
 
     def __init__(
         self,

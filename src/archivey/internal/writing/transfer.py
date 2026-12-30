@@ -144,6 +144,13 @@ class Transfer:
         """Write ``member``, which is what :meth:`choose` made of ``source``. ``data``
         is ``None`` when it cannot be read here."""
         backend = self._writer.backend
+        if (
+            member.type is MemberType.DIRECTORY
+            and not backend.root_entry
+            and set(member.name.split("/")) <= {"", "."}
+        ):
+            # Not reported: every ``tar cf x.tar .`` has one, and it holds nothing.
+            return
         if member.type is MemberType.OTHER:
             # No choice of the caller's helps: the format has no place for it.
             refusal = backend.refusal(member)

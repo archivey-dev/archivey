@@ -1082,3 +1082,36 @@ def test_a_wrong_name_for_a_path_is_a_usage_error(fmt: str, tree: Path) -> None:
         archive.add_path(tree / "a.txt", name="x/")
     archive.add_path(tree, name="x/")
     archive.close()
+
+
+@pytest.mark.parametrize("root", ["./", ".", "/"])
+def test_the_root_entry_of_a_tar_is_not_put_in_a_zip(root: str, tmp_path: Path) -> None:
+    """``tar cf x.tar .`` stores one. ``zipfile`` cannot extract a ZIP that has it."""
+    source = io.BytesIO()
+    with tarfile.open(fileobj=source, mode="w") as tar:
+        for name in (root, "./sub/"):
+            folder = tarfile.TarInfo(name)
+            folder.type, folder.mode = tarfile.DIRTYPE, 0o700
+            tar.addfile(folder)
+        tar.addfile(tarfile.TarInfo("./sub/a"), io.BytesIO())
+    with archivey.open_archive(io.BytesIO(source.getvalue())) as reader:
+        data, written = _build("zip", lambda a: a.add_members(reader))
+    assert not written.diagnostics.retained
+    with zipfile.ZipFile(io.BytesIO(data)) as archive:
+        assert archive.namelist() == ["sub/", "sub/a"]
+        archive.extractall(tmp_path)
+    assert (tmp_path / "sub/a").is_file()
+
+
+def test_a_filter_that_names_a_folder_as_the_root_adds_nothing_to_a_zip(
+    tree: Path,
+) -> None:
+    def to_root(member: ArchiveMember) -> ArchiveMember | None:
+        return member.replace(name=".") if member.is_dir else None
+
+    with archivey.open_archive(tree) as reader:
+        data, _ = _build("zip", lambda a: a.add_members(reader, filter=to_root))
+        assert _read(data) == {}
+        data, _ = _build("tar", lambda a: a.add_members(reader, filter=to_root))
+    with tarfile.open(fileobj=io.BytesIO(data)) as tar:
+        assert set(tar.getnames()) == {"."}
