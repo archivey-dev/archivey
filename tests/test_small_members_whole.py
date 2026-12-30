@@ -1083,6 +1083,24 @@ def test_a_stream_another_thread_turned_ordinary_is_read_once(
             assert stream.verified is member.verified
 
 
+@pytest.mark.parametrize("fmt", ["tar", "tar.gz"])
+def test_a_pass_builds_the_light_stream_only_where_the_step_can_run(fmt: str) -> None:
+    """A compressed TAR reads no member in one step: a light stream there would be
+    built only to be replaced by the ordinary one, for every file."""
+    raw = io.BytesIO()
+    with tarfile.open(fileobj=raw, mode="w:gz" if fmt == "tar.gz" else "w") as tar:
+        info = tarfile.TarInfo("small.txt")
+        info.size = 5
+        tar.addfile(info, io.BytesIO(b"hello"))
+    raw.seek(0)
+    light = fmt == "tar"
+    with open_archive(raw) as ar:
+        for _, stream in ar.stream_members():
+            assert stream is not None
+            assert type(stream) is (SmallMemberStream if light else ArchiveStreamImpl)
+            assert stream.read() == b"hello"
+
+
 def test_every_attribute_of_the_ordinary_stream_makes_it_ordinary() -> None:
     """What ``ArchiveStreamImpl`` sets on a new stream is either set on the small one
     or listed in ``_ORDINARY_STATE``: a class default it reads instead would be wrong."""
