@@ -7,12 +7,13 @@ writer usable. One that fails later ends it for good, whatever the caller catche
 
 from __future__ import annotations
 
+import contextlib
+import functools
 import itertools
 import os
-import threading
 import warnings
 from datetime import UTC, datetime
-from typing import TYPE_CHECKING, cast
+from typing import TYPE_CHECKING, Concatenate, ParamSpec, cast
 
 from archivey.exceptions import (
     ArchiveyUsageError,
@@ -27,7 +28,6 @@ from archivey.types import MemberType
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Iterator
-    from types import TracebackType
     from typing import BinaryIO
 
     from typing_extensions import Buffer
@@ -37,6 +37,7 @@ if TYPE_CHECKING:
     from archivey.types import ArchiveMember, CompressionAlgorithm
 
 CHUNK = 1 << 20
+_P = ParamSpec("_P")
 
 
 def bytes_chunks(data: object, *, call: str) -> tuple[int, Iterator[bytes]]:
@@ -100,6 +101,41 @@ def reproducible_time() -> datetime:
         ) from None
 
 
+def _one_at_a_time(
+    method: Callable[Concatenate[MemberWriter, _P], None],
+) -> Callable[Concatenate[MemberWriter, _P], None]:
+    """Refuse a call of ``method`` while another one marked so runs on the same writer.
+
+    A refusal and not a wait: a second call can come from the member's own stream or
+    from a diagnostic callback, where waiting would never end.
+
+    An interrupt (Ctrl-C) never leaves the writer taken, which would make ``abort``
+    refuse to clean up. CPython raises one as a call returns or as a Python function
+    starts. The place is taken by one call inside the ``try``, and the ``finally`` gives
+    it back with no call at all, so a ``threading.Lock`` or a ``with`` won't do.
+    """
+
+    @functools.wraps(method)
+    def call(self: MemberWriter, *args: _P.args, **kwargs: _P.kwargs) -> None:
+        claim = object()
+        try:
+            if self._claims.setdefault("call", claim) is not claim:
+                raise ArchiveyUsageError(
+                    "This ArchiveWriter is busy with another call. Add members one at "
+                    "a time, and not from inside a stream or callback the writer is "
+                    "using."
+                )
+            method(self, *args, **kwargs)
+        finally:
+            try:
+                if self._claims["call"] is claim:
+                    del self._claims["call"]
+            except KeyError:
+                pass  # Never taken, or taken by a call that has ended since.
+
+    return call
+
+
 class MemberWriter:
     """Runs members through a :class:`WriteBackend`, one at a time."""
 
@@ -121,30 +157,14 @@ class MemberWriter:
         self._report_name = report_name
         #: By the bytes a name is stored as: two strings can give the same.
         self._types: dict[bytes, MemberType] = {}
-        self._lock = threading.Lock()
+        #: Holds "call" while a call runs (:func:`_one_at_a_time`).
+        self._claims: dict[str, object] = {}
         #: ``output.taken`` after the last whole member.
         self._boundary = 0
         self._failure: BaseException | None = None
         self._state = "open"
 
     # -- the state every call checks ---------------------------------------------------
-
-    def __enter__(self) -> None:
-        # Not a wait: a second call can come from the member's own stream or from a
-        # diagnostic callback, where waiting would never end.
-        if not self._lock.acquire(blocking=False):
-            raise ArchiveyUsageError(
-                "This ArchiveWriter is busy with another call. Add members one at a "
-                "time, and not from inside a stream or callback the writer is using."
-            )
-
-    def __exit__(
-        self,
-        exc_type: type[BaseException] | None,
-        exc: BaseException | None,
-        tb: TracebackType | None,
-    ) -> None:
-        self._lock.release()
 
     def check_open(self) -> None:
         if self._failure is not None:
@@ -157,21 +177,23 @@ class MemberWriter:
 
     def _fail(self, exc: BaseException) -> None:
         self._failure = exc
-        self._state = "failed"
         self._abandon()
+        self._state = "failed"
 
     def _abandon(self) -> None:
+        """Give the output up. The state is changed only after this, so that ``abort``
+        or ``__del__`` does it again when an interrupt cuts it short."""
         try:
-            between = self.output.taken == self._boundary
-            if between and not self.output.destination.vanishes:
-                self.backend.poison()
-        except (OSError, ValueError):
-            pass  # The destination is what failed: nothing more can be written to it.
+            with contextlib.suppress(Exception):  # Likely the destination's failure.
+                between = self.output.taken == self._boundary
+                if between and not self.output.destination.vanishes:
+                    self.backend.poison()
         finally:
             self.output.abandon()
 
     # -- members -----------------------------------------------------------------------
 
+    @_one_at_a_time
     def add(
         self,
         member: ArchiveMember,
@@ -187,64 +209,63 @@ class MemberWriter:
     ) -> None:
         """Write one member. ``size`` is ``None`` when it is not known. A member of up
         to ``read_ahead`` bytes is read whole before any of it is written."""
-        with self:
-            self.check_open()
-            key = _key(member.name)
-            if not names_from_archive and key in self._types:
-                raise _UsageValueError(
-                    f"{call} got the name {quoted(member.name)} a second time."
-                )
-            refusal = _nul_refusal(member) or self.backend.refusal(member)
-            if refusal is not None:
-                raise UnsupportedFeatureError(
-                    f"Cannot write {quoted(member.name)}: {refusal}.",
-                    member_name=member.name,
-                )
-            if (
-                member.type is MemberType.HARDLINK
-                and self._types.get(_key(member.link_target or "", what="link target"))
-                # An earlier hard link is one more name of a file.
-                not in (MemberType.FILE, MemberType.HARDLINK)
-            ):
-                text = (
-                    f"The hard link {quoted(member.name)} must point at a file added "
-                    f"before it, and {quoted(member.link_target or '')} is not one."
-                )
-                if names_from_archive:  # A defect of the source, not of the call.
-                    raise UnsupportedFeatureError(text, member_name=member.name)
-                raise _UsageValueError(text)
-            if self._time is not None:
-                member = _reproducible(member, self._time)
-            # At least one piece is read before the header is written, so that a source
-            # that cannot be read at all costs only its own member.
-            first, ended = _read_ahead(chunks, read_ahead)
-            if size is not None:
-                got = sum(map(len, first))
-                _check_size(member.name, got, size, size_error)
-                if ended and got < size:
-                    raise _short(member.name, got, size, size_error)
-            chunks = itertools.chain(first, chunks)
-            if names_from_archive:
-                unsafe = unsafe_on_windows(member.name)
-                earlier = self._types.get(key)
-                if earlier is MemberType.DIRECTORY and member.type is earlier:
-                    earlier = None  # Every reader makes one folder of the two.
-                if unsafe is not None or earlier is not None:
-                    self._report_name(member, unsafe, earlier)
-            dropped = self.backend.dropped(member)
-            if dropped:
-                self._report_dropped(member, dropped)
-            begun = False
-            try:
-                self.backend.begin(member, size, compression=compression, level=level)
-                begun = True
-                self._write_data(member, chunks, size, size_error)
-            except BaseException as exc:
-                if begun or self.output.taken != self._boundary:
-                    self._fail(exc)
-                raise
-            self._boundary = self.output.taken
-            self._types[key] = member.type
+        self.check_open()
+        key = _key(member.name)
+        if not names_from_archive and key in self._types:
+            raise _UsageValueError(
+                f"{call} got the name {quoted(member.name)} a second time."
+            )
+        refusal = _nul_refusal(member) or self.backend.refusal(member)
+        if refusal is not None:
+            raise UnsupportedFeatureError(
+                f"Cannot write {quoted(member.name)}: {refusal}.",
+                member_name=member.name,
+            )
+        if (
+            member.type is MemberType.HARDLINK
+            and self._types.get(_key(member.link_target or "", what="link target"))
+            # An earlier hard link is one more name of a file.
+            not in (MemberType.FILE, MemberType.HARDLINK)
+        ):
+            text = (
+                f"The hard link {quoted(member.name)} must point at a file added "
+                f"before it, and {quoted(member.link_target or '')} is not one."
+            )
+            if names_from_archive:  # A defect of the source, not of the call.
+                raise UnsupportedFeatureError(text, member_name=member.name)
+            raise _UsageValueError(text)
+        if self._time is not None:
+            member = _reproducible(member, self._time)
+        # At least one piece is read before the header is written, so that a source
+        # that cannot be read at all costs only its own member.
+        first, ended = _read_ahead(chunks, read_ahead)
+        if size is not None:
+            got = sum(map(len, first))
+            _check_size(member.name, got, size, size_error)
+            if ended and got < size:
+                raise _short(member.name, got, size, size_error)
+        chunks = itertools.chain(first, chunks)
+        if names_from_archive:
+            unsafe = unsafe_on_windows(member.name)
+            earlier = self._types.get(key)
+            if earlier is MemberType.DIRECTORY and member.type is earlier:
+                earlier = None  # Every reader makes one folder of the two.
+            if unsafe is not None or earlier is not None:
+                self._report_name(member, unsafe, earlier)
+        dropped = self.backend.dropped(member)
+        if dropped:
+            self._report_dropped(member, dropped)
+        begun = False
+        try:
+            self.backend.begin(member, size, compression=compression, level=level)
+            begun = True
+            self._write_data(member, chunks, size, size_error)
+        except BaseException as exc:
+            if begun or self.output.taken != self._boundary:
+                self._fail(exc)
+            raise
+        self._boundary = self.output.taken
+        self._types[key] = member.type
 
     def _write_data(
         self,
@@ -274,29 +295,24 @@ class MemberWriter:
 
     # -- the end -----------------------------------------------------------------------
 
+    @_one_at_a_time
     def close(self) -> None:
-        with self:
-            if self._state == "closed":
-                return
-            self.check_open()
-            try:
-                self.backend.finish()
-            except BaseException as exc:
-                self._fail(exc)
-                raise
-            try:
-                self.output.finish()
-            except BaseException as exc:
-                self._failure = exc
-                self._state = "failed"
-                raise
+        if self._state == "closed":
+            return
+        self.check_open()
+        try:
+            self.backend.finish()
+            self.output.finish()
             self._state = "closed"
+        except BaseException as exc:
+            self._fail(exc)
+            raise
 
+    @_one_at_a_time
     def abort(self) -> None:
-        with self:
-            if self._state == "open":
-                self._state = "closed"
-                self._abandon()
+        if self._state == "open":
+            self._abandon()
+            self._state = "closed"
 
     @property
     def is_open(self) -> bool:
