@@ -1284,3 +1284,23 @@ class UdifSource(RangeSource):
                 f"offset {offset}"
             )
         return data
+
+
+def check_volume_fits(
+    source: ReaderSource, what: str, blocks: int, block_size: int
+) -> None:
+    """Refuse a volume that declares more bytes than ``source``, its partition, holds.
+    On a raw disk with no partition map the partition is the file, so the file is cut
+    short."""
+    size = source.size or 0
+    if blocks * block_size <= size:
+        return
+    declared = f"the {what} declares {blocks} blocks of {block_size} bytes"
+    if (
+        isinstance(source, UdifSource)
+        and source.image.koly is None
+        and source.start == 0
+        and source.length == source.image.disk_size
+    ):
+        raise TruncatedError(f"{declared}, but the disk image ends at byte {size}")
+    raise CorruptionError(f"{declared}, more than its {size}-byte partition")

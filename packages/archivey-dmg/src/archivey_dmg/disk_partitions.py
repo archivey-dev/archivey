@@ -149,14 +149,19 @@ class _GptRefused(Exception):
         self.no_signature = no_signature
 
 
-def _gpt_copy(image: UdifImage, header_sector: int) -> list[Candidate]:
+class _GptCopy(NamedTuple):
+    partitions: list[Candidate]
+    other_sector: int  # where its header says the other copy is
+
+
+def _gpt_copy(image: UdifImage, header_sector: int) -> _GptCopy:
     """The partitions of the GPT whose header is at ``header_sector``, or
     :class:`_GptRefused` saying why that copy cannot be used."""
     sectors = image.sector_count
     raw = image.read(header_sector * SECTOR, SECTOR)
     if len(raw) < _GPT_HEADER.size or raw[:8] != _GPT_SIGNATURE:
         raise _GptRefused("no GPT header signature", no_signature=True)
-    (_, _, header_size, header_crc, _, my_lba, _, first_usable, last_usable, _,
+    (_, _, header_size, header_crc, _, my_lba, other_lba, first_usable, last_usable, _,
      entries_lba, entry_count, entry_size, entries_crc) = _GPT_HEADER.unpack_from(raw)  # fmt: skip
     if not _GPT_HEADER.size <= header_size <= SECTOR:
         raise _GptRefused(f"its header size is {header_size}")
@@ -220,7 +225,7 @@ def _gpt_copy(image: UdifImage, header_sector: int) -> list[Candidate]:
             raise _GptRefused(
                 f"entries {quoted(a.label)} and {quoted(b.label)} overlap"
             )
-    return [candidate for _, _, candidate in found]
+    return _GptCopy([candidate for _, _, candidate in found], other_lba)
 
 
 def _gpt(
@@ -229,15 +234,26 @@ def _gpt(
     """The GPT's partitions (primary, else backup), or ``None`` when there is no GPT
     or neither copy can be used (added to ``unusable``)."""
     try:
-        return _gpt_copy(image, 1)
+        primary_copy = _gpt_copy(image, 1)
     except _GptRefused as primary:
         if primary.no_signature:
             backup_sector = image.sector_count - 1
             if image.read(backup_sector * SECTOR, 8) != _GPT_SIGNATURE:
                 return None
         first_error = primary
+    else:
+        if image.koly is None and primary_copy.other_sector >= image.sector_count:
+            report(
+                "gpt_backup",
+                f"The image's GPT says its backup is at sector "
+                f"{primary_copy.other_sector}, past the end of the "
+                f"{image.sector_count}-sector disk image, which may be cut short. The "
+                "partitions are whole.",
+                SECTOR,
+            )
+        return primary_copy.partitions
     try:
-        partitions = _gpt_copy(image, image.sector_count - 1)
+        partitions = _gpt_copy(image, image.sector_count - 1).partitions
     except _GptRefused as backup:
         why = first_error if first_error.oversized else backup
         unusable.append(
@@ -359,17 +375,14 @@ def layout(image: UdifImage, report: Report) -> Layout:
             f"{unusable[0].reason}. The file is a raw disk, so nothing else says "
             "where its partitions are."
         )
+    if apm is not None:
+        instead = "The Apple partition map is read."
+    elif raw_disk:
+        instead = "The disk is read as one volume."
+    else:
+        instead = "The partitions are read from the run tables' sector ranges."
     for reason, offset, _ in unusable:
-        report(
-            "partition_map",
-            f"{reason}. "
-            + (
-                "The disk is read as one volume."
-                if raw_disk
-                else "The partitions are read from the run tables' sector ranges."
-            ),
-            offset,
-        )
+        report("partition_map", f"{reason}. {instead}", offset)
     if apm is not None:
         return Layout("APM", _capped(apm, "partition map entries"), "map")
     tables = [

@@ -624,17 +624,20 @@ a Linux one, is not claimed, since nothing in it would be read.
 
 `UdifImage` serves such a file as one raw run over the whole disk, in a table with no
 checksum. So every rule for volumes holds, and `verify_all()` has no checksum to compare
-with. A partition map that names sectors past the end of the file is `TruncatedError`,
-and any other map that cannot be used is `CorruptionError`, because the one table says
-nothing about partitions. Only when the disk's first sector starts a volume is the map
-reported and the volume read: an old map can stay in the unused first sectors of a
-volume. Non-zero bytes after the last whole sector are reported as
-`ARCHIVE_TRAILING_DATA`. Whole sectors after the end of the volume or the map are part
-of the disk and are not reported, the same as in a UDIF image: a copy of a partition
-often holds old data past its volume. So an uncompressed UDIF image of a volume with
-junk appended, whose `koly` block is no longer last, opens as a raw disk with the right
-members. Its property list has any length, so the file seldom ends at a whole sector,
-and then the report above is made. When it does end at one, nothing is reported.
+with. A file cut short is `TruncatedError`: a partition map whose usable sectors or
+entries lie past the end of the file, or, with no map, a volume that declares more
+blocks than the file holds. When only a GPT's backup is cut off, the partitions are
+whole, so that is reported and they are read. Any other map that cannot be used is
+`CorruptionError`, because the one table says nothing about partitions. Only when the
+disk's first sector starts a volume is the map reported and the volume read: an old map
+can stay in the unused first sectors of a volume. Non-zero bytes after the last whole
+sector are reported as `ARCHIVE_TRAILING_DATA`. Whole sectors after the end of the
+volume or the map are part of the disk and are not reported, the same as in a UDIF
+image: a copy of a partition often holds old data past its volume. So an uncompressed
+UDIF image of a volume with junk appended, whose `koly` block is no longer last, opens
+as a raw disk with the right members. Its property list has any length, so the file
+seldom ends at a whole sector, and then the report above is made. When it does end at
+one, nothing is reported.
 
 ## 4. Threat surface
 

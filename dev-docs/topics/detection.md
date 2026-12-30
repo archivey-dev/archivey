@@ -304,10 +304,10 @@ magic.
 A hit is `PROBABLE` / `content_probe`, and it is its own corroboration (DR-7): a later
 read failure is not stamped `format_unconfirmed`, as a probe-only choice would be. A name
 that disagrees (a v7 tar named `.zip`) still raises `FORMAT_EXTENSION_CONFLICT`, and the
-error is still not stamped. With
-`max_prefix_bytes` under 512 the step cannot see a whole block, and `unavailable_tiers`
-records `header_check` (§4.1). It runs on every source, named or not, unlike the
-probes (§2.6):
+error is still not stamped. With `max_prefix_bytes` under 4096 the step cannot see all
+that its checks read (a TAR header is 512 bytes, and a Mac's partition map is in the
+first 4 KiB), and `unavailable_tiers` records `header_check` (§4.1). It runs on every
+source, named or not, unlike the probes (§2.6):
 - **The check is not a decoder.** It is arithmetic over the window already peeked, so it
   reads and decodes nothing.
 - **Arbitrary bytes do not pass it.** The checksum must equal the block's byte sum, and

@@ -514,6 +514,36 @@ def test_a_raw_volume_over_an_old_map_is_read() -> None:
         assert _codes(reader) == [DiagnosticCode.ARCHIVE_STRUCTURE_INCONSISTENT]
 
 
+@pytest.mark.parametrize("filesystem", ["hfs", "apfs"])
+def test_a_raw_volume_cut_short_is_truncated(filesystem: str) -> None:
+    if filesystem == "hfs":
+        volume = _hfs_volume()
+    else:
+        volume = a.write_apfs([a.Node("a.txt", data=b"hi")]).container
+    with (
+        pytest.raises(TruncatedError, match="the disk image ends at byte"),
+        _open(volume[: len(volume) * 2 // 3], format="dmg") as reader,
+    ):
+        reader.members()
+
+
+def test_a_raw_disk_that_lost_its_backup_gpt_is_read_with_a_report() -> None:
+    disk = _joined(d.write_gpt([d.Partition(_hfs_volume())]))
+    for sectors in (1, 33):
+        with _open(disk[: -sectors * d.SECTOR]) as reader:
+            assert reader.read("a.txt") == b"hi"
+            (found,) = reader.diagnostics.retained
+            assert found.context.structure == "gpt_backup"
+
+
+def test_a_raw_disk_read_by_its_apple_map_says_so() -> None:
+    disk = _joined(d.write_apm([d.Partition(_hfs_volume())]))
+    with _open(disk[: -d.SECTOR] + b"EFI PART".ljust(d.SECTOR, b"\0")) as reader:
+        assert reader.read("a.txt") == b"hi"
+        (found,) = reader.diagnostics.retained
+        assert found.message.endswith("The Apple partition map is read.")
+
+
 def _trailing(image: bytes) -> list[int]:
     """Where each report of trailing data found its first non-zero byte."""
     with _open(image) as reader:
