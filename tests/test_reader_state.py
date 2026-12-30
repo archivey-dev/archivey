@@ -26,6 +26,7 @@ from typing import BinaryIO
 import pytest
 
 from archivey import ArchiveMember, open_archive
+from archivey.config import AcceleratorMode, ArchiveyConfig
 from archivey.exceptions import (
     ArchiveyUsageError,
     CorruptionError,
@@ -40,6 +41,7 @@ from archivey.internal.reader_state import (
 )
 from archivey.reader import ArchiveReader
 from archivey.types import MemberStreams
+from tests.conftest import requires
 from tests.memory_util import assert_linear
 from tests.test_concurrent_cooperative import (
     _assert_wound_down_once_in_order,
@@ -858,7 +860,7 @@ def _archive_of_files(kind: str) -> bytes:
             for name, data in _FILES.items():
                 sz.writef(io.BytesIO(data), name)
     else:
-        with tarfile.open(fileobj=out, mode="w") as tar:
+        with tarfile.open(fileobj=out, mode="w:gz" if kind == "tar.gz" else "w") as tar:
             for name, data in _FILES.items():
                 info = tarfile.TarInfo(name)
                 info.size = len(data)
@@ -867,11 +869,14 @@ def _archive_of_files(kind: str) -> bytes:
 
 
 def _call_inside_a_stream_read(
-    kind: str, call: Callable[[ArchiveReader, BinaryIO], object]
+    kind: str,
+    call: Callable[[ArchiveReader, BinaryIO], object],
+    already_read: int = 0,
 ) -> object:
-    """What ``call`` gave or raised, run by the first ``on_source_read`` inside a read of
-    ``f1``, with the reader and an open stream of ``f0``. The read
-    runs on a daemon thread, so that a deadlock fails the test."""
+    """What ``call`` gave or raised, run by the first ``on_source_read`` inside a read
+    of ``f1``, with the reader and an open stream of ``f0``, of which the first
+    ``already_read`` bytes were read. The read runs on a daemon thread, so that a
+    deadlock fails the test."""
     armed = False
     inner: list[object] = []
     outer: list[object] = []
@@ -892,6 +897,7 @@ def _call_inside_a_stream_read(
         source_read_step=1,
     ) as reader:
         stream, other = reader.open("f1"), reader.open("f0")
+        head = other.read(already_read)
 
         def read() -> None:
             nonlocal armed
@@ -903,9 +909,7 @@ def _call_inside_a_stream_read(
         thread.join(20)
         assert not thread.is_alive(), "the read waits for its own lock"
         assert outer == [_FILES["f1"]]  # The callback's call changed nothing in it,
-        rest = other.read()  # nor in the other stream.
-        assert _FILES["f0"].endswith(rest)
-        assert len(rest) >= len(_FILES["f0"]) - 10
+        assert head + other.read() == _FILES["f0"]  # nor in the other stream.
     return inner[0]
 
 
@@ -938,20 +942,93 @@ def test_a_callback_inside_a_stream_read_can_look_members_up(kind: str) -> None:
     assert _call_inside_a_stream_read(kind, look_up) == list(_FILES)
 
 
-def test_a_callback_inside_a_stream_read_that_reads_another_stream() -> None:
-    def read_other(_: ArchiveReader, other: BinaryIO) -> object:
-        return other.read(10)
+@pytest.mark.parametrize("kind", ["tar", "tar.gz", "zip", "7z"])
+@pytest.mark.parametrize(
+    "call",
+    [
+        lambda _, other: other.read(10),
+        lambda _, other: other.read(150_000),
+        lambda _, other: other.seek(100),
+    ],
+    ids=["read", "read-past-the-buffer", "seek"],
+)
+def test_a_callback_inside_a_stream_read_cannot_read_another_stream(
+    kind: str, call: Callable[[ArchiveReader, BinaryIO], object]
+) -> None:
+    """The refusal reaches the callback itself, also where the other stream has bytes
+    buffered, and that stream reads on after it."""
+    refused = _call_inside_a_stream_read(kind, call, already_read=5000)
+    assert isinstance(refused, ArchiveyUsageError), refused
 
-    # The streams share one handle, which the read around the callback holds.
-    for kind in ("tar", "7z"):
-        refused = _call_inside_a_stream_read(kind, read_other)
-        assert isinstance(refused, ArchiveyUsageError), (kind, refused)
-    assert _call_inside_a_stream_read("zip", read_other) == _FILES["f0"][:10]
+
+@pytest.mark.parametrize("kind", ["tar", "tar.gz", "zip", "7z"])
+def test_a_callback_inside_open_cannot_read_another_stream(kind: str) -> None:
+    refused: list[Exception] = []
+    armed = False
+
+    def on_source_read(progress: object) -> None:
+        nonlocal armed
+        if armed:
+            armed = False
+            with pytest.raises(ArchiveyUsageError) as caught:
+                other.read(150_000)
+            refused.append(caught.value)
+
+    with open_archive(
+        io.BytesIO(_archive_of_files(kind)),
+        concurrent_operations=True,
+        on_source_read=on_source_read,
+        source_read_step=1,
+    ) as reader:
+        other = reader.open("f0")
+        head = other.read(5000)
+        armed = True
+        assert reader.read("f1") == _FILES["f1"]
+        assert len(refused) == 1
+        assert head + other.read() == _FILES["f0"]
 
 
-@pytest.mark.parametrize("compress", [gzip.compress, lzma.compress])
+@pytest.mark.parametrize("kind", ["tar", "tar.gz", "zip", "7z"])
+def test_a_callback_can_read_an_archive_that_did_not_call_it(kind: str) -> None:
+    """Also one whose pass was started outside the callback."""
+    data = _archive_of_files(kind)
+    done: list[dict[str, bytes]] = []
+    moved_on: list[bytes] = []
+
+    def on_source_read(progress: object) -> None:
+        if done:
+            return
+        done.append({})
+        with open_archive(io.BytesIO(data), concurrent_operations=True) as inner:
+            for member, stream in inner.stream_members():
+                assert stream is not None
+                done[0][member.name] = stream.read()
+            assert inner.read("small") == _FILES["small"]
+            assert inner.open("f1").read() == _FILES["f1"]
+        for _, stream in outside:
+            assert stream is not None
+            moved_on.append(stream.read())
+
+    with open_archive(io.BytesIO(data)) as other:
+        outside = iter(other.stream_members())
+        next(outside)
+        with open_archive(io.BytesIO(data), on_source_read=on_source_read) as reader:
+            assert reader.read("f0") == _FILES["f0"]
+    assert done == [_FILES]
+    assert moved_on == list(_FILES.values())[1:]
+
+
+@pytest.mark.parametrize(
+    ("compress", "accelerator"),
+    [
+        (gzip.compress, AcceleratorMode.OFF),
+        pytest.param(gzip.compress, AcceleratorMode.ON, marks=requires("rapidgzip")),
+        (lzma.compress, AcceleratorMode.OFF),
+    ],
+    ids=["gzip", "rapidgzip", "xz"],
+)
 def test_a_callback_that_reads_a_second_stream_of_the_same_member(
-    compress: Callable[[bytes], bytes],
+    compress: Callable[[bytes], bytes], accelerator: AcceleratorMode
 ) -> None:
     data = random.Random(3).randbytes(300_000)
     armed = False
@@ -968,6 +1045,7 @@ def test_a_callback_that_reads_a_second_stream_of_the_same_member(
 
     with open_archive(
         io.BytesIO(compress(data)),
+        config=ArchiveyConfig(use_rapidgzip=accelerator),
         concurrent_operations=True,
         on_source_read=on_source_read,
         source_read_step=1,

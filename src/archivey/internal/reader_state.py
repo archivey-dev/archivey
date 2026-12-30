@@ -257,6 +257,9 @@ class OperationToken:
     # when a pass comes back from its yield. A suspended pass also does not block
     # ``close()``: the reader closes and the pass is wound down (see ``pass_closer``).
     suspended: bool = field(default=False, repr=False)
+    # How many callbacks the thread was running when the call began, or when the pass
+    # last came back from its yield: a deeper one runs inside this call.
+    callback_depth: int = field(default_factory=callback_depth, repr=False)
     # Winds down a ``stream_members()`` pass: closes the stream the caller may still
     # hold (nothing else closes it, as a pass's streams are not registered), then the
     # format's own member iterator, whose ``finally`` releases pass-scoped resources (a
@@ -587,6 +590,7 @@ class ReaderState:
         stream."""
         with self._lock:
             token.suspended = False
+            token.callback_depth = callback_depth()
             if self.lifecycle is not LifecycleState.OPEN:
                 self._require_admissible_locked(
                     _call_name(token) if token.parent else op
@@ -835,6 +839,45 @@ class ReaderState:
             raise ArchiveyUsageError(
                 "A member stream cannot be closed from a callback that runs inside "
                 "a call on the same reader. To stop the call, close the reader."
+            )
+
+    def in_own_callback(self, depth: int) -> bool:
+        """Whether the callback this thread runs, the ``depth``-th nested one, runs
+        inside a call on this reader or on one of its member streams.
+
+        A call that began at the same depth is not around the callback: it is the
+        library's own work for a call which that callback made."""
+        stack = self.scopes.stack if self.scopes is not None else ()
+        if any(scope.owner is self and scope.callback_depth < depth for scope in stack):
+            return True
+        current = threading.current_thread()
+        with self._lock:
+            return any(
+                token.thread is current
+                and not token.suspended
+                and token.callback_depth < depth
+                for token in (
+                    *self._passes_locked(),
+                    *self._children,
+                    *self._workers,
+                    *self._info_calls,
+                )
+            )
+
+    def refuse_callback_read(self, depth: int) -> None:
+        """Refuse a read, a seek or another data call of a member stream from a
+        callback that runs inside a call on this reader, on this thread.
+
+        Asked before any layer of the stream runs. The locks under them refuse the
+        thread too (``refuse_reentered_read``), but a layer in between takes that
+        refusal for a failure of the source: it holds the error behind the bytes it
+        has, or gives up its decoder for good."""
+        if self.in_own_callback(depth):
+            raise ArchiveyUsageError(
+                "Cannot read a member stream from a callback that runs inside a call "
+                "on the same reader (a read of a member stream, or a call such as "
+                "open()), on this same thread. Callbacks must not read the archive "
+                "that triggered them."
             )
 
     def take_hand_off_lease(self, stream: ArchiveStreamImpl) -> None:
