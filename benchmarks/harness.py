@@ -70,6 +70,7 @@ import dataclasses
 import gzip
 import importlib.util
 import json
+import random
 import shutil
 import statistics
 import sys
@@ -326,6 +327,28 @@ def _op_random_read_all(
         for name in reversed(names):
             reader.read(name)
         return base.bytes_decompressed, base.source_seek_count
+
+
+def _op_shuffled_read_all(
+    path: Path,
+    *,
+    config: ArchiveyConfig | None = None,
+    seekable_members: bool = False,
+) -> tuple[int, int, int]:
+    """List, then read every file in one seeded random order.
+
+    Not the reversed order of ``_op_random_read_all``: how far a seek has to go from the
+    nearest restart point is what these cases time, and it should vary.
+    """
+    with (
+        enable_measurement(),
+        open_archive(path, config=config, seekable_members=seekable_members) as reader,
+    ):
+        base = _as_base(reader)
+        files = [m for m in reader.members() if m.is_file]
+        random.Random(0).shuffle(files)
+        unpacked = sum(len(reader.read(member)) for member in files)
+        return base.bytes_decompressed, base.source_seek_count, unpacked
 
 
 def _timed(fn: Callable[[], Any]) -> tuple[float, Any]:
@@ -1070,6 +1093,33 @@ def run_cases(
                 stdlib_wall_s=std_wall_on,
                 wall_ratio=(wall_on / std_wall_on) if std_wall_on > 0 else None,
                 notes=f"rapidgzip accelerator ON{speedup_note}",
+            )
+        )
+
+    # --- .tar.gz, files read in random order ---
+    # No peer: tarfile decodes from the start again for each step back, which took it
+    # 10 s at the realistic scale against archivey's 0.5 s.
+    for enabled in (False, True):
+        case = f"targz_random_accel_{'on' if enabled else 'off'}"
+        if enabled and not has_accel:
+            results.append(_accel_skipped_case(case, "tar.gz"))
+            continue
+        cfg = _accel_config(enabled=enabled)
+        wall, (bdec, seeks, unpacked) = solo_wall(
+            lambda c=cfg, e=enabled: _op_shuffled_read_all(
+                fixtures.targz_text_path, config=c, seekable_members=e
+            )
+        )
+        results.append(
+            CaseResult(
+                case,
+                "tar.gz",
+                "read_all_random",
+                wall,
+                bdec,
+                seeks,
+                unpacked_bytes=unpacked,
+                notes="listed, then every file read in a seeded random order",
             )
         )
 

@@ -34,6 +34,7 @@ _ACCEL_ON_CASES = (
     "zip_read_all_accel_on",
     "targz_read_all_accel_on",
     "tarbz2_read_all_accel_on",
+    "targz_random_accel_on",
 )
 
 
@@ -239,7 +240,8 @@ def test_structural_baseline_committed() -> None:
         "zip_lzma_read_all",
         "zipcrypto_read_all",
         "zip_read_all_accel_off",
-        # All three accel-ON cases, matching the fail-closed guard's set: a
+        "targz_random_accel_off",
+        # Every accel-ON cases, matching the fail-closed guard's set: a
         # no-rapidgzip regeneration drops them together, so pinning only ZIP left the
         # tar keys protected by coincidence rather than by the assertion.
         *_ACCEL_ON_CASES,
