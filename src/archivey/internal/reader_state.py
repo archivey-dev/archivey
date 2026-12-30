@@ -180,14 +180,14 @@ def _retry_after_collecting(
 
 
 class OverlapTripwire:
-    """What a reader opened without ``concurrent_operations`` holds where a concurrent
-    one holds the lock of its shared handle.
+    """What a random-access reader opened without ``concurrent_operations`` holds where
+    a concurrent one holds the lock of its shared handle.
 
     Such a reader needs no lock: the live-stream gate lets one call at a time reach the
-    handle. This holds a shortcut that forgets the gate to that. A second call that
-    enters while one is inside raises the usage error, where it would move the handle
-    between the other's seek and its read, and one of them would return wrong bytes.
-    It never waits.
+    handle. This is for a shortcut in the code that skips the gate: a second call that
+    enters while one is inside raises the usage error. Without it, that call would move
+    the handle between the other's seek and its read, and one of them would return
+    wrong bytes. It never waits.
 
     As with a stream's call claim, an interrupt (Ctrl-C) that lands between the claim
     and the ``with`` that gives it back leaves it taken: later reads are refused.
