@@ -217,6 +217,7 @@ def test_an_interrupt_anywhere_leaves_a_stream_that_readers_refuse(
     write(whole := io.BytesIO())
     assert not _open_pipe_refuses(whole.getvalue())
     cuts: dict[bytes, tuple[str, str, str]] = {}
+    outs: list[tuple[io.BytesIO, tuple[str, str, str]]] = []
     before = sys.getprofile()
     gc.collect()
     gc.disable()
@@ -233,10 +234,17 @@ def test_an_interrupt_anywhere_leaves_a_stream_that_readers_refuse(
                     pass
                 finally:
                     sys.setprofile(before)
+                if interrupt.place is not None:
+                    outs.append((out, interrupt.place))
+                if interrupt.place is None or len(outs) == 100:
+                    # Drops the writers that no ``with`` block had. Not once per round:
+                    # a free-threaded build looks at every object each time.
+                    gc.collect()
+                    for written, place in outs:
+                        cuts.setdefault(written.getvalue(), place)
+                    outs.clear()
                 if interrupt.place is None:
                     break
-                gc.collect(0)  # Drops a writer that the ``with`` block never had.
-                cuts.setdefault(out.getvalue(), interrupt.place)
     finally:
         gc.enable()
     cut = {
