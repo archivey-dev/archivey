@@ -28,6 +28,7 @@ from archivey import (
 )
 from archivey.config import AcceleratorMode, ProcessIsolation
 from archivey.exceptions import ArchiveyUsageError
+from archivey.internal.base_reader import BaseArchiveReader
 from archivey.types import MemberStreams
 from tests.conftest import requires
 
@@ -377,12 +378,14 @@ def test_concurrent_first_touch_materialization_failure_wakes_waiters(
 
 @pytest.mark.concurrent_reader
 def test_close_returns_beside_an_in_flight_open_then_the_open_raises(
-    tmp_path: Path,
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """close() does not wait for an open() running on another thread: it returns, the
     open() raises the closed error at its bind, and teardown runs after it, once."""
     from archivey.internal.reader_state import LifecycleState
 
+    # The ordinary open, not a small file read in one step.
+    monkeypatch.setattr(BaseArchiveReader, "_SMALL_MEMBER_SIZE", -1)
     path = _make_zip(tmp_path / "a.zip", n=4)
     reader = open_archive(path, concurrent_operations=True)
     reader.members()  # publish so open() work is post-materialization
@@ -677,13 +680,17 @@ def test_members_report_if_available_concurrent_on_upfront_index(
 
 
 @pytest.mark.concurrent_reader
-def test_members_report_shares_the_worker_slot_with_open(tmp_path: Path) -> None:
+def test_members_report_shares_the_worker_slot_with_open(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     """Under CONCURRENT, members_report() admits alongside another thread's open().
 
     It takes the same worker slot as members(), so an open() in
     flight on another thread does not block it; an exclusive pass would raise
     ArchiveyUsageError.
     """
+    # The ordinary open, not a small file read in one step.
+    monkeypatch.setattr(BaseArchiveReader, "_SMALL_MEMBER_SIZE", -1)
     path = _make_zip(tmp_path / "a.zip", n=4)
     with open_archive(path, concurrent_operations=True) as reader:
         expected = [m.name for m in reader.members()]
