@@ -21,7 +21,7 @@ on:
         required: false
         default: "10"
       main_step_iterations:
-        description: "Runs of the whole main CI test step (about 7 min each)"
+        description: "Runs of the whole main CI test step (about 14 min each)"
         required: false
         default: "3"
 
@@ -33,7 +33,8 @@ jobs:
   rapidgzip-stress:
     name: ${{ matrix.os }} / py${{ matrix.python-version }} / rapidgzip resume stress
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 120
+    # A run takes 100 to 120 min, and about 150 on a slow runner.
+    timeout-minutes: 180
     strategy:
       fail-fast: false
       matrix:
