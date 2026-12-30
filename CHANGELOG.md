@@ -160,6 +160,8 @@ Any release may change these.
   with an `Applications` shortcut are no longer reported as damaged or ambiguous.
 - After a Ctrl-C during a read, reading on from the same stream no longer skips bytes or
   misses a failed checksum.
+- `salvage=True` no longer gives back the wrong part of a large file in a `.tar.gz` that
+  is both damaged and cut short.
 - Many other bugs.
 
 ### Performance
@@ -169,7 +171,7 @@ of 400 files from 26 bytes to 2.4 MiB: reading a ZIP takes half the time, listin
 third less and extracting one 23% less. Reading a TAR takes 15% less. Reading a
 `.tar.gz` without the `seekable` extra takes 6 to 10% more, because archivey now keeps a
 restart point at the start of a file. In return, reading its files in random order after
-a listing takes less than half the time (0.5 s instead of 1.1 s for all 400). Most other
+a listing takes less than half the time. Most other
 cases moved by 3% or less. archivey takes 1.1 to 3.0 times as long as the standard
 library or reference reader to read, and 1.5 to 10.2 times as long to list.
 [`benchmarks/RESULTS.md`](benchmarks/RESULTS.md) has the full table. Outside those
@@ -183,8 +185,7 @@ cases:
 - Files of a makeself installer written with `--base64` or `--ssl-encrypt` open out of
   order about four times faster.
 - Encrypted RAR archives in the older format (RAR 2.9 to 4) open about 0.04 s faster for
-  each password tried, and over a second faster in the few programs that met a rare slow
-  case.
+  each password tried.
 - Listing an old CD image from a URL, when its folders are spread over the disc, needs
   far fewer requests: 53 instead of 1,299 for one CD from 1997.
 - `salvage=True` searches a damaged RAR for its next file about twice as fast.
