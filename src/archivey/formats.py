@@ -531,9 +531,10 @@ class MemberSpan(NamedTuple):
     """As :attr:`MemberData.checked`: ``data`` checks its bytes itself and raises when
     they do not match once read to the end, with an error :attr:`MemberData.checked`
     takes as a failed check (``StreamChecksumError``, or an ``EncryptionError`` with
-    one as its cause). That error is the member's alone: the walk goes on to the next
-    member, so raise it only once the library is past this member's data. Only with
-    ``data``: archivey refuses it on a span of stored bytes."""
+    one as its cause). An error that ``translate_exception()`` turns into one of these
+    counts too. That error is the member's alone: the walk goes on to the next member,
+    so raise it only once the library is past this member's data. Only with ``data``:
+    archivey refuses it on a span of stored bytes."""
 
     unlocked: PasswordConfirmVerdict | None = None
     """As :attr:`MemberRecord.unlocked`, for a member whose data the walk unlocked."""
