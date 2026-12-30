@@ -347,14 +347,18 @@ def layout(image: UdifImage, report: Report) -> Layout:
         return Layout("GPT", _capped(gpt, "GPT entries"), "map")
     apm = _apm(image, unusable)
     raw_disk = image.koly is None
-    if raw_disk and apm is None and unusable:
-        # A volume written over an old disk can leave the disk's map in its unused
-        # first sectors, so a filesystem at the start is read.
-        if probe(image, whole_disk(image)) is None:
-            raise unusable[0].error(
-                f"{unusable[0].reason}. The file is a raw disk, so nothing else says "
-                "where its partitions are."
-            )
+    # A volume written over an old disk can leave the disk's map in its unused first
+    # sectors, so a filesystem at the start is read.
+    if (
+        raw_disk
+        and apm is None
+        and unusable
+        and probe(image, whole_disk(image)) is None
+    ):
+        raise unusable[0].error(
+            f"{unusable[0].reason}. The file is a raw disk, so nothing else says "
+            "where its partitions are."
+        )
     for reason, offset, _ in unusable:
         report(
             "partition_map",
