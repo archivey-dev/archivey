@@ -936,7 +936,8 @@ def walk(self, stream: ForwardStream) -> Iterator[MemberSpan]:
   `MemberSpan(checked=True)`, as for `MemberData.checked`. The failed check then belongs
   to that member, and the walk goes on to the next one. So raise `StreamChecksumError`, or an
   `EncryptionError` with one as its cause, only once your library is past the member's
-  data. Any other error ends the walk.
+  data. An error that `translate_exception()` turns into one of these counts too. Any other
+  error ends the walk.
 - **Random access.** A member's decoded data exists only while the walk is at it. In a
   pass (`stream_members()`, `extract_all()`), archivey reads it right then, so the
   archive is decoded once. `open()` or `read()` of a member afterwards walks the archive

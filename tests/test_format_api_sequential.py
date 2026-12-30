@@ -3052,6 +3052,76 @@ def test_a_member_that_fails_its_own_check_leaves_the_others_readable(
         assert report.structure_error is None
 
 
+class _LibraryCheckError(Exception):
+    """What a wrapped library raises, for the plugin to translate."""
+
+
+def test_a_failed_check_that_the_plugin_translates_leaves_the_others_readable() -> None:
+    class Data(_FailingData):
+        error = _LibraryCheckError
+
+    class Reader(_FailingCheckReader):
+        failing = Data
+
+        def translate_exception(self, exc: Exception) -> archivey.ArchiveyError | None:
+            if isinstance(exc, _LibraryCheckError):
+                return StreamChecksumError(str(exc))
+            return None
+
+    data = build_decoded([])
+    with registration_scope():
+        fmt = _variant(Reader, ContainerFormat("toys-decoded"))
+        with open_archive(io.BytesIO(data), format=fmt) as reader:
+            assert [m.name for m in reader.members()] == ["first", "damaged", "last"]
+            for name in ("last", "first"):
+                assert reader.read(name) == Reader.data[name]
+            with pytest.raises(StreamChecksumError):
+                reader.read("damaged")
+        with open_archive(io.BytesIO(data), format=fmt) as reader:
+            seen = [member.name for member, _ in reader.stream_members()]
+        assert seen == ["first", "damaged", "last"]
+
+
+@pytest.mark.parametrize(
+    ("error", "reason"),
+    [
+        (StreamChecksumError, "target_data_damaged"),
+        (EncryptionError, "password_or_damage"),
+    ],
+)
+def test_a_link_target_that_fails_its_own_check_is_reported(
+    error: type[Exception], reason: str
+) -> None:
+    """As one that fails a digest is, and the walk goes on."""
+
+    class Data(_FailingData):
+        pass
+
+    class Reader(_FailingCheckReader):
+        link_target_in_data = True
+
+        def walk(self, stream: ForwardStream) -> Iterator[MemberSpan]:
+            for span in super().walk(stream):
+                if span.member.name == "damaged":
+                    span.member.type = MemberType.SYMLINK
+                yield span
+
+        failing = Data
+        data: ClassVar = {"first": b"A" * 9, "damaged": b"first", "last": b"C" * 9}
+
+    Data.error = error
+    with registration_scope():
+        fmt = _variant(Reader, ContainerFormat("toys-decoded"))
+        with open_archive(io.BytesIO(build_decoded([])), format=fmt) as reader:
+            members = reader.members()
+            assert [m.name for m in members] == ["first", "damaged", "last"]
+            assert members[1].link_target is None
+            (report,) = reader.diagnostics.retained
+            assert report.code is DiagnosticCode.SYMLINK_TARGET_UNAVAILABLE
+            assert report.context.reason == reason  # ty: ignore[unresolved-attribute]
+            assert reader.read("last") == b"C" * 9
+
+
 @pytest.mark.parametrize("why", ["other-error", "not-declared", "too-long"])
 def test_data_that_fails_another_way_still_ends_the_walk(why: str) -> None:
     """Only a declared check's failure says that the library is past the data."""
