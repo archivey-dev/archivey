@@ -31,7 +31,7 @@ from typing import BinaryIO, cast
 
 import pytest
 
-from archivey import open_archive
+from archivey import open_archive, open_stream
 from archivey.config import ArchiveyConfig, DecoderLimits
 from archivey.diagnostics import DiagnosticCode, DiagnosticPolicy
 from archivey.exceptions import (
@@ -890,6 +890,26 @@ def test_a_second_zlib_stream_is_not_content(steps: Callable[[BinaryIO], None]) 
     off = _outcome(Codec.ZLIB, blob, _OFF, steps)
     assert off[1] is None
     _assert_same(_outcome(Codec.ZLIB, blob, _ON, steps), off)
+
+
+@requires("rapidgzip")
+@pytest.mark.parametrize("back", [0, 1])
+def test_a_seek_to_the_end_lands_at_the_first_zlib_streams_end_under_a_ratio(
+    back: int,
+) -> None:
+    """The ratio check finds the end in bounded steps. The caller gets none of their
+    bytes, so they do not count as read past the first stream."""
+    size = len(_payload())
+    for mode in (_OFF, _ON):
+        config = ArchiveyConfig(use_rapidgzip=mode)
+        with open_stream(
+            io.BytesIO(_two_zlib_streams()), config=config, seekable=True
+        ) as s:
+            assert s.seek(-back, io.SEEK_END) == size - back
+            assert s.read() == _payload()[size - back :]
+            assert s.seek(size - 50) == size - 50
+            assert s.read() == _payload()[-50:]
+            assert DiagnosticCode.ARCHIVE_TRAILING_DATA in s.diagnostics.counts
 
 
 def _seek_to_the_end(s: BinaryIO) -> None:

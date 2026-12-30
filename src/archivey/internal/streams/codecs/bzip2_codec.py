@@ -275,6 +275,10 @@ class _Bzip2EmptyStreamCheck(_EndCheckStream):
         self._armed = True
         # The accelerator is still the decoder, and has not reached the end yet.
         self._end_unchecked = True
+        # Where the trailing data starts, once reported, and the output position of a
+        # seek since then: a read on from there to the end asks the policy again.
+        self._trailing_at: int | None = None
+        self._rewound_to: int | None = None
         self._layout = _Bzip2Layout(single_stream=single_stream)
         # The decoder's compressed position when the layout was last checked.
         self._layout_checked_at: int | None = None
@@ -304,6 +308,12 @@ class _Bzip2EmptyStreamCheck(_EndCheckStream):
         if not self._armed:
             if self._end_unchecked and (not data or size < 0) and self._check_end():
                 data += self._inner.read(size)
+            elif (
+                self._rewound_to is not None
+                and (not data or size < 0)
+                and before + len(data) > self._rewound_to
+            ):
+                self._report_trailing(again=True)
             return data
         self._armed = False
         if data:
@@ -500,10 +510,16 @@ class _Bzip2EmptyStreamCheck(_EndCheckStream):
             takeover.switch_to_stdlib()
             return True
         if self._config.report_trailing_data:
-            report_trailing_data(
-                self._config.collector, "bzip2", self._config.source_origin + offset
-            )
+            self._trailing_at = self._config.source_origin + offset
+            self._report_trailing()
         return False
+
+    def _report_trailing(self, *, again: bool = False) -> None:
+        if self._trailing_at is not None:
+            self._rewound_to = None
+            report_trailing_data(
+                self._config.collector, "bzip2", self._trailing_at, again=again
+            )
 
     def _first_trailing_byte(self, end: int) -> tuple[int, bool] | None:
         """The offset of the first byte from ``end`` that is not part of a run of empty
@@ -572,6 +588,7 @@ class _Bzip2EmptyStreamCheck(_EndCheckStream):
         result = super().seek(offset, whence)
         if result != 0:
             self._armed = False
+        self._rewound_to = None if self._trailing_at is None else result
         if _seek_reached_end(offset, whence, result):
             # The seek reached the decoder's end, which can be short or wrong: settle
             # it before a position is handed out, as a read at the end would.

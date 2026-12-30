@@ -23,7 +23,7 @@ from pathlib import Path
 
 import pytest
 
-from archivey import ArchiveyConfig, DiagnosticPolicy, open_archive
+from archivey import ArchiveyConfig, DiagnosticPolicy, open_archive, open_stream
 from archivey.config import AcceleratorMode, DecoderLimits
 from archivey.diagnostics import DiagnosticCode
 from archivey.exceptions import CorruptionError, DiagnosticRaisedError, TruncatedError
@@ -307,6 +307,38 @@ def test_rereading_after_a_seek_reports_once(tmp_path: Path, suffix: str) -> Non
             assert stream.read() == _PAYLOAD[10:]
             assert stream.seek(0, io.SEEK_END) == len(_PAYLOAD)
         assert len(_reports(reader)) == 1
+
+
+@pytest.mark.parametrize(
+    "size", [12_000, 3_000_000], ids=["one-buffer", "many-buffers"]
+)
+@pytest.mark.parametrize("mode", [AcceleratorMode.OFF, AcceleratorMode.ON])
+@pytest.mark.parametrize("suffix", _params())
+def test_a_strict_policy_stops_every_pass_and_not_only_the_first(
+    suffix: str, mode: AcceleratorMode, size: int
+) -> None:
+    """Recorded once, but judged on each read to the end after a seek. A read that
+    repeats the one it stopped gets the data, as after the first report."""
+    _name, compress, _marks = _CODECS[suffix]
+    data = random.Random(90).randbytes(size)
+    config = _accelerator_config(mode, DiagnosticPolicy.STRICT)
+    blob = compress(data) + _JUNK
+    with open_stream(
+        io.BytesIO(blob), format=_format(suffix), config=config, seekable=True
+    ) as s:
+        for step in (-1, -1, 5000):
+            assert s.seek(0) == 0
+            got = b""
+            with pytest.raises(DiagnosticRaisedError) as raised:
+                while chunk := s.read(step):
+                    got += chunk
+            code = raised.value.diagnostic.code
+            assert code is DiagnosticCode.ARCHIVE_TRAILING_DATA
+            assert s.tell() == len(got)
+            assert got + s.read() == data
+        assert s.seek(0, io.SEEK_END) == size
+        assert s.read() == b""
+        assert s.diagnostics.counts[code] == 1
 
 
 @pytest.mark.parametrize(

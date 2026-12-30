@@ -86,8 +86,9 @@ describes how it is done today and may change.
   and what was rejected.
 - **`readline()` and iteration read in steps of 8 KiB** and keep what comes past the
   line (`_ahead`). `read()`, `tell()` and `seek()` count from the last byte the caller
-  got. A failed check withholds the last step, as for a caller who reads in chunks, and
-  a line from a live pipe waits until its step is full.
+  got. Damage or a failed check withholds the last step, as for a caller who reads in
+  chunks: the steps before it come back as an unfinished line, and the next call raises.
+  A line from a live pipe waits until its step is full.
 - **A `read()` to the end of a member with a declared size loops in capped steps**, and
   does not pass `-1` down. The cap is what stops an over-long member from filling
   memory.
@@ -145,7 +146,9 @@ input.
 - **`recover_partial_data`** turns the extra work off (`OFF`), or extends it to bytes
   that failed a check (`ALL`). A compressed TAR's own stream always recovers, so members
   before the damage read whole at every level. A resource limit, a raised diagnostic and
-  an error from the caller's callback are raised at once at every level.
+  an error from the caller's callback are raised at once at every level. The bytes that
+  a read decoded past the ratio limit are gone, so every read raises the limit again
+  until a seek, also where later input would bring the ratio down again.
 
 ## 3. After an error or an interrupt
 
