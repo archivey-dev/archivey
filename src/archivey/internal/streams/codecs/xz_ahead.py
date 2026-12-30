@@ -39,7 +39,8 @@ if TYPE_CHECKING:
 
 # A block with less input than this decodes faster than a thread takes it over.
 _MIN_PACKED = 8 << 10
-_CALL = 4 << 20
+# Each thread holds this much output twice.
+_CALL = 1 << 18
 
 
 def _decode_block(
@@ -49,11 +50,12 @@ def _decode_block(
     size: int,
     limits: DecoderLimits,
     reserve: Reserve,
-) -> bytes | None:
+) -> bytearray | None:
     """``block``, from its header to its check, when liblzma accepts all of it. Its
     header gives ``size``, and liblzma holds the block to that."""
     decomp = new_capped_decompressor(limits)
-    pieces = []
+    out = bytearray(size)
+    done = 0
     for data in (
         synthetic_stream_header(check),
         block,
@@ -61,18 +63,21 @@ def _decode_block(
     ):
         piece = decomp.decompress(data, _CALL)
         while piece:
-            if not reserve(len(piece)):
+            if done + len(piece) > size or not reserve(len(piece)):
                 return None
-            pieces.append(piece)
+            out[done : done + len(piece)] = piece
+            done += len(piece)
             piece = b"" if decomp.eof else decomp.decompress(b"", _CALL)
-    return b"".join(pieces) if decomp.eof else None
+    return out if decomp.eof and done == size else None
 
 
 class XzBlockFinder:
     """``origin`` is where the source starts in the file. Offsets here are in the file,
     as :class:`~.xz_decoder._XzState` counts, and so are the keys of the jobs."""
 
-    def __init__(self, jobs: BlockJobs, limits: DecoderLimits, origin: int = 0) -> None:
+    def __init__(
+        self, jobs: BlockJobs[bytearray], limits: DecoderLimits, origin: int = 0
+    ) -> None:
         self.jobs = jobs
         self._limits = limits
         self._origin = origin
@@ -126,6 +131,7 @@ class XzBlockFinder:
     def feed(self, data: bytes) -> None:
         held = self._data
         held += data
+        self.jobs.found = len(held)
         fed = self._pos + len(held)
         while self._next is not None and self._next < fed:
             if not self._at_block(self._next, held, self._next - self._pos):
@@ -133,6 +139,7 @@ class XzBlockFinder:
         keep = fed if self._next is None else min(self._next, fed)
         del held[: keep - self._pos]
         self._pos = keep
+        self.jobs.found = len(held)
 
     def end(self) -> None:
         pass  # a stream's last block ends before its index
@@ -163,13 +170,15 @@ class XzBlockFinder:
         if not self._passing:
             if at + whole > len(held):
                 return False
+            with memoryview(held) as view:  # a slice of ``held`` copies it twice
+                block = bytes(view[at : at + whole])
             self.jobs.add(
                 start,
                 start + whole,
                 whole,
                 functools.partial(
                     _decode_block,
-                    bytes(held[at : at + whole]),
+                    block,
                     self._check,
                     size + packed + check_size,
                     unpacked,
@@ -246,6 +255,7 @@ class XzBlocksDecompressor:
         if data:
             self._walker.feed(data)
             self._held += data
+            self._finder.jobs.decoding = len(self._held)
         self._waits = False
         while True:
             if self._ready:
@@ -299,6 +309,7 @@ class XzBlocksDecompressor:
     def _use(self, size: int) -> None:
         del self._held[:size]
         self._pos += size
+        self._finder.jobs.decoding = len(self._held)
 
     def _at_boundary(self) -> bool:
         """Read what starts at ``_boundary``: take the block, or have ``_inner`` ready

@@ -53,7 +53,7 @@ def _decode_block(
 class Bzip2BlockFinder:
     """Offsets here are bits from the start of the source."""
 
-    def __init__(self, jobs: BlockJobs) -> None:
+    def __init__(self, jobs: BlockJobs[bytearray]) -> None:
         self.jobs = jobs
         # The level of the stream being decoded, as its decompressor read it. Inside
         # one stream the finder starts with it.
@@ -102,6 +102,7 @@ class Bzip2BlockFinder:
         if drop > 0:
             del held[:drop]
             self._bit += 8 * drop
+        self.jobs.found = len(held)
 
     def end(self) -> None:
         pass  # a stream's end marker has ended its last block

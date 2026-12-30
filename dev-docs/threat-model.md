@@ -763,7 +763,8 @@ the first short read.
 With `decode_threads` above 1, a pass runs several decoders at once. They are held to
 the cap together ([decoding ahead](topics/decode-ahead.md)). So are the blocks of
 one stream that threads decode, with their input and dictionaries, beside the one block
-its own decoder holds.
+its own decoder holds. The next bzip2 block, which the reader waits for, may pass that,
+but is held to the cap by itself.
 
 **Property.** A codec never allocates a working set larger than
 `DecoderLimits.max_decoder_memory` (2 GiB) because the archive declared one. A decoder

@@ -418,6 +418,9 @@ class _LzipState:
         except Exception:
             self.failed = True
             raise
+        finally:
+            if self._ahead is not None:
+                self._ahead.jobs.decoding = len(self._buf)
 
     def flush(self) -> tuple[bytes, list[tuple[int, int]]]:
         try:
@@ -822,7 +825,7 @@ def LzipDecompressorStream(
     file_index: bool = True,
     source_origin: int = 0,
     owns_inner: bool = False,
-    jobs: BlockJobs | None = None,
+    jobs: BlockJobs[tuple[bytearray, int]] | None = None,
 ) -> DecompressorStream:
     """Seekable lzip decompressor backed by stdlib ``lzma``.
 

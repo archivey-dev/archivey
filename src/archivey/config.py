@@ -1328,13 +1328,15 @@ class ArchiveyConfig:
     read or a seek starts no thread. Where ``use_rapidgzip`` picks rapidgzip for the
     stream, that decodes it instead.
 
-    It holds up to about 128 MiB of decoded data, and for each thread one more decoder
-    and about 2 MiB of compressed data; the threads' LZMA dictionaries together stay
-    within :attr:`DecoderLimits.max_decoder_memory`, with fewer threads if need be.
-    Members left out with ``members=`` are not decoded ahead: a predicate is then asked
-    about every member at the start of ``stream_members()``. In a 7z with links whose
-    targets are not read yet it is asked as each member comes, and a member it leaves
-    out may have been decoded already, as one skipped in the caller's loop may.
+    It holds up to about 128 MiB of decoded data for the members decoded ahead, and as
+    much again for the blocks of a bzip2, xz or lzip stream, with their input. Each
+    thread adds one more decoder and about 2 MiB of compressed data; the threads' LZMA
+    dictionaries together stay within :attr:`DecoderLimits.max_decoder_memory`, with
+    fewer threads if need be. Members left out with ``members=`` are not decoded ahead:
+    a predicate is then asked about every member at the start of ``stream_members()``.
+    In a 7z with links whose targets are not read yet it is asked as each member comes,
+    and a member it leaves out may have been decoded already, as one skipped in the
+    caller's loop may.
 
     It is ignored for other data and for a pipe or another source that cannot seek or
     whose size is unknown, and with

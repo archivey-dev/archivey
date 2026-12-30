@@ -26,11 +26,10 @@ PROPS_BYTE = bytes([0x5D])
 # "uncompressed size unknown" sentinel — relies on the in-stream EOS marker.
 UNKNOWN_SIZE = b"\xff" * 8
 
-# A member with more input than this is not looked for: the finder would hold it whole.
-_MAX_PACKED = 32 << 20
 # A member with less decodes faster than a thread takes it over.
 _MIN_PACKED = 8 << 10
-_CALL = 4 << 20
+# Each thread holds this much output twice.
+_CALL = 1 << 18
 
 
 def passing_header(head: bytes | bytearray) -> bool:
@@ -51,25 +50,24 @@ def alone_header(dictionary: int) -> bytes:
 
 def _decode_member(
     data: bytes, size: int, dictionary: int, reserve: Reserve
-) -> tuple[bytes, int] | None:
+) -> tuple[bytearray, int] | None:
     """The member ``data`` and its CRC-32, when it decodes to ``size`` bytes and ends
     where its trailer starts."""
     decomp = IN_PROCESS.lzma_decompressor(format=lzma.FORMAT_ALONE)
     decomp.decompress(alone_header(dictionary))
-    pieces = []
-    left = size
+    out = bytearray(size)
+    done = 0
     piece = decomp.decompress(data[HEADER_SIZE:-TRAILER_SIZE], _CALL)
     while piece:
-        left -= len(piece)
-        if left < 0 or not reserve(len(piece)):
+        if done + len(piece) > size or not reserve(len(piece)):
             return None
-        pieces.append(piece)
+        out[done : done + len(piece)] = piece
+        done += len(piece)
         if decomp.eof:
             break
         piece = decomp.decompress(b"", _CALL)
-    if left or not decomp.eof or decomp.unused_data:
+    if done < size or not decomp.eof or decomp.unused_data:
         return None
-    out = b"".join(pieces)
     return out, zlib.crc32(out)
 
 
@@ -77,10 +75,12 @@ class LzipMemberFinder:
     """``origin`` is where the source starts in the file. The keys of the jobs are
     offsets in the file, as :class:`~.lzip_decoder._LzipState` counts."""
 
-    def __init__(self, jobs: BlockJobs, origin: int = 0) -> None:
+    def __init__(self, jobs: BlockJobs[tuple[bytearray, int]], origin: int = 0) -> None:
         self.jobs = jobs
         self._origin = origin
-        self._max_packed = min(_MAX_PACKED, jobs.max_bytes // 2)
+        # The finder holds a member until it has all of it. One with more input does
+        # not fit (:meth:`BlockJobs.fits`).
+        self._max_packed = jobs.max_bytes // 4
         self.restart(0)
 
     def restart(self, offset: int) -> None:
@@ -100,6 +100,7 @@ class LzipMemberFinder:
     def feed(self, data: bytes) -> None:
         held = self._data
         held += data
+        self.jobs.found = len(held)
         end = self._pos + len(held)
         while (at := held.find(MAGIC, self._searched - self._pos)) >= 0:
             if at + HEADER_SIZE > len(held):
@@ -116,6 +117,7 @@ class LzipMemberFinder:
         if keep > self._pos:
             del held[: keep - self._pos]
             self._pos = keep
+            self.jobs.found = len(held)
 
     def end(self) -> None:
         self._at_end(self._pos + len(self._data), is_header=False)
@@ -146,7 +148,8 @@ class LzipMemberFinder:
             or not self.jobs.fits(packed, size, dictionary)
         ):
             return
-        data = bytes(self._data[at : at + packed])
+        with memoryview(self._data) as view:  # a slice of ``_data`` copies it twice
+            data = bytes(view[at : at + packed])
         self.jobs.add(
             start,
             end,

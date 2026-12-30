@@ -10,6 +10,7 @@ import functools
 import lzma
 import random
 import struct
+import tracemalloc
 import zlib
 from collections.abc import Callable
 from typing import Any
@@ -347,6 +348,39 @@ def test_a_block_too_large_to_hold_twice_is_decoded_without_threads(
     limits = DecoderLimits(max_decoder_memory=5 << 20)
     assert _outcome(blob, 3, decoder_limits=limits)[:2] == (data, None)
     assert taken == []
+
+
+@pytest.mark.parametrize("ratio", [1, 3])
+@pytest.mark.parametrize("kind", ["lzip", "xz"])
+def test_the_input_held_counts_against_the_bound(
+    kind: str, ratio: int, taken: list[bool]
+) -> None:
+    """decode-ahead.md §3 rule 4: half of the limit is held for the blocks, with every
+    copy of their input. The ordinary decoder's own block, and what each decoder needs,
+    fit in the other half. Counting each input once passed 20 MB here."""
+    size, cap = 900_000, 16 << 20
+    rng = random.Random(4)
+    parts = [
+        rng.randbytes(size // ratio) + bytes(size - size // ratio) for _ in range(24)
+    ]
+    blob = (
+        make_multi_member_lzip(parts, 16)
+        if kind == "lzip"
+        else xz_stream(b"".join(parts), block=size)[0]
+    )
+    limits = DecoderLimits(max_decoder_memory=cap)
+    read = 0
+    with _open(blob, 4, decoder_limits=limits) as stream:
+        tracemalloc.start()
+        try:
+            while piece := stream.read(50_000):
+                read += len(piece)
+            peak = tracemalloc.get_traced_memory()[1]
+        finally:
+            tracemalloc.stop()
+    assert read == size * len(parts)
+    assert taken.count(True) >= 12
+    assert peak <= cap
 
 
 def test_a_policy_that_refuses_a_filter_decodes_no_block_ahead(

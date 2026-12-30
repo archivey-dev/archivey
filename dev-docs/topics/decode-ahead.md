@@ -132,12 +132,15 @@ every seek point, checksum, warning and error is the ordinary decoder's.
    raised at once.
 3. The decoder reads ahead only after 1 MiB of output from where it started or last
    seeked. So a short read, a seek or an archive of small members starts no thread.
-4. The blocks waiting and in work hold at most 128 MiB together, input and output, or
-   half of `max_decoder_memory` when that is less. The one exception is the first of
-   them, for bzip2: the reader needs it next, and it may pass the bound by what one
-   block decodes to. The dictionaries of all decoders, taken as one size each, stay
-   within `max_decoder_memory` together with that. A block that does not fit is left to
-   the ordinary decoder.
+4. The blocks waiting and in work hold at most 128 MiB together, or half of
+   `max_decoder_memory` when that is less. That counts their output and every copy of
+   their input: the one a thread decodes, what the stream read and has not fed yet, and
+   what the finder and the ordinary decoder keep of it. The one exception is the first
+   of them, for bzip2: the reader needs it next, and it may pass the bound by what one
+   block decodes to, up to `max_decoder_memory`. The dictionaries of all decoders, taken
+   as one size each, stay within `max_decoder_memory` together with that. A block that
+   does not fit is left to the ordinary decoder. This bound is apart from the one for
+   members decoded ahead (§2).
 5. Closing the stream never waits for a thread. A thread ends when no block waits, so a
    stream dropped without a close leaves none behind.
 
@@ -162,11 +165,14 @@ search until the decoder comes to a block with them. liblzma decodes only whole 
 so each block decodes behind a stream header, index and footer made for it, which checks
 its data, its sizes and its check. liblzma then has not seen the blocks behind the real
 index, so `XzBlocksDecompressor` checks that index and its footer itself. After a seek
-into the middle of an xz stream, the rest of that stream is decoded without threads.
+into the middle of an xz stream, the rest of the file is decoded without threads, until
+the next seek.
 
 Both formats say how large a block's output is, so a block is decoded ahead only when
-two like it fit into the bound of rule 4. That leaves out the 192 MiB blocks of `xz -9`
-and the 64 MiB members of `plzip -9`, and takes the 24 MiB blocks of `xz -6`.
+two like it fit into the bound of rule 4, with their input counted twice. That leaves
+out the 192 MiB blocks of `xz -9` and the 64 MiB members of `plzip -9`. It takes the 24
+MiB blocks of `xz -6` when they compress to 20 MiB or less. Data that compresses less is
+stored for the most part, and gains little from threads.
 
 **When it is off.** Not for a source that cannot seek or has no known size, not under
 `NATIVE_DECODERS`, not while a format is being detected, not for xz with a format policy
