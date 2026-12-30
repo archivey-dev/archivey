@@ -153,14 +153,14 @@ Any release may change these.
 
 ### Performance
 
-Against 0.7.0, timed on the same runner on 2026-12-29 at commit `783ccf8e`: reading a
-ZIP of 256 KiB files takes half the time, listing one 38% less and extracting one 40%
-less. Reading a TAR of such files takes 17% less. Reading a `.tar.gz` without the
-`seekable` extra takes about 14% more, because archivey now keeps a restart point at the
-start of each file. Most other cases moved by 5% or less. archivey takes 1.1 to 3.0
-times as long as the standard library or reference reader to read, and 1.6 to 10.5 times
-as long to list. [`benchmarks/RESULTS.md`](benchmarks/RESULTS.md) has the full table.
-Outside those cases:
+Against 0.7.0, timed on the same runner on 2026-12-30 (commit `5ef5c831`) with archives
+of 400 files from 26 bytes to 2.4 MiB: reading a ZIP takes half the time, listing one a
+third less and extracting one 23% less. Reading a TAR takes 15% less. Reading a `.tar.gz`
+without the `seekable` extra takes 6 to 10% more, because archivey now keeps a restart
+point at the start of a file. Most other cases moved by 3% or less. archivey takes 1.1 to
+3.0 times as long as the standard library or reference reader to read, and 1.5 to 10.2
+times as long to list. [`benchmarks/RESULTS.md`](benchmarks/RESULTS.md) has the full
+table. Outside those cases:
 
 - Reading 25,000 files of under 1 KB one by one takes about a quarter of the time for a
   ZIP and half for a TAR.
