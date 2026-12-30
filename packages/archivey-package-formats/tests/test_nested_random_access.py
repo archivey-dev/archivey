@@ -114,6 +114,14 @@ _OUTERS = [
 
 
 @pytest.fixture
+def tar_keeps_nothing(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Read a small TAR's files through its restart points, as a large one's."""
+    from archivey.internal.backends.tar import reader
+
+    monkeypatch.setattr(reader, "KEPT_START_SIZE", 0)
+
+
+@pytest.fixture
 def walks(monkeypatch: pytest.MonkeyPatch) -> list[str]:
     """One entry per walk a ``.deb`` or makeself reader starts."""
     started: list[str] = []
@@ -143,6 +151,7 @@ def test_members_read_out_of_order_share_one_walk(
 
 
 @pytest.mark.parametrize("outer", ["deb", "makeself"])
+@pytest.mark.usefixtures("tar_keeps_nothing")
 def test_a_jump_back_reads_no_more_than_in_the_tar_alone(outer: str) -> None:
     """From the compression's restart points, not from the start of the archive."""
     assert _jump_reads(_BUILD[outer]("gz")) == _jump_reads(_tar(_members(FILES), "gz"))
@@ -151,6 +160,7 @@ def test_a_jump_back_reads_no_more_than_in_the_tar_alone(outer: str) -> None:
 @pytest.mark.parametrize(
     "outer", ["base64", pytest.param("openssl", marks=_needs_crypto)]
 )
+@pytest.mark.usefixtures("tar_keeps_nothing")
 def test_a_jump_back_through_a_layer_reads_little_more(outer: str) -> None:
     """Than in the TAR alone: base64 text from the place noted last before the target,
     and a third more of it."""

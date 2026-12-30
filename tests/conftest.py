@@ -716,6 +716,15 @@ def no_rolling_volumes(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 @pytest.fixture
+def tar_keeps_nothing(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Read a small compressed TAR as a large one: a read after the listing decodes from
+    the source, where the small one's bytes are kept (``tar.kept_start``)."""
+    from archivey.internal.backends.tar import reader
+
+    monkeypatch.setattr(reader, "KEPT_START_SIZE", 0)
+
+
+@pytest.fixture
 def no_old_garbage() -> None:
     """Collect what earlier tests left, before a test that checks an object is freed.
 

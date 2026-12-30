@@ -3711,7 +3711,9 @@ class TarReader(BaseArchiveReader):
             # Never decoded here: what the codec raises, checks and counts comes from
             # the ordinary stream and the walk.
             kept = self._kept_start
-            if kept is None or kept.dropped:
+            if kept is None or kept.dropped or self._source is None:
+                return None
+            if self._source.caller_closed:
                 return None
             with self._io_guard():
                 return kept.get(span.data_offset, size)
