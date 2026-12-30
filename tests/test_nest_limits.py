@@ -998,7 +998,8 @@ def test_nesting_cannot_compound_the_ratio() -> None:
     with archivey.open_archive(io.BytesIO(outer), config=_RATIO) as parent:
         names = [m.name for m in parent.members() if m.name.endswith(".tar.gz")]
         with pytest.raises(
-            ResourceLimitError, match=r"Nest decompression ratio.*raise DecoderLimits"
+            ResourceLimitError,
+            match=r"Nest decompression ratio.*for the outermost archive and this one",
         ):
             for name in names:
                 with archivey.open_archive(

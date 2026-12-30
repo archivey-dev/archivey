@@ -439,13 +439,13 @@ class NestDraws:
         if size is None or size <= 0:
             return
         if total / size > cap:
-            # Imported here, as in _nest_error.
-            from archivey.internal.bomb_tracker import RAISE_RATIO_HINT
-
             raise _nest_error(
                 f"Nest decompression ratio {total / size:.0f}:1 exceeds limit "
                 f"max_ratio={cap:.0f}:1 (the archives of this nest have decoded "
                 f"{total} bytes in one pass each, from an outermost archive of "
-                f"{size} bytes){RAISE_RATIO_HINT}",
+                f"{size} bytes); files of zeros can be this small too, so for archives "
+                f"you trust, raise DecoderLimits.max_ratio for the outermost archive "
+                f"and this one, as the lower of the two applies (None in both turns "
+                f"the check off)",
                 self._stamp,
             )
