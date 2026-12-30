@@ -1070,8 +1070,7 @@ class BinaryIOWrapper(io.RawIOBase, BinaryIO):
     - ``urllib3<2`` ``HTTPResponse`` (``requests``' ``response.raw`` on older installs):
       has ``read()`` but is not an ``io.IOBase`` and historically lacked ``readinto`` /
       ``seekable``.
-    - ``py7zr`` / ``rarfile`` member handles (Phase 7) and arbitrary user objects exposing
-      just ``read()`` (and maybe ``seek()``).
+    - Arbitrary user objects exposing just ``read()`` (and maybe ``seek()``).
 
     Delegation is plain (each method forwards to ``self._raw``) rather than rebinding
     methods onto the instance: rebinding saves one attribute lookup per call but mutates the

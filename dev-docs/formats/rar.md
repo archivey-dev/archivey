@@ -10,7 +10,7 @@ Registers keep the status — this page states the behaviour and links the row.
 | | |
 | --- | --- |
 | Read | Yes — metadata natively, member data through RARLAB `unrar` or `rar` |
-| Write | **Not shipped**, for any format — no `archivey.create`, no writer module ([writing design](../investigations/archive-writing-design.md)) |
+| Write | **Not shipped.** archivey writes ZIP, TAR and some single-file formats ([`topics/writing.md`](../topics/writing.md)) |
 | Source | Seekable, in both access modes. A pipe is refused (§6) |
 | Listing cost | `REQUIRES_SCANNING` — a header-to-header walk cached at open (§1). RAR5 with QO: read the copies, skip matching FILE headers on the walk (§1.1) |
 | Access cost | `SOLID` for a solid archive, `DIRECT` otherwise. `solid_block_count` is always `None` (§1) |
@@ -1723,9 +1723,9 @@ before writing anything, while a streaming one wrote the prefix.
 
 ### 2.5 Write
 
-Not shipped, and not RAR-specific: no format has a writer. RAR would be the least likely
-candidate regardless — the compressor is the half of the format nobody outside RARLAB has
-reimplemented, and the UnRAR licence forbids using its source to try.
+Not shipped, and RAR is the least likely candidate for it: the compressor is the half of
+the format nobody outside RARLAB has reimplemented, and the UnRAR licence forbids using
+its source to try.
 
 ### 2.7 Salvage mode
 

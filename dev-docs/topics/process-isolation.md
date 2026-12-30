@@ -211,9 +211,11 @@ locals and its child. The leak oracle caught it as an order-dependent failure: a
 test right after a child-death test on the same worker.
 
 **Interrupts.** A `KeyboardInterrupt` part-way through a request or reply leaves the pipe
-out of step. Every later call on that decoder raises `ArchiveyUsageError`, and the child is
-ended at close, not inside the interrupt. One that lands after the reply, before the
-position is updated, does the same to a rapidgzip stream.
+out of step, and every later call on that decoder raises `ArchiveyUsageError`. A decoder
+child (`decoder_child.py`) is ended at close, not inside the interrupt. A rapidgzip
+stream kills its child at once and waits for it (`RapidgzipChildStream._abandon`), also
+when the interrupt lands after the reply, before the position is updated. The wait is
+short, because the child was killed first.
 
 The rule is the same for a decoder in this process, whose state an interrupt can leave
 half written: it is never called again. `DecompressorStream` owns the seek points, so it

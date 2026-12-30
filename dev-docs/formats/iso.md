@@ -18,7 +18,7 @@ ended. Registers keep the status — this page states the behaviour and links th
 | | |
 | --- | --- |
 | Read | Yes: the ISO 9660, Rock Ridge and Joliet trees (`iso9660.py`) and the UDF tree (`udf.py`, §2.6), all archivey's own parsers. A UDF-only image (most Blu-ray discs) can be read too |
-| Write | **Not shipped**, for any format — no `archivey.create`, no writer module ([writing design](../investigations/archive-writing-design.md)) |
+| Write | **Not shipped.** archivey writes ZIP, TAR and some single-file formats ([`topics/writing.md`](../topics/writing.md)) |
 | Source | Seekable only, in both access modes. `start_offset` is refused: nothing precedes an image |
 | Listing cost | `INDEXED`. Every tree the image has is parsed inside `open_archive()`; listing after that reads nothing, except the records a Rock Ridge link target that is not UTF-8 is followed through, which were parsed at open too (§2.2) |
 | Access cost | `DIRECT` — every file is one extent (or one run of extents) at an absolute sector |
@@ -749,7 +749,7 @@ records that share an extent are written once each, as separate files.
 
 ### 2.5 Write
 
-Not shipped, for any format. `pycdlib` can author images and the test suite uses it to
+Not shipped. `pycdlib` can author images and the test suite uses it to
 build most ISO fixtures, but nothing in archivey writes one.
 
 ### 2.6 The UDF tree

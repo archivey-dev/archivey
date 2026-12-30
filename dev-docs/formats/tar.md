@@ -12,7 +12,7 @@ keep the status; this page states the behaviour and links the row.
 | | |
 | --- | --- |
 | Read | Yes, with archivey's own header parser and walker (`internal/backends/tar/parser.py`), in random access and with `streaming=True`. It reads the source for a plain tar and archivey's own decompressor for a compressed one |
-| Write | **Not shipped**, for any format ([writing design](../investigations/archive-writing-design.md)) |
+| Write | `archivey.writing.create_archive()`, experimental: plain or with gzip, bzip2, xz or zstd ([`topics/writing.md`](../topics/writing.md)) |
 | Source | Seekable for random access. Any source, a pipe included, with `open_pipe()` |
 | Listing cost | `REQUIRES_SCANNING` for a plain tar, `REQUIRES_DECOMPRESSION` for a compressed one |
 | Access cost | `DIRECT` for a plain tar. `SOLID` for a compressed one, with `is_solid=True` and `solid_block_count=1` |
@@ -1023,7 +1023,11 @@ orphan second pass.
 
 ### 2.5 Write
 
-Not shipped, for any format. Tests build fixtures with stdlib `tarfile` and, where the
+`create_archive()` writes a TAR, plain or compressed with gzip, bzip2, xz or zstd.
+`archivey.writing` is experimental. What it promises and how it works:
+[`topics/writing.md`](../topics/writing.md).
+
+Tests build fixtures with stdlib `tarfile` and, where the
 shape matters, with GNU `tar` (§8).
 
 ## 3. In the wild
