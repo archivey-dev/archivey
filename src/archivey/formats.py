@@ -441,7 +441,8 @@ class MemberData(NamedTuple):
 
     checked: bool = False
     """The stream checks its bytes itself, with a checksum the plugin's library
-    computes inside it, and raises when it does not match once read to the end. The
+    computes inside it, and raises when it does not match once read to the end:
+    ``StreamChecksumError``, or an ``EncryptionError`` with one as its cause. The
     member then counts as verified when a read reaches its end. A plugin that can
     compute the checksum but returns a raw stream uses ``digests`` instead."""
 
@@ -528,8 +529,11 @@ class MemberSpan(NamedTuple):
 
     checked: bool = False
     """As :attr:`MemberData.checked`: ``data`` checks its bytes itself and raises when
-    they do not match once read to the end. Only with ``data``: archivey refuses it on
-    a span of stored bytes."""
+    they do not match once read to the end, with an error :attr:`MemberData.checked`
+    takes as a failed check (``StreamChecksumError``). That error is the member's
+    alone: the walk goes on to the next member, so raise it only once the library is
+    past this member's data. Only with ``data``: archivey refuses it on a span of
+    stored bytes."""
 
     unlocked: PasswordConfirmVerdict | None = None
     """As :attr:`MemberRecord.unlocked`, for a member whose data the walk unlocked."""

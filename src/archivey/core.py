@@ -1068,7 +1068,7 @@ def _check_open_arguments(
     if function == "open_pipe":
         mode = "open_pipe()"
     else:
-        mode = f"open_archive({'pipe' if pipe else 'streaming'}=True)"
+        mode = f"{function}({'pipe' if pipe else 'streaming'}=True)"
     if (streaming or pipe) and concurrent_operations:
         raise _UsageValueError(
             f"{mode} cannot be combined with "
@@ -1123,9 +1123,15 @@ def _check_parent(parent: object, function: str) -> None:
             f"returned, but got a {type(parent).__name__} built some other way."
         )
     if parent._nest_level >= MAX_NESTED_DEPTH:
+        # ``open_nested()`` takes no ``parent=``: the reader it is called on is it.
+        named = (
+            "open_nested() was called on"
+            if function == "open_nested"
+            else f"{function}(parent=…) names"
+        )
         raise UnsupportedFeatureError(
             f"archive nested more than {MAX_NESTED_DEPTH} archives deep: "
-            f"{function}(parent=…) names a reader already {parent._nest_level} "
+            f"{named} a reader already {parent._nest_level} "
             "archives inside its outermost one"
         )
 

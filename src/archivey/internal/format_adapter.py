@@ -2726,7 +2726,12 @@ class _Decoded:
     def finish(self) -> None:
         """Read what the caller left, so the reader's library is past it, and close
         the stream. A declared ``size`` caps the read at one byte past it: data longer
-        than that raises ``CorruptionError``."""
+        than that raises ``CorruptionError``.
+
+        A check that ``MemberSpan.checked`` announced and that fails here is this
+        member's damage alone, as a failed digest is: it comes at the data's end, so
+        the reader's library is past the data and the walk goes on. Whoever reads the
+        member gets the error."""
         if self.done:
             return
         size = self.size
@@ -2737,8 +2742,13 @@ class _Decoded:
                     want = min(want, size + 1 - self.consumed)
                     if want <= 0:
                         break
-                if not self.read(want):
-                    break
+                try:
+                    if not self.read(want):
+                        break
+                except ArchiveyError as e:
+                    if self.checked and is_failed_check(e):
+                        break
+                    raise
             if size is not None and self.consumed > size:
                 raise CorruptionError(
                     f"the decoded data of {quoted(self.name)} is longer than its "

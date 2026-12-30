@@ -5429,6 +5429,7 @@ class BaseArchiveReader(ArchiveReader):
         self._require_random_access(call)
         # Before the member opens: a refused call opens nothing (INV-14).
         nested_format = _check_open_arguments(
+            function="open_nested",
             format=format,
             streaming=streaming,
             pipe=False,

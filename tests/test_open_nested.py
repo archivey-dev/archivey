@@ -13,7 +13,7 @@ import random
 import tarfile
 import zipfile
 from pathlib import Path
-from typing import assert_type
+from typing import Any, assert_type
 
 import pytest
 
@@ -106,11 +106,36 @@ def test_a_tenth_archive_in_a_chain_is_refused() -> None:
     try:
         for _ in range(MAX_NESTED_DEPTH):
             readers.append(readers[-1].open_nested("n.zip"))
-        with pytest.raises(UnsupportedFeatureError, match="nested more than"):
+        with pytest.raises(UnsupportedFeatureError, match="nested more than") as deep:
             readers[-1].open_nested("n.zip")
+        assert "open_nested() was called on a reader already" in str(deep.value)
     finally:
         for reader in reversed(readers):
             reader.close()
+
+
+@pytest.mark.parametrize(
+    ("arguments", "named"),
+    [
+        ({"streaming": "yes"}, "open_nested(streaming=…)"),
+        ({"format": 3}, "open_nested(format=…)"),
+        ({"source_read_step": -1}, "open_nested(source_read_step=…)"),
+        (
+            {"streaming": True, "concurrent_operations": True},
+            "open_nested(streaming=True)",
+        ),
+    ],
+)
+def test_a_refused_argument_names_open_nested(
+    arguments: dict[str, Any], named: str
+) -> None:
+    with (
+        archivey.open_archive(io.BytesIO(_zip({"inner.zip": _INNER}))) as reader,
+        pytest.raises(ArchiveyUsageError) as refused,
+    ):
+        reader.open_nested("inner.zip", **arguments)
+    assert named in str(refused.value)
+    assert "open_archive(" not in str(refused.value)
 
 
 # --- 2.3: nest totals --------------------------------------------------------------
