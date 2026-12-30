@@ -1,0 +1,115 @@
+name: Real archives
+
+# Once a day, reads about 60 packages published that day (PyPI, npm, crates.io, RubyGems,
+# Go, NuGet, conda-forge, Debian, Fedora, Alpine, Arch, Aminet) with archivey and with
+# each format's own tool, and compares names, types, sizes, contents and link targets.
+# scripts/investigations/real_archives.py does it, and says what is compared.
+#
+# A difference does not fail the run. It goes in one GitHub issue
+# (scripts/ci/real_archives_issue.py), and accepted ones are listed in
+# scripts/investigations/real_archives_known.toml. The run fails when the check itself
+# breaks, or when half the sources or more could not be reached; the scheduled failure
+# alert reports that. It is not a release gate and never runs on a pull request.
+#
+# The archives are untrusted. `check` has a read-only token, no secrets and no cache (a
+# cache saved here could reach other workflows on main). The step that opens the archives
+# runs as a user that cannot use sudo or read the runner's files, with no network. Only
+# `issue` may write, and it takes nothing from `check` but one JSON file.
+on:
+  schedule:
+    - cron: "11 5 * * *"
+  workflow_dispatch:
+    inputs:
+      seed:
+        description: "Picks the packages (default: today's date)"
+        default: ""
+
+concurrency:
+  group: real-archives-${{ github.ref }}
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      # Outside the runner's home, so the user that opens the archives can read them.
+      UV_PYTHON: "3.13"
+      UV_PYTHON_PREFERENCE: only-managed
+      UV_PYTHON_INSTALL_DIR: /opt/check/python
+      UV_PROJECT_ENVIRONMENT: /opt/check/venv
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@v5
+        with:
+          enable-cache: false
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Install the official tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            tar unzip 7zip rpm2cpio cpio dpkg zstd bzip2 xz-utils
+
+      - name: Install archivey
+        run: |
+          sudo install -d -o "$USER" /opt/check
+          uv sync --locked --no-dev --extra all --no-editable
+          cp scripts/investigations/real_archives.py \
+            scripts/investigations/real_archives_known.toml /opt/check/
+
+      - name: Download today's packages
+        env:
+          SEED: ${{ inputs.seed }}
+        run: >
+          /opt/check/venv/bin/python -I /opt/check/real_archives.py
+          fetch /opt/check/work --seed "${SEED:-$(date -u +%F)}"
+
+      - name: Compare
+        run: |
+          sudo useradd --create-home reader
+          sudo chown -R reader /opt/check/work
+          sudo unshare --net setpriv --reuid reader --regid reader --clear-groups \
+            --no-new-privs env -i PATH=/usr/bin:/bin \
+            /opt/check/venv/bin/python -I /opt/check/real_archives.py \
+            compare /opt/check/work /opt/check/work/result.json
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: result
+          path: /opt/check/work/result.json
+          retention-days: 14
+
+  issue:
+    needs: check
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      issues: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          sparse-checkout: scripts/ci
+          persist-credentials: false
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: result
+          path: result
+
+      - name: Report new differences
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          ASSIGNEE: davitf
+        run: python3 scripts/ci/real_archives_issue.py result/result.json

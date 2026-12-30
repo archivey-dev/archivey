@@ -44,6 +44,7 @@ those use the AI plan's quota.
 | `rapidgzip-truncation-sweep.yml`, `writer-timestamps.yml` | on demand (the sweep also after a merge to `main` that changes it); never on a PR | no | investigation probes; ignore unless you are working on them |
 | `dmg-macos.yml` | weekly (Tuesday 06:41 UTC), on demand, and after a merge to `main` that changes the DMG code, its test writer or the check; never on a PR (dispatch it on the branch instead) | no | an image from `tests/dmg_build.py` failed `hdiutil verify`, `fsck_hfs -n` or its mount check, or archivey's listing of a fresh `hdiutil create` image differs from the mounted volume; the table is the run's job summary ([DMG](formats/dmg.md) §8); not a required check and not a release gate |
 | `xar-oracle.yml` | on demand only | no | an investigation probe: compares archivey's XAR reads with Apple's `xar` and bsdtar on macOS ([XAR](formats/xar.md) §3); ignore unless you are working on XAR |
+| `real-archives.yml` | daily (05:11 UTC) and on demand; never on a PR | no | the check itself broke, or half its sources or more could not be reached. A difference between archivey and an official tool does not turn it red: it goes in one issue, see [The daily check of real archives found a difference](#the-daily-check-of-real-archives-found-a-difference); not a release gate |
 | `publish.yml` | a `v*` tag, or on demand | no | see [Release checklist](release-checklist.md) §6 |
 | `speedups-publish.yml` | a `speedups-v*` tag, on demand, and on a pull request that changes `packages/archivey-speedups/` or the workflow; a pull request that changes only a Python twin, a decoder a twin wraps or a test of them builds and tests the Linux x86_64 wheel alone, and one stacked on another pull request leaves out the macOS wheels until its base becomes `main` | no | a wheel failed to build or failed the package's tests on one platform, or the sdist or its metadata check failed, or after an upload a file is missing from the index or a wheel installed from it fails; a tag or dispatch publishes archivey-speedups (see [Release checklist](release-checklist.md#archivey-speedups-releases)) |
 
@@ -92,6 +93,24 @@ Atheris writes the crashing input as an artifact of the run.
    Use [A security report arrives](#a-security-report-arrives) only when the crash goes
    further than `SECURITY.md` §Scope says, for example memory corruption that the input
    can steer.
+
+## The daily check of real archives found a difference
+
+`real-archives.yml` reads about 60 packages published that day with archivey and with
+each format's own tool. New kinds of difference go in one issue, "Real archives:
+archivey and the official tools disagree". A kind the open issue already names is not
+posted again, so the issue does not grow while it waits. It never closes by itself.
+
+1. Reproduce a line with its address:
+   `uv run python scripts/investigations/real_archives.py check URL`. A package can
+   disappear from its server; the `sha256` tells whether you have the same file.
+2. If archivey is wrong, fix it, with a small archive made in the test.
+3. If archivey is right, or the difference is a choice, add an entry with the reason to
+   `scripts/investigations/real_archives_known.toml`. Make it as narrow as the cause.
+4. Close the issue. The next difference opens a new one.
+
+A source that stops answering does not turn the run red while most others answer. The
+log of the run has the number of archives from each source.
 
 ## The benchmark went red
 
