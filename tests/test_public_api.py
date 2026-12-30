@@ -482,12 +482,14 @@ def test_the_docs_give_the_auto_thresholds_the_code_uses() -> None:
 
     use_rapidgzip = inspect.getsource(config.ArchiveyConfig).split("use_rapidgzip:")[1]
     auto = inspect.getsource(config.AcceleratorMode).split("ON = ")[0]
-    for docs in (use_rapidgzip.split('"""')[1], auto):
-        for size in (
-            config.RAPIDGZIP_AUTO_MIN_COMPRESSED_SIZE,
-            config.INDEXED_BZIP2_AUTO_MIN_COMPRESSED_SIZE,
-        ):
-            assert re.search(rf"\b{size >> 20} MiB\b", docs), size
+    deflate = config.RAPIDGZIP_AUTO_MIN_COMPRESSED_SIZE >> 20
+    bzip2 = config.INDEXED_BZIP2_AUTO_MIN_COMPRESSED_SIZE >> 20
+    # Every size each docstring gives, in order, so that no mention can go stale.
+    for docs, expected in (
+        (auto, [deflate, bzip2, deflate]),
+        (use_rapidgzip.split('"""')[1], [bzip2, deflate, deflate]),
+    ):
+        assert [int(n) for n in re.findall(r"(\d+)\s+MiB\b", docs)] == expected
 
 
 def test_the_old_rar_version_key_warns_at_the_callers_line() -> None:
