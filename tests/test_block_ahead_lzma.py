@@ -7,6 +7,7 @@
 from __future__ import annotations
 
 import functools
+import io
 import lzma
 import random
 import struct
@@ -283,6 +284,37 @@ def test_the_blocks_taken_leave_nothing_behind(
     assert _outcome(xz_stream(data, block=16_384)[0], 3)[:2] == (data, None)
     assert taken.count(True) >= 60
     assert most <= 16
+
+
+@pytest.mark.parametrize("kind", ["lzip", "xz"])
+@pytest.mark.parametrize("before", [0, 1])
+def test_small_blocks_are_not_read_far_ahead(
+    kind: str, before: int, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Blocks too small for a job, alone or behind some that have one. A bounded read
+    takes a bounded part of the source."""
+    monkeypatch.setattr(lzip_ahead, "_MIN_PACKED", 8 << 10)
+    monkeypatch.setattr(xz_ahead, "_MIN_PACKED", 8 << 10)
+    large = [DATA[:300_000]] * 6 * before
+    small = random.Random(2).randbytes(10_000_000)
+    if kind == "lzip":
+        pieces = [small[i : i + 4096] for i in range(0, len(small), 4096)]
+        blob = make_multi_member_lzip([*large, *pieces])
+    else:
+        blob = xz_stream(small, block=4096)[0]
+        if before:
+            blob = xz_stream(b"".join(large), block=300_000)[0] + blob
+
+    def fetched(threads: int) -> int:
+        source = io.BytesIO(blob)
+        with _open(source, threads) as s:
+            left = (before * 1_800_000) + (1 << 20) + 65_536
+            while left:
+                left -= len(s.read(left))
+            return source.tell()
+
+    one = fetched(1)
+    assert one <= fetched(4) <= one + (2 << 20) + 500_000
 
 
 @pytest.mark.parametrize("kind", KINDS)

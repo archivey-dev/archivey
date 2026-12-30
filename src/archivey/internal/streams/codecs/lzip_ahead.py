@@ -28,6 +28,8 @@ UNKNOWN_SIZE = b"\xff" * 8
 
 # A member with less decodes faster than a thread takes it over.
 _MIN_PACKED = 8 << 10
+# How far to read on where the members are too small or too large for a job.
+_MAX_UNUSED = 2 << 20
 # Each thread holds this much output twice.
 _CALL = 1 << 18
 
@@ -92,10 +94,18 @@ class LzipMemberFinder:
         self._last = self._pos
         # Whether a member starts there, as far as the bytes held say.
         self._known = False
+        # Where the first member started of those that got no job since the last one
+        # that did.
+        self._unused: int | None = None
 
     @property
     def full(self) -> bool:
-        return self._searched - self._last > self._max_packed or self.jobs.full
+        unused = self._unused
+        return (
+            self._searched - self._last > self._max_packed
+            or (unused is not None and self._searched - unused > _MAX_UNUSED)
+            or self.jobs.full
+        )
 
     def feed(self, data: bytes) -> None:
         held = self._data
@@ -147,7 +157,10 @@ class LzipMemberFinder:
             or not size
             or not self.jobs.fits(packed, size, dictionary)
         ):
+            if self._unused is None:
+                self._unused = start
             return
+        self._unused = None
         with memoryview(self._data) as view:  # a slice of ``_data`` copies it twice
             data = bytes(view[at : at + packed])
         self.jobs.add(

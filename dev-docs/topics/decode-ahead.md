@@ -132,6 +132,7 @@ every seek point, checksum, warning and error is the ordinary decoder's.
    raised at once.
 3. The decoder reads ahead only after 1 MiB of output from where it started or last
    seeked. So a short read, a seek or an archive of small members starts no thread.
+   Where the blocks are too small for a job, it reads at most a few MiB ahead.
 4. The blocks waiting and in work hold at most 128 MiB together, or half of
    `max_decoder_memory` when that is less. That counts their output and every copy of
    their input: the one a thread decodes, what the stream read and has not fed yet, and

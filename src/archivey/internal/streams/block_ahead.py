@@ -73,12 +73,12 @@ class BlockJobs(Generic[T]):
     dropped leaves no thread behind.
 
     ``max_bytes`` bounds what is held for them: their output, their own copy of their
-    input, and the input that others hold (``ahead``, ``found``, ``decoding``). Where
-    the format says how large a block's output is (``size``), :meth:`add` leaves out a
-    block that would pass the bound. Where it does not say, each is taken to be as large
-    as the largest of the last ones, and a job that would pass the bound all the same
-    gives up, unless it is the first. The reader needs that one next, so it may go on
-    up to ``max_memory``: the ordinary decoder refuses a block that holds more.
+    input, and the input that others hold (``ahead``, ``found``, ``decoding``).
+    :meth:`add` leaves out a block that would pass the bound, with its output where the
+    format says how large that is (``size``). Where it does not say, each is taken to be
+    as large as the largest of the last ones, and a job that would pass the bound all
+    the same gives up, unless it is the first. The reader needs that one next, so it may
+    go on up to ``max_memory``: the ordinary decoder refuses a block that holds more.
 
     ``max_memory``, when given, also bounds all of that together with the ``memory`` of
     the decoders at work and of the ordinary one.
@@ -157,14 +157,12 @@ class BlockJobs(Generic[T]):
     ) -> None:
         """Decode the block ``key``, whose input ends at ``end`` (in the codec's own
         unit) and is ``packed`` bytes. ``size`` and ``memory`` are as for ``fits``. A
-        block of a known ``size`` that does not fit beside the others gets no job. The
-        finder gives up its own copy of the input after this call."""
+        block that does not fit beside the others gets no job. The finder gives up its
+        own copy of the input after this call."""
         job = _Job(decode, end, packed, size, memory)
         with self._changed:
-            if (
-                size is not None
-                and self._input_held() + self._expected(0) + size > self.max_bytes
-            ):
+            held = self._input_held() + self._expected(0)
+            if held + (size or 0) > self.max_bytes:
                 return
             self._jobs[key] = job
             self._waiting.append(job)
@@ -316,8 +314,8 @@ class BlockFinder(Protocol):
 
     @property
     def full(self) -> bool:
-        """Whether to read no further ahead now: enough blocks wait, or none was found
-        in more input than is worth holding."""
+        """Whether to read no further ahead now: enough blocks wait, or more input than
+        is worth holding came with no block for a job in it."""
         ...
 
 

@@ -322,6 +322,82 @@ def test_the_blocks_held_stay_within_the_bound(monkeypatch: pytest.MonkeyPatch) 
     assert 0 < peak <= (60 << 20) + 47_000_000
 
 
+@pytest.mark.parametrize("before", [0, 1])
+def test_small_blocks_are_not_read_far_ahead(before: int) -> None:
+    """Blocks too small for a job, alone or behind a stream that has jobs. A bounded
+    read takes a bounded part of the source."""
+    rng = random.Random(3)
+    large = before * bz2.compress(DATA[:900_000] * 2, 1)
+    small = b"".join(bz2.compress(rng.randbytes(4096)) for _ in range(2500))
+    blob = large + small
+    assert len(small) > 10_000_000
+
+    def fetched(threads: int) -> int:
+        source = io.BytesIO(blob)
+        with _open(source, threads) as s:
+            left = (before * 1_800_000) + (1 << 20) + 65_536
+            while left:
+                left -= len(s.read(left))
+            return source.tell()
+
+    one = fetched(1)
+    assert one < fetched(4) <= one + bzip2_ahead._MAX_PACKED + 500_000
+
+
+def test_the_input_of_the_jobs_counts_against_the_bound() -> None:
+    """Two jobs of 40 bytes of input under a bound of 100. The second may hold 20 bytes
+    of output while the first is at work, and a third block gets no job."""
+    jobs = BlockJobs(2, 100)
+    both = threading.Barrier(2)
+    asked, first_may_end = threading.Event(), threading.Event()
+    allowed: list[bool] = []
+
+    def first(reserve: Any) -> bytes:
+        both.wait(10)
+        assert first_may_end.wait(10)
+        return b"1"
+
+    def second(reserve: Any) -> bytes:
+        both.wait(10)
+        allowed.extend([reserve(90), reserve(20), reserve(1)])
+        asked.set()
+        return b"2"
+
+    jobs.add("first", 1, 40, first)
+    jobs.add("second", 2, 40, second)
+    assert asked.wait(10)
+    assert allowed == [False, True, False]
+    jobs.found = 41
+    assert jobs.full
+    jobs.add("third", 3, 40, second)
+    assert jobs.end_of("third") is None
+    first_may_end.set()
+    assert (jobs.take("first"), jobs.take("second")) == (b"1", b"2")
+
+
+def test_all_that_is_held_stays_within_the_bound(
+    taken: list[bool], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Input and output, for every byte a job asks for."""
+    peak = 0
+    reserve = BlockJobs._reserve
+
+    def watch(self: BlockJobs, job: Any, size: int) -> bool:
+        nonlocal peak
+        allowed = reserve(self, job, size)
+        with self._changed:
+            if allowed and job is not next(iter(self._jobs.values()), None):
+                peak = max(peak, self._input_held() + self._held)
+        return allowed
+
+    monkeypatch.setattr(BlockJobs, "_reserve", watch)
+    cap = 600_000
+    limits = DecoderLimits(max_decoder_memory=cap)
+    assert _outcome(_blob("one"), 4, decoder_limits=limits)[:2] == (DATA, None)
+    assert True in taken
+    assert 0 < peak <= cap
+
+
 class _Fails(io.BytesIO):
     """Raises ``error`` on the reads numbered in ``on``, or on every one that touches a
     byte from ``bad`` on."""
