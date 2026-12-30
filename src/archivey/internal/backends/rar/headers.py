@@ -779,6 +779,45 @@ _RAR5_XREDIR_REPARSE_POINTS = frozenset(
 )
 
 
+# How RAR for Unix stores a byte its locale could not decode: U+E000 plus the byte, in
+# text that holds the mark U+FFFE somewhere before the first one (``CharToWideMap`` in
+# unrar's ``unicode.cpp``).
+_LOCALE_MAP_MARK = "\ufffe"
+_LOCALE_MAPPED_RUN = re.compile("[\ufffe\ue080-\ue0ff]+")
+
+
+def restore_locale_mapped(text: str) -> str:
+    """``text`` with the bytes RAR could not decode put back and read as UTF-8.
+
+    ``rar`` run under the C or POSIX locale, as in a cron job or most container images,
+    stores ``\u00e9`` as ``U+FFFE U+E0C3 U+E0A9``. ``unrar`` undoes the mapping when it
+    writes a file (``WideToCharMap``), and so does this, by the same two rules: only
+    text that holds the mark is touched, and only U+E080 to U+E0FF go back to bytes, so
+    a mapping cannot hide a ``/`` or a control character. A byte that is not UTF-8 stays
+    as a lone surrogate, as an undecodable byte of any name does.
+    """
+    if _LOCALE_MAP_MARK not in text:
+        return text
+    return _LOCALE_MAPPED_RUN.sub(_mapped_run_text, text)
+
+
+def locale_mapped_escapes(info: RarMemberInfo) -> bool:
+    """Whether ``info``'s name was mapped (:func:`restore_locale_mapped`) from bytes that
+    are not UTF-8, so that it holds a surrogate escape."""
+    stored = info.rar3_unicode_name
+    if stored is None:
+        mark = _LOCALE_MAP_MARK.encode()
+        mapped = info.orig_filename is not None and mark in info.orig_filename
+    else:
+        mapped = _LOCALE_MAP_MARK in stored
+    return mapped and any("\udc80" <= c <= "\udcff" for c in info.filename)
+
+
+def _mapped_run_text(run: re.Match[str]) -> str:
+    raw = bytes(ord(c) - 0xE000 for c in run[0] if c != _LOCALE_MAP_MARK)
+    return raw.decode("utf-8", "surrogateescape")
+
+
 def _rar5_redirect_target(file_redir: tuple[int, int, str]) -> str:
     """The ``link_target`` of a RAR5 redirect record.
 

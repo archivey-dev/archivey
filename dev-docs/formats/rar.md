@@ -1122,12 +1122,20 @@ These rules are part of the guarantee about names: each numbered rule is a promi
 5. A name that went through that fallback reports `MEMBER_NAME_FALLBACK_ENCODING` with
    the codec.
 6. 8-bit bytes are never read as UTF-16.
+7. RAR for Unix stores a byte that its locale could not decode as U+E000 plus the byte,
+   in a name that holds the mark U+FFFE. In a name or link target with the mark, U+E080
+   to U+E0FF become those bytes again, read as UTF-8, and the mark is dropped, as
+   `unrar` does when it writes the file. A byte that is not UTF-8 stays as a lone
+   surrogate and sets `name_encoding` to `"surrogateescape"`. Nothing is reported.
+   `raw_name` keeps the stored bytes.
 
 #### Comment text rules
 
 These rules are part of the guarantee about comments: each numbered rule is a promise.
 
-1. A RAR5 comment is UTF-8, and `fallback_encoding` does not apply.
+1. A RAR5 comment is UTF-8, and `fallback_encoding` does not apply. Bytes that RAR's
+   locale could not decode are restored as in a name (name rule 7), here and in a
+   comment stored as UTF-16LE.
 2. A RAR 2.9-4 comment with the Unicode flag is UTF-16LE. A surrogate without its
    partner stays.
 3. Any other RAR 1.5-4 comment ends at its first NUL. It reads as UTF-8 when the bytes
@@ -1142,7 +1150,12 @@ WinRAR stores a lone surrogate for an NTFS name that holds one. RAR 7.30 for Lin
 a value above U+10FFFF (`F4 90 80 80` up to `F7 BF BF BF`) when glibc's UTF-8 locale
 decodes a name's bytes that way. No RARLAB writer stores the other bytes: RAR for Unix
 maps bytes that its locale refuses to U+E000 plus the byte. So `fallback_encoding` has
-no code page to recover in RAR5. Evidence:
+no code page to recover in RAR5. That mapping is common: `rar` in a cron job or a
+container runs under the C locale, so every byte above 0x7F of a UTF-8 name is mapped.
+`restore_locale_mapped` undoes it by the rules of `unrar`'s `WideToCharMap` (measured
+with `rar` 6.23 and 7.00: `unrar x` under a UTF-8 locale writes the real names, while
+its listing prints the mapped ones). U+E000 to U+E07F stay, so no `/` or control
+character can hide in a mapping. Evidence:
 [`investigations/name-encoding-mismatch-writers.md`](../investigations/name-encoding-mismatch-writers.md).
 Such names used to decode with `replace`, so `a\xffq.txt` and `a\xfeq.txt` both listed
 as `a\ufffdq.txt` and the second superseded the first. `unrar` 7.00 reads both as `a`
@@ -1226,7 +1239,7 @@ between to blame or to defer to.
 **Archive comments are `ArchiveInfo.comment`.** RAR5 `CMT` is archive-only — it never
 becomes a member comment. `rar` 7.00 never stores a byte in it that is not UTF-8: it
 writes a comment file's undecodable byte as U+FFFE followed by U+E000 plus the byte,
-which is valid UTF-8, and `unrar l` prints `??` for the pair. RAR3
+which is valid UTF-8, and archivey puts the byte back (name rule 7). RAR3
 `CMT` without the solid flag is the archive comment; with it, the preceding member (row
 above). RAR 1.5 / 2.x COMMENT subblocks on MAIN are the archive comment. Stored archive
 comments decode natively; a compressed one (old-style or `CMT`) without `unrar` stays

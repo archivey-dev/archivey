@@ -123,6 +123,7 @@ from archivey.internal.backends.rar.headers import (
     _rar5_redirect_target,
     comment_metadata_bytes,
     header_metadata_bytes,
+    locale_mapped_escapes,
     mark_missing_next_volume,
     walked_members,
 )
@@ -3336,6 +3337,10 @@ class RarReader(BaseArchiveReader):
                     declared="RAR5 member name is declared UTF-8",
                     how="kept with surrogate escapes",
                 )
+        elif not info.filename.isascii() and locale_mapped_escapes(info):
+            # Not reported: RAR writes this form, and no declaration was broken.
+            member.name_encoding = "surrogateescape"
+            member._name_fallback_reported = True
         for issue in info.timestamp_issues:
             field = _timestamp_field_name(info, issue.field)
             self._reports.timestamp_invalid(member, index, replace(issue, field=field))
