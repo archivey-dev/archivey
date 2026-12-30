@@ -2759,11 +2759,11 @@ class BaseArchiveReader(ArchiveReader):
             return
 
         if provenance.chosen_by == "extension":
-            # Detection fell through to the filename because magic, the content probes
-            # and far magic all declined — the same answer detect_format gives when it
-            # refuses the bytes. No rescan is needed to know the format is unconfirmed.
-            # Of a compressed container the bytes confirm the compressor: the listing
-            # just decoded it.
+            # The filename named the container because nothing in the bytes did: no
+            # magic, far magic or content probe matched one, on the source or inside
+            # its compressor. No rescan is needed to know the format is unconfirmed.
+            # Of a compressed container the bytes do confirm the compressor: the
+            # listing just decoded it.
             stream = self._format.stream
             self._emit_listed_empty_unconfirmed(
                 "extension",
