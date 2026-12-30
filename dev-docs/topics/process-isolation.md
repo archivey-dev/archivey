@@ -13,6 +13,12 @@ Which native decoders archivey runs in a child process, how those children are s
 reused and ended, and what a caller sees when one dies. The setting is
 `ArchiveyConfig.process_isolation`, a `ProcessIsolation`.
 
+`NATIVE_DECODERS` is deprecated since 0.8.0, and 0.9.0 removes it together with the
+generic decoder child (the maintainer's decision, 2026-12-30).
+`ArchiveyConfig.UNTRUSTED` keeps it until then: `_isolation_warned` on the config marks
+the preset, and any config that has warned once, so that a `dataclasses.replace` copy
+does not warn.
+
 Other pages own parts of this, and this page links them rather than repeating them:
 
 - [`formats/gzip.md`](../formats/gzip.md) §2.3 owns the rapidgzip child's protocol, its

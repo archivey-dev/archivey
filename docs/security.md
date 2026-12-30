@@ -227,8 +227,11 @@ costs only the member being read:
   start, such as in a frozen application, a PPMd member raises `ResourceUnavailableError`, and
   rapidgzip gives way to the standard library's decoder with one warning; a `.bz3` file raises
   `ResourceUnavailableError` too.
-- **`ProcessIsolation.NATIVE_DECODERS`** also isolates zlib, bz2, lzma, zstd, lz4, brotli,
-  inflate64 (Deflate64), compress-utils (LZO and Snappy), and Snappy's google-crc32c and
+- **`ProcessIsolation.NATIVE_DECODERS`** is deprecated: choosing it emits a `DeprecationWarning`,
+  and archivey 0.9.0 removes it. `ArchiveyConfig.UNTRUSTED` still uses it in 0.8, without a warning,
+  and will use `KNOWN_CRASHES` from 0.9.0. If a crash in any decoder must not end your program, read
+  the archive in a process of your own. The setting also isolates zlib, bz2, lzma, zstd, lz4,
+  brotli, inflate64 (Deflate64), compress-utils (LZO and Snappy), and Snappy's google-crc32c and
   crc32c, detection's trial decodes included. Without these packages, archivey decodes LZO and
   Snappy in Python, in your process. Reads take longer. Measured on one Linux machine, a single
   stream took about 1.05 to 1.5 times as long for bzip2, 1.1 to 1.6 times for xz, 1.4 to 2 times
