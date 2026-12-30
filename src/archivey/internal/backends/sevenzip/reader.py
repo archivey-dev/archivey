@@ -1137,10 +1137,6 @@ class _HeadThenRestStream(ReadOnlyIOStream):
             super().close()
 
 
-# What finding a folder's segments can meet. The decode without threads meets it again.
-_AHEAD_DOUBTS = (ArchiveyError, OSError, ValueError)
-
-
 def _ahead_dictionary(folder: SevenZipFolder) -> int | None:
     """The dictionary size of a folder that threads may decode ahead: one plain LZMA2
     stream, large enough to gain from it. ``None`` for any other, and for one whose
@@ -2273,7 +2269,9 @@ class SevenZipReader(BaseArchiveReader):
                 self._folder_pack_starts[folder_index]
             ]
             segments = lzma2_segments(view, packed_size, size)
-        except _AHEAD_DOUBTS as exc:
+        except Exception as exc:
+            # Any type: a caller's source raises its own, and this can run inside the
+            # read of a member of an earlier folder, which it must not fail.
             if from_source_callback(exc):
                 raise
             return None

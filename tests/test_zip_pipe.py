@@ -874,7 +874,11 @@ def test_bytes_after_the_members_are_held_up_to_the_listing_limits() -> None:
     )
     with (
         _open_pipe(_zip() + bytes(2_000_000), config=config) as archive,
-        pytest.raises(ResourceLimitError, match="follow the ZIP's last member"),
+        pytest.raises(
+            ResourceLimitError,
+            match="follow the ZIP's last member.*"
+            "max_members=10 and max_metadata_bytes=10000",
+        ),
     ):
         _read(archive)
 

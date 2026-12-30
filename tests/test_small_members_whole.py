@@ -1219,6 +1219,51 @@ def test_a_stream_another_thread_turned_ordinary_is_read_once(
             assert stream.verified is member.verified
 
 
+class _FailsAfterAHook(io.BytesIO):
+    """Its next ``read`` calls ``hook`` first, once, then raises ``error``."""
+
+    hook: Callable[[], object] | None = None
+    error = OSError(5, "disk gone")
+
+    def read(self, n: int | None = -1, /) -> bytes:
+        hook, self.hook = self.hook, None
+        if hook is not None:
+            hook()
+            raise self.error
+        return super().read(n)
+
+
+@pytest.mark.parametrize("kind", _KINDS)
+def test_a_failed_read_of_a_stream_turned_ordinary_raises_the_sources_error(
+    kind: str,
+) -> None:
+    """A callback of the read, or another thread, can ask for the stream's ``name``
+    before the source fails."""
+    source = _FailsAfterAHook(_archive(kind))
+    with open_archive(source) as ar:
+        ar.members()
+        for _, stream in ar.stream_members():
+            assert type(stream) is SmallMemberStream
+            source.hook = lambda stream=stream: stream.name
+            with pytest.raises(OSError) as caught:
+                stream.read()
+            assert caught.value is source.error
+            assert type(stream) is ArchiveStreamImpl
+            break
+
+
+def test_an_attribute_asked_for_as_the_stream_turns_ordinary_has_its_value() -> None:
+    with open_archive(io.BytesIO(_archive("tar"))) as ar:
+        for _, stream in ar.stream_members():
+            assert type(stream) is SmallMemberStream
+            # Python looks the attribute up on the class, then calls what it found.
+            found = SmallMemberStream.__dict__["_level"]
+            stream.read(1)  # Another thread's call, in between.
+            assert type(stream) is ArchiveStreamImpl
+            assert found.__get__(stream, SmallMemberStream) is stream._level
+            break
+
+
 @pytest.mark.parametrize("fmt", ["tar", "tar.gz"])
 def test_a_pass_builds_the_light_stream_only_where_the_step_can_run(fmt: str) -> None:
     """A compressed TAR reads no member in one step: a light stream there would be
