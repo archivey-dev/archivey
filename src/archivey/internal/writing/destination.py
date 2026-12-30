@@ -35,8 +35,12 @@ class Sink(Protocol):
 
 
 class Destination:
-    """The base of the two kinds. ``commit`` and ``discard`` are each called at most
-    once, and not both."""
+    """The base of the two kinds.
+
+    Making one puts nothing on the disk; ``open`` does. Whoever made it calls
+    ``discard`` when anything raises from ``open`` on, ``commit`` included, until it has
+    handed the destination to an object that does so. ``discard`` can be called again,
+    and after ``commit``, where it changes nothing."""
 
     name: str | None = None
     #: ``(st_dev, st_ino)`` of the file the output is in, when it is one. Under no name
@@ -48,6 +52,9 @@ class Destination:
     def is_own(self, identity: tuple[int, int] | None, path: str) -> bool:
         """Whether the file on disk at ``path`` is the output."""
         return identity is not None and identity == self.identity
+
+    def open(self) -> None:
+        """Called once, before the first ``write``."""
 
     def write(self, data: bytes, /) -> None:
         raise NotImplementedError
@@ -111,16 +118,23 @@ class PathDestination(Destination):
     """A file, written beside its final path and renamed onto it at the end."""
 
     vanishes = True
+    _file: BinaryIO | None = None
+    #: The hidden file, from just before it is made.
+    _tmp = ""
 
     def __init__(self, path: str, *, replace: bool) -> None:
         self.name = path
         self._replace = replace
         # Through a symlink, as ``open(path, "wb")`` writes: the link stays a link.
         self._path = os.path.realpath(path)
+        self._old = _identity(self._path)
+
+    @override
+    def open(self) -> None:
         folder, base = os.path.split(self._path)
         flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_BINARY", 0)
         mode = 0o666
-        if replace:
+        if self._replace:
             # The file being replaced can be private, so the new one is from the start.
             with contextlib.suppress(OSError):
                 mode &= os.stat(self._path).st_mode
@@ -134,10 +148,9 @@ class PathDestination(Destination):
                 fd = os.open(self._tmp, flags, mode)
                 break
             except FileExistsError:
-                continue
+                self._tmp = ""  # Another program's file.
         self._file = os.fdopen(fd, "wb")
         self.identity = _identity(fd)
-        self._old = _identity(self._path)
 
     @override
     def is_own(self, identity: tuple[int, int] | None, path: str) -> bool:
@@ -153,21 +166,19 @@ class PathDestination(Destination):
 
     @override
     def write(self, data: bytes, /) -> None:
+        assert self._file is not None
         self._file.write(data)
 
     @override
     def commit(self) -> None:
-        try:
-            if self._replace:
-                # Else a power cut just after could leave neither the old file nor all
-                # of the new one: a rename can reach the disk before the data does.
-                self._file.flush()
-                os.fsync(self._file.fileno())
-            self._file.close()
-            self._move()
-        except BaseException:
-            self.discard()
-            raise
+        assert self._file is not None
+        if self._replace:
+            # Else a power cut just after could leave neither the old file nor all of
+            # the new one: a rename can reach the disk before the data does.
+            self._file.flush()
+            os.fsync(self._file.fileno())
+        self._file.close()
+        self._move()
 
     def _move(self) -> None:
         if self._replace:
@@ -230,10 +241,12 @@ class PathDestination(Destination):
 
     @override
     def discard(self) -> None:
-        with contextlib.suppress(OSError):
-            self._file.close()
-        with contextlib.suppress(OSError):
-            os.unlink(self._tmp)
+        if self._file is not None:
+            with contextlib.suppress(OSError):
+                self._file.close()
+        if self._tmp:
+            with contextlib.suppress(OSError):
+                os.unlink(self._tmp)
 
 
 def _identity(file: int | str) -> tuple[int, int] | None:
@@ -302,8 +315,9 @@ def destination_path(value: object, *, call: str) -> str | None:
     )
 
 
-def open_destination(dest: object, *, replace: bool, call: str) -> Destination:
-    """Open ``dest``, which :func:`destination_path` accepted."""
+def make_destination(dest: object, *, replace: bool, call: str) -> Destination:
+    """The destination for ``dest``, which :func:`destination_path` accepted, not yet
+    opened."""
     path = destination_path(dest, call=call)
     if path is None:
         return StreamDestination(cast("BinaryIO", dest))

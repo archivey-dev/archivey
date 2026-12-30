@@ -996,6 +996,29 @@ def test_named_pipe_destination(tmp_path: Path) -> None:
     assert set(_listing(got[0])) == {"a"}
 
 
+@pytest.mark.parametrize("fmt", ["tar", "tar.gz", "zip"])
+def test_a_stream_that_fails_while_given_up_does_not_hide_the_first_error(
+    fmt: str,
+) -> None:
+    class Refusing(io.RawIOBase):
+        writes = 0
+
+        def writable(self) -> bool:
+            return True
+
+        def write(self, data: Any, /) -> int:
+            self.writes += 1
+            raise RuntimeError("the stream")
+
+    out = Refusing()
+    with (
+        pytest.raises(LookupError, match="the first error"),
+        create_archive(out, fmt),  # ty: ignore[invalid-argument-type]
+    ):
+        raise LookupError("the first error")
+    assert out.writes
+
+
 def test_stream_destinations() -> None:
     class Short(io.RawIOBase):
         data = b""
