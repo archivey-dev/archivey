@@ -100,6 +100,9 @@ class _Entry:
 
 class ZipWriteBackend(WriteBackend):
     unknown_size = True
+    # The TAR reader lists the root as ``.``, without the final "/" that makes a ZIP
+    # entry a folder: ``zipfile`` fails to extract it, and Info-ZIP writes a file ``_``.
+    root_entry = False
 
     def __init__(
         self,
