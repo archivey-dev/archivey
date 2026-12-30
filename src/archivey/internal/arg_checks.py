@@ -89,9 +89,6 @@ __all__ = [
 _URL_START = re.compile(
     r"(?:[A-Za-z][A-Za-z0-9+.-]+::)*[A-Za-z][A-Za-z0-9+.-]+://",
 )
-# Between the links of an fsspec chain. A ``::`` with an ``@`` after it and no ``/``
-# between is inside a password.
-_URL_CHAIN = re.compile(r"::(?![^/]*@)")
 
 
 def describe_value(value: object, *, expected: type | None = None) -> str:
@@ -429,9 +426,8 @@ def refuse_url_string(source: str | Path) -> None:
     """Raise ``FileNotFoundError`` for a string that is a URL and no local path.
 
     A string is always a local path, so a URL fails as a missing file, and ``Path``
-    folds its ``//`` into ``/``. The error says how to open it instead. It shows each
-    ``::`` link of the URL without its credentials, and without its query and fragment,
-    whatever the scheme: a mistyped ``htps://`` can hold a signature too.
+    folds its ``//`` into ``/``. The error says how to open it instead, and shows
+    the URL without its secrets (:func:`_url_without_secrets`).
     A ``Path`` is not looked at: it has lost its ``//``.
     """
     if (
@@ -443,11 +439,25 @@ def refuse_url_string(source: str | Path) -> None:
             errno.ENOENT,
             "No such local file: a string is read as a local path, so to read a URL "
             "pass fsspec.open(url)",
-            "::".join(
-                re.split("[?#]", display_url(link), maxsplit=1)[0]
-                for link in _URL_CHAIN.split(source)
-            ),
+            _url_without_secrets(source),
         )
+
+
+def _url_without_secrets(url: str) -> str:
+    """``url`` without its credentials, query and fragment, whatever its scheme: a
+    mistyped ``htps://`` can hold a signature too.
+
+    In an fsspec chain (``zip://a::https://…``) nothing tells a ``::`` between two links
+    from one inside a password or a query. So a chain that can hold a secret, one with
+    an ``@``, ``?`` or ``#``, is shown up to its first ``://`` only.
+    """
+    start, sep, _ = url.partition("://")
+    if "::" not in url[len(start) :]:
+        head, chained, link = url.rpartition("::")
+        return head + chained + re.split("[?#]", display_url(link), maxsplit=1)[0]
+    if any(mark in url for mark in "@?#"):
+        return f"{start}{sep}..."
+    return url
 
 
 def check_path_not_empty(value: object, *, call: str) -> None:

@@ -40,15 +40,24 @@ def test_a_url_string_says_how_to_open_a_url(call: Any) -> None:
         ("htps://user:secret@host/a.zip?sig=secret", "htps://host/a.zip"),
         (
             "zip://x.txt::https://user:secret@host/a.zip?sig=secret",
-            "zip://x.txt::https://host/a.zip",
+            "zip://...",
         ),
+        ("zip://x.txt::https://host/a.zip", "zip://x.txt::https://host/a.zip"),
         (
             "simplecache::https://user:secret@host/a.zip?sig=secret",
             "simplecache::https://host/a.zip",
         ),
-        # A "::" in a password does not end a link.
-        ("https://user:pa::secret@host/a.zip", "https://host/a.zip"),
-        ("zip://x::https://u:secret::secret@host/a.zip", "zip://x::https://host/a.zip"),
+        # Nothing tells a "::" in a password or a query from one between links.
+        ("https://user:pa::secret@host/a.zip", "https://..."),
+        ("https://user:pa::secret/word@host/a.zip", "https://..."),
+        ("https://user:pa::secret://word@host/a.zip", "https://..."),
+        ("https://host/a.zip?token=abc::secret", "https://..."),
+        ("https://host/a.zip#abc::secret", "https://..."),
+        (
+            "simplecache::https://host/a.zip?token=abc::secret",
+            "simplecache::https://...",
+        ),
+        ("zip://x::https://u:secret::secret@host/a.zip", "zip://..."),
     ],
 )
 def test_a_mistyped_or_chained_url_shows_no_secret(url: str, shown: str) -> None:
