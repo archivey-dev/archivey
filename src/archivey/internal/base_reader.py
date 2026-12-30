@@ -5782,8 +5782,7 @@ class BaseArchiveReader(ArchiveReader):
         most ``limit`` bytes (``None``: :meth:`_small_member_keep`), read in one step,
         while ``token`` holds the reader's one member stream. ``None`` for the ordinary
         open to do it: ``member`` is not a small file, the listing has not run or ended
-        on damage, another call or stream
-        is in the way, or the data is in doubt."""
+        on damage, another call or stream is in the way, or the data is in doubt."""
         if (
             self._materialized is None
             or self._walk_error is not None

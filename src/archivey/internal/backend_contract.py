@@ -59,6 +59,7 @@ HOOKS: Mapping[str, str] = MappingProxyType(
         "_small_members_supported": "Whether members may be read in one step.",
         "_small_member_keep": "The largest member open() reads whole; -1 for none.",
         "_small_member_data": "All of a small member's data, read and checked at once.",
+        "_whole_small_member": "That, counted and leveled; or None to use the ordinary open.",
         "_reports_member_read": "Whether a read of the member reports something first.",
         "_report_member_read": "Emit what a read of the member reports before its bytes.",
         "_member_data_is_stream_bytes": "Whether member data is the stream's own bytes.",

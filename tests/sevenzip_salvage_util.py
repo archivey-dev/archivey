@@ -12,13 +12,14 @@ writes (LZMA1 without an end marker, BCJ, BCJ2, AES, multi-threaded LZMA2).
 from __future__ import annotations
 
 import io
+import itertools
 import lzma
 import os
 import random
 import shutil
 import struct
 import zlib
-from collections.abc import Collection
+from collections.abc import Callable, Collection
 from pathlib import Path
 
 import pytest
@@ -193,6 +194,7 @@ def write_7z(
     odd_wiring: bool = False,
     alone: Collection[str] = (),
     dict_sizes: list[int] | None = None,
+    folder_of: Callable[[str], str] | None = None,
 ) -> bytes:
     """A 7z of ``files``, LZMA2, laid out as 7-Zip lays it out. ``empty`` names
     empty files listed after them, and ``mtime`` gives every member that time.
@@ -202,10 +204,13 @@ def write_7z(
     gives each coder a second input and output, tied to each other, as no program
     writes; not with ``solid``. With ``solid``, the last files may be ``alone``, each
     in a folder of its own. ``dict_sizes`` are what the folders
-    declare, one each."""
+    declare, one each. ``folder_of`` names each file's folder instead of ``solid``; the
+    files of one folder come together."""
     empty = empty or []
     names = list(files)
-    if solid:
+    if folder_of is not None:
+        groups = [list(group) for _, group in itertools.groupby(names, folder_of)]
+    elif solid:
         together = [name for name in names if name not in alone]
         assert names[: len(together)] == together, "the files alone come last"
         groups = [together, *([name] for name in names[len(together) :])]
