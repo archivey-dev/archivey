@@ -485,6 +485,35 @@ def test_a_raw_volume_or_disk_is_detected_and_read(layout: str) -> None:
             assert reader.read("a.txt") == b"hi"
 
 
+@pytest.mark.parametrize("write", [d.write_gpt, d.write_apm], ids=["gpt", "apm"])
+def test_a_raw_disk_cut_short_is_truncated(write: Callable[..., d.Disk]) -> None:
+    """Its map names sectors past the end of the file."""
+    disk = _joined(write([d.Partition(_hfs_volume())]))
+    cut = disk[: len(disk) * 2 // 3]
+    assert detect_format(io.BytesIO(cut)).format == DMG
+    with pytest.raises(TruncatedError, match="cannot be used.*raw disk"):
+        _open(cut)
+
+
+def test_a_raw_disk_with_a_damaged_map_is_corrupt() -> None:
+    disk = bytearray(_joined(d.write_gpt([d.Partition(_hfs_volume())])))
+    for header in (d.SECTOR, len(disk) - d.SECTOR):
+        disk[header + 60] ^= 0xFF
+    with pytest.raises(CorruptionError, match="fails its CRC") as caught:
+        _open(bytes(disk))
+    assert not isinstance(caught.value, TruncatedError)
+
+
+def test_a_raw_volume_over_an_old_map_is_read() -> None:
+    """The first 1024 bytes of an HFS+ volume are unused, so the GPT header of the disk
+    that was there before can stay in them."""
+    old = _joined(d.write_gpt([d.Partition(_hfs_volume())]))
+    volume = _hfs_volume()
+    with _open(old[:1024] + volume[1024:], format="dmg") as reader:
+        assert reader.read("a.txt") == b"hi"
+        assert _codes(reader) == [DiagnosticCode.ARCHIVE_STRUCTURE_INCONSISTENT]
+
+
 def _trailing(image: bytes) -> list[int]:
     """Where each report of trailing data found its first non-zero byte."""
     with _open(image) as reader:

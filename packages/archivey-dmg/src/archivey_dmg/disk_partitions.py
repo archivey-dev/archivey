@@ -11,6 +11,9 @@ filesystem comes from the first of these that is valid:
    diagnostic says which);
 3. the whole disk.
 
+A raw disk has no run tables. When its map cannot be used and no filesystem starts the
+disk either, that is an error: the map is damaged, or the file ends before the disk does.
+
 Names only describe. A GPT type, an APM type or a run table's name (``Apple_HFS``,
 ``Apple_APFS``) never decides what is read: the signature in the partition does
 (:func:`probe`), and a disagreement is a diagnostic.
@@ -25,7 +28,13 @@ import zlib
 from collections.abc import Callable
 from typing import NamedTuple
 
-from archivey.exceptions import ResourceLimitError
+from archivey.exceptions import (
+    ArchiveyError,
+    CorruptionError,
+    ResourceLimitError,
+    TruncatedError,
+    UnsupportedFeatureError,
+)
 from archivey.terminal import quoted
 from archivey_dmg.udif import SECTOR, UdifImage
 
@@ -109,6 +118,15 @@ def _blkx_no_content(name: str) -> bool:
     return any(part in name for part in _BLKX_NO_CONTENT)
 
 
+class _Unusable(NamedTuple):
+    """A partition map that is there and cannot be used."""
+
+    reason: str  # a sentence with no full stop
+    offset: int
+    # What it is on a raw disk, where nothing else says where the partitions are.
+    error: type[ArchiveyError]
+
+
 # ── GPT ──────────────────────────────────────────────────────────────────────────────
 
 
@@ -116,10 +134,17 @@ class _GptRefused(Exception):
     """Why one GPT copy cannot be used."""
 
     def __init__(
-        self, reason: str, *, oversized: bool = False, no_signature: bool = False
+        self,
+        reason: str,
+        *,
+        oversized: bool = False,
+        past_end: bool = False,
+        no_signature: bool = False,
     ) -> None:
         super().__init__(reason)
         self.oversized = oversized
+        # It names sectors after the disk's last one.
+        self.past_end = past_end
         # No header at all, as on a disk with no GPT: not a damaged copy.
         self.no_signature = no_signature
 
@@ -152,12 +177,13 @@ def _gpt_copy(image: UdifImage, header_sector: int) -> list[Candidate]:
     if not first_usable <= last_usable < sectors:
         raise _GptRefused(
             f"its usable sectors {first_usable} to {last_usable} are not on the "
-            f"{sectors}-sector disk"
+            f"{sectors}-sector disk",
+            past_end=last_usable >= sectors,
         )
     array_bytes = entry_count * entry_size
     array_sectors = -(-array_bytes // SECTOR)
     if entries_lba + array_sectors > sectors:
-        raise _GptRefused("its entry array is not on the disk")
+        raise _GptRefused("its entry array is not on the disk", past_end=True)
     entries = image.read(entries_lba * SECTOR, array_bytes)
     if len(entries) < array_bytes or zlib.crc32(entries) != entries_crc:
         raise _GptRefused("its entry array fails its CRC")
@@ -197,9 +223,11 @@ def _gpt_copy(image: UdifImage, header_sector: int) -> list[Candidate]:
     return [candidate for _, _, candidate in found]
 
 
-def _gpt(image: UdifImage, report: Report) -> list[Candidate] | None:
+def _gpt(
+    image: UdifImage, report: Report, unusable: list[_Unusable]
+) -> list[Candidate] | None:
     """The GPT's partitions (primary, else backup), or ``None`` when there is no GPT
-    or neither copy can be used (reported)."""
+    or neither copy can be used (added to ``unusable``)."""
     try:
         return _gpt_copy(image, 1)
     except _GptRefused as primary:
@@ -212,12 +240,18 @@ def _gpt(image: UdifImage, report: Report) -> list[Candidate] | None:
         partitions = _gpt_copy(image, image.sector_count - 1)
     except _GptRefused as backup:
         why = first_error if first_error.oversized else backup
-        report(
-            "partition_map",
-            f"The image's GPT cannot be used: the primary copy: {first_error}; the "
-            f"backup: {backup}. The partitions are read from the run tables' sector "
-            f"ranges{' (the GPT is larger than archivey reads)' if why.oversized else ''}.",
-            SECTOR,
+        unusable.append(
+            _Unusable(
+                f"The image's GPT cannot be used: the primary copy: {first_error}; the "
+                f"backup: {backup}"
+                f"{' (the GPT is larger than archivey reads)' if why.oversized else ''}",
+                SECTOR,
+                UnsupportedFeatureError
+                if why.oversized
+                else TruncatedError
+                if first_error.past_end
+                else CorruptionError,
+            )
         )
         return None
     report(
@@ -232,9 +266,9 @@ def _gpt(image: UdifImage, report: Report) -> list[Candidate] | None:
 # ── Apple partition map ──────────────────────────────────────────────────────────────
 
 
-def _apm(image: UdifImage, report: Report) -> list[Candidate] | None:
+def _apm(image: UdifImage, unusable: list[_Unusable]) -> list[Candidate] | None:
     """The Apple partition map's partitions, or ``None`` when there is none or it
-    cannot be used (reported)."""
+    cannot be used (added to ``unusable``)."""
     head = image.read(0, SECTOR)
     if head[:2] != b"ER":
         return None
@@ -246,12 +280,13 @@ def _apm(image: UdifImage, report: Report) -> list[Candidate] | None:
         return None
     _, _, count, _, _, _, _ = _APM_ENTRY.unpack(first)
 
-    def refuse(reason: str) -> None:
-        report(
-            "partition_map",
-            f"The image's Apple partition map cannot be used ({reason}); the partitions "
-            "are read from the run tables' sector ranges.",
-            block_size,
+    def refuse(reason: str, error: type[ArchiveyError] = CorruptionError) -> None:
+        unusable.append(
+            _Unusable(
+                f"The image's Apple partition map cannot be used: {reason}",
+                block_size,
+                error,
+            )
         )
 
     if not count:
@@ -259,21 +294,24 @@ def _apm(image: UdifImage, report: Report) -> list[Candidate] | None:
         refuse("it declares no entries")
         return None
     if count > _APM_MAX_ENTRIES:
-        refuse(f"it declares {count} entries, more than the {_APM_MAX_ENTRIES} read")
+        refuse(
+            f"it declares {count} entries, more than the {_APM_MAX_ENTRIES} read",
+            UnsupportedFeatureError,
+        )
         return None
     disk = image.disk_size
     partitions: list[Candidate] = []
     for i in range(1, count + 1):
         raw = image.read(i * block_size, _APM_ENTRY.size)
         if len(raw) < _APM_ENTRY.size:
-            refuse(f"entry {i} is past the disk")
+            refuse(f"entry {i} is past the disk", TruncatedError)
             return None
         signature, _, entry_count, start, blocks, name, kind = _APM_ENTRY.unpack(raw)
         if signature != b"PM" or entry_count != count:
             refuse(f"entry {i} is not an entry of a {count}-entry map")
             return None
         if (start + blocks) * block_size > disk:
-            refuse(f"entry {i} runs past the end of the disk")
+            refuse(f"entry {i} runs past the end of the disk", TruncatedError)
             return None
         type_name = kind.split(b"\0", 1)[0].decode("ascii", "replace")
         label = name.split(b"\0", 1)[0].decode("mac_roman", "replace") or type_name
@@ -303,10 +341,31 @@ def _apm(image: UdifImage, report: Report) -> list[Candidate] | None:
 
 def layout(image: UdifImage, report: Report) -> Layout:
     """The ranges to probe for a filesystem, and where they came from."""
-    gpt = _gpt(image, report)
+    unusable: list[_Unusable] = []
+    gpt = _gpt(image, report, unusable)
     if gpt is not None:
         return Layout("GPT", _capped(gpt, "GPT entries"), "map")
-    apm = _apm(image, report)
+    apm = _apm(image, unusable)
+    raw_disk = image.koly is None
+    if raw_disk and apm is None and unusable:
+        # A volume written over an old disk can leave the disk's map in its unused
+        # first sectors, so a filesystem at the start is read.
+        if probe(image, whole_disk(image)) is None:
+            raise unusable[0].error(
+                f"{unusable[0].reason}. The file is a raw disk, so nothing else says "
+                "where its partitions are."
+            )
+    for reason, offset, _ in unusable:
+        report(
+            "partition_map",
+            f"{reason}. "
+            + (
+                "The disk is read as one volume."
+                if raw_disk
+                else "The partitions are read from the run tables' sector ranges."
+            ),
+            offset,
+        )
     if apm is not None:
         return Layout("APM", _capped(apm, "partition map entries"), "map")
     tables = [
