@@ -83,6 +83,7 @@ from archivey.types import CompressionAlgorithm
 if TYPE_CHECKING:
     from archivey.formats import Decompressor
     from archivey.internal.resource_usage import ResourceUsageRecorder
+    from archivey.internal.streams.codecs.xz_ahead import XzBlockFinder
 
 _XZ_STREAM_MAGIC = b"\xfd7zXZ\x00"
 _XZ_FOOTER_MAGIC = b"YZ"
@@ -1011,6 +1012,11 @@ class _XzBlockWalker:
         """Stream-relative: where the footer starts, once the walk is done."""
         return self._pos
 
+    @property
+    def index_padding(self) -> int:
+        """The zero bytes between the index's records and its CRC32."""
+        return -(1 + len(_encode_mbi(self._count)) + self._records_len) % 4
+
     def feed(self, data: bytes) -> None:
         if self.failed or self.done:
             return
@@ -1334,6 +1340,19 @@ def synthetic_stream_header(check: int) -> bytes:
     return _XZ_STREAM_MAGIC + flags + struct.pack("<I", zlib.crc32(flags))
 
 
+def single_block_end(check: int, unpadded: int, size: int) -> bytes:
+    """The index and footer of a stream whose one block has these sizes, put behind a
+    block that is decoded alone."""
+    index = bytearray(b"\x00" + _encode_mbi(1))
+    index += _encode_mbi(unpadded) + _encode_mbi(size)
+    index += bytes(-len(index) % 4)
+    index += struct.pack("<I", zlib.crc32(index))
+    backward = struct.pack("<I", len(index) // 4 - 1)
+    flags = bytes([0x00, check])
+    footer = struct.pack("<I", zlib.crc32(backward + flags)) + backward + flags
+    return bytes(index) + footer + _XZ_FOOTER_MAGIC
+
+
 # The input :func:`decode_one_block` feeds liblzma per call, and the output it asks
 # for per call.
 _ONE_BLOCK_CHUNK = 64 << 10
@@ -1406,16 +1425,8 @@ def decode_one_block(
         fed += len(tail)
         if len(tail) < size:
             return "check", fed, out
-        unpadded = data_end - start + size
-        index = bytearray(b"\x00" + _encode_mbi(1))
-        index += _encode_mbi(unpadded) + _encode_mbi(out)
-        index += bytes(-len(index) % 4)
-        index += struct.pack("<I", zlib.crc32(index))
-        backward = struct.pack("<I", len(index) // 4 - 1)
-        flags = bytes([0x00, check])
-        footer = struct.pack("<I", zlib.crc32(backward + flags)) + backward + flags
         try:
-            run(tail + bytes(index) + footer + _XZ_FOOTER_MAGIC)
+            run(tail + single_block_end(check, data_end - start + size, out))
         except lzma.LZMAError as e:
             verdict(e)
             return "check", fed, out
@@ -1464,6 +1475,23 @@ def _unread_header() -> ArchiveyError:
             "ArchiveyConfig.formats excludes can read"
         )
     )
+
+
+def block_sizes(header: bytes) -> tuple[int, int] | None:
+    """The packed and unpacked size a whole block header gives, when it gives both and
+    its CRC32 holds."""
+    body = header[:-4]
+    if (
+        body[1] & 0xC0 != 0xC0
+        or zlib.crc32(body) != struct.unpack("<I", header[-4:])[0]
+    ):
+        return None
+    try:
+        packed, n = _decode_mbi(iter(body[2:]), "block header")
+        unpacked, _ = _decode_mbi(iter(body[2 + n :]), "block header")
+    except CorruptionError:
+        return None
+    return packed, unpacked
 
 
 def _block_filters(header: bytes) -> list[tuple[int, bytes]]:
@@ -1685,6 +1713,7 @@ class _XzState:
         walk_blocks: bool = False,
         usage: ResourceUsageRecorder | None = None,
         filters_off: frozenset[int] = _NO_FILTERS_OFF,
+        ahead: XzBlockFinder | None = None,
     ) -> None:
         """``after_stream``: start just past a stream decoded elsewhere, where padding,
         more streams or the end of the data may follow, as after any stream here.
@@ -1694,7 +1723,9 @@ class _XzState:
         (:class:`_XzBlockWalker`) and report them with the stream.
         ``usage`` is noted the dictionary each stream's first block header declares
         (``_note_block_head``).
-        ``filters_off``: xz filter IDs a block may not run (:class:`_XzFilterGuard`)."""
+        ``filters_off``: xz filter IDs a block may not run (:class:`_XzFilterGuard`).
+        ``ahead``: the blocks decoded on threads (``xz_ahead``)."""
+        self._ahead = ahead
         self._walk_blocks = walk_blocks
         self._filters_off = filters_off
         self._guard: _XzFilterGuard | None = None
@@ -1932,6 +1963,10 @@ class _XzState:
                 check = header[7] & 0x0F
                 if self._blockwise:
                     self._dec = _BlockwiseDecompressor(self._dec, check)
+                elif self._ahead is not None:
+                    self._dec = self._ahead.decompressor(
+                        self._dec, check, self._header_offset()
+                    )
                 self._on_check(check)
                 # Walked for block points, to tell which output each block check
                 # covers (``_note_checked``), and to name the block that fails
@@ -2736,6 +2771,12 @@ class XzDecoder(BaseDecoder):
     # it stands (``DecompressorStream._read_feed_slice``).
     moved_source = False
 
+    @property
+    def takes_blocks(self) -> bool:
+        """Whether this can use blocks decoded on threads: not while it resumes inside
+        a stream, nor after the hand-off, which moves the source."""
+        return isinstance(self._engine, _XzState) and not self.moved_source
+
     def __init__(
         self,
         engine: _XzState | _XzBlockResume | _XzSegmentResume,
@@ -2756,7 +2797,9 @@ class XzDecoder(BaseDecoder):
         filters_off: frozenset[int] = _NO_FILTERS_OFF,
         origin: int = 0,
         segment_start: XzBlockStart | None = None,
+        ahead: XzBlockFinder | None = None,
     ) -> None:
+        self._ahead = ahead
         self._engine = engine
         self._segment_start = segment_start
         # A decode raised on damage (``damaged_unit_bit``); the unit named, once
@@ -2807,6 +2850,7 @@ class XzDecoder(BaseDecoder):
         filters_off: frozenset[int] = _NO_FILTERS_OFF,
         origin: int = 0,
         segment_start: XzBlockStart | None = None,
+        ahead: XzBlockFinder | None = None,
     ) -> XzDecoder:
         """``reported_checks`` is shared by every decoder of one file (see
         :func:`report_unverifiable_check`). ``walk_blocks``: make block points from
@@ -2847,6 +2891,7 @@ class XzDecoder(BaseDecoder):
                 walk_blocks=walk_blocks,
                 usage=usage,
                 filters_off=filters_off,
+                ahead=ahead,
             )
         elif isinstance(point.state, XzBlockStart):
             engine = _XzSegmentResume(
@@ -2884,6 +2929,7 @@ class XzDecoder(BaseDecoder):
             filters_off=filters_off,
             origin=origin,
             segment_start=segment_start,
+            ahead=ahead,
         )
 
     def recreate(self, point: SeekPoint, inner: BinaryIO) -> XzDecoder:
@@ -2901,6 +2947,7 @@ class XzDecoder(BaseDecoder):
             filters_off=self._filters_off,
             origin=self._origin,
             segment_start=self._segment_start,
+            ahead=self._ahead,
         )
 
     def feed(self, chunk: bytes, max_length: int = -1) -> DecodeOut:
@@ -3228,6 +3275,7 @@ def XzDecompressorStream(
     usage: ResourceUsageRecorder | None = None,
     filters_off: frozenset[int] = _NO_FILTERS_OFF,
     source_origin: int = 0,
+    ahead: XzBlockFinder | None = None,
 ) -> DecompressorStream:
     """Seekable XZ decompressor backed by stdlib ``lzma``.
 
@@ -3238,6 +3286,7 @@ def XzDecompressorStream(
     these filters raises ``UnsupportedFeatureError`` before liblzma decodes it.
     ``initial_index`` is an index scan already made over the same source, used in
     place of a second one (see :class:`PrebuiltIndex`).
+    ``ahead`` decodes the blocks on threads (``xz_ahead``).
 
     ``stream_cell`` late-binds the constructed stream: the ``index_built`` closure
     that ``make_decoder`` passes to each :class:`XzDecoder` reads the stream's
@@ -3269,6 +3318,7 @@ def XzDecompressorStream(
             usage=usage,
             filters_off=filters_off,
             origin=source_origin,
+            ahead=ahead,
         )
 
     stream = DecompressorStream(
@@ -3282,6 +3332,7 @@ def XzDecompressorStream(
         initial_index=initial_index,
         file_index=file_index,
         source_origin=source_origin,
+        block_finder=ahead,
     )
     stream_cell[0] = stream
     return stream

@@ -36,6 +36,7 @@ from archivey.internal.hashing import crc32_digest
 from archivey.internal.overrides import override
 from archivey.internal.probe_verdict import PROBE_REJECTED, ProbeVerdict, probe_verdict
 from archivey.internal.streams.archive_stream import ExceptionTranslator
+from archivey.internal.streams.block_ahead import block_jobs
 from archivey.internal.streams.codecs.base import (
     Codec,
     CodecParams,
@@ -57,6 +58,7 @@ from archivey.internal.streams.codecs.isolated import (
 )
 from archivey.internal.streams.codecs.lzip_decoder import LzipDecompressorStream
 from archivey.internal.streams.codecs.script_payload import check_lzip, check_xz
+from archivey.internal.streams.codecs.xz_ahead import XzBlockFinder
 from archivey.internal.streams.codecs.xz_decoder import (
     XzDecompressorStream,
     lzma_error_to_archivey,
@@ -142,6 +144,10 @@ class XzCodec(_SizedLzmaCodec):
                 config.decoder_limits,
                 filters_off=xz_filters_off(config.excluded_methods),
             )
+        filters_off = xz_filters_off(config.excluded_methods)
+        # A thread does not look at a block's filters, so none decodes for a policy
+        # that refuses one.
+        jobs = None if filters_off else block_jobs(config)
         return XzDecompressorStream(
             source,
             collector=config.collector,
@@ -154,8 +160,13 @@ class XzCodec(_SizedLzmaCodec):
             initial_index=config.seek_index,
             natives=config.natives,
             usage=config.usage,
-            filters_off=xz_filters_off(config.excluded_methods),
+            filters_off=filters_off,
             source_origin=config.source_origin,
+            ahead=(
+                None
+                if jobs is None
+                else XzBlockFinder(jobs, config.decoder_limits, config.source_origin)
+            ),
         )
 
 
@@ -182,6 +193,7 @@ class LzipCodec(_SizedLzmaCodec):
             natives=config.natives,
             usage=config.usage,
             source_origin=config.source_origin,
+            jobs=block_jobs(config),
         )
 
     @override

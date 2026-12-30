@@ -281,6 +281,12 @@ liblzma errors through the same function, but a real lzip member reaches only th
 corruption arm: its properties byte is fixed, its decoder has no memory limit, and
 `FORMAT_ALONE` has no integrity check.
 
+**Blocks on threads.** With `ArchiveyConfig.decode_threads` above 1, threads decode the
+blocks of an xz stream whose headers give their sizes, and the members of an lzip file
+([decoding ahead](../topics/decode-ahead.md) §3). The decoder takes such a block or
+member only once it has reached it. After a taken block, archivey checks the xz index
+and footer itself, as liblzma would.
+
 **A check liblzma cannot compute is a warning, not an error.** liblzma decodes a stream
 whose header names such a check ID without verifying it, and reports that only through
 `LZMA_TELL_UNSUPPORTED_CHECK`, which CPython never sets; its "Unsupported integrity check"
@@ -430,6 +436,7 @@ upstream library's behaviour, fixable only there or by replacing it · **archive
 | Padding |
 | Thinning |
 | Truncation and short sources |
+| Threads change no byte, error or warning (`tests/test_block_ahead_lzma.py`) |
 | lzip trailing data is allowed |
 | An LZMA Alone or lzip stream after zero bytes is trailing data, and strict refuses it; zeros at the end and streams with nothing between them stay silent |
 | The index through bytes after the end, and its bound |
@@ -457,7 +464,8 @@ upstream library's behaviour, fixable only there or by replacing it · **archive
   [ADR 0014](../decisions/0014-integrity-verdicts-from-reads-not-close.md)
 - Code: `internal/streams/codecs/xz_decoder.py` (`XzDecoder`, `_XzState`, `_XzBlockResume`,
   `_read_xz_index_backwards`, `lzma_error_to_archivey`) · `internal/streams/codecs/lzip_decoder.py`
-  (`LzipDecoder`, `peek_index_summary`) · `internal/streams/codecs/lzma_codec.py` (`XzCodec`,
+  (`LzipDecoder`, `peek_index_summary`) · `xz_ahead.py` and `lzip_ahead.py` (the
+  blocks decoded on threads) · `internal/streams/codecs/lzma_codec.py` (`XzCodec`,
   `LzipCodec`, `LzmaAloneCodec`, `_alone_header_plausible`, `_new_alone_decompressor`)
 - Handbook: [`single-file.md`](single-file.md) · [`7z.md`](7z.md) (raw LZMA and LZMA2
   coders) · [`tar.md`](tar.md)

@@ -1,0 +1,369 @@
+"""lzip members and xz blocks decoded on threads (``codecs.lzip_ahead``,
+``codecs.xz_ahead``): what a caller sees is what a decode without threads gives.
+
+``dev-docs/topics/decode-ahead.md`` §3.
+"""
+
+from __future__ import annotations
+
+import functools
+import lzma
+import random
+import struct
+import zlib
+from collections.abc import Callable
+from typing import Any
+
+import pytest
+
+from archivey.config import DecoderLimits, FormatPolicy
+from archivey.internal.streams.block_ahead import BlockJobs
+from archivey.internal.streams.codecs import lzip_ahead, xz_ahead
+from archivey.types import CompressionAlgorithm
+from tests.streams_util import make_multi_member_lzip
+from tests.test_block_ahead import _Fails, _open, _outcome, taken
+
+# ``taken`` is a fixture.
+from tests.test_salvage_segments_xz import _stream as xz_stream, _text
+
+__all__ = ["taken"]
+
+DATA = _text(900_000, 5)
+
+
+def _parts(size: int) -> list[bytes]:
+    return [DATA[i : i + size] for i in range(0, len(DATA), size)]
+
+
+@functools.cache
+def _blob(kind: str) -> bytes:
+    if kind == "lzip":
+        return make_multi_member_lzip(_parts(90_000))
+    if kind == "lzip, one empty":
+        parts = _parts(90_000)
+        return make_multi_member_lzip([*parts[:4], b"", *parts[4:]])
+    if kind == "lzip, one member":
+        return make_multi_member_lzip([DATA])
+    if kind == "xz":
+        return xz_stream(DATA, block=90_000)[0]
+    if kind == "xz, sha256":
+        return xz_stream(DATA, lzma.CHECK_SHA256, block=90_001)[0]
+    if kind == "xz, no check":
+        return xz_stream(DATA, lzma.CHECK_NONE, block=90_000)[0]
+    if kind == "xz, no sizes":
+        return xz_stream(DATA, sizes=False, block=90_000)[0]
+    if kind == "xz streams":
+        return (
+            xz_stream(DATA[:400_000], block=80_000)[0]
+            + bytes(8)
+            + lzma.compress(DATA[400_000:500_000])
+            + xz_stream(DATA[500_000:], lzma.CHECK_CRC32, block=80_000)[0]
+        )
+    assert kind == "xz, mixed"
+    return _mixed()
+
+
+def _mixed() -> bytes:
+    """Blocks with sizes in their headers, then some without, then some with."""
+    sized = xz_stream(DATA, block=90_000)
+    plain = xz_stream(DATA, sizes=False, block=90_000)
+    out = bytearray(sized[0][:12])
+    records = b""
+    for n, (with_sizes, without) in enumerate(zip(sized[1], plain[1], strict=True)):
+        blob, starts, at = (
+            (plain[0], plain[1], without[0])
+            if n in (3, 4)
+            else (sized[0], sized[1], with_sizes[0])
+        )
+        index_at = len(blob) - 12 - (struct.unpack("<I", blob[-8:-4])[0] + 1) * 4
+        end = starts[n + 1][0] if n + 1 < len(starts) else index_at
+        block = blob[at:end]
+        out += block
+        data_size = len(DATA[n * 90_000 : (n + 1) * 90_000])
+        records += _mbi(_unpadded(block)) + _mbi(data_size)
+    index = b"\x00" + _mbi(len(sized[1])) + records
+    index += bytes(-len(index) % 4)
+    index += struct.pack("<I", zlib.crc32(index))
+    backward = struct.pack("<I", len(index) // 4 - 1)
+    flags = bytes([0, lzma.CHECK_CRC64])
+    out += index + struct.pack("<I", zlib.crc32(backward + flags)) + backward + flags
+    return bytes(out) + b"YZ"
+
+
+def _mbi(value: int) -> bytes:
+    from tests.streams_util import encode_xz_mbi
+
+    return encode_xz_mbi(value)
+
+
+def _unpadded(block: bytes) -> int:
+    from tests.test_salvage_segments_xz import _lzma2_length
+
+    head = (block[0] + 1) * 4
+    return head + _lzma2_length(block[head:]) + 8
+
+
+WITH_JOBS = [
+    "lzip",
+    "lzip, one empty",
+    "xz",
+    "xz, sha256",
+    "xz, no check",
+    "xz streams",
+    "xz, mixed",
+]
+KINDS = [*WITH_JOBS, "lzip, one member", "xz, no sizes"]
+
+
+@pytest.fixture(autouse=True)
+def small_blocks(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(lzip_ahead, "_MIN_PACKED", 0)
+    monkeypatch.setattr(xz_ahead, "_MIN_PACKED", 0)
+
+
+@pytest.mark.parametrize("size", [777, 50_000, -1])
+@pytest.mark.parametrize("kind", KINDS)
+def test_the_threads_change_nothing_a_caller_sees(
+    kind: str, size: int, taken: list[bool]
+) -> None:
+    want = _outcome(_blob(kind), 1, size)
+    assert want[:2] == (DATA, None)
+    assert taken == []
+    assert _outcome(_blob(kind), 3, size) == want
+    if kind in WITH_JOBS:
+        assert taken.count(True) >= 5
+        assert False not in taken
+
+
+@pytest.mark.parametrize("size", [777, 20_000, -1])
+@pytest.mark.parametrize("kind", ["lzip", "xz"])
+def test_a_last_block_decoded_without_a_thread(
+    kind: str, size: int, taken: list[bool], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A small last block goes to a decoder of its own, and the index comes right behind
+    it: its output has to be out before the stream ends."""
+    data = DATA[:850_000]
+    monkeypatch.setattr(lzip_ahead, "_MIN_PACKED", 25_000)
+    monkeypatch.setattr(xz_ahead, "_MIN_PACKED", 25_000)
+    parts = [data[i : i + 90_000] for i in range(0, len(data), 90_000)]
+    blob = (
+        make_multi_member_lzip(parts)
+        if kind == "lzip"
+        else xz_stream(data, block=90_000)[0]
+    )
+    want = _outcome(blob, 1, size)
+    assert want[0] == data
+    assert _outcome(blob, 3, size) == want
+    # Ten blocks: the last has no job, and the first read can hold the first two whole.
+    assert taken.count(True) in (7, 8, 9)
+
+
+def _index_at(blob: bytes) -> int:
+    return len(blob) - 12 - (struct.unpack("<I", blob[-8:-4])[0] + 1) * 4
+
+
+def _flip(at: Callable[[bytes], int]) -> Callable[[bytes], bytes]:
+    def damage(blob: bytes) -> bytes:
+        out = bytearray(blob)
+        out[at(blob)] ^= 0x15
+        return bytes(out)
+
+    return damage
+
+
+DAMAGE: dict[str, Callable[[bytes], bytes]] = {
+    "middle": _flip(lambda b: len(b) // 2),
+    "late": _flip(lambda b: len(b) * 4 // 5),
+    "cut": lambda b: b[: len(b) * 3 // 5],
+    "cut in the last bytes": lambda b: b[:-5],
+    "last byte": _flip(lambda b: len(b) - 1),
+    "bytes after": lambda b: b + b"something else" * 5000,
+    "zeros after": lambda b: b + bytes(4096),
+    "odd zeros after": lambda b: b + bytes(4097),
+}
+XZ_DAMAGE: dict[str, Callable[[bytes], bytes]] = {
+    "index": _flip(lambda b: _index_at(b) + 4),
+    "index count": _flip(lambda b: _index_at(b) + 1),
+    "index crc": _flip(lambda b: len(b) - 13),
+    "footer crc": _flip(lambda b: len(b) - 12),
+    "backward size": _flip(lambda b: len(b) - 8),
+    "cut in the index": lambda b: b[: _index_at(b) + 5],
+    "cut before the index": lambda b: b[: _index_at(b)],
+    "cut before the footer": lambda b: b[:-12],
+}
+LZIP_DAMAGE: dict[str, Callable[[bytes], bytes]] = {
+    "last crc": _flip(lambda b: len(b) - 20),
+    "last data size": _flip(lambda b: len(b) - 16),
+    "a member size": _flip(lambda b: b.index(b"LZIP", len(b) // 2) - 8),
+    "a crc": _flip(lambda b: b.index(b"LZIP", len(b) // 2) - 20),
+    "a data size": _flip(lambda b: b.index(b"LZIP", len(b) // 2) - 16),
+    "a magic": _flip(lambda b: b.index(b"LZIP", len(b) // 2)),
+    "a version": _flip(lambda b: b.index(b"LZIP", len(b) // 2) + 4),
+    "a dictionary": _flip(lambda b: b.index(b"LZIP", len(b) // 2) + 5),
+}
+
+
+def _cases() -> list[tuple[str, str]]:
+    return [
+        (kind, what)
+        for kind in KINDS
+        if kind != "lzip, one member"
+        for what in [*DAMAGE, *(LZIP_DAMAGE if kind.startswith("lzip") else XZ_DAMAGE)]
+    ]
+
+
+def _same(got: Any, want: Any) -> None:
+    """A decoder call that raises gives up the seek points of what it passed, and the
+    calls start at other places with threads. So one run can keep more of them."""
+    assert got[:3] == want[:3]
+    if want[1] is None:
+        assert got[3] == want[3]
+    else:
+        fewer, more = sorted([got[3], want[3]], key=len)
+        assert more[: len(fewer)] == fewer
+
+
+@pytest.mark.parametrize("level", ["off", "before_damage", "all"])
+@pytest.mark.parametrize(("kind", "what"), _cases())
+def test_damage_reads_the_same_with_threads(
+    kind: str, what: str, level: Any, taken: list[bool]
+) -> None:
+    damage = {**DAMAGE, **XZ_DAMAGE, **LZIP_DAMAGE}[what]
+    blob = damage(_blob(kind))
+    want = _outcome(blob, 1, recover_partial_data=level)
+    got = _outcome(blob, 3, recover_partial_data=level)
+    if level == "off":
+        # That level gives up what the failing call decoded, and the calls start at
+        # other places (decode-ahead.md §1 rule 1).
+        assert got[1:3] == want[1:3]
+        assert DATA.startswith(got[0])
+    else:
+        _same(got, want)
+    if kind in WITH_JOBS:
+        assert True in taken
+
+
+@pytest.mark.parametrize("kind", KINDS)
+def test_random_damage_reads_the_same_with_threads(
+    kind: str, taken: list[bool]
+) -> None:
+    rng = random.Random(kind)
+    for _ in range(40):
+        blob = bytearray(_blob(kind))
+        for _ in range(rng.choice([1, 1, 3])):
+            blob[rng.randrange(len(blob))] ^= 1 << rng.randrange(8)
+        if rng.random() < 0.2:
+            del blob[rng.randrange(len(blob)) :]
+        want = _outcome(bytes(blob), 1)
+        _same(_outcome(bytes(blob), 3), want)
+
+
+@pytest.mark.parametrize("kind", KINDS)
+def test_seeks_read_what_they_read_without_threads(
+    kind: str, taken: list[bool]
+) -> None:
+    rng = random.Random(8)
+    with _open(_blob(kind), 3, seekable=True) as stream:
+        for _ in range(60):
+            at, size = rng.randrange(len(DATA)), rng.choice([1, 5_000, 250_000])
+            stream.seek(at)
+            assert stream.read(size) == DATA[at : at + size]
+        stream.seek(0)
+        assert stream.read() == DATA
+
+
+@pytest.mark.parametrize("kind", ["lzip", "xz", "xz streams"])
+def test_read_errors_that_do_not_come_back(kind: str, taken: list[bool]) -> None:
+    for n in range(1, 12):
+        source = _Fails(_blob(kind))
+        out = b""
+        with _open(source, 3) as stream:
+            source.on = {source.reads + n}
+            while True:
+                try:
+                    piece = stream.read(20_000)
+                except OSError:
+                    continue
+                if not piece:
+                    break
+                out += piece
+        assert out == DATA, n
+    assert True in taken
+
+
+@pytest.mark.parametrize("kind", ["lzip", "xz"])
+def test_a_magic_inside_a_member_is_not_a_member(kind: str, taken: list[bool]) -> None:
+    """Stored bytes that look like a whole file of the same kind."""
+    inner = _blob(kind)[:30_000]
+    parts = [inner + DATA[:20_000], DATA[:80_000], inner * 2, DATA[:70_000]]
+    whole = b"".join(parts)
+    if kind == "lzip":
+        blob = make_multi_member_lzip(parts)
+    else:
+        blob = xz_stream(whole, block=70_000)[0]
+    want = _outcome(blob, 1)
+    assert want[:2] == (whole, None)
+    assert _outcome(blob, 3) == want
+    assert True in taken
+
+
+@pytest.mark.parametrize("kind", ["lzip", "xz"])
+def test_large_dictionaries_together_stay_within_the_limit(
+    kind: str, taken: list[bool], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The dictionaries are 1 MiB. One thread's and the ordinary decoder's fit beside
+    the output that may be held, and a second thread's does not."""
+    peak = 0
+    fits = BlockJobs._memory_fits
+
+    def watch(self: BlockJobs, memory: int, others: int) -> bool:
+        nonlocal peak
+        allowed = fits(self, memory, others)
+        if allowed:
+            peak = max(peak, others + memory)
+        return allowed
+
+    monkeypatch.setattr(BlockJobs, "_memory_fits", watch)
+    limits = DecoderLimits(max_decoder_memory=5 << 20)
+    want = _outcome(_blob(kind), 1, decoder_limits=limits)
+    assert want[:2] == (DATA, None)
+    assert _outcome(_blob(kind), 4, decoder_limits=limits) == want
+    assert True in taken
+    assert 0 < peak <= (5 << 20) - (5 << 19) - (1 << 20)
+
+
+@pytest.mark.parametrize("kind", ["lzip", "xz"])
+def test_a_block_too_large_to_hold_twice_is_decoded_without_threads(
+    kind: str, taken: list[bool]
+) -> None:
+    data = (DATA * 3)[:2_600_000]
+    parts = [data[:1_300_000], data[1_300_000:]]
+    blob = (
+        make_multi_member_lzip(parts, 16)
+        if kind == "lzip"
+        else xz_stream(data, block=1_300_000)[0]
+    )
+    # A quarter of this may be one block.
+    limits = DecoderLimits(max_decoder_memory=5 << 20)
+    assert _outcome(blob, 3, decoder_limits=limits)[:2] == (data, None)
+    assert taken == []
+
+
+def test_a_policy_that_refuses_a_filter_decodes_no_block_ahead(
+    taken: list[bool],
+) -> None:
+    policy = FormatPolicy(exclude={CompressionAlgorithm.BCJ})
+    assert _outcome(_blob("xz"), 3, formats=policy)[:2] == (DATA, None)
+    assert taken == []
+
+
+def test_a_long_way_without_a_member_is_not_held() -> None:
+    finder = lzip_ahead.LzipMemberFinder(BlockJobs(2, 8 << 20))
+    piece = bytes(1 << 16)
+    for head in (b"", _blob("lzip")[:50_000], _blob("lzip")):
+        finder.restart(0)
+        finder.feed(head)
+        for _ in range(100):
+            finder.feed(piece)
+        assert finder.full
+        assert len(finder._data) <= (4 << 20) + (1 << 17)

@@ -1321,10 +1321,12 @@ class ArchiveyConfig:
     that fails for a thread is made again, so an error that does not come back is not
     raised.
 
-    One long bzip2 stream is decoded on the threads too, block by block, wherever it is
-    read in order: a pass, ``open()``, ``read()`` and :func:`~archivey.open_stream`. It
-    starts after the first 1 MiB of a read, so a short read or a seek starts no thread.
-    Where ``use_rapidgzip`` picks rapidgzip for the stream, that decodes it instead.
+    One long bzip2, xz or lzip stream is decoded on the threads too, block by block, if
+    it was written in blocks (as bzip2 always is, and ``xz -T`` and ``plzip`` do),
+    wherever it is read in order: a pass, ``open()``, ``read()`` and
+    :func:`~archivey.open_stream`. It starts after the first 1 MiB of a read, so a short
+    read or a seek starts no thread. Where ``use_rapidgzip`` picks rapidgzip for the
+    stream, that decodes it instead.
 
     It holds up to about 128 MiB of decoded data, and for each thread one more decoder
     and about 2 MiB of compressed data; the threads' LZMA dictionaries together stay

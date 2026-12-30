@@ -6,8 +6,8 @@ worker threads while the caller handles the current one. `zlib` and `lzma` relea
 GIL, so this uses more cores: about three times faster on four of them for large ZIP
 members and default 7z archives. The threads only turn bytes into bytes, so the order,
 the bytes, the errors and the limits are those of a pass without them. It is off by
-default. The same setting decodes the blocks of one long bzip2 stream on threads, in a
-pass or in any other read (§3).
+default. The same setting decodes the blocks of one long bzip2, xz or lzip stream on
+threads, in a pass or in any other read (§3).
 
 The code is `streams/decode_ahead.py`. Each format says what it can decode ahead: the
 ZIP reader in `ZipReader._ahead_units`, the 7z reader in
@@ -116,7 +116,7 @@ either: the bytes read so far are the ratio guard's denominator there. Not under
 
 A bzip2 block decodes on its own, so one stream can use several threads: 100 MB of
 source files took 4.2 s without threads, 2.2 s on two and 1.5 s on four (Python 3.11, 4
-cores, 2026-12-30).
+cores, 2026-12-30). So do the blocks of an xz stream and the members of an lzip file.
 
 The threads only save time. The codec's ordinary decoder still walks the stream in
 order, checks it and gives out its bytes. When it comes to a block that it has itself
@@ -133,25 +133,45 @@ every seek point, checksum, warning and error is the ordinary decoder's.
 3. The decoder reads ahead only after 1 MiB of output from where it started or last
    seeked. So a short read, a seek or an archive of small members starts no thread.
 4. The blocks waiting and in work hold at most 128 MiB together, input and output, or
-   `max_decoder_memory` when that is less. The one exception is the first of them, which
-   the reader needs next: it may pass the bound, by what one block decodes to. A block
-   that does not fit is left to the ordinary decoder.
+   half of `max_decoder_memory` when that is less. The one exception is the first of
+   them, for bzip2: the reader needs it next, and it may pass the bound by what one
+   block decodes to. The dictionaries of all decoders, taken as one size each, stay
+   within `max_decoder_memory` together with that. A block that does not fit is left to
+   the ordinary decoder.
 5. Closing the stream never waits for a thread. A thread ends when no block waits, so a
    stream dropped without a close leaves none behind.
 
 `InputAhead` holds what the stream read ahead and shows each piece to the codec's
-`BlockFinder`, which gives `BlockJobs` the blocks it finds. The window starts at two
-blocks and doubles, up to two for each thread, so a read that stops early wastes little.
-After a seek it starts again.
+`BlockFinder`, which gives `BlockJobs` the blocks it finds. The window is one block for
+each thread, and two once the reader has taken one. After a seek it starts again.
 
 **bzip2.** Nothing gives a block's length, so `Bzip2BlockFinder` scans for the markers
 and takes each block to end at the next one. A marker can also turn up inside a block.
 The parts before and after it then do not decode, and the ordinary decoder takes the
 whole block.
 
+**lzip.** A member's trailer gives its packed and unpacked size, so `LzipMemberFinder`
+looks for a header with a trailer in front of it that leads back to the header before.
+`plzip` and `lzip -b` write such files; plain `lzip` writes one member, which nothing
+splits. `_LzipState` checks the output's size and CRC against the trailer, as it does
+for a member it decoded.
+
+**xz.** `XzBlockFinder` steps from one block header to the next by the sizes in it.
+`xz -T` writes them, and xz 5.6 uses threads by default. A block without them ends the
+search until the decoder comes to a block with them. liblzma decodes only whole streams,
+so each block decodes behind a stream header, index and footer made for it, which checks
+its data, its sizes and its check. liblzma then has not seen the blocks behind the real
+index, so `XzBlocksDecompressor` checks that index and its footer itself. After a seek
+into the middle of an xz stream, the rest of that stream is decoded without threads.
+
+Both formats say how large a block's output is, so a block is decoded ahead only when
+two like it fit into the bound of rule 4. That leaves out the 192 MiB blocks of `xz -9`
+and the 64 MiB members of `plzip -9`, and takes the 24 MiB blocks of `xz -6`.
+
 **When it is off.** Not for a source that cannot seek or has no known size, not under
-`NATIVE_DECODERS`, not while a format is being detected, and not where rapidgzip decodes
-the stream, which is several times faster on bzip2 for each core.
+`NATIVE_DECODERS`, not while a format is being detected, not for xz with a format policy
+that refuses one of its filters, since a thread does not look at them, and not where
+rapidgzip decodes the stream, which is several times faster on bzip2 for each core.
 
 In a pass with both kinds, such as a ZIP with deflated and bzip2 members, the threads of
 §2 and of one stream can run at the same time.
@@ -160,7 +180,7 @@ In a pass with both kinds, such as a ZIP with deflated and bzip2 members, the th
 
 | Rule | Test |
 | --- | --- |
-| §3, all | `tests/test_block_ahead.py` |
+| §3, all | `tests/test_block_ahead.py` (bzip2), `tests/test_block_ahead_lzma.py` |
 | 1 | `test_a_pass_gives_the_same_bytes`, `test_damage_gives_the_same_errors` and `test_a_pass_that_skips_members_gives_the_same_bytes` in `tests/test_decode_ahead.py` |
 | 1, an error of the source | `test_an_error_of_the_source_that_lasts_is_raised_as_without_threads`, `test_an_error_of_the_source_that_passes_costs_no_bytes`, `test_a_unit_whose_source_raises_goes_serial`, `test_an_error_past_the_selected_members_does_not_reach_the_caller` |
 | 1, beside a member or folder that is not a unit | `test_a_member_that_is_not_ahead_leaves_the_ones_after_it`, `test_a_folder_that_is_not_ahead_opens_as_without_threads` |
@@ -177,5 +197,4 @@ In a pass with both kinds, such as a ZIP with deflated and bzip2 members, the th
 
 - Members under 1 MiB gain nothing. Several could share one unit, which decodes them in
   one step.
-- BCJ-filtered 7z folders have independent parts too, and so do multi-block xz, lzip and
-  BGZF streams.
+- BCJ-filtered 7z folders have independent parts too, and so do BGZF streams.

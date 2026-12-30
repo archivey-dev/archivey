@@ -22,7 +22,7 @@ import threading
 from collections import OrderedDict, deque
 from collections.abc import Callable, Hashable
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, Protocol
+from typing import TYPE_CHECKING, Any, Protocol
 
 from archivey.config import ProcessIsolation
 from archivey.internal.streams.decode_ahead import MAX_AHEAD_BYTES
@@ -36,8 +36,9 @@ START_AFTER = 1 << 20
 
 # A running job calls this with the output it is about to hold. ``False``: stop.
 Reserve = Callable[[int], bool]
-# Decodes one block; ``None`` when it does not decode to exactly one good block.
-BlockDecode = Callable[[Reserve], "bytes | bytearray | None"]
+# Decodes one block to what its codec's decoder takes: the output, alone or with what
+# the decoder checks it by. ``None`` when it does not decode to exactly one good block.
+BlockDecode = Callable[[Reserve], Any]
 
 
 @dataclass(eq=False)
@@ -45,11 +46,19 @@ class _Job:
     decode: BlockDecode
     end: int
     packed: int  # Its input, held until it is taken or dropped.
+    size: int | None  # Its output, where the format says so ahead of the data.
+    memory: int  # What its decoder holds beside both, such as a dictionary.
     held: int = 0  # Its output so far.
     started: bool = False
     done: bool = False
     dropped: bool = False
-    out: bytes | bytearray | None = None
+    out: Any = None
+
+    def expected(self, guess: int) -> int:
+        """The output it will hold, ``guess`` when nothing says."""
+        if self.done:
+            return self.held
+        return max(self.held, guess if self.size is None else self.size)
 
 
 class BlockJobs:
@@ -59,23 +68,35 @@ class BlockJobs:
     for a job and ends when none waits, so nothing has to stop it: a stream that is
     dropped leaves no thread behind.
 
-    ``max_bytes`` bounds what the jobs hold, input and output. The size of a block's
-    output is not known before it is decoded, so each is taken to be as large as the
-    largest of the last ones, and a job that would pass the bound all the same gives up,
-    unless it is the first.
+    ``max_bytes`` bounds what the jobs hold, input and output. Where the format does not
+    say how large a block's output is, each is taken to be as large as the largest of
+    the last ones, and a job that would pass the bound all the same gives up, unless it
+    is the first. Where it does say (``size``), :meth:`fits` keeps the large ones out.
+
+    ``max_memory``, when given, bounds that together with the ``memory`` of the decoders
+    at work and of the ordinary one.
     """
 
-    def __init__(self, threads: int, max_bytes: int = MAX_AHEAD_BYTES) -> None:
+    def __init__(
+        self,
+        threads: int,
+        max_bytes: int = MAX_AHEAD_BYTES,
+        max_memory: int | None = None,
+    ) -> None:
         self._threads = threads
-        self._max_bytes = max_bytes
+        self.max_bytes = max_bytes
+        self._max_memory = max_memory
+        # What the decoders at work declared.
+        self._memory = 0
         self._changed = threading.Condition()
         self._jobs: OrderedDict[Hashable, _Job] = OrderedDict()
         self._waiting: deque[_Job] = deque()
         self._running = 0
         self._held = 0
         self._recent: deque[int] = deque(maxlen=4)
-        # Doubles with each block taken, so a read that stops early wastes little.
-        self._window = 2
+        # One block for each thread, and two once a block was taken: a read that stops
+        # early wastes less.
+        self._window = max(2, threads)
 
     @property
     def full(self) -> bool:
@@ -86,15 +107,35 @@ class BlockJobs:
                 return False
             expected = max(self._recent, default=0)
             held = sum(
-                job.packed + (job.held if job.done else max(job.held, expected))
-                for job in self._jobs.values()
+                job.packed + job.expected(expected) for job in self._jobs.values()
             )
-        return count >= self._window or held + expected > self._max_bytes
+        return count >= self._window or held + expected > self.max_bytes
 
-    def add(self, key: Hashable, end: int, packed: int, decode: BlockDecode) -> None:
+    def fits(self, packed: int, size: int, memory: int) -> bool:
+        """Whether a block that says it holds this much may be a job: two of them have
+        to fit at once, or a thread gains nothing over the ordinary decoder."""
+        return 2 * (packed + size) <= self.max_bytes and self._memory_fits(memory, 0)
+
+    def _memory_fits(self, memory: int, others: int) -> bool:
+        # Beside the ordinary decoder, which can hold as much.
+        limit = self._max_memory
+        return (
+            not memory or limit is None or self.max_bytes + others + 2 * memory <= limit
+        )
+
+    def add(
+        self,
+        key: Hashable,
+        end: int,
+        packed: int,
+        decode: BlockDecode,
+        *,
+        size: int | None = None,
+        memory: int = 0,
+    ) -> None:
         """Decode the block ``key``, whose input ends at ``end`` (in the codec's own
-        unit) and is ``packed`` bytes."""
-        job = _Job(decode, end, packed)
+        unit) and is ``packed`` bytes. ``size`` and ``memory`` are as for ``fits``."""
+        job = _Job(decode, end, packed, size, memory)
         with self._changed:
             self._jobs[key] = job
             self._waiting.append(job)
@@ -114,8 +155,8 @@ class BlockJobs:
         job = self._jobs.get(key)
         return None if job is None else job.end
 
-    def take(self, key: Hashable) -> bytes | bytearray | None:
-        """The block's output once it is decoded, or ``None`` when its job gave none.
+    def take(self, key: Hashable) -> Any:
+        """What the block's job gave once it is decoded, or ``None`` when its job gave none.
         The blocks before it are dropped."""
         while self._jobs:
             first, job = next(iter(self._jobs.items()))
@@ -127,18 +168,18 @@ class BlockJobs:
         with self._changed:
             while job.started and not job.done:
                 self._changed.wait()
-            out = job.out
+            out, held = job.out, job.held
         self._drop(key)
         if out is not None:
-            self._recent.append(len(out))
-            self._window = min(2 * self._threads, self._window * 2)
+            self._recent.append(held)
+            self._window = 2 * self._threads
         return out
 
     def clear(self) -> None:
         """Drop every block. A thread in one ends at its next step."""
         for key in list(self._jobs):
             self._drop(key)
-        self._window = 2
+        self._window = max(2, self._threads)
 
     def _drop(self, key: Hashable) -> None:
         with self._changed:
@@ -160,14 +201,18 @@ class BlockJobs:
                     return
                 job = self._waiting.popleft()
                 job.started = True
+                allowed = self._memory_fits(job.memory, self._memory)
+                self._memory += job.memory
             out = None
             try:
-                out = job.decode(lambda size, job=job: self._reserve(job, size))
+                if allowed:
+                    out = job.decode(lambda size, job=job: self._reserve(job, size))
             except Exception:  # noqa: BLE001, S110 - the ordinary decoder raises it
                 pass
             finally:
                 # Also for an error that ends this thread: the reader must not wait.
                 with self._changed:
+                    self._memory -= job.memory
                     if not job.dropped:
                         job.out = out
                         if out is None:
@@ -183,7 +228,7 @@ class BlockJobs:
             if job.dropped:
                 return False
             first = next(iter(self._jobs.values()), None)
-            if job is not first and self._held + size > self._max_bytes:
+            if job is not first and self._held + size > self.max_bytes:
                 return False
             job.held += size
             self._held += size
@@ -196,7 +241,8 @@ def block_jobs(config: StreamConfig) -> BlockJobs | None:
     source cannot seek or has no known size. A pipe's bytes may not have come yet, and
     the bytes read of a source of unknown size are the ratio guard's denominator.
 
-    The jobs together, their input and output, stay within ``max_decoder_memory``.
+    The jobs together, their input, output and dictionaries, stay within
+    ``max_decoder_memory``, and their input and output within half of it.
     """
     if (
         config.decode_threads < 2
@@ -209,7 +255,8 @@ def block_jobs(config: StreamConfig) -> BlockJobs | None:
     cap = config.decoder_limits.max_decoder_memory
     return BlockJobs(
         config.decode_threads,
-        MAX_AHEAD_BYTES if cap is None else min(cap, MAX_AHEAD_BYTES),
+        MAX_AHEAD_BYTES if cap is None else min(cap // 2, MAX_AHEAD_BYTES),
+        cap,
     )
 
 
@@ -224,6 +271,10 @@ class BlockFinder(Protocol):
 
     def feed(self, data: bytes) -> None:
         """The source's next bytes. It gets every one, also while it is ``full``."""
+        ...
+
+    def end(self) -> None:
+        """The source ends after what was fed."""
         ...
 
     @property
@@ -267,6 +318,7 @@ class InputAhead:
     def add(self, piece: bytes) -> None:
         if not piece:
             self.ended = True
+            self.finder.end()
             return
         self._pieces.append(piece)
         self.held += len(piece)

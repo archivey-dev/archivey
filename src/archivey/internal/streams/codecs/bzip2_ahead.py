@@ -103,6 +103,9 @@ class Bzip2BlockFinder:
             del held[:drop]
             self._bit += 8 * drop
 
+    def end(self) -> None:
+        pass  # a stream's end marker has ended its last block
+
     def _at_marker(self, bit: int, is_block: bool) -> None:
         block, level = self._block, self._level
         self._last = bit

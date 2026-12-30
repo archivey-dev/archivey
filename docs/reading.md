@@ -108,10 +108,11 @@ A very large file in a ZIP reads through the rapidgzip accelerator instead, if y
 split one file over all the cores. You can leave both on.
 
 It works for ZIP members of 1 MiB or more compressed with deflate, for 7z archives compressed with
-LZMA2 alone, and for bzip2 data such as a `.tar.bz2`, about three times faster on four cores. bzip2
-data also uses the threads when you read one member with `open()` or `read()`, or a `.bz2` file with
-`open_stream()`. Anything else reads as it does without it, including programs in a 7z, encrypted
-members, pipes, remote files and archives inside another archive. A ZIP opened with
+LZMA2 alone, and for bzip2, xz and lzip data such as a `.tar.bz2`, up to three times faster on four
+cores. An xz or lzip file has to be written in blocks for that, as `xz -T0` and `plzip` write it.
+These three also use the threads when you read one member with `open()` or `read()`, or a file such
+as `log.bz2` with `open_stream()`. Anything else reads as it does without it, including programs in
+a 7z, encrypted members, pipes, remote files and archives inside another archive. A ZIP opened with
 `seekable_members=True` or `use_rapidgzip="on"` doesn't use the threads either. They need up to
 about 128 MiB more memory, plus one more decompressor and about 2 MiB for each thread. If you only
 want some of the members, choose them with `members=`, as names or a function: archivey then

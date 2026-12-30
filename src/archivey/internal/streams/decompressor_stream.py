@@ -2174,6 +2174,8 @@ class DecompressorStream(ReadOnlyIOStream):
         took before the source's error. The next feed first puts the source back."""
         self._seek_if_due()
         ahead = self._ahead
+        if ahead is not None and not getattr(self._decoder, "takes_blocks", True):
+            ahead = None
         try:
             if ahead is not None and self._decoder_pos >= self._ahead_from:
                 self._read_ahead(ahead)

@@ -552,7 +552,7 @@ def test_a_tar_pass_reads_the_same_with_threads(taken: list[bool]) -> None:
     assert True in taken
 
 
-def test_the_memory_of_the_jobs_is_the_decoder_limit_when_lower() -> None:
+def test_the_jobs_hold_half_the_decoder_limit_when_that_is_lower() -> None:
     def bound(limit: int | None) -> int:
         jobs = block_jobs(
             StreamConfig(
@@ -564,10 +564,10 @@ def test_the_memory_of_the_jobs_is_the_decoder_limit_when_lower() -> None:
             )
         )
         assert jobs is not None
-        return jobs._max_bytes
+        return jobs.max_bytes
 
     assert bound(None) == bound(1 << 40) == block_ahead.MAX_AHEAD_BYTES
-    assert bound(5 << 20) == 5 << 20
+    assert bound(10 << 20) == 5 << 20
 
 
 @pytest.mark.parametrize(
@@ -598,6 +598,7 @@ def test_input_ahead_gives_the_pieces_back_in_order() -> None:
 
         def restart(self, offset: int) -> None: ...
         def feed(self, data: bytes) -> None: ...
+        def end(self) -> None: ...
 
     ahead = InputAhead(Finder())
     ahead.start(0)

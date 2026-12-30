@@ -89,10 +89,11 @@ line. How to write the entry: see
   again, and an error that does not come back is not raised. `decode_threads="auto"`
   uses one thread for each CPU. Off by default.
 - `decode_threads` also decompresses bzip2 data on several threads, such as a
-  `.tar.bz2`, without rapidgzip: almost three times faster on four cores. It works for
-  `open()`, `read()` and `open_stream()` too.
-- The `archivey` command decompresses large ZIP members, 7z archives and bzip2 data on
-  all CPU cores.
+  `.tar.bz2`, without rapidgzip: almost three times faster on four cores. The same goes
+  for xz and lzip files written in blocks, as `xz -T0` and `plzip` write them. It works
+  for `open()`, `read()` and `open_stream()` too.
+- The `archivey` command decompresses large ZIP members, 7z archives, and bzip2, xz and
+  lzip data on all CPU cores.
 - `extract_all(dest, on_problem="discard")` extracts the whole archive or nothing: when
   a member fails or is refused, or anything else ends the call with an error, everything
   it wrote is removed. `dest` must be missing or an empty folder. An archive with no end
