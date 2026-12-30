@@ -401,6 +401,8 @@ def strip_components(n: int) -> MemberFilter:
     - The first folders need not be the same. ``a/x`` and ``b/x`` both become ``x``, and
       the ``overwrite`` option handles that as any other clash.
     - A leading ``/`` is dropped and is not counted. A ``..`` counts as a folder.
+    - A leading ``./`` is not counted, as a member's ``name`` never has it. GNU tar
+      counts it, so for an archive made with ``tar -cf x.tar .`` give one less here.
     - A symlink's target stays as stored, so a link that climbs above the dropped
       folders can point outside the destination, and is then refused. A hard link still
       gets the contents of the file it points to.

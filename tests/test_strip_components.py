@@ -69,6 +69,15 @@ def test_the_name_that_is_left(name: str, n: int, expected: str | None) -> None:
     assert (left and left.name) == expected
 
 
+def test_a_leading_dot_folder_is_not_counted(tmp_path: Path) -> None:
+    """``tar -C build -cf x.tar .`` stores ``./proj/a.txt``. GNU tar counts the ``.``;
+    here the count goes by the name that the listing shows, which has none."""
+    path = _tar(tmp_path / "dot.tar.gz", ("./proj/", None), ("./proj/a.txt", b"a"))
+    with open_archive(path) as archive:
+        archive.extract_all(tmp_path / "out", filter=strip_components(1))
+    assert _names(tmp_path / "out") == ["a.txt"]
+
+
 @pytest.mark.parametrize("n", [-1, None, True, 1.0, "1"])
 def test_a_bad_count_is_refused_at_once(n: object) -> None:
     with pytest.raises(ArchiveyUsageError, match="strip_components"):

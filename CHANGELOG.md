@@ -74,7 +74,8 @@ line. How to write the entry: see
   from a file, where it is not visible in the process list. With several lines, each is
   tried.
 - `--max-ratio N`, on the same commands, raises the limit on how far data may expand, or
-  removes it with `none`. A blank file needs that.
+  removes it with `none`. A file of zeros, such as a blank
+  disk image, needs that.
 - `archivey extract --json` and `archivey test --json` print an object for each member,
   with what happened to it and where it was written, and then a summary.
 - Every command that reads an archive takes it from stdin when its name is `-`, not only

@@ -67,7 +67,8 @@ with archivey.open_archive("project-1.2.tar.gz") as archive:
     archive.extract_all("project/", filter=strip_components(1))
 ```
 
-A member with nothing left is skipped, and `members=` still matches the full path.
+A member with nothing left is skipped, and `members=` still matches the full path. A leading `./` in
+a stored name isn't counted, though `tar` counts it: archivey's names never have it.
 
 ## Options
 

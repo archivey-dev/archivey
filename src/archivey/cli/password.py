@@ -25,10 +25,24 @@ def read_password_file(path: str) -> list[bytes]:
     A byte order mark is not part of the first password, and a file that has a UTF-16
     one, as Windows PowerShell writes, is read as UTF-16.
     """
-    with open(path, "rb") as file:
-        data = file.read()
+    try:
+        with open(path, "rb") as file:
+            data = file.read()
+    except OSError as exc:
+        reason = exc.strerror or type(exc).__name__
+        raise CliError(
+            f"cannot read --password-file {quoted(path)}: {reason}", code=EXIT_USAGE
+        ) from exc
     if data.startswith(_UTF16_MARKS):
-        data = data.decode("utf-16", "surrogatepass").encode("utf-8", "surrogatepass")
+        try:
+            text = data.decode("utf-16", "surrogatepass")
+        except UnicodeDecodeError:
+            raise CliError(
+                f"{quoted(path)} starts with a UTF-16 byte order mark, but is not valid "
+                "UTF-16",
+                code=EXIT_USAGE,
+            ) from None
+        data = text.encode("utf-8", "surrogatepass")
     data = data.removeprefix(codecs.BOM_UTF8)
     lines = [line.removesuffix(b"\r") for line in data.split(b"\n")]
     passwords = [line for line in lines if line]

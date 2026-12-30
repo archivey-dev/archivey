@@ -85,9 +85,18 @@ def test_a_missing_password_file_is_named(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
     argv = ["list", str(ENCRYPTED), "--password-file", str(tmp_path / "nope")]
-    assert main(argv) != EXIT_OK
+    assert main(argv) == EXIT_USAGE
     err = capsys.readouterr().err
-    assert "nope" in err and "no such file" in err
+    assert "cannot read --password-file" in err and "nope" in err
+
+
+def test_a_password_file_cut_inside_a_utf_16_character_is_an_error(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    (tmp_path / "pw").write_bytes(b"\xff\xfea")
+    argv = ["list", str(ENCRYPTED), "--password-file", str(tmp_path / "pw")]
+    assert main(argv) == EXIT_USAGE
+    assert "not valid UTF-16" in capsys.readouterr().err
 
 
 def test_password_and_password_file_together_are_refused(

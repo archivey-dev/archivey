@@ -146,8 +146,8 @@ archivey extract project-1.2.tar.gz --strip-components 1 -d project
 ```
 
 What has no name left is skipped, such as a file at the top of the archive, and the command says how
-many there were. Patterns and `--exclude` match the full path. If nothing at all is left, the
-command exits with `1`.
+many there were. A leading `./`, which `tar` counts as a folder, isn't counted. Patterns and
+`--exclude` match the full path. If nothing at all is left, the command exits with `1`.
 
 `--outer` removes only the compression layer: `archivey extract data.tgz --outer` writes
 `data.tar` and keeps the original, as `gunzip -k` does.
