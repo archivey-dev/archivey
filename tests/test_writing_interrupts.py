@@ -1,9 +1,9 @@
 """Ctrl-C while ``archivey.writing`` writes to a path: the file there stays or is
 replaced whole, no hidden file is left, and the caller gets the interrupt itself.
 
-CPython raises an interrupt where a Python function starts or a call into C returns.
-A profile function is called at the same places, so raising from the n-th of its calls,
-for every n, tries each place an interrupt can come from.
+CPython raises an interrupt where a Python function starts, where a call into C returns
+and where a loop goes round. A profile function is called at the first two, so raising
+from the n-th of its calls, for every n, tries every place around a call.
 """
 
 from __future__ import annotations

@@ -47,11 +47,18 @@ keeps its own type. Three rules hold that. Making a `PathDestination` creates no
 so whoever made it can discard it from before the file exists. A writer counts as closed
 or failed only after its output was given up, so a second attempt (the end of the `with`
 block, or the collector) does what an interrupt cut short. And the writer's claim on
-"one call at a time" is given back without a function call, because Python raises an
-interrupt only around calls. Two cases are left. Before the `with` block has the writer,
-and as the block ends, the hidden file goes when Python collects the writer. On Windows
-it stays when the interrupt lands in the moment it is created, because nothing can close
-it.
+"one call at a time" is given back without a function call or a loop, because Python
+raises an interrupt only around calls and as a loop goes round.
+
+Three cases are left:
+
+- Before the `with` block has the writer, and as the block ends, the hidden file goes
+  when Python collects the writer.
+- On Windows the hidden file stays when the interrupt lands in the moment it is created,
+  because nothing can close it.
+- Where the final name is taken with an empty file (above), that file stays when the
+  interrupt lands in the moment it is created. Nothing then tells it from an empty file
+  that another program made, so it is not deleted.
 
 For anything else (a caller's stream, a named pipe, `/dev/stdout`) nothing can be taken
 back:
@@ -189,7 +196,7 @@ stream that fails part-way ends the archive. Limits always stop.
 | `tests/test_writing_zip.py` | ZIP: methods, ZIP64, descriptors, times, what is dropped |
 | `tests/test_writing_blocks.py` | `block_size=`: jumps, and other tools reading the output |
 | `tests/test_writing_sources.py` | `add_path()` and `add_members()` |
-| `tests/test_writing_interrupts.py` | Ctrl-C at every place Python can raise it, writing to a path |
+| `tests/test_writing_interrupts.py` | Ctrl-C around every call, writing to a path |
 | `tests/test_cli_create.py` | `create` and `convert` |
 
 They read the output back with archivey and with `tarfile`, `zipfile`, GNU tar, `unzip`,

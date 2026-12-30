@@ -110,9 +110,10 @@ def _one_at_a_time(
     from a diagnostic callback, where waiting would never end.
 
     An interrupt (Ctrl-C) never leaves the writer taken, which would make ``abort``
-    refuse to clean up. CPython raises one as a call returns or as a Python function
-    starts. The place is taken by one call inside the ``try``, and the ``finally`` gives
-    it back with no call at all, so a ``threading.Lock`` or a ``with`` won't do.
+    refuse to clean up. CPython raises one as a call returns, as a Python function
+    starts, or as a loop goes round. The place is taken by one call inside the ``try``,
+    and the ``finally`` gives it back with no call and no loop, so a ``threading.Lock``
+    or a ``with`` won't do.
     """
 
     @functools.wraps(method)
@@ -184,7 +185,9 @@ class MemberWriter:
         """Give the output up. The state is changed only after this, so that ``abort``
         or ``__del__`` does it again when an interrupt cuts it short."""
         try:
-            with contextlib.suppress(Exception):  # Likely the destination's failure.
+            # Most likely the destination fails again, and a caller's stream may raise
+            # any type. That must not take the place of the first failure.
+            with contextlib.suppress(Exception):
                 between = self.output.taken == self._boundary
                 if between and not self.output.destination.vanishes:
                     self.backend.poison()
