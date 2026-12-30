@@ -382,22 +382,32 @@ def test_access_modes_agree(built: Built, scratch: Path) -> None:
     built=_archives(damages=("none", "flip-data"), fmts=("zip",), late=st.booleans())
 )
 def test_a_zip_reads_from_a_pipe_as_from_a_file(built: Built, scratch: Path) -> None:
-    """INV-1 for a ZIP from a pipe, with the sizes before or after the data. Damage may
-    end the pass at the damaged member when its size comes after its data, since where
-    the next one starts is then not known."""
+    """INV-1 for a ZIP from a pipe, with the sizes before or after the data.
+
+    With the sizes after the data, two things differ for a damaged member. A file read
+    stops at the first byte past the size (``CorruptionError``), where a pipe decodes on
+    and can meet a cut stream first (``TruncatedError``). And the pass may end at the
+    member, since where the next one starts is then not known."""
     path = scratch / "archive.zip"
     path.write_bytes(built.data)
     from_file = _by_pass(path, "zip")
     from_pipe = _by_zip_pipe(built.data)
-    if built.late and built.hit and from_pipe[-1][0] == "<end>":
-        *read, _end = from_pipe
-        names = [name.rstrip("/") for name, _type, _body in from_file]
-        (hit,) = built.hit
-        assert len(read) <= names.index(hit) + 1, (built, from_file, from_pipe)
-        expected = [(name, body) for name, _type, body in from_file]
-        assert [(name, body) for name, _type, body in read] == expected[: len(read)]
+    if not (built.late and built.hit):
+        assert from_pipe == from_file, built
         return
-    assert from_pipe == from_file, built
+    (hit,) = built.hit
+    at = [name.rstrip("/") for name, _type, _body in from_file].index(hit)
+    ended = from_pipe[-1][0] == "<end>"
+    if ended:
+        from_pipe.pop()
+        assert len(from_pipe) <= at + 1, (built, from_file, from_pipe)
+    # An ended pass leaves the types unknown.
+    seen = [(name, "" if ended else kind, body) for name, kind, body in from_pipe]
+    want = [(name, "" if ended else kind, body) for name, kind, body in from_file]
+    if len(seen) > at and want[at][2] == "CorruptionError" != seen[at][2]:
+        assert seen[at][2] == "TruncatedError", (built, from_file, from_pipe)
+        seen[at] = want[at]
+    assert seen == (want[: len(seen)] if ended else want), built
 
 
 # ---------------------------------------------------------------------------
