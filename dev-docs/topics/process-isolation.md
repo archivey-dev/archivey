@@ -13,11 +13,12 @@ Which native decoders archivey runs in a child process, how those children are s
 reused and ended, and what a caller sees when one dies. The setting is
 `ArchiveyConfig.process_isolation`, a `ProcessIsolation`.
 
-`NATIVE_DECODERS` is deprecated since 0.8.0, and 0.9.0 removes it together with the
-generic decoder child (the maintainer's decision, 2026-12-30).
+`NATIVE_DECODERS` is deprecated since 0.8.0, and 0.9.0 removes it (§5).
 `ArchiveyConfig.UNTRUSTED` keeps it until then: `_isolation_warned` on the config marks
 the preset, and any config that has warned once, so that a `dataclasses.replace` copy
-does not warn.
+does not warn. A copy of the preset stays silent even when the call names
+`NATIVE_DECODERS` itself: `__post_init__` cannot tell a field the caller passed from one
+copied over.
 
 Other pages own parts of this, and this page links them rather than repeating them:
 
@@ -376,7 +377,13 @@ this section says what each cost comes from.
 - **Isolate by observed crash, not by "native".** The bzip2 accelerator is the one
   precaution, for its shared library (§1). Rejected: isolating every native decoder
   by default. The cost is large for the fast codecs, and the standard library's decoders
-  have no known crash. `NATIVE_DECODERS` is there for callers who want it.
+  have no known crash.
+- **`NATIVE_DECODERS` goes in 0.9.0, with the generic decoder child** (maintainer,
+  2026-12-30; deprecated in 0.8.0). The decoders only it isolates have no known crash in
+  the standard library's part, it makes reads 1.05 to 6 times slower, and it gives every
+  codec a second code path. Rejected: keeping it as a guard against a crash nobody has
+  found, which reading in a process of your own also gives; and removing it in 0.8.0,
+  too large a change to the codec layer that late in the release.
 - **PPMd always in a child, not only above a size** (ADR 0022). Rejected: in-process up to
   16 MiB with a feeding discipline. The discipline held only by measurement, with one
   call between it and a crash.

@@ -1352,7 +1352,9 @@ class ArchiveyConfig:
     _isolation_warned: bool = field(default=False, repr=False, compare=False)
     # Whether ``NATIVE_DECODERS`` has had its deprecation warning, or needs none because
     # it comes from ``UNTRUSTED``. A ``dataclasses.replace`` copy keeps it, so neither a
-    # copy of the preset nor archivey's own copy for a call warns.
+    # copy of the preset nor archivey's own copy for a call warns. A copy of the preset
+    # stays silent even when the caller names the member in ``replace``: nothing here
+    # tells a field passed to ``replace`` from one copied over.
 
     if TYPE_CHECKING:
         # The constructor's input types, wider than the fields for the enum fields and
@@ -1722,8 +1724,8 @@ ArchiveyConfig.UNTRUSTED = dataclasses.replace(
         max_extracted_bytes=500 * 2**20, max_entries=10_000
     ),
     use_rapidgzip=AcceleratorMode.OFF,
-    # Not the caller's choice of the deprecated setting, so no warning. ``replace`` takes
-    # this private field; the constructor type checkers see does not list it.
+    # Not the caller's choice of the deprecated setting, so no warning. ``replace``
+    # takes this private field; the constructor type checkers see does not list it.
     _isolation_warned=True,
 )
 
