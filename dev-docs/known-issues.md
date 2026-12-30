@@ -543,8 +543,9 @@ would have released the last byte. So it gives liblzma one xz block at a time
 **Symptom.** `add_members()` and `archivey convert` stop at a member that can't be read
 when the new archive replaces a file the reader reads
 ([`topics/writing.md`](topics/writing.md) §Guarantees). For a disc opened by its `.cue`
-sheet, archivey knows only the sheet. If the new archive replaces a `.bin` track file
-instead, the member is left out with a warning and its data is gone.
+sheet, or by a raw `.bin` that a sheet of the same name beside it names, archivey knows
+only the file it was given. If the new archive replaces another `.bin` of the disc, the
+member is left out with a warning and its data is gone.
 
 **What remains.** The ISO reader in `archivey-disk-images` opens the track files itself,
 and `ReaderContext` has no way for a reader to say which other files it reads. That
