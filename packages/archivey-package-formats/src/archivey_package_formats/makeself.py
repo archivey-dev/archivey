@@ -1540,7 +1540,9 @@ class _OpenSSLReader(_DecodeLayer):
 
     @override
     def _before_damage(self) -> bytes:
-        # A whole block, and not the one with the padding: more should follow it.
+        # Only when the base64 below was cut after the last block does this one have the
+        # padding, which then goes out too: nothing tells it from a file's bytes there,
+        # and it is past the TAR's end.
         return self._held
 
     def _cut(self) -> TruncatedError:

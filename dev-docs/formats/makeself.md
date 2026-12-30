@@ -213,6 +213,8 @@ decompressor reading with random access drops the bytes it decoded since its las
 restart point when its source raises, and the last files before the damage would be
 lost. What the layer still held is part of that data: the openssl block kept back as
 possible padding, the whole bytes of an unfinished base64 group (`_before_damage`).
+When only base64 text after the last block is cut (its `=` or line break), that block's
+padding goes out as data, after the TAR's end and before the error.
 The walk and the member streams then raise the layer's error (`damage`), not the
 truncation the TAR reader saw.
 
