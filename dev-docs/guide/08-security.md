@@ -67,7 +67,7 @@ prevent that in every case, so those decoders run in a child process
 The rule is "observed crashes", not "native code", with one precaution: libbzip3, a young
 library with memory-safety fixes in its recent releases, is isolated too. The standard
 library's decoders are native and stay in-process unless the caller asks for
-`NATIVE_DECODERS`.
+`NATIVE_DECODERS`, which is deprecated and goes in 0.9.0.
 
 The child is a crash boundary, not a sandbox. It has the caller's user and filesystem,
 and no timeout.
