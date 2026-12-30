@@ -54,6 +54,15 @@ A few things you can see aren't part of the API either, and can change in any re
   them, their names, levels or meaning, with no deprecation warning first. The checks they
   report on are not experimental: a failed checksum or a cut member raises as before. See
   [Damaged archives](errors-and-diagnostics.md#damaged-archives).
+- Some tuning settings. Any release may change or remove these, with no deprecation warning first:
+  - the fields of `DetectionBudget`, and the constants `FAST_BUDGET`, `BALANCED_BUDGET` and
+    `THOROUGH_BUDGET`. The presets, `detection_budget="fast"`, `"balanced"` and `"thorough"`,
+    are part of the API;
+  - `DecoderLimits.ratio_activation_threshold`, `DecoderLimits.live_ratio_activation_threshold`
+    and `DecoderLimits.max_ppmd_held_input`;
+  - `SalvageLimits.max_reported_regions` and `SalvageLimits.max_search_bytes`;
+  - `ArchiveyConfig.max_retained_diagnostic_references`;
+  - `RarOptions.unar_path`.
 - Where a compressed stream can resume after a backward seek, which
   `ArchiveStream.nearest_resume_offset()` reports, and so which seeks report
   `STREAM_REWIND_REDECOMPRESSES`. It depends on the decoder. A seek back into bytes the stream

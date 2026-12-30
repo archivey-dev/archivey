@@ -475,7 +475,8 @@ such as `'./dev'` for the member listed as `dev`.
 
 All but the last are summaries: `counts` has an exact count for each code, and `retained` keeps the
 records themselves. An archive keeps at most 256 records by default, counting those attached to
-members, and `max_retained_diagnostic_references` in `ArchiveyConfig` changes that. The first record
+members, and `max_retained_diagnostic_references` in `ArchiveyConfig` changes that; it is a setting
+that [any release may change](versioning.md#what-counts-as-the-public-api). The first record
 of each `DAMAGE` code is kept on top of that limit, for `report.damage`, unless the policy ignores
 the code.
 

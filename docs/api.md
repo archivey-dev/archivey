@@ -257,6 +257,9 @@ they answer. You set it with `ArchiveyConfig(detection_budget=...)`, and `BALANC
 default. The receipt on [`FormatInfo.cost_receipt`][archivey.detection.FormatInfo] says what
 detection actually did.
 
+The three preset names are part of the API. The fields of `DetectionBudget` and the three `*_BUDGET`
+constants are settings that [any release may change](versioning.md#what-counts-as-the-public-api).
+
 ::: archivey.detection_cost.DetectionBudget
 ::: archivey.detection_cost.DetectionBudgetPreset
 ::: archivey.detection_cost.BALANCED_BUDGET

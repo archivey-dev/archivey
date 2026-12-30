@@ -411,6 +411,9 @@ exclude_also = [
 [tool.pytest.ini_options]
 pythonpath = ["src", "tests", "."]
 testpaths = ["tests", "packages/archivey-package-formats/tests", "packages/archivey-legacy-formats/tests", "packages/archivey-disk-images/tests", "packages/archivey-compressors/tests", "packages/archivey-dmg/tests", "scripts/tests"]
+# The suite still tests the deprecated setting; `tests/test_untrusted_preset.py` checks the
+# warning itself.
+filterwarnings = ["ignore:ProcessIsolation.NATIVE_DECODERS is deprecated:DeprecationWarning"]
 # --timeout: a hung test fails fast (with a traceback of all threads) instead of stalling
 # the whole job until the CI hard limit. 60s is far above any real test here (all run in
 # milliseconds), so only a genuine hang trips it.

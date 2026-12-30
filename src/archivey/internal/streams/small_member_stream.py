@@ -44,7 +44,9 @@ class _OrdinaryState:
     def __get__(self, stream: SmallMemberStream | None, owner: type) -> Any:
         if stream is None:
             return self
-        stream._become_ordinary()
+        # Through the class: another thread's call can turn the stream ordinary after
+        # Python found this attribute.
+        SmallMemberStream._become_ordinary(stream)
         return getattr(stream, self._name)
 
 
