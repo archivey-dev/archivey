@@ -277,7 +277,8 @@ def test_what_git_cannot_hold_is_refused(
         "x\\.git",
         "x:y\\.git",
     ]
-    + [".gitx", ".git~1", "git~2", " .git", ".git. x", "x:.git", "...", "..\\x"],
+    + [".gitx", ".git~1", "git~2", " .git", ".git. x", "x:.git", "...", "..\\x"]
+    + ["\\.git"],
 )
 def test_names_like_dot_git_are_refused_where_git_refuses_them(
     git: _Git, name: str
@@ -296,6 +297,54 @@ def test_names_like_dot_git_are_refused_where_git_refuses_them(
     else:
         with pytest.raises(UnsupportedFeatureError, match="Git cannot track"):
             _hash(_tar((f"d/{name}", b"x")))
+
+
+@requires_git
+@pytest.mark.parametrize(
+    "name",
+    [
+        ".gitmodules",
+        ".GitModules. ",
+        ".gitmodules:x",
+        ".gitmodules/x",
+        "x\\.gitmodules",
+        "gitmod~1",
+        "gitmod~4",
+        "GI7EBA~9",
+        "gi7eb~10",
+        "~1000000",
+    ]
+    + [".gitmodulesx", ".gitmodules\\x", "\\.gitmodules", "gitmod~5", "gi7eba~0"]
+    + ["gi7eb~1", ".gitignore", ".gitattributes"],
+)
+def test_symlinks_like_dot_gitmodules_are_refused_where_git_refuses_them(
+    git: _Git, name: str
+) -> None:
+    blob = git("hash-object", "-w", "--stdin", stdin=b"x")
+    settings = ("-c", "core.protectNTFS=true", "-c", "core.protectHFS=false")
+    git(
+        *settings,
+        "update-index",
+        "--index-info",
+        stdin=f"120000 {blob}\td/{name}\n".encode(),
+    )
+    symlink = _tar((f"d/{name}", "@x"))
+    if git("ls-files"):
+        assert _hash(symlink) == git("write-tree")
+    else:
+        with pytest.raises(UnsupportedFeatureError, match="Git cannot track"):
+            _hash(symlink)
+        with pytest.raises(UnsupportedFeatureError, match="Git cannot track"):
+            _hash(_tar(("a", "@x"), (f"d/{name}", "=a")))
+    # Git tracks a regular file with any of these names.
+    git("read-tree", "--empty")
+    git(
+        *settings,
+        "update-index",
+        "--index-info",
+        stdin=f"100644 {blob}\td/{name}\n".encode(),
+    )
+    assert _hash(_tar((f"d/{name}", b"x"))) == git("write-tree")
 
 
 def test_strip_components_hides_no_file() -> None:

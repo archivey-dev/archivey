@@ -10,6 +10,7 @@ files, so a release archive can be compared with the tag it was made from.
 from __future__ import annotations
 
 import hashlib
+import re
 import tempfile
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field
@@ -38,6 +39,25 @@ _FOLDER = b"40000"
 _FILE = b"100644"
 _EXECUTABLE = b"100755"
 _SYMLINK = b"120000"
+
+# The paths git refuses because they reach its own files, by its default rules. Those
+# include what Windows would open as the same file, on every system
+# (``core.protectNTFS``): any case, dots and spaces at the end, a ``:stream``, a short
+# name, and each of these after a backslash. Git does not look behind a backslash that
+# starts a name.
+_NAME_START = rb"(?:\A|/|(?<=[^/])\\)"
+_GIT_FOLDER = re.compile(
+    _NAME_START + rb"(?:\.git|git~1)[ .]*(?:\Z|[:/\\])", re.IGNORECASE
+)
+# Refused for a symlink only. Windows makes up the short names after ``gitmod~4`` from a
+# hash of the long one: 8 characters, with more digits taking the place of letters.
+_GITMODULES = re.compile(
+    _NAME_START
+    + rb"(?:\.gitmodules|gitmod~[1-4]|"
+    + b"|".join(b"gi7eba"[:n] + b"~[1-9][0-9]{%d}" % (6 - n) for n in range(7))
+    + rb")[ .]*(?:\Z|:)|(?:\A|/)\.gitmodules/",
+    re.IGNORECASE,
+)
 
 
 def git_tree_hash(
@@ -91,10 +111,10 @@ def git_tree_hash(
 
     Raises:
         UnsupportedFeatureError: A git tree cannot hold the files: a device or another
-            special entry, a path that is absolute or has a ``..`` or ``.git`` in it, or
-            one path that is both a file and a folder. Also when ``strip_components``
-            does not fit the archive, or ``members`` leaves out the file that a selected
-            hard link needs.
+            special entry, a path that is absolute or has a ``..`` or ``.git`` in it, a
+            symlink named ``.gitmodules``, or one path that is both a file and a folder.
+            Also when ``strip_components`` does not fit the archive, or ``members``
+            leaves out the file that a selected hard link needs.
         ReadError: A member's data, or the archive, is damaged or cannot be read. No
             hash is returned for a part of an archive.
         ResourceLimitError: The archive exceeds a limit of the reader's config.
@@ -119,7 +139,7 @@ def git_tree_hash(
                     blobs[member.member_id] = _blob_of_stream(reader, member, stream)
     paths: dict[bytes, _Entry] = {}
     for member, entry in _current_entries(listed, blobs):
-        paths[_git_path(member)] = entry
+        paths[_git_path(member, entry)] = entry
     return _tree(_without_top_folders(paths, strip_components)).hex()
 
 
@@ -263,32 +283,24 @@ def _encoded(text: str) -> bytes:
         return text.encode("utf-8", "surrogatepass")
 
 
-def _git_path(member: ArchiveMember) -> bytes:
+def _git_path(member: ArchiveMember, entry: _Entry) -> bytes:
     """The member's path, or an error for one that git refuses to track.
 
     A tree with such a path would be the id of no checkout, and a NUL ends a name inside
     a tree object, so two different archives could have one hash.
     """
     path = _encoded(member.name)
-    for part in path.split(b"/"):
-        if part in (b"", b".", b"..") or b"\0" in part or _is_dot_git(part):
-            raise UnsupportedFeatureError(
-                "Git cannot track a file at this path", member_name=member.name
-            )
+    if (
+        b"\0" in path
+        or any(part in (b"", b".", b"..") for part in path.split(b"/"))
+        or _GIT_FOLDER.search(path)
+        # Not the member's type: a hard link to a symlink is a symlink here.
+        or (entry.mode == _SYMLINK and _GITMODULES.search(path))
+    ):
+        raise UnsupportedFeatureError(
+            "Git cannot track a file at this path", member_name=member.name
+        )
     return path
-
-
-def _is_dot_git(name: bytes) -> bool:
-    """Whether git takes ``name`` for its own ``.git`` folder, by its default rules.
-
-    Those include what Windows would open as ``.git``, on every system
-    (``core.protectNTFS``): any case, dots and spaces at the end, a ``:stream``, the
-    short name ``git~1``, and each of these beside a backslash.
-    """
-    return any(
-        part.partition(b":")[0].rstrip(b" .").lower() in (b".git", b"git~1")
-        for part in name.split(b"\\")
-    )
 
 
 def _without_top_folders(paths: dict[bytes, _Entry], count: int) -> dict[bytes, _Entry]:
