@@ -2,7 +2,8 @@
 
 A block's end is not written anywhere, so the finder scans for the magics as
 ``bzip2_blocks`` does, and takes each block to run from one marker to the next. A match
-can also lie inside a block. The job over that part then gives no output, or fails, and
+can also lie inside a block, and damage can leave bits between a block's end and the
+next marker. The job then gives no output, or fails, and
 :class:`~.bzip2_blocks.Bzip2BlockDecompressor` decodes the block itself. It uses a job's
 output only for a block start it has reached, so a false start costs time and nothing
 else.
@@ -17,6 +18,7 @@ from archivey.internal.streams.block_ahead import BlockJobs, Reserve
 from archivey.internal.streams.codecs.bzip2_blocks import (
     BLOCK_MAGIC,
     HEADER_BITS,
+    MAGIC_BITS,
     MARKER_BITS,
     STREAM_HEADER,
     find_markers,
@@ -34,9 +36,10 @@ _CALL = 1 << 20
 def _decode_block(
     data: bytes, shift: int, size: int, level: int, reserve: Reserve
 ) -> bytearray | None:
-    """The block that starts at bit ``shift`` of ``data`` and takes ``size`` bytes.
-    ``bz2`` gives output only for a block that is whole, and raises when its CRC
-    fails."""
+    """The block that starts at bit ``shift`` of ``data``. The ``size`` bytes from there
+    hold it and the next marker's magic. ``bz2`` gives output only for a block that is
+    whole, and raises when its CRC fails or when the magic does not follow its last
+    bit."""
     decomp: Decompressor = IN_PROCESS.bz2_decompressor()
     out = bytearray()
     piece = decomp.decompress(
@@ -110,15 +113,16 @@ class Bzip2BlockFinder:
             size = -(-(bit - block) // 8)
             if level is not None and size >= _MIN_PACKED:
                 at = (block - self._bit) // 8
+                through = -(-(bit + MAGIC_BITS - block) // 8)
                 self.jobs.add(
                     (block, level),
                     bit,
                     size,
                     functools.partial(
                         _decode_block,
-                        bytes(self._data[at : at + size + 1]),
+                        bytes(self._data[at : at + through + 1]),
                         block % 8,
-                        size,
+                        through,
                         level,
                     ),
                 )

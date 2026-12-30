@@ -149,7 +149,9 @@ After a seek it starts again.
 **bzip2.** Nothing gives a block's length, so `Bzip2BlockFinder` scans for the markers
 and takes each block to end at the next one. A marker can also turn up inside a block.
 The parts before and after it then do not decode, and the ordinary decoder takes the
-whole block.
+whole block. A job decodes through the magic at its end, so that `bz2` refuses a block
+that does not end exactly there. The ordinary decoder does the same (`_at_candidate`),
+because the block after it can come from a thread.
 
 **When it is off.** Not for a source that cannot seek or has no known size, not under
 `NATIVE_DECODERS`, not while a format is being detected, and not where rapidgzip decodes

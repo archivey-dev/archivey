@@ -31,7 +31,7 @@ from archivey.internal.streams.decompressor_stream import DecompressorStream
 from archivey.internal.streams.resume import ResumeReachedStreamEnd
 from archivey.types import BlockStart
 from tests.conftest import requires
-from tests.streams_util import NonSeekableBytesIO
+from tests.streams_util import NonSeekableBytesIO, insert_bits
 
 
 def _text(size: int, seed: int) -> bytes:
@@ -253,6 +253,44 @@ def test_a_damaged_block_header_keeps_the_block_before_it(
         got, error = _read_all(stream, size)
     assert isinstance(error, CorruptionError)
     assert got == DATA[:good]
+
+
+@functools.cache
+def _marker_at_second_bit(marker: int) -> tuple[bytes, int]:
+    """A stream whose marker number ``marker`` starts at the second bit of a byte, and
+    that bit. Up to 7 bits put before it, with the ones that fill their last byte, are
+    then 7: too few for ``bz2`` to look at."""
+    for start in range(1000):
+        blob = bz2.compress(DATA[start : start + 400_000], 1)
+        bit = find_markers(blob, 0, 8 * len(blob))[marker][0]
+        if bit % 8 == 1:
+            return blob, bit
+    raise AssertionError("no such stream")
+
+
+@pytest.mark.parametrize("pipe", [False, True])
+@pytest.mark.parametrize(
+    "isolation", [ProcessIsolation.NONE, ProcessIsolation.NATIVE_DECODERS]
+)
+@pytest.mark.parametrize("marker", [3, -1])
+@pytest.mark.parametrize("count", [1, 2, 3, 4, 5, 6, 7])
+def test_bits_between_a_block_and_the_next_marker_are_damage(
+    pipe: bool, isolation: ProcessIsolation, marker: int, count: int
+) -> None:
+    """Fewer bits than a byte before a block or before the end of the stream: every
+    block's CRC passes, and ``bz2`` refuses the stream."""
+    clean, bit = _marker_at_second_bit(marker)
+    blob = insert_bits(clean, bit, count)
+    with pytest.raises(OSError):
+        bz2.decompress(blob)
+    data = bz2.decompress(clean)
+    good = len(data) if marker == -1 else _block_starts(clean)[marker][1]
+    source = NonSeekableBytesIO(blob) if pipe else io.BytesIO(blob)
+    config = _config(process_isolation=isolation)
+    with open_codec_stream(Codec.BZIP2, source, config=config) as stream:
+        got, error = _read_all(stream, 4096)
+    assert isinstance(error, CorruptionError)
+    assert got == data[:good]
 
 
 @pytest.mark.parametrize("chunk", [7, 4096, 1 << 20])

@@ -16,11 +16,12 @@ the combined CRC of the stream. Nothing else gives a block's length, so the inpu
 scanned for both magics (:func:`find_markers`). A match can also lie inside a block's
 data. To tell, the input is fed to ``bz2`` up to the match, and the output is drained
 (``decompress(b"")`` until it returns nothing). A block decodes only once all its bits
-are in, so output there means the block before the match ended at it: the match is a
-real block start. No output means it was inside the block, and the scan goes on. A bzip2
-block always decodes to at least one byte (``bz2`` refuses an empty one), so the test
-cannot miss a block. Between matches no more input is fed than ends before the first
-byte a match not found yet can start at, so no block can end unseen there.
+are in, so output there means the block before the match is whole: the match is a real
+marker. Then the magic is fed too, and ``bz2`` refuses it unless it starts right after
+the block's last bit. No output means it was inside the block, and the scan goes on. A
+bzip2 block always decodes to at least one byte (``bz2`` refuses an empty one), so the
+test cannot miss a block. Between matches no more input is fed than ends before the
+first byte a match not found yet can start at, so no block can end unseen there.
 
 **A damaged marker.** When the bytes after a block are no marker, ``bz2`` checks the
 block and refuses those bytes in the same call, and that call's output is lost. The
@@ -34,12 +35,12 @@ blocks checked so far, and a decompressor built with ``restart=`` starts at one.
 made-up stream header with the stream's level digit, then the input shifted left by
 the block's bit offset into its first byte.
 
-**The end of the stream.** The end-of-stream marker is never fed to ``bz2``: its
-combined CRC folds in every block's CRC, and a resumed decode has not seen the blocks
-before its start. This module checks it instead, from the CRC in each block's header,
-carried in the seek point for a resumed decode (:class:`Bzip2BlockStart`). A point
-whose combined CRC is not known (``None``), or was read from an accelerator's index and
-does not match (the rapidgzip takeover's points), raises
+**The end of the stream.** ``bz2`` gets the magic of the end-of-stream marker, never all
+of its combined CRC: that folds in every block's CRC, and a resumed decode has not seen
+the blocks before its start. This module checks it instead, from the CRC in each block's
+header, carried in the seek point for a resumed decode (:class:`Bzip2BlockStart`). A
+point whose combined CRC is not known (``None``), or was read from an accelerator's
+index and does not match (the rapidgzip takeover's points), raises
 :class:`ResumeReachedStreamEnd` at the end of the stream instead, and its caller
 decodes from the start, which checks it.
 
@@ -75,7 +76,7 @@ BLOCK_MAGIC = 0x314159265359
 EOS_MAGIC = 0x177245385090
 # A marker: the magic and its CRC.
 MARKER_BITS = 80
-_MAGIC_BITS = 48
+MAGIC_BITS = 48
 # ``BZh`` and the level digit, ``1`` to ``9`` (the block size in units of 100 000).
 STREAM_HEADER = b"BZh"
 HEADER_BITS = 32
@@ -139,7 +140,7 @@ def _patterns() -> list[tuple[int, int, bytes]]:
     found = []
     for magic in (BLOCK_MAGIC, EOS_MAGIC):
         for shift in range(8):
-            window = (magic << (56 - _MAGIC_BITS - shift)).to_bytes(7, "big")
+            window = (magic << (56 - MAGIC_BITS - shift)).to_bytes(7, "big")
             found.append((magic, shift, window[1:6]))
     return found
 
@@ -486,10 +487,20 @@ class Bzip2BlockDecompressor:
 
     def _at_candidate(self, bit: int, magic: int, crc: int) -> None:
         """Feed up to the marker at ``bit`` and drain: output there means the block
-        before it ended there."""
+        before it is whole."""
         out = self._feed_block_to(bit)
         if not out:
             return  # inside the block: not a block start
+        try:
+            # Only whole bytes are fed, so up to 7 bits that belong to neither can lie
+            # between the block and the marker. ``bz2`` finds them once it reads the
+            # magic. Checked here, since the next block can come from a thread, and
+            # the end-of-stream marker is not fed on.
+            self._feed_to(bit + MAGIC_BITS)
+        except OSError:
+            self._end_block(out)
+            self._unit_bit = bit - 8
+            raise
         self._after_block(out, bit, magic, crc)
 
     def _take_block(self, out: bytes | bytearray, end: int) -> None:
