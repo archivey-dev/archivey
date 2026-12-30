@@ -57,14 +57,14 @@ class AcceleratorMode(Enum):
     ``open_archive``, ``seekable=True`` on ``open_stream``), or for gzip, zlib and raw
     deflate on Linux and macOS a large sequential read (below), its package is installed,
     and the compressed input is known to be large enough to pay for it:
-    :data:`RAPIDGZIP_AUTO_MIN_COMPRESSED_SIZE` for gzip, zlib and raw deflate, and
-    :data:`INDEXED_BZIP2_AUTO_MIN_COMPRESSED_SIZE` for bzip2. An input of unknown size
+    16 MiB for gzip, zlib and raw deflate, and 1 MiB for bzip2. An input of unknown size
     counts as large enough. For gzip, zlib and raw deflate the decompressed size must
     also be known, so that a truncated stream cannot be read short without an error.
-    Also for gzip, zlib and raw deflate, on Linux and macOS, a read with no seeking asked
-    for uses it when the source can seek, the compressed input is known to be at least
-    :data:`RAPIDGZIP_AUTO_MIN_COMPRESSED_SIZE`, and the data compresses 3:1 or less, since
-    rapidgzip decodes in parallel. Otherwise the standard library decodes the stream."""
+    Also for gzip, zlib and raw deflate, on Linux and macOS, a read with no seeking
+    asked for uses it when the source can seek, the compressed input is known to be at
+    least 16 MiB, and the data compresses 3:1 or less, since rapidgzip decodes in
+    parallel.
+    Otherwise the standard library decodes the stream."""
     ON = "on"
     """Always use it. Raises :class:`~archivey.PackageNotInstalledError` when its
     package is not installed."""
@@ -1087,9 +1087,8 @@ class ArchiveyConfig:
 
     It decodes those codecs in parallel, and seeks faster from its own index. Under
     ``AUTO`` it is used for bzip2 only when the compressed input is known to be at
-    least ``INDEXED_BZIP2_AUTO_MIN_COMPRESSED_SIZE`` bytes (or its size is unknown). For
-    the others it is used only when the compressed input is known to be at least
-    ``RAPIDGZIP_AUTO_MIN_COMPRESSED_SIZE`` bytes (or its size is unknown) and the
+    least 1 MiB (or its size is unknown). For the others it is used only when the
+    compressed input is known to be at least 16 MiB (or its size is unknown) and the
     decompressed size can be verified, so a truncated stream cannot be swallowed
     silently. With seeking asked for, that is enough. Without it, ``AUTO`` uses it only
     on Linux and macOS, when the size is known, the source can seek and the data
@@ -1726,11 +1725,11 @@ PasswordInput = str | bytes | Sequence[str | bytes] | PasswordProvider | None
 
 
 #: The public names of this module. The most used of them are also re-exported at
-#: the package root (see archivey.__all__).
+#: the package root (see archivey.__all__). The tuning thresholds, such as
+#: ``RAPIDGZIP_AUTO_MIN_COMPRESSED_SIZE``, and the ``…Str`` literal aliases are left out
+#: on purpose: they are not API and may change in any release.
 __all__ = [
     "DEFAULT_ARCHIVEY_CONFIG",
-    "INDEXED_BZIP2_AUTO_MIN_COMPRESSED_SIZE",
-    "RAPIDGZIP_AUTO_MIN_COMPRESSED_SIZE",
     "AcceleratorMode",
     "ArchiveyConfig",
     "DecoderLimits",

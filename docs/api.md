@@ -26,7 +26,6 @@ See [Opening an archive](opening.md).
 ::: archivey.types.MissingComponent
 ::: archivey.types.OptionalLibrary
 ::: archivey.types.BackendUse
-::: archivey.types.BackendKindStr
 ::: archivey.core.list_supported_formats
 ::: archivey.core.list_known_formats
 ::: archivey.core.list_known_libraries
@@ -66,7 +65,6 @@ name](opening.md#members-with-the-same-name).
 ::: archivey.types.EXTRA_ALTERNATE_RAW_NAME
 ::: archivey.types.EXTRA_SIZE_MOD_2_32
 ::: archivey.types.EXTRA_SPECIAL_FILE_TYPE
-::: archivey.types.EXTRA_RAR_EXTRACT_VERSION
 ::: archivey.types.GzipExtra
 ::: archivey.types.RarExtra
 ::: archivey.types.SevenZExtra

@@ -106,6 +106,18 @@
       "unpacked_bytes": 131072,
       "notes": "rapidgzip accelerator ON; vs accel_off 0.27\u00d7"
     },
+    "targz_random_accel_off": {
+      "bytes_decompressed": 131072,
+      "source_seek_count": 0,
+      "unpacked_bytes": 131072,
+      "notes": "listed, then every file read in a seeded random order"
+    },
+    "targz_random_accel_on": {
+      "bytes_decompressed": 131072,
+      "source_seek_count": 0,
+      "unpacked_bytes": 131072,
+      "notes": "listed, then every file read in a seeded random order"
+    },
     "sevenzip_open_list": {
       "bytes_decompressed": 0,
       "source_seek_count": 4,
