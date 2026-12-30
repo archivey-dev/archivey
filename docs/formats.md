@@ -61,6 +61,68 @@ The
 explains the choice of each compression library, and [Acknowledgements](acknowledgements.md)
 credits them.
 
+## What works on which format
+
+The first table says how each format can be opened and what checks its files. The second says what a
+listing tells you about a file. The [sections below](#everyday-archives) have the exceptions.
+
+| Format | From a pipe | Password | Set of volumes | Checksum of each file | Archivey writes it |
+|---|---|---|---|---|---|
+| ZIP | Yes, without the type and mode in the loop | ZipCrypto, WinZip AES | Yes | CRC-32 | Yes |
+| TAR, plain or compressed | Yes | No | GNU `tar -M` | None | Yes |
+| 7z | No | Yes, the file list too | Yes | CRC-32 | No |
+| RAR | No | Yes, the file list too | Yes | CRC-32, or BLAKE2sp in RAR5 | No |
+| ISO 9660 and UDF | No | No | No | None | No |
+| SquashFS | No | No | No | None | No |
+| macOS disk images | No | Yes, the whole image | No | None. `verify_all()` checks a CRC-32 of each partition | No |
+| Debian packages | Yes | No | No | MD5, for files the package lists one for | No |
+| RPM | Yes | No | No | Yes, usually SHA-256 | No |
+| XAR | No | No | No | SHA-1, or the one the archive names | No |
+| macOS installer packages | No | No | No | One for each payload | No |
+| CAB | No | No | Yes | One for each data block | No |
+| makeself | Yes | Yes (`--ssl-encrypt`) | No | One for the whole payload | No |
+| LHA | No | No | No | CRC-16 | No |
+| ARJ | No | Yes (garbled) | Yes | CRC-32 | No |
+| Zoo | No | No | No | CRC-16 | No |
+| CPIO | Yes | No | No | None, except a sum in the crc variant | No |
+| ar | Yes | No | No | None | No |
+
+"No" under "From a pipe" means that the source must be able to seek.
+`open_pipe(allow_temp_copy=True)` reads those formats too, from [a temporary
+copy](reading.md#a-temporary-copy). Any archive cut into `.part1`, `.part2` and so on opens [as one
+file](opening.md#archives-in-several-files), whatever its format.
+
+| Format | Links | Owner | Finest modification time |
+|---|---|---|---|
+| ZIP | Symlinks | Numbers | 2 s, 1 s or 1 µs, by the time fields it has |
+| TAR, plain or compressed | Symlinks and hard links | Names and numbers | 1 µs in a pax archive, else 1 s |
+| 7z | Symlinks | None | 1 µs |
+| RAR | Symlinks, and hard links in RAR5 | Names or numbers, when made with `rar -ow` | 1 µs, or 2 s in some older archives |
+| ISO 9660 and UDF | Symlinks | Numbers | 1 s, or 1 µs in UDF |
+| SquashFS | Symlinks and hard links | Numbers | 1 s |
+| macOS disk images | Symlinks and hard links | Numbers | 1 s in HFS+, 1 µs in APFS |
+| Debian packages | Symlinks and hard links | Names and numbers | As in TAR |
+| RPM | Symlinks and hard links | Names | 1 s |
+| XAR | Symlinks and hard links | Names and numbers | 1 s, or 1 µs when stored |
+| macOS installer packages | Symlinks and hard links | Numbers for payload files | 1 s |
+| CAB | None | None | 2 s |
+| makeself | Symlinks and hard links | Names and numbers | As in TAR |
+| LHA | Symlinks | Numbers, and names when stored | 2 s from DOS, 1 s from Unix, 1 µs from Windows |
+| ARJ | Symlinks and hard links | None | 1 s, or 2 s from DOS |
+| Zoo | None | None | 2 s |
+| CPIO | Symlinks and hard links | Numbers | 1 s |
+| ar | None | Numbers | 1 s |
+
+An archive holds only what the tool that made it wrote, so a member can have less than its row says.
+Three things surprise people:
+
+- **Hard links in a ZIP or a 7z come back as copies.** Neither format has them, so the tool that
+  made the archive stored the file once for each name.
+- **A ZIP never has owner names,** only the numbers, and a 7z has no owner at all.
+- **Some things are never restored.** Extended attributes and ACLs aren't written to disk, sparse
+  files are written in full, and device files and named pipes are
+  [refused](extracting.md#what-each-policy-does-with-unusual-members).
+
 ## Everyday archives
 
 ### ZIP
