@@ -79,6 +79,8 @@ class SmallMemberStream(ArchiveStreamImpl):
         self._hold_to_ratio = False
         #: Whether the whole member was returned from memory: at its end, all checked.
         self._served = False
+        #: The member's bytes, once a read asked for part of them.
+        self._kept: io.BytesIO | None = None
 
     def _become_ordinary(self) -> None:
         """Turn into the ordinary stream of this member: its state, then its class."""
@@ -92,7 +94,9 @@ class SmallMemberStream(ArchiveStreamImpl):
             level = stream._level
             level.member = member
             level.refresh = reader._level_refresh_fn
-            if self._served:
+            if self._kept is not None:
+                _stand_in(stream, reader, member, self._kept)
+            elif self._served:
                 _stand_at_end(stream, reader, member)
             elif self._hold_to_ratio:
                 from archivey.internal.base_reader import _data_owner
@@ -106,8 +110,81 @@ class SmallMemberStream(ArchiveStreamImpl):
             cast("Any", self).__class__ = ArchiveStreamImpl
 
     @override
+    def readline(self, size: int | None = -1, /) -> bytes:
+        line = SmallMemberStream._read_part(self, io.BytesIO.readline, size)
+        if line is not None:
+            return line
+        SmallMemberStream._become_ordinary(self)
+        return ArchiveStreamImpl.readline(self, size)
+
+    def _read_part(
+        self, read: Callable[[io.BytesIO, int], bytes], n: int | None
+    ) -> bytes | None:
+        """``read(kept bytes, n)``, the member decoded whole first; ``None`` for the
+        ordinary stream to do it."""
+        if n is None:
+            n = -1
+        member = self._small_member
+        size = member.size
+        if (
+            type(n) is not int
+            or not -sys.maxsize - 1 <= n <= sys.maxsize
+            or size is None
+            or not 0 < size <= self._reader._SMALL_MEMBER_KEEP
+            or self._served
+        ):
+            return None
+        calls = self._calls
+        assert calls is not None
+        if not self._call_lock.acquire(False):
+            return None
+        out: bytes | None = None
+        try:
+            if (
+                type(self) is SmallMemberStream
+                and not self._close_pending
+                and calls.lifecycle is _OPEN
+            ):
+                kept = self._kept
+                if kept is None and n != 0:
+                    kept = SmallMemberStream._keep_whole(self)
+                if kept is not None and type(self) is SmallMemberStream:
+                    before = self._delivered
+                    out = read(kept, n)
+                    self._delivered = after = before + len(out)
+                    if after == size and out:
+                        self._reader._small_member_checked(member)
+                if calls.lifecycle is not _OPEN:
+                    self._stop_if_closed(calls, "read()")
+        except BaseException as e:
+            self._release(e)
+            raise
+        self._release()
+        return out
+
+    def _keep_whole(self) -> io.BytesIO | None:
+        data = self._reader._whole_small_member(
+            self._small_member,
+            hold_to_ratio=self._hold_to_ratio,
+            stream=self,
+            whole=False,
+        )
+        if data is None:
+            return None
+        kept = io.BytesIO(data)
+        with _BECOMING:
+            self._kept = kept
+            if type(self) is not SmallMemberStream:
+                _stand_in(self, self._reader, self._small_member, kept)
+        return kept
+
+    @override
     def read(self, n: int | None = -1, /) -> bytes:
-        if SmallMemberStream._asks_for_all(self, n):
+        if self._kept is not None or not SmallMemberStream._asks_for_all(self, n):
+            data = SmallMemberStream._read_part(self, io.BytesIO.read, n)
+            if data is not None:
+                return data
+        else:
             calls = self._calls
             assert calls is not None
             if self._call_lock.acquire(False):
@@ -185,7 +262,23 @@ class SmallMemberStream(ArchiveStreamImpl):
     def _close_scoped(self) -> None:
         # Nothing is open under it, and no read is owed a check.
         self._closing = True
+        self._kept = None
         io.RawIOBase.close(self)
+
+
+def _stand_in(
+    stream: ArchiveStreamImpl,
+    reader: BaseArchiveReader,
+    member: ArchiveMember,
+    kept: io.BytesIO,
+) -> None:
+    """Give ``stream``, unopened, the checked bytes ``kept`` to read on from."""
+    stream._open_fn = None
+    stream._inner = kept
+    stream._ratio = None
+    level = stream._level
+    level.checks_content = reader._SMALL_MEMBER_LEVEL is Verification.CHECKSUM
+    level.ended_from_start = kept.tell() == member.size
 
 
 def _stand_at_end(

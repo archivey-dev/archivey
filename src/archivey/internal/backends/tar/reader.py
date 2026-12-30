@@ -59,6 +59,7 @@ sets it to ``RAISE`` (``DiagnosticPolicy.STRICT`` does so for all of them).
 from __future__ import annotations
 
 import bisect
+import functools
 import io
 import math
 import re
@@ -70,7 +71,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, BinaryIO, Literal, assert_never
 
-from archivey.config import ArchiveyConfig
+from archivey.config import ArchiveyConfig, PartialDataRecovery
 from archivey.cost import (
     AccessCost,
     CostReceipt,
@@ -3649,18 +3650,66 @@ class TarReader(BaseArchiveReader):
         with self._translated_errors(member.name):
             return super()._open_member_handle(member)
 
+    _slice_left: tuple[TarSpan, BinaryIO] | None = None
     # A TAR stores no checksum of its members' data.
     _SMALL_MEMBER_LEVEL = Verification.LENGTH
 
     @override
     def _small_members_supported(self) -> bool:
-        # A compressed tar's members draw on the codec stream's own checks and limits.
         return (
-            not self._compressed
-            and self._volume_count == 1
-            and self._plain_source_size is not None
+            self._volume_count == 1
+            and (self._compressed or self._plain_source_size is not None)
             and not self._salvage_mode.enabled
         )
+
+    @functools.cached_property
+    @override
+    def _reads_small_members_whole(self) -> bool:
+        if not self._compressed:
+            return super()._reads_small_members_whole
+        # The codec stream under the walk has the checks, limits and counters; a member
+        # is a slice of what it decoded.
+        return (
+            self._nest_level == 0
+            and self._decompressed_counter is None
+            and self._nest.max_decoded_bytes is None
+            and not self._state.seekable
+            and self._config.recover_partial_data is not PartialDataRecovery.ALL
+            and self._small_members_supported()
+        )
+
+    @override
+    def _small_member_checked(self, member: ArchiveMember) -> None:
+        super()._small_member_checked(member)
+        if self._level_starts:
+            self._refresh_member_levels()
+
+    def _small_compressed_data(self, span: TarSpan) -> bytes | None:
+        """``span``'s bytes from the walk, which stands at them. After a failed read the
+        slice, which keeps what it took, waits for the ordinary open."""
+        with self._walk_lock:
+            left = self._slice_left
+            if left is not None and left[0] is span:
+                # An interrupt stopped the last try, or the bytes on their way out.
+                return None
+            at_data = self._walker.open_data(span)
+            if not at_data.in_place():
+                return None
+            self._slice_left = (span, at_data)
+            try:
+                data = at_data.read(span.stored_size)
+                # Kept until the next member's read: if an interrupt stops the bytes
+                # on their way to the caller, the ordinary stream still has them.
+                at_data._kept.data = data
+            except Exception:  # noqa: BLE001 - the ordinary read gets the bytes before it
+                return None
+            except BaseException:
+                if at_data._done != len(at_data._kept.data):
+                    # An interrupt lost bytes the walk gave out: every later read of
+                    # the walk says so.
+                    self._walker._position_lost = True
+                raise
+            return data if len(data) == span.stored_size else None
 
     @override
     def _small_member_data(self, member: ArchiveMember) -> bytes | None:
@@ -3671,7 +3720,17 @@ class TarReader(BaseArchiveReader):
             or not isinstance(span, TarSpan)
             or span.sparse is not None
             or span.stored_size != size
-            or self._plain_source_size is None
+        ):
+            return None
+        if self._compressed and (self._streaming or not self._walk_done):
+            return self._small_compressed_data(span)
+        if self._compressed:
+            with self._io_guard():
+                self._stream.seek(span.data_offset)
+                data = self._stream.read(size)
+            return data if len(data) == size else None
+        if (
+            self._plain_source_size is None
             # A cut member: reading it here would move the walk past its data.
             or span.data_offset + size > self._plain_source_size
         ):
@@ -3774,7 +3833,10 @@ class TarReader(BaseArchiveReader):
             if sparse_error is not None:
                 raise sparse_error
         stream: BinaryIO
-        if self._streaming and span.data_offset in self._held_spans:
+        left, self._slice_left = self._slice_left, None
+        if left is not None and left[0] is span:
+            stream = left[1]
+        elif self._streaming and span.data_offset in self._held_spans:
             stream = self._walker.open_held_data(span, self._held_drawer())
         elif self._streaming:
             stream = self._walker.open_data(

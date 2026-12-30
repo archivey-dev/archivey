@@ -5614,6 +5614,9 @@ class BaseArchiveReader(ArchiveReader):
     #: so holds it in memory anyway. The step is faster at any size; what it gains gets
     #: small next to the decode, and a member in doubt is read twice.
     _SMALL_MEMBER_SIZE: ClassVar[int] = 1024 * 1024
+    #: The largest member a pass's stream decodes whole and keeps, for a read that asks
+    #: for part of it.
+    _SMALL_MEMBER_KEEP: ClassVar[int] = 64 * 1024
     #: What a backend's checks in :meth:`_small_member_data` prove of a member.
     _SMALL_MEMBER_LEVEL: ClassVar[Verification] = Verification.CHECKSUM
 
@@ -5668,6 +5671,7 @@ class BaseArchiveReader(ArchiveReader):
         *,
         hold_to_ratio: bool,
         stream: SmallMemberStream | None = None,
+        whole: bool = True,
     ) -> bytes | None:
         """:meth:`_small_member_data`, counted toward the decode ratio and with the
         member's level raised; ``None`` also when a limit needs the ordinary path. An
@@ -5728,9 +5732,14 @@ class BaseArchiveReader(ArchiveReader):
                 # The ordinary stream's guard reads it again and judges it.
                 return None
             self._nest.report_pass(total)
+        if whole:
+            self._small_member_checked(member)
+        return data
+
+    def _small_member_checked(self, member: ArchiveMember) -> None:
+        """The caller has all the bytes of a member read in one step: raise its level."""
         level = self._SMALL_MEMBER_LEVEL
         raise_member_level(member, level, level)
-        return data
 
     @functools.cached_property
     def _small_member_scope(self) -> DiagnosticScope:
@@ -6473,9 +6482,9 @@ class BaseArchiveReader(ArchiveReader):
                 if selector is None or selector(m):
                     if stream is not None and self._reports_member_read(m):
                         stream = self._reporting_stream(m, stream)
-                    if (
-                        type(stream) is SmallMemberStream
-                        and not self._reads_small_members_whole
+                    if type(stream) is SmallMemberStream and (
+                        not self._reads_small_members_whole
+                        or (m.size or 0) > self._SMALL_MEMBER_SIZE
                     ):
                         # No member of this reader can take the step (a compressed
                         # TAR, say): the first read would build the ordinary stream
