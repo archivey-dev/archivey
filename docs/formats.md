@@ -68,7 +68,7 @@ listing tells you about a file. The [sections below](#everyday-archives) have th
 
 | Format | From a pipe | Password | Set of volumes | Checksum of each file | Archivey writes it |
 |---|---|---|---|---|---|
-| ZIP | Yes, without the type and mode in the loop | ZipCrypto, WinZip AES | Yes | CRC-32 | Yes |
+| ZIP | To read members, not to extract (below) | ZipCrypto, WinZip AES | Yes | CRC-32 | Yes |
 | TAR, plain or compressed | Yes | No | GNU `tar -M` | None | Yes |
 | 7z | No | Yes, the file list too | Yes | CRC-32 | No |
 | RAR | No | Yes, the file list too | Yes | CRC-32, or BLAKE2sp in RAR5 | No |
@@ -87,6 +87,9 @@ listing tells you about a file. The [sections below](#everyday-archives) have th
 | CPIO | Yes | No | No | None, except a sum in the crc variant | No |
 | ar | Yes | No | No | None | No |
 
+From a pipe, a ZIP's members have no type, mode, owner or comment until the last one has been read,
+its links have no target, and `extract_all()` is refused ([more](#reading-from-a-pipe)).
+
 "No" under "From a pipe" means that the source must be able to seek.
 `open_pipe(allow_temp_copy=True)` reads those formats too, from [a temporary
 copy](reading.md#a-temporary-copy). Any archive cut into `.part1`, `.part2` and so on opens [as one
@@ -98,7 +101,7 @@ file](opening.md#archives-in-several-files), whatever its format.
 | TAR, plain or compressed | Symlinks and hard links | Names and numbers | 1 µs in a pax archive, else 1 s |
 | 7z | Symlinks | None | 1 µs |
 | RAR | Symlinks, and hard links in RAR5 | Names or numbers, when made with `rar -ow` | 1 µs, or 2 s in some older archives |
-| ISO 9660 and UDF | Symlinks | Numbers | 1 s, or 1 µs in UDF |
+| ISO 9660 and UDF | Symlinks | Numbers | 1 s, or 10 ms when stored in ISO 9660. 1 µs in UDF |
 | SquashFS | Symlinks and hard links | Numbers | 1 s |
 | macOS disk images | Symlinks and hard links | Numbers | 1 s in HFS+, 1 µs in APFS |
 | Debian packages | Symlinks and hard links | Names and numbers | As in TAR |
@@ -107,7 +110,7 @@ file](opening.md#archives-in-several-files), whatever its format.
 | macOS installer packages | Symlinks and hard links | Numbers for payload files | 1 s |
 | CAB | None | None | 2 s |
 | makeself | Symlinks and hard links | Names and numbers | As in TAR |
-| LHA | Symlinks | Numbers, and names when stored | 2 s from DOS, 1 s from Unix, 1 µs from Windows |
+| LHA | Symlinks | Numbers, and names when stored | 1 s, or 2 s from DOS |
 | ARJ | Symlinks and hard links | None | 1 s, or 2 s from DOS |
 | Zoo | None | None | 2 s |
 | CPIO | Symlinks and hard links | Numbers | 1 s |
