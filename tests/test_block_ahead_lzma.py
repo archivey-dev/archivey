@@ -495,8 +495,19 @@ def test_the_ordinary_decoders_dictionary_leaves_less_for_the_threads(
     limits = DecoderLimits(max_decoder_memory=cap)
     assert _outcome(blob, 4, 10_000, decoder_limits=limits)[:2] == (DATA, None)
     assert over == []
-    # The threads are of use again once the large one is gone.
-    assert True in taken
+
+
+def test_the_threads_are_of_use_again_once_the_large_dictionary_is_gone() -> None:
+    jobs: BlockJobs[bytes] = BlockJobs(2, max_bytes=100, max_memory=200)
+
+    def out(key: int) -> bytes | None:
+        jobs.add(key, key, 10, lambda reserve: b"x", size=1, memory=20)
+        return jobs.take(key)
+
+    jobs.decoder_takes(90)
+    assert out(0) is None
+    jobs.decoder_takes(0)
+    assert out(1) == b"x"
 
 
 def _with_large_dictionaries(kind: str, which: tuple[int, ...]) -> bytes:
