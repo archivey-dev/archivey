@@ -37,7 +37,7 @@ follows the same rules. The maintainer approved the design of `hash` on the same
 | Guarantee | Why |
 | --- | --- |
 | **Text from an archive never reaches the terminal as control codes.** Names, comments and error messages show them as `\x1b` and the like. `hash` alone writes them exactly when its output is a file or a pipe | An archive could erase the line that reports it |
-| Without `-d`, `extract` never replaces or deletes something in the current directory, whatever `--overwrite` says. The exception is a single compressed file: `--overwrite replace` on `notes.txt.gz` replaces `notes.txt`, as `gunzip -f` does | The user did not choose the place. For a compressed file the name comes from the one that was typed |
+| Without `-d`, `extract` never replaces or deletes something in the current directory, whatever `--overwrite` says. The exception is a single compressed file: `--overwrite replace` on `notes.txt.gz` replaces `notes.txt`, as `gunzip -f` does | The user did not choose the place. For a compressed file the name comes from the one that was typed. From stdin nobody typed one, so an existing `data` is not replaced |
 | A folder that the command makes for the files is always new | Files from two archives must not mix because of a name |
 | Without `--password`, the password of an encrypted archive is asked for without showing it, when there is a terminal to ask on | It would stay on the screen |
 | `--password-file` tries each line in order, and no message shows one | A script needs a way that the process list does not show. `password=` takes a list, so a file can give one |
@@ -89,7 +89,7 @@ appears.
 | --- | --- |
 | Has an index, and one folder or file at the top | The current directory |
 | Has an index, and several entries at the top | `./<archive name>/` |
-| A single compressed file | The current directory |
+| A single compressed file | The current directory. From stdin, when `data` is taken there: `./stdin/`, as below |
 | Has no index (TAR, a pipe) | `./<archive name>/`, and one entry alone is then moved up |
 
 With `--strip-components` the table goes by the names that are left. Without the

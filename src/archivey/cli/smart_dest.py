@@ -158,13 +158,16 @@ def resolve_smart_dest(
     archive: Path | UrlName,
     *,
     pred: Callable[[ArchiveMember], bool] | None,
+    name_typed: bool,
     rename: MemberFilter | None = None,
 ) -> SmartDestPlan:
     """Choose the default dest without forcing a streaming metadata pass.
 
     ``rename`` is the extraction's ``filter=``: the choice goes by the names it writes.
 
-    - Single-file / raw-stream → cwd.
+    - Single-file / raw-stream → cwd, where ``--overwrite`` applies to a file of its
+      name: that name comes from the one the operator typed. When it does not
+      (``name_typed`` false: stdin), the rules below hold.
     - Indexed archive → tops on the **filtered** member set (wrap / cwd). A single
       top whose name exists in the cwd, or that extraction may write under another
       spelling (:func:`_written_as_stored`), is extracted into a new wrapper and
@@ -176,7 +179,7 @@ def resolve_smart_dest(
       a single extracted top entry to cwd.
     """
     fmt = reader.format
-    if fmt.container == ContainerFormat.RAW_STREAM:
+    if fmt.container == ContainerFormat.RAW_STREAM and name_typed:
         return SmartDestPlan(Path("."), may_hoist=False)
 
     indexed = reader.members_report_if_available()
