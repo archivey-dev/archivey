@@ -473,6 +473,8 @@ class ArchiveSource(ReadOnlyIOStream):
     _full_count: _GatheringReader | None = None
     _close_callbacks: tuple[Callable[[], None], ...] = ()
     _remote: tuple[RangeSource, ...] = ()
+    # Other volumes that the reader found beside ``path`` (:meth:`note_volumes`).
+    _found_volumes: tuple[Path, ...] = ()
     # The ``on_source_read`` reporter for the bytes this source takes from a local
     # file or stream; ``None`` when unset, and for a range source, which reports its
     # requests itself (:meth:`report_reads`).
@@ -862,6 +864,11 @@ class ArchiveSource(ReadOnlyIOStream):
         """Record the range sources this source reads (one, or a volume list's)."""
         self._remote = ranges
 
+    def note_volumes(self, paths: Sequence[Path]) -> None:
+        """Record the volumes a reader found itself beside :attr:`path` and reads
+        without this source, for :meth:`files`."""
+        self._found_volumes = tuple(paths)
+
     def report_reads(
         self,
         callback: OnSourceRead,
@@ -1033,6 +1040,7 @@ class ArchiveSource(ReadOnlyIOStream):
             yield Path(self._name)
         elif self._path is not None:
             yield self._path
+            yield from self._found_volumes
         else:
             stream = self._caller_stream
             if isinstance(stream, PipeView):

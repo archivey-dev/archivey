@@ -537,3 +537,15 @@ would have released the last byte. So it gives liblzma one xz block at a time
 (`_BlockwiseDecompressor`), which does not help in the cases above.
 
 **Evidence.** `tests/test_decode_prefix.py` covers the xz cases that work.
+
+## Converting a `.cue` disc over one of its track files can lose members (open)
+
+**Symptom.** `add_members()` and `archivey convert` stop at a member that can't be read
+when the new archive replaces a file the reader reads
+([`topics/writing.md`](topics/writing.md) §Guarantees). For a disc opened by its `.cue`
+sheet, archivey knows only the sheet. If the new archive replaces a `.bin` track file
+instead, the member is left out with a warning and its data is gone.
+
+**What remains.** The ISO reader in `archivey-disk-images` opens the track files itself,
+and `ReaderContext` has no way for a reader to say which other files it reads. That
+needs a new public name.

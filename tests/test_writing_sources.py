@@ -1237,6 +1237,24 @@ def test_no_volume_is_replaced_while_a_member_of_the_set_is_left_out(
     assert b"".join(part.read_bytes() for part in parts) == whole
 
 
+@pytest.mark.parametrize("opened", ["path", "list"])
+def test_no_rar_volume_is_replaced_while_a_member_is_left_out(
+    opened: str, tmp_path: Path
+) -> None:
+    """The RAR reader finds the other volumes itself, when it is given the first."""
+    parts = [tmp_path / f"tinyvol_enc.part{n}.rar" for n in (1, 2)]
+    for part in parts:
+        shutil.copy(Path(__file__).parent / "fixtures/rar" / part.name, part)
+    before = [part.read_bytes() for part in parts]
+    with (
+        pytest.raises(UnsupportedFeatureError, match="payload.bin.*would lose it"),
+        archivey.open_archive(parts if opened == "list" else parts[0]) as reader,
+        create_archive(parts[1], "zip", overwrite="replace") as archive,
+    ):
+        archive.add_members(reader, on_problem="continue")
+    assert [part.read_bytes() for part in parts] == before
+
+
 def test_a_nested_member_left_out_does_not_replace_the_outer_archive(
     tmp_path: Path,
 ) -> None:
