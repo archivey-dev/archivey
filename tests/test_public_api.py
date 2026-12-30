@@ -7,6 +7,7 @@ is the safety net that keeps the hand-maintained list from drifting.
 
 from __future__ import annotations
 
+import importlib
 import inspect
 import json
 import shutil
@@ -14,6 +15,7 @@ import subprocess
 import sys
 import tomllib
 import typing
+import warnings
 from pathlib import Path
 from types import FunctionType
 
@@ -435,8 +437,7 @@ def test_niche_names_live_only_in_their_submodule() -> None:
     """The diagnostic context classes and the accelerator size gates are not root names.
 
     They were importable from ``archivey`` before 0.2.0. The classes that a format
-    package creates come from ``archivey.formats`` now, and the gates from
-    ``archivey.config``.
+    package creates come from ``archivey.formats`` now, and the gates are not public.
     """
     import archivey.config
     from archivey.internal.diagnostic_contexts import CLASS_OF_KIND
@@ -451,7 +452,39 @@ def test_niche_names_live_only_in_their_submodule() -> None:
     ]
     for name in [*contexts, *gates]:
         assert not hasattr(archivey, name), name
+    assert not set(gates) & set(archivey.config.__all__)
     assert archivey.config.RAPIDGZIP_AUTO_MIN_COMPRESSED_SIZE > 0
+
+
+@pytest.mark.parametrize(
+    "name",
+    [
+        "archivey.config.INDEXED_BZIP2_AUTO_MIN_COMPRESSED_SIZE",
+        "archivey.config.RAPIDGZIP_AUTO_MIN_COMPRESSED_SIZE",
+        "archivey.diagnostics.DiagnosticCodeStr",
+        "archivey.types.BackendKindStr",
+    ],
+)
+def test_a_name_that_stopped_being_public_in_0_8_still_imports(name: str) -> None:
+    """Public in 0.7. They are out of ``__all__``, and an old import keeps working
+    through 0.8 with no warning, as the ``…Str`` aliases that were never public do."""
+    module_name, _, attribute = name.rpartition(".")
+    module = importlib.import_module(module_name)
+    assert attribute not in module.__all__
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        assert hasattr(module, attribute)
+
+
+def test_the_old_rar_version_key_warns_at_the_callers_line() -> None:
+    import archivey.types as types_module
+
+    name = "EXTRA_RAR_EXTRACT_VERSION"
+    assert name not in types_module.__all__
+    with pytest.warns(DeprecationWarning, match=r"Use RarExtra\.EXTRACT_VERSION") as w:
+        value = getattr(types_module, name)
+    assert w[0].filename == __file__
+    assert value is types_module.RarExtra.EXTRACT_VERSION
 
 
 def test_no_public_name_reports_an_internal_module() -> None:
@@ -558,12 +591,6 @@ def test_version_is_computed_on_first_access() -> None:
 _NOT_ON_API_PAGE = {
     # The package version string: nothing to document beyond its name.
     "archivey.__version__",
-    # Thresholds of the AUTO accelerator rule, documented in the prose of
-    # ``use_rapidgzip`` rather than as blocks of their own.
-    "archivey.config.INDEXED_BZIP2_AUTO_MIN_COMPRESSED_SIZE",
-    "archivey.config.RAPIDGZIP_AUTO_MIN_COMPRESSED_SIZE",
-    # The strings of ``DiagnosticCode``, for type checkers.
-    "archivey.diagnostics.DiagnosticCodeStr",
 }
 # Whole groups with no blocks of their own: the plugin API of ``archivey.formats``,
 # ``archivey.speedups`` and ``archivey.testing``, which docs/adding-a-format.md

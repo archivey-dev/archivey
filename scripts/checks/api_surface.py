@@ -93,6 +93,8 @@ OPEN_ENUMS = frozenset(
 #: callers.
 EXPERIMENTAL = (
     "archivey.formats",
+    "archivey.speedups",
+    "archivey.testing",
     "archivey.writing",
     "archivey.FormatPolicy.replace",
     "archivey.types.Verification",
@@ -105,12 +107,9 @@ EXPERIMENTAL = (
     "archivey.ArchiveReader.verify_all",
     "archivey.diagnostics.VerifyReport",
     "archivey.types.BackendUse",
-    "archivey.types.BackendKindStr",
     "archivey.ForwardArchiveReader.backends_used",
     "archivey.ArchiveReader.backends_used",
 )
-#: The literal type that lists every diagnostic code string, which grows with them.
-CODE_LITERALS = frozenset({"archivey.diagnostics.DiagnosticCodeStr"})
 
 _SKIP_NAMES = frozenset({"__version__"})
 #: Classes whose constructor only archivey calls: a plugin receives these objects,
@@ -431,9 +430,6 @@ def _name_lines(qualname: str, obj: object) -> Iterator[str]:
         yield from _class_lines(qualname, obj)
     elif inspect.isfunction(obj):
         yield f"function {qualname}{_fmt_signature(obj)}"
-    elif qualname in CODE_LITERALS:
-        for value in typing.get_args(obj):
-            yield f"code-literal {qualname} {value!r}"
     elif isinstance(obj, types.UnionType) or typing.get_origin(obj) is not None:
         yield f"alias {qualname} = {_fmt_type(obj)}"
     elif isinstance(obj, (frozenset, set, tuple)):
@@ -530,7 +526,7 @@ def parse(text: str) -> list[str]:
 
 
 def _owner(line: str) -> str:
-    """The class or name a ``value`` or ``code-literal`` line adds to."""
+    """The class or name a ``value`` line adds to."""
     target = line.split(" ", 2)[1]
     return target.rsplit(".", 1)[0] if line.startswith("value ") else target
 
@@ -551,11 +547,11 @@ def classify(old: list[str], new: list[str]) -> tuple[list[str], list[str]]:
     Each entry is a ``+`` or ``-`` line. A removed or changed line needs a minor
     release, unless the line's own name is experimental (:func:`is_experimental`). An
     added line is allowed in a patch only when its own name is experimental, or it adds
-    a value to an open-ended enum or a diagnostic code string (DR-12a). Anything else
-    added (a name, a parameter, a field, an item of ``ARCHIVE_INTEGRITY_CODES``, a CLI
-    option) needs a minor release. A stable line that only mentions an experimental
-    name, such as ``FormatPolicy``'s constructor with its ``replace=`` parameter, is
-    judged as a stable line: the maintainer then decides whether the change is a minor.
+    a value to an open-ended enum (DR-12a). Anything else added (a name, a parameter, a
+    field, an item of ``ARCHIVE_INTEGRITY_CODES``, a CLI option) needs a minor release.
+    A stable line that only mentions an experimental name, such as ``FormatPolicy``'s
+    constructor with its ``replace=`` parameter, is judged as a stable line: the
+    maintainer then decides whether the change is a minor.
     """
     old_set, new_set = set(old), set(new)
     open_enums = {
@@ -570,10 +566,8 @@ def classify(old: list[str], new: list[str]) -> tuple[list[str], list[str]]:
         if line in old_set:
             continue
         allowed = (
-            (line.startswith("value ") and _owner(line) in open_enums)
-            or line.startswith("code-literal ")
-            or is_experimental(line)
-        )
+            line.startswith("value ") and _owner(line) in open_enums
+        ) or is_experimental(line)
         (patch if allowed else minor).append("+ " + line)
     return minor, patch
 

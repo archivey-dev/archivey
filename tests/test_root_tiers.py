@@ -101,7 +101,6 @@ MOVED = {
     "MemberPass": "archivey.reader",
     "MemberSelector": "archivey.reader",
     "ArchiveInfoExtra": "archivey.types",
-    "BackendKindStr": "archivey.types",
     "BackendUse": "archivey.types",
     "CompressionAlgorithm": "archivey.types",
     "CompressionMethod": "archivey.types",

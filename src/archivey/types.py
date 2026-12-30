@@ -12,6 +12,7 @@ used by archivey's own readers and detector, not by callers.
 
 from __future__ import annotations
 
+import warnings
 from collections.abc import Callable, Hashable, Iterable, Mapping
 from dataclasses import dataclass, field, fields
 from datetime import UTC, datetime, tzinfo
@@ -865,6 +866,9 @@ class RarExtra:
     """The ``extra`` keys of RAR."""
 
     EXTRACT_VERSION: Final = ExtraKey[int]("rar.extract_version")
+    """RAR3 FILE-header ``UNP_VER`` byte as stored (unvalidated); RAR5 reports 50
+    because RAR5 records no per-file unpack version. Lives here, not on
+    CompressionMethod.level, which carries the method-byte offset instead."""
     FILE_VERSION: Final = ExtraKey[int]("rar.file_version")
     TWEAKED_CRC32: Final = ExtraKey[int]("rar.tweaked_crc32")
     TWEAKED_BLAKE2SP: Final = ExtraKey[bytes]("rar.tweaked_blake2sp")
@@ -888,12 +892,6 @@ class UuExtra:
     """The ``extra`` keys of uuencode."""
 
     ORIGINAL_FILENAME: Final = ExtraKey[str]("uu.original_filename")
-
-
-EXTRA_RAR_EXTRACT_VERSION: Final = RarExtra.EXTRACT_VERSION
-"""RAR3 FILE-header ``UNP_VER`` byte as stored (unvalidated); RAR5 reports 50
-because RAR5 records no per-file unpack version. Lives here, not on
-CompressionMethod.level, which carries the method-byte offset instead."""
 
 
 class _ReadOnlyDict(dict[str, str]):
@@ -2233,21 +2231,19 @@ class PasswordConfirmVerdict(Enum):
 # The public names of this module; the most used are also re-exported at the package
 # root (``archivey.__all__``). Importable names left out on purpose: the
 # ``EXTRA_*`` key constants (``ArchiveMember.extra`` says why) and the ``…Str`` literal
-# aliases of the enums, which spell out the strings a signature accepts and are typing
-# aids rather than API; ``BackendKindStr`` is listed because ``BackendUse.kind`` holds one.
+# aliases, which spell out the strings a signature accepts or a field holds and are
+# typing aids rather than API.
 __all__ = [
     "EXTRA_ALTERNATE_RAW_NAME",
     "EXTRA_IS_FILE_COPY",
     "EXTRA_IS_JUNCTION",
     "EXTRA_IS_REPARSE_POINT",
-    "EXTRA_RAR_EXTRACT_VERSION",
     "EXTRA_SIZE_MOD_2_32",
     "EXTRA_SPECIAL_FILE_TYPE",
     "ArchiveFormat",
     "ArchiveInfo",
     "ArchiveInfoExtra",
     "ArchiveMember",
-    "BackendKindStr",
     "BackendUse",
     "CompressionAlgorithm",
     "CompressionMethod",
@@ -2280,3 +2276,24 @@ __all__ = [
     "Verification",
     "ZipExtra",
 ]
+
+
+if TYPE_CHECKING:
+    # A type checker does not run ``__getattr__``; this keeps the old name
+    # type-checking.
+    EXTRA_RAR_EXTRACT_VERSION: Final = RarExtra.EXTRACT_VERSION
+
+
+def __getattr__(name: str) -> object:
+    """Serve ``EXTRA_RAR_EXTRACT_VERSION``, which was public in 0.7, with a warning at
+    the caller's line (PEP 562, DR-12a). 0.9.0 deletes this and the ``TYPE_CHECKING``
+    block above."""
+    if name != "EXTRA_RAR_EXTRACT_VERSION":
+        raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+    warnings.warn(
+        "archivey.types.EXTRA_RAR_EXTRACT_VERSION is deprecated and goes in 0.9.0. Use "
+        "RarExtra.EXTRACT_VERSION.",
+        DeprecationWarning,
+        stacklevel=2,
+    )
+    return RarExtra.EXTRACT_VERSION
