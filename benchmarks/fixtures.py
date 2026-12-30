@@ -130,6 +130,7 @@ class FixtureSet:
     tar_path: Path
     targz_path: Path
     tarbz2_path: Path
+    targz_text_path: Path
     gzip_path: Path
     unix_compress_text_path: Path | None
     unix_compress_zeros_path: Path | None
@@ -270,6 +271,23 @@ def _text_payload(size: int) -> bytes:
         out += rng.choice(words)
         out += b"\n" if rng.random() < 0.08 else b" "
     return bytes(out[:size])
+
+
+def build_text_targz(path: Path, scale: Scale) -> None:
+    """The files of :func:`build_tar`, sizes included, with text as their data.
+
+    For the random reads. The pattern of ``_payload`` compresses about 200 times, so
+    decoding it again after a seek costs little, and most of what a seek costs on real
+    data would not show.
+    """
+    text = memoryview(_text_payload(sum(scale.common_sizes)))
+    start = 0
+    with tarfile.open(path, "w:gz") as tf:
+        for i, size in enumerate(scale.common_sizes):
+            info = tarfile.TarInfo(name=f"f{i:04d}.txt")
+            info.size = size
+            tf.addfile(info, io.BytesIO(text[start : start + size]))
+            start += size
 
 
 def build_unix_compress(path: Path, data: bytes) -> bool:
@@ -515,6 +533,7 @@ def materialize_fixtures(
     tar_path = root / "common.tar"
     targz_path = root / "common.tar.gz"
     tarbz2_path = root / "common.tar.bz2"
+    targz_text_path = root / "text.tar.gz"
     gzip_path = root / "common.gz"
     z_text_candidate = root / "text.Z"
     z_zeros_candidate = root / "zeros.Z"
@@ -530,6 +549,8 @@ def materialize_fixtures(
         build_tar(targz_path, scale_obj, mode="w:gz")
     if not tarbz2_path.exists():
         build_tar(tarbz2_path, scale_obj, mode="w:bz2")
+    if not targz_text_path.exists():
+        build_text_targz(targz_text_path, scale_obj)
     if not gzip_path.exists():
         build_gzip(gzip_path, scale_obj)
     z_text_path: Path | None = z_text_candidate
@@ -624,6 +645,7 @@ def materialize_fixtures(
         tar_path=tar_path,
         targz_path=targz_path,
         tarbz2_path=tarbz2_path,
+        targz_text_path=targz_text_path,
         gzip_path=gzip_path,
         unix_compress_text_path=z_text_path,
         unix_compress_zeros_path=z_zeros_path,
