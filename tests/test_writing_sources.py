@@ -1086,7 +1086,8 @@ def test_a_wrong_name_for_a_path_is_a_usage_error(fmt: str, tree: Path) -> None:
 
 @pytest.mark.parametrize("root", ["./", ".", "/"])
 def test_the_root_entry_of_a_tar_is_not_put_in_a_zip(root: str, tmp_path: Path) -> None:
-    """``tar cf x.tar .`` stores one. ``zipfile`` cannot extract a ZIP that has it."""
+    """``tar cf x.tar .`` stores one. As ``.`` in a ZIP it is a file, which
+    ``zipfile`` cannot extract."""
     source = io.BytesIO()
     with tarfile.open(fileobj=source, mode="w") as tar:
         for name in (root, "./sub/"):
@@ -1101,6 +1102,26 @@ def test_the_root_entry_of_a_tar_is_not_put_in_a_zip(root: str, tmp_path: Path) 
         assert archive.namelist() == ["sub/", "sub/a"]
         archive.extractall(tmp_path)
     assert (tmp_path / "sub/a").is_file()
+
+
+@pytest.mark.parametrize("fmt", FORMATS)
+@pytest.mark.parametrize(
+    ("root", "kind"),
+    [("./", tarfile.SYMTYPE), (".", tarfile.REGTYPE), ("./", tarfile.LNKTYPE)],
+)
+def test_a_file_or_link_named_as_the_root_is_reported(
+    root: str, kind: bytes, fmt: str
+) -> None:
+    source = io.BytesIO()
+    with tarfile.open(fileobj=source, mode="w") as tar:
+        tar.addfile(tarfile.TarInfo("a"), io.BytesIO())
+        member = tarfile.TarInfo(root)
+        member.type, member.linkname = kind, "" if kind == tarfile.REGTYPE else "a"
+        tar.addfile(member)
+    with archivey.open_archive(io.BytesIO(source.getvalue())) as reader:
+        data, written = _build(fmt, lambda a: a.add_members(reader))
+    assert _skipped(written) == {".": "its name names no file"}
+    assert list(_read(data)) == ["a"]
 
 
 def test_a_filter_that_names_a_folder_as_the_root_adds_nothing_to_a_zip(

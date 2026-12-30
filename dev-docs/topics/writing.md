@@ -106,9 +106,14 @@ A ZIP keeps the first eight Windows attributes, the DOS ones. Any other is repor
 with the exceptions a TAR has.
 
 A ZIP gets no entry for the archive's root, the `./` that `tar cf x.tar .` stores.
-Python's `zipfile` can't extract an archive that has one, and Info-ZIP's `unzip` unpacks
-it as a file named `_`. Its mode and time are lost without a report, because nearly
-every such TAR has one and the root has no other content.
+The TAR reader lists the root as `.`, without the final `/` that makes a ZIP entry a
+folder. Stored under that name, it would be a file: Python's `zipfile` fails to extract
+it, and Info-ZIP's `unzip` writes a file named `_`. Other ZIP tools store no root entry
+either. Its mode and time are lost without a report, because nearly every such TAR has
+one and the root has no other content.
+
+A member of any other type whose name is only `.` and `/` is left out of both formats
+and reported (`MEMBER_NOT_WRITTEN`), since no tool can extract it.
 
 A member of up to 1 MiB is held until its end, so its header has the sizes and the
 checksum. A larger one is streamed, with a data descriptor after it. The output is
