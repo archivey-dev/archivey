@@ -35,7 +35,7 @@ def _never() -> bool:
     return False
 
 
-def _refuse_reentry() -> NoReturn:
+def refuse_reentry() -> NoReturn:
     raise RuntimeError("this thread already holds the handle lock")
 
 
@@ -102,7 +102,7 @@ class HandleLock:
     def __init__(
         self,
         closing: Callable[[], bool] | None = None,
-        refuse_reentry: Callable[[], NoReturn] = _refuse_reentry,
+        refuse_reentry: Callable[[], NoReturn] = refuse_reentry,
     ) -> None:
         self._lock = threading.Lock()
         self._owner: int | None = None

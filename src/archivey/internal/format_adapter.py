@@ -1791,7 +1791,9 @@ class IndexedReaderAdapter(_PluginAdapter):
                 length=None if end is None else max(0, end - self._origin),
             )
         self._shared = shared = SharedSource(
-            region, wrap_handle=self._seek_handle_wrapper()
+            region,
+            wrap_handle=self._seek_handle_wrapper(),
+            refuse_reentry=refuse_reentered_read,
         )
         plugin_source = ReaderSource(
             self._marked_view, shared.size, source.path, shared.read_at
@@ -3179,7 +3181,8 @@ class SequentialReaderAdapter(_PluginAdapter):
                     # Before the first member is listed (``_refresh_member_levels``).
                     segments.stream.checked_spans.watch()
                 self._shared = SharedSource(
-                    codec if segments is None else segments.stream
+                    codec if segments is None else segments.stream,
+                    refuse_reentry=refuse_reentered_read,
                 )
             return
         if self._streaming:
@@ -3189,7 +3192,11 @@ class SequentialReaderAdapter(_PluginAdapter):
             # the source (``_layer_forward``).
             self._owned_stream = self._buffered_forward_source(source, _WALK_BUFFER)
         else:
-            self._shared = SharedSource(source, wrap_handle=self._seek_handle_wrapper())
+            self._shared = SharedSource(
+                source,
+                wrap_handle=self._seek_handle_wrapper(),
+                refuse_reentry=refuse_reentered_read,
+            )
 
     def _new_walk(self, walk: _Walk | None = None) -> Iterator[MemberSpan]:
         """A walk from the start of the archive, over a stream of its own: the listing
@@ -3499,7 +3506,11 @@ class SequentialReaderAdapter(_PluginAdapter):
         if self._walk_start is not None and not layer.drawn:
             # A streaming walk over a file: its own stream is a view of the source too.
             assert self._source is not None
-            shared = SharedSource(self._source, wrap_handle=self._seek_handle_wrapper())
+            shared = SharedSource(
+                self._source,
+                wrap_handle=self._seek_handle_wrapper(),
+                refuse_reentry=refuse_reentered_read,
+            )
             base = self._walk_start
             # The inner reader read those bytes: the walk does not read them again.
             layer.forward._pass_view_fn = stream.seek
@@ -3579,7 +3590,9 @@ class SequentialReaderAdapter(_PluginAdapter):
                 # would lose members that end before it.
                 assert self._source is not None
                 view = SharedSource(
-                    self._source, wrap_handle=self._seek_handle_wrapper()
+                    self._source,
+                    wrap_handle=self._seek_handle_wrapper(),
+                    refuse_reentry=refuse_reentered_read,
                 ).view(self._walk_start + offset, None)
                 self._layer_streams.append(view)
                 codec_input = self._wrap_compressed_input(view)
@@ -3631,7 +3644,8 @@ class SequentialReaderAdapter(_PluginAdapter):
                 self._layer_streams.append(decoded)
                 self._layer_codecs[key] = decoded
                 shared = self._layer_sources[key] = SharedSource(
-                    self._guarded_layer(self._budget_drawn(decoded, stage=True))
+                    self._guarded_layer(self._budget_drawn(decoded, stage=True)),
+                    refuse_reentry=refuse_reentered_read,
                 )
             # A walk started over meets the layer it opened the first time.
             layer_codec = self._layer_codecs[key]

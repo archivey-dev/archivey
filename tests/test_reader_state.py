@@ -10,7 +10,9 @@ library's own errors rather than ``RecursionError`` (S17-K11).
 from __future__ import annotations
 
 import contextlib
+import gzip
 import io
+import lzma
 import random
 import tarfile
 import threading
@@ -844,12 +846,17 @@ _FILES = {f"f{i}": random.Random(i).randbytes(200_000 + i) for i in range(2)}
 _FILES["small"] = b"s" * 100
 
 
-def _tar_or_zip(kind: str) -> bytes:
+def _archive_of_files(kind: str) -> bytes:
     out = io.BytesIO()
     if kind == "zip":
         with zipfile.ZipFile(out, "w") as zf:
             for name, data in _FILES.items():
                 zf.writestr(name, data)
+    elif kind == "7z":
+        py7zr = pytest.importorskip("py7zr")
+        with py7zr.SevenZipFile(out, "w") as sz:
+            for name, data in _FILES.items():
+                sz.writef(io.BytesIO(data), name)
     else:
         with tarfile.open(fileobj=out, mode="w") as tar:
             for name, data in _FILES.items():
@@ -879,7 +886,7 @@ def _call_inside_a_stream_read(
                 inner.append(exc)
 
     with open_archive(
-        io.BytesIO(_tar_or_zip(kind)),
+        io.BytesIO(_archive_of_files(kind)),
         concurrent_operations=True,
         on_source_read=on_source_read,
         source_read_step=1,
@@ -902,7 +909,7 @@ def _call_inside_a_stream_read(
     return inner[0]
 
 
-@pytest.mark.parametrize("kind", ["tar", "zip"])
+@pytest.mark.parametrize("kind", ["tar", "zip", "7z"])
 @pytest.mark.parametrize(
     "call",
     [
@@ -922,7 +929,7 @@ def test_a_callback_inside_a_stream_read_cannot_read_the_archive(
     assert isinstance(result, ArchiveyUsageError), result
 
 
-@pytest.mark.parametrize("kind", ["tar", "zip"])
+@pytest.mark.parametrize("kind", ["tar", "zip", "7z"])
 def test_a_callback_inside_a_stream_read_can_look_members_up(kind: str) -> None:
     def look_up(reader: ArchiveReader, _: BinaryIO) -> object:
         member = reader.get("small")
@@ -935,7 +942,48 @@ def test_a_callback_inside_a_stream_read_that_reads_another_stream() -> None:
     def read_other(_: ArchiveReader, other: BinaryIO) -> object:
         return other.read(10)
 
-    # Streams of a TAR share one handle, which the read around the callback holds.
-    refused = _call_inside_a_stream_read("tar", read_other)
-    assert isinstance(refused, ArchiveyUsageError), refused
+    # The streams share one handle, which the read around the callback holds.
+    for kind in ("tar", "7z"):
+        refused = _call_inside_a_stream_read(kind, read_other)
+        assert isinstance(refused, ArchiveyUsageError), (kind, refused)
     assert _call_inside_a_stream_read("zip", read_other) == _FILES["f0"][:10]
+
+
+@pytest.mark.parametrize("compress", [gzip.compress, lzma.compress])
+def test_a_callback_that_reads_a_second_stream_of_the_same_member(
+    compress: Callable[[bytes], bytes],
+) -> None:
+    data = random.Random(3).randbytes(300_000)
+    armed = False
+    inner: list[object] = []
+    outer: list[bytes] = []
+
+    def on_source_read(progress: object) -> None:
+        nonlocal armed
+        if armed:
+            armed = False
+            with pytest.raises(ArchiveyUsageError) as refused:
+                second.read(10)
+            inner.append(refused.value)
+
+    with open_archive(
+        io.BytesIO(compress(data)),
+        concurrent_operations=True,
+        on_source_read=on_source_read,
+        source_read_step=1,
+    ) as reader:
+        (member,) = reader.members()
+        first, second = reader.open(member), reader.open(member)
+
+        def read() -> None:
+            nonlocal armed
+            armed = True
+            outer.append(first.read())
+
+        thread = threading.Thread(target=read, daemon=True)
+        thread.start()
+        thread.join(20)
+        assert not thread.is_alive(), "the read waits for its own lock"
+        assert len(inner) == 1
+        assert outer == [data]
+        assert second.read() == data

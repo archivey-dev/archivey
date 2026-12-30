@@ -178,6 +178,7 @@ class SlicingStream(ReadOnlyIOStream):
         owns_inner: bool,
         source_size: int | None = None,
         probe_source_size: bool = True,
+        check_free: Callable[[], None] | None = None,
     ) -> None:
         """The constructor body both classes share; they differ only in ``io_guard``
         (a lock, or none) and ``seek_before_read``."""
@@ -191,6 +192,7 @@ class SlicingStream(ReadOnlyIOStream):
         self._io_guard = io_guard
         self._seek_before_read = seek_before_read
         self._source_check = check_open
+        self._check_free = check_free
         self._pos = 0  # position relative to the start of the slice
         self._declared_length = length
         self._source_size = source_size
@@ -277,6 +279,8 @@ class SlicingStream(ReadOnlyIOStream):
         n = self._compute_bytes_to_read(n)  # stays negative for an unbounded drain
         if n == 0:
             return b""
+        if self._check_free is not None:
+            self._check_free()
         with self._io_guard:
             # Recheck under the lock: another thread may have closed the source
             # (or this view) after the outer check and before we I/O.
@@ -428,6 +432,8 @@ class SlicingStream(ReadOnlyIOStream):
         # No bound: the slice ends where the underlying stream does,
         # so probe that end on demand.
         assert self._start is not None
+        if self._check_free is not None:
+            self._check_free()
         with self._io_guard:
             self._raise_if_closed()
             self._unpositioned = not self._seek_before_read
@@ -492,6 +498,9 @@ class SharedView(SlicingStream):
     at this view's offset. A non-seekable stream is a ``ValueError`` at
     construction, matching :class:`SharedSource`. This view never owns the
     handle — ``close()`` does not close the shared source.
+
+    ``check_free`` runs before the lock is taken to move the handle, and may raise:
+    :class:`SharedSource` refuses a thread that is already inside such a read.
     """
 
     def __init__(
@@ -504,6 +513,7 @@ class SharedView(SlicingStream):
         check_open: Callable[[], None] | None = None,
         source_size: int | None = None,
         probe_source_size: bool = True,
+        check_free: Callable[[], None] | None = None,
     ) -> None:
         # Skip SlicingStream.__init__: that path is the single-consumer contract
         # (nullcontext, lazy-position). Set ReadOnlyIOStream / view attributes
@@ -520,6 +530,7 @@ class SharedView(SlicingStream):
             owns_inner=False,
             source_size=source_size,
             probe_source_size=probe_source_size,
+            check_free=check_free,
         )
 
     @override
@@ -533,6 +544,7 @@ class SharedView(SlicingStream):
             check_open=self._source_check,
             source_size=self._source_size,
             probe_source_size=False,
+            check_free=self._check_free,
         )
 
 

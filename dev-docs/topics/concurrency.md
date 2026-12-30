@@ -139,12 +139,13 @@ list, password, and none is held while a key is derived or a decoder works. Two 
 can be held while a caller's function runs. One is the stream's call claim, which no
 callback can wait for. The other is the lock on a shared handle, because the source
 calls `on_source_read` inside a read. A thread that already holds that lock is refused
-with `ArchiveyUsageError` where it would wait for itself (`HandleLock`). A stream lets
-go of its state lock before it closes its inner stream, cleans up in the
-format's reader or gives its lease back, because each of these may take a handle lock or
-record a diagnostic. The lock on a shared handle is a leaf: nothing else is taken under
-it. The walk lock that orders a listing is the exception. It stays held while a password
-provider answers for that listing.
+with `ArchiveyUsageError` where it would wait for itself or move the handle under the
+read around it (`HandleLock`, `SharedSource`). A stream lets go of its state lock before
+it closes its inner stream, cleans up in the format's reader or gives its lease back,
+because each of these may take a handle lock or record a diagnostic. The lock on a
+shared handle is a leaf: nothing else is taken under it. The walk lock that orders a
+listing is the exception. It stays held while a password provider answers for that
+listing.
 
 **What a format must do.** Archivey's own readers give each stream a view with a
 position of its own over one shared source. A library handle that seeks and then reads
