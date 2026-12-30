@@ -298,8 +298,10 @@ class _Bzip2EmptyStreamCheck(_EndCheckStream):
         except BaseException as exc:
             # The bytes this read took are not returned. After a verdict on the data
             # they stay lost. Otherwise (the source, memory, Ctrl-C, and the strict
-            # policy, which stops one read) the decoder goes back to where it was, and
-            # a retry reads them again.
+            # policy, which stops one read) the decoder goes back to where it was, and a
+            # retry reads them again. If the standard library took over in this read and
+            # its stream made the first report, this seek makes it ask the policy once
+            # more, so the retry can stop too; the one after it gets the bytes.
             if takeover is not None and (
                 isinstance(exc, DiagnosticRaisedError)
                 or not isinstance(exc, ArchiveyError)

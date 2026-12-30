@@ -537,3 +537,20 @@ would have released the last byte. So it gives liblzma one xz block at a time
 (`_BlockwiseDecompressor`), which does not help in the cases above.
 
 **Evidence.** `tests/test_decode_prefix.py` covers the xz cases that work.
+
+## A seek to the end that a strict policy stops leaves the position where the decoder is (open)
+
+**Symptom.** A compressed stream has data after its end, the policy raises for
+`ARCHIVE_TRAILING_DATA`, and the first thing that reaches the end is
+`seek(0, SEEK_END)`. The seek raises. After it, `tell()` is where it was before the seek
+for some codecs and settings, and the end or a place on the way for others: it depends
+on the accelerator and on `max_ratio`. The next `read()` starts from there.
+
+**What archivey does.** `tell()` is right in every case, so a caller that asks for it,
+or seeks again, reads the right bytes. Once the data has been reported, a seek no longer
+raises for it.
+
+**Evidence.** 12,000 random bytes and a short trailer,
+`open_stream(..., seekable=True)`: bzip2 under the default ratio limit gives 0 without
+the accelerator and 12,000 with it; zlib without a ratio limit gives the opposite. gzip,
+zlib and bzip2 of 3 MB give 2,097,152 with the limit.

@@ -357,11 +357,12 @@ def test_a_strict_policy_stops_every_pass_and_not_only_the_first(
     ],
 )
 @pytest.mark.parametrize("suffix", _params())
-def test_a_strict_policy_stops_reads_and_not_seeks(
+def test_after_the_report_a_strict_policy_stops_reads_and_not_seeks(
     suffix: str, mode: AcceleratorMode, size: int, max_ratio: int | None
 ) -> None:
-    """A seek succeeds although it may decode to the end, and leaves the next read to
-    the end to the policy. That read gives nothing, and the same read again gives all."""
+    """After the first report, a seek succeeds although it may decode to the end, and
+    leaves the next read to the end to the policy. That read gives nothing, and the same
+    read again gives all. (A seek that makes the first report raises.)"""
     _name, compress, _marks = _CODECS[suffix]
     data = random.Random(91).randbytes(size)
     config = dataclasses.replace(
