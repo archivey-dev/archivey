@@ -628,8 +628,9 @@ with. Non-zero bytes after the last whole sector are reported as
 `ARCHIVE_TRAILING_DATA`. Whole sectors after the end of the volume or the map are part
 of the disk and are not reported, the same as in a UDIF image: a copy of a partition
 often holds old data past its volume. So an uncompressed UDIF image of a volume with
-whole sectors appended, whose `koly` block is no longer last, opens as a raw disk
-without a report, and its members are right.
+junk appended, whose `koly` block is no longer last, opens as a raw disk with the right
+members. Its property list has any length, so the file seldom ends at a whole sector,
+and then the report above is made. When it does end at one, nothing is reported.
 
 ## 4. Threat surface
 
