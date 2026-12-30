@@ -31,7 +31,13 @@ from typing import Any, BinaryIO, cast
 import pytest
 
 import archivey
-from archivey import ArchiveyConfig, ArchiveyUsageError, open_archive, open_stream
+from archivey import (
+    ArchiveReader,
+    ArchiveyConfig,
+    ArchiveyUsageError,
+    open_archive,
+    open_stream,
+)
 from archivey.exceptions import (
     ArchiveyError,
     CorruptionError,
@@ -3042,6 +3048,51 @@ def test_an_interrupt_in_a_one_step_read_leaves_close_and_passes_working() -> No
                     refused.append(f"{where!r}: {e}")
     assert interrupts > 5, "the read never ran the module"
     assert not refused, refused
+
+
+@_in_its_own_thread
+@pytest.mark.parametrize("module", [base_reader, reader_state])
+def test_an_interrupt_in_a_one_step_read_leaves_other_threads_reading(
+    module: ModuleType,
+) -> None:
+    """The step counts as an open member stream while it runs. An interrupt on any line
+    of it ends that: a claim left behind would refuse every later ``read()`` and
+    ``open()`` on other threads, because of a read that is over. The line on which the
+    state hands the claim over is not judged: it is taken, and the read does not have
+    it yet (``dev-docs/topics/concurrency.md`` §2)."""
+    raw = _layer_zip()
+    wrong: list[str] = []
+    interrupts = 0
+    for line in range(1, 100_000):
+        with open_archive(io.BytesIO(raw), config=_NO_ACCELERATOR) as reader:
+            reader.members()
+            where = ""
+            with _interrupt_in(module, line) as ran:
+                try:
+                    reader.read("a.bin")
+                except _Interrupt as e:
+                    where = _landed_on(e, module)
+            if ran[0] < line:
+                break
+            if not where or where == "return token":
+                continue
+            interrupts += 1
+
+            def other(reader: ArchiveReader = reader, where: str = where) -> None:
+                try:
+                    data = reader.read("b.bin")
+                    with reader.open("b.bin") as stream:
+                        assert stream.read() == data
+                # Every type, a failed assertion included: an error left on this thread
+                # would not fail the test.
+                except BaseException as e:  # noqa: BLE001
+                    wrong.append(f"{where!r}: {type(e).__name__}: {e}")
+
+            thread = threading.Thread(target=other)
+            thread.start()
+            thread.join()
+    assert interrupts > 5, "the read never ran the module"
+    assert not wrong, wrong
 
 
 @_in_its_own_thread

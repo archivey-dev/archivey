@@ -17,9 +17,10 @@ transition on, or a test of, four independent pieces of state:
   callback, not about a second caller.
 - **Whether the member list exists yet** (``cache_state``). See :class:`ReaderState`.
 - **How many member streams are alive** (``_live_streams``, plus ``_reservations`` for
-  an ``open()`` that has passed the gate but not built its stream yet). The streams a
-  ``stream_members()`` pass hands out are in neither: the pass has the reader to
-  itself.
+  an ``open()`` that has passed the gate but not built its stream yet). A ``read()``
+  that takes one step has no stream and counts as one while it runs
+  (``_one_step_read``). The streams a ``stream_members()`` pass hands out are in none
+  of these: the pass has the reader to itself.
 - **How far the close has got** (``lifecycle`` and the leases), below.
 
 Leases, and why teardown is separate from close
@@ -285,13 +286,15 @@ class ReaderState:
     after that walk.
 
     **The default path is the strict one.** Without ``MemberStreams.CONCURRENT``
-    (``concurrent_operations=True``) this class mostly refuses: one live member stream, one
-    reader-wide operation, no overlapping worker calls, and no shared-handle locks
-    needed. ``CONCURRENT`` turns those refusals into waits: several live streams,
-    and a second materializer waits for the first one's snapshot. ``close()`` never
-    waits, in either mode. A pass (``stream_members()``, ``extract_all()``,
-    ``verify_all()``, a streaming listing) has the reader to itself in both modes.
-    Access to one stream stays single-owner (caller-synchronized) either way.
+    (``concurrent_operations=True``) this class mostly refuses: one live member stream
+    (or one ``read()`` in one step) and one reader-wide operation. Worker calls may
+    overlap, and only one of them at a time gets past the live-stream gate to member
+    data, so a backend needs no lock on a shared handle for it. ``CONCURRENT`` turns
+    those refusals into waits: several live streams, and a second materializer waits for
+    the first one's snapshot. ``close()`` never waits, in either mode. A pass
+    (``stream_members()``, ``extract_all()``, ``verify_all()``, a streaming listing) has
+    the reader to itself in both modes. Access to one stream stays single-owner
+    (caller-synchronized) either way.
     """
 
     def __init__(
@@ -352,6 +355,10 @@ class ReaderState:
         # entry (:meth:`release_live_stream_id`).
         self._live_streams: dict[int, weakref.ref[ArchiveStreamImpl]] = {}
         self._reservations: set[LiveStreamReservation] = set()
+        # The worker token of a ``read()`` in one step (:meth:`acquire_one_step_read`),
+        # which the live-stream gate counts as an open stream. Not set on a
+        # ``CONCURRENT`` reader, where the gate refuses nothing.
+        self._one_step_read: OperationToken | None = None
         # Leases of live streams and reservations only.
         self._lease_count = 0
         # The reader's own lease, held until close. Read by _outstanding_leases_locked
@@ -707,6 +714,28 @@ class ReaderState:
             self._workers.add(token)
             return token
 
+    def acquire_one_step_read(self) -> OperationToken | None:
+        """Take a worker token for a ``read()`` that opens no member stream, or
+        ``None`` when an ``open()`` now would be refused for a member stream.
+
+        While the token is held the read counts as an open member stream: it moves the
+        shared handle as one does, and a default reader has no lock on that handle.
+        The test and the claim are one lock hold, so of two calls that overlap only one
+        gets past the gate. Release with :meth:`release_worker`, which ends both.
+        """
+        return _retry_after_collecting(
+            self._collect_dropped, self._acquire_one_step_read_once
+        )
+
+    def _acquire_one_step_read_once(self) -> OperationToken | None:
+        with self._lock:
+            if self._second_stream_refused_locked():
+                return None
+            token = self._acquire_worker_once("open")
+            if not self.concurrent:
+                self._one_step_read = token
+            return token
+
     def acquire_peek(
         self, name: str
     ) -> tuple[OperationToken | None, MemberListReport | None]:
@@ -951,13 +980,17 @@ class ReaderState:
         with self._lock:
             if token._released:
                 return
-            token._released = True
             if token.kind == "child" or token.parent is not None:
                 self._children.discard(token)
             elif token.kind == "info":
                 self._info_calls.discard(token)
             else:
                 self._workers.discard(token)
+                if self._one_step_read is token:
+                    self._one_step_read = None
+            # Last, so that a second call finishes a release an interrupt cut short:
+            # each step above does nothing when it runs again.
+            token._released = True
             due = self._cleanup_due_locked()
         self._drain_implicit_closes()
         if due:
@@ -1087,24 +1120,28 @@ class ReaderState:
         self._refuse_second_stream_locked()
         self._lease_count += 1
 
-    def live_stream_blocks_open(self) -> bool:
-        """Whether an ``open()`` now would be refused for a member stream still open."""
-        with self._lock:
-            return self._second_stream_refused_locked()
-
     def _second_stream_refused_locked(self) -> bool:
         return not (self.concurrent or self._internal_opens_active_locked()) and bool(
-            self._live_streams or self._reservations
+            self._live_streams or self._reservations or self._one_step_read
         )
 
     def _refuse_second_stream_locked(self) -> None:
         if self._second_stream_refused_locked():
             site = self.open_site
             loc = site.location if site is not None else "<unknown>"
+            if self._live_streams or self._reservations:
+                what = (
+                    "A member stream is already open on this reader. Close it "
+                    "before opening another"
+                )
+            else:
+                # Only a read() in one step is in the way: nothing to close.
+                what = (
+                    "Another thread's read() is in progress on this reader. Wait for "
+                    "it to finish"
+                )
             raise _overlap_refused(
-                "A member stream is already open on this reader. Close it "
-                "before opening another, or reopen the archive with "
-                "concurrent_operations=True "
+                f"{what}, or reopen the archive with concurrent_operations=True "
                 f"(this archive was opened without concurrent_operations at {loc})."
             )
 
