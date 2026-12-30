@@ -989,6 +989,10 @@ def test_a_call_that_overlaps_a_one_step_read_is_refused_without_the_flag(
             assert during["open"] == _FILES["a.txt"]
         else:
             assert _refused(during["read"]) and _refused(during["open"]), during
+            # The refused thread has no stream to close, so the error names the read.
+            for refusal in (during["read"], during["open"]):
+                assert "Another thread's read() is in progress" in str(refusal)
+                assert "Close it" not in str(refusal)
         # The step gave its place back.
         assert _in_thread(lambda: ar.read("last")) == _FILES["last"]
         assert _in_thread(open_and_read) == _FILES["a.txt"]

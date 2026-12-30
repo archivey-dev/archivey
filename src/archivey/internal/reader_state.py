@@ -1127,10 +1127,19 @@ class ReaderState:
         if self._second_stream_refused_locked():
             site = self.open_site
             loc = site.location if site is not None else "<unknown>"
+            if self._live_streams or self._reservations:
+                what = (
+                    "A member stream is already open on this reader. Close it "
+                    "before opening another"
+                )
+            else:
+                # Only a read() in one step is in the way: nothing to close.
+                what = (
+                    "Another thread's read() is in progress on this reader. Wait for "
+                    "it to finish"
+                )
             raise _overlap_refused(
-                "A member stream is already open on this reader. Close it "
-                "before opening another, or reopen the archive with "
-                "concurrent_operations=True "
+                f"{what}, or reopen the archive with concurrent_operations=True "
                 f"(this archive was opened without concurrent_operations at {loc})."
             )
 
