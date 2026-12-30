@@ -898,6 +898,42 @@ def _tar_inside_a_big_member() -> bytes:
     return _zeroed(data, offsets[1], BLOCKSIZE)
 
 
+@pytest.mark.parametrize("wrap", ["tar.gz", "tar.bz2", "makeself", "deb"])
+def test_a_far_look_that_meets_codec_damage_does_not_move_the_members_data(
+    wrap: str,
+) -> None:
+    """The look at the block after a found member's data decodes past its 4 MiB hold
+    and meets the damage of the compressed stream. The member's bytes read in the same
+    walk are then still its own, from its first byte (they started 4 MiB into the
+    member: the walk's window had moved, and the walk did not know)."""
+    if not wrap.startswith("tar."):
+        pytest.importorskip("archivey_package_formats")
+    tar = _tar_inside_a_big_member()
+    start = tar.index(b"big.bin") + BLOCKSIZE
+    body = tar[start : start + (6 << 20)]
+    if wrap == "tar.bz2":
+        data = _flipped(bz2.compress(tar), 5 << 20)
+    else:
+        data = gzip.compress(tar, compresslevel=1)[: 5 << 20]
+    if wrap == "makeself":
+        data = _as_plain_makeself(data)
+    elif wrap == "deb":
+        data = _as_deb_gz_of(data)
+    got = b""
+    with (
+        open_archive(io.BytesIO(data), config=SALVAGE) as reader,
+        pytest.raises(CorruptionError),
+    ):
+        for member, stream in reader.stream_members():
+            if member.name == "big.bin":
+                assert stream is not None
+                while chunk := stream.read(BLOCKSIZE):
+                    got += chunk
+    # Up to where the decoder's last steps before the damage end.
+    assert len(got) > 4 << 20
+    assert got == body[: len(got)]
+
+
 def _headers_after_a_liar() -> bytes:
     """A damaged block, then a header that claims 7 MiB it does not hold, then
     ``early`` (1.5 MiB), ``mid`` (2 MiB), ``late`` (5 MiB, its header about 3.5 MiB
@@ -1713,12 +1749,16 @@ def test_a_deb_whose_tar_is_cut_short_is_truncated(which: str, tmp_path: Path) -
 
 
 def _as_deb_gz(data_tar: bytes) -> bytes:
+    return _as_deb_gz_of(gzip.compress(data_tar, compresslevel=1))
+
+
+def _as_deb_gz_of(packed: bytes) -> bytes:
     from tests.deb_samples import CONTROL, ar as _ar, tar_of as _deb_tar
 
     return _ar(
         (b"debian-binary", b"2.0\n"),
         (b"control.tar", _deb_tar([("./control", CONTROL)])),
-        (b"data.tar.gz", gzip.compress(data_tar, compresslevel=1)),
+        (b"data.tar.gz", packed),
     )
 
 

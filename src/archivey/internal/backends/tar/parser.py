@@ -2256,15 +2256,18 @@ class TarWalker:
             # The second pass: the bytes the look passes are searched as it passes
             # them, and a header among them answers that the member is not
             # confirmed, with the window still holding that header.
-            if (
-                keep is not None
-                and pos - keep > _FORWARD_HOLD
-                and self._scan_toward(window, keep, pos, stops, budget, layer)
-            ):
+            try:
+                if (
+                    keep is not None
+                    and pos - keep > _FORWARD_HOLD
+                    and self._scan_toward(window, keep, pos, stops, budget, layer)
+                ):
+                    return False
+                window.skip_to(pos, keep=_FORWARD_HOLD)
+            finally:
+                # Also when codec damage ended the look: the walk is no longer at the
+                # member's data, so its stream is not read through the walk.
                 self._stream_pos = window.tell()
-                return False
-            window.skip_to(pos, keep=_FORWARD_HOLD)
-            self._stream_pos = window.tell()
             look: bytes | _HoldExceeded = self._peek(pos, BLOCKSIZE)
         else:
             look = self._look_ahead(pos, BLOCKSIZE)
@@ -3675,13 +3678,19 @@ class _Window:
         # it covers stay, so a skip just past them, or past the stream's end, gives
         # none back that the window already had.
         self._drop_before(keep)
-        while self.end < offset:
-            data = self._inner.read(min(offset - self.end, 1 << 20))
-            if not data:
-                self.eof_at = self.end
-                break
-            self._buf += data
-            self._drop_before(keep)
+        try:
+            while self.end < offset:
+                data = self._inner.read(min(offset - self.end, 1 << 20))
+                if not data:
+                    self.eof_at = self.end
+                    break
+                self._buf += data
+                self._drop_before(keep)
+        except BaseException:
+            # Codec damage on the way: the read position may be behind the held bytes
+            # now, where a read would take the bytes held for the ones asked for.
+            self._pos = max(self._pos, self._start)
+            raise
         self._pos = self._start
 
     def _drop_before(self, keep: int) -> None:
