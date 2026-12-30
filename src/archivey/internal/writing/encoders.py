@@ -314,25 +314,17 @@ class EncodedOutput:
             self.destination.write(data)
 
     def finish(self) -> None:
-        """End the compressed stream and put the output in place."""
-        try:
-            end = self._encoder.finish()
-        except BaseException:
-            # What is out can be a run of whole blocks, which reads as complete.
-            self.abandon()
-            raise
-        try:
-            self._put(end)
-        except BaseException:
-            self.destination.discard()
-            raise
+        """End the compressed stream and put the output in place. When this raises, the
+        caller must ``abandon``."""
+        self._put(self._encoder.finish())
         self.destination.commit()
 
     def abandon(self) -> None:
         """Leave a path as it was, and a stream with output no decompressor takes for
-        complete. Raises no ``Exception``: the destination's or the compressor's own
-        failure is likely why the write is abandoned. A compressor that fails here too,
-        before any output went out, leaves the stream empty."""
+        complete: what is out can be a run of whole blocks. Raises no ``Exception``: the
+        destination's or the compressor's own failure is likely why the write is
+        abandoned. A compressor that fails here too, before any output went out, leaves
+        the stream empty."""
         try:
             with contextlib.suppress(Exception):
                 if not self.destination.vanishes:

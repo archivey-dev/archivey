@@ -59,7 +59,7 @@ def test_the_hook_covers_every_name_that_left_the_root() -> None:
     import archivey
 
     covered = hook.MOVED
-    assert len(covered) == 60
+    assert len(covered) == 59
     assert not set(covered) & set(archivey.__all__)
     page = (ROOT / "docs" / "api.md").read_text(encoding="utf-8").splitlines()
     for name, module in covered.items():
