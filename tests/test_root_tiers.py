@@ -140,8 +140,8 @@ def test_root_all_is_the_chosen_tier() -> None:
     assert set(archivey.__all__) == ROOT_NAMES
 
 
-#: Names of ``MOVED`` that their submodule stopped exporting in 0.8.0. They are still
-#: off the root, which the checks below cover.
+#: Names of ``MOVED`` that their submodule stopped exporting in 0.8.0. They are still off
+#: the root, which the checks below cover.
 NOT_EXPORTED_FROM_0_8 = {"BackendKindStr"}
 
 
