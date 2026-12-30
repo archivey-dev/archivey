@@ -306,7 +306,8 @@ class ArchiveWriter:
     An error raised before a member's first byte is written, such as a refused name,
     leaves the writer usable. After a member failed part-way the archive cannot be
     completed any more: every later call raises :class:`~archivey.ArchiveyUsageError`,
-    :meth:`close` included.
+    :meth:`close` included. So it is after any error of an :meth:`add_members` call that
+    reads the file being replaced.
 
     A writer takes one call at a time.
     """
@@ -752,7 +753,8 @@ class ArchiveWriter:
         When the new archive replaces the file that ``reader`` reads, a member that
         cannot be read or that the format cannot hold always stops the call, so that
         its only copy stays. One that ``members`` or ``filter`` leaves out does not. A
-        reader that salvages is refused there, because it can miss data.
+        reader that salvages is refused there, because it can miss data. After any
+        error of such a call the new archive cannot be finished.
         """
         call = "add_members()"
         if not isinstance(reader, ForwardArchiveReader):
@@ -765,6 +767,28 @@ class ArchiveWriter:
         go_on = _goes_on(on_problem, call)
         self._writer.check_open()
         only_copy = self._replaces_source(reader)
+        try:
+            self._copy_members(
+                reader, members, call, filter, limits, go_on, only_copy=only_copy
+            )
+        except BaseException as exc:
+            if only_copy:
+                # Else a caller that catches this could still finish the archive, over
+                # members that it lacks.
+                self._writer.give_up(exc)
+            raise
+
+    def _copy_members(
+        self,
+        reader: ForwardArchiveReader,
+        members: MemberSelector,
+        call: str,
+        filter: MemberFilter | None,
+        limits: ExtractionLimits,
+        go_on: bool,
+        *,
+        only_copy: bool,
+    ) -> None:
         if only_copy and cast("BaseArchiveReader", reader)._salvage_mode.enabled:
             raise _UsageValueError(
                 f"{call} cannot replace an archive that is being salvaged: what "

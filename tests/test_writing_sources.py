@@ -1287,6 +1287,158 @@ def test_a_salvaged_archive_is_not_replaced(tmp_path: Path) -> None:
     assert path.read_bytes() == before
 
 
+def _tar_with_a_pipe(path: Path, *, ending: str = "") -> bytes:
+    """A file, then a member that a ZIP cannot hold."""
+    with tarfile.open(path, f"w:{ending}") as tar:
+        tar.addfile(tarfile.TarInfo("a"), io.BytesIO())
+        pipe = tarfile.TarInfo("pipe")
+        pipe.type = tarfile.FIFOTYPE
+        tar.addfile(pipe)
+    return path.read_bytes()
+
+
+@pytest.mark.parametrize("piped", [False, True])
+def test_a_script_before_the_archive_does_not_hide_which_file_it_is(
+    piped: bool, tmp_path: Path
+) -> None:
+    path = tmp_path / "install.sh"
+    before = b"#!/bin/sh\ntail -n +4 $0 | tar xz\nexit 0\n" + _tar_with_a_pipe(
+        path, ending="gz"
+    )
+    path.write_bytes(before)
+    opener: Any = archivey.open_pipe if piped else archivey.open_archive
+    with (
+        pytest.raises(UnsupportedFeatureError, match="'pipe'.*would lose it"),
+        opener(path) as reader,
+        create_archive(path, "zip", overwrite="replace") as archive,
+    ):
+        archive.add_members(reader, on_problem="continue")
+    assert path.read_bytes() == before
+
+
+def test_a_copied_pipe_with_no_name_is_still_its_file(tmp_path: Path) -> None:
+    path = tmp_path / "x.zip"
+    before = _damaged_zip(path)
+    raw = os.fdopen(os.open(path, os.O_RDONLY | getattr(os, "O_BINARY", 0)), "rb")
+    with archivey.open_pipe(raw, allow_temp_copy=True) as reader:
+        # The copy is all that is read from here on.
+        raw.close()
+        with (
+            pytest.raises(UnsupportedFeatureError, match="'b'.*would lose it"),
+            create_archive(path, overwrite="replace") as archive,
+        ):
+            archive.add_members(reader, on_problem="continue")
+    assert path.read_bytes() == before
+
+
+def test_a_copied_stream_is_not_the_file_that_its_name_says(tmp_path: Path) -> None:
+    path = tmp_path / "x.zip"
+    source: Any = io.BytesIO(_damaged_zip(path))
+    source.name = str(path)
+    with (
+        archivey.open_pipe(source, allow_temp_copy=True) as reader,
+        create_archive(path, overwrite="replace") as archive,
+    ):
+        archive.add_members(reader, on_problem="continue")
+    assert list(_skipped(archive)) == ["b"]
+    assert list(_read(path.read_bytes())) == ["a", "c"]
+
+
+def test_a_file_that_fsspec_decompresses_is_not_replaced(tmp_path: Path) -> None:
+    fsspec = pytest.importorskip("fsspec")
+    path = tmp_path / "x.tar.gz"
+    before = _tar_with_a_pipe(path, ending="gz")
+    with (
+        pytest.raises(UnsupportedFeatureError, match="'pipe'.*would lose it"),
+        archivey.open_archive(fsspec.open(str(path), "rb", compression="gzip")) as r,
+        create_archive(path, "zip", overwrite="replace") as archive,
+    ):
+        archive.add_members(r, on_problem="continue")
+    assert path.read_bytes() == before
+
+
+@pytest.mark.parametrize("problem", ["member", "listing", "salvage", "filter"])
+@pytest.mark.parametrize("ending", ["close", "with"])
+def test_catching_the_error_does_not_finish_an_archive_over_its_source(
+    ending: str, problem: str, tmp_path: Path
+) -> None:
+    path = tmp_path / "x.tar"
+    before = _tar_with_a_pipe(path)
+    if problem == "listing":
+        # In the second header, which its checksum then refuses.
+        before = before[:600] + b"\1" + before[601:]
+        path.write_bytes(before)
+
+    def broken(member: archivey.ArchiveMember) -> archivey.ArchiveMember:
+        if member.name == "pipe":
+            raise ZeroDivisionError
+        return member
+
+    config = archivey.ArchiveyConfig(
+        salvage=SalvageLimits() if problem == "salvage" else None
+    )
+    with archivey.open_archive(path, config=config) as reader:
+        archive = create_archive(path, "zip", overwrite="replace")
+        with pytest.raises(
+            (archivey.ArchiveyError, ArchiveyUsageError, ZeroDivisionError)
+        ):
+            archive.add_members(reader, filter=broken if problem == "filter" else None)
+        with pytest.raises(ArchiveyUsageError, match="cannot be completed"):
+            if ending == "with":
+                with archive:
+                    pass
+            else:
+                archive.close()
+    assert path.read_bytes() == before
+    assert os.listdir(tmp_path) == ["x.tar"]
+
+
+@pytest.mark.parametrize("fmt", FORMATS)
+@pytest.mark.parametrize(
+    "first_kept",
+    [
+        pytest.param(
+            True,
+            marks=pytest.mark.skipif(
+                os.name == "nt", reason="an open file cannot be replaced"
+            ),
+        ),
+        False,
+    ],
+)
+def test_a_link_whose_name_is_taken_is_left_out_only_when_its_data_stays(
+    first_kept: bool, fmt: Any, tmp_path: Path
+) -> None:
+    path = tmp_path / "x"
+    with tarfile.open(path, "w") as tar:
+        for name, data in (("first", b"one"), ("alias", b""), ("alias", b"two")):
+            member = tarfile.TarInfo(name)
+            member.size = len(data)
+            if not data:
+                member.type, member.linkname = tarfile.LNKTYPE, "first"
+            tar.addfile(member, io.BytesIO(data))
+    before = path.read_bytes()
+
+    def convert() -> None:
+        with (
+            archivey.open_archive(path) as reader,
+            create_archive(path, fmt, overwrite="replace") as archive,
+        ):
+            archive.add_members(
+                reader,
+                lambda member: first_kept or member.name != "first",
+                on_problem="continue",
+            )
+
+    if first_kept:
+        convert()
+        assert _read(path.read_bytes())["first"] == (MemberType.FILE, b"one")
+    else:
+        with pytest.raises(UnsupportedFeatureError, match="'alias'.*would lose it"):
+            convert()
+        assert path.read_bytes() == before
+
+
 @pytest.mark.parametrize("root", ["./", ".", "/"])
 def test_the_root_entry_of_a_tar_is_not_put_in_a_zip(root: str, tmp_path: Path) -> None:
     """``tar cf x.tar .`` stores one. As ``.`` in a ZIP it is a file, which

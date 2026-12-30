@@ -214,6 +214,12 @@ class Transfer:
                 self._places[slot] = place
                 return
             if self._places.get(slot, 0) > place:
+                if self._only_copy and key not in self._written:
+                    raise UnsupportedFeatureError(
+                        f"{quoted(member.name)} is a hard link whose name a later member "
+                        f"has, and its data is under no other name in the new archive",
+                        member_name=member.name,
+                    )
                 # Its copy comes after all other members, so it would take the name
                 # back.
                 self._report_skipped(

@@ -54,8 +54,9 @@ class Destination:
         """Whether the file on disk at ``path`` is the output."""
         return identity is not None and identity == self.identity
 
-    def replaces(self, file: Path | BinaryIO) -> bool:
-        """Whether finishing the output removes ``file``, a path or an open file."""
+    def replaces(self, file: Path | tuple[int, int]) -> bool:
+        """Whether finishing the output removes ``file``, a path or the ``(st_dev,
+        st_ino)`` of an open file."""
         return False
 
     def open(self) -> None:
@@ -170,17 +171,14 @@ class PathDestination(Destination):
         )
 
     @override
-    def replaces(self, file: Path | BinaryIO) -> bool:
+    def replaces(self, file: Path | tuple[int, int]) -> bool:
         if self._old is None:
             return False
-        if isinstance(file, os.PathLike):
-            path = os.path.realpath(file)
-            return _identity(path) == self._old and _same_entry(path, self._path)
-        # An open file does not say which of its names it was opened by.
-        try:
-            return _identity(file.fileno()) == self._old
-        except (AttributeError, OSError, ValueError, TypeError):
-            return False  # Not a file of this machine.
+        if isinstance(file, tuple):
+            # An open file does not say which of its names it was opened by.
+            return file == self._old
+        path = os.path.realpath(file)
+        return _identity(path) == self._old and _same_entry(path, self._path)
 
     @override
     def write(self, data: bytes, /) -> None:

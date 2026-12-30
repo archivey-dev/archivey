@@ -101,7 +101,8 @@ with archivey.open_archive("damaged.zip") as reader:
 If the new archive replaces the one you read, with `overwrite="replace"`, a member that can't be
 read or that the new format can't hold always stops the call, whatever `on_problem` says: leaving it
 out would lose its only copy. What `members` or `filter` leaves out is up to you. An archive opened
-with `salvage` in its config can't be written over at all, because salvage can miss data.
+with `salvage` in its config can't be written over at all, because salvage can miss data. After any
+error of such a call the old archive stays, even if you catch the error and close the new one.
 
 If the archive is cut short or its list of members is damaged, `add_members` raises, whatever
 `on_problem` says. Let that error leave the `with` block, so that no shorter archive is left behind.
