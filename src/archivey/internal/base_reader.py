@@ -1928,14 +1928,10 @@ class BaseArchiveReader(ArchiveReader):
         member: ArchiveMember,
         open_member: Callable[[ArchiveMember], MemberStreamParts] | None = None,
     ) -> ArchiveStreamImpl:
-        """The stream a data pass yields for ``member``, which has data: the member's
-        lazy stream (see :meth:`_iter_with_data`), or, on a reader that reads small
-        members in one step, a stream that does so when it can and otherwise becomes
-        the lazy one. ``open_member`` as for :meth:`_lazy_member_stream`."""
-        if not self._reads_small_members_whole:
-            # No member could take the step (a compressed TAR, say), so every read
-            # would build the light stream and then the lazy one.
-            return self._lazy_member_stream(member, open_member, register=False)
+        """The stream a data pass yields for ``member``, which has data. By default it
+        reads a small member in one step when it can, and otherwise becomes the
+        member's lazy stream (see :meth:`_iter_with_data`). ``open_member`` as for
+        :meth:`_lazy_member_stream`."""
         return SmallMemberStream(
             self,
             member,
@@ -6477,6 +6473,17 @@ class BaseArchiveReader(ArchiveReader):
                 if selector is None or selector(m):
                     if stream is not None and self._reports_member_read(m):
                         stream = self._reporting_stream(m, stream)
+                    if (
+                        type(stream) is SmallMemberStream
+                        and not self._reads_small_members_whole
+                    ):
+                        # No member of this reader can take the step (a compressed
+                        # TAR, say): the first read would build the ordinary stream
+                        # anyway, and this skips the switch. Not when the stream is
+                        # made: a member the selector rejects never needs it. The
+                        # driver closes the light one, which holds nothing.
+                        stream = stream._ordinary()
+                        self._apply_recovery_level(stream)
                     if type(stream) is SmallMemberStream:
                         # It does the same for itself when it becomes ordinary.
                         stream._checkpoint = checkpoint
