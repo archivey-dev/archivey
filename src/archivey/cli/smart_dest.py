@@ -157,7 +157,7 @@ def resolve_smart_dest(
     archive: Path | UrlName,
     *,
     pred: Callable[[ArchiveMember], bool] | None,
-    name_typed: bool = True,
+    name_typed: bool,
 ) -> SmartDestPlan:
     """Choose the default dest without forcing a streaming metadata pass.
 
