@@ -2966,6 +2966,7 @@ class SevenZipReader(BaseArchiveReader):
             ):
                 # The latest wins: under ``concurrent_operations`` two can come back.
                 done, self._kept_folder = self._kept_folder, folder
+                self._drop_unfinished_block()
         if done is not None:
             done.stream.close()
 
@@ -2974,21 +2975,23 @@ class SevenZipReader(BaseArchiveReader):
         that has not decoded all of its folder goes too."""
         with self._kept_folder_lock:
             kept, self._kept_folder = self._kept_folder, None
-            block = self._kept_block
-            if block is not None and block.block.has_decoder:
-                self._kept_block = None
-            else:
-                block = None
-        if block is not None:
-            block.drop()
+            self._drop_unfinished_block()
         if kept is not None:
             kept.stream.close()
+
+    def _drop_unfinished_block(self) -> None:
+        """Called with ``_kept_folder_lock`` held."""
+        kept = self._kept_block
+        if kept is not None and kept.block.has_decoder:
+            self._kept_block = None
+            kept.drop()
 
     def _replace_kept_block(self, block: _KeptOutput | None) -> None:
         with self._kept_folder_lock:
             old, self._kept_block = self._kept_block, block
-        if old is not None:
-            old.drop()
+            # Under the lock too: whoever finds it gone finds its opens recorded.
+            if old is not None:
+                old.drop()
 
     def _watch_folder_checks(self, folder_index: int, stream: BinaryIO) -> BinaryIO:
         """Wrap a folder decode in the checks that span its members (``_FolderChecks``).
@@ -3695,10 +3698,9 @@ class SevenZipReader(BaseArchiveReader):
         hold_to_ratio: bool,
         stream: SmallMemberStream | None = None,
     ) -> bytes | None:
-        """As in the base class. A ``read()`` or ``open()`` that would decode again what
-        an earlier one did, as when its :class:`KeptBlock` was dropped, is left to the
-        ordinary open, which reports that (``SolidOpens.note``) or is refused. A pass
-        (``stream``) reports nothing there either."""
+        """As in the base class, and what a ``read()`` or ``open()`` had a
+        :class:`KeptBlock` decode is noted. A pass (``stream``) notes nothing, as for
+        ordinary opens."""
         raw, size = member._raw, member.size
         if (
             stream is not None
@@ -3713,15 +3715,6 @@ class SevenZipReader(BaseArchiveReader):
             return super()._whole_small_member(
                 member, hold_to_ratio=hold_to_ratio, stream=stream
             )
-        index = raw.folder_index
-        run = SolidRun(index, raw.folder_prefix, size)
-        kept = self._kept_block
-        reached = kept.to if kept is not None and kept.index == index else 0
-        # A block may be kept a second time, so each read further into it is judged.
-        if run.offset + size > reached and self._solid_opens.decodes_again(
-            run._replace(start=reached)
-        ):
-            return None
         served: list[_KeptOutput] = []
         self._block_served.into = served
         try:
@@ -3729,7 +3722,7 @@ class SevenZipReader(BaseArchiveReader):
         finally:
             self._block_served.into = None
         if data is not None and served:
-            served[0].note_open(run)
+            served[0].note_open(SolidRun(raw.folder_index, raw.folder_prefix, size))
         return data
 
     @override
@@ -3781,8 +3774,21 @@ class SevenZipReader(BaseArchiveReader):
             with self._view(start + raw.folder_prefix, size) as view:
                 data = view.read(size)
             return data if len(data) == size else None
-        kept = self._kept_block
-        if kept is None or kept.index != index:
+        with self._kept_folder_lock:
+            kept = self._kept_block
+        if kept is not None and kept.index != index:
+            kept = None
+        served: list[_KeptOutput] | None = getattr(self._block_served, "into", None)
+        if served is not None:
+            # A read() or open(). One that would decode again what an earlier one did is
+            # left to the ordinary open, which reports that (``SolidOpens.note``) or is
+            # refused. A block may be kept a second time, so each read further into it
+            # is judged too.
+            reached = 0 if kept is None else kept.to
+            run = SolidRun(index, raw.folder_prefix, size, reached)
+            if run.offset + size > reached and self._solid_opens.decodes_again(run):
+                return None
+        if kept is None:
             # One decoder at a time, as for the kept one of ``_take_folder``.
             self._close_kept_folder()
             self._replace_kept_block(None)
@@ -3797,7 +3803,6 @@ class SevenZipReader(BaseArchiveReader):
             self._replace_kept_block(kept)
         elif self._source is None or self._source.caller_closed:
             return None
-        served: list[_KeptOutput] | None = getattr(self._block_served, "into", None)
         if served is not None:
             served.append(kept)
         return kept.block.read(raw.folder_prefix, size)

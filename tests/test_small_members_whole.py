@@ -52,6 +52,7 @@ from archivey.internal.backends.tar import kept_start
 from archivey.internal.backends.tar.reader import TarReader
 from archivey.internal.backends.zip.reader import ZipReader
 from archivey.internal.base_reader import BaseArchiveReader
+from archivey.internal.solid_opens import SolidRun
 from archivey.internal.streams.archive_stream import ArchiveStreamImpl
 from archivey.internal.streams.small_member_stream import (
     _ORDINARY_STATE,
@@ -751,19 +752,56 @@ def test_a_second_decode_is_reported_after_a_race(
         assert ar.diagnostics.counts == {DiagnosticCode.SOLID_OPEN_REDECOMPRESSES: 1}
 
 
-def test_one_decoder_is_kept() -> None:
-    """A block that is not decoded to its end goes when another folder is decoded."""
-    small = {f"a{i}": random.Random(i).randbytes(100_000) for i in range(8)}
-    files = {**small, "c0": bytes(2 << 20), "c1": b"c"}
-    data = write_7z(files, folder_of=lambda name: name[0])
-    with open_archive(io.BytesIO(data)) as ar:
+def test_a_second_decode_is_reported_when_the_block_goes_first(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Another thread's read drops the block as this one's read starts."""
+    data = write_7z(_TWO_FOLDERS, folder_of=lambda name: name[0])
+    with open_archive(io.BytesIO(data), concurrent_operations=True) as ar:
         assert isinstance(ar, SevenZipReader)
         ar.members()
         ar.read("a0")
-        assert ar._kept_block is not None and ar._kept_block.block.has_decoder
+        real = ar._solid_opens.decodes_again
+        judged: list[bool] = []
+
+        def judge(run: SolidRun) -> bool:
+            judged.append(True)
+            if len(judged) == 1:
+                other = threading.Thread(target=ar.read, args=("b0",))
+                other.start()
+                other.join(30)
+            return real(run)
+
+        monkeypatch.setattr(ar._solid_opens, "decodes_again", judge)
+        assert ar.read("a1") == _TWO_FOLDERS["a1"]
+        reported = ar.diagnostics.counts
+        # Its block still served it, so nothing was decoded again. The next one's is
+        # new.
+        assert not reported
+        assert ar.read("a2") == _TWO_FOLDERS["a2"]
+        assert ar.diagnostics.counts == {DiagnosticCode.SOLID_OPEN_REDECOMPRESSES: 1}
+
+
+@pytest.mark.parametrize("held", [False, True])
+def test_one_decoder_is_kept(held: bool) -> None:
+    """A block that is not decoded to its end goes when another folder is decoded, and
+    when the stream of another folder leaves its decoder."""
+    small = {f"a{i}": random.Random(i).randbytes(100_000) for i in range(8)}
+    files = {**small, "c0": bytes(2 << 20), "c1": b"c"}
+    data = write_7z(files, folder_of=lambda name: name[0])
+    with open_archive(io.BytesIO(data), concurrent_operations=held) as ar:
+        assert isinstance(ar, SevenZipReader)
+        ar.members()
+        if not held:
+            ar.read("a0")
+            assert ar._kept_block is not None and ar._kept_block.block.has_decoder
         with ar.open("c0") as stream:
             assert ar._kept_block is None
             stream.read(10)
+            if held:
+                ar.read("a0")
+                assert ar._kept_block is not None
+        assert ar._kept_block is None
         assert ar._kept_folder is not None
         ar.read("a7")
         assert ar._kept_folder is None
