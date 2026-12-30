@@ -5255,6 +5255,11 @@ class BaseArchiveReader(ArchiveReader):
         concurrent ``open`` is supported. Positioning requires
         ``open_archive(seekable_members=True)``.
         """
+        small = self._in_one_step(
+            member, self._SMALL_MEMBER_KEEP, self._publish_small_member
+        )
+        if small is not None:
+            return small
         return self._open_public(member, hold_kept=True)
 
     def _open_public(
@@ -5614,6 +5619,10 @@ class BaseArchiveReader(ArchiveReader):
     #: so holds it in memory anyway. The step is faster at any size; what it gains gets
     #: small next to the decode, and a member in doubt is read twice.
     _SMALL_MEMBER_SIZE: ClassVar[int] = 1024 * 1024
+    #: The largest one read whole for a call that may use a part of it: ``open()``, or a
+    #: ``read(n)`` or ``readline()`` in a pass. Reading only the start of a larger one
+    #: this way costs more than the ordinary stream does (5 times at 256 KiB).
+    _SMALL_MEMBER_KEEP: ClassVar[int] = 64 * 1024
     #: What a backend's checks in :meth:`_small_member_data` prove of a member.
     _SMALL_MEMBER_LEVEL: ClassVar[Verification] = Verification.CHECKSUM
 
@@ -5642,10 +5651,10 @@ class BaseArchiveReader(ArchiveReader):
         """Whether this reader reads small members in one step at all.
 
         Decided once, from what does not change after the open. Out are the readers
-        whose member streams carry a layer the step has no place for: seekable
-        streams, measurement counters, a cap on decoded bytes, archives in archives,
-        an excluded method or package, and partial data on every error. So is a
-        remote source, which plans its requests from the ordinary open's hints.
+        whose member streams carry a layer the step has no place for: measurement
+        counters, a cap on decoded bytes, archives in archives, an excluded method or
+        package, and partial data on every error. So is a remote source, which plans
+        its requests from the ordinary open's hints.
         """
         config = self._config
         return (
@@ -5654,7 +5663,6 @@ class BaseArchiveReader(ArchiveReader):
             and self._nest_level == 0
             and self._decompressed_counter is None
             and self._nest.max_decoded_bytes is None
-            and not self._state.seekable
             and not config.formats.exclude
             and config.formats.providers is None
             and config.recover_partial_data is not PartialDataRecovery.ALL
@@ -5672,7 +5680,12 @@ class BaseArchiveReader(ArchiveReader):
         """:meth:`_small_member_data`, counted toward the decode ratio and with the
         member's level raised; ``None`` also when a limit needs the ordinary path. An
         error of the source is raised by ``stream``, which keeps it, when a pass's
-        stream reads."""
+        stream reads.
+
+        The only caller of the hook. The caller of this one has the reader to itself (a
+        pass), or claimed its one member stream (:meth:`_in_one_step`). The level says
+        what is proved of the member, so it rises here, before the caller has the bytes.
+        """
         if (
             member.type is not MemberType.FILE
             or member.size is None
@@ -5755,12 +5768,17 @@ class BaseArchiveReader(ArchiveReader):
             return floor, math.inf
         return floor, max(floor, limits.max_ratio * archive)
 
-    def _read_small_member(
-        self, member: str | ArchiveMember, max_bytes: int | None
-    ) -> bytes | None:
-        """:meth:`read` in one step, or ``None`` for ``read`` to open the member: it is
-        not a small file or is over ``max_bytes``, the listing has not run or ended on
-        damage, another call or stream is in the way, or the data is in doubt."""
+    def _in_one_step(
+        self,
+        member: str | ArchiveMember,
+        limit: int,
+        finish: Callable[[ArchiveMember, bytes, OperationToken], _T],
+    ) -> _T | None:
+        """``finish(member, data, token)`` for ``open()`` or ``read()`` of a file of at
+        most ``limit`` bytes, read in one step, while ``token`` holds the reader's one
+        member stream. ``None`` for the ordinary open to do it: ``member`` is not a
+        small file, the listing has not run or ended on damage, another call or stream
+        is in the way, or the data is in doubt."""
         if (
             self._materialized is None
             or self._walk_error is not None
@@ -5777,7 +5795,7 @@ class BaseArchiveReader(ArchiveReader):
             return None
         index = member._member_id
         if (
-            (max_bytes is not None and (member.size or 0) > max_bytes)
+            (member.size or 0) > limit
             # Only the listed object itself, not a copy or another reader's member.
             or member._archive_id != self._archive_id
             or index is None
@@ -5794,13 +5812,11 @@ class BaseArchiveReader(ArchiveReader):
         token: OperationToken | None = None
         try:
             try:
-                token = state.acquire_one_step_read()
+                token = state.acquire_one_step()
                 if token is None:
                     return None
                 data = self._whole_small_member(member, hold_to_ratio=True)
-                if data is not None:
-                    state.check_open("read()")
-                return data
+                return None if data is None else finish(member, data, token)
             finally:
                 if token is not None:
                     state.release_worker(token)
@@ -5808,6 +5824,36 @@ class BaseArchiveReader(ArchiveReader):
             if token is not None:
                 state.release_worker(token)
             raise
+
+    def _hand_out_small_member(
+        self, member: ArchiveMember, data: bytes, token: OperationToken
+    ) -> bytes:
+        """The end of a :meth:`read` in one step."""
+        self._state.check_open("read()")
+        return data
+
+    def _publish_small_member(
+        self, member: ArchiveMember, data: bytes, token: OperationToken
+    ) -> ArchiveStreamImpl:
+        """The end of an :meth:`open` in one step: a stream over ``data``, which takes
+        the place of the claim ``token`` holds."""
+        state = self._state
+        stream = SmallMemberStream(
+            self,
+            member,
+            partial(self._lazy_member_stream, member, register=False),
+            data=data,
+            seekable=state.seekable,
+        )
+        # Before the bind, as in ``_register_public_stream``, and by id for the same
+        # reason.
+        stream._lease_drop = partial(state.release_live_stream_id, id(stream))
+        try:
+            state.bind_one_step(token, stream)
+        except BaseException:
+            stream._close_owned()
+            raise
+        return stream
 
     def _open_with_link_follow(
         self,
@@ -5908,7 +5954,10 @@ class BaseArchiveReader(ArchiveReader):
         """Read member data as bytes, raising when it is over ``max_bytes``."""
         if max_bytes is not None:
             check_byte_cap(max_bytes, call="read(max_bytes=)")
-        data = self._read_small_member(member, max_bytes)
+        limit = self._SMALL_MEMBER_SIZE
+        if max_bytes is not None and max_bytes < limit:
+            limit = max_bytes
+        data = self._in_one_step(member, limit, self._hand_out_small_member)
         if data is not None:
             return data
         f = self._open_public(member, hold_kept=True, max_bytes=max_bytes)
@@ -6484,14 +6533,14 @@ class BaseArchiveReader(ArchiveReader):
                 if selector is None or selector(m):
                     if stream is not None and self._reports_member_read(m):
                         stream = self._reporting_stream(m, stream)
-                    if (
-                        type(stream) is SmallMemberStream
-                        and not self._reads_small_members_whole
+                    if type(stream) is SmallMemberStream and (
+                        not self._reads_small_members_whole
+                        or (m.size or 0) > self._SMALL_MEMBER_SIZE
                     ):
-                        # No member of this reader can take the step (a compressed
-                        # TAR, say): the first read would build the ordinary stream
-                        # anyway, and this skips the switch. Not when the stream is
-                        # made: a member the selector rejects never needs it. The
+                        # The step cannot read this member (one of a compressed TAR,
+                        # say, or a large one): the first read would build the ordinary
+                        # stream anyway, and this skips the switch. Not when the stream
+                        # is made: a member the selector rejects never needs it. The
                         # driver closes the light one, which holds nothing.
                         stream = stream._ordinary()
                         self._apply_recovery_level(stream)

@@ -1564,9 +1564,10 @@ class ArchiveMember:
 
         ``UNLOCKED`` from the listing when the member is not encrypted, ``NONE`` while
         an encrypted member's password is not confirmed. Any read that proves more
-        raises it in place: a stream of this member read to its end,
-        :meth:`~archivey.ForwardArchiveReader.verify_all`, or a read of a whole 7z
-        folder whose checksum covers this member. A stream opened from a
+        raises it in place: a stream of this member read to its end (a small file can be
+        read and checked whole at its ``open()`` or first read, before the caller has
+        all of it), :meth:`~archivey.ForwardArchiveReader.verify_all`, or a read of a
+        whole 7z folder whose checksum covers this member. A stream opened from a
         ``replace()`` copy raises the reader's own member, not the copy. It never goes
         down. Not part of equality.
 

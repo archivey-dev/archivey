@@ -8,6 +8,7 @@ many more damaged ZIPs, through this step and the one inside the ordinary open.
 
 from __future__ import annotations
 
+import gc
 import gzip
 import io
 import random
@@ -19,6 +20,7 @@ import threading
 import zipfile
 import zlib
 from collections.abc import Callable
+from functools import partial
 from pathlib import Path
 from typing import Any
 
@@ -43,7 +45,7 @@ from archivey.internal.streams.small_member_stream import (
     _ORDINARY_STATE,
     SmallMemberStream,
 )
-from archivey.types import SourceProgress
+from archivey.types import SourceProgress, Verification
 from tests.sevenzip_salvage_util import write_7z
 from tests.test_backend_contract import _reader_classes
 
@@ -789,14 +791,163 @@ def test_a_remote_member_in_doubt_is_requested_once(
 
 
 @pytest.mark.parametrize("kind", _KINDS)
-def test_a_seekable_reader_is_left_to_the_ordinary_stream(
+def test_open_serves_a_small_file_from_memory(
     kind: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     served = _served(monkeypatch)
-    with open_archive(io.BytesIO(_archive(kind)), seekable_members=True) as ar:
+    limit = BaseArchiveReader._SMALL_MEMBER_KEEP
+    draw = random.Random(9)
+    files = {"a": b"some text", "at": draw.randbytes(limit)}
+    files["over"] = draw.randbytes(limit + 1)
+    with open_archive(io.BytesIO(_archive(kind, files))) as ar:
+        for member in ar.members():
+            with ar.open(member) as stream:
+                kept = member.name != "over"
+                assert (type(stream) is SmallMemberStream) is kept
+                assert (member.name in served) is kept
+                assert stream.read(3) == files[member.name][:3]
+                assert stream.read() == files[member.name][3:]
+                assert stream.verified is member.verified is member.verifiable
+        assert served == ["a", "at"]
+
+
+@pytest.mark.parametrize("kind", _KINDS)
+def test_an_open_stream_holds_the_readers_one_place(kind: str) -> None:
+    with open_archive(io.BytesIO(_archive(kind))) as ar:
         ar.members()
-        assert ar.read("a.txt") == _FILES["a.txt"]
-    assert served == []
+        stream = ar.open("a.txt")
+        assert type(stream) is SmallMemberStream
+        with pytest.raises(ArchiveyUsageError, match="already open"):
+            ar.open("d/one")
+        stream.close()
+        assert stream.closed
+        with pytest.raises(ValueError, match="closed"):
+            stream.read()
+        ar.open("d/one")  # Dropped at once, so it gives the place back too.
+        gc.collect()
+        assert ar.read("last") == _FILES["last"]
+        left = ar.open("d/b.bin")
+    with pytest.raises((ValueError, ArchiveyUsageError)):
+        left.read()
+
+
+@pytest.mark.parametrize("kind", _KINDS)
+def test_a_close_during_the_step_of_an_open_is_reported(
+    kind: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    real = BaseArchiveReader._whole_small_member
+    with open_archive(io.BytesIO(_archive(kind)), concurrent_operations=True) as ar:
+        ar.members()
+
+        def closing(
+            self: BaseArchiveReader, member: ArchiveMember, **how: Any
+        ) -> bytes | None:
+            data = real(self, member, **how)
+            _in_thread(ar.close)
+            return data
+
+        monkeypatch.setattr(BaseArchiveReader, "_whole_small_member", closing)
+        with pytest.raises(ArchiveyUsageError, match="closed"):
+            ar.open("a.txt")
+
+
+def _calls(rng: random.Random, size: int) -> list[tuple[str, tuple[Any, ...]]]:
+    """Some calls on a member stream, most of them reads of a part."""
+
+    def n() -> int:
+        return rng.choice([0, 1, 7, size // 2, size - 1, size, size + 1, -1])
+
+    made: list[Callable[[], tuple[str, tuple[Any, ...]]]] = [
+        lambda: ("read", (n(),)),
+        lambda: ("read", (n(),)),
+        lambda: ("read", (None,)),
+        lambda: ("read", (1.5,)),
+        lambda: ("read", (-2,)),
+        lambda: ("readline", ()),
+        lambda: ("readline", (n(),)),
+        lambda: ("readlines", (5,)),
+        lambda: ("readinto", (rng.choice([0, 1, 30, size + 5]),)),
+        lambda: ("__next__", ()),
+        lambda: ("tell", ()),
+        lambda: ("seekable", ()),
+        lambda: ("seek", (rng.randint(-5, size + 5), rng.choice([0, 0, 1, 2, 3]))),
+        lambda: ("seek", (1 << 40,)),
+        lambda: ("seek", ("x",)),
+        lambda: ("write", (b"x",)),
+        lambda: ("name", ()),
+        lambda: ("size", ()),
+        lambda: ("diagnostics", ()),
+        lambda: ("verifiable", ()),
+        lambda: ("closed", ()),
+        # What only the ordinary stream has: the loaded one hands its bytes over.
+        lambda: ("_level", ()),
+    ]
+    return [rng.choice(made)() for _ in range(rng.randint(1, 8))]
+
+
+def _made(stream: ArchiveStreamImpl, name: str, args: tuple[Any, ...]) -> object:
+    if name == "readinto":
+        buffer = bytearray(args[0])
+        return stream.readinto(buffer), bytes(buffer)
+    if name == "_level":
+        return stream._level is not None
+    got = getattr(stream, name)
+    return got(*args) if callable(got) else got
+
+
+@pytest.mark.parametrize("seekable", [False, True])
+@pytest.mark.parametrize("kind", _KINDS)
+def test_any_calls_get_what_the_ordinary_stream_gives(
+    kind: str, seekable: bool, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    files = {
+        "lines": b"".join(b"line %d\n" % i for i in range(40)),
+        "empty": b"",
+        "one": b"x",
+        "bytes": random.Random(3).randbytes(3000),
+    }
+    data = _archive(kind, files)
+
+    def outcome() -> tuple[list[object], list[Verification]]:
+        rng = random.Random(5)
+        seen: list[object] = []
+        levels: list[Verification] = []
+
+        def use(stream: ArchiveStreamImpl, member: ArchiveMember) -> None:
+            for name, args in _calls(rng, member.size or 0):
+                seen.append((name, args))
+                seen.append(_attempt(partial(_made, stream, name, args)))
+            at = stream.tell()
+            rest = stream.read()
+            if at <= (member.size or 0):
+                assert rest == files[member.name][at:]
+            seen.append((at, rest, stream.tell()))
+            levels.append(member.verified)
+
+        with open_archive(io.BytesIO(data), seekable_members=seekable) as ar:
+            for _ in range(60):
+                for member in ar.members():
+                    with ar.open(member) as stream:
+                        use(stream, member)
+                for member, passed in ar.stream_members():
+                    assert isinstance(passed, ArchiveStreamImpl)
+                    use(passed, member)
+            # Left out of ``seen``: a 7z seek back is a decode from the start, which is
+            # reported, and memory has none.
+            reported.append(ar.diagnostics.total_count)
+        return seen, levels
+
+    reported: list[int] = []
+    served = _served(monkeypatch)
+    fast, fast_levels = outcome()
+    assert reported == [0]
+    assert len(served) > 400
+    _without(monkeypatch)
+    general, levels = outcome()
+    # The step checks the whole file, whatever the caller then skips by a seek.
+    assert all(a >= b for a, b in zip(fast_levels, levels, strict=True))
+    for i, (a, b) in enumerate(zip(fast, general, strict=True)):
+        assert a == b, fast[max(0, i - 8) : i + 1]
 
 
 @pytest.mark.parametrize("kind", _KINDS)
@@ -993,7 +1144,7 @@ def test_a_call_that_overlaps_a_one_step_read_is_refused_without_the_flag(
             assert _refused(during["read"]) and _refused(during["open"]), during
             # The refused thread has no stream to close, so the error names the read.
             for refusal in (during["read"], during["open"]):
-                assert "Another thread's read() is in progress" in str(refusal)
+                assert "Another thread's read() or open() is in" in str(refusal)
                 assert "Close it" not in str(refusal)
         # The step gave its place back.
         assert _in_thread(lambda: ar.read("last")) == _FILES["last"]
@@ -1243,7 +1394,7 @@ def test_a_stream_another_thread_turned_ordinary_is_read_once(
         self: BaseArchiveReader, member: ArchiveMember, **how: Any
     ) -> bytes | None:
         data = real(self, member, **how)
-        other = threading.Thread(target=lambda: streams[-1].name)
+        other = threading.Thread(target=lambda: streams[-1]._level)
         other.start()
         other.join()
         assert type(streams[-1]) is ArchiveStreamImpl
@@ -1300,7 +1451,7 @@ def test_an_attribute_asked_for_as_the_stream_turns_ordinary_has_its_value() -> 
             assert type(stream) is SmallMemberStream
             # Python looks the attribute up on the class, then calls what it found.
             found = SmallMemberStream.__dict__["_level"]
-            stream.read(1)  # Another thread's call, in between.
+            stream._become_ordinary()  # Another thread's call, in between.
             assert type(stream) is ArchiveStreamImpl
             assert found.__get__(stream, SmallMemberStream) is stream._level
             break
