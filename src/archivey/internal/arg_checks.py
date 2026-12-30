@@ -47,17 +47,21 @@ listing or the extraction is already under way.
 from __future__ import annotations
 
 import codecs
+import errno
 import math
 import os
+import re
 from dataclasses import fields
 from typing import TYPE_CHECKING, NoReturn, cast
 
 from archivey.exceptions import _UsageTypeError, _UsageValueError
 from archivey.internal.name_encoding import AUTO
-from archivey.internal.remote import is_open_file
+from archivey.internal.remote import display_url, is_open_file
 from archivey.internal.streams import streamtools
 
 if TYPE_CHECKING:
+    from pathlib import Path
+
     from _typeshed import DataclassInstance
 
 __all__ = [
@@ -74,9 +78,14 @@ __all__ = [
     "describe_value",
     "raise_if_text_stream",
     "raise_if_write_only_stream",
+    "refuse_url_string",
     "reject_source",
     "require_source",
 ]
+
+
+# A scheme has two characters or more, so a Windows drive is not one.
+_URL_START = re.compile(r"[A-Za-z][A-Za-z0-9+.-]+://")
 
 
 def describe_value(value: object, *, expected: type | None = None) -> str:
@@ -406,6 +415,31 @@ def check_limit_fields(limits: DataclassInstance, *, cls: str) -> None:
             field_name=f.name,
             allow_float=allow_float,
             allow_none=allow_none,
+        )
+
+
+def refuse_url_string(source: str | Path) -> None:
+    """Raise ``FileNotFoundError`` for a string that is a URL and no local path.
+
+    A string is always a local path, so a URL fails as a missing file, and ``Path``
+    folds its ``//`` into ``/``. The error says how to open it instead. It shows each
+    ``::`` link of the URL without its credentials, and without its query and fragment,
+    whatever the scheme: a mistyped ``htps://`` can hold a signature too.
+    A ``Path`` is not looked at: it has lost its ``//``.
+    """
+    if (
+        isinstance(source, str)
+        and _URL_START.match(source) is not None
+        and not os.path.lexists(source)
+    ):
+        raise FileNotFoundError(
+            errno.ENOENT,
+            "No such local file: a string is read as a local path, so to read a URL "
+            "pass fsspec.open(url)",
+            "::".join(
+                re.split("[?#]", display_url(link), maxsplit=1)[0]
+                for link in source.split("::")
+            ),
         )
 
 

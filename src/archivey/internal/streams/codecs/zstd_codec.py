@@ -265,9 +265,15 @@ class ZstdCodec(StreamCodec):
                 return StreamChecksumError(
                     f"Error reading zstd stream: {exception_detail(exc)}"
                 )
-            return CorruptionError(
-                f"Error reading zstd stream: {exception_detail(exc)}"
-            )
+            message = f"Error reading zstd stream: {exception_detail(exc)}"
+            if "corruption detected" in str(exc):
+                # A dictionary with no ID (``zstd -D`` with a plain file) leaves no
+                # trace in the frame, so its data fails the way damage does.
+                message += (
+                    "; a frame made with a plain file as its dictionary (zstd -D) "
+                    "reads the same way, and dictionaries are not supported"
+                )
+            return CorruptionError(message)
         return None
 
     @override

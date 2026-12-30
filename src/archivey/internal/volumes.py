@@ -60,6 +60,7 @@ from archivey.exceptions import (
 from archivey.internal.arg_checks import (
     check_path_not_empty,
     raise_if_text_stream,
+    refuse_url_string,
     reject_source,
 )
 from archivey.internal.caller_stop import archiveys_own
@@ -2308,6 +2309,7 @@ def _resolve_single(
         return ResolvedSource(ArchiveSource.for_range_source(ranged), ranged.name, 1)
     if isinstance(source, (str, Path)):
         check_path_not_empty(source, call="open_archive()")
+        refuse_url_string(source)
         path = Path(source)
         if path.is_dir():
             return ResolvedSource(ArchiveSource.for_path(path), str(path), 1)

@@ -58,6 +58,13 @@ if TYPE_CHECKING:
     from archivey.types import ArchiveMember
 
 
+# What every ratio refusal ends with: a file of zeros crosses the limit honestly.
+RAISE_RATIO_HINT = (
+    "; a file of zeros can be this small too, so for an archive you trust, raise "
+    "DecoderLimits.max_ratio (None turns the check off)"
+)
+
+
 def archive_ratio_refusal(
     output: int,
     *,
@@ -130,7 +137,8 @@ def refuse_past_archive_ratio(
     if refusal is not None:
         raise own_refusal(
             AlwaysStopResourceLimitError(
-                f"{refusal} ({total} bytes of {counted})", member_name=member_name
+                f"{refusal} ({total} bytes of {counted}){RAISE_RATIO_HINT}",
+                member_name=member_name,
             ),
             owner,
         )
@@ -331,7 +339,8 @@ class BombTracker:
                 ResourceLimitError(
                     f"Decompression ratio {size / compressed_size:.0f}:1 exceeds limit "
                     f"max_ratio={self._max_ratio:.0f}:1 (from recorded sizes: "
-                    f"{size} bytes from {compressed_size} compressed)",
+                    f"{size} bytes from {compressed_size} compressed)"
+                    f"{RAISE_RATIO_HINT}",
                     member_name=member.name,
                 ),
                 self._owner,
@@ -359,7 +368,7 @@ class BombTracker:
                 raise own_refusal(
                     ResourceLimitError(
                         f"Decompression ratio {ratio:.0f}:1 exceeds limit "
-                        f"max_ratio={self._max_ratio:.0f}:1",
+                        f"max_ratio={self._max_ratio:.0f}:1{RAISE_RATIO_HINT}",
                         member_name=member.name,
                     ),
                     self._owner,
@@ -442,7 +451,8 @@ class BombTracker:
         )
         if refusal is not None:
             raise own_refusal(
-                AlwaysStopResourceLimitError(refusal + detail), self._owner
+                AlwaysStopResourceLimitError(refusal + detail + RAISE_RATIO_HINT),
+                self._owner,
             )
         if self._nest is not None:
             # This extraction's output is one pass over the archive: the nest ratio
@@ -1219,7 +1229,7 @@ class MemberRatioCheck(_RatioCheck):
                 raise own_refusal(
                     ResourceLimitError(
                         f"Decompression ratio {ratio:.0f}:1 exceeds limit "
-                        f"max_ratio={max_ratio:.0f}:1",
+                        f"max_ratio={max_ratio:.0f}:1{RAISE_RATIO_HINT}",
                         member_name=self._member_name,
                     ),
                     None if self._nest is None else self._nest.refusal_stamp,
