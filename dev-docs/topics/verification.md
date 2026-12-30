@@ -108,6 +108,10 @@ members directly.
 - **`verified` only rises.** A read that raises leaves it where it was. A failed check
   can therefore leave a member below its ceiling for good. That is how `verify_all()`
   tells its failures apart.
+- **`verified` of a small file rises when the file is loaded,** at `open()` or at a pass
+  stream's first read, before the caller has read to its end. The one step that loads it
+  checks the whole file ([Small files in one
+  step](member-streams.md#small-files-in-one-step)).
 - **`verifiable` is the level a read can reach if the archive is not damaged.** Damage
   never lowers it: a member that damage keeps below it is a failure of `verify_all()`.
 - **`verifiable` starts as the listing's estimate, for every member.** Every backend

@@ -113,8 +113,9 @@ limits are 1 MiB, because reading a part of one file saves nothing.
 
 The stream that serves the bytes is `SmallMemberStream`. Every stream of the default
 pass starts as one, whatever the format and the size, and loads the file at its first
-read; `open()` loads it before it returns. No later call can fail, because every check
-ran before the bytes were kept. For the same reason the member's `verified` level rises
+read; `open()` loads it before it returns. No check of the data can fail later, because
+every one ran before the bytes were kept. A closed stream, an overlapping call or a bad
+argument is still refused. As the checks are done, the member's `verified` level rises
 when the file is loaded, not when the caller reaches its end. A file the step cannot
 read makes the stream an ordinary `ArchiveStreamImpl`, class included, before any byte
 is out.
