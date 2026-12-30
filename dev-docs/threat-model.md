@@ -1893,7 +1893,8 @@ recursive processing does not exist yet.
 PAX xattrs survive only in `extra["tar.pax_headers"]`; ACLs, macOS resource forks and
 NTFS ADS are not read. Promoting them to first-class fields on read is additive.
 Applying them at extraction interacts with the policies. The experimental writer copies
-those of a TAR source into a TAR and reads none from a folder
+a TAR source's pax records for xattrs, ACLs and file flags (`SCHILY.*`,
+`LIBARCHIVE.xattr.*`) into a TAR as they are, and reads none of them from a folder
 ([`topics/writing.md`](topics/writing.md)).
 
 ## 6. Index of old register ids
