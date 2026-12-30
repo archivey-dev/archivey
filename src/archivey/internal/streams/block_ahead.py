@@ -42,9 +42,11 @@ BlockDecode = Callable[[Reserve], "bytes | bytearray | None"]
 
 @dataclass(eq=False)
 class _Job:
-    decode: BlockDecode
+    # Holds the input. ``None`` once a thread started it, which then holds the input
+    # until the job is done, or once it was dropped.
+    decode: BlockDecode | None
     end: int
-    packed: int  # Its input, held until it is taken or dropped.
+    packed: int
     held: int = 0  # Its output so far.
     started: bool = False
     done: bool = False
@@ -59,12 +61,19 @@ class BlockJobs:
     for a job and ends when none waits, so nothing has to stop it: a stream that is
     dropped leaves no thread behind.
 
-    ``max_bytes`` bounds what the jobs hold, input and output. The size of a block's
-    output is not known before it is decoded, so each is taken to be as large as the
-    largest of the last ones, and a job that would pass the bound all the same gives up,
-    unless it is the first. The reader needs that one next, so it may go on up to
-    ``max_block``: what the ordinary decoder holds of one block before it refuses it.
+    ``max_bytes`` bounds what is held for them: their output, their own copy of their
+    input, and the input that others hold (``ahead``, ``found``). :meth:`add` leaves out
+    a block when that is over the bound already. The size of a block's output is not
+    known before it is decoded, so each is taken to be as large as the largest of the
+    last ones, and a job that would pass the bound all the same gives up, unless it is
+    the first. The reader needs that one next, so it may go on up to ``max_block``: what
+    the ordinary decoder holds of one block before it refuses it.
     """
+
+    # Input held for the jobs outside them: read and not fed yet, and in the finder. The
+    # holders set these.
+    ahead = 0
+    found = 0
 
     def __init__(
         self,
@@ -88,21 +97,25 @@ class BlockJobs:
     def full(self) -> bool:
         """Whether no further block should be read now."""
         with self._changed:
-            count = len(self._jobs)
-            if count < 2:
-                return False
             expected = max(self._recent, default=0)
-            held = sum(
-                job.packed + (job.held if job.done else max(job.held, expected))
+            held = self._input_held() + sum(
+                job.held if job.done else max(job.held, expected)
                 for job in self._jobs.values()
             )
-        return count >= self._window or held + expected > self._max_bytes
+            return len(self._jobs) >= self._window or held + expected > self._max_bytes
+
+    def _input_held(self) -> int:
+        copies = sum(job.packed for job in self._jobs.values() if not job.done)
+        return self.ahead + self.found + copies
 
     def add(self, key: Hashable, end: int, packed: int, decode: BlockDecode) -> None:
         """Decode the block ``key``, whose input ends at ``end`` (in the codec's own
-        unit) and is ``packed`` bytes."""
+        unit) and is ``packed`` bytes. The finder gives up its own copy of the input
+        after this call."""
         job = _Job(decode, end, packed)
         with self._changed:
+            if self._input_held() + self._held > self._max_bytes:
+                return
             self._jobs[key] = job
             self._waiting.append(job)
             if self._running >= self._threads:
@@ -146,12 +159,13 @@ class BlockJobs:
         for key in list(self._jobs):
             self._drop(key)
         self._window = 2
+        self.found = 0
 
     def _drop(self, key: Hashable) -> None:
         with self._changed:
             job = self._jobs.pop(key)
             job.dropped = True
-            job.out = None
+            job.out = job.decode = None
             self._held -= job.held
             job.held = 0
             if not job.started:
@@ -167,12 +181,15 @@ class BlockJobs:
                     return
                 job = self._waiting.popleft()
                 job.started = True
+                decode, job.decode = job.decode, None
             out = None
             try:
-                out = job.decode(lambda size, job=job: self._reserve(job, size))
+                if decode is not None:
+                    out = decode(lambda size, job=job: self._reserve(job, size))
             except Exception:  # noqa: BLE001, S110 - the ordinary decoder raises it
                 pass
             finally:
+                decode = None  # and the input with it
                 # Also for an error that ends this thread: the reader must not wait.
                 with self._changed:
                     if not job.dropped:
@@ -191,7 +208,7 @@ class BlockJobs:
                 return False
             first = next(iter(self._jobs.values()), None)
             if job is not first:
-                if self._held + size > self._max_bytes:
+                if self._input_held() + self._held + size > self._max_bytes:
                     return False
             elif self._max_block is not None and job.held + size > self._max_block:
                 return False
@@ -240,8 +257,8 @@ class BlockFinder(Protocol):
 
     @property
     def full(self) -> bool:
-        """Whether to read no further ahead now: enough blocks wait, or none was found
-        in more input than is worth holding."""
+        """Whether to read no further ahead now: enough blocks wait, or more input than
+        is worth holding came with no block for a job in it."""
         ...
 
 
@@ -269,7 +286,7 @@ class InputAhead:
     def reset(self) -> None:
         self.active = self.stopped = self.ended = False
         self._pieces.clear()
-        self.held = 0
+        self._hold(-self.held)
         self.finder.jobs.clear()
 
     @property
@@ -281,7 +298,7 @@ class InputAhead:
             self.ended = True
             return
         self._pieces.append(piece)
-        self.held += len(piece)
+        self._hold(len(piece))
         self.finder.feed(piece)
 
     def pass_by(self, piece: bytes) -> None:
@@ -296,5 +313,9 @@ class InputAhead:
             self.stopped = False
             return b"" if self.ended else None
         piece = self._pieces.popleft()
-        self.held -= len(piece)
+        self._hold(-len(piece))
         return piece
+
+    def _hold(self, more: int) -> None:
+        self.held += more
+        self.finder.jobs.ahead = self.held

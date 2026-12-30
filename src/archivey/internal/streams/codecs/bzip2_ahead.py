@@ -69,6 +69,8 @@ class Bzip2BlockFinder:
         self._bit = self._scanned = 8 * offset
         # Where the last marker was found, or the first byte fed.
         self._last = self._bit
+        # The end of the last block large enough for a job, or the first byte fed.
+        self._last_large = self._bit
         self._block: int | None = None
         self._level = self.level
         # Where a stream has just ended, so the next header starts. With no level read
@@ -77,12 +79,13 @@ class Bzip2BlockFinder:
 
     @property
     def full(self) -> bool:
-        # A long way with no marker in it is not blocks a job could take.
-        return self._scanned - self._last > 8 * _MAX_PACKED or self.jobs.full
+        # A long way with no block a job could take, such as many small streams.
+        return self._scanned - self._last_large > 8 * _MAX_PACKED or self.jobs.full
 
     def feed(self, data: bytes) -> None:
         held = self._data
         held += data
+        self.jobs.found = len(held)
         last = self._bit + 8 * len(held) - MARKER_BITS + 1
         if last > self._scanned:
             first = self._scanned
@@ -105,6 +108,7 @@ class Bzip2BlockFinder:
         if drop > 0:
             del held[:drop]
             self._bit += 8 * drop
+        self.jobs.found = len(held)
 
     def _at_marker(self, bit: int, is_block: bool) -> None:
         block, level = self._block, self._level
@@ -112,6 +116,7 @@ class Bzip2BlockFinder:
         if block is not None:
             size = -(-(bit - block) // 8)
             if level is not None and size >= _MIN_PACKED:
+                self._last_large = bit
                 at = (block - self._bit) // 8
                 through = -(-(bit + MAGIC_BITS - block) // 8)
                 self.jobs.add(

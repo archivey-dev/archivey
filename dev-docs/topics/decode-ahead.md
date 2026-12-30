@@ -132,12 +132,14 @@ every seek point, checksum, warning and error is the ordinary decoder's.
    raised at once.
 3. The decoder reads ahead only after 1 MiB of output from where it started or last
    seeked. So a short read, a seek or an archive of small members starts no thread.
-4. The blocks waiting and in work hold at most 128 MiB together, input and output, or
-   `max_decoder_memory` when that is less. The one exception is the first of them, which
-   the reader needs next: it may pass the bound, by what one block decodes to, up to
-   `max_decoder_memory`. A block that does not fit is left to the ordinary decoder. The
-   input is held once or twice more, by the stream and the finder, which for bzip2 is a
-   few MiB. This bound is apart from the one for members decoded ahead (§2).
+   Where the blocks are too small for a job, it reads at most a few MiB ahead.
+4. The blocks waiting and in work hold at most 128 MiB together, or `max_decoder_memory`
+   when that is less. That counts their output and every copy of their input: the one a
+   thread decodes, what the stream read and has not fed yet, and what the finder keeps
+   of it. The one exception is the first of them, which the reader needs next: it may
+   pass the bound, by what one block decodes to, up to `max_decoder_memory`. A block
+   that does not fit is left to the ordinary decoder. This bound is apart from the one
+   for members decoded ahead (§2).
 5. Closing the stream never waits for a thread. A thread ends when no block waits, so a
    stream dropped without a close leaves none behind.
 
