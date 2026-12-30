@@ -19,10 +19,3 @@ kind = "damage:archive_eof_marker_missing"
 reason = """GNU tar extracts a TAR without its two closing blocks and says nothing. archivey
 reads it too and reports the missing blocks, which is true: npm dsh-agent-graft
 0.0.0-stage (2026-12-30), and three archives of the 2026-12-27 run."""
-
-[[known]]
-kind = "damage:extension_format_unconfirmed"
-reason = """An empty TAR is only zero bytes, so nothing but the file name says that it is a
-TAR, and archivey reports that (ADR 0015). conda-forge publishes empty .tar.zst files:
-robotframework-robocop-with-all 9.6.0 (2026-12-30). When a file with this code is not
-empty, the members that archivey misses are reported as well."""
