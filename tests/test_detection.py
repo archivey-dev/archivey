@@ -737,9 +737,9 @@ def test_an_empty_compressed_tar_is_named_by_its_extension(
     )
 
 
+@requires_zstd()
 def test_an_empty_tar_zst_is_named_by_its_extension(tmp_path: Path) -> None:
     """The empty ``pkg-*.tar.zst`` of a conda package that holds only metadata."""
-    requires_zstd()
     path = tmp_path / "pkg-meta-1.0-0.tar.zst"
     path.write_bytes(zstd_backend().compress(bytes(1024)))
     assert detect_format(path).format == ArchiveFormat.TAR_ZST
