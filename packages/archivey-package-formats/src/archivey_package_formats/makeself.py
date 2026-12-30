@@ -1440,8 +1440,9 @@ class _DecodeLayer(io.RawIOBase):
                 while not self._out and not self._ended:
                     self._out = memoryview(self._decode(self._read_raw()))
             except CorruptionError as e:
+                self._out = memoryview(self._before_damage())
                 self.damage = e
-        if self.damage is not None:
+        if self.damage is not None and not self._out:
             if self._ends_at_damage:
                 return False
             raise self.damage
@@ -1482,6 +1483,11 @@ class _DecodeLayer(io.RawIOBase):
     def _decode_next(self, chunk: bytes) -> bytes:
         """The output of ``chunk``, the next of ``raw``, maybe none; sets ``_ended``
         at ``raw``'s end, where ``chunk`` is empty."""
+        raise NotImplementedError
+
+    def _before_damage(self) -> bytes:
+        """The output of the bytes taken from ``raw`` that ``_decode_next`` still held
+        when ``raw`` ended early or was damaged after them."""
         raise NotImplementedError
 
     def _go_near(self, target: int) -> None:
@@ -1525,11 +1531,17 @@ class _OpenSSLReader(_DecodeLayer):
             raise self._cut() from e
         pad = last[-1] if last else 0
         if not 1 <= pad <= _AES_BLOCK or last[-pad:] != bytes([pad]) * pad:
+            self._held = b""  # the damaged block itself
             raise CorruptionError(
                 f"makeself payload {self._index + 1}: its openssl padding is damaged"
             )
         self._ended = True
         return last[:-pad]
+
+    @override
+    def _before_damage(self) -> bytes:
+        # A whole block, and not the one with the padding: more should follow it.
+        return self._held
 
     def _cut(self) -> TruncatedError:
         return TruncatedError(
@@ -1606,6 +1618,12 @@ class _Base64Reader(_DecodeLayer):
         ):
             self._notes.append((end, self._raw_at, self._carry))
         return out
+
+    @override
+    def _before_damage(self) -> bytes:
+        # Two characters of a group of four hold one whole byte, three hold two.
+        chars = self._carry.split(b"=")[0]
+        return binascii.a2b_base64(chars.ljust(4, b"A"))[: len(chars) * 6 // 8]
 
     @override
     def _go_near(self, target: int) -> None:

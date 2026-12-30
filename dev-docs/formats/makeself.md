@@ -211,7 +211,9 @@ the stream under them does:
 layer over seekable bytes ends its data at damage and does not raise, because a
 decompressor reading with random access drops the bytes it decoded since its last
 restart point when its source raises, and the last files before the damage would be
-lost. The walk and the member streams then raise the layer's error (`damage`), not the
+lost. What the layer still held is part of that data: the openssl block kept back as
+possible padding, the whole bytes of an unfinished base64 group (`_before_damage`).
+The walk and the member streams then raise the layer's error (`damage`), not the
 truncation the TAR reader saw.
 
 #### The payload digests
