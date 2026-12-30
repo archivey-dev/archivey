@@ -934,6 +934,49 @@ def test_a_far_look_that_meets_codec_damage_does_not_move_the_members_data(
     assert got == body[: len(got)]
 
 
+@pytest.mark.parametrize("wrap", ["tar.gz", "tar.bz2"])
+def test_a_second_look_that_meets_codec_damage_does_not_move_the_members_data(
+    wrap: str,
+) -> None:
+    """The second pass decides ``late`` again, because a global header in the gap
+    before it changed the records, and its scan of ``late``'s data meets the damage of
+    the compressed stream. The member's bytes read in the same pass are then still its
+    own, from its first byte (the scan had moved the walk's window, and the walk did
+    not know)."""
+
+    def header(name: str, size: int) -> bytes:
+        info = tarfile.TarInfo(name)
+        info.size = size
+        return info.tobuf(format=tarfile.USTAR_FORMAT)
+
+    rng = random.Random(5)
+    body = rng.randbytes(12 << 20)
+    record = b"13 comment=x\n"
+    out = bytearray(header("a", 3) + b"abc".ljust(BLOCKSIZE, b"\0"))
+    out += b"\x01" * BLOCKSIZE + header("liar", 7 << 20)
+    pax = tarfile.TarInfo("g")
+    pax.type, pax.size = tarfile.XGLTYPE, len(record)
+    out += pax.tobuf(format=tarfile.USTAR_FORMAT) + record.ljust(BLOCKSIZE, b"\0")
+    out += header("early", 7 << 19) + rng.randbytes(7 << 19)
+    out += header("late", len(body)) + body + bytes(2 * BLOCKSIZE)
+    if wrap == "tar.gz":
+        data = gzip.compress(bytes(out), compresslevel=1)[: 13 << 19]
+    else:
+        data = _flipped(bz2.compress(bytes(out)), 13 << 19)
+    got = b""
+    with (
+        open_archive(io.BytesIO(data), config=SALVAGE) as reader,
+        pytest.raises(CorruptionError),
+    ):
+        for member, stream in reader.stream_members():
+            if member.name == "late":
+                assert stream is not None
+                while chunk := stream.read(1 << 16):
+                    got += chunk
+    assert got == body[: len(got)]
+    assert len(got) > 1 << 20
+
+
 def _headers_after_a_liar() -> bytes:
     """A damaged block, then a header that claims 7 MiB it does not hold, then
     ``early`` (1.5 MiB), ``mid`` (2 MiB), ``late`` (5 MiB, its header about 3.5 MiB
