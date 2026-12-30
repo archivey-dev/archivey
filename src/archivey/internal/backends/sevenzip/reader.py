@@ -3689,6 +3689,8 @@ class SevenZipReader(BaseArchiveReader):
             if block is None:
                 return None
             kept = self._kept_block = (index, block)
+        elif self._source is None or self._source.caller_closed:
+            return None
         return kept[1].read(raw.folder_prefix, size)
 
     @override
