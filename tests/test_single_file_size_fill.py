@@ -331,6 +331,19 @@ def test_a_read_corrects_the_size_of_an_lzma_alone_file_of_two_streams() -> None
         assert member.size == 1100
 
 
+def test_a_read_past_a_forward_seek_corrects_an_lzma_alone_size() -> None:
+    """The seek decodes what it skips, so the read still sees every byte."""
+    data = _alone_with_its_size(b"first" * 2) + _alone_with_its_size(b"s" * 100_000)
+    with open_archive(io.BytesIO(data), format="lzma", seekable_members=True) as reader:
+        (member,) = reader.members()
+        assert member.size == 10
+        with reader.open(member) as stream:
+            stream.read(5)
+            stream.seek(50_000)
+            stream.read()
+        assert member.size == 100_010
+
+
 @pytest.mark.parametrize("streams", [1, 2])
 def test_an_empty_xz_file_lists_its_size(streams: int) -> None:
     with open_archive(io.BytesIO(lzma.compress(b"") * streams), format="xz") as reader:
