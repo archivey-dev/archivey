@@ -722,7 +722,7 @@ def maybe_hoist_single_root(
         return _stopped_hoist(left_in, result, moved, exists)
     except OSError as exc:
         if side is not None and side != left_in:
-            exc = _named_under(exc, side, left_in)
+            _name_under(exc, side, left_in)
         # The ``archivey: `` prefix: see main._parse_and_dispatch.
         print(f"archivey: hoist failed: {format_error_detail(exc)}", file=err)
         print(f"files left in {escape_path(left_in)}/", file=err)
@@ -741,18 +741,16 @@ def maybe_hoist_single_root(
     return result
 
 
-def _named_under(exc: OSError, side: Path, left_in: Path) -> OSError:
-    """``exc`` with the file it names under ``left_in`` where it was under ``side``,
-    the folder's name during the move, which is gone when the error is shown."""
+def _name_under(exc: OSError, side: Path, left_in: Path) -> None:
+    """Make ``exc`` name its file under ``left_in`` where it was under ``side``, the
+    folder's name during the move, which is gone when the error is shown."""
     try:
         name = left_in / Path(os.fsdecode(exc.filename)).relative_to(side)
     except (TypeError, ValueError):
-        return exc  # no file name, or one outside the folder
-    # ``OSError`` picks the subclass that the errno has.
-    winerror = getattr(exc, "winerror", None)
-    shown = OSError(exc.errno, exc.strerror, str(name), winerror, exc.filename2)
-    shown.__cause__ = exc
-    return shown
+        return  # no file name, or one outside the folder
+    # Set in place: a new ``OSError`` with a second file name must be given a
+    # ``winerror`` too, and shows "[WinError None]" where there was none.
+    exc.filename = str(name)
 
 
 def _stopped_hoist(

@@ -45,6 +45,7 @@ from archivey.internal import base_reader
 from archivey.internal.member_pass import MemberPassImpl
 from archivey.internal.streams.decode_ahead import AheadUnit, DecodeAhead
 from archivey.reader import MemberPass
+from archivey.terminal import escape_control_chars
 from archivey.types import (
     ArchiveMember,
     ExtractionProgress,
@@ -4013,9 +4014,9 @@ def test_a_failed_hoist_names_the_file_where_it_is(
             real_rename(src, dest)
             return
         refused.append(src)
-        raise PermissionError(
-            errno.EACCES, "Permission denied", str(src), None, str(dest)
-        )
+        error = PermissionError(errno.EACCES, "Permission denied", str(src))
+        error.filename2 = str(dest)
+        raise error
 
     monkeypatch.setattr(hoist, "_rename", refuse)
     assert main(["x", str(archive), "--json"]) == EXIT_FAIL
@@ -4027,10 +4028,12 @@ def test_a_failed_hoist_names_the_file_where_it_is(
     assert during != at_end
     assert at_end.exists() and not during.exists()
     [line] = _report_lines(err, "archivey: hoist failed: ")
-    assert repr(str(at_end)) in line
-    assert repr(str(during)) not in line
+    # The line escapes the backslashes of a Windows path once more.
+    assert escape_control_chars(repr(str(at_end))) in line
+    assert escape_control_chars(repr(str(during))) not in line
     message = json.loads(out.splitlines()[-1])["summary"]["error"]["message"]
     assert message in line
+    assert "WinError" not in line
 
 
 # --- the hoist reports where the root landed, not where it was headed -------------
