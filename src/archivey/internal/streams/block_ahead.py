@@ -192,7 +192,7 @@ class BlockJobs(Generic[T]):
         job = _Job(decode, end, packed, size, memory)
         with self._changed:
             held = self._input_held() + self._expected(0)
-            if held + (size or 0) > self.max_bytes:
+            if held + packed + (size or 0) > self.max_bytes:
                 return
             self._jobs[key] = job
             self._waiting.append(job)

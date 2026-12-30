@@ -567,3 +567,14 @@ def test_a_long_way_without_a_member_is_not_held() -> None:
             finder.feed(piece)
         assert finder.full
         assert len(finder._data) <= (4 << 20) + (1 << 17)
+
+
+def test_a_block_whose_input_does_not_fit_gets_no_job() -> None:
+    """Under a bound of 100, two blocks with 40 bytes of input and 5 of output fit. The
+    output of a third would fit too, but its input does not."""
+    jobs = BlockJobs[bytes](1, 100)
+    wait = threading.Event()
+    for n in range(3):
+        jobs.add(n, n, 40, lambda reserve: b"" if wait.wait(10) else None, size=5)
+    assert [jobs.end_of(n) for n in range(3)] == [0, 1, None]
+    wait.set()
