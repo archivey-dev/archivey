@@ -88,10 +88,11 @@ dies, the others stop and the rest of the pass goes on the same way, without thr
 
 **After an interrupt** (Ctrl-C) in a read, `AheadStream` drops what it took from the
 units and goes on with the ordinary decoder, at the byte after the last one that a read
-returned. That works whenever the ordinary decoder can seek, and once when it cannot,
-since it has not been read before the first interrupt. Otherwise the read raises
-`ArchiveyUsageError`. In a 7z pass the walk over the folder refuses first, solid or not
-([member-streams.md](member-streams.md) §3).
+returned. That works whenever the ordinary decoder can seek. When it cannot, it works
+only if that decoder has not been read yet, which is so at the first interrupt unless a
+unit failed before it. Otherwise the read raises `ArchiveyUsageError`. In a 7z pass the
+walk over the folder refuses first, solid or not ([member-streams.md](member-streams.md)
+§3).
 
 **After a fork** the child has none of the threads, and one of them may have held a
 lock. So a hook of `decode_pool` empties the pool in the child and gives every
