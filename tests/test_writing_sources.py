@@ -1285,3 +1285,76 @@ def test_a_salvaged_archive_is_not_replaced(tmp_path: Path) -> None:
         with create_archive(tmp_path / "new.zip") as archive:
             archive.add_members(reader, on_problem="continue")
     assert path.read_bytes() == before
+
+
+@pytest.mark.parametrize("root", ["./", ".", "/"])
+def test_the_root_entry_of_a_tar_is_not_put_in_a_zip(root: str, tmp_path: Path) -> None:
+    """``tar cf x.tar .`` stores one. As ``.`` in a ZIP it is a file, which
+    ``zipfile`` cannot extract."""
+    source = io.BytesIO()
+    with tarfile.open(fileobj=source, mode="w") as tar:
+        for name in (root, "./sub/"):
+            folder = tarfile.TarInfo(name)
+            folder.type, folder.mode = tarfile.DIRTYPE, 0o700
+            tar.addfile(folder)
+        tar.addfile(tarfile.TarInfo("./sub/a"), io.BytesIO())
+    with archivey.open_archive(io.BytesIO(source.getvalue())) as reader:
+        data, written = _build("zip", lambda a: a.add_members(reader))
+    assert not written.diagnostics.retained
+    with zipfile.ZipFile(io.BytesIO(data)) as archive:
+        assert archive.namelist() == ["sub/", "sub/a"]
+        archive.extractall(tmp_path)
+    assert (tmp_path / "sub/a").is_file()
+
+
+@pytest.mark.parametrize("fmt", FORMATS)
+@pytest.mark.parametrize(
+    ("root", "kind"),
+    [("./", tarfile.SYMTYPE), (".", tarfile.REGTYPE), ("./", tarfile.LNKTYPE)],
+)
+def test_a_file_or_link_named_as_the_root_is_reported(
+    root: str, kind: bytes, fmt: str
+) -> None:
+    source = io.BytesIO()
+    with tarfile.open(fileobj=source, mode="w") as tar:
+        tar.addfile(tarfile.TarInfo("a"), io.BytesIO())
+        member = tarfile.TarInfo(root)
+        member.type, member.linkname = kind, "" if kind == tarfile.REGTYPE else "a"
+        tar.addfile(member)
+    with archivey.open_archive(io.BytesIO(source.getvalue())) as reader:
+        data, written = _build(fmt, lambda a: a.add_members(reader))
+    assert _skipped(written) == {".": "its name names no file"}
+    assert list(_read(data)) == ["a"]
+
+
+def test_a_filter_that_names_a_folder_as_the_root_adds_nothing_to_a_zip(
+    tree: Path,
+) -> None:
+    def to_root(member: ArchiveMember) -> ArchiveMember | None:
+        return member.replace(name=".") if member.is_dir else None
+
+    with archivey.open_archive(tree) as reader:
+        data, _ = _build("zip", lambda a: a.add_members(reader, filter=to_root))
+        assert _read(data) == {}
+        data, _ = _build("tar", lambda a: a.add_members(reader, filter=to_root))
+    with tarfile.open(fileobj=io.BytesIO(data)) as tar:
+        assert set(tar.getnames()) == {"."}
+
+
+@pytest.mark.parametrize("fmt", ["zip", "tar"])
+def test_a_link_named_as_the_root_does_not_replace_its_archive(
+    fmt: Any, tmp_path: Path
+) -> None:
+    path = tmp_path / "x"
+    with tarfile.open(path, "w") as tar:
+        link = tarfile.TarInfo("./")
+        link.type, link.linkname = tarfile.SYMTYPE, "a"
+        tar.addfile(link)
+    before = path.read_bytes()
+    with (
+        pytest.raises(UnsupportedFeatureError, match="names no file.*would lose it"),
+        archivey.open_archive(path) as reader,
+        create_archive(path, fmt, overwrite="replace") as archive,
+    ):
+        archive.add_members(reader, on_problem="continue")
+    assert path.read_bytes() == before
