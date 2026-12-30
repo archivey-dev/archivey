@@ -6473,6 +6473,17 @@ class BaseArchiveReader(ArchiveReader):
                 if selector is None or selector(m):
                     if stream is not None and self._reports_member_read(m):
                         stream = self._reporting_stream(m, stream)
+                    if (
+                        type(stream) is SmallMemberStream
+                        and not self._reads_small_members_whole
+                    ):
+                        # No member of this reader can take the step (a compressed
+                        # TAR, say): the first read would build the ordinary stream
+                        # anyway, and this skips the switch. Not when the stream is
+                        # made: a member the selector rejects never needs it. The
+                        # driver closes the light one, which holds nothing.
+                        stream = stream._ordinary()
+                        self._apply_recovery_level(stream)
                     if type(stream) is SmallMemberStream:
                         # It does the same for itself when it becomes ordinary.
                         stream._checkpoint = checkpoint
