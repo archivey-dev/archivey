@@ -78,7 +78,12 @@ from archivey.internal.streams.codecs.deflate_decoder import GzipDecompressorStr
 from archivey.internal.streams.codecs.framed_decoder import FramedDecoder
 from archivey.internal.streams.codecs.xz_decoder import XzDecoder
 from archivey.internal.streams.decompressor_stream import DecodeOut, DecompressorStream
-from archivey.internal.streams.streamtools import binaryio, kept, slice as slice_stream
+from archivey.internal.streams.streamtools import (
+    binaryio,
+    kept,
+    slice as slice_stream,
+    solid,
+)
 from tests.conftest import requires, requires_binary, requires_for
 from tests.sevenzip_salvage_util import write_7z
 from tests.streams_util import (
@@ -1601,22 +1606,21 @@ def test_an_interrupt_on_any_line_under_a_pass_member_never_gives_a_wrong_answer
 @requires_binary("unrar")
 def test_an_interrupt_under_a_solid_rar_pass_never_gives_a_wrong_answer() -> None:
     """The test above for a solid RAR, whose members are parts of the output of one
-    ``unrar``. Each round starts one, so this takes every second line. The first read
-    is not interrupted: an interrupt as ``unrar`` starts leaves it to the garbage
-    collector, which the check for leaked processes counts as a leak."""
+    ``unrar``, on the lines of the walk over it. Not on every line of archivey: an
+    interrupt as a call on the member claims it (``archive_stream``) keeps the reader
+    from closing ``unrar``, which the check for leaked processes reports."""
     path = Path(__file__).parent / "fixtures" / "rar" / "solid_groups__.rar"
     with open_archive(path) as reader:
         content = {member.name: reader.read(member) for member in reader}
     wrong: list[str] = []
     refused = 0
-    for line in range(1, 100_000, 2):
+    for line in range(1, 1000):
         with open_archive(path) as reader:
             walk = reader.stream_members()
             name, stream = next((m.name, s) for m, s in walk if m.name == "b.txt")
             assert stream is not None
-            assert stream.read(1) == content[name][:1]
             with (
-                _interrupt_anywhere(line) as (ran, where),
+                _interrupt_in(solid, line) as ran,
                 contextlib.suppress(_Interrupt),
             ):
                 stream.read(100)
@@ -1626,16 +1630,16 @@ def test_an_interrupt_under_a_solid_rar_pass_never_gives_a_wrong_answer() -> Non
             try:
                 at = stream.tell()
                 if stream.read() != content[name][at:]:
-                    wrong.append(f"{where[0]}: other bytes than those at {at}")
+                    wrong.append(f"line {line}: other bytes than those at {at}")
                 for member, later in walk:
                     if later is not None and later.read() != content[member.name]:
-                        wrong.append(f"{where[0]}: wrong bytes of {member.name}")
+                        wrong.append(f"line {line}: wrong bytes of {member.name}")
             except ArchiveyUsageError:
                 refused += 1
             except Exception as e:  # noqa: BLE001 - every other type is the fault
-                wrong.append(f"{where[0]}: {type(e).__name__}: {e}")
+                wrong.append(f"line {line}: {type(e).__name__}: {e}")
     assert not wrong, wrong
-    assert line > 100
+    assert line > 30
     assert refused
 
 

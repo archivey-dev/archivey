@@ -446,6 +446,9 @@ class DecodeAhead:
             active.out.append(out)
             active.out_held += len(out)
             self._held += len(out)
+        # The feed can have failed during the step, and what comes next has a hole then.
+        failed = failed or active.failed
+        done = done and not failed
         # Last, since either ends the reads of the unit: its bytes are all there.
         active.done, active.failed = done, failed
         if failed or done:

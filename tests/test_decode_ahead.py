@@ -1182,6 +1182,47 @@ def test_a_unit_whose_source_raises_goes_serial(key: int) -> None:
     ahead.close()
 
 
+def test_an_interrupt_in_the_feed_of_a_unit_at_work_leaves_no_hole(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The unit after the one read loses a piece of its input while a thread is in a
+    step on it. The step's result must not make it whole again."""
+    first, data = _content("a", 300_000), _content("x", 4_000_000)
+    stored = zlib.compressobj(0, zlib.DEFLATED, -15)  # Decodes past a hole in it.
+    packed = stored.compress(data) + stored.flush()
+    entered, release = threading.Event(), threading.Event()
+
+    class Waits(InflateAhead):
+        def decompress(self, data: bytes, max_length: int = -1) -> bytes:
+            entered.set()
+            assert release.wait(10)
+            return super().decompress(data, max_length)
+
+    second = replace(_unit(1, data, packed=packed), new_decompressor=Waits)
+
+    class Stops(io.BytesIO):
+        """The interrupt comes once the bytes left the source."""
+
+        def read(self, n: int | None = -1, /) -> bytes:
+            piece = super().read(n)
+            if self.tell() > decode_ahead._FEED and not release.is_set():
+                assert entered.wait(10)
+                raise KeyboardInterrupt
+            return piece
+
+    second = replace(second, open_packed=lambda: Stops(packed))
+    ahead = DecodeAhead([_unit(0, first), second], 2)
+    with pytest.raises(KeyboardInterrupt):
+        AheadStream(ahead, [0], _Forward(first)).read()
+    unit = ahead._window[-1]
+    assert unit.unit is second
+    release.set()
+    _wait_until(lambda: not unit.busy)
+    assert unit.failed
+    assert AheadStream(ahead, [1], _Forward(data)).read() == data
+    ahead.close()
+
+
 class _Forward(io.BytesIO):
     def seekable(self) -> bool:
         return False
