@@ -1298,7 +1298,8 @@ def _name_has_tail(block: bytes) -> bool:
 
     The rest of ``././@LongLink`` at its own place in the field is no tail in a GNU
     header: rattler leaves it (:data:`_LONG_LINK_NAME`), and every reader ends the name
-    at its NUL. The text is fixed, so an archive cannot say anything with it.
+    at its NUL. The text is fixed, so an archive cannot say anything with it. Behind an
+    empty name it is a tail: rattler writes no empty name.
     """
     field = block[0:100].rstrip(b"\x00")
     end = field.find(b"\x00")

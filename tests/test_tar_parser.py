@@ -2202,6 +2202,12 @@ _AMBIGUOUS = {
         "bin/yt",
         ("field_tail", "name"),
     ),
+    # It writes no empty name either. An empty name lists as ".".
+    "rattler's placeholder behind an empty name": (
+        _block(patch=_field(0, 100, b"\x00/./@LongLink"), magic=b"ustar  \x00"),
+        ".",
+        ("field_tail", "name"),
+    ),
     # A reader that takes the whole field lists "dir\x00junk/a".
     "bytes after the NUL that ends the prefix": (
         _block(b"a", prefix=b"dir\x00junk"),
