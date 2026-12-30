@@ -1795,7 +1795,12 @@ def test_an_archive_cut_between_two_members_of_its_tar_is_truncated(wrap: str) -
     without it too: its walk reads on after the last payload."""
     tar = _build(6, seed=3, max_size=3000)
     source, _ = _cut_nested(wrap, tar.data, 1)
-    ends = [len(source) - 1, len(source) - 1024]
+    last = len(source)
+    if wrap.startswith("deb") and source.endswith(b"\n"):
+        # The pad byte ar puts after odd-sized data, which some writers leave off: a
+        # gzip's size, and so its parity, depends on the zlib build.
+        last -= 1
+    ends = [last - 1, last - 1024]
     if wrap in _TAR_AS_IT_IS:
         start = source.index(tar.data)
         ends += [start + offset for offset in tar.offsets[1:]]
