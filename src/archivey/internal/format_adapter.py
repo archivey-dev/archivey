@@ -2731,7 +2731,8 @@ class _Decoded:
         A check that ``MemberSpan.checked`` announced and that fails here is this
         member's damage alone, as a failed digest is: it comes at the data's end, so
         the reader's library is past the data and the walk goes on. Whoever reads the
-        member gets the error."""
+        member gets the error. ``consumed`` cannot confirm that it is past: a library
+        may raise in place of the last bytes, which it has read and refused."""
         if self.done:
             return
         size = self.size

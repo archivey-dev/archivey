@@ -3021,10 +3021,25 @@ def test_a_member_that_fails_its_own_check_does_not_end_a_pass(
     assert seen == list(Reader.data)
 
 
-def test_a_member_that_fails_its_own_check_leaves_the_others_readable() -> None:
+@pytest.mark.parametrize("withheld", [False, True])
+def test_a_member_that_fails_its_own_check_leaves_the_others_readable(
+    withheld: bool,
+) -> None:
+    """Also when the library raises in place of the last bytes (``withheld``)."""
+
+    class Data(_FailingData):
+        def read(self, size: int | None = -1, /) -> bytes:
+            data = super().read(size)
+            if withheld and self.tell() == 5000:
+                raise StreamChecksumError("the library's own check failed")
+            return data
+
+    class Reader(_FailingCheckReader):
+        failing = Data
+
     data = build_decoded([])
     with registration_scope():
-        fmt = _variant(_FailingCheckReader, ContainerFormat("toys-decoded"))
+        fmt = _variant(Reader, ContainerFormat("toys-decoded"))
         with open_archive(io.BytesIO(data), format=fmt) as reader:
             assert [m.name for m in reader.members()] == ["first", "damaged", "last"]
             for name in ("last", "first"):

@@ -1088,11 +1088,12 @@ def _check_open_arguments(
     else:
         effective_config = _DEFAULT_CONFIG
     if (streaming or pipe) and effective_config.salvage is not None:
-        source_of_it = (
-            "a config that turns salvage on"
-            if config is not None
-            else "a parent= reader whose config turns salvage on"
-        )
+        if config is not None:
+            source_of_it = "a config that turns salvage on"
+        elif function == "open_nested":
+            source_of_it = "the config of the outer reader, which turns salvage on"
+        else:
+            source_of_it = "a parent= reader whose config turns salvage on"
         raise _UsageValueError(
             f"{mode} cannot be combined with {source_of_it} "
             "(ArchiveyConfig(salvage=...)): salvage needs random access to a "

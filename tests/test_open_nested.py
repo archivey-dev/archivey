@@ -138,6 +138,17 @@ def test_a_refused_argument_names_open_nested(
     assert "open_archive(" not in str(refused.value)
 
 
+def test_a_refused_inherited_salvage_config_does_not_name_parent() -> None:
+    config = archivey.ArchiveyConfig(salvage=archivey.config.SalvageLimits())
+    source = io.BytesIO(_zip({"inner.zip": _INNER}))
+    with (
+        archivey.open_archive(source, config=config) as reader,
+        pytest.raises(ArchiveyUsageError, match="the config of the outer") as refused,
+    ):
+        reader.open_nested("inner.zip", streaming=True)
+    assert "parent=" not in str(refused.value)
+
+
 # --- 2.3: nest totals --------------------------------------------------------------
 
 
