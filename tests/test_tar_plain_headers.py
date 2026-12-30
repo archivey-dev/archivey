@@ -184,7 +184,7 @@ _ODD: dict[str, tuple[bytes, bool]] = {
     "device": (_header(size=0, kind=b"3"), False),
     "volume label": (_header(size=0, kind=b"V", gnu=True), False),
     "link name on a file": (_header(fields={157: b"x"}), False),
-    "tail after the link name's nul": (_header(fields={158: b"x"}), True),
+    "tail after the link name's nul": (_header(fields={158: b"x"}), False),
     "prefix": (_header(fields={345: b"dir"}), False),
     "tail after the prefix's nul": (_header(fields={346: b"x"}), False),
     "gnu prefix bytes": (_header(gnu=True, fields={345: b"14\0"}), False),
@@ -257,6 +257,41 @@ def test_the_largest_byte_sum_a_plain_header_can_have() -> None:
     assert sum(header) < 65521
     # Every byte at its largest, the ones the other tests hold down included.
     assert 100 * 0x7F + 12 * 0x39 + (24 + 12 + 8 + 64 + 16) * 0xFF + 2000 < 65521
+
+
+def test_a_byte_of_the_link_name_is_never_plain() -> None:
+    """The bound above does not count them. The general path reads past the first NUL
+    only for the checksum, and lists such a member the same."""
+    assert plain_member(_header(b"f"), 0) is not None
+    for at in range(157, 257):
+        assert plain_member(_header(b"f", fields={at: b"\xff"}), 0) is None, at
+
+
+def test_a_checksum_wrong_by_the_modulus_is_refused(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Free bytes, and the link name's after its first NUL, bring the sum past 65521."""
+    forged = bytearray(
+        _header(
+            b"\x7f" * 100,
+            fields={
+                100: (b"\x80" + b"\xff" * 7) * 3,
+                136: b"\xff" * 12,
+                158: b"\xff" * 99,
+                265: b"\0" + b"\xff" * 31,
+                297: b"\0" + b"\xff" * 31,
+                329: b"\xff" * 16,
+            },
+        )
+    )
+    total = sum(forged) - sum(forged[148:156]) + 8 * 0x20
+    assert total >= 65521
+    forged[148:156] = b"%06o\0 " % (total - 65521)
+    assert plain_member(bytes(forged), 0) is None
+    listed = _same_without(
+        _plain(0) + bytes(forged) + _plain(1) + _END, tmp_path / "x.tar", monkeypatch
+    )
+    assert "CorruptionError" in str(listed[0])
 
 
 @pytest.mark.parametrize(

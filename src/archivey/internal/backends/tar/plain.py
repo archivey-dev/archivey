@@ -39,8 +39,10 @@ STORED_COMPRESSION: tuple[CompressionMethod, ...] = (
     CompressionMethod(algo=CompressionAlgorithm.STORED),
 )
 
-# The magic and version, with the type before the link name.
-_USTAR_MAGIC = POSIX_MAGIC + b"00"
+# From the link name, all of it empty, to the magic and version.
+_LINK_TO_MAGIC = slice(157, 265)
+_NO_LINK_USTAR = bytes(100) + POSIX_MAGIC + b"00"
+_NO_LINK_GNU = bytes(100) + GNU_MAGIC
 # From the prefix (or the old GNU fields in its place) to the block's end.
 _AFTER_DEVICE = slice(345, BLOCKSIZE)
 _NOTHING = bytes(BLOCKSIZE - 345)
@@ -53,11 +55,12 @@ def plain_member(block: bytes, offset: int) -> ArchiveMember | None:
 
     Plain is a file (``0``) or a folder (``5``) under the ustar or GNU magic, with a
     matching unsigned checksum, a clean ASCII name with no prefix, a size in octal (0
-    for a folder), a time, ASCII owner names, no link name and nothing after a field's
-    end. The caller makes sure no extended header, global records included, applies.
-    ``test_tar_plain_headers.py`` compares it with the general path over every field.
+    for a folder), a time, ASCII owner names, an all-zero link name and nothing after
+    the device numbers. The caller makes sure no extended header, global records
+    included, applies. ``test_tar_plain_headers.py`` compares it with the general path
+    over every field.
     """
-    if len(block) != BLOCKSIZE or block[_AFTER_DEVICE] != _NOTHING or block[157]:
+    if len(block) != BLOCKSIZE or block[_AFTER_DEVICE] != _NOTHING:
         return None
     typeflag = block[156:157]
     if typeflag == b"0":
@@ -66,8 +69,8 @@ def plain_member(block: bytes, offset: int) -> ArchiveMember | None:
         is_file = False
     else:
         return None
-    magic = block[257:265]
-    if magic != _USTAR_MAGIC and magic != GNU_MAGIC:
+    link_and_magic = block[_LINK_TO_MAGIC]
+    if link_and_magic != _NO_LINK_USTAR and link_and_magic != _NO_LINK_GNU:
         return None
     name = block[:100].rstrip(b"\0")
     if (
@@ -85,7 +88,9 @@ def plain_member(block: bytes, offset: int) -> ArchiveMember | None:
     try:
         if (
             # One Adler-32 is the exact byte sum: a block that passed the tests above
-            # sums to less than 65521 (what is left free is 48 + 8 + 64 + 16 bytes).
+            # sums to less than 65521. What is left free is the mode and owner ids, the
+            # time, the checksum itself, the owner names and the device numbers: 24 +
+            # 12 + 8 + 64 + 16 bytes.
             (zlib.adler32(block) & 0xFFFF) - 1 - sum(stored) + _BLANK_CHECKSUM
             != cached_number(stored)
         ):

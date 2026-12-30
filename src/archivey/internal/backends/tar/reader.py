@@ -1352,6 +1352,9 @@ class TarReader(BaseArchiveReader):
         The map can hold millions of entries from a few kilobytes of compressed
         archive, and it stays on the member's span for the life of the listing.
         """
+        # A run of plain members skips this method (``_plain_runs``): it has work for a
+        # sparse member, which is not plain, and for one of a compressed tar, whose runs
+        # are of one member.
         super()._register_member(idx, member)
         codec = self._owned_codec_stream
         if (
@@ -1613,6 +1616,7 @@ class TarReader(BaseArchiveReader):
         over, and the second registers each member (``_register_member``).
         """
         single = self._streaming or self._compressed
+        assert single or self._owned_codec_stream is None
         region: FileRegion | None = None
         max_members = self._config.listing_limits.max_members
         while True:
