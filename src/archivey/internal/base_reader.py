@@ -5787,10 +5787,10 @@ class BaseArchiveReader(ArchiveReader):
             return None
         state = self._state
         self._listing_tracker.assert_within_limits()
-        token = state.acquire_worker("open")
+        token = state.acquire_one_step_read()
+        if token is None:
+            return None
         try:
-            if state.live_stream_blocks_open():
-                return None
             data = self._whole_small_member(member, hold_to_ratio=True)
             if data is not None:
                 state.check_open("read()")

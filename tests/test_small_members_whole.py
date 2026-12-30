@@ -932,6 +932,137 @@ def test_threads_read_small_members_of_one_reader(kind: str) -> None:
     assert wrong == []
 
 
+def _in_thread(fn: Callable[[], object]) -> object:
+    """What ``fn`` gives, or the error it raises, on a thread of its own."""
+    got: list[object] = []
+    thread = threading.Thread(target=lambda: got.append(_attempt(fn)))
+    thread.start()
+    thread.join(30)
+    assert got, "the call did not return"
+    return got[0]
+
+
+def _refused(outcome: object) -> bool:
+    return isinstance(outcome, tuple) and outcome[0] == "ArchiveyUsageError"
+
+
+def _source(kind: str, tmp_path: Path) -> Any:
+    if kind != "folder":
+        return io.BytesIO(_archive(kind))
+    for name, data in _FILES.items():
+        (tmp_path / name).parent.mkdir(exist_ok=True)
+        (tmp_path / name).write_bytes(data)
+    return tmp_path
+
+
+@pytest.mark.concurrent_reader
+@pytest.mark.parametrize("concurrent", [False, True])
+@pytest.mark.parametrize("kind", [*_KINDS, "folder"])
+def test_a_call_that_overlaps_a_one_step_read_is_refused_without_the_flag(
+    kind: str, concurrent: bool, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The step opens no member stream, and still counts as one while it runs: without
+    the flag, a second read could move the position the first one reads from."""
+    source = _source(kind, tmp_path)
+    during: dict[str, object] = {}
+    with open_archive(source, concurrent_operations=concurrent) as ar:
+        ar.members()
+        real = ar._small_member_data  # type: ignore[attr-defined]
+
+        def open_and_read() -> bytes:
+            with ar.open("a.txt") as stream:
+                return stream.read()
+
+        def paused(member: ArchiveMember) -> bytes | None:
+            monkeypatch.setattr(ar, "_small_member_data", real)
+            during["read"] = _in_thread(lambda: ar.read("last"))
+            during["open"] = _in_thread(open_and_read)
+            during["pass"] = _in_thread(lambda: list(ar.stream_members()))
+            return real(member)
+
+        monkeypatch.setattr(ar, "_small_member_data", paused)
+        assert ar.read("d/b.bin") == _FILES["d/b.bin"]
+        assert set(during) == {"read", "open", "pass"}, "the step did not run"
+        assert _refused(during["pass"])
+        if concurrent:
+            assert during["read"] == _FILES["last"]
+            assert during["open"] == _FILES["a.txt"]
+        else:
+            assert _refused(during["read"]) and _refused(during["open"]), during
+        # The step gave its place back.
+        assert _in_thread(lambda: ar.read("last")) == _FILES["last"]
+        assert _in_thread(open_and_read) == _FILES["a.txt"]
+
+
+@pytest.mark.concurrent_reader
+@pytest.mark.parametrize("kind", [*_KINDS, "folder"])
+def test_a_one_step_read_is_refused_beside_another_threads_stream(
+    kind: str, tmp_path: Path
+) -> None:
+    with open_archive(_source(kind, tmp_path)) as ar:
+        ar.members()
+        with ar.open("d/b.bin") as stream:
+            head = stream.read(10)
+            assert _refused(_in_thread(lambda: ar.read("last")))
+            assert head + stream.read() == _FILES["d/b.bin"]
+        assert _in_thread(lambda: ar.read("last")) == _FILES["last"]
+
+
+@pytest.mark.concurrent_reader
+def test_a_failed_one_step_read_gives_its_place_back(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    with open_archive(io.BytesIO(_archive("tar"))) as ar:
+        ar.members()
+
+        def fails(member: ArchiveMember) -> bytes | None:
+            raise OSError("no")
+
+        with monkeypatch.context() as m:
+            m.setattr(ar, "_small_member_data", fails)
+            assert isinstance(_attempt(lambda: ar.read("last")), tuple)
+        assert ar.read("last") == _FILES["last"]
+        with ar.open("a.txt") as stream:
+            assert stream.read() == _FILES["a.txt"]
+
+
+@pytest.mark.concurrent_reader
+def test_two_threads_reading_a_plain_tar_never_get_wrong_bytes() -> None:
+    """The first read stops between its seek and its read, for the whole of the second
+    thread's call."""
+    sought = threading.Event()
+    done = threading.Event()
+
+    class Pausing(io.BytesIO):
+        first: int | None = None
+
+        def seek(self, offset: int, whence: int = 0, /) -> int:
+            at = super().seek(offset, whence)
+            if threading.get_ident() == self.first and not sought.is_set():
+                sought.set()
+                done.wait(10)
+            return at
+
+    source = Pausing(_archive("tar"))
+    second: list[object] = []
+
+    def other() -> None:
+        sought.wait(10)
+        try:
+            second.append(_attempt(lambda: ar.read("last")))
+        finally:
+            done.set()
+
+    with open_archive(source) as ar:
+        ar.members()
+        source.first = threading.get_ident()
+        thread = threading.Thread(target=other)
+        thread.start()
+        assert ar.read("d/b.bin") == _FILES["d/b.bin"]
+        thread.join(30)
+    assert sought.is_set() and _refused(second[0])
+
+
 @pytest.mark.parametrize("kind", _KINDS)
 def test_a_second_reader_of_a_path_reads_what_the_file_holds(
     kind: str, tmp_path: Path

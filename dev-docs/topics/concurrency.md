@@ -76,7 +76,9 @@ Everything else on this page describes how it works today and may change.
 **Tokens.** Each call takes a token: a pass is the *root*, archivey's own calls under it
 are *children*, and short lookups are *workers*. The scope of a pass covers only
 archivey's own calls and is suspended around every caller function, which is what makes
-a re-entrant call recognisable. A refusal for an overlap runs a garbage collection and
+a re-entrant call recognisable. A `read()` of a small member can take one step with no
+member stream. Its token then counts as an open stream, because the step moves the
+shared handle as a stream does. A refusal for an overlap runs a garbage collection and
 tries once more. One that no collection can clear (a closed reader, a callback) does
 not.
 
