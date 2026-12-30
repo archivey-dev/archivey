@@ -657,7 +657,8 @@ def test_a_cut_layer_gives_every_byte_that_is_there_whole(kind: str) -> None:
             while part := layer.read(30):
                 got += part
         want = plain[:whole]
-        # The last block has the padding, which only its end tells apart.
+        # Longer than ``plain`` when only base64 text after the last block is cut: that
+        # block's padding goes out too.
         assert got[: len(want)] == want
         assert len(got) == whole, cut
         with pytest.raises(TruncatedError):
