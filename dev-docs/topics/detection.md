@@ -567,8 +567,8 @@ three reasons:
   gives `CAPABILITY_UNAVAILABLE` ahead of `BUDGET_EXHAUSTED`, since more budget would
   not help.
 - `BUDGET_EXHAUSTED`: it started or would have started, and the budget cut it short
-  (`header_check` with a `max_prefix_bytes` from 1 to 511, under its one block). The
-  search is incomplete.
+  (`header_check` with a `max_prefix_bytes` from 1 to 4095, under the 4 KiB that the
+  check for a Mac's partition map reads). The search is incomplete.
 
 A content probe whose package is absent, or turned off by `ArchiveyConfig.formats`,
 records nothing: it answers no. Otherwise almost every unrecognized file would carry a

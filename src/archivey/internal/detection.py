@@ -206,10 +206,10 @@ if TYPE_CHECKING:
 # sequential plugin's magic within them, so a plugin cannot make the probe decode more.
 INNER_CONTAINER_PROBE_BYTES = 512
 
-# The window a self-checking header needs: every check today reads one 512-byte block
-# (``ReadBackend.HEADER_CHECKS``). A shorter prefix budget turns the step off, and the
-# receipt says so.
-HEADER_CHECK_BYTES = 512
+# The window the self-checking headers need (``ReadBackend.HEADER_CHECKS``): the largest
+# is ``hint_checks.apple_disk``'s, which reads a partition map in the first 4 KiB. With
+# a shorter prefix budget the checks see less, and the receipt says so.
+HEADER_CHECK_BYTES = 4096
 
 # Upper bound on compressed input the inner-container probe reads from the source when
 # the peeked detection prefix is too short. bzip2 is block-transform (BWT) based: it emits no output

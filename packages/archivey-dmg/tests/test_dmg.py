@@ -23,6 +23,7 @@ import unicodedata
 import uuid
 from collections import Counter
 from collections.abc import Callable
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
@@ -45,6 +46,7 @@ from archivey import (
     open_pipe,
 )
 from archivey.config import DecoderLimits, ListingLimits
+from archivey.detection_cost import BALANCED_BUDGET, TierSkip, TierSkipReason
 from archivey.exceptions import StreamNotSeekableError
 from archivey.format_policy import FormatPolicy
 from archivey.internal.listing_limits import ListingDecodeCount
@@ -481,6 +483,48 @@ def test_a_raw_volume_or_disk_is_detected_and_read(layout: str) -> None:
     for options in ({}, {"format": "dmg"}):
         with _open(disk, **options) as reader:
             assert reader.read("a.txt") == b"hi"
+
+
+def _trailing(image: bytes) -> list[int]:
+    """Where each report of trailing data found its first non-zero byte."""
+    with _open(image) as reader:
+        assert reader.read("a.txt") == b"hi"
+        return [
+            x.context.observed_bytes
+            for x in reader.diagnostics.retained
+            if x.code is DiagnosticCode.ARCHIVE_TRAILING_DATA
+        ]
+
+
+def test_part_of_a_sector_after_a_raw_disk_is_reported() -> None:
+    volume = _hfs_volume()
+    assert _trailing(volume + b"\xff" * 100) == [len(volume)]
+    assert _trailing(volume + bytes(100)) == []
+
+
+def test_whole_sectors_after_a_volume_are_part_of_the_disk() -> None:
+    """As in a UDIF image."""
+    assert _trailing(_hfs_volume() + b"\xff" * d.SECTOR) == []
+
+
+def test_an_image_with_junk_after_its_koly_block_reads_as_a_raw_disk() -> None:
+    """An uncompressed image that starts as its volume does. Its property list has any
+    length, so the file does not end at a whole sector, and that is reported."""
+    image = d.sample_image(layout="none", codec=1)
+    assert len(image) % d.SECTOR
+    with _open(image + b"\xff" * d.SECTOR) as reader:
+        assert reader.info.format_version is None
+        assert "hello.txt" in [m.name for m in reader.members()]
+        assert DiagnosticCode.ARCHIVE_TRAILING_DATA in _codes(reader)
+
+
+def test_a_prefix_too_short_for_a_partition_map_is_recorded() -> None:
+    budget = replace(BALANCED_BUDGET, max_prefix_bytes=1024)
+    config = ArchiveyConfig(detection_budget=budget)
+    with pytest.raises(FormatDetectionError) as caught:
+        detect_format(io.BytesIO(_hfs_volume()), config=config)
+    skip = TierSkip("header_check", TierSkipReason.BUDGET_EXHAUSTED)
+    assert skip in caught.value.unavailable_tiers
 
 
 def test_a_file_that_is_no_disk_still_lacks_a_koly_block() -> None:

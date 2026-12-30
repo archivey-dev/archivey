@@ -73,8 +73,8 @@ _GPT_APPLE = frozenset(
 def apple_disk(prefix: bytes) -> bool:
     """A disk or volume of a Mac with no UDIF trailer, as ``hdiutil`` writes a
     read-write ``.dmg``: an HFS+, HFSX or APFS volume, or a GPT or an Apple partition
-    map that names a partition as one. A disk with other partitions is not claimed,
-    since the package reads none of them.
+    map that names a partition as one. A disk whose map names no HFS+ or APFS partition
+    is not claimed, since the package reads nothing in it.
 
     A check and not signatures, so that it comes last: an uncompressed UDIF image of a
     volume starts as the volume does and is known by its trailer, and a disc for both

@@ -287,7 +287,11 @@ _CRC_POLY = 0xEDB88320
 
 def starts_a_disk(source: ReaderSource) -> bool:
     """Whether ``source`` starts as a disk with a partition map, or as an HFS+, HFSX or
-    APFS volume, does. For a file with no ``koly`` block."""
+    APFS volume, does. For a file with no ``koly`` block.
+
+    Looser than archivey's ``hint_checks.apple_disk`` on purpose: ``format=`` or a
+    decrypted image is already the caller's claim, and the partition layer then names
+    what it finds."""
     head = source.read_at(0, 1028)
     return (
         head[1024:1028] in (b"H+\0\4", b"HX\0\5")
@@ -503,9 +507,15 @@ class UdifImage:
 
     def _open_raw_disk(self, size: int) -> None:
         """Serve the file as the disk: one raw run over its whole sectors, in a table
-        with no checksum, since nothing stores one."""
+        with no checksum, since nothing stores one.
+
+        A last part of a sector is no part of the disk, and is reported unless it is
+        zeros. Whole sectors past the volume or the map's end are disk, as they are in
+        a UDIF image, and are not reported."""
         self.sector_count = min(size // SECTOR, _MAX_SECTORS)
         self.disk_size = self.sector_count * SECTOR
+        if self.disk_size < size:
+            self._report_gap(self.disk_size, size)
         self._kind.append(RAW)
         self._start.append(0)
         self._count.append(self.sector_count)
@@ -603,11 +613,16 @@ class UdifImage:
         )
         if found is None:
             return
+        what = (
+            "Raw disk image holds {} bytes at offset {} after its last whole sector"
+            if self.koly is None
+            else "UDIF image holds {} bytes at offset {} that no structure its koly "
+            "block declares covers"
+        ).format(end - start, start)
         self._context.report(
             DiagnosticCode.ARCHIVE_TRAILING_DATA,
             (
-                f"UDIF image holds {end - start} bytes at offset {start} that no "
-                f"structure its koly block declares covers, with a non-zero byte at "
+                f"{what}, with a non-zero byte at "
                 f"offset {found}. The listing does not account for them."
             ),
             ArchiveEofContext(
