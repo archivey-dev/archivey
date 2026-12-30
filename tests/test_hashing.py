@@ -25,6 +25,7 @@ from archivey.exceptions import (
     UnsupportedFeatureError,
 )
 from archivey.hashing import git_tree_hash
+from tests.conftest import run_7z
 
 requires_git = pytest.mark.skipif(shutil.which("git") is None, reason="needs git")
 
@@ -155,12 +156,7 @@ def test_a_folder_and_a_7z_of_it(git: _Git, tmp_path: Path) -> None:
     if shutil.which("7z") is None:
         pytest.skip("the 7z half needs 7z")
     packed = tmp_path / "packed.7z"
-    subprocess.run(
-        ["7z", "a", "-snl", str(packed), ".", "-x!.git"],
-        cwd=git.folder,
-        check=True,
-        capture_output=True,
-    )
+    run_7z(["a", "-snl", str(packed), ".", "-x!.git"], cwd=git.folder, check=True)
     assert _hash(packed) == tree
 
 
