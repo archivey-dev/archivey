@@ -59,6 +59,7 @@ from archivey.internal.callback_scope import own_refusal
 from archivey.internal.diagnostic_contexts import (
     RegionSkippedContext,
     SalvageScanContext,
+    SalvageUnavailableContext,
 )
 from archivey.internal.diagnostics_collector import collector_from_config
 from archivey.internal.salvage import WINDOW_SIZE, SalvageState
@@ -744,25 +745,7 @@ def test_the_reader_knows_its_start_may_be_lost(tmp_path: Path) -> None:
         assert not reader._salvage_mode.lost_start  # type: ignore[attr-defined]
 
 
-# ---------------------------------------------------------------------------
-# A forward-only walk (a nested reader's) finds what a seekable one finds
-# ---------------------------------------------------------------------------
-
-
-class _Forward(io.RawIOBase):
-    def __init__(self, data: bytes) -> None:
-        self._data = io.BytesIO(data)
-
-    def readable(self) -> bool:
-        return True
-
-    def readinto(self, buffer: bytearray | memoryview) -> int:  # type: ignore[override]
-        data = self._data.read(min(len(buffer), 3001))
-        memoryview(buffer).cast("B")[: len(data)] = data
-        return len(data)
-
-
-def _walk(data: bytes, *, seekable: bool) -> list[tuple[str, int, bool]]:
+def _walk(data: bytes) -> list[tuple[str, int, bool]]:
     """A salvage walk straight over the walker: each member's name, header offset
     and whether a search found it."""
     collector = collector_from_config(ArchiveyConfig())
@@ -774,8 +757,7 @@ def _walk(data: bytes, *, seekable: bool) -> list[tuple[str, int, bool]]:
         archive_name=None,
         format_name="TAR",
     )
-    stream = io.BytesIO(data) if seekable else io.BufferedReader(_Forward(data))
-    walker = TarWalker(stream, seekable=seekable)  # type: ignore[arg-type]
+    walker = TarWalker(io.BytesIO(data), seekable=True)
     out: list[tuple[str, int, bool]] = []
     found = False
     entry: TarEntry | TarEnd = walker.next_entry()
@@ -801,17 +783,6 @@ def _walk(data: bytes, *, seekable: bool) -> list[tuple[str, int, bool]]:
         found = True
         entry = walker.next_entry()
     return out
-
-
-@pytest.mark.parametrize(("name", "data", "tar"), _CORPUS, ids=[c[0] for c in _CORPUS])
-def test_a_forward_only_walk_finds_what_a_seekable_one_finds(
-    name: str, data: bytes, tar: _Tar
-) -> None:
-    try:
-        seekable = _walk(data, seekable=True)
-    except ArchiveyError:
-        pytest.skip("the walk ends in an error before any search")
-    assert _walk(data, seekable=False) == seekable
 
 
 def _as_deb(data_tar: bytes) -> bytes:
@@ -1020,6 +991,16 @@ def _flags(listing: _Listing) -> dict[str, tuple[int, bool]]:
     return {n: (c.offset, c.confirmed) for n, c in listing.found().items()}
 
 
+def _unavailable(listing: _Listing) -> dict[str, str]:
+    """Why salvage does not run, by the format of the reader that says so."""
+    contexts = [d.context for d in listing.of(DiagnosticCode.SALVAGE_UNAVAILABLE)]
+    reasons = {
+        c.format: c.reason for c in contexts if isinstance(c, SalvageUnavailableContext)
+    }
+    assert len(reasons) == len(contexts)
+    return reasons
+
+
 def _reached_liar(claimed: int) -> bytes:
     """A damaged block, then ``m0``, which the search finds and the next header
     confirms, then ``liar``, which the walk reaches and which claims ``claimed``
@@ -1148,30 +1129,33 @@ def test_a_gzip_tar_lists_what_the_same_tar_lists(data: bytes) -> None:
 
 
 @requires("archivey_package_formats")
-def test_a_forward_only_tar_inside_another_archive_stays_on_the_hold() -> None:
-    """A TAR read forward-only inside another archive (a makeself payload, ``_list_forward``)
-    keeps the rule of the 4 MiB hold: a found member bigger than
-    the hold is listed unconfirmed with its size trusted, its data reads whole, and
-    the tar stored in it is not listed. A forward-only walk cannot see the block
-    after the data, so this fallback stays for it."""
-    data = _tar_inside_a_big_member()
-    direct = _list(data, salvage=True)
-    nested = _list_forward(_as_makeself(data))
-    assert nested.members == direct.members
-    flags = _flags(direct)
-    flags["big.bin"] = (flags["big.bin"][0], False)
-    assert _flags(nested) == flags
-    assert "size is trusted" in next(
-        d.message
-        for d in nested.of(DiagnosticCode.MEMBER_FOUND_BY_SCAN)
-        if isinstance(d.context, SalvageScanContext)
-        and d.context.member_name == "big.bin"
+@pytest.mark.parametrize("damage", ["big-member", "liar"])
+def test_a_forward_only_tar_inside_another_archive_is_not_salvaged(damage: str) -> None:
+    """A TAR whose bytes the reader around it can only hand out forward
+    (:func:`_list_forward`) lists as it does without salvage, with a
+    ``SALVAGE_UNAVAILABLE`` that says why, and still ends in the damage error. With
+    random access the same makeself payload lists what the TAR alone lists."""
+    data = (
+        _tar_inside_a_big_member()
+        if damage == "big-member"
+        else _headers_after_a_liar()
     )
-    # Without that, the payload is read with random access, as the tar alone is.
+    direct = _list(data, salvage=True)
+    forward = _list_forward(_as_makeself(data))
+    default = _list(data)
+    assert len(default.members) < len(direct.members)
+    assert forward.members == default.members
+    assert isinstance(forward.error, CorruptionError)
+    assert not forward.found()
+    assert _unavailable(forward) == {
+        "MAKESELF": "no_salvage_search",
+        "TAR_GZ": "forward_only_reader",
+    }
     for makeself in (_as_makeself(data), _as_plain_makeself(gzip.compress(data))):
         seekable = _list(makeself, salvage=True)
         assert seekable.members == direct.members
         assert _flags(seekable) == _flags(direct)
+        assert _unavailable(seekable) == {"MAKESELF": "no_salvage_search"}
 
 
 @requires("archivey_package_formats")
@@ -1193,39 +1177,6 @@ def test_a_deb_extracts_a_member_bigger_than_the_hold(tmp_path: Path) -> None:
     }
     assert written.pop("DEBIAN/control")
     assert written == {name: content for name, _, content in direct.members}
-
-
-@requires("archivey_package_formats")
-def test_a_forward_only_walk_searches_back_inside_a_size_that_lies() -> None:
-    """A trusted size that lies by more than the hold, on a forward-only walk (a
-    makeself payload, ``_list_forward``): the block where it ends is no header, so the
-    search goes back inside the last 4 MiB the walk's window kept, from where the read
-    ended. ``late``, whose header is in that span, and the members after it are listed;
-    ``early``, before the span, is lost. The plain tar, a deb on a file, a
-    gzip tar and a makeself payload read with random access list every member."""
-    data = _headers_after_a_liar()
-    direct = _list(data, salvage=True)
-    assert direct.names == [
-        "a",
-        "liar",
-        "early",
-        "mid",
-        "late",
-        *(f"tail{i}" for i in range(5)),
-    ]
-    nested = _list_forward(_as_makeself(data))
-    names = nested.names
-    assert names[:2] == ["a", "liar"]
-    assert "early" not in names
-    assert names[-6:] == ["late", *(f"tail{i}" for i in range(5))]
-    found = nested.found()
-    assert found["liar"].confirmed is False
-    assert found["late"].offset == direct.found()["late"].offset
-    assert isinstance(nested.error, CorruptionError)
-    assert _list(_as_deb(data), salvage=True).names[1:] == direct.names
-    assert _list(gzip.compress(data), salvage=True).names == direct.names
-    for makeself in (_as_makeself(data), _as_plain_makeself(gzip.compress(data))):
-        assert _list(makeself, salvage=True).names == direct.names
 
 
 def _big_after_damage() -> bytes:
@@ -1427,13 +1378,13 @@ def test_dense_headers_cost_the_decoded_length_on_a_gzip_tar() -> None:
     assert isinstance(report.error, CorruptionError)
 
 
-def test_dense_headers_copy_little_on_a_forward_only_walk(
+def test_dense_headers_copy_little_through_the_window(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """A forward-only walk: each look ahead used to copy the whole span from
-    where the walk stands, and each replay copied the held bytes again. The bytes
-    the walk's window hands out are now the tar once, plus per found member one
-    search window and a few blocks.
+    """A walk over a stream of unknown length, which reads through ``_Window``: each
+    look ahead used to copy the whole span from where the walk stands, and each replay
+    copied the held bytes again. The bytes the walk's window hands out are now the tar
+    once, plus per found member one search window and a few blocks.
 
     Fails when ``TarWalker._peek`` copies from the walk's position:
     ``self._window().peek(self._stream_pos, pos + count - self._stream_pos)``
@@ -1457,7 +1408,7 @@ def test_dense_headers_copy_little_on_a_forward_only_walk(
     monkeypatch.setattr(tar_parser._Window, "read", counted_read)
     count = 100
     data = _dense(count)
-    assert len(_walk(data, seekable=False)) == count + 1
+    assert len(_walk(data)) == count + 1
     assert copied <= len(data) + count * (WINDOW_SIZE + 16 * BLOCKSIZE)
 
 
@@ -1470,8 +1421,7 @@ def test_dense_headers_cost_little_through_a_deb(
     out at most the tar, one search window and the hold-bounded data per member,
     and draws each byte of it once from ``max_decoded_bytes``. Before, the drain
     drew every found member's whole claimed size, and the decode limit stopped a
-    6.4 MB data.tar (fails with ``_member_draws`` returning ``not
-    self._compressed``)."""
+    6.4 MB data.tar."""
     copied = 0
     peek, read = tar_parser._Window.peek, tar_parser._Window.read
 
@@ -1659,8 +1609,8 @@ def test_a_gzip_tar_with_many_big_found_members_decodes_twice_at_most(
 def test_a_lying_size_still_lists_the_members_after_it(claimed: int, wrap: str) -> None:
     """A found header that claims more than the archive holds (3 MiB, inside the
     hold, or 8 MiB, past it and past the end): every member after it is listed,
-    on a codec stream, in a deb's data.tar (plain or gzip) on a file, and on a
-    forward-only walk (a makeself payload, ``_list_forward``)."""
+    on a codec stream, in a deb's data.tar (plain or gzip) and in a makeself
+    payload."""
     data = _lying_size(claimed)
     raw = {
         "gzip": lambda: gzip.compress(data),
@@ -1668,7 +1618,7 @@ def test_a_lying_size_still_lists_the_members_after_it(claimed: int, wrap: str) 
         "deb-gzip": lambda: _as_deb_gz(data),
         "makeself": lambda: _as_makeself(data),
     }[wrap]()
-    listing = _list(raw, salvage=True) if wrap != "makeself" else _list_forward(raw)
+    listing = _list(raw, salvage=True)
     names = [n for n in listing.names if n != "DEBIAN/control"]
     assert names == ["a", "liar", *(f"m{i}" for i in range(20))]
     assert listing.found()["liar"].confirmed is False
@@ -1697,8 +1647,7 @@ def test_a_reached_size_past_the_end_lists_the_members_after_it(
     nothing confirms, and lists the members after it. Before, the plain tar raised
     a bare ``AssertionError`` (a search from past the end), the gzip tar raised
     ``ResourceLimitError`` (the walk seeked the codec past its end, which counted
-    as decoded), and the deb and the makeself payload
-    (read forward-only here) lost ``t0``..``t2``."""
+    as decoded), and the deb and the makeself payload lost ``t0``..``t2``."""
     data = _reached_liar(claimed)
     raw = {
         "plain": lambda: data,
@@ -1707,7 +1656,7 @@ def test_a_reached_size_past_the_end_lists_the_members_after_it(
         "deb-gzip": lambda: _as_deb_gz(data),
         "makeself": lambda: _as_makeself(data),
     }[wrap]()
-    listing = _list(raw, salvage=True) if wrap != "makeself" else _list_forward(raw)
+    listing = _list(raw, salvage=True)
     names = [n for n in listing.names if n != "DEBIAN/control"]
     assert names == ["a", "m0", "liar", "t0", "t1", "t2"]
     assert listing.found()["liar"].confirmed is False
@@ -3593,14 +3542,13 @@ def test_held_text_weighs_what_its_member_keeps(raw: bytes) -> None:
 @pytest.mark.parametrize(
     "typeflag", [tarfile.XHDTYPE, tarfile.XGLTYPE, tarfile.GNUTYPE_LONGNAME]
 )
-def test_a_trusted_found_member_after_extended_headers_is_listed_once_in_a_deb(
+def test_a_lying_found_member_after_extended_headers_is_listed_once_in_a_deb(
     typeflag: bytes,
 ) -> None:
-    # A forward-only walk (a deb's data.tar) trusts m.txt's lying size; when
-    # nothing confirms it, the search goes back from after m.txt's own header,
+    # Nothing confirms m.txt's lying size: the search goes on from after its own header,
     # not from inside its chain, as the plain .tar's search does.
     # A g header counts for later members only once its member is confirmed: a
-    # trusted member nothing confirms leaves real.txt and real2.txt their names.
+    # member nothing confirms leaves real.txt and real2.txt their names.
     record = (
         b"longname.txt\0"
         if typeflag == tarfile.GNUTYPE_LONGNAME
@@ -3670,7 +3618,7 @@ def test_a_found_global_header_before_an_unconfirmed_member_renames_nothing_afte
 # ---------------------------------------------------------------------------
 
 # The paths a salvage walk runs on: a seekable walk over a file, a walk over a codec
-# stream (through a window), the forward-only walk of a deb's data.tar, and a
+# stream (through a window), a view of a deb's data.tar, and a
 # stream_members() pass.
 _PATHS = ["plain", "gzip", "deb", "stream_members"]
 
@@ -3752,17 +3700,16 @@ def test_salvage_finds_a_v7_member_past_a_lost_start(path: str, lost: int) -> No
 
 @requires_for("archivey_package_formats", "deb")
 @pytest.mark.parametrize("path", _PATHS)
-@pytest.mark.parametrize("claim", ["no-member", "unconfirmed", "trusted"])
+@pytest.mark.parametrize("claim", ["no-member", "unconfirmed", "past-the-hold"])
 def test_a_found_global_header_nothing_confirms_renames_nothing_after(
     claim: str, path: str
 ) -> None:
     # A found g header, then a chain that makes no member, a member nothing
-    # confirms, or a member whose size lies past the hold (trusted on a
-    # forward-only walk, then not confirmed). On every walk the members after it
-    # keep their own names.
+    # confirms, or a member whose size lies past the hold. On every walk the members
+    # after it keep their own names.
     record = b"21 path=hijacked.txt\n"
     info = tarfile.TarInfo("m.txt")
-    info.size = 8 << 20 if claim == "trusted" else 0
+    info.size = 8 << 20 if claim == "past-the-hold" else 0
     member = b"" if claim == "no-member" else info.tobuf(tarfile.USTAR_FORMAT)
     data = (
         _member("before.txt", b"before")
@@ -3782,13 +3729,12 @@ def test_a_found_global_header_nothing_confirms_renames_nothing_after(
 @requires_for("archivey_package_formats", "deb")
 @pytest.mark.parametrize("path", _PATHS)
 @pytest.mark.parametrize("after", ["v7", "ustar", "junk"])
-def test_a_trusted_member_is_confirmed_only_by_a_header_that_passes_the_checks(
+def test_a_member_past_the_hold_is_confirmed_only_by_a_header_that_passes_the_checks(
     path: str, after: str
 ) -> None:
-    # big.bin is larger than the hold, so a forward-only walk trusts its size. A v7
-    # or ustar header after its data confirms it on every walk. A block that is
-    # neither confirms nothing, so the search goes back inside big.bin's data and
-    # finds after.txt, as a seekable walk does.
+    # big.bin is larger than the hold. A v7 or ustar header after its data confirms it
+    # on every walk. A block that is neither confirms nothing, so the search goes back
+    # inside big.bin's data and finds after.txt, as a seekable walk does.
     big = random.Random(3).randbytes(5 << 20)
     next_member = {
         "v7": _v7_member("next.txt", b"v"),
