@@ -141,6 +141,9 @@ operation slower, and the comparison against the previous tag is how that shows.
   ```bash
   # Example: previous tag v0.2.0
   git worktree add /tmp/archivey-prev v0.2.0
+  # If benchmarks/fixtures.py changed since that tag, both sides must read the new
+  # archives; the drift check below does not notice different ones:
+  #   cp benchmarks/*.py /tmp/archivey-prev/benchmarks/
   ( cd /tmp/archivey-prev && uv sync --group dev --extra all && \
     uv run --no-sync python -m benchmarks.harness \
       --mode full --scale realistic --warmup \
