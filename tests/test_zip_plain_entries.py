@@ -32,7 +32,7 @@ from archivey.internal.nesting import NestDraws
 
 
 def _without(m: pytest.MonkeyPatch) -> None:
-    m.setattr(zip_reader, "_plain_member", lambda entry, index: None)
+    m.setattr(zip_reader, "_plain_member", lambda *args: None)
 
 
 def _fields(member: ArchiveMember) -> dict[str, object]:
@@ -118,6 +118,10 @@ _ODD: dict[str, tuple[str, Change]] = {
         _set(extra=_ZIP_COMMAND[:4] + b"\x09" + _ZIP_COMMAND[5:]),
     ),
     "owner version": ("a", _set(extra=_ZIP_COMMAND[:13] + b"\x02" + _ZIP_COMMAND[14:])),
+    "owner like a zip64 field": (
+        "a",
+        _set(extra=_ZIP_COMMAND[:15] + b"\x01\0\x04\0" + _ZIP_COMMAND[19:]),
+    ),
     "other extra": ("a", _set(extra=b"\x34\x12\x04\0abcd")),
     "short extra": ("a", _set(extra=b"UT\x05")),
     "folder": ("dir/", _set(compress_type=zipfile.ZIP_STORED)),
@@ -188,24 +192,31 @@ def test_an_entry_lists_the_same(what: str, monkeypatch: pytest.MonkeyPatch) -> 
 
 
 @pytest.mark.parametrize(
-    ("what", "is_plain"),
-    [("plain", True), ("folder", True), ("zip command", True), ("comment", False)],
+    ("what", "expected"),
+    [
+        ("plain", [True]),
+        ("folder", [True]),
+        ("zip command", [True]),
+        ("bzip2", [False]),
+        # The walk does not ask about an entry with a comment.
+        ("comment", []),
+    ],
 )
 def test_which_entries_take_the_short_path(
-    what: str, is_plain: bool, monkeypatch: pytest.MonkeyPatch
+    what: str, expected: list[bool], monkeypatch: pytest.MonkeyPatch
 ) -> None:
     built: list[bool] = []
     real = zip_reader._plain_member
 
-    def spy(entry: object, index: int) -> ArchiveMember | None:
-        member = real(entry, index)  # type: ignore[arg-type]
+    def spy(*args: Any) -> ArchiveMember | None:
+        member = real(*args)
         built.append(member is not None)
         return member
 
     monkeypatch.setattr(zip_reader, "_plain_member", spy)
     with open_archive(io.BytesIO(_archive(_ODD[what]))) as ar:
         ar.members()
-    assert built == [is_plain]
+    assert built == expected
 
 
 def test_flipped_bits_in_the_directory_list_the_same(
@@ -295,38 +306,149 @@ def test_a_listing_limit_stops_at_the_same_member(
         assert fast == _outcome(data, config)
 
 
+@pytest.mark.parametrize("counted", [False, True], ids=["list", "count, then list"])
 def test_a_listing_started_over_gives_the_same_objects(
-    monkeypatch: pytest.MonkeyPatch,
+    counted: bool, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """An interrupt inside a run, and between two."""
+    """An interrupt while the directory is read, and between two runs."""
     data = _archive(*[(f"f{i}", _set()) for i in range(600)])
-    real = zip_reader._plain_member
-    built: list[ArchiveMember] = []
-    for stop_at in (100, 256, 400):
-        built.clear()
+    real_build = zip_reader._plain_member
+    real_register = BaseArchiveReader._register_run
+    for stop_at in (0, 100, 599):
 
-        def stopping(entry: object, index: int, stop_at: int = stop_at) -> object:
-            if len(built) == stop_at:
+        def building(*args: Any, stop_at: int = stop_at) -> object:
+            if args[3] == stop_at:
                 raise KeyboardInterrupt
-            member = real(entry, index)  # type: ignore[arg-type]
-            assert member is not None
-            built.append(member)
-            return member
+            return real_build(*args)
 
         with open_archive(io.BytesIO(data)) as ar:
             with monkeypatch.context() as m:
-                m.setattr(zip_reader, "_plain_member", stopping)
+                m.setattr(zip_reader, "_plain_member", building)
+                with pytest.raises(KeyboardInterrupt):
+                    _ = ar.info.member_count if counted else ar.members()
+            assert ar.info.member_count == 600
+            assert [m._member_id for m in ar.members()] == list(range(600))
+    for runs_before in (0, 1, 2):
+        listed: list[ArchiveMember] = []
+
+        def registering(
+            self: BaseArchiveReader,
+            position: int,
+            run: list[ArchiveMember],
+            stop_at: int = runs_before * 256,
+            listed: list[ArchiveMember] = listed,
+        ) -> bool:
+            if position == stop_at:
+                raise KeyboardInterrupt
+            listed += run
+            return real_register(self, position, run)
+
+        with open_archive(io.BytesIO(data)) as ar:
+            if counted:
+                assert ar.info.member_count == 600
+            with monkeypatch.context() as m:
+                m.setattr(BaseArchiveReader, "_register_run", registering)
                 with pytest.raises(KeyboardInterrupt):
                     ar.members()
             members = ar.members()
             assert [m._member_id for m in members] == list(range(600))
-            whole_runs = stop_at // 256 * 256
-            assert all(
-                a is b
-                for a, b in zip(members[:whole_runs], built[:whole_runs], strict=True)
-            )
+            assert len(listed) == runs_before * 256
+            assert all(a is b for a, b in zip(members, listed, strict=False))
             assert ar.members() == members
             assert not ar.diagnostics.counts
+
+
+def _walks(m: pytest.MonkeyPatch) -> list[object]:
+    """One item per walk over a directory."""
+    walks: list[object] = []
+    real = zip_reader.ZipReader._directory_walk
+
+    def spy(self: zip_reader.ZipReader, **kwargs: Any) -> object:
+        walks.append(self)
+        return real(self, **kwargs)
+
+    m.setattr(zip_reader.ZipReader, "_directory_walk", spy)
+    return walks
+
+
+@pytest.mark.filterwarnings("ignore:Duplicate name")
+@pytest.mark.parametrize("what", _ODD)
+def test_a_listing_after_the_count_is_the_same(what: str) -> None:
+    data = _archive(("p", _set()), _ODD[what], ("q", _set()))
+    for config in (None, ArchiveyConfig(diagnostic_policy=DiagnosticPolicy.STRICT)):
+        seen: list[object] = []
+        for counted in (False, True):
+            with open_archive(io.BytesIO(data), config=config) as ar:
+                if counted:
+                    assert ar.info.member_count == 3
+                try:
+                    report = ar.members_report()
+                except Exception as exc:  # noqa: BLE001 - compared
+                    seen.append((type(exc).__name__, str(exc)))
+                    continue
+                seen.append(
+                    (
+                        [_fields(m) for m in report.members],
+                        str(report.error),
+                        ar.diagnostics.counts,
+                    )
+                )
+        assert seen[0] == seen[1]
+
+
+@pytest.mark.parametrize("kept", [True, False])
+def test_the_directory_is_read_once_unless_it_is_large(
+    kept: bool, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    data = _archive(*[(f"f{i}", _set()) for i in range(20)])
+    monkeypatch.setattr(zip_reader, "_MAX_KEPT_RECORDS", 20 if kept else 19)
+    walks = _walks(monkeypatch)
+    with open_archive(io.BytesIO(data)) as ar:
+        assert ar.info.member_count == 20
+        assert len(walks) == 1
+        assert [m.name for m in ar.members()] == [f"f{i}" for i in range(20)]
+        assert len(walks) == (1 if kept else 2)
+        assert ar.read("f19") == b"some data"
+
+
+@pytest.mark.parametrize("limit", ["members", "metadata"])
+def test_a_limit_is_raised_after_the_count(limit: str) -> None:
+    data = bytearray(_archive(*[(f"f{i:03}", _set()) for i in range(20)]))
+    # A declared count over the limit is refused at open.
+    struct.pack_into("<2H", data, data.index(b"PK\x05\x06") + 8, 5, 5)
+    limits = (
+        ListingLimits(max_members=10)
+        if limit == "members"
+        else ListingLimits(max_metadata_bytes=60)
+    )
+    seen = []
+    for counted in (False, True):
+        with open_archive(
+            io.BytesIO(data), config=ArchiveyConfig(listing_limits=limits)
+        ) as ar:
+            if counted:
+                assert ar.info.member_count is None
+            with pytest.raises(ResourceLimitError) as caught:
+                ar.members()
+            seen.append(str(caught.value))
+    assert seen[0] == seen[1]
+
+
+def test_a_directory_out_of_order_lists_plain_members_the_same(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    data = _archive(*[(f"f{i}", _set()) for i in range(5)])
+    start, end = data.index(b"PK\x01\x02"), data.index(b"PK\x05\x06")
+    size = (end - start) // 5
+    records = [data[start + i * size : start + (i + 1) * size] for i in range(5)]
+    for order in ([4, 3, 2, 1, 0], [0, 2, 1, 4, 3]):
+        moved = data[:start] + b"".join(records[i] for i in order) + data[end:]
+        fast = _outcome(moved)
+        names = [m["name"] for m in fast if isinstance(m, dict)]
+        assert names == [f"f{i}" for i in range(5)] * 2
+        with monkeypatch.context() as m:
+            _without(m)
+            assert fast == _outcome(moved)
 
 
 def test_an_interrupt_while_a_run_is_registered_loses_nothing(
