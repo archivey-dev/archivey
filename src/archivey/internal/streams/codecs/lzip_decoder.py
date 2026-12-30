@@ -376,6 +376,7 @@ class _LzipState:
         # The members decoded on threads (``lzip_ahead``), and the output of the one
         # taken that was not given out yet.
         self._ahead = ahead
+        self._jobs = None if ahead is None else ahead.jobs
         self._ready = memoryview(b"")
         self._limits = limits
         self._read_bound = read_bound
@@ -546,6 +547,8 @@ class _LzipState:
                 if self._ahead is not None and self._take_member():
                     self._state = self._TAKEN
                     continue
+                if self._jobs is not None:
+                    self._jobs.decoder_takes(dictionary)
                 self._start_member(dictionary)
                 del self._buf[:HEADER_SIZE]
                 self._state = self._IN_MEMBER
@@ -572,6 +575,8 @@ class _LzipState:
                     self._buf[0:0] = self._dec.unused_data
                     release_decoder(self._dec)
                     self._dec = None
+                    if self._jobs is not None:
+                        self._jobs.decoder_takes(0)
                     self._state = self._NEED_TRAILER
                 elif not self._dec.needs_input:
                     if not plain and not chunk:

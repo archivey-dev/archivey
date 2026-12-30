@@ -138,10 +138,12 @@ every seek point, checksum, warning and error is the ordinary decoder's.
    their input: the one a thread decodes, what the stream read and has not fed yet, and
    what the finder and the ordinary decoder keep of it. The one exception is the first
    of them, for bzip2: the reader needs it next, and it may pass the bound by what one
-   block decodes to, up to `max_decoder_memory`. The dictionaries of all decoders, taken
-   as one size each, stay within `max_decoder_memory` together with that. A block that
-   does not fit is left to the ordinary decoder. This bound is apart from the one for
-   members decoded ahead (§2).
+   block decodes to, up to `max_decoder_memory`. The dictionaries of all decoders stay
+   within `max_decoder_memory` together with that. The ordinary decoder tells
+   `BlockJobs` how large its own is before it makes one (`decoder_takes`). If that does
+   not fit beside the ones at work, it drops the last of their blocks and waits for the
+   threads to leave them. A block that does not fit is left to the ordinary decoder.
+   This bound is apart from the one for members decoded ahead (§2).
 5. Closing the stream never waits for a thread. A thread ends when no block waits, so a
    stream dropped without a close leaves none behind.
 

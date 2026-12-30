@@ -11,6 +11,8 @@ import io
 import lzma
 import random
 import struct
+import threading
+import time
 import tracemalloc
 import zlib
 from collections.abc import Callable
@@ -20,9 +22,14 @@ import pytest
 
 from archivey.config import DecoderLimits, FormatPolicy
 from archivey.internal.streams.block_ahead import BlockJobs
-from archivey.internal.streams.codecs import lzip_ahead, xz_ahead
+from archivey.internal.streams.codecs import (
+    lzip_ahead,
+    lzip_decoder,
+    xz_ahead,
+    xz_decoder,
+)
 from archivey.types import CompressionAlgorithm
-from tests.streams_util import make_multi_member_lzip
+from tests.streams_util import make_lzip_member, make_multi_member_lzip
 from tests.test_block_ahead import _Fails, _open, _outcome, taken
 
 # ``taken`` is a fixture.
@@ -390,9 +397,9 @@ def test_large_dictionaries_together_stay_within_the_limit(
     peak = 0
     fits = BlockJobs._memory_fits
 
-    def watch(self: BlockJobs, memory: int, others: int) -> bool:
+    def watch(self: BlockJobs, memory: int, others: int, own: int) -> bool:
         nonlocal peak
-        allowed = fits(self, memory, others)
+        allowed = fits(self, memory, others, own)
         if allowed:
             peak = max(peak, others + memory)
         return allowed
@@ -421,6 +428,91 @@ def test_a_block_too_large_to_hold_twice_is_decoded_without_threads(
     limits = DecoderLimits(max_decoder_memory=5 << 20)
     assert _outcome(blob, 3, decoder_limits=limits)[:2] == (data, None)
     assert taken == []
+
+
+@pytest.mark.parametrize("kind", ["lzip", "xz"])
+def test_the_ordinary_decoders_dictionary_leaves_less_for_the_threads(
+    kind: str, taken: list[bool], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Two of the blocks have a dictionary that takes nearly all of the limit. While the
+    ordinary decoder has one, no thread may hold even a small one."""
+    cap = 17 << 20
+    blob = _with_large_dictionaries(kind, (0, 5))
+    lock = threading.Lock()
+    threads = 0
+    own: Callable[[], int | None] = int
+    over = []
+
+    def check(more: int) -> None:
+        nonlocal threads
+        with lock:
+            threads += more
+            held = own() or 0
+            if threads and cap // 2 + threads + held > cap:
+                over.append((threads, held))
+
+    add = BlockJobs.add
+
+    def counted(
+        self: BlockJobs, key: Any, end: int, packed: int, decode: Any, **kw: Any
+    ) -> None:
+        def work(reserve: Any) -> Any:
+            check(kw["memory"])
+            try:
+                time.sleep(0.002)
+                return decode(reserve)
+            finally:
+                check(-kw["memory"])
+
+        add(self, key, end, packed, work, **kw)
+
+    monkeypatch.setattr(BlockJobs, "add", counted)
+    if kind == "lzip":
+        start = lzip_decoder._LzipState._start_member
+
+        def start_member(self: Any, dictionary: int) -> None:
+            nonlocal own
+            start(self, dictionary)
+            own = lambda: 0 if self._dec is None else dictionary  # noqa: E731
+            check(0)
+
+        monkeypatch.setattr(lzip_decoder._LzipState, "_start_member", start_member)
+    else:
+        at_boundary = xz_ahead.XzBlocksDecompressor._at_boundary
+
+        def boundary(self: Any) -> bool:
+            nonlocal own
+            header = bytes(self._held[: (self._held[0] + 1) * 4 if self._held else 0])
+            ready = at_boundary(self)
+            if ready and self._boundary is None and header[0]:
+                dictionary = xz_decoder._block_dictionary(header)
+                assert dictionary
+                own = lambda: 0 if self._inner is None else dictionary  # noqa: E731
+                check(0)
+            return ready
+
+        monkeypatch.setattr(xz_ahead.XzBlocksDecompressor, "_at_boundary", boundary)
+    limits = DecoderLimits(max_decoder_memory=cap)
+    assert _outcome(blob, 4, 10_000, decoder_limits=limits)[:2] == (DATA, None)
+    assert over == []
+    # The threads are of use again once the large one is gone.
+    assert True in taken
+
+
+def _with_large_dictionaries(kind: str, which: tuple[int, ...]) -> bytes:
+    """Blocks with a 1 MiB dictionary, but 16 MiB for ``which``."""
+    if kind == "lzip":
+        return b"".join(
+            make_lzip_member(part, 24 if n in which else 20)
+            for n, part in enumerate(_parts(90_000))
+        )
+    blob, starts = xz_stream(DATA, block=90_000)
+    out = bytearray(blob)
+    for at, _ in (starts[n] for n in which):
+        end = at + out[at] * 4  # of the header without its CRC
+        out[out.index(b"\x21\x01", at, end) + 2] = 24
+        out[end : end + 4] = struct.pack("<I", zlib.crc32(out[at:end]))
+    return bytes(out)
 
 
 @pytest.mark.parametrize("ratio", [1, 3])

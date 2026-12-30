@@ -2235,6 +2235,8 @@ class DecompressorStream(ReadOnlyIOStream):
         """The decoder was replaced by one that starts at output offset ``start``."""
         if self._ahead is not None:
             self._ahead.reset()
+            # The one before is gone, and the new one says what it takes when it does.
+            self._ahead.finder.jobs.decoder_takes(None)
             self._ahead_from = start + START_AFTER
 
     def _read_decompressed_chunk(self, max_length: int = -1) -> bytes:

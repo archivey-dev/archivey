@@ -280,6 +280,7 @@ class XzBlocksDecompressor:
                 self._next_input() if inner.needs_input else b"", max_length
             )
             if inner.eof:
+                self._finder.jobs.decoder_takes(0)
                 self.eof = True
                 self.unused_data = inner.unused_data + bytes(self._held)
             if out or self.eof or self.needs_input:
@@ -292,6 +293,7 @@ class XzBlocksDecompressor:
             # comes: input held back here is input the walk that names a damaged block
             # (``_XzState._fail_in_stream``) has gone past when it fails.
             piece = bytes(self._held)
+            self._finder.jobs.decoder_takes(None)  # it meets blocks unseen here
             self._use(len(piece))
             return piece
         ends = self._walker.block_ends
@@ -339,8 +341,10 @@ class XzBlocksDecompressor:
                 if self._inner is not None:
                     release_decoder(self._inner)
                     self._inner = None
+                    self._finder.jobs.decoder_takes(0)
                 return True
         self._boundary = None
+        self._finder.jobs.decoder_takes(_block_dictionary(bytes(held[:size])))
         if self._inner is None:
             self._inner = new_capped_decompressor(self._limits)
             self._inner.decompress(synthetic_stream_header(self._check))

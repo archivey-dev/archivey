@@ -384,18 +384,23 @@ def test_all_that_is_held_stays_within_the_bound(
 
     def watch(self: BlockJobs, job: Any, size: int) -> bool:
         nonlocal peak
-        allowed = reserve(self, job, size)
         with self._changed:
-            if allowed and job is not next(iter(self._jobs.values()), None):
+            first = job is next(iter(self._jobs.values()), None)
+        if first:  # so that the others get far enough to be counted
+            time.sleep(0.01)
+        with self._changed:
+            first = job is next(iter(self._jobs.values()), None)
+            allowed = reserve(self, job, size)
+            if allowed and not first:
                 peak = max(peak, self._input_held() + self._held)
         return allowed
 
     monkeypatch.setattr(BlockJobs, "_reserve", watch)
-    cap = 600_000
+    cap = 1_000_000
     limits = DecoderLimits(max_decoder_memory=cap)
     assert _outcome(_blob("one"), 4, decoder_limits=limits)[:2] == (DATA, None)
     assert True in taken
-    assert 0 < peak <= cap
+    assert 0 < peak <= cap // 2
 
 
 class _Fails(io.BytesIO):

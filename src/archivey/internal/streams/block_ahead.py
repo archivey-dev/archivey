@@ -81,7 +81,8 @@ class BlockJobs(Generic[T]):
     go on up to ``max_memory``: the ordinary decoder refuses a block that holds more.
 
     ``max_memory``, when given, also bounds all of that together with the ``memory`` of
-    the decoders at work and of the ordinary one.
+    the decoders at work and of the ordinary one, which its owner tells
+    :meth:`decoder_takes`.
     """
 
     # Input held for the jobs outside them: read and not fed yet, in the finder, and in
@@ -100,8 +101,9 @@ class BlockJobs(Generic[T]):
         self._threads = threads
         self.max_bytes = max_bytes
         self._max_memory = max_memory
-        # What the decoders at work declared.
+        # What the decoders at work declared, and what the ordinary one did.
         self._memory = 0
+        self._own_memory = 0
         self._changed = threading.Condition()
         self._jobs: OrderedDict[Hashable, _Job[T]] = OrderedDict()
         self._waiting: deque[_Job[T]] = deque()
@@ -135,15 +137,43 @@ class BlockJobs(Generic[T]):
         to fit at once, or a thread gains nothing over the ordinary decoder. The input
         counts twice, for the job's copy and the one the stream feeds."""
         return 2 * (2 * packed + size) <= self.max_bytes and self._memory_fits(
-            memory, 0
+            memory, 0, 0
         )
 
-    def _memory_fits(self, memory: int, others: int) -> bool:
-        # Beside the ordinary decoder, which can hold as much.
+    def _memory_fits(self, memory: int, others: int, own: int) -> bool:
+        # The ordinary decoder may have to decode this same block.
         limit = self._max_memory
         return (
-            not memory or limit is None or self.max_bytes + others + 2 * memory <= limit
+            not memory
+            or limit is None
+            or self.max_bytes + others + memory + max(own, memory) <= limit
         )
+
+    def decoder_takes(self, memory: int | None) -> None:
+        """The ordinary decoder is about to hold ``memory``, such as a dictionary, in
+        place of what it held; ``None`` when that is not known. The last of the blocks
+        decoding now are dropped until it fits beside the rest, and this returns once
+        their decoders are gone. That waits for the step each is in, at most."""
+        limit = self._max_memory
+        if limit is None:
+            return
+        if memory is None:
+            memory = limit
+        with self._changed:
+            self._own_memory = memory
+            room = limit - self.max_bytes - memory
+            at_work = [
+                (key, job.memory)
+                for key, job in self._jobs.items()
+                if job.started and not job.done and job.memory
+            ]
+            used = sum(memory for _, memory in at_work)
+            while at_work and used > room:
+                key, freed = at_work.pop()
+                self._drop(key)
+                used -= freed
+            while self._memory and self._memory > room:
+                self._changed.wait()
 
     def add(
         self,
@@ -229,8 +259,9 @@ class BlockJobs(Generic[T]):
                     return
                 job = self._waiting.popleft()
                 job.started = True
-                allowed = self._memory_fits(job.memory, self._memory)
-                self._memory += job.memory
+                allowed = self._memory_fits(job.memory, self._memory, self._own_memory)
+                memory = job.memory if allowed else 0
+                self._memory += memory
                 decode, job.decode = job.decode, None
             out = None
             try:
@@ -242,7 +273,7 @@ class BlockJobs(Generic[T]):
                 decode = None  # and the input with it
                 # Also for an error that ends this thread: the reader must not wait.
                 with self._changed:
-                    self._memory -= job.memory
+                    self._memory -= memory
                     if not job.dropped:
                         job.out = out
                         if out is None:
