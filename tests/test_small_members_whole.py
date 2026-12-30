@@ -46,7 +46,7 @@ from archivey.config import (
 from archivey.exceptions import SourceChangedError
 from archivey.internal.backends.sevenzip.pipeline import KeptBlock
 from archivey.internal.backends.sevenzip.reader import SevenZipReader
-from archivey.internal.backends.tar import kept_start, reader as tar_reader
+from archivey.internal.backends.tar import kept_start
 from archivey.internal.backends.tar.reader import TarReader
 from archivey.internal.backends.zip.reader import ZipReader
 from archivey.internal.base_reader import BaseArchiveReader
@@ -817,14 +817,17 @@ def test_a_large_compressed_tar_is_left_to_the_ordinary_stream(
 ) -> None:
     served = _served(monkeypatch)
     monkeypatch.setattr(kept_start, "KEPT_START_SIZE", 100_000)
-    # Its file is over the limit only in the second.
-    large = {"large": random.Random(8).randbytes(200_000)}
-    for files in ({**_FILES, "large": bytes(1 << 20)}, {**_FILES, **large}):
+    # The first archive's file is small and its decoded bytes pass the limit. The second
+    # one's file is over it already, so its reader never starts to keep.
+    zeros, noise = bytes(1 << 20), random.Random(8).randbytes(200_000)
+    for large, starts in ((zeros, True), (noise, False)):
+        files = {**_FILES, "large": large}
         with open_archive(io.BytesIO(_archive("tar.gz", files))) as ar:
             ar.members()
             assert ar.read("a.txt") == files["a.txt"]
             assert [s.read() for _, s in ar.stream_members() if s] == [*files.values()]
             assert isinstance(ar, TarReader)
+            assert (ar._kept_start is not None) is starts
             assert ar._kept_start is None or ar._kept_start.dropped
             assert ar._nest._account._seek_kept == 0
     assert served == []
@@ -1651,7 +1654,7 @@ def test_a_pass_builds_the_light_stream_only_where_the_step_can_run(
         tar.addfile(info, io.BytesIO(b"hello"))
     raw.seek(0)
     light = fmt == "tar"
-    monkeypatch.setattr(tar_reader, "KEPT_START_SIZE", 0)
+    monkeypatch.setattr(kept_start, "KEPT_START_SIZE", 0)
     with open_archive(raw) as ar:
         for _, stream in ar.stream_members():
             assert stream is not None
@@ -1663,7 +1666,7 @@ def test_a_pass_builds_the_light_stream_only_where_the_step_can_run(
 def test_a_pass_builds_no_ordinary_stream_for_a_member_its_selector_rejects(
     monkeypatch: pytest.MonkeyPatch, level: PartialDataRecovery
 ) -> None:
-    monkeypatch.setattr(tar_reader, "KEPT_START_SIZE", 0)
+    monkeypatch.setattr(kept_start, "KEPT_START_SIZE", 0)
     raw = io.BytesIO()
     with tarfile.open(fileobj=raw, mode="w:gz") as tar:
         for i in range(20):

@@ -116,9 +116,9 @@ _OUTERS = [
 @pytest.fixture
 def tar_keeps_nothing(monkeypatch: pytest.MonkeyPatch) -> None:
     """Read a small TAR's files through its restart points, as a large one's."""
-    from archivey.internal.backends.tar import reader
+    from archivey.internal.backends.tar import kept_start
 
-    monkeypatch.setattr(reader, "KEPT_START_SIZE", 0)
+    monkeypatch.setattr(kept_start, "KEPT_START_SIZE", 0)
 
 
 @pytest.fixture

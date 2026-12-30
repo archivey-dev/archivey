@@ -85,7 +85,8 @@ from archivey.exceptions import (
     ResourceLimitError,
     TruncatedError,
 )
-from archivey.internal.backends.tar.kept_start import KEPT_START_SIZE, KeptStart
+from archivey.internal.backends.tar import kept_start
+from archivey.internal.backends.tar.kept_start import KeptStart
 from archivey.internal.backends.tar.parser import (
     BLOCKSIZE,
     MAX_OFFSET,
@@ -3683,7 +3684,7 @@ class TarReader(BaseArchiveReader):
             and size is not None
             # A compressed tar's members are read so only from what the walk keeps of a
             # small archive. The decoded bytes are seldom fewer than the file's.
-            and (not self._compressed or size <= KEPT_START_SIZE)
+            and (not self._compressed or size <= kept_start.KEPT_START_SIZE)
             and not self._salvage_mode.enabled
         )
 
