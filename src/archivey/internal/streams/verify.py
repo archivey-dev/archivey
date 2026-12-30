@@ -404,12 +404,6 @@ class MemberVerifier:
         # digest to check, once a read from the start that skips no byte finds the
         # end (``_note_end_seen``).
         self._fill_member = member if fill_size and expected_size is None else None
-        # The member already lists a size, which may be too small (an LZMA Alone file's
-        # first header), and this verifier has not replaced it yet. A member that lists
-        # none owes no fill once another stream has given it one.
-        self._replaces_size = (
-            self._fill_member is not None and self._fill_member.size is not None
-        )
         self._expected: dict[str, bytes] = {}
         self._hashers: dict[str, _IncrementalHasher] = {}
         self._digest_transforms: dict[str, Callable[[bytes], bytes]] = {}
@@ -529,9 +523,9 @@ class MemberVerifier:
         self._fill(member, end)
 
     def _fill(self, member: ArchiveMember, size: int) -> None:
-        if member.size is None or self._replaces_size:
+        # A listed size that is not final (``_size_unread``) may be too small.
+        if member.size is None or member._size_unread:
             member.size = size
-        self._replaces_size = False
         member._size_unread = False
 
     @property
@@ -563,7 +557,7 @@ class MemberVerifier:
             member is not None
             # A member with a digest is filled by the digest verdict alone.
             and not self._expected
-            and (member.size is None or self._replaces_size)
+            and (member.size is None or member._size_unread)
         )
 
     def _end(self) -> int | None:

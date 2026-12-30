@@ -21,7 +21,7 @@ from pathlib import Path
 
 import pytest
 
-from archivey import open_archive
+from archivey import open_archive, open_pipe
 from archivey.exceptions import TruncatedError
 from tests.conftest import requires, requires_for
 from tests.streams_util import NonSeekableBytesIO, make_unix_compress
@@ -329,6 +329,41 @@ def test_a_read_corrects_the_size_of_an_lzma_alone_file_of_two_streams() -> None
         assert member.size == 1100
         assert reader.read(member) == b"first" * 100 + b"second" * 100
         assert member.size == 1100
+
+
+@pytest.mark.parametrize("pipe", [False, True], ids=["file", "pipe"])
+def test_a_pass_stream_gives_the_size_of_an_lzma_alone_file_of_two_streams(
+    pipe: bool,
+) -> None:
+    """``stream.size`` never gives the first header's size as the whole one."""
+    data = _alone_with_its_size(b"first") + _alone_with_its_size(b"second")
+    source = NonSeekableBytesIO(data) if pipe else io.BytesIO(data)
+    opener = open_pipe if pipe else open_archive
+    with opener(source, format="lzma") as reader:
+        for member, stream in reader.stream_members():
+            assert stream is not None
+            assert member.size == 5
+            assert stream.size is None
+            assert stream.read(5) == b"first"
+            assert stream.size is None
+            assert stream.read() == b"second"
+            assert (member.size, stream.size) == (11, 11)
+
+
+def test_a_member_opened_again_knows_the_corrected_lzma_alone_size() -> None:
+    data = _alone_with_its_size(b"first") + _alone_with_its_size(b"second")
+    with open_archive(io.BytesIO(data), format="lzma") as reader:
+        (member,) = reader.members()
+        with reader.open(member) as stream:
+            assert stream.size is None
+            stream.read()
+            assert stream.size == 11
+        with reader.open(member) as stream:
+            assert stream.size == 11
+            assert stream.read() == b"firstsecond"
+        for _, again in reader.stream_members():
+            assert again is not None
+            assert again.size == 11
 
 
 def test_a_read_past_a_forward_seek_corrects_an_lzma_alone_size() -> None:
