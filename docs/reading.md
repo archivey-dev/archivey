@@ -112,8 +112,8 @@ LZMA2 alone, and for bzip2 data such as a `.tar.bz2`, about three times faster o
 data also uses the threads when you read one member with `open()` or `read()`, or a `.bz2` file with
 `open_stream()`. Anything else reads as it does without it, including programs in a 7z, encrypted
 members and pipes. ZIP members and 7z archives don't use the threads either when the archive is a
-remote file or is inside another archive, but bzip2 data there does. Neither does a ZIP opened with
-`seekable_members=True` or `use_rapidgzip="on"`.
+remote file, is inside another archive, or is a ZIP opened with `seekable_members=True`, but bzip2
+data there does. A ZIP opened with `use_rapidgzip="on"` doesn't use the threads at all.
 
 The threads need up to about 128 MiB more memory for ZIP members and 7z archives, and as much again
 for bzip2 data, plus one more decompressor and about 2 MiB for each thread. If you only
