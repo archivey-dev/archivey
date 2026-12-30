@@ -3676,6 +3676,10 @@ class TarReader(BaseArchiveReader):
             or span.data_offset + size > self._plain_source_size
         ):
             return None
+        if size == 0:
+            # The ordinary read does not touch the source for it either, so it works
+            # when the source no longer reads.
+            return b""
         if self._walk_done:
             with self._io_guard():
                 self._stream.seek(span.data_offset)
