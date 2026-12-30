@@ -5535,6 +5535,42 @@ def test_indexed_drive_rooted_names_go_through_the_wrapper(
     assert (tmp_path / "bomb" / "notes.txt").read_bytes() == b"ARCHIVE"
 
 
+@pytest.mark.parametrize("root", ["C:/", "/C:/"])
+@pytest.mark.parametrize("policy", ["standard", "trusted"])
+def test_stripped_drive_rooted_names_go_through_the_wrapper(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    policy: str,
+    root: str,
+) -> None:
+    """The policy drops the root before ``--strip-components`` counts, so one folder off
+    ``C:/top/notes.txt`` leaves ``notes.txt``, not ``top/notes.txt``."""
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "notes.txt").write_bytes(b"MINE")
+    archive = _zip(
+        tmp_path / "bomb.zip",
+        {f"{root}top/notes.txt": b"ARCHIVE", f"{root}top/a.txt": b"A"},
+    )
+    args = ["x", str(archive), "--policy", policy, "--overwrite", "replace"]
+    assert main([*args, "--strip-components", "1"]) == EXIT_OK
+    capsys.readouterr()
+    assert (tmp_path / "notes.txt").read_bytes() == b"MINE"
+    assert not (tmp_path / "a.txt").exists()
+    assert (tmp_path / "bomb" / "notes.txt").read_bytes() == b"ARCHIVE"
+
+
+def test_stripping_all_of_a_drive_rooted_name_leaves_no_folder(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.chdir(tmp_path)
+    archive = _zip(tmp_path / "bomb.zip", {"C:/top/a.txt": b"A"})
+    args = ["x", str(archive), "--policy", "standard", "--strip-components", "2"]
+    assert main(args) == EXIT_FAIL
+    capsys.readouterr()
+    assert [p.name for p in tmp_path.iterdir()] == ["bomb.zip"]
+
+
 def test_indexed_lone_symlink_root_still_lands_in_the_cwd(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
