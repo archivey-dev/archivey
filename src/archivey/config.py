@@ -1308,16 +1308,16 @@ class ArchiveyConfig:
     guessed.
     """
 
-    decode_threads: int | Literal["auto"] = 1
-    """How many threads decode data ahead of the code that reads it. ``1``, the
-    default, decodes on the calling thread alone. ``"auto"`` is one for each CPU the
-    process may run on; a container's CPU quota is not seen, so give a number there.
+    decode_threads: int | Literal["auto"] = "auto"
+    """How many threads decode data ahead of the code that reads it. ``"auto"``, the
+    default, is one for each CPU the process may run on; a container's CPU quota is not
+    seen, so give a number there. ``1`` decodes on the calling thread alone.
 
-    With more, ``stream_members()``, ``extract_all()`` and ``verify_all()`` decode the
-    next independent parts of the archive while your code handles this one: large
-    deflated ZIP members, and the solid blocks of a 7z archive, with one large block
-    split at its restart points. The order, the bytes and the errors are the same, and
-    every callback still runs on the thread that reads the pass. A read of your file
+    With more than one, ``stream_members()``, ``extract_all()`` and ``verify_all()``
+    decode the next independent parts of the archive while your code handles this one:
+    large deflated ZIP members, and the solid blocks of a 7z archive, with one large
+    block split at its restart points. The order, the bytes and the errors are the same,
+    and every callback still runs on the thread that reads the pass. A read of your file
     that fails for a thread is made again, so an error that does not come back is not
     raised.
 
@@ -1328,8 +1328,10 @@ class ArchiveyConfig:
     read or a seek starts no thread. Where ``use_rapidgzip`` picks rapidgzip for the
     stream, that decodes it instead.
 
-    It holds up to about 128 MiB of decoded data for the members decoded ahead, and as
-    much again for the blocks of a bzip2, xz or lzip stream, with their input. Each
+    The whole program shares the threads and the memory. A thread starts on a part only
+    while fewer than ``decode_threads`` are at work for all archives and streams
+    together, and everything decoded ahead, with the input of a stream's blocks, stays
+    within about 128 MiB. A read that gets no thread decodes its data itself. Each
     thread adds one more decoder and about 2 MiB of compressed data; the threads' LZMA
     dictionaries together stay within :attr:`DecoderLimits.max_decoder_memory`, with
     fewer threads if need be. Members left out with ``members=`` are not decoded ahead:

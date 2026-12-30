@@ -82,18 +82,17 @@ line. How to write the entry: see
 - `ArchiveReader.read(member, max_bytes=...)` raises `ResourceLimitError` for a member
   that holds more, instead of reading it all into memory. It never returns part of a
   member.
-- `ArchiveyConfig(decode_threads=4)` lets `stream_members()`, `extract_all()` and
-  `verify_all()` decompress ahead on several threads: large deflated ZIP members, and 7z
-  archives compressed with LZMA2, about three times faster on four cores. The order, the
-  bytes and the errors are the same, except that a failed read of your file is made
-  again, and an error that does not come back is not raised. `decode_threads="auto"`
-  uses one thread for each CPU. Off by default.
-- `decode_threads` also decompresses bzip2 data on several threads, such as a
-  `.tar.bz2`, without rapidgzip: almost three times faster on four cores. The same goes
-  for xz and lzip files written in blocks, as `xz -T0` and `plzip` write them. It works
-  for `open()`, `read()` and `open_stream()` too.
-- The `archivey` command decompresses large ZIP members, 7z archives, and bzip2, xz and
-  lzip data on all CPU cores.
+- `stream_members()`, `extract_all()` and `verify_all()` decompress ahead on all CPU
+  cores: large deflated ZIP members, and 7z archives compressed with LZMA2, about three
+  times faster on four cores. The order, the bytes and the errors are the same, except
+  that a failed read of your file is made again, and an error that does not come back is
+  not raised. It takes up to about 128 MiB more memory for the whole program.
+  `ArchiveyConfig(decode_threads=2)` sets how many threads at most, and
+  `decode_threads=1` turns them off.
+- The same threads decompress bzip2 data, such as a `.tar.bz2`, without rapidgzip:
+  almost three times faster on four cores. The same goes for xz and lzip files written
+  in blocks, as `xz -T0` and `plzip` write them. It works for `open()`, `read()` and
+  `open_stream()` too.
 - `extract_all(dest, on_problem="discard")` extracts the whole archive or nothing: when
   a member fails or is refused, or anything else ends the call with an error, everything
   it wrote is removed. `dest` must be missing or an empty folder. An archive with no end

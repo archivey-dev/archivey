@@ -31,6 +31,7 @@ from archivey.exceptions import ArchiveyError, ArchiveyUsageError, CorruptionErr
 from archivey.internal import cpus as cpus_module
 from archivey.internal.backends.sevenzip import reader as sevenzip_reader
 from archivey.internal.backends.zip import reader as zip_reader
+from archivey.internal.caller_stop import CallerStop
 from archivey.internal.streams import decode_ahead
 from archivey.internal.streams.callers_source import (
     mark_source_callback,
@@ -45,6 +46,7 @@ from archivey.internal.streams.decode_ahead import (
     DecodeAhead,
     InflateAhead,
 )
+from archivey.internal.streams.decode_pool import POOL
 from tests import sevenzip_salvage_util
 from tests.conftest import requires
 from tests.memory_util import wait_for_finalizer
@@ -570,17 +572,24 @@ def test_leaving_a_pass_early_stops_the_threads(archive: bytes) -> None:
     # ``_no_thread_left`` checks the rest.
 
 
+def test_threads_are_used_by_default(
+    archive: bytes, ahead_reads: list[object], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(cpus_module, "usable_cpus", lambda: 4)
+    assert {name: data for name, data, _ in _pass(archive, ArchiveyConfig())} == _FILES
+    assert ahead_reads
+
+
 @pytest.mark.parametrize(
     "config",
     [
-        ArchiveyConfig(),
         ArchiveyConfig(decode_threads=1),
         ArchiveyConfig(
             decode_threads=4, process_isolation=ProcessIsolation.NATIVE_DECODERS
         ),
     ],
 )
-def test_no_threads_when_not_asked_for_or_decoders_run_in_a_child(
+def test_no_threads_when_turned_off_or_decoders_run_in_a_child(
     archive: bytes, ahead_reads: list[object], config: ArchiveyConfig
 ) -> None:
     assert {name: data for name, data, _ in _pass(archive, config)} == _FILES
@@ -830,6 +839,36 @@ def test_a_large_dictionary_of_a_small_file_is_not_held_beside_the_threads_decod
     assert beside == [False]
 
 
+def test_the_blocks_of_a_bzip2_folder_count_against_the_dictionaries(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # The threads' decoders leave 12 MiB, and the blocks may take 16 MiB.
+    decoders = _Decoders(monkeypatch)
+    # Units get part of their input, so that their decoders wait between two steps.
+    monkeypatch.setattr(decode_ahead, "_FEED", 20_000)
+    monkeypatch.setattr(decode_ahead, "_FEED_AHEAD", 40_000)
+    sizes = [_MIB, 2 * _MIB, 6 * _MIB, 6 * _MIB]  # The last two are not done early.
+    files = {f"m{i}": _content(f"m{i}", size) for i, size in enumerate(sizes)}
+    data = write_7z(files, bzip2=["m1"], dict_sizes=[4 * _MIB] * 4)
+    config = ArchiveyConfig(
+        use_rapidgzip="off",
+        decode_threads=4,
+        decoder_limits=DecoderLimits(max_decoder_memory=32 * _MIB),
+    )
+    with (
+        open_archive(io.BytesIO(data), config=config) as reader,
+        reader.stream_members() as members,
+    ):
+        for member, stream in members:
+            assert stream is not None
+            got = stream.read(1000)
+            if member.name == "m1":
+                time.sleep(0.02)
+                assert decoders.within(0)
+            assert got + stream.read() == files[member.name]
+    assert decoders.made >= 3
+
+
 def test_a_small_file_the_threads_decode_is_read_from_them(
     ahead_reads: list[object],
 ) -> None:
@@ -897,11 +936,16 @@ def test_a_step_of_a_skipped_unit_counts_as_a_decoder() -> None:
         ahead._feed()
         with ahead._ready:
             # The read's own unit may start, and no other.
-            step = ahead._next_step()
+            turn = object()
+            assert ahead._next_step(turn) is None  # Every thread decodes.
+            ahead._awaited = True
+            step = ahead._next_step(turn)
             assert step is ahead._window[0]
             step.busy = True
-            assert ahead._next_step() is None
-            step.busy = False
+            assert ahead._next_step(object()) is None
+            step.busy = ahead._awaited = False
+            ahead._hold(-decode_ahead._STEP)
+            POOL.leave(turn)
         go.set()
         assert _drain(ahead, 4) == data
         _wait_until(lambda: ahead._leaving == 0)
@@ -1072,10 +1116,19 @@ def test_a_marked_error_of_the_caller_is_not_taken_for_damage(
 
     ahead = DecodeAhead([_unit(0, data)], 2)
     stream = AheadStream(ahead, [0, 1], Raises(data))
-    for _ in range(2):
-        with pytest.raises(CorruptionError, match="the caller's own"):
-            stream.read(400_000)
-    assert stream.read(len(data)) == data
+    with pytest.raises(CorruptionError) as raised:
+        stream.read(400_000)
+    assert raised.value is error
+    # A stop holds for good. After any other error the bytes before it are still there.
+    stops = mark is mark_source_callback
+    with pytest.raises(CallerStop if stops else CorruptionError) as again:
+        stream.read(400_000)
+    assert getattr(again.value, "error", again.value) is error
+    if stops:
+        with pytest.raises(CallerStop):
+            stream.read(1)
+    else:
+        assert stream.read(len(data)) == data
     stream.close()
     ahead.close()
 

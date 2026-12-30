@@ -1057,8 +1057,6 @@ def _config(*, probe_content: bool, salvage: bool) -> ArchiveyConfig:
     return ArchiveyConfig(
         always_probe_content=probe_content,
         salvage=SalvageLimits() if salvage else None,
-        # The command has the process to itself, so it takes the cores there are.
-        decode_threads="auto",
     )
 
 

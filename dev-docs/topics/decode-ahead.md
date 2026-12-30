@@ -1,13 +1,14 @@
 # Decoding ahead of a pass on threads
 
-**In one minute.** With `ArchiveyConfig(decode_threads=4)`, a pass (`stream_members()`,
-`extract_all()`, `verify_all()`) decodes the next independent parts of the archive on
-worker threads while the caller handles the current one. `zlib` and `lzma` release the
-GIL, so this uses more cores: about three times faster on four of them for large ZIP
-members and default 7z archives. The threads only turn bytes into bytes, so the order,
-the bytes, the errors and the limits are those of a pass without them. It is off by
-default. The same setting decodes the blocks of one long bzip2, xz or lzip stream on
-threads, in a pass or in any other read (§3).
+**In one minute.** A pass (`stream_members()`, `extract_all()`, `verify_all()`) decodes
+the next independent parts of the archive on worker threads while the caller handles the
+current one. `zlib` and `lzma` release the GIL, so this uses more cores: about three
+times faster on four of them for large ZIP members and default 7z archives. The threads
+only turn bytes into bytes, so the order, the bytes, the errors and the limits are those
+of a pass without them. The blocks of one long bzip2, xz or lzip stream decode on
+threads too, in a pass or in any other read (§3). `ArchiveyConfig.decode_threads` says
+how many threads, by default one for each CPU (maintainer, 2026-12-30). Both kinds share
+that number and one bound on memory, for the whole process (§4).
 
 The code is `streams/decode_ahead.py`. Each format says what it can decode ahead: the
 ZIP reader in `ZipReader._ahead_units`, the 7z reader in
@@ -31,9 +32,9 @@ Each numbered rule is a promise.
    read ahead, so `on_source_read` can fire for a later member's bytes.
 3. At most 128 MiB of decoded data is held, plus one step (1 MiB) for each thread and
    two for the part being read. Each part in the window, one more than the threads, also
-   holds up to about 2 MiB of packed data. The 128 MiB are a constant and not a limit in
-   the config: they set how far an opt-in pass runs ahead, no archive can raise them,
-   and none is refused for them.
+   holds up to about 2 MiB of packed data. The 128 MiB are shared (§4). They are a
+   constant and not a limit in the config: they set how far a pass runs ahead, no
+   archive can raise them, and none is refused for them.
 4. The LZMA dictionaries of all decoders of a pass, taken as one size each, stay within
    `max_decoder_memory` together, with what the decoders of a folder read without
    threads declare. A pass uses fewer threads if the largest dictionary needs it. A 7z
@@ -95,8 +96,9 @@ nothing is known up front: the pass can find that such a link is a file.
 
 **Decoder memory.** The thread count leaves room for one dictionary, the largest of the
 folders the threads take, for each thread, for the part being read and for the ordinary
-decoder. A folder decoded without threads takes the place of that ordinary decoder. If
-it declares more than `max_decoder_memory` leaves beside the others, no part after it
+decoder. A folder decoded without threads takes the place of that ordinary decoder. For
+bzip2 that counts what the blocks of §3 may hold. If it declares more than
+`max_decoder_memory` leaves beside the others, no part after it
 starts before the pass is past it. The parts before it are dropped, and the steps under
 way awaited, before its decoder opens (`_FoldersAhead.enter`). A zstd window is not in
 the folder's properties, so such a folder always counts as too large. A worker still in
@@ -132,7 +134,9 @@ every seek point, checksum, warning and error is the ordinary decoder's.
    raised at once.
 3. The decoder reads ahead only after 1 MiB of output from where it started or last
    seeked. So a short read, a seek or an archive of small members starts no thread.
-   Where the blocks are too small for a job, it reads at most a few MiB ahead.
+   Where the blocks are too small for a job, it reads at most a few MiB ahead. It holds
+   no more input ahead than 8 MiB, or than the decoder has read since then if that is
+   more, so a read that stops early fetches at most about twice what it needed.
 4. The blocks waiting and in work hold at most 128 MiB together, or half of
    `max_decoder_memory` when that is less. That counts their output and every copy of
    their input: the one a thread decodes, what the stream read and has not fed yet, and
@@ -143,7 +147,7 @@ every seek point, checksum, warning and error is the ordinary decoder's.
    `BlockJobs` how large its own is before it makes one (`decoder_takes`). If that does
    not fit beside the ones at work, it drops the last of their blocks and waits for the
    threads to leave them. A block that does not fit is left to the ordinary decoder.
-   This bound is apart from the one for members decoded ahead (§2).
+   The 128 MiB are shared with the members decoded ahead (§4).
 5. Closing the stream never waits for a thread. A thread ends when no block waits, so a
    stream dropped without a close leaves none behind.
 
@@ -184,10 +188,32 @@ stored for the most part, and gains little from threads.
 that refuses one of its filters, since a thread does not look at them, and not where
 rapidgzip decodes the stream, which is several times faster on bzip2 for each core.
 
-In a pass with both kinds, such as a ZIP with deflated and bzip2 members, the threads of
-§2 and of one stream can run at the same time.
+## 4. One pool for the process
 
-## 4. Verify
+The threads of §2 and §3 can be at work in one pass, such as one over a ZIP with
+deflated and bzip2 members, and a program can read many archives at once. With one
+thread for each CPU by default, separate limits would multiply. So both ask one
+`DecodePool` (`streams/decode_pool.py`).
+
+1. **Threads.** A thread takes a *turn* for each step of a unit (§2), or for as long as
+   it has blocks to decode (§3). It gets one only while fewer than its reader's
+   `decode_threads` turns are out, whoever has them. So the readers of a process never
+   have more threads decoding than the largest `decode_threads` among them, plus one for
+   each pass that waits for the unit it reads, whose own thread is idle then.
+2. **Memory.** What is held for reads to come, decoded data and the input of blocks,
+   stays within 128 MiB for the process. What a reader needs next may pass it: two steps
+   of the unit being read, and the first block.
+3. **Nobody waits for the pool.** A reader that gets no turn or no room decodes on its
+   own thread, as with `decode_threads=1`: a unit that is being waited for gets a turn
+   in any case, and a block without a thread is the ordinary decoder's.
+4. A reader that is dropped without a close gives back what it held. A forked child
+   starts with an empty pool, since it has none of its parent's threads.
+
+The pool favours nobody. A stream that has the threads keeps them while it has blocks to
+decode, and others read serially meanwhile. That costs no throughput, because every core
+is busy.
+
+## 5. Verify
 
 | Rule | Test |
 | --- | --- |
@@ -201,10 +227,11 @@ In a pass with both kinds, such as a ZIP with deflated and bzip2 members, the th
 | 3 | `test_decoded_bytes_held_stay_within_the_limit` |
 | 4 | `test_dictionaries_past_the_memory_limit_together_use_no_threads`, `test_the_memory_limit_lowers_the_thread_count`, `test_dictionaries_of_different_folders_stay_within_the_limit_together`, `test_a_large_dictionary_is_not_held_beside_the_threads_decoders`, `test_a_step_of_a_skipped_unit_counts_as_a_decoder` |
 | 5 | `test_leaving_a_pass_early_stops_the_threads` |
+| §4 | `tests/test_decode_pool.py` |
 | 7 | `test_a_function_selector_is_asked_once_for_each_member_in_order`, `test_a_function_selector_sees_a_link_as_the_pass_yields_it` |
 | 8 | `test_auto_is_one_thread_for_each_cpu` |
 
-## 5. Open questions
+## 6. Open questions
 
 - Members under 1 MiB gain nothing. Several could share one unit, which decodes them in
   one step.

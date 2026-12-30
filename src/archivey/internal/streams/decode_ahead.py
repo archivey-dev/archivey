@@ -33,14 +33,10 @@ from archivey.internal.streams.callers_source import (
     from_source_callback,
     from_source_read,
 )
-from archivey.internal.streams.kept_errors import is_failed_check
+from archivey.internal.streams.decode_pool import MAX_AHEAD_BYTES, POOL, Share
+from archivey.internal.streams.kept_errors import KeptError, is_failed_check
 from archivey.internal.streams.streamtools.base import ReadOnlyIOStream
 
-# The most decoded bytes held for units the pass has not read. The unit it reads now can
-# go past it by two steps, so a full buffer never stops the pass. Not in the config: it
-# sets how far an opt-in pass runs ahead, and refuses no archive. An archive cannot
-# raise it, and a caller with less memory leaves ``decode_threads`` at 1.
-MAX_AHEAD_BYTES = 128 << 20
 # Units smaller than this gain nothing: the threads then compete for the GIL.
 MIN_UNIT_SIZE = 1 << 20
 _STEP = 1 << 20  # One decoder call's output, at most.
@@ -146,6 +142,10 @@ class DecodeAhead:
 
     ``units`` can give ``None``: no more units until the pass has moved on, and then it
     is asked again.
+
+    The decoded bytes held, at most ``max_bytes`` here, and the threads in a step count
+    in ``decode_pool`` with everything else that decodes ahead. The unit being read can
+    go past both: by two steps held, and by one thread while the pass waits for it.
     """
 
     def __init__(
@@ -163,6 +163,8 @@ class DecodeAhead:
         self._full_window = self._size = threads + 1
         self._leaving = 0  # Workers in a step of a unit that was dropped.
         self._held = 0  # Decoded bytes held, and the steps under way.
+        self._share = Share(POOL)
+        self._awaited = False  # The pass waits for the first unit of the window.
         self._closed = False
         self._broken = False  # A worker died, of a bug or of no memory.
         self._started = 0
@@ -189,7 +191,13 @@ class DecodeAhead:
                 if head.failed or self._broken:
                     raise AheadFailed
                 if not any(self._hungry(active) for active in self._window):
-                    self._ready.wait()
+                    if not head.busy:
+                        self._awaited = True
+                        self._ready.notify_all()
+                    try:
+                        self._ready.wait()
+                    finally:
+                        self._awaited = False
 
     def drain(self) -> None:
         """Drop every unit, and return once no decoder of one is left. That waits for
@@ -242,7 +250,8 @@ class DecodeAhead:
         active = _Active(unit, left=unit.packed_size)
         with self._ready:
             self._window.append(active)
-        while self._started < self._threads:
+        # A pass with one unit needs one.
+        while self._started < min(self._threads, len(self._window)):
             thread = threading.Thread(
                 target=self._work, name="archivey-decode", daemon=True
             )
@@ -313,7 +322,7 @@ class DecodeAhead:
         if start or n < len(data):
             data = data[start : start + n]
         active.out_held -= len(data)
-        self._held -= len(data)
+        self._hold(-len(data))
         self._ready.notify_all()
         return data
 
@@ -321,11 +330,15 @@ class DecodeAhead:
         active.dropped = True
         active.decompressor = None  # A worker in a step of it has it still.
         self._leaving += active.busy
-        self._held -= active.out_held
+        self._hold(-active.out_held)
         active.out_held = 0
         active.out.clear()
         active.packed.clear()
         self._ready.notify_all()
+
+    def _hold(self, more: int) -> None:
+        self._held += more
+        self._share.hold(self._held)
 
     @staticmethod
     def _release(active: _Active) -> None:
@@ -334,8 +347,9 @@ class DecodeAhead:
 
     # The workers ------------------------------------------------------------------
 
-    def _next_step(self) -> _Active | None:
-        """The first unit in pass order that can take a step now."""
+    def _next_step(self, turn: object) -> _Active | None:
+        """The first unit in pass order that can take a step now, if the pool lets
+        ``turn`` in for it. The step's output is then counted as held."""
         # One decoder for each thread, and one for the unit being read if they are all
         # started: it cannot wait for the others, which may wait for it.
         started = self._leaving + sum(
@@ -350,15 +364,24 @@ class DecodeAhead:
                 decompressor = active.decompressor
                 if decompressor is None or decompressor.needs_input:
                     continue
-            if self._held + _STEP <= self._max_bytes or (
-                index == 0 and active.out_held < 2 * _STEP
+            after = self._held + _STEP
+            if not (
+                (after <= self._max_bytes and self._share.fits(after))
+                or (index == 0 and active.out_held < 2 * _STEP)
             ):
-                return active
+                continue
+            # The next read looks again, and so does each step that ends.
+            limit = None if index == 0 and self._awaited else self._threads
+            if not POOL.enter(turn, limit):
+                return None
+            self._hold(_STEP)
+            return active
         return None
 
     def _work(self) -> None:
+        turn = object()
         try:
-            self._take_steps()
+            self._take_steps(turn)
         except BaseException:
             # The pass must not wait for this thread: it goes on without any. The unit
             # it had stays ``busy``, so no other worker goes on past a lost step.
@@ -366,19 +389,20 @@ class DecodeAhead:
                 self._broken = True
                 self._ready.notify_all()
             raise
+        finally:
+            POOL.leave(turn)
 
-    def _take_steps(self) -> None:
+    def _take_steps(self, turn: object) -> None:
         ready = self._ready
         while True:
             with ready:
                 while True:
                     if self._closed or self._broken:
                         return
-                    if (active := self._next_step()) is not None:
+                    if (active := self._next_step(turn)) is not None:
                         break
                     ready.wait()
                 active.busy = True
-                self._held += _STEP
                 data = b""
                 decompressor = active.decompressor
                 if (decompressor is None or decompressor.needs_input) and active.packed:
@@ -395,8 +419,10 @@ class DecodeAhead:
                     failed = True  # All its input is used, and it wants more.
             except Exception:  # noqa: BLE001 - raised by the decode without threads
                 failed = True
+            finally:
+                POOL.leave(turn)
             with ready:
-                self._held -= _STEP
+                self._hold(-_STEP)
                 if active.dropped:
                     decompressor = None
                     self._leaving -= 1
@@ -429,7 +455,7 @@ class DecodeAhead:
         if out:
             active.out.append(out)
             active.out_held += len(out)
-            self._held += len(out)
+            self._hold(len(out))
         # Last, since either ends the reads of the unit: its bytes are all there.
         active.done, active.failed = done, failed
         if failed or done:
@@ -445,10 +471,11 @@ class AheadStream(ReadOnlyIOStream):
 
     ``read(n)`` is full-count, as ``ArchiveStream`` requires of its inner stream. A
     sized read that meets damage returns the bytes before it, and the next one raises,
-    as it does without threads. At ``recover_partial_data=OFF`` the number of those
-    bytes can differ, by less than one decoder call's output
-    (``dev-docs/topics/decode-ahead.md``, rule 1). A read that raises keeps the bytes it
-    had, for a retry.
+    as it does without threads. A stop that the caller's ``on_source_read`` raised is
+    raised again by every later read, whatever is decoded already. At
+    ``recover_partial_data=OFF`` the number of the bytes before damage can differ, by
+    less than one decoder call's output (``dev-docs/topics/decode-ahead.md``, rule 1).
+    Any other read that raises keeps the bytes it had, for a retry.
     """
 
     def __init__(
@@ -465,11 +492,14 @@ class AheadStream(ReadOnlyIOStream):
         self._position = 0  # Of the next byte not read from a unit or ``serial``.
         self._skipped = 0  # Bytes read from ``serial`` to reach ``_position``.
         self._kept = b""
+        self._stop: KeptError | None = None
 
     @override
     def read(self, n: int = -1, /) -> bytes:
         if self.closed:
             raise ValueError("I/O operation on closed file.")
+        if self._stop is not None:
+            self._stop.raise_again()
         parts: list[bytes] = []
         left = n
         if self._kept:
@@ -497,6 +527,9 @@ class AheadStream(ReadOnlyIOStream):
                 and not from_callers_source(exc)
             ):
                 self._kept = b"".join(parts) + self._kept
+                error = KeptError.of(exc)
+                if error.source_callback:
+                    self._stop = error
                 raise
             # ``serial`` raises it again on the next read.
         return parts[0] if len(parts) == 1 else b"".join(parts)

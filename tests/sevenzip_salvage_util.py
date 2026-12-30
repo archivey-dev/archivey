@@ -11,6 +11,7 @@ writes (LZMA1 without an end marker, BCJ, BCJ2, AES, multi-threaded LZMA2).
 
 from __future__ import annotations
 
+import bz2
 import io
 import lzma
 import os
@@ -78,6 +79,7 @@ def source_files(count: int = 12, *, long_names: bool = False) -> dict[str, byte
 _LZMA2 = b"\x21"
 _LZMA1 = b"\x03\x01\x01"
 _COPY = b"\x01\x00"  # a whole coder: a one-byte id, no properties
+_BZIP2 = b"\x03\x04\x02\x02"
 _DICT = 1 << 20
 
 
@@ -190,6 +192,7 @@ def write_7z(
     block_size: int | None = None,
     crcs: bool = True,
     stored: Collection[str] = (),
+    bzip2: Collection[str] = (),
     odd_wiring: bool = False,
     alone: Collection[str] = (),
     dict_sizes: list[int] | None = None,
@@ -198,10 +201,11 @@ def write_7z(
     empty files listed after them, and ``mtime`` gives every member that time.
     ``block_size`` resets the dictionary every so many bytes, as 7-Zip's
     multi-threaded encoder does. Without ``crcs`` no member has a checksum.
-    The files in ``stored`` are not compressed; not with ``solid``. ``odd_wiring``
-    gives each coder a second input and output, tied to each other, as no program
-    writes; not with ``solid``. With ``solid``, the last files may be ``alone``, each
-    in a folder of its own. ``dict_sizes`` are what the folders
+    The files in ``stored`` are not compressed, and those in ``bzip2`` are with that;
+    not with ``solid``. ``odd_wiring`` gives each coder a second input and output, tied
+    to each other, as no program writes; not with ``solid``. With ``solid``, the last
+    files may be ``alone``, each in a folder of its own. ``dict_sizes`` are what the
+    folders
     declare, one each."""
     empty = empty or []
     names = list(files)
@@ -216,10 +220,16 @@ def write_7z(
         data = b"".join(files[n] for n in group)
         if group[0] in stored:
             packed.append(data)
+        elif group[0] in bzip2:
+            packed.append(bz2.compress(data))
         else:
             packed.append(lzma2_blocks(data, block_size or len(data) or 1))
     coders = [
-        _COPY if group[0] in stored else _coder(_LZMA2, _lzma2_props(size))
+        _COPY
+        if group[0] in stored
+        else _BZIP2
+        if group[0] in bzip2
+        else _coder(_LZMA2, _lzma2_props(size))
         for group, size in zip(groups, dict_sizes or [_DICT] * len(groups), strict=True)
     ]
     # A folder lists one size per output.

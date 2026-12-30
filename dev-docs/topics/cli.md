@@ -63,9 +63,9 @@ first", and never with advice that only a Python program can follow. `info` dete
 once, inside the open. After a failed open it detects again for what it can still say,
 but not on a pipe, where a second open could wait forever.
 
-Every command opens its archives with `decode_threads="auto"`, where the library's
-default is 1 ([decoding ahead](decode-ahead.md)). The command has its process to itself,
-and nobody would find a flag for it. The maintainer chose this on 2026-12-26.
+Every command opens its archives with the library's default `decode_threads`, one thread
+for each CPU ([decoding ahead](decode-ahead.md)). There is no flag for it, since nobody
+would find one (maintainer, 2026-12-26).
 
 `-` is stdin for every command. A redirect from a file can seek and opens as the file it
 is. `extract` calls the new folder `stdin`, and every command calls a single compressed

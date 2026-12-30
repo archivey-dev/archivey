@@ -28,6 +28,7 @@ from archivey.internal.streams import block_ahead, decompressor_stream
 from archivey.internal.streams.block_ahead import BlockJobs, InputAhead, block_jobs
 from archivey.internal.streams.codecs import bzip2_ahead
 from archivey.internal.streams.codecs.bzip2_blocks import BLOCK_MAGIC, find_markers
+from archivey.internal.streams.decode_pool import POOL
 from archivey.internal.streams.decompressor_stream import DecompressorStream
 from tests.streams_util import NonSeekableBytesIO, insert_bits
 
@@ -69,6 +70,8 @@ def taken(monkeypatch: pytest.MonkeyPatch) -> Iterator[list[bool]]:
     decoder asked for: whether a thread had decoded it."""
     monkeypatch.setattr(decompressor_stream, "START_AFTER", 0)
     monkeypatch.setattr(bzip2_ahead, "_MIN_PACKED", 0)
+    # The threads of the test before can be in their last step.
+    _wait_until(lambda: not POOL._running)
     asked: list[bool] = []
     take = BlockJobs.take
 
