@@ -367,10 +367,11 @@ def test_the_input_of_the_jobs_counts_against_the_bound() -> None:
     jobs.add("second", 2, 40, second)
     assert asked.wait(10)
     assert allowed == [False, True, False]
+    assert not jobs.full
+    jobs.add("third", 3, 1, second)  # its input is a copy
+    assert jobs.end_of("third") is None
     jobs.found = 41
     assert jobs.full
-    jobs.add("third", 3, 40, second)
-    assert jobs.end_of("third") is None
     first_may_end.set()
     assert (jobs.take("first"), jobs.take("second")) == (b"1", b"2")
 

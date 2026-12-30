@@ -114,7 +114,7 @@ class BlockJobs:
         after this call."""
         job = _Job(decode, end, packed)
         with self._changed:
-            if self._input_held() + self._held > self._max_bytes:
+            if self._input_held() + packed + self._held > self._max_bytes:
                 return
             self._jobs[key] = job
             self._waiting.append(job)
