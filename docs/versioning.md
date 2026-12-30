@@ -41,10 +41,10 @@ A few things you can see aren't part of the API either, and can change in any re
   - `accelerator` in a stream rewind's diagnostic context, and `scan` and `error_type`
     in a seek index's. The diagnostic codes, and the other fields of those contexts, are
     part of the API.
-- The experimental plugin interface: the `archivey.formats` module and the name that exists
-  only for it, `FormatPolicy.replace`. Any release may change or
-  remove them, with no deprecation warning first, until the interface is declared stable. See
-  [Adding a format](adding-a-format.md).
+- The experimental plugin interface: the `archivey.formats`, `archivey.speedups` and
+  `archivey.testing` modules, and the name that exists only for it, `FormatPolicy.replace`. Any
+  release may change or remove them, with no deprecation warning first, until the interface is
+  declared stable. See [Adding a format](adding-a-format.md).
 - The experimental writing module, `archivey.writing`, and the diagnostic codes that only it
   reports, such as `MEMBER_METADATA_DROPPED`, with their contexts. Any release may change or remove
   them.

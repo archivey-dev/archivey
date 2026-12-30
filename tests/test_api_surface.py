@@ -61,7 +61,6 @@ _OLD = [
     "class archivey.MemberType(Enum)",
     "enum archivey.MemberType",
     "value archivey.MemberType.FILE = 'file'",
-    "code-literal archivey.diagnostics.DiagnosticCodeStr 'a'",
     "constant archivey.diagnostics.ARCHIVE_INTEGRITY_CODES: frozenset",
     "function archivey.open_archive(path: str) -> ArchiveReader",
 ]
@@ -80,11 +79,10 @@ def test_new_diagnostic_code_fits_a_patch() -> None:
         [
             *_OLD,
             "value archivey.DiagnosticCode.B = 'b'",
-            "code-literal archivey.diagnostics.DiagnosticCodeStr 'b'",
         ]
     )
     assert minor == []
-    assert len(patch) == 2
+    assert len(patch) == 1
 
 
 def test_new_value_in_a_closed_enum_needs_a_minor() -> None:
@@ -117,6 +115,8 @@ def test_experimental_names_are_pinned() -> None:
     # A change to these never needs a minor. Adding one takes away a promise to callers.
     assert api_surface.EXPERIMENTAL == (
         "archivey.formats",
+        "archivey.speedups",
+        "archivey.testing",
         "archivey.writing",
         "archivey.FormatPolicy.replace",
         "archivey.types.Verification",
@@ -129,7 +129,6 @@ def test_experimental_names_are_pinned() -> None:
         "archivey.ArchiveReader.verify_all",
         "archivey.diagnostics.VerifyReport",
         "archivey.types.BackendUse",
-        "archivey.types.BackendKindStr",
         "archivey.ForwardArchiveReader.backends_used",
         "archivey.ArchiveReader.backends_used",
     )
@@ -191,8 +190,6 @@ def test_open_enums_are_pinned() -> None:
     # An entry that renders no line (a re-exported name, a typo) would do nothing.
     for name in api_surface.OPEN_ENUMS:
         assert f"open-enum {name}" in lines
-    for name in api_surface.CODE_LITERALS:
-        assert any(line.startswith(f"code-literal {name} ") for line in lines)
 
 
 def test_surface_lists_the_public_modules() -> None:
