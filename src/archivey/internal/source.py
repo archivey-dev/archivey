@@ -1018,8 +1018,15 @@ class ArchiveSource(ReadOnlyIOStream):
 
     def files(self) -> Iterator[Path | BinaryIO]:
         """What this source's bytes come from: the path or the stream of each volume,
-        also under the view that ``open_pipe()`` puts on it. For a temporary copy, the
-        name of what was copied."""
+        also under the view that ``open_pipe()`` puts on it. For a temporary copy and
+        a file that fsspec decompresses, the name of the file. For an fsspec file read
+        by range, its path when it is a local one."""
+        if self._remote:
+            from archivey.internal.remote import protocol_of
+
+            for ranged in self._remote:
+                if protocol_of(ranged.fs) in ("file", "local"):
+                    yield Path(ranged.path)
         if self._joined is not None:
             yield from self._joined.volume_items
         elif self._owned_beneath is not None and self._name is not None:

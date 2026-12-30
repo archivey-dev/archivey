@@ -1102,7 +1102,9 @@ def _damaged_zip(path: Path) -> bytes:
     return path.read_bytes()
 
 
-@pytest.mark.parametrize("opened", ["path", "relative", "file", "raw", "symlink"])
+@pytest.mark.parametrize(
+    "opened", ["path", "relative", "file", "raw", "symlink", "fsspec", "fsspec-file"]
+)
 def test_a_member_left_out_does_not_replace_the_archive_it_is_in(
     opened: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -1119,6 +1121,10 @@ def test_a_member_left_out_does_not_replace_the_archive_it_is_in(
                 source.symlink_to(path)
             except OSError:
                 pytest.skip("no symlinks here")
+        elif opened.startswith("fsspec"):
+            source = pytest.importorskip("fsspec").open(str(path), "rb")
+            if opened == "fsspec-file":
+                source = stack.enter_context(source)
         elif opened != "path":
             source = stack.enter_context(
                 path.open("rb", buffering=0 if opened == "raw" else -1)
@@ -1181,9 +1187,9 @@ def test_a_member_the_format_cannot_hold_does_not_replace_its_archive(
 
 
 @pytest.mark.parametrize("copied", [False, True])
-@pytest.mark.parametrize("from_file", [False, True])
+@pytest.mark.parametrize("opened", ["path", "file", "fsspec"])
 def test_a_piped_member_left_out_does_not_replace_its_archive(
-    copied: bool, from_file: bool, tmp_path: Path
+    copied: bool, opened: str, tmp_path: Path
 ) -> None:
     path = tmp_path / ("x.zip" if copied else "x.tar")
     if copied:
@@ -1194,11 +1200,14 @@ def test_a_piped_member_left_out_does_not_replace_its_archive(
             link.type, link.linkname = tarfile.LNKTYPE, "nothing"
             tar.addfile(link)
     before = path.read_bytes()
+    source: Any = path
+    if opened == "fsspec":
+        source = pytest.importorskip("fsspec").open(str(path), "rb")
     with (
         path.open("rb") as raw,
         pytest.raises(UnsupportedFeatureError, match="'b'.*would lose it"),
         archivey.open_pipe(
-            raw if from_file else path, allow_temp_copy=copied
+            raw if opened == "file" else source, allow_temp_copy=copied
         ) as reader,
         create_archive(path, "zip", overwrite="replace") as archive,
     ):
@@ -1206,18 +1215,22 @@ def test_a_piped_member_left_out_does_not_replace_its_archive(
     assert path.read_bytes() == before
 
 
-@pytest.mark.parametrize("listed", [False, True])
+@pytest.mark.parametrize("listed", ["", "paths", "fsspec"])
 def test_no_volume_is_replaced_while_a_member_of_the_set_is_left_out(
-    listed: bool, tmp_path: Path
+    listed: str, tmp_path: Path
 ) -> None:
     whole = _damaged_zip(tmp_path / "whole.zip")
     parts = [tmp_path / f"x.zip.{n:03}" for n in (1, 2, 3)]
     third = len(whole) // 3 + 1
     for index, part in enumerate(parts):
         part.write_bytes(whole[index * third : (index + 1) * third])
+    source: Any = parts if listed else parts[0]
+    if listed == "fsspec":
+        fsspec = pytest.importorskip("fsspec")
+        source = [fsspec.open(str(part), "rb") for part in parts]
     with (
         pytest.raises(UnsupportedFeatureError, match="'b'.*would lose it"),
-        archivey.open_archive(parts if listed else parts[0]) as reader,
+        archivey.open_archive(source) as reader,
         create_archive(parts[1], "zip", overwrite="replace") as archive,
     ):
         archive.add_members(reader, on_problem="continue")
