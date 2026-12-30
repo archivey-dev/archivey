@@ -1310,6 +1310,12 @@ class KeptBlock:
         decoder = _whole_decoder(folder, config=config, beside=size)
         return None if decoder is None else cls(decoder, packed, size)
 
+    @property
+    def has_decoder(self) -> bool:
+        """Whether it holds a decoder: not all is decoded, and nothing failed. No
+        during a read on another thread."""
+        return self._decoder is not None
+
     def read(self, start: int, size: int) -> bytes | None:
         """``size`` bytes at ``start``, or ``None`` when the folder does not decode that
         far, or ends there otherwise than it should. The caller checks their CRC."""

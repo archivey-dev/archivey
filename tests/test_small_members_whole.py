@@ -12,6 +12,7 @@ import gc
 import gzip
 import io
 import random
+import re
 import shutil
 import struct
 import sys
@@ -669,6 +670,11 @@ _TWO_FOLDERS = {f"{f}{i}": bytes([i]) * 10_000 for f in "ab" for i in range(4)}
         ("pass a2 b2", False),
         ("a2 pass b2", False),
         ("a1 pass a2", True),
+        # Kept a second time, and read on where the first time a file was skipped.
+        ("a0 a2 b0 a0 a1", True),
+        ("a0 a2 b0 a0 a2", True),
+        ("a0 a1 b0 a0 a1 a2", False),
+        ("a1 b0 a0", True),
     ],
 )
 def test_a_second_decode_is_reported(
@@ -701,7 +707,53 @@ def test_a_second_decode_is_reported(
     assert served
     assert (fast[-1] == 1) is again
     _without(monkeypatch)
-    assert fast == outcome()
+    # How much is decoded again can differ: the ordinary open that takes over from the
+    # block has no decoder to go on from.
+    amount = re.compile(r"\d+ bytes")
+    assert amount.sub("N bytes", repr(fast)) == amount.sub("N bytes", repr(outcome()))
+
+
+def test_a_second_decode_is_reported_after_a_race(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Another thread's read drops the block just after it served this one's."""
+    data = write_7z(_TWO_FOLDERS, folder_of=lambda name: name[0])
+    real = KeptBlock.read
+    with open_archive(io.BytesIO(data), concurrent_operations=True) as ar:
+        ar.members()
+
+        def read(self: KeptBlock, start: int, size: int) -> bytes | None:
+            monkeypatch.setattr(KeptBlock, "read", real)
+            got = real(self, start, size)
+            other = threading.Thread(target=ar.read, args=("b0",))
+            other.start()
+            other.join(30)
+            return got
+
+        monkeypatch.setattr(KeptBlock, "read", read)
+        assert ar.read("a1") == _TWO_FOLDERS["a1"]
+        assert ar.diagnostics.total_count == 0
+        assert ar.read("a0") == _TWO_FOLDERS["a0"]
+        assert ar.diagnostics.counts == {DiagnosticCode.SOLID_OPEN_REDECOMPRESSES: 1}
+
+
+def test_one_decoder_is_kept() -> None:
+    """A block that is not decoded to its end goes when another folder is decoded."""
+    small = {f"a{i}": random.Random(i).randbytes(100_000) for i in range(8)}
+    files = {**small, "c0": bytes(2 << 20), "c1": b"c"}
+    data = write_7z(files, folder_of=lambda name: name[0])
+    with open_archive(io.BytesIO(data)) as ar:
+        assert isinstance(ar, SevenZipReader)
+        ar.members()
+        ar.read("a0")
+        assert ar._kept_block is not None and ar._kept_block.block.has_decoder
+        with ar.open("c0") as stream:
+            assert ar._kept_block is None
+            stream.read(10)
+        assert ar._kept_folder is not None
+        ar.read("a7")
+        assert ar._kept_folder is None
+        assert ar.diagnostics.total_count == 1  # a0 was decoded again.
 
 
 def test_a_closed_reader_keeps_no_solid_folder() -> None:
