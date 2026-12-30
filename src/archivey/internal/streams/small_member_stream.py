@@ -182,6 +182,18 @@ class SmallMemberStream(ArchiveStreamImpl):
         ArchiveStreamImpl._fail_unless_closed(self, error)
 
     @override
+    def return_failed_chunks(self) -> None:
+        if type(self) is SmallMemberStream and (
+            not self._reader._reads_small_members_whole
+        ):
+            # Only the ordinary stream can read here, and it takes the flag with it
+            # (``_become_ordinary``), so a member the pass skips never builds one.
+            self._returns_failed_chunks = True
+            return
+        # The one step has no way to return the bytes of a failed read.
+        ArchiveStreamImpl.return_failed_chunks(self)
+
+    @override
     def _close_scoped(self) -> None:
         # Nothing is open under it, and no read is owed a check.
         self._closing = True

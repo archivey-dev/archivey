@@ -1101,8 +1101,9 @@ def test_a_pass_builds_the_light_stream_only_where_the_step_can_run(fmt: str) ->
             assert stream.read() == b"hello"
 
 
+@pytest.mark.parametrize("level", list(PartialDataRecovery))
 def test_a_pass_builds_no_ordinary_stream_for_a_member_its_selector_rejects(
-    monkeypatch: pytest.MonkeyPatch,
+    monkeypatch: pytest.MonkeyPatch, level: PartialDataRecovery
 ) -> None:
     raw = io.BytesIO()
     with tarfile.open(fileobj=raw, mode="w:gz") as tar:
@@ -1121,7 +1122,8 @@ def test_a_pass_builds_no_ordinary_stream_for_a_member_its_selector_rejects(
         return real(self, member, *args, **kwargs)
 
     monkeypatch.setattr(BaseArchiveReader, "_lazy_member_stream", counting)
-    with open_archive(raw) as ar:
+    config = ArchiveyConfig(recover_partial_data=level)
+    with open_archive(raw, config=config) as ar:
         for _, stream in ar.stream_members(lambda m: m.name == "f7"):
             assert stream is not None
             assert stream.read() == b"hello"
