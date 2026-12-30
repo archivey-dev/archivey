@@ -84,8 +84,14 @@ __all__ = [
 ]
 
 
-# A scheme has two characters or more, so a Windows drive is not one.
-_URL_START = re.compile(r"[A-Za-z][A-Za-z0-9+.-]+://")
+# A scheme has two characters or more, so a Windows drive is not one. An fsspec chain
+# can begin with a protocol alone: ``simplecache::https://…``.
+_URL_START = re.compile(
+    r"(?:[A-Za-z][A-Za-z0-9+.-]+::)*[A-Za-z][A-Za-z0-9+.-]+://",
+)
+# Between the links of an fsspec chain. A ``::`` with an ``@`` after it and no ``/``
+# between is inside a password.
+_URL_CHAIN = re.compile(r"::(?![^/]*@)")
 
 
 def describe_value(value: object, *, expected: type | None = None) -> str:
@@ -438,7 +444,7 @@ def refuse_url_string(source: str | Path) -> None:
             "pass fsspec.open(url)",
             "::".join(
                 re.split("[?#]", display_url(link), maxsplit=1)[0]
-                for link in source.split("::")
+                for link in _URL_CHAIN.split(source)
             ),
         )
 

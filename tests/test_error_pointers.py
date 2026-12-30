@@ -42,12 +42,27 @@ def test_a_url_string_says_how_to_open_a_url(call: Any) -> None:
             "zip://x.txt::https://user:secret@host/a.zip?sig=secret",
             "zip://x.txt::https://host/a.zip",
         ),
+        (
+            "simplecache::https://user:secret@host/a.zip?sig=secret",
+            "simplecache::https://host/a.zip",
+        ),
+        # A "::" in a password does not end a link.
+        ("https://user:pa::secret@host/a.zip", "https://host/a.zip"),
+        ("zip://x::https://u:secret::secret@host/a.zip", "zip://x::https://host/a.zip"),
     ],
 )
 def test_a_mistyped_or_chained_url_shows_no_secret(url: str, shown: str) -> None:
     with pytest.raises(FileNotFoundError) as caught:
         open_archive(url)
     assert caught.value.filename == shown
+    assert "secret" not in str(caught.value)
+
+
+def test_a_url_in_a_volume_list_says_how_to_open_a_url() -> None:
+    urls = [f"https://user:secret@host/a.7z.00{n}?sig=secret" for n in (1, 2)]
+    with pytest.raises(FileNotFoundError, match=r"fsspec\.open\(url\)") as caught:
+        open_archive(urls)
+    assert caught.value.filename == "https://host/a.7z.001"
     assert "secret" not in str(caught.value)
 
 

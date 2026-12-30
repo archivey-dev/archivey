@@ -2077,6 +2077,7 @@ def _coerce_path_or_stream(
         return cast("BinaryIO", ranges.open(item))
     if isinstance(item, (str, Path)):
         check_path_not_empty(item, call="open_archive()")
+        refuse_url_string(item)
         return Path(item)
     # A caller stream goes into the join as it is: ``ConcatenatedFile`` gathers short
     # reads itself and never closes a stream part, and the source over the join bounds.
