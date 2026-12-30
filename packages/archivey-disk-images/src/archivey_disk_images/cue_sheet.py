@@ -110,10 +110,14 @@ class CueFile:
     tracks: list[CueTrack] = field(default_factory=list)
 
 
-def _is_number(text: str) -> bool:
-    """Whether ``text`` is a number a sheet can hold: a disc has at most 99 tracks, 99
-    indexes in a track and 99 sessions."""
-    return text.isascii() and text.isdigit() and len(text.lstrip("0")) <= 2
+def _number(text: str) -> int | None:
+    """The number ``text`` holds, or ``None`` for anything else, one over 99 included:
+    a disc has at most 99 tracks, 99 indexes in a track and 99 sessions."""
+    # ``int()`` raises ValueError at 4,301 digits, and counts leading zeros.
+    digits = text.lstrip("0")
+    if not (text.isascii() and text.isdigit()) or len(digits) > 2:
+        return None
+    return int(digits or "0")
 
 
 def _frames(text: str, line: int) -> int:
@@ -174,8 +178,8 @@ def parse_cue(text: str) -> list[CueFile]:
                 and parts[1].isascii()
                 and parts[1].isdigit()
             ):
-                session = int(parts[1]) if _is_number(parts[1]) else 0
-                if session == 0:
+                session = _number(parts[1])
+                if not session:
                     raise CorruptionError(
                         f"line {number} of the .cue sheet is a bad REM SESSION"
                     )
@@ -186,7 +190,8 @@ def parse_cue(text: str) -> list[CueFile]:
             track = None
         elif command == "TRACK":
             parts = rest.split()
-            if not files or len(parts) != 2 or not _is_number(parts[0]):
+            this_track = _number(parts[0]) if len(parts) == 2 else None
+            if not files or this_track is None:
                 raise CorruptionError(f"line {number} of the .cue sheet is a bad TRACK")
             mode = parts[1].upper()
             if mode not in _DATA_MODES and mode not in _OTHER_SIZES:
@@ -196,7 +201,7 @@ def parse_cue(text: str) -> list[CueFile]:
                     source_format=ISO,
                 )
             previous = track_number
-            track_number = int(parts[0])
+            track_number = this_track
             if previous is not None and track_number <= previous:
                 raise CorruptionError(
                     f"line {number} of the .cue sheet has track {track_number} after "
@@ -208,11 +213,12 @@ def parse_cue(text: str) -> list[CueFile]:
                 raise CorruptionError("the .cue sheet lists more than 99 tracks")
         elif command == "INDEX":
             parts = rest.split()
-            if track is None or len(parts) != 2 or not _is_number(parts[0]):
+            index = _number(parts[0]) if len(parts) == 2 else None
+            if track is None or index is None:
                 raise CorruptionError(f"line {number} of the .cue sheet is a bad INDEX")
-            if int(parts[0]) == 0:
+            if index == 0:
                 track.index0 = _frames(parts[1], number)
-            elif int(parts[0]) == 1:
+            elif index == 1:
                 track.index1 = _frames(parts[1], number)
         elif command == "PREGAP" and track is not None:
             track.pregap = _frames(rest.strip(), number)

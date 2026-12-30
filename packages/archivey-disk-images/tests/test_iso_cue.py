@@ -169,6 +169,20 @@ def test_parse_refuses_track_numbers_that_do_not_increase(
         parse_cue(body)
 
 
+def test_parse_reads_numbers_with_any_count_of_leading_zeros() -> None:
+    """``int()`` counts them toward its limit of 4,300 digits."""
+    zeros = "0" * 5000
+    (sheet_file,) = parse_cue(
+        f'REM SESSION {zeros}2\nFILE "a.bin" BINARY\n  TRACK {zeros}3 MODE1/2352\n'
+        f"    INDEX {zeros} 00:00:00\n    INDEX {zeros}1 00:02:00\n"
+    )
+    (track,) = sheet_file.tracks
+    assert (track.number, track.session) == (3, 2)
+    assert (track.index0, track.index1) == (0, 150)
+    with pytest.raises(CorruptionError, match="bad REM SESSION"):
+        parse_cue(f"REM SESSION {zeros}\n")
+
+
 def test_parse_reads_track_numbers_that_skip() -> None:
     files = parse_cue(
         'FILE "a.bin" BINARY\n  TRACK 02 MODE1/2048\n    INDEX 01 00:00:00\n'
