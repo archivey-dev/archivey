@@ -2827,6 +2827,30 @@ def test_a_member_yielded_twice_keeps_the_record_of_its_first_place(
             assert held._raw is record
 
 
+def test_a_member_yielded_twice_keeps_its_size() -> None:
+    """The refused second place, with stored bytes, does not give its length to the
+    member that the caller already holds."""
+    shared = ArchiveMember(type=MemberType.FILE, name="a.txt")
+
+    class Reader(SequentialReader):
+        def walk(self, stream: ForwardStream) -> Iterator[MemberSpan]:
+            yield MemberSpan(shared, data=io.BytesIO(b"one"))
+            yield MemberSpan(shared, 6)
+
+    class Handler(ToysHandler):
+        def open_sequential(self, context: ReaderContext) -> Reader:
+            return Reader()
+
+    with registration_scope():
+        register_format(Handler)
+        with open_archive(io.BytesIO(b"onetwo"), format=TOYS) as reader:
+            members = reader.stream_members()
+            held, _ = next(members)
+            with pytest.raises(PluginError, match="object twice"):
+                next(members)
+            assert held.size is None
+
+
 def test_a_listing_interrupted_at_a_member_with_data_walks_again() -> None:
     """The caller's callback is interrupted while the member is being listed, after it
     got its listed size. The next listing gets the same object and reads past its data."""

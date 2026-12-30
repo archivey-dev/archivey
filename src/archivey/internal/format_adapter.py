@@ -1028,7 +1028,6 @@ class _PluginAdapter(BaseArchiveReader):
         """Give a listed member the name callers see, and send what was reported on
         it before. A hard link's target is normalized at registration, as for every
         reader (``BaseReader._register_member``)."""
-        self._refuse_listed_twice(member, index)
         presented = member.name
         member.name = normalize_member_name(
             presented, member.type, backslash_is_separator=False
@@ -1964,6 +1963,7 @@ class IndexedReaderAdapter(_PluginAdapter):
                     f"{type(self._reader).__name__}.iter_members() yielded "
                     f"{type(member).__name__}, not an ArchiveMember"
                 )
+            self._refuse_listed_twice(member, index)
             if (
                 self._checked_verdict(record.unlocked)
                 is PasswordConfirmVerdict.CONFIRMED
@@ -3953,6 +3953,7 @@ class SequentialReaderAdapter(_PluginAdapter):
             raise self._plugin_error(
                 f"{name}.walk() yielded {type(member).__name__}, not an ArchiveMember"
             )
+        self._refuse_listed_twice(member, index)
         # A held member is counted as listed from here on, not twice.
         self._listing_tracker.release_member(member)
         length = span.data_length
@@ -4008,7 +4009,6 @@ class SequentialReaderAdapter(_PluginAdapter):
                     f"{name}.walk() yielded {quoted(member.name)} with size {member.size} "
                     f"and data_length {length}: a member's data is stored as it is"
                 )
-        self._refuse_listed_twice(member, index)
         forward = layer.forward
         record = _Span(layer, forward.offset, length, self._declared_size(member))
         # Set before ``_name_member`` puts the listed size over the reader's: it runs
