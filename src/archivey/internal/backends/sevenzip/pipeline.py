@@ -1300,6 +1300,8 @@ class KeptBlock:
         self._data = bytearray()
         self._ended_well = False
         self._lock = threading.Lock()
+        #: Whether not all is decoded and nothing failed. True during a decode too.
+        self.has_decoder = True
 
     @classmethod
     def of(
@@ -1309,12 +1311,6 @@ class KeptBlock:
         size = folder_unpack_size(folder)
         decoder = _whole_decoder(folder, config=config, beside=size)
         return None if decoder is None else cls(decoder, packed, size)
-
-    @property
-    def has_decoder(self) -> bool:
-        """Whether it holds a decoder: not all is decoded, and nothing failed. No
-        during a read on another thread."""
-        return self._decoder is not None
 
     def read(self, start: int, size: int) -> bytes | None:
         """``size`` bytes at ``start``, or ``None`` when the folder does not decode that
@@ -1332,6 +1328,12 @@ class KeptBlock:
     def _decode_more(self, end: int) -> bool:
         """Decode at least a step; whether there can be more. The decoder is dropped at
         the end, and after an error or an interrupt, which loses bytes."""
+        try:
+            return self._decode_step(end)
+        finally:
+            self.has_decoder = self._decoder is not None
+
+    def _decode_step(self, end: int) -> bool:
         decoder, self._decoder = self._decoder, None
         if decoder is None:
             return False
