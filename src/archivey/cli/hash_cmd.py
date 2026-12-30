@@ -10,6 +10,9 @@ Three things follow from that use:
   Where only the end of the archive tells which copy is current (a TAR, a pipe), the
   lines wait for it.
 - A name in a file or a pipe is exact, but for the escapes ``sha256sum`` itself uses.
+
+With ``--git-tree`` it calls :func:`run_git_tree` instead, which prints one hash for the
+whole archive.
 """
 
 from __future__ import annotations
@@ -51,6 +54,7 @@ from archivey.exceptions import (
     LinkTargetNotFoundError,
     LinkTargetNotFoundReason,
 )
+from archivey.hashing import git_tree_hash
 from archivey.reader import ForwardArchiveReader
 from archivey.types import ArchiveMember, MemberType
 
@@ -256,6 +260,56 @@ def run_hash(
         for row in run.waiting():
             printer.write_row(row)
     return EXIT_FAIL if run.failed else EXIT_OK
+
+
+def run_git_tree(
+    *,
+    archive: str,
+    patterns: list[str],
+    exclude: list[str],
+    exact: bool = False,
+    strip_components: int = 0,
+    verbose: bool,
+    password: str | None,
+    track_io: bool,
+    hide_progress: bool = False,
+    config: ArchiveyConfig | None = None,
+    stdin: BinaryIO | None = None,
+    out: TextIO | None = None,
+    err: TextIO | None = None,
+) -> int:
+    """Run ``archivey hash --git-tree`` and return its exit code.
+
+    It prints the hash alone, as ``git rev-parse`` does, so a script can compare the
+    two. Any damage raises, and ``main`` prints it: a hash of the other files would be
+    one of a different tree. ``verbose`` changes nothing, since no file has a line.
+    """
+    del verbose
+    out = out if out is not None else sys.stdout
+    err = err if err is not None else sys.stderr
+    require_archive(archive, stdin)
+    selection = MemberSelection(patterns, exclude, exact=exact)
+    on_progress = make_progress_callback(hide_progress=hide_progress, stream=err)
+    if on_progress is not None:
+        err = on_progress.guard(err)
+        out = on_progress.guard_output(out)
+    with open_for_cli(
+        archive,
+        password=resolve_password(password),
+        track_io=track_io,
+        config=config,
+        stdin=stdin,
+        err=err,
+        progress=on_progress,
+    ) as reader:
+        tree = git_tree_hash(
+            reader, members=selection.predicate, strip_components=strip_components
+        )
+        # Without this, a mistyped pattern would print the hash of an empty tree.
+        if selection.report(err=err):
+            return EXIT_FAIL
+        print(tree, file=out)
+    return EXIT_OK
 
 
 def _failure(exc: BaseException) -> _Failure:

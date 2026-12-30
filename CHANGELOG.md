@@ -112,6 +112,10 @@ line. How to write the entry: see
   generations, comments and time zones. Files marked deleted are counted, and listed
   with `ZooOptions(include_deleted=True)`.
 
+- `archivey.hashing.git_tree_hash(reader)` and `archivey hash --git-tree` compute the
+  tree hash that git gives an archive's files, so you can check that a release archive
+  holds what its tag holds. The module `archivey.hashing` is experimental.
+
 ### Changed
 
 - RPM packages built before rpm 4.12 (CentOS 7 and older) are listed by decompressing

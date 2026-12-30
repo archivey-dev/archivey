@@ -176,6 +176,37 @@ then name the algorithm, as `SHA256 (beach.jpg) = 2a21fe…`, and `--tag` asks f
 missing. To see the checksums the archive itself stores, without reading the data, use
 `archivey list --digests`.
 
+### The hash git gives the files
+
+`archivey hash --git-tree` prints one hash for the whole archive: the tree hash git gives a commit
+with the same files. If the two are equal, the release archive holds exactly what the tag holds:
+
+```bash
+archivey hash --git-tree --strip-components 1 project-1.0.tar.gz
+git rev-parse 'v1.0^{tree}'
+```
+
+`--strip-components 1` leaves out the folder that release archives usually put everything in. Unlike
+in `tar`, a file outside that folder is an error, because leaving it out would hide it. The patterns
+and `--exclude` work as usual, so `archivey hash --git-tree . --exclude .git` hashes a working
+folder.
+
+The hash covers what git records: paths, contents, symlinks, and whether a file is executable.
+Dates, owners and empty folders don't count. When the hashes differ for an archive you expected to
+match, the usual reasons are:
+
+- The repository has submodules. Archives made by GitHub or `git archive` have an empty folder in
+  their place.
+- `.gitattributes` leaves files out of archives (`export-ignore`) or fills in values
+  (`export-subst`).
+- The archive was made on Windows, or by a tool that doesn't store which files are executable.
+- The project adds files to its releases, such as a generated `configure`.
+
+A damaged archive, or one with something git can't hold, such as a device or a path with `..`, gives
+an error and no hash. Git's hash is SHA-1, for which two different files with the same hash can be
+made on purpose, so don't rely on it for an archive someone may have built to deceive you. From
+Python, call [`git_tree_hash()`](api.md#hashing-an-archive).
+
 ## Writing members to stdout
 
 `archivey cat` writes the selected members to stdout, one after another in archive order, as
