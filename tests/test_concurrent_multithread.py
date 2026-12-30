@@ -581,7 +581,8 @@ def test_members_report_if_available_during_concurrent_materialization(
 
     def held_iter():
         scan_calls["n"] += 1
-        # One at a time: a listing takes plain members in runs, and this one fits in one.
+        # One at a time: a listing takes plain members in runs, and this one fits in
+        # one.
         members = (
             member
             for item in original_iter()
