@@ -1083,6 +1083,53 @@ def test_a_stream_another_thread_turned_ordinary_is_read_once(
             assert stream.verified is member.verified
 
 
+@pytest.mark.parametrize("fmt", ["tar", "tar.gz"])
+def test_a_pass_builds_the_light_stream_only_where_the_step_can_run(fmt: str) -> None:
+    """A compressed TAR reads no member in one step: a light stream there would be
+    built only to be replaced by the ordinary one, for every file."""
+    raw = io.BytesIO()
+    with tarfile.open(fileobj=raw, mode="w:gz" if fmt == "tar.gz" else "w") as tar:
+        info = tarfile.TarInfo("small.txt")
+        info.size = 5
+        tar.addfile(info, io.BytesIO(b"hello"))
+    raw.seek(0)
+    light = fmt == "tar"
+    with open_archive(raw) as ar:
+        for _, stream in ar.stream_members():
+            assert stream is not None
+            assert type(stream) is (SmallMemberStream if light else ArchiveStreamImpl)
+            assert stream.read() == b"hello"
+
+
+@pytest.mark.parametrize("level", list(PartialDataRecovery))
+def test_a_pass_builds_no_ordinary_stream_for_a_member_its_selector_rejects(
+    monkeypatch: pytest.MonkeyPatch, level: PartialDataRecovery
+) -> None:
+    raw = io.BytesIO()
+    with tarfile.open(fileobj=raw, mode="w:gz") as tar:
+        for i in range(20):
+            info = tarfile.TarInfo(f"f{i}")
+            info.size = 5
+            tar.addfile(info, io.BytesIO(b"hello"))
+    raw.seek(0)
+    built: list[str] = []
+    real = BaseArchiveReader._lazy_member_stream
+
+    def counting(
+        self: BaseArchiveReader, member: ArchiveMember, *args: Any, **kwargs: Any
+    ) -> ArchiveStreamImpl:
+        built.append(member.name)
+        return real(self, member, *args, **kwargs)
+
+    monkeypatch.setattr(BaseArchiveReader, "_lazy_member_stream", counting)
+    config = ArchiveyConfig(recover_partial_data=level)
+    with open_archive(raw, config=config) as ar:
+        for _, stream in ar.stream_members(lambda m: m.name == "f7"):
+            assert stream is not None
+            assert stream.read() == b"hello"
+    assert built == ["f7"]
+
+
 def test_every_attribute_of_the_ordinary_stream_makes_it_ordinary() -> None:
     """What ``ArchiveStreamImpl`` sets on a new stream is either set on the small one
     or listed in ``_ORDINARY_STATE``: a class default it reads instead would be wrong."""

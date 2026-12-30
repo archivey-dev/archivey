@@ -316,10 +316,20 @@ def test_format_text_report_table() -> None:
         "warmup": True,
         "scale_detail": {
             "common_members": 64,
-            "common_member_size": 262144,
+            "common_sizes": {
+                "min": 26,
+                "median": 8192,
+                "max": 2621440,
+                "total": 18874368,
+            },
             "gzip_size": 33554432,
             "solid_members": 64,
-            "solid_member_size": 262144,
+            "solid_sizes": {
+                "min": 65536,
+                "median": 65536,
+                "max": 65536,
+                "total": 4194304,
+            },
         },
         "results": [
             {
@@ -368,7 +378,11 @@ def test_format_text_report_table() -> None:
     assert "1.18×" in report
     assert "within ≤1.3×" in report
     assert "solid invariant" in report
-    assert "64 × 256.0 KiB" in report or "64 × 256 KiB" in report
+    assert (
+        "- common members: 64, 26 B to 2.50 MiB each (median 8.0 KiB), 18.00 MiB in all"
+        in report
+    )
+    assert "- solid members: 64, 64.0 KiB each, 4.00 MiB in all" in report
     assert "slower than on the commit the last measuring run timed" in report
 
     # A skipped case reports "—" in the numeric columns rather than 0, which would
@@ -378,6 +392,25 @@ def test_format_text_report_table() -> None:
     )
     assert "| — | — |" in skipped_row, skipped_row
     assert "rapidgzip not installed" in skipped_row
+
+
+def test_realistic_files_have_a_spread_of_sizes() -> None:
+    """No single file size, and no single feature tuned to one, sets the wall times."""
+    from benchmarks.fixtures import SCALES, mixed_sizes
+
+    for sizes in (
+        SCALES["realistic"].common_sizes,
+        SCALES["realistic"].solid_sizes,
+    ):
+        small = [size for size in sizes if size < 64 * 1024]
+        big = [size for size in sizes if size >= 256 * 1024]
+        assert len(small) > len(sizes) * 0.6
+        assert sum(big) > sum(sizes) * 0.4
+        assert len(set(sizes)) > len(sizes) * 0.9
+    # Both sides of a comparison must build the same archives.
+    assert mixed_sizes(5, median=100, sigma=1.0) == mixed_sizes(
+        5, median=100, sigma=1.0
+    )
 
 
 def test_wall_drift_checks_regressions_and_noise() -> None:
@@ -800,7 +833,7 @@ def test_compressed_tar_peers_read_the_file_once(
         for raw in opened:
             raw.close()
     assert compressed_read <= path.stat().st_size * 1.05
-    assert data_read == scale.common_members * scale.common_member_size
+    assert data_read == sum(scale.common_sizes)
 
 
 def test_listing_times_report_a_low_percentile_of_single_calls(

@@ -21,9 +21,9 @@ on:
         required: false
         default: "10"
       main_step_iterations:
-        description: "Runs of the whole main CI test step (about 7 min each)"
+        description: "Runs of the whole main CI test step (about 14 min each)"
         required: false
-        default: "3"
+        default: "1"
 
 concurrency:
   group: rapidgzip-resume-stress-${{ github.ref }}
@@ -33,7 +33,8 @@ jobs:
   rapidgzip-stress:
     name: ${{ matrix.os }} / py${{ matrix.python-version }} / rapidgzip resume stress
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 120
+    # A run takes 75 to 85 min, and up to 120 on a slow runner.
+    timeout-minutes: 150
     strategy:
       fail-fast: false
       matrix:
@@ -45,7 +46,7 @@ jobs:
     env:
       UV_PYTHON: ${{ matrix.python-version }}
       ARCHIVEY_RGZ_STRESS_ITERS: ${{ github.event.inputs.iterations || '10' }}
-      MAIN_STEP_ITERS: ${{ github.event.inputs.main_step_iterations || '3' }}
+      MAIN_STEP_ITERS: ${{ github.event.inputs.main_step_iterations || '1' }}
       TAG: ${{ matrix.os }}-py${{ matrix.python-version }}
     steps:
       - uses: actions/checkout@v4

@@ -21,7 +21,7 @@ def _row(
     wall_s: float,
     peer_s: float | None = None,
     *,
-    unpacked: int = 100,
+    unpacked: int | None = 100,
     decoded: int = 100,
 ) -> dict[str, object]:
     return {
@@ -166,6 +166,19 @@ def test_fail_on_slower_skips_changed_input_and_the_floor(tmp_path: Path) -> Non
     ]
     code, _ = _gate(tmp_path, base, cand)
     assert code == 0
+
+
+def test_a_listing_of_a_changed_corpus_is_not_gated(tmp_path: Path) -> None:
+    """A listing row has no unpacked size, so the scale says the archive changed."""
+    base = [_write(tmp_path / "b.json", [_row("list", 0.010, unpacked=None)])]
+    rows = [_row("list", 0.040, unpacked=None)]
+    code, report = _gate(
+        tmp_path, base, [_write(tmp_path / "c.json", rows, scale="more members")]
+    )
+    assert code == 0
+    assert "| slower | input differs |" in report
+    code, _ = _gate(tmp_path, base, [_write(tmp_path / "c.json", rows)])
+    assert code == 1
 
 
 def test_without_the_flag_a_slower_case_does_not_fail(tmp_path: Path) -> None:
