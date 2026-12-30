@@ -379,11 +379,11 @@ this section says what each cost comes from.
   by default. The cost is large for the fast codecs, and the standard library's decoders
   have no known crash.
 - **`NATIVE_DECODERS` goes in 0.9.0, with the generic decoder child** (maintainer,
-  2026-12-30; deprecated in 0.8.0). The decoders only it isolates have no known crash in
-  the standard library's part, it makes reads 1.05 to 6 times slower, and it gives every
-  codec a second code path. Rejected: keeping it as a guard against a crash nobody has
-  found, which reading in a process of your own also gives; and removing it in 0.8.0,
-  too large a change to the codec layer that late in the release.
+  2026-12-30; deprecated in 0.8.0). None of the decoders that only it isolates has a
+  known crash, it makes reads 1.05 to 6 times slower, and it gives every codec a second
+  code path. Rejected: keeping it as a guard against a crash nobody has found, which
+  reading in a process of your own also gives; and removing it in 0.8.0, too large a
+  change to the codec layer that late in the release.
 - **PPMd always in a child, not only above a size** (ADR 0022). Rejected: in-process up to
   16 MiB with a feeding discipline. The discipline held only by measurement, with one
   call between it and a crash.
