@@ -980,7 +980,6 @@ class ReaderState:
         with self._lock:
             if token._released:
                 return
-            token._released = True
             if token.kind == "child" or token.parent is not None:
                 self._children.discard(token)
             elif token.kind == "info":
@@ -989,6 +988,9 @@ class ReaderState:
                 self._workers.discard(token)
                 if self._one_step_read is token:
                     self._one_step_read = None
+            # Last, so that a second call finishes a release an interrupt cut short:
+            # each step above does nothing when it runs again.
+            token._released = True
             due = self._cleanup_due_locked()
         self._drain_implicit_closes()
         if due:

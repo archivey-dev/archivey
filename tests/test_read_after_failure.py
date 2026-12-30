@@ -3051,10 +3051,15 @@ def test_an_interrupt_in_a_one_step_read_leaves_close_and_passes_working() -> No
 
 
 @_in_its_own_thread
-def test_an_interrupt_in_a_one_step_read_leaves_other_threads_reading() -> None:
+@pytest.mark.parametrize("module", [base_reader, reader_state])
+def test_an_interrupt_in_a_one_step_read_leaves_other_threads_reading(
+    module: ModuleType,
+) -> None:
     """The step counts as an open member stream while it runs. An interrupt on any line
     of it ends that: a claim left behind would refuse every later ``read()`` and
-    ``open()`` on other threads, because of a read that is over."""
+    ``open()`` on other threads, because of a read that is over. The line on which the
+    state hands the claim over is not judged: it is taken, and the read does not have
+    it yet (``dev-docs/topics/concurrency.md`` §2)."""
     raw = _layer_zip()
     wrong: list[str] = []
     interrupts = 0
@@ -3062,14 +3067,14 @@ def test_an_interrupt_in_a_one_step_read_leaves_other_threads_reading() -> None:
         with open_archive(io.BytesIO(raw), config=_NO_ACCELERATOR) as reader:
             reader.members()
             where = ""
-            with _interrupt_in(base_reader, line) as ran:
+            with _interrupt_in(module, line) as ran:
                 try:
                     reader.read("a.bin")
                 except _Interrupt as e:
-                    where = _landed_on(e, base_reader)
+                    where = _landed_on(e, module)
             if ran[0] < line:
                 break
-            if not where:
+            if not where or where == "return token":
                 continue
             interrupts += 1
 
