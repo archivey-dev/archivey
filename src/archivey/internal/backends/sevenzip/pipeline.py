@@ -38,6 +38,7 @@ from __future__ import annotations
 import contextlib
 import io
 import lzma
+import threading
 import zlib
 from collections.abc import Sequence
 from dataclasses import dataclass
@@ -50,6 +51,7 @@ from archivey.exceptions import (
     TruncatedError,
     UnsupportedFeatureError,
 )
+from archivey.formats import Decompressor
 from archivey.internal.backends.sevenzip.aes import SevenZipKeyCache
 from archivey.internal.backends.sevenzip.methods import (
     METHOD_COPY,
@@ -1242,25 +1244,13 @@ def decode_whole(
     ``packed``, and the declared size. A dictionary over ``max_decoder_memory`` is a
     doubt too, so the refusal is the ordinary one's.
     """
-    (coder,) = folder.coders
     size = folder_unpack_size(folder)
-    if lookup(coder.method) is METHOD_COPY:
+    if lookup(folder.coders[0].method) is METHOD_COPY:
         data = packed
     else:
-        try:
-            lzma_filter = _lzma_filter(coder)
-        except ArchiveyError:
+        decoder = _whole_decoder(folder, config=config)
+        if decoder is None:
             return None
-        dictionary = lzma_filter.get("dict_size")
-        what = f"{LZMA_DICTIONARY_FILTERS[lzma.FILTER_LZMA2]} dictionary size"
-        cap = config.decoder_limits.max_decoder_memory
-        if dictionary is None or (cap is not None and dictionary > cap):
-            return None
-        if config.usage is not None:
-            config.usage.note_decoder_memory(dictionary, what)
-        decoder = config.natives.lzma_decompressor(
-            format=lzma.FORMAT_RAW, filters=[lzma_filter]
-        )
         try:
             data = decoder.decompress(packed, size + 1)
         except lzma.LZMAError:
@@ -1268,6 +1258,93 @@ def decode_whole(
         if not decoder.eof or decoder.unused_data:
             return None
     return data if len(data) == size else None
+
+
+def _whole_decoder(
+    folder: SevenZipFolder, *, config: StreamConfig, beside: int = 0
+) -> Decompressor | None:
+    """liblzma's decoder for a folder whose only coder is LZMA2; ``None`` when it does
+    not fit in ``max_decoder_memory`` with ``beside`` more bytes, or on any doubt."""
+    (coder,) = folder.coders
+    try:
+        lzma_filter = _lzma_filter(coder)
+    except ArchiveyError:
+        return None
+    dictionary = lzma_filter.get("dict_size")
+    what = f"{LZMA_DICTIONARY_FILTERS[lzma.FILTER_LZMA2]} dictionary size"
+    cap = config.decoder_limits.max_decoder_memory
+    if dictionary is None or (cap is not None and dictionary + beside > cap):
+        return None
+    if config.usage is not None:
+        config.usage.note_decoder_memory(dictionary, what)
+    return config.natives.lzma_decompressor(
+        format=lzma.FORMAT_RAW, filters=[lzma_filter]
+    )
+
+
+class KeptBlock:
+    """The output of a small solid folder whose only coder is LZMA2, decoded as far as
+    the reads so far needed, and kept whole.
+
+    A read past what is decoded goes on from there, so reads in any order decode the
+    folder once, and one near its start does not decode the rest. Reads on several
+    threads take turns.
+    """
+
+    _STEP = 64 * 1024
+
+    def __init__(self, decoder: Decompressor, packed: bytes, size: int) -> None:
+        self._decoder: Decompressor | None = decoder
+        self._packed = packed
+        self._size = size
+        self._data = bytearray()
+        self._ended_well = False
+        self._lock = threading.Lock()
+
+    @classmethod
+    def of(
+        cls, folder: SevenZipFolder, packed: bytes, *, config: StreamConfig
+    ) -> KeptBlock | None:
+        """``None`` where :func:`decode_whole` has a doubt before it decodes."""
+        size = folder_unpack_size(folder)
+        decoder = _whole_decoder(folder, config=config, beside=size)
+        return None if decoder is None else cls(decoder, packed, size)
+
+    def read(self, start: int, size: int) -> bytes | None:
+        """``size`` bytes at ``start``, or ``None`` when the folder does not decode that
+        far, or ends there otherwise than it should. The caller checks their CRC."""
+        end = start + size
+        with self._lock:
+            while len(self._data) < end or (end == self._size and self._decoder):
+                if not self._decode_more(end):
+                    break
+            if len(self._data) < end or (end == self._size and not self._ended_well):
+                return None
+            return bytes(memoryview(self._data)[start:end])
+
+    def _decode_more(self, end: int) -> bool:
+        """Decode at least a step; whether there can be more. The decoder is dropped at
+        the end, and after an error or an interrupt, which loses bytes."""
+        decoder, self._decoder = self._decoder, None
+        if decoder is None:
+            return False
+        packed, self._packed = self._packed, b""
+        # One byte past the size, so that a folder that goes on is found out.
+        room = self._size + 1 - len(self._data)
+        try:
+            data = decoder.decompress(
+                packed, min(room, max(self._STEP, end - len(self._data)))
+            )
+        except lzma.LZMAError:
+            return False
+        self._data += data
+        if decoder.eof:
+            self._ended_well = len(self._data) == self._size and not decoder.unused_data
+            return False
+        if not data or len(self._data) > self._size:
+            return False
+        self._decoder = decoder
+        return True
 
 
 def plain_lzma2_filters(folder: SevenZipFolder) -> list[dict]:

@@ -57,6 +57,7 @@ HOOKS: Mapping[str, str] = MappingProxyType(
         "_open_member_handle": "_open_member as an open handle.",
         "_solid_run": "Where open(member) starts decoding, in a shared run.",
         "_small_members_supported": "Whether members may be read in one step.",
+        "_small_member_keep": "The largest member open() reads whole; -1 for none.",
         "_small_member_data": "All of a small member's data, read and checked at once.",
         "_reports_member_read": "Whether a read of the member reports something first.",
         "_report_member_read": "Emit what a read of the member reports before its bytes.",
@@ -147,7 +148,6 @@ FLAGS: Mapping[str, str] = MappingProxyType(
         "_MEMBER_LIST_UPFRONT": "The full member list needs no further scan.",
         "_LINK_TARGETS_IN_DATA": "A symlink's target can be stored as member data.",
         "_DECODES_AHEAD": "The reader's passes use _decode_ahead_threads.",
-        "_SMALL_MEMBER_KEEP": "The largest member open() reads whole; -1 for none.",
         "_SMALL_MEMBER_LEVEL": "What _small_member_data's checks prove of a member.",
         "_STREAM_HOLDS": "What a compressed stream is around, for a damage report.",
     }
@@ -157,6 +157,7 @@ STATE: Mapping[str, str] = MappingProxyType(
     {
         # --- What was opened, and how -----------------------------------------------------
         "_format": "The archive's format.",
+        "_SMALL_MEMBER_SIZE": "The largest member read in one step.",
         "_streaming": "Whether the reader is forward-only.",
         "_archive_name": "The archive's name, for messages and diagnostics.",
         "_archive_id": "The reader's identity token, stamped on its members.",

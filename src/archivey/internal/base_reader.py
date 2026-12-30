@@ -5255,9 +5255,7 @@ class BaseArchiveReader(ArchiveReader):
         concurrent ``open`` is supported. Positioning requires
         ``open_archive(seekable_members=True)``.
         """
-        small = self._in_one_step(
-            member, self._SMALL_MEMBER_KEEP, self._publish_small_member
-        )
+        small = self._in_one_step(member, None, self._publish_small_member)
         if small is not None:
             return small
         return self._open_public(member, hold_kept=True)
@@ -5623,6 +5621,12 @@ class BaseArchiveReader(ArchiveReader):
     #: ``read(n)`` or ``readline()`` in a pass. Reading only the start of a larger one
     #: this way costs more than the ordinary stream does (5 times at 256 KiB).
     _SMALL_MEMBER_KEEP: ClassVar[int] = 64 * 1024
+
+    def _small_member_keep(self, member: ArchiveMember) -> int:
+        """The largest size of ``member`` that a call which may use a part of it reads
+        whole; -1 for never."""
+        return self._SMALL_MEMBER_KEEP
+
     #: What a backend's checks in :meth:`_small_member_data` prove of a member.
     _SMALL_MEMBER_LEVEL: ClassVar[Verification] = Verification.CHECKSUM
 
@@ -5771,13 +5775,14 @@ class BaseArchiveReader(ArchiveReader):
     def _in_one_step(
         self,
         member: str | ArchiveMember,
-        limit: int,
+        limit: int | None,
         finish: Callable[[ArchiveMember, bytes, OperationToken], _T],
     ) -> _T | None:
         """``finish(member, data, token)`` for ``open()`` or ``read()`` of a file of at
-        most ``limit`` bytes, read in one step, while ``token`` holds the reader's one
-        member stream. ``None`` for the ordinary open to do it: ``member`` is not a
-        small file, the listing has not run or ended on damage, another call or stream
+        most ``limit`` bytes (``None``: :meth:`_small_member_keep`), read in one step,
+        while ``token`` holds the reader's one member stream. ``None`` for the ordinary
+        open to do it: ``member`` is not a small file, the listing has not run or ended
+        on damage, another call or stream
         is in the way, or the data is in doubt."""
         if (
             self._materialized is None
@@ -5795,12 +5800,13 @@ class BaseArchiveReader(ArchiveReader):
             return None
         index = member._member_id
         if (
-            (member.size or 0) > limit
             # Only the listed object itself, not a copy or another reader's member.
-            or member._archive_id != self._archive_id
+            member._archive_id != self._archive_id
             or index is None
             or index >= len(self._listed)
             or self._listed[index] is not member
+            or (member.size or 0)
+            > (self._small_member_keep(member) if limit is None else limit)
             or self._reports_member_read(member)
         ):
             return None

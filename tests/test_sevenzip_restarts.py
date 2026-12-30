@@ -17,6 +17,7 @@ import pytest
 from archivey import ArchiveyConfig, DiagnosticCode, DiagnosticPolicy, open_archive
 from archivey.config import DecoderLimits
 from archivey.exceptions import ArchiveyError, CorruptionError
+from archivey.internal.backends.sevenzip import reader as sevenzip_reader
 from archivey.internal.backends.sevenzip.reader import SevenZipReader
 from archivey.internal.config import StreamConfig
 from archivey.internal.diagnostic_contexts import (
@@ -58,6 +59,13 @@ def archive() -> bytes:
     return write_7z(_FILES, solid=True, block_size=_BLOCK)
 
 
+@pytest.fixture
+def not_kept(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Leave a small folder to its decoder, as a large one is, rather than to
+    ``KeptBlock``."""
+    monkeypatch.setattr(sevenzip_reader, "_KEPT_BLOCK_SIZE", 0)
+
+
 def _restart(offset: int) -> int:
     return offset // _BLOCK * _BLOCK
 
@@ -97,7 +105,7 @@ def test_a_restart_past_the_kept_decoder_is_used(archive: bytes) -> None:
 
 
 def test_reading_in_order_reads_each_chunk_header_once(
-    archive: bytes, monkeypatch: pytest.MonkeyPatch
+    archive: bytes, monkeypatch: pytest.MonkeyPatch, not_kept: None
 ) -> None:
     walks: list[tuple[int, int]] = []
     real = lzma2_restarts._walk_on
@@ -138,7 +146,9 @@ def test_what_was_read_before_does_not_change_the_outcome(before: int | None) ->
 
 
 @pytest.mark.parametrize("seekable", [False, True])
-def test_only_bytes_decoded_again_are_reported(archive: bytes, seekable: bool) -> None:
+def test_only_bytes_decoded_again_are_reported(
+    archive: bytes, seekable: bool, not_kept: None
+) -> None:
     policy = DiagnosticPolicy(raise_on={DiagnosticCode.SOLID_OPEN_REDECOMPRESSES})
     with open_archive(
         io.BytesIO(archive),

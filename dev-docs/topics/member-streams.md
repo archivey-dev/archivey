@@ -96,7 +96,7 @@ describes how it is done today and may change.
 
 These layers cost several times the decode of a file of a few hundred bytes. So a small
 file is decoded and checked once, as a whole, and every read is then served from memory.
-A random-access ZIP, a plain TAR, a folder on disk, and a 7z file packed on its own by
+A random-access ZIP, a plain TAR, a folder on disk, and a 7z folder of files packed by
 LZMA2 or stored can do this. The backend's `_small_member_data` reads the bytes and
 makes every check that the layers would make. It returns `None` on any doubt, and then
 the layers read the file from the start. So it never raises for damage and never reports
@@ -107,8 +107,9 @@ anything: every error and diagnostic comes from the layers above.
 | `read()` on the reader, or a first `read()` of the whole file in a pass | 1 MiB | The caller holds all of it anyway |
 | `open()`, or any other first read in a pass | 64 KiB | The caller may want only the start, and decoding a larger file for that costs more than the layers do |
 
-`open()` on a folder on disk hands out the real file, so only the first row applies
-there.
+`_small_member_keep` changes the second limit. `open()` on a folder on disk hands out
+the real file, so only the first row applies there. In a 7z folder of several files both
+limits are 1 MiB, because reading a part of one file saves nothing.
 
 The stream that serves the bytes is `SmallMemberStream`. Every stream of the default
 pass starts as one, whatever the format and the size, and loads the file at its first
@@ -126,9 +127,10 @@ member stream (`_in_one_step`, for `read()` and `open()`): see
 Readers whose streams carry more than those checks do not use the step
 (`_reads_small_members_whole`): archives inside archives, a cap on decoded bytes,
 `recover_partial_data=ALL` and excluded packages or methods. A file near a decode limit
-does not use it either. 7z's own pass uses it only for a file alone in a folder that the
-step can decode: the files of a solid folder share its decoder and get the ordinary
-stream.
+does not use it either. A 7z folder of several files uses it when the folder and all its
+files are small: the reader then keeps the folder's decoded data ([kept decoder
+rules](../formats/7z.md#kept-decoder-rules), rule 6). The files of any other share the
+folder's decoder and get the ordinary stream.
 
 ZIP has a second, older shortcut for files of up to 64 KiB inside the ordinary open
 (`_speculative_small_member`). It serves what does not take this one: a source at a URL,
