@@ -55,6 +55,10 @@ class _Ranges:
         self._starts: list[int] = []
         self._stops: list[int] = []
 
+    def add_all(self, other: _Ranges) -> None:
+        for start, stop in zip(other._starts, other._stops, strict=True):
+            self.add(start, stop)
+
     def add(self, start: int, stop: int) -> None:
         if start >= stop:
             return
@@ -87,7 +91,7 @@ class _Ranges:
         return total
 
 
-class _SolidDecoded:
+class SolidDecoded:
     """What opens have decoded of one solid run, and of that what they decoded only to
     skip. An open can start past bytes no open has decoded (a restart point in a 7z
     folder), so both are ranges."""
@@ -102,6 +106,10 @@ class _SolidDecoded:
         """Record an open that has decoded ``run``."""
         self.decoded.add(run.start, run.offset + run.size)
         self.skipped.add(run.start, run.offset)
+
+    def add_all(self, other: SolidDecoded) -> None:
+        self.decoded.add_all(other.decoded)
+        self.skipped.add_all(other.skipped)
 
     def bytes_again(
         self,
@@ -136,7 +144,7 @@ class SolidOpens:
         # bytes an earlier one decoded records SOLID_OPEN_REDECOMPRESSES (an INFO log
         # line); later ones only escalate it, the rule for every once-per-reader code
         # (``escalate_only``).
-        self._decoded: dict[Hashable, _SolidDecoded] = {}
+        self._decoded: dict[Hashable, SolidDecoded] = {}
         # Per run, every open judged but not yet settled: ``note`` adds it, ``settle``
         # moves it into ``_decoded`` once the open succeeded, or drops it when it
         # failed.
@@ -153,7 +161,7 @@ class SolidOpens:
 
         ``run`` is ``member``'s :meth:`BaseArchiveReader._solid_run`. The open decodes
         the run from ``run.start`` through ``run.offset + run.size``. Per run the reader
-        keeps what opens have decoded and what they skipped (:class:`_SolidDecoded`).
+        keeps what opens have decoded and what they skipped (:class:`SolidDecoded`).
         This open decodes again the part of its skipped prefix that an earlier open
         decoded, plus the part of its own member an earlier open decoded and skipped. A
         member's own bytes do not count when the same member is read again, since a
@@ -175,7 +183,7 @@ class SolidOpens:
         refuses it.
         """
         with self._lock:
-            known = self._decoded.get(run.key) or _SolidDecoded()
+            known = self._decoded.get(run.key) or SolidDecoded()
             inflight = self._inflight.setdefault(run.key, [])
             claims = self._claims.get(run.key, ())
             again = known.bytes_again(run, inflight, claims)
@@ -248,7 +256,20 @@ class SolidOpens:
                     claim = (run.offset, run.offset + run.size)
                     self._claims.setdefault(run.key, []).append(claim)
                     run = run._replace(size=0)
-                self._decoded.setdefault(run.key, _SolidDecoded()).add(run)
+                self._decoded.setdefault(run.key, SolidDecoded()).add(run)
+
+    def decodes_again(self, run: SolidRun) -> bool:
+        """Whether an open that decodes ``run`` would decode again what an earlier one
+        did, as :meth:`note` judges it. Reports nothing."""
+        with self._lock:
+            known = self._decoded.get(run.key) or SolidDecoded()
+            others = self._inflight.get(run.key, ())
+            return known.bytes_again(run, others, self._claims.get(run.key, ())) > 0
+
+    def add_decoded(self, key: Hashable, decoded: SolidDecoded) -> None:
+        """Record what opens decoded of the run ``key`` that :meth:`note` never saw."""
+        with self._lock:
+            self._decoded.setdefault(key, SolidDecoded()).add_all(decoded)
 
     def starts(self, key: Hashable, offset: int) -> set[int]:
         """Where the opens in flight of the member at ``offset`` in the run ``key`` were

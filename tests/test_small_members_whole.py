@@ -27,6 +27,7 @@ from typing import Any
 import pytest
 
 from archivey import (
+    ArchiveFormat,
     ArchiveMember,
     ArchiveReader,
     ArchiveyConfig,
@@ -124,12 +125,13 @@ def _outcome(data: bytes, config: ArchiveyConfig | None = None) -> list[object]:
         def attempt() -> None:
             with open_archive(io.BytesIO(data), config=config) as ar:
                 use(ar)
-                counts = ar.diagnostics.counts
-                # Memory needs no second decode of a solid folder, so it reports none.
-                again = DiagnosticCode.SOLID_OPEN_REDECOMPRESSES
-                seen.append(
-                    sorted((c.value, n) for c, n in counts.items() if c is not again)
-                )
+                counts = dict(ar.diagnostics.counts)
+                if ar.format is ArchiveFormat.SEVEN_Z:
+                    # ``by_name`` goes back in a folder, which is no second decode for
+                    # one kept in memory. ``test_a_second_decode_is_reported``
+                    # compares the reports where it is one.
+                    counts.pop(DiagnosticCode.SOLID_OPEN_REDECOMPRESSES, None)
+                seen.append(sorted((c.value, n) for c, n in counts.items()))
 
         seen.append(_attempt(attempt))
 
@@ -644,6 +646,62 @@ def test_a_solid_folder_damaged_midway_is_decoded_once_from_memory(
     assert len(made) <= 6  # One for each reader of ``_outcome``.
     _without(monkeypatch)
     assert fast == _outcome(bytes(data))
+
+
+def _open_and_read(ar: ArchiveReader, name: str) -> bytes:
+    with ar.open(name) as stream:
+        return stream.read()
+
+
+_TWO_FOLDERS = {f"{f}{i}": bytes([i]) * 10_000 for f in "ab" for i in range(4)}
+
+
+@pytest.mark.parametrize("raises", [False, True])
+@pytest.mark.parametrize("call", ["read", "open"])
+@pytest.mark.parametrize(
+    ("order", "again"),
+    [
+        ("a1 b1 a2 b2 a3 b3", True),
+        ("a1 b1 a1", True),
+        ("a0 b0 a0 b0", False),
+        ("a0 a1 a2 a3 b0 b1 b2 b3 a0 a1 a2 a3", False),
+        ("a0 a1 b0 a2 a3", True),
+        ("pass a2 b2", False),
+        ("a2 pass b2", False),
+        ("a1 pass a2", True),
+    ],
+)
+def test_a_second_decode_is_reported(
+    order: str, again: bool, call: str, raises: bool, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Only one folder is kept, so a read of the one before it decodes that again. It is
+    reported, and refused, as for the ordinary stream."""
+    data = write_7z(_TWO_FOLDERS, folder_of=lambda name: name[0])
+    code = DiagnosticCode.SOLID_OPEN_REDECOMPRESSES
+    policy = DiagnosticPolicy(raise_on={code} if raises else set())
+
+    def outcome() -> list[object]:
+        seen: list[object] = []
+        with open_archive(
+            io.BytesIO(data), config=ArchiveyConfig(diagnostic_policy=policy)
+        ) as ar:
+            ar.members()
+            for name in order.split():
+                if name == "pass":
+                    seen.append([s.read() for _, s in ar.stream_members() if s])
+                elif call == "read":
+                    seen.append(_attempt(lambda n=name: ar.read(n)))
+                else:
+                    seen.append(_attempt(lambda n=name: _open_and_read(ar, n)))
+            seen.append(ar.diagnostics.counts.get(code, 0))
+        return seen
+
+    served = _served(monkeypatch)
+    fast = outcome()
+    assert served
+    assert (fast[-1] == 1) is again
+    _without(monkeypatch)
+    assert fast == outcome()
 
 
 def test_a_closed_reader_keeps_no_solid_folder() -> None:

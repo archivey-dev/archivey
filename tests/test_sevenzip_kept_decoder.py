@@ -23,7 +23,7 @@ from archivey.config import DecoderLimits, ListingLimits
 from archivey.exceptions import CorruptionError, DiagnosticRaisedError
 from archivey.internal.backends.sevenzip.reader import SevenZipReader
 from archivey.internal.diagnostic_contexts import SolidReopenContext
-from archivey.internal.solid_opens import SolidRun, _SolidDecoded
+from archivey.internal.solid_opens import SolidDecoded, SolidRun
 from tests.conftest import requires
 
 pytestmark = requires("py7zr")
@@ -357,7 +357,7 @@ def test_skipped_ranges_match_a_byte_map(seed: int) -> None:
         start, offset, end = sorted(rng.randrange(length) for _ in range(3))
         return SolidRun("k", offset, end - offset, start)
 
-    record = _SolidDecoded()
+    record = SolidDecoded()
     skipped = bytearray(length)
     decoded = bytearray(length)
     for _ in range(12):
@@ -413,9 +413,9 @@ def test_the_report_counts_the_bytes_decoded_before(seed: int) -> None:
             assert run is not None
             start = kept if kept <= offset else 0
             assert run.start == start
-            again = real._solid_opens._decoded.get(
-                run.key, _SolidDecoded()
-            ).bytes_again(run)
+            again = real._solid_opens._decoded.get(run.key, SolidDecoded()).bytes_again(
+                run
+            )
             own = skipped.count(1, offset, offset + size)
             assert again == max(0, min(offset, end) - start) + own
             wanted = rng.choice((0, 5, size - 1, size))
