@@ -208,7 +208,10 @@ def run_test(
         # reads report twice.
         diagnostics = reader.diagnostics
         checks_failed = unchecked = 0
-        if not result.ended_early:
+        # A digest reported as unchecked also leaves members below what they can reach,
+        # and it fails the run already.
+        reported = any(diagnostics.counts.get(code) for code in _UNVERIFIED_CODES)
+        if not (result.ended_early or reported):
             checks_failed, unchecked = _run_unread_checks(
                 reader,
                 result,
@@ -452,10 +455,11 @@ def _run_unread_checks(
     could not run.
 
     Only ``verify_all()`` runs them. A member that one covers is still below its
-    ``verifiable`` level after a clean read, and no other is, so for any other archive
-    nothing is read again. One failed check can cover every member: it gets one ``FAIL``
-    line, and each member another record. ``announce`` prints a line first: the progress
-    bar has ended, and this can take as long as the pass did.
+    ``verifiable`` level after a clean read. No other is, unless a diagnostic reported
+    its digest as unchecked, and then the caller skips this call. So for any other
+    archive nothing is read again. One failed check can cover every member: it gets one
+    ``FAIL`` line, and each member another record. ``announce`` prints a line first: the
+    progress bar has ended, and this can take as long as the pass did.
     """
     unproven = {id(m) for m in result.passed if m.verified < m.verifiable}
     if not unproven:
