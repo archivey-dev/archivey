@@ -91,6 +91,20 @@ def _general_path(m: pytest.MonkeyPatch) -> None:
     m.setattr(zip_reader, "SMALL_MEMBER_MAX", -1)
 
 
+def _in_the_ordinary_open(m: pytest.MonkeyPatch) -> None:
+    """Leave small members to ``_speculative_small_member``."""
+    m.setattr(BaseArchiveReader, "_SMALL_MEMBER_SIZE", -1)
+
+
+def _reads_the_same(monkeypatch: pytest.MonkeyPatch, data: bytes) -> bool:
+    """Whether both shortcuts give what the general path gives."""
+    general = _general(monkeypatch, data)
+    with monkeypatch.context() as m:
+        _in_the_ordinary_open(m)
+        speculative = _outcome(data)
+    return _outcome(data) == speculative == general
+
+
 def _general(monkeypatch: pytest.MonkeyPatch, data: bytes) -> list[object]:
     with monkeypatch.context() as m:
         _general_path(m)
@@ -107,6 +121,7 @@ def test_the_fast_path_runs_on_small_members(monkeypatch: pytest.MonkeyPatch) ->
         return parts
 
     monkeypatch.setattr(zip_reader.ZipReader, "_speculative_small_member", spy)
+    _in_the_ordinary_open(monkeypatch)
     _outcome(_zip_bytes())
     assert any(taken)
     assert not all(taken)  # the 70 KiB member takes the general path
@@ -114,7 +129,7 @@ def test_the_fast_path_runs_on_small_members(monkeypatch: pytest.MonkeyPatch) ->
 
 def test_an_intact_archive_reads_the_same(monkeypatch: pytest.MonkeyPatch) -> None:
     data = _zip_bytes()
-    assert _outcome(data) == _general(monkeypatch, data)
+    assert _reads_the_same(monkeypatch, data)
 
 
 def _damaged_copies() -> list[tuple[str, bytes]]:
@@ -140,7 +155,7 @@ def _damaged_copies() -> list[tuple[str, bytes]]:
 def test_a_damaged_archive_fails_the_same(
     monkeypatch: pytest.MonkeyPatch, label: str, data: bytes
 ) -> None:
-    assert _outcome(data) == _general(monkeypatch, data), label
+    assert _reads_the_same(monkeypatch, data), label
 
 
 def _deflate_member_zip(body: bytes, decoded: bytes) -> bytes:
@@ -188,14 +203,14 @@ def test_a_payload_that_is_not_one_deflate_stream_reads_the_same(
     monkeypatch: pytest.MonkeyPatch, body: bytes
 ) -> None:
     data = _deflate_member_zip(body, _TEXT)
-    assert _outcome(data) == _general(monkeypatch, data)
+    assert _reads_the_same(monkeypatch, data)
 
 
 def test_a_declared_size_one_short_reads_the_same(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     data = _deflate_member_zip(_raw_deflate(_TEXT), _TEXT[:-1])
-    assert _outcome(data) == _general(monkeypatch, data)
+    assert _reads_the_same(monkeypatch, data)
 
 
 @pytest.mark.parametrize(
