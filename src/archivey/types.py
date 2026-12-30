@@ -2229,10 +2229,9 @@ class PasswordConfirmVerdict(Enum):
 
 
 # The public names of this module; the most used are also re-exported at the package
-# root (``archivey.__all__``). Importable names left out on purpose: the
-# ``EXTRA_*`` key constants (``ArchiveMember.extra`` says why) and the ``…Str`` literal
-# aliases, which spell out the strings a signature accepts or a field holds and are
-# typing aids rather than API.
+# root (``archivey.__all__``). The ``…Str`` literal aliases are importable
+# but left out on purpose: they spell out the strings a signature accepts or a field
+# holds, and are typing aids rather than API.
 __all__ = [
     "EXTRA_ALTERNATE_RAW_NAME",
     "EXTRA_IS_FILE_COPY",

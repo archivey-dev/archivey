@@ -10,6 +10,7 @@ from __future__ import annotations
 import importlib
 import inspect
 import json
+import re
 import shutil
 import subprocess
 import sys
@@ -474,6 +475,19 @@ def test_a_name_that_stopped_being_public_in_0_8_still_imports(name: str) -> Non
     with warnings.catch_warnings():
         warnings.simplefilter("error")
         assert hasattr(module, attribute)
+
+
+def test_the_docs_give_the_auto_thresholds_the_code_uses() -> None:
+    from archivey import config
+
+    use_rapidgzip = inspect.getsource(config.ArchiveyConfig).split("use_rapidgzip:")[1]
+    auto = inspect.getsource(config.AcceleratorMode).split("ON = ")[0]
+    for docs in (use_rapidgzip.split('"""')[1], auto):
+        for size in (
+            config.RAPIDGZIP_AUTO_MIN_COMPRESSED_SIZE,
+            config.INDEXED_BZIP2_AUTO_MIN_COMPRESSED_SIZE,
+        ):
+            assert re.search(rf"\b{size >> 20} MiB\b", docs), size
 
 
 def test_the_old_rar_version_key_warns_at_the_callers_line() -> None:
