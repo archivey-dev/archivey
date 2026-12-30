@@ -389,9 +389,10 @@ archivey extract backup.7z --password-file ~/.backup-password
 ```
 
 If you aren't sure which password an archive has, put each one on a line of its own, and archivey
-tries them in order. Empty lines are ignored, and a space at the start or end of a line belongs to
-the password. The list should be short: archivey limits how much work an archive's passwords may
-cost, and for a 7z archive that is about 60 wrong ones.
+tries them in order. Put the likeliest one first: an older RAR archive has no quick password check,
+so each wrong guess there costs a decode. Empty lines are ignored, and a space at the start or end
+of a line belongs to the password. The list should be short: archivey limits how much work an
+archive's passwords may cost, and for a 7z archive that is about 60 wrong ones.
 
 ## Reading a damaged archive
 
