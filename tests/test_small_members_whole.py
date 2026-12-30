@@ -655,6 +655,26 @@ def test_a_closed_reader_keeps_no_solid_folder() -> None:
     assert ar._kept_block is None
 
 
+@pytest.mark.parametrize("kind", _KINDS)
+def test_a_source_the_caller_closed_is_refused_from_memory_too(kind: str) -> None:
+    source = io.BytesIO(_archive(kind))
+    with open_archive(source) as ar:
+        ar.members()
+        assert ar.read("a.txt") == _FILES["a.txt"]
+        source.close()
+        for use in (ar.read, ar.open):
+            with pytest.raises(ArchiveyUsageError, match="has been closed"):
+                with_data = use("d/one")
+                assert not isinstance(with_data, bytes)
+                with_data.read()
+        # The pass is the last use: the error ends it.
+        for _, stream in ar.stream_members():
+            assert stream is not None
+            with pytest.raises(ArchiveyUsageError, match="has been closed"):
+                stream.read()
+            break
+
+
 def test_a_7z_file_alone_ends_the_decode_another_folder_left(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
