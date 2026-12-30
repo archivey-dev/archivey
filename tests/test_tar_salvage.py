@@ -17,6 +17,7 @@ import io
 import logging
 import lzma
 import random
+import re
 import shutil
 import subprocess
 import tarfile
@@ -1791,7 +1792,13 @@ def test_a_deb_whose_tar_is_cut_short_is_truncated(which: str, tmp_path: Path) -
         reader.extract_all(tmp_path)
 
 
-_CUT_WRAPS = ["stored", "gzip", "base64", "deb", "deb-gzip"]
+# ``stored-no-digests``: makeself writes zeros where it computes no CRC and MD5, so
+# no digest tells that it is cut.
+_CUT_WRAPS = ["stored", "stored-no-digests", "gzip", "base64", "deb", "deb-gzip"]
+
+
+# The wraps that hold the tar's own bytes.
+_TAR_AS_IT_IS = ("stored", "stored-no-digests", "deb")
 
 
 def _cut_nested(wrap: str, tar: bytes, part: float) -> tuple[bytes, bytes | None]:
@@ -1799,9 +1806,15 @@ def _cut_nested(wrap: str, tar: bytes, part: float) -> tuple[bytes, bytes | None
     (compressed) tar's bytes it holds, ``None`` where they are encoded once more."""
     from tests.makeself_samples import with_payload
 
-    packed = tar if wrap in ("stored", "deb") else gzip.compress(tar, compresslevel=1)
-    if wrap == "stored":
+    packed = tar if wrap in _TAR_AS_IT_IS else gzip.compress(tar, compresslevel=1)
+    if wrap in ("stored", "stored-no-digests"):
         whole = with_payload("nocomp-2.7.1.run", tar)
+        if wrap == "stored-no-digests":
+            for digest, zeros in ((rb"CRCsum", b"0" * 10), (rb"MD5", b"0" * 32)):
+                line = rb'^%s="[0-9a-f]+"$' % digest
+                zeroed = b'%s="%s"' % (digest, zeros)
+                whole, n = re.subn(line, zeroed, whole, count=1, flags=re.MULTILINE)
+                assert n == 1
     elif wrap == "gzip":
         whole = _as_plain_makeself(packed)
     elif wrap == "base64":
@@ -1869,11 +1882,13 @@ def test_a_big_read_in_a_cut_archive_gives_every_byte_before_the_cut(wrap: str) 
 @pytest.mark.parametrize("wrap", _CUT_WRAPS)
 def test_an_archive_cut_between_two_members_of_its_tar_is_truncated(wrap: str) -> None:
     """Every cut raises, also one the tar's reader alone sees no error at: between two
-    members, or after the end-of-archive marker."""
+    members, or after the end-of-archive marker. The ``deb`` cases fail when
+    ``_nested_spans`` does not call ``_TakenView.check_whole``. The makeself ones raise
+    without it too: its walk reads on after the last payload."""
     tar = _build(6, seed=3, max_size=3000)
     source, _ = _cut_nested(wrap, tar.data, 1)
     ends = [len(source) - 1, len(source) - 1024]
-    if wrap in ("stored", "deb"):
+    if wrap in _TAR_AS_IT_IS:
         start = source.index(tar.data)
         ends += [start + offset for offset in tar.offsets[1:]]
         ends.append(start + len(tar.data.rstrip(b"\0")) + 1536)
