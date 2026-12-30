@@ -11,8 +11,9 @@ disturbed least, and prints one Markdown table:
   stdlib peer time measured in that same run, which cancels a runner that sped up or
   slowed down between the two sides. Empty where that run has no peer.
 - ``workload``: why the two sides may not be comparable. ``input differs`` means the
-  fixture changed between the refs (``unpacked_bytes``), so the wall times measure
-  different work. ``decoded A -> B`` means archivey decoded a different amount for
+  fixture changed between the refs (``unpacked_bytes``, or for a case without one, such
+  as a listing, the fixture scale), so the wall times measure different work.
+  ``decoded A -> B`` means archivey decoded a different amount for
   the same input (``bytes_decompressed``): a finding of its own, less work or
   over-decoding.
 
@@ -69,9 +70,20 @@ def _fastest(rows: list[dict[str, Any]]) -> dict[str, Any]:
     return min(rows, key=lambda r: r["wall_s"])
 
 
-def _workload(b: dict[str, Any], c: dict[str, Any]) -> str:
-    notes = []
+def _input_differs(b: dict[str, Any], c: dict[str, Any], *, same_scale: bool) -> bool:
+    """Whether the two rows were measured on different archives.
+
+    A listing row has no ``unpacked_bytes``, so only the scale can tell: a corpus with
+    more members would otherwise read as a slower listing.
+    """
     if b.get("unpacked_bytes") != c.get("unpacked_bytes"):
+        return True
+    return b.get("unpacked_bytes") is None and not same_scale
+
+
+def _workload(b: dict[str, Any], c: dict[str, Any], *, same_scale: bool) -> str:
+    notes = []
+    if _input_differs(b, c, same_scale=same_scale):
         notes.append("input differs")
     if b.get("bytes_decompressed") != c.get("bytes_decompressed"):
         notes.append(
@@ -91,10 +103,11 @@ def regressions(
     peer while its own time held.
     """
     failures = []
+    same_scale = baseline.scales == candidate.scales
     for case in sorted(set(baseline.rows) & set(candidate.rows)):
         b = _fastest(baseline.rows[case])
         c = _fastest(candidate.rows[case])
-        if b.get("unpacked_bytes") != c.get("unpacked_bytes"):
+        if _input_differs(b, c, same_scale=same_scale):
             continue
         x = c["wall_s"] / b["wall_s"]
         gap_ms = (c["wall_s"] - b["wall_s"]) * 1e3
@@ -135,7 +148,8 @@ def compare(
             "the 15-20-run procedure in benchmarks/harness.py."
         ),
     ]
-    if baseline.scales != candidate.scales:
+    same_scale = baseline.scales == candidate.scales
+    if not same_scale:
         lines += ["", "**The fixture scale differs between the sides.**"]
     lines += [
         "",
@@ -159,7 +173,8 @@ def compare(
             flag, faster = "faster", faster + 1
         lines.append(
             f"| {case} | {b['wall_s'] * 1e3:.1f} | {c['wall_s'] * 1e3:.1f} | {x:.2f} | "
-            f"{norm} | {flag} | {_workload(b, c)} |"
+            f"{norm} | {flag} | "
+            f"{_workload(b, c, same_scale=same_scale)} |"
         )
     lines += ["", f"**{slower} slower, {faster} faster.**"]
     for name, mine, other in (

@@ -71,6 +71,7 @@ import gzip
 import importlib.util
 import json
 import shutil
+import statistics
 import sys
 import tarfile
 import time
@@ -1721,10 +1722,30 @@ def _fmt_bytes(n: int | None) -> str:
     if n is None:
         return "—"
     if n < 1024:
-        return str(n)
+        return f"{n} B"
     if n < 1024 * 1024:
         return f"{n / 1024:.1f} KiB"
     return f"{n / (1024 * 1024):.2f} MiB"
+
+
+def _size_summary(sizes: tuple[int, ...]) -> dict[str, int]:
+    return {
+        "min": min(sizes),
+        "median": round(statistics.median(sizes)),
+        "max": max(sizes),
+        "total": sum(sizes),
+    }
+
+
+def _fmt_sizes(summary: dict[str, int] | None) -> str:
+    """``26 B to 2.44 MiB each (median 8.0 KiB), 17.94 MiB in all``."""
+    if summary is None:
+        return "sizes not recorded"
+    low, median, high = (
+        _fmt_bytes(summary.get(key)) for key in ("min", "median", "max")
+    )
+    spread = f"{low} each" if low == high else f"{low} to {high} each (median {median})"
+    return f"{spread}, {_fmt_bytes(summary.get('total'))} in all"
 
 
 def _vision_label(ratio: float | None, *, operation: str = "", format: str = "") -> str:
@@ -1779,13 +1800,13 @@ def format_text_report(payload: dict[str, Any]) -> str:
                 "## Corpus",
                 "",
                 (
-                    f"- common members: {detail.get('common_members', '?')} × "
-                    f"{_fmt_bytes(detail.get('common_member_size'))}"
+                    f"- common members: {detail.get('common_members', '?')}, "
+                    f"{_fmt_sizes(detail.get('common_sizes'))}"
                 ),
                 f"- gzip size: {_fmt_bytes(detail.get('gzip_size'))}",
                 (
-                    f"- solid members: {detail.get('solid_members', '?')} × "
-                    f"{_fmt_bytes(detail.get('solid_member_size'))}"
+                    f"- solid members: {detail.get('solid_members', '?')}, "
+                    f"{_fmt_sizes(detail.get('solid_sizes'))}"
                 ),
                 (
                     f"- 7z/RAR list members: {detail.get('list_members', '?')} solid "
@@ -2013,10 +2034,10 @@ def main(argv: list[str] | None = None) -> int:
         "scale": fixtures.scale.name,
         "scale_detail": {
             "common_members": fixtures.scale.common_members,
-            "common_member_size": fixtures.scale.common_member_size,
+            "common_sizes": _size_summary(fixtures.scale.common_sizes),
             "gzip_size": fixtures.scale.gzip_size,
             "solid_members": fixtures.scale.solid_members,
-            "solid_member_size": fixtures.scale.solid_member_size,
+            "solid_sizes": _size_summary(fixtures.scale.solid_sizes),
             "list_members": fixtures.scale.list_members,
             "nonsolid_list_members": fixtures.scale.nonsolid_list_members,
         },
