@@ -658,6 +658,9 @@ def test_a_block_over_the_decoder_limit_is_refused_as_without_threads(
 
     def watch(self: BlockJobs, job: Any, size: int) -> bool:
         nonlocal held
+        # Only the first of the jobs may pass half the limit, and it is not the first
+        # until the reader has taken the ones before it.
+        _wait_until(lambda: next(iter(self._jobs.values()), job) is job or job.dropped)
         allowed = reserve(self, job, size)
         held = max(held, job.held)
         return allowed
