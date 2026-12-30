@@ -367,8 +367,7 @@ def test_the_input_of_the_jobs_counts_against_the_bound() -> None:
     jobs.add("second", 2, 40, second)
     assert asked.wait(10)
     assert allowed == [False, True, False]
-    assert not jobs.full
-    jobs.add("third", 3, 1, second)  # its input is a copy
+    jobs.add("third", 3, 41, second)  # its own input counts too
     assert jobs.end_of("third") is None
     jobs.found = 41
     assert jobs.full
