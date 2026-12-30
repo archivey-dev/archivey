@@ -3,6 +3,7 @@ archives."""
 
 from __future__ import annotations
 
+import contextlib
 import io
 import os
 import random
@@ -26,7 +27,7 @@ from archivey import (
     ResourceLimitError,
     UnsupportedFeatureError,
 )
-from archivey.config import ExtractionLimits
+from archivey.config import ExtractionLimits, SalvageLimits
 from archivey.diagnostics import DiagnosticCode, DiagnosticPolicy
 from archivey.exceptions import DiagnosticRaisedError, LinkTargetNotFoundError
 from archivey.internal.writing import disk
@@ -1082,3 +1083,174 @@ def test_a_wrong_name_for_a_path_is_a_usage_error(fmt: str, tree: Path) -> None:
         archive.add_path(tree / "a.txt", name="x/")
     archive.add_path(tree, name="x/")
     archive.close()
+
+
+def _damage(path: Path, name: str) -> None:
+    """Flip a byte of a stored ZIP member."""
+    with zipfile.ZipFile(path) as archive:
+        info = archive.getinfo(name)
+    data = bytearray(path.read_bytes())
+    data[info.header_offset + 30 + len(name) + 5] ^= 1
+    path.write_bytes(data)
+
+
+def _damaged_zip(path: Path) -> bytes:
+    with zipfile.ZipFile(path, "w") as archive:
+        for name in ("a", "b", "c"):
+            archive.writestr(name, name * 100)
+    _damage(path, "b")
+    return path.read_bytes()
+
+
+@pytest.mark.parametrize("opened", ["path", "relative", "file", "raw", "symlink"])
+def test_a_member_left_out_does_not_replace_the_archive_it_is_in(
+    opened: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.chdir(tmp_path)
+    path = tmp_path / "x.zip"
+    before = _damaged_zip(path)
+    with contextlib.ExitStack() as stack:
+        source: Any = path
+        if opened == "relative":
+            source = "./x.zip"
+        elif opened == "symlink":
+            source = tmp_path / "link"
+            try:
+                source.symlink_to(path)
+            except OSError:
+                pytest.skip("no symlinks here")
+        elif opened != "path":
+            source = stack.enter_context(
+                path.open("rb", buffering=0 if opened == "raw" else -1)
+            )
+        with (
+            pytest.raises(UnsupportedFeatureError, match="'b'.*would lose it"),
+            archivey.open_archive(source) as reader,
+            create_archive(path, overwrite="replace") as archive,
+        ):
+            archive.add_members(reader, on_problem="continue")
+    assert path.read_bytes() == before
+    assert not list(tmp_path.glob(".*"))
+
+
+@pytest.mark.skipif(os.name == "nt", reason="an open file cannot be replaced")
+def test_what_the_caller_leaves_out_can_be_replaced(tmp_path: Path) -> None:
+    path = tmp_path / "x.zip"
+    _damaged_zip(path)
+    with (
+        archivey.open_archive(path) as reader,
+        create_archive(path, overwrite="replace") as archive,
+    ):
+        archive.add_members(
+            reader, lambda member: member.name != "b", on_problem="continue"
+        )
+    assert list(_read(path.read_bytes())) == ["a", "c"]
+
+
+@posix
+def test_another_name_of_the_replaced_archive_keeps_its_members(tmp_path: Path) -> None:
+    path = tmp_path / "x.zip"
+    before = _damaged_zip(path)
+    os.link(path, tmp_path / "other.zip")
+    with (
+        archivey.open_archive(tmp_path / "other.zip") as reader,
+        create_archive(path, overwrite="replace") as archive,
+    ):
+        archive.add_members(reader, on_problem="continue")
+    assert list(_skipped(archive)) == ["b"]
+    assert (tmp_path / "other.zip").read_bytes() == before
+
+
+@pytest.mark.parametrize("on_problem", ["stop", "continue"])
+def test_a_member_the_format_cannot_hold_does_not_replace_its_archive(
+    on_problem: Any, tmp_path: Path
+) -> None:
+    path = tmp_path / "x"
+    with tarfile.open(path, "w") as tar:
+        pipe = tarfile.TarInfo("pipe")
+        pipe.type = tarfile.FIFOTYPE
+        tar.addfile(pipe)
+    before = path.read_bytes()
+    with (
+        pytest.raises(UnsupportedFeatureError, match="'pipe'.*would lose it"),
+        archivey.open_archive(path) as reader,
+        create_archive(path, "zip", overwrite="replace") as archive,
+    ):
+        archive.add_members(reader, on_problem=on_problem)
+    assert path.read_bytes() == before
+
+
+@pytest.mark.parametrize("copied", [False, True])
+@pytest.mark.parametrize("from_file", [False, True])
+def test_a_piped_member_left_out_does_not_replace_its_archive(
+    copied: bool, from_file: bool, tmp_path: Path
+) -> None:
+    path = tmp_path / ("x.zip" if copied else "x.tar")
+    if copied:
+        _damaged_zip(path)
+    else:
+        with tarfile.open(path, "w") as tar:
+            link = tarfile.TarInfo("b")
+            link.type, link.linkname = tarfile.LNKTYPE, "nothing"
+            tar.addfile(link)
+    before = path.read_bytes()
+    with (
+        path.open("rb") as raw,
+        pytest.raises(UnsupportedFeatureError, match="'b'.*would lose it"),
+        archivey.open_pipe(
+            raw if from_file else path, allow_temp_copy=copied
+        ) as reader,
+        create_archive(path, "zip", overwrite="replace") as archive,
+    ):
+        archive.add_members(reader, on_problem="continue")
+    assert path.read_bytes() == before
+
+
+@pytest.mark.parametrize("listed", [False, True])
+def test_no_volume_is_replaced_while_a_member_of_the_set_is_left_out(
+    listed: bool, tmp_path: Path
+) -> None:
+    whole = _damaged_zip(tmp_path / "whole.zip")
+    parts = [tmp_path / f"x.zip.{n:03}" for n in (1, 2, 3)]
+    third = len(whole) // 3 + 1
+    for index, part in enumerate(parts):
+        part.write_bytes(whole[index * third : (index + 1) * third])
+    with (
+        pytest.raises(UnsupportedFeatureError, match="'b'.*would lose it"),
+        archivey.open_archive(parts if listed else parts[0]) as reader,
+        create_archive(parts[1], "zip", overwrite="replace") as archive,
+    ):
+        archive.add_members(reader, on_problem="continue")
+    assert b"".join(part.read_bytes() for part in parts) == whole
+
+
+def test_a_nested_member_left_out_does_not_replace_the_outer_archive(
+    tmp_path: Path,
+) -> None:
+    path = tmp_path / "outer.zip"
+    with zipfile.ZipFile(path, "w") as outer:
+        outer.writestr("inner.zip", _damaged_zip(tmp_path / "inner.zip"))
+    before = path.read_bytes()
+    with (
+        pytest.raises(UnsupportedFeatureError, match="'b'.*would lose it"),
+        archivey.open_archive(path) as outer_reader,
+        outer_reader.open_nested("inner.zip") as reader,
+        create_archive(path, overwrite="replace") as archive,
+    ):
+        archive.add_members(reader, on_problem="continue")
+    assert path.read_bytes() == before
+
+
+def test_a_salvaged_archive_is_not_replaced(tmp_path: Path) -> None:
+    path = tmp_path / "x.zip"
+    before = _damaged_zip(path)
+    config = archivey.ArchiveyConfig(salvage=SalvageLimits())
+    with archivey.open_archive(path, config=config) as reader:
+        with (
+            pytest.raises(ArchiveyUsageError, match="would be lost"),
+            create_archive(path, overwrite="replace") as archive,
+        ):
+            archive.add_members(reader, on_problem="continue")
+        with create_archive(tmp_path / "new.zip") as archive:
+            archive.add_members(reader, on_problem="continue")
+    assert path.read_bytes() == before

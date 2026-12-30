@@ -85,7 +85,7 @@ import os
 import stat
 import sys
 import zipfile
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Iterator, Sequence
 from pathlib import Path
 from typing import TYPE_CHECKING, BinaryIO, Protocol, cast
 
@@ -1015,6 +1015,25 @@ class ArchiveSource(ReadOnlyIOStream):
     def joined(self) -> JoinedVolumes | None:
         """The joined set this source reads, for a volume list; else ``None``."""
         return self._joined
+
+    def files(self) -> Iterator[Path | BinaryIO]:
+        """What this source's bytes come from: the path or the stream of each volume,
+        also under the view that ``open_pipe()`` puts on it. For a temporary copy, the
+        name of what was copied."""
+        if self._joined is not None:
+            yield from self._joined.volume_items
+        elif self._owned_beneath is not None and self._name is not None:
+            yield Path(self._name)
+        elif self._path is not None:
+            yield self._path
+        else:
+            stream = self._caller_stream
+            if isinstance(stream, PipeView):
+                stream = stream._inner
+            if isinstance(stream, ArchiveSource):
+                yield from stream.files()
+            elif stream is not None:
+                yield stream
 
     @property
     def size(self) -> int | None:

@@ -134,6 +134,26 @@ def test_convert_names_the_damaged_member(
         assert tar.getnames() == ["good"]
 
 
+def test_convert_over_its_source_keeps_what_it_cannot_read(
+    cwd: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    fixture = Path(__file__).parent / "fixtures/rar/encryption__.rar"
+    before = fixture.read_bytes()
+    source = Path("enc.rar")
+    source.write_bytes(before)
+    argv = ["convert", "enc.rar", "enc.rar", "--format", "tar"]
+    argv += ["--overwrite", "replace"]
+    assert main(["--password", "wrong", *argv]) == EXIT_FAIL
+    err = capsys.readouterr().err
+    assert "Wrong password" in err
+    assert "would lose it. Exclude it yourself, or write" in err
+    assert source.read_bytes() == before
+
+    assert main([*argv, "--salvage"]) == EXIT_USAGE
+    assert "the command cannot replace an archive" in capsys.readouterr().err
+    assert source.read_bytes() == before
+
+
 @pytest.mark.parametrize("ending", ["tar", "tar.gz", "tar.xz"])
 def test_convert_gives_no_advice_that_cannot_help(
     ending: str, cwd: Path, capsys: pytest.CaptureFixture[str]

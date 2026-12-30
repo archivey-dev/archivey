@@ -748,6 +748,11 @@ class ArchiveWriter:
         ``limits`` stops an archive that expands to too much, by default at
         ``ArchiveyConfig.extraction_limits``. ``on_problem`` is as in :meth:`add_path`.
         What the new format cannot hold is reported in ``diagnostics``.
+
+        When the new archive replaces the file that ``reader`` reads, a member that
+        cannot be read or that the format cannot hold always stops the call, so that
+        its only copy stays. One that ``members`` or ``filter`` leaves out does not. A
+        reader that salvages is refused there, because it can miss data.
         """
         call = "add_members()"
         if not isinstance(reader, ForwardArchiveReader):
@@ -759,6 +764,13 @@ class ArchiveWriter:
         limits = limits or self._config.extraction_limits
         go_on = _goes_on(on_problem, call)
         self._writer.check_open()
+        only_copy = self._replaces_source(reader)
+        if only_copy and cast("BaseArchiveReader", reader)._salvage_mode.enabled:
+            raise _UsageValueError(
+                f"{call} cannot replace an archive that is being salvaged: what "
+                f"salvage does not find would be lost. Write the new archive under "
+                f"another name."
+            )
         if (
             reader.format.container == ContainerFormat.ZIP
             and reader.info.cost.stream_capability is StreamCapability.FORWARD_ONLY
@@ -781,7 +793,12 @@ class ArchiveWriter:
                 # Nothing chooses among them, so the total is known before any work.
                 check_total(listed, limits)
         transfer = self._transfer(
-            call, filter, go_on, names_from_archive=True, limits=limits
+            call,
+            filter,
+            go_on,
+            names_from_archive=True,
+            limits=limits,
+            only_copy=only_copy,
         )
         late: list[tuple[ArchiveMember, ArchiveMember]] = []
         with self._collector.inside(self._scope):
@@ -819,6 +836,7 @@ class ArchiveWriter:
         *,
         names_from_archive: bool,
         limits: ExtractionLimits | None = None,
+        only_copy: bool = False,
     ) -> Transfer:
         return Transfer(
             self._writer,
@@ -829,7 +847,21 @@ class ArchiveWriter:
             report_skipped=self._report_skipped,
             report_dropped=self._report_dropped,
             limits=limits,
+            only_copy=only_copy,
         )
+
+    def _replaces_source(self, reader: ForwardArchiveReader) -> bool:
+        """Whether the new archive replaces a file that ``reader`` reads: any volume of
+        a set, and the archive around a nested one."""
+        above = reader if isinstance(reader, BaseArchiveReader) else None
+        while above is not None:
+            source = above._source
+            if source is not None and any(
+                map(self._writer.output.destination.replaces, source.files())
+            ):
+                return True
+            above = above._nest_outer or above._nest_parent
+        return False
 
     def _is_own_output(
         self, reader: ForwardArchiveReader, member: ArchiveMember
