@@ -117,7 +117,10 @@ class TarWriteBackend(WriteBackend):
     #: How many bytes a reader still takes for the data of the last header. There is
     #: more than one answer while a write runs: an interrupt can end it before any byte
     #: went out or after all did, and nothing tells which. :meth:`poison` is right for
-    #: every one of them.
+    #: every one of them. A member's data may be cut anywhere, since its last block is
+    #: still owed then. A header must go out whole or not at all, which a pipe promises
+    #: up to 4 KiB: a longer one (a name or link target of thousands of bytes) that is
+    #: cut inside can still read as the end of a complete archive.
     _owed: tuple[int, ...] = (0,)
 
     def __init__(self, out: Sink, *, naive_as_utc: bool = False) -> None:

@@ -71,6 +71,10 @@ back:
   count that is possible (`_owed`) and writes as many headers as are wrong for none of
   them. Two rules keep that to a few blocks: the last block of a member goes out with
   its padding in a write of its own, and a member that surely lacks data gets no header.
+  One gap is left: a pipe takes a write whole or not at all only up to 4 KiB. A member
+  whose own header is longer (a name or link target of thousands of bytes) can be cut
+  inside that header, and GNU tar and `tarfile` may then read what came before as a
+  complete archive. No marker after the cut would change that for `tarfile`.
 - **Compressed output.** The compressor is left without its end (`Encoder.abandon`).
   Some tools take an empty file for an empty stream, so at least the magic is written.
 - **ZIP.** Most readers look for the directory, which is written last. Java's
