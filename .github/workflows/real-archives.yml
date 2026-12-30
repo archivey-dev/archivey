@@ -50,7 +50,6 @@ jobs:
         uses: astral-sh/setup-uv@v5
         with:
           enable-cache: false
-          github-token: ${{ secrets.GITHUB_TOKEN }}
 
       - name: Install the official tools
         run: |
@@ -80,11 +79,16 @@ jobs:
             --no-new-privs env -i PATH=/usr/bin:/bin \
             /opt/check/venv/bin/python -I /opt/check/real_archives.py \
             compare /opt/check/work /opt/check/work/result.json
+          # Nothing of `reader` may be left that could change the file, and only `reader`
+          # may follow the path: a link planted there must not reach the runner's files.
+          sudo pkill -KILL -u reader || true
+          sudo -u reader head -c 1000000 /opt/check/work/result.json \
+            > "$RUNNER_TEMP/result.json"
 
       - uses: actions/upload-artifact@v4
         with:
           name: result
-          path: /opt/check/work/result.json
+          path: ${{ runner.temp }}/result.json
           retention-days: 14
 
   issue:

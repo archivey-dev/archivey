@@ -30,7 +30,7 @@ LABELS = ("source", "ending", "kind")
 #: The hidden line that names the (source, ending, kind) triples of a report.
 MARKER = "<!-- real-archives: {} -->"
 _MARKER_RE = re.compile(r"^<!-- real-archives: (.*) -->$", re.MULTILINE)
-#: Reported in one body; the run's log has them all.
+#: Signatures reported in one body; the run's log has every finding.
 MOST = 15
 #: Logins ``gh`` reports for text the workflow's token posted.
 BOT_LOGINS = frozenset({"github-actions", "app/github-actions", "github-actions[bot]"})
@@ -48,24 +48,32 @@ def signature(finding: dict) -> str:
     return " ".join(re.sub(r"[^\w.:]", "_", plain(finding[k], 80)) for k in LABELS)
 
 
+def _is_bot(author: dict | None) -> bool:
+    return ((author or {}).get("login") or "") in BOT_LOGINS
+
+
 def reported(issue: dict) -> set[str]:
     """The signatures in the reports this workflow posted. Other people's text is ignored."""
     seen: set[str] = set()
     for text in [issue, *(issue.get("comments") or [])]:
-        if ((text.get("author") or {}).get("login") or "") in BOT_LOGINS:
+        if _is_bot(text.get("author")):
             for found in _MARKER_RE.findall(text.get("body") or ""):
                 seen.update(json.loads(found))
     return seen
 
 
 def report(findings: list[dict], checked: int, run_url: str) -> str:
+    # One finding for each signature, and the marker names only what is shown: the next
+    # run brings back what is cut here.
+    first = {signature(f): f for f in reversed(findings)}
+    shown = dict(sorted(first.items())[:MOST])
     lines = [f"{checked} new packages checked, {run_url}", ""]
-    for finding in findings[:MOST]:
+    for name, finding in shown.items():
         where = plain(finding["url"])
         if "inside" in finding:
             where += " > " + plain(finding["inside"])
         lines += [
-            f"**{signature(finding)}** ({int(finding['count'])} in this archive)",
+            f"**{name}** ({int(finding['count'])} in this archive)",
             "```text",
             where,
             "sha256 " + plain(finding["sha256"], 64),
@@ -73,10 +81,9 @@ def report(findings: list[dict], checked: int, run_url: str) -> str:
             "```",
             "",
         ]
-    if len(findings) > MOST:
-        lines += [f"{len(findings) - MOST} more are in the run's log.", ""]
-    names = sorted({signature(f) for f in findings})
-    return "\n".join([*lines, MARKER.format(json.dumps(names))])
+    if len(findings) > len(shown):
+        lines += [f"{len(findings) - len(shown)} more are in the run's log.", ""]
+    return "\n".join([*lines, MARKER.format(json.dumps(list(shown)))])
 
 
 def _gh(*args: str) -> str:
@@ -100,10 +107,18 @@ def main() -> int:
             "--limit",
             "500",
             "--json",
-            "number,title",
+            "number,title,author",
         )
     )
-    number = next((str(i["number"]) for i in listed if i["title"] == TITLE), None)
+    # Anyone can open an issue with this title, so only the workflow's own one counts.
+    number = next(
+        (
+            str(i["number"])
+            for i in listed
+            if i["title"] == TITLE and _is_bot(i.get("author"))
+        ),
+        None,
+    )
     if number is not None:
         issue = json.loads(
             _gh("issue", "view", number, "--json", "author,body,comments")

@@ -129,20 +129,51 @@ def test_reports_by_other_people_are_ignored() -> None:
     }
 
 
+def test_a_difference_that_is_not_shown_is_not_marked_as_reported() -> None:
+    many = [finding(kind=f"k{n:02}") for n in range(issue.MOST + 1)]
+    body = issue.report([many[0], *many], 1, "run")
+    left_out = issue.signature(many[-1])
+    assert left_out not in body
+    assert issue.reported(bot(body)) == {issue.signature(f) for f in many[:-1]}
+
+
+@pytest.mark.parametrize(
+    ("read", "runs"),
+    [
+        ({"tree": {}, "damage": [], "skipped": "ResourceLimitError"}, False),
+        ({"tree": {"f": ("file", real.MAX_EXTRACTED + 1, "x")}, "damage": []}, False),
+        ({"tree": {}, "damage": []}, True),
+    ],
+)
+def test_the_tool_runs_only_on_what_archivey_read_within_limits(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, read: dict, runs: bool
+) -> None:
+    ran = []
+    monkeypatch.setattr(real, "_read_in_child", lambda path, cwd, pipe: read)
+    monkeypatch.setattr(real, "_extract", lambda path, into: ran.append(path))
+    findings, _ = real.check_one(tmp_path / "a.tgz", tmp_path / "work")
+    assert findings == []
+    assert bool(ran) is runs
+
+
 @pytest.mark.skipif(sys.platform == "win32", reason="the stub gh is a shell script")
 @pytest.mark.parametrize(
-    ("findings", "open_issue", "expected"),
+    ("findings", "opened_by", "expected"),
     [
-        ([], False, []),
-        ([finding()], False, ["create"]),
-        ([finding()], True, []),
-        ([finding(), finding(kind="link")], True, ["comment"]),
+        ([], None, []),
+        ([finding()], None, ["create"]),
+        ([finding()], "someone", ["create"]),
+        ([finding()], "github-actions", []),
+        ([finding(), finding(kind="link")], "app/github-actions", ["comment"]),
     ],
 )
 def test_main_posts_a_difference_once(
-    tmp_path: Path, findings: list[dict], open_issue: bool, expected: list[str]
+    tmp_path: Path, findings: list[dict], opened_by: str | None, expected: list[str]
 ) -> None:
-    listed = [{"number": 7, "title": issue.TITLE}] if open_issue else []
+    author = {"login": opened_by}
+    listed = (
+        [{"number": 7, "title": issue.TITLE, "author": author}] if opened_by else []
+    )
     (tmp_path / "list").write_text(json.dumps(listed))
     (tmp_path / "view").write_text(json.dumps(bot(issue.report([finding()], 1, "run"))))
     stub = tmp_path / "gh"

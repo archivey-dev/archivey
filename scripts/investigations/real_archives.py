@@ -70,6 +70,9 @@ MAX_BYTES = 20_000_000
 MAX_INDEX_BYTES = 100_000_000
 #: Seconds for one read or one extraction of an archive.
 TIME_LIMIT = 180
+#: The official tool runs only when archivey read no more than this from the archive, and
+#: no file it writes may be larger. The tools have no limits of their own.
+MAX_EXTRACTED = 2 * 2**30
 
 #: A file's entry is ("file", size, sha256), a link's ("symlink", target), a directory's
 #: ("dir",). Anything else (a device, a FIFO) is ("other",).
@@ -566,13 +569,17 @@ def check_one(path: Path, work: Path) -> tuple[list[tuple[str, str]], str]:
     findings: list[tuple[str, str]] = []
     shutil.rmtree(work, ignore_errors=True)
     (work / "tool").mkdir(parents=True)
-    complaint = _extract(path, work / "tool")
+    # archivey first: its limits stop a decompression bomb before a tool unpacks it.
     ours = _read_in_child(path, work, pipe=False)
     tool = TOOLS[ending(path.name) or ""]
     if "crash" in ours:
         return [("crash", ours["crash"])], "crash"
     if "skipped" in ours:
         return [], f"skipped ({ours['skipped']})"
+    size = sum(entry[1] for entry in ours["tree"].values() if entry[0] == "file")
+    if size > MAX_EXTRACTED:
+        return [], f"skipped ({size} bytes unpacked)"
+    complaint = _extract(path, work / "tool")
     if complaint and ("error" in ours or ours["damage"]):
         return [], f"both refuse it ({complaint})"
     if complaint:
@@ -655,6 +662,12 @@ def _check_entry(
 
 
 def compare(work: Path, result: Path) -> int:
+    import resource
+
+    # The child processes inherit it.
+    hard = resource.getrlimit(resource.RLIMIT_FSIZE)[1]
+    soft = MAX_EXTRACTED if hard == resource.RLIM_INFINITY else min(MAX_EXTRACTED, hard)
+    resource.setrlimit(resource.RLIMIT_FSIZE, (soft, hard))
     known = tomllib.loads(KNOWN.read_text(encoding="utf-8")).get("known", [])
     manifest = json.loads((work / "manifest.json").read_text())
     (work / "inside").mkdir(exist_ok=True)
