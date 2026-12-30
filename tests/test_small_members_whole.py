@@ -391,8 +391,9 @@ def test_a_source_that_fails_once_is_not_read_again_unasked(
 @pytest.mark.parametrize("how", ["read", "pass"])
 @pytest.mark.parametrize("state", ["closed", "callback-raised"])
 @pytest.mark.parametrize("one_step", [True, False])
-def test_an_empty_tar_file_does_not_touch_the_source(
-    one_step: bool, state: str, how: str, monkeypatch: pytest.MonkeyPatch
+@pytest.mark.parametrize("kind", ["tar", "7z"])
+def test_an_empty_file_does_not_touch_the_source(
+    kind: str, one_step: bool, state: str, how: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     if not one_step:
         _without(monkeypatch)
@@ -402,7 +403,7 @@ def test_an_empty_tar_file_does_not_touch_the_source(
         if armed:
             raise ZeroDivisionError
 
-    source = io.BytesIO(_archive("tar", {"a": b"x" * 10, "empty": b"", "b": b"y"}))
+    source = io.BytesIO(_archive(kind, {"a": b"x" * 10, "empty": b"", "b": b"y"}))
     with open_archive(source, on_source_read=on_read, source_read_step=0) as reader:
         reader.members()
         if state == "closed":
