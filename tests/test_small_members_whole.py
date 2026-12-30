@@ -676,11 +676,13 @@ def test_a_source_the_caller_closed_is_refused_from_memory_too(kind: str) -> Non
         ar.members()
         assert ar.read("a.txt") == _FILES["a.txt"]
         source.close()
-        for use in (ar.read, ar.open):
-            with pytest.raises(ArchiveyUsageError, match="has been closed"):
-                with_data = use("d/one")
-                assert not isinstance(with_data, bytes)
-                with_data.read()
+        with pytest.raises(ArchiveyUsageError, match="has been closed"):
+            ar.read("d/one")
+        with (
+            pytest.raises(ArchiveyUsageError, match="has been closed"),
+            ar.open("d/one") as opened,
+        ):
+            opened.read()
         # The pass is the last use: the error ends it.
         for _, stream in ar.stream_members():
             assert stream is not None
