@@ -138,6 +138,7 @@ from archivey.internal.nesting import NestDraws
 from archivey.internal.open_site import OpenSite
 from archivey.internal.overrides import override
 from archivey.internal.password import _PasswordCandidates
+from archivey.internal.reader_state import OverlapTripwire
 from archivey.internal.salvage import ARCHIVE_LAYER, noting_search_limit
 from archivey.internal.salvage_segments import SalvageSegments, counts_exactly
 from archivey.internal.source import ArchiveSource
@@ -1013,6 +1014,10 @@ class TarReader(BaseArchiveReader):
             if MemberStreams.CONCURRENT in member_streams or streaming
             else None
         )
+        # What a random-access reader's reads of the shared stream hold (_io_guard).
+        self._stream_guard: HandleLock | OverlapTripwire = (
+            self._handle_lock or OverlapTripwire()
+        )
 
         # The data offsets of the members a salvage search found and nothing
         # confirms, on a forward-only walk: their data reads from the walk's window
@@ -1198,7 +1203,7 @@ class TarReader(BaseArchiveReader):
         return math.inf if guard is None else guard.ahead_limit()
 
     def _io_guard(self) -> AbstractContextManager[object]:
-        return self._handle_lock if self._handle_lock is not None else nullcontext()
+        return self._stream_guard
 
     def _expect_member_at(self, offset: int) -> None:
         """Tell a compressed tar's codec stream that the next member starts at

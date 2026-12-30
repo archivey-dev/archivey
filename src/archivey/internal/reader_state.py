@@ -179,6 +179,36 @@ def _retry_after_collecting(
     return attempt(*args, **kwargs)
 
 
+class OverlapTripwire:
+    """What a reader opened without ``concurrent_operations`` holds where a concurrent
+    one holds the lock of its shared handle.
+
+    Such a reader needs no lock: the live-stream gate lets one call at a time reach the
+    handle. This holds a shortcut that forgets the gate to that. A second call that
+    enters while one is inside raises the usage error, where it would move the handle
+    between the other's seek and its read, and one of them would return wrong bytes.
+    It never waits.
+
+    As with a stream's call claim, an interrupt (Ctrl-C) that lands between the claim
+    and the ``with`` that gives it back leaves it taken: later reads are refused.
+    """
+
+    __slots__ = ("_claim",)
+
+    def __init__(self) -> None:
+        self._claim = threading.Lock()
+
+    def __enter__(self) -> None:
+        if not self._claim.acquire(False):
+            raise ArchiveyUsageError(
+                "Another thread is reading from this archive. Read one member at a "
+                "time, or reopen the archive with concurrent_operations=True."
+            )
+
+    def __exit__(self, *_exc: object) -> None:
+        self._claim.release()
+
+
 class PassKind(enum.Enum):
     """What a reader-wide token is for: see :meth:`ReaderState.acquire_pass`."""
 
