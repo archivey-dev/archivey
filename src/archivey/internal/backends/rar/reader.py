@@ -286,7 +286,6 @@ from archivey.types import (
     EXTRA_IS_FILE_COPY,
     EXTRA_IS_JUNCTION,
     EXTRA_IS_REPARSE_POINT,
-    EXTRA_RAR_EXTRACT_VERSION,
     EXTRA_SPECIAL_FILE_TYPE,
     ArchiveFormat,
     ArchiveInfo,
@@ -1061,7 +1060,7 @@ def _rar_member_extra_and_link(
         assert info.file_version is not None
         extra[RarExtra.FILE_VERSION] = info.file_version
     if info.extract_version is not None:
-        extra[EXTRA_RAR_EXTRACT_VERSION] = info.extract_version
+        extra[RarExtra.EXTRACT_VERSION] = info.extract_version
     if _crc_is_tweaked(info):
         # Stored digests are key-tweaked; keep them out of ``hashes`` (see
         # ``_member_hashes``) but expose the raw values for callers / forward-verify.
