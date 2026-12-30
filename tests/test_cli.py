@@ -40,7 +40,7 @@ from archivey.cli.main import _inject_default_list, _parse_cli_args, build_parse
 from archivey.cli.progress import ProgressCallback
 from archivey.diagnostics import DiagnosticSummary
 from archivey.exceptions import ArchiveyError, TruncatedError
-from archivey.internal import base_reader
+from archivey.internal import cpus as cpus_module
 from archivey.internal.member_pass import MemberPassImpl
 from archivey.internal.streams.decode_ahead import AheadUnit, DecodeAhead
 from archivey.reader import MemberPass
@@ -5373,7 +5373,7 @@ def test_test_verb_skips_every_readable_symlink_alike(
 def test_commands_that_read_everything_decode_on_threads(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, verb: str, extra: list[str]
 ) -> None:
-    monkeypatch.setattr(base_reader, "usable_cpus", lambda: 2)
+    monkeypatch.setattr(cpus_module, "usable_cpus", lambda: 2)
     counts: list[int] = []
     init = DecodeAhead.__init__
 

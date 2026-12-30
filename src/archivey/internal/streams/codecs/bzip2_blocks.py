@@ -67,6 +67,7 @@ from archivey.types import BlockStart
 
 if TYPE_CHECKING:
     from archivey.formats import Decompressor
+    from archivey.internal.streams.codecs.bzip2_ahead import Bzip2BlockFinder
 
 # The 48-bit magic numbers that start a block and the end-of-stream marker. Each is
 # followed by a 32-bit CRC: the block's, or the stream's combined CRC.
@@ -185,6 +186,16 @@ def find_markers(
     return [(bit, *hits[bit]) for bit in sorted(hits)]
 
 
+def shifted_bits(data: bytes | bytearray, shift: int, count: int) -> bytes:
+    """``count`` bytes of ``data`` from bit ``shift`` (0 to 7), zero-padded past its
+    end when they do not start at a whole byte."""
+    if not shift:
+        return bytes(data[:count])
+    raw = bytes(data[: count + 1]).ljust(count + 1, b"\x00")
+    value = (int.from_bytes(raw, "big") << shift) & ((1 << (8 * (count + 1))) - 1)
+    return value.to_bytes(count + 1, "big")[:count]
+
+
 class OutputCallbackError(Exception):
     """An error the ``on_output`` callback of :class:`Bzip2BlockDecompressor` raised,
     carried past the handlers of ``bz2``'s refusals. ``error`` is the exception the
@@ -233,9 +244,8 @@ class Bzip2BlockDecompressor:
         # The made-up header a resumed decode feeds ahead of its first input.
         self._prefix = b""
         # Bits fed to ``bz2`` so far: every bit before this one. After the header it
-        # moves in whole bytes from the first block's bit offset (``_shift``).
+        # moves in whole bytes from the first block's bit offset.
         self._fed = 0
-        self._shift = 0
         # Every marker that starts before this bit and ends inside the input so far is
         # in ``_candidates`` or was dealt with.
         self._scanned = 0
@@ -273,6 +283,10 @@ class Bzip2BlockDecompressor:
         self._raise_after: BaseException | None = None
         # A call stopped at its output budget with input it can still decode.
         self._has_work = False
+        # The blocks decoded on threads, and the source bit this decompressor's first
+        # byte is at (``read_ahead``).
+        self._ahead: Bzip2BlockFinder | None = None
+        self._source_bit = 0
         if restart is not None:
             self._restart_at(restart.state)
 
@@ -284,7 +298,6 @@ class Bzip2BlockDecompressor:
         assert isinstance(state, Bzip2BlockStart)
         assert self._fed == 0 and not self._input
         self._resumed = True
-        self._shift = state.bit
         self._fed = state.bit
         self._scanned = state.bit
         self._scan_origin = state.bit
@@ -294,6 +307,13 @@ class Bzip2BlockDecompressor:
         self._from_index = state.from_index
         self._unchecked_end = state.unchecked_end
         self._prefix = STREAM_HEADER + str(state.level).encode()
+
+    def read_ahead(self, finder: Bzip2BlockFinder, start: int) -> None:
+        """Take from ``finder`` the blocks it had decoded on threads. ``start`` is the
+        source offset of this decompressor's first byte."""
+        self._ahead = finder
+        self._source_bit = 8 * start
+        finder.level = self._level
 
     @property
     def unit_start(self) -> int | None:
@@ -382,6 +402,18 @@ class Bzip2BlockDecompressor:
             return False
         if self._first_marker is not None:
             return self._read_first_marker()
+        ahead = self._ahead
+        if ahead is not None and self._block is not None:
+            key = (self._source_bit + self._block[0], self._level)
+            end = ahead.jobs.end_of(key)
+            if end is not None:
+                end -= self._source_bit
+                if marker_at(self._input, end - self._input_bit) is None:
+                    if not self._input_ended:
+                        return False  # the marker at its end is still to come
+                elif (done := ahead.jobs.take(key)) is not None:
+                    self._take_block(done, end)
+                    return True
         self._scan()
         if self._candidates:
             bit, magic, crc = self._candidates.popleft()
@@ -404,6 +436,8 @@ class Bzip2BlockDecompressor:
                 self._feed_all(refuse=False)
             return False
         self._level = head[3] - 0x30
+        if self._ahead is not None:
+            self._ahead.level = self._level
         return True
 
     def _read_first_marker(self) -> bool:
@@ -456,6 +490,29 @@ class Bzip2BlockDecompressor:
         out = self._feed_block_to(bit)
         if not out:
             return  # inside the block: not a block start
+        self._after_block(out, bit, magic, crc)
+
+    def _take_block(self, out: bytes | bytearray, end: int) -> None:
+        """The block being decoded ends at the marker at ``end``, and a thread decoded
+        it to ``out``. A new ``bz2`` decodes the next block, as after a restart."""
+        self._check_held(len(out))
+        marker = marker_at(self._input, end - self._input_bit)
+        assert marker is not None and self._level is not None
+        self._bz2 = None
+        self._prefix = STREAM_HEADER + str(self._level).encode()
+        self._fed = end
+        # No marker inside the block is one: ``bz2`` gave its output only at ``end``.
+        self._scanned = max(self._scanned, end + 1)
+        candidates = self._candidates
+        while candidates and candidates[0][0] <= end:
+            candidates.popleft()
+        self._after_block(out, end, *marker)
+        self._drop_fed()
+
+    def _after_block(
+        self, out: bytes | bytearray, bit: int, magic: int, crc: int
+    ) -> None:
+        """The block being decoded gave ``out`` and ended at the marker at ``bit``."""
         self._block_checked(out)
         self._unit_bit = bit
         if magic == BLOCK_MAGIC:
@@ -635,13 +692,8 @@ class Bzip2BlockDecompressor:
 
     def _bits(self, start: int, count: int) -> bytes:
         """``count`` bytes of the input from bit ``start``, zero-padded past its end."""
-        first = (start - self._input_bit) // 8
-        shift = (start - self._input_bit) % 8
-        if not shift:
-            return bytes(self._input[first : first + count])
-        raw = bytes(self._input[first : first + count + 1]).ljust(count + 1, b"\x00")
-        value = (int.from_bytes(raw, "big") << shift) & ((1 << (8 * (count + 1))) - 1)
-        return value.to_bytes(count + 1, "big")[:count]
+        first, shift = divmod(start - self._input_bit, 8)
+        return shifted_bits(self._input[first : first + count + 1], shift, count)
 
     def _drop_fed(self) -> None:
         """Drop the input bytes no marker read or feed needs again."""
@@ -670,7 +722,7 @@ class Bzip2BlockDecompressor:
         if refuse:
             raise CorruptionError("bzip2 stream is corrupt: no block starts here")
 
-    def _block_checked(self, out: bytearray) -> None:
+    def _block_checked(self, out: bytes | bytearray) -> None:
         """The block being decoded passed its CRC and gave ``out``: keep its start as a
         seek point, fold its CRC into the combined one, and release its bytes."""
         block = self._block
@@ -693,7 +745,7 @@ class Bzip2BlockDecompressor:
                 self._combined = rotate_combined(self._combined, crc)
         self._release(out)
 
-    def _release(self, out: bytearray) -> None:
+    def _release(self, out: bytes | bytearray) -> None:
         self._ready = memoryview(out)
         self._decoded += len(out)
 

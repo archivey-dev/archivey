@@ -41,6 +41,7 @@ from contextlib import AbstractContextManager, contextmanager, nullcontext
 from contextvars import ContextVar
 from dataclasses import dataclass, field
 from typing import (
+    TYPE_CHECKING,
     Any,
     BinaryIO,
     Generic,
@@ -73,8 +74,10 @@ from archivey.internal.diagnostics_collector import (
 )
 from archivey.internal.logs import streams as logger
 from archivey.internal.overrides import override
+from archivey.internal.streams.block_ahead import START_AFTER, InputAhead
 from archivey.internal.streams.callers_source import (
     from_callers_source,
+    from_source_callback,
     from_source_read,
 )
 from archivey.internal.streams.checked_spans import CheckedSpans
@@ -95,6 +98,9 @@ from archivey.internal.streams.verification import (
     VerificationProofs,
     ask_verification_proofs,
 )
+
+if TYPE_CHECKING:
+    from archivey.internal.streams.block_ahead import BlockFinder
 
 
 class DataAfterEndError(CorruptionError):
@@ -1235,8 +1241,14 @@ class DecompressorStream(ReadOnlyIOStream):
         file_index: bool = True,
         source_origin: int = 0,
         find_point: FindPoint | None = None,
+        block_finder: BlockFinder | None = None,
     ) -> None:
         super().__init__()
+        # What this stream read of its source and has not fed yet, while its blocks are
+        # decoded on threads (``streams.block_ahead``).
+        self._ahead = None if block_finder is None else InputAhead(block_finder)
+        # The output offset the decoder has to pass before that starts.
+        self._ahead_from = START_AFTER
         self._find_point = find_point
         self._owned_inner: BinaryIO | None = None
         # Where the source starts in the file (StreamConfig.source_origin): added to
@@ -1980,6 +1992,7 @@ class DecompressorStream(ReadOnlyIOStream):
         # Until this is through, the source and the decoder do not match: a raise on the
         # way (the seek, a decoder that cannot be made) leaves the restart due.
         self._restart_due = True
+        self._stop_reading_ahead(point.decompressed_offset)
         self._inner.seek(point.compressed_offset)
         self._source_due = None
         self._compressed_read = point.compressed_offset
@@ -2159,12 +2172,21 @@ class DecompressorStream(ReadOnlyIOStream):
 
         A read that raises may have moved the source: the buffer over it drops what it
         took before the source's error. The next feed first puts the source back."""
-        if self._source_due is not None:
-            self._inner.seek(self._source_due)
-            self._source_due = None
-        want = FEED_SLICE - (self._compressed_read - self._feed_origin) % FEED_SLICE
+        self._seek_if_due()
+        ahead = self._ahead
         try:
-            return self._inner.read(want)
+            if ahead is not None and self._decoder_pos >= self._ahead_from:
+                self._read_ahead(ahead)
+                held = ahead.take()
+                if held is not None:
+                    return held
+                # The read ahead may have failed at this very byte.
+                self._seek_if_due()
+            want = FEED_SLICE - (self._compressed_read - self._feed_origin) % FEED_SLICE
+            piece = self._inner.read(want)
+            if ahead is not None and ahead.active:
+                ahead.pass_by(piece)
+            return piece
         except BaseException as exc:
             # A stop from ``on_source_read`` on this read, outside any decoder call:
             # kept, so a later read raises it before any bytes already decoded.
@@ -2176,7 +2198,42 @@ class DecompressorStream(ReadOnlyIOStream):
                 self._restart_due = True
             elif self._inner.seekable():
                 self._source_due = self._compressed_read
+            if ahead is not None:
+                # An interrupt can stop it between any two of its lines: start over.
+                ahead.reset()
             raise
+
+    def _seek_if_due(self) -> None:
+        if self._source_due is not None:
+            self._inner.seek(self._source_due)
+            self._source_due = None
+
+    def _read_ahead(self, ahead: InputAhead) -> None:
+        """Read the source past the decoder, until enough blocks wait for a thread.
+
+        A read that raises stops this, and its error is dropped: the feed that comes to
+        those bytes reads them again. A stop by the caller is raised at once."""
+        if not ahead.active:
+            ahead.start(self._compressed_read)
+        while ahead.wants_more:
+            at = self._compressed_read + ahead.held
+            want = FEED_SLICE - (at - self._feed_origin) % FEED_SLICE
+            try:
+                self._seek_if_due()
+                piece = self._inner.read(want)
+            except Exception as exc:
+                if from_source_callback(exc):
+                    raise
+                self._source_due = at
+                ahead.stopped = True
+                return
+            ahead.add(piece)
+
+    def _stop_reading_ahead(self, start: int) -> None:
+        """The decoder was replaced by one that starts at output offset ``start``."""
+        if self._ahead is not None:
+            self._ahead.reset()
+            self._ahead_from = start + START_AFTER
 
     def _read_decompressed_chunk(self, max_length: int = -1) -> bytes:
         """One decoder call's output, at most ``max_length`` bytes when bounded, and
@@ -2405,6 +2462,7 @@ class DecompressorStream(ReadOnlyIOStream):
 
         For :meth:`_redecode_to_error`; ``None`` when it cannot get there.
         """
+        self._stop_reading_ahead(point.decompressed_offset)
         self._inner.seek(point.compressed_offset)
         old = self._decoder
         # The decoder this pass ends with may decode to the error without raising,
@@ -2539,7 +2597,9 @@ class DecompressorStream(ReadOnlyIOStream):
         """The source offset of the first trailing byte the decoder found."""
         trailing = self._decoder.trailing_bytes or 0
         end = self._compressed_read
-        if self._inner.seekable():
+        ahead = self._ahead
+        # Reading ahead moves the source past what was fed.
+        if self._inner.seekable() and not (ahead is not None and ahead.active):
             # A resuming decoder (xz's block hand-off) moves the source itself.
             end = self._inner.tell()
         return max(end - trailing, 0)
@@ -2886,6 +2946,8 @@ class DecompressorStream(ReadOnlyIOStream):
         # process (PPMd) is released now rather than at GC.
         if self.closed:
             return
+        if self._ahead is not None:
+            self._ahead.reset()
         try:
             self._decoder.close()
         finally:

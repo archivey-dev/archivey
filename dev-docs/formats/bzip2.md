@@ -128,6 +128,14 @@ checks the combined CRC at the end from the state, so it never decodes from the 
 Without either, a backward seek decodes again from the start, and the rewind report says
 so.
 
+**Blocks on threads.** With `ArchiveyConfig.decode_threads` above 1 and no accelerator,
+the blocks after the first 1 MiB of a read are decoded on threads
+([decoding ahead](../topics/decode-ahead.md) §3). The decoder above still walks the
+stream. At a block start it has reached, it takes the output of the thread that decoded
+from there to the next marker, which has passed its CRC, and decodes the block itself
+when there is none. So a marker found inside a block, and any damage, end as they do
+without threads.
+
 **When the accelerator is used.** `use_rapidgzip` is an `AcceleratorMode`, `AUTO` by
 default:
 
@@ -402,6 +410,7 @@ upstream library's behaviour, fixable only there or by replacing it · **archive
 | A resume from any block reproduces the data and never gives a verdict at the stream's end |
 | The caller's source exception reaches the caller unchanged |
 | bzip2 runs in a child process; the caller's process never imports rapidgzip |
+| Threads change no byte, error, warning or seek point (`tests/test_block_ahead.py`) |
 | A crash of the child on the data hands the read to the standard library |
 | `AUTO` uses the accelerator from 1 MiB of compressed input; `ON` uses it at any size; the 1 MiB sits inside the measured break-even |
 | The rewind report with the accelerator off; `ON` without the package |
@@ -423,7 +432,8 @@ upstream library's behaviour, fixable only there or by replacing it · **archive
 - Decisions: [ADR 0008](../decisions/0008-single-accelerator-rapidgzip.md) ·
   [`library-analysis.md`](../library-analysis.md) §bzip2
 - Code: `internal/streams/codecs/bzip2_codec.py` (`Bzip2Codec`, `_Bzip2EmptyStreamCheck`),
-  `rapidgzip_select.py` (`_bound_rapidgzip_source`, `_open_rapidgzip`),
-  `rapidgzip_child.py` (`RapidgzipChildStream`), `rapidgzip_worker.py`
+  `bzip2_ahead.py` (`Bzip2BlockFinder`), `rapidgzip_select.py`
+  (`_bound_rapidgzip_source`, `_open_rapidgzip`), `rapidgzip_child.py`
+  (`RapidgzipChildStream`), `rapidgzip_worker.py`
 - Handbook: [`single-file.md`](single-file.md) · [`gzip.md`](gzip.md) (the DEFLATE side of
   `rapidgzip`) · [`tar.md`](tar.md) (`.tar.bz2`)

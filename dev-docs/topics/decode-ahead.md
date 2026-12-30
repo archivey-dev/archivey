@@ -6,12 +6,14 @@ worker threads while the caller handles the current one. `zlib` and `lzma` relea
 GIL, so this uses more cores: about three times faster on four of them for large ZIP
 members and default 7z archives. The threads only turn bytes into bytes, so the order,
 the bytes, the errors and the limits are those of a pass without them. It is off by
-default.
+default. The same setting decodes the blocks of one long bzip2 stream on threads, in a
+pass or in any other read (§3).
 
 The code is `streams/decode_ahead.py`. Each format says what it can decode ahead: the
 ZIP reader in `ZipReader._ahead_units`, the 7z reader in
 `SevenZipReader._ahead_segments`. The measurements and the shapes that were not chosen
-are in the parallel extraction investigation of December 2026.
+are in the parallel extraction investigation of December 2026. Sections 1 and 2 are
+about passes. Section 3 is about one stream, in `streams/block_ahead.py`.
 
 ## 1. Rules
 
@@ -39,7 +41,7 @@ Each numbered rule is a promise.
    not lower the count for the others.
 5. Closing a pass or the reader never waits for a worker. A worker ends after its
    current step, which touches no file.
-6. `open()` and `read()` start no thread.
+6. `open()` and `read()` start no thread, except for the blocks of one stream (§3).
 7. A `members=` predicate is asked at most once for each member, in archive order. It
    can be asked before the pass reaches the member, but it sees each one as the pass
    yields it.
@@ -110,10 +112,55 @@ either: the bytes read so far are the ratio guard's denominator there. Not under
 `NATIVE_DECODERS`, whose decoders run in a child process, and not for a ZIP opened with
 `seekable_members=True` or `use_rapidgzip` on.
 
-## 3. Verify
+## 3. The blocks of one stream
+
+A bzip2 block decodes on its own, so one stream can use several threads: 100 MB of
+source files took 4.2 s without threads, 2.2 s on two and 1.5 s on four (Python 3.11, 4
+cores, 2026-12-30).
+
+The threads only save time. The codec's ordinary decoder still walks the stream in
+order, checks it and gives out its bytes. When it comes to a block that it has itself
+found to start there, it takes that block's output from the thread that decoded it. If
+that thread gave nothing, it decodes the block, and raises what it always raised. So
+every seek point, checksum, warning and error is the ordinary decoder's.
+
+1. A read gives the same bytes, errors, diagnostics and seek points with any
+   `decode_threads`. The exception for a source error that does not come back is rule 1
+   of §1.
+2. The source and every callback are used on the thread that reads the stream, never on
+   a worker. `on_source_read` can fire for bytes further on. A stop that it raises is
+   raised at once.
+3. The decoder reads ahead only after 1 MiB of output from where it started or last
+   seeked. So a short read, a seek or an archive of small members starts no thread.
+4. The blocks waiting and in work hold at most 128 MiB together, input and output, or
+   `max_decoder_memory` when that is less. The one exception is the first of them, which
+   the reader needs next: it may pass the bound, by what one block decodes to. A block
+   that does not fit is left to the ordinary decoder.
+5. Closing the stream never waits for a thread. A thread ends when no block waits, so a
+   stream dropped without a close leaves none behind.
+
+`InputAhead` holds what the stream read ahead and shows each piece to the codec's
+`BlockFinder`, which gives `BlockJobs` the blocks it finds. The window starts at two
+blocks and doubles, up to two for each thread, so a read that stops early wastes little.
+After a seek it starts again.
+
+**bzip2.** Nothing gives a block's length, so `Bzip2BlockFinder` scans for the markers
+and takes each block to end at the next one. A marker can also turn up inside a block.
+The parts before and after it then do not decode, and the ordinary decoder takes the
+whole block.
+
+**When it is off.** Not for a source that cannot seek or has no known size, not under
+`NATIVE_DECODERS`, not while a format is being detected, and not where rapidgzip decodes
+the stream, which is several times faster on bzip2 for each core.
+
+In a pass with both kinds, such as a ZIP with deflated and bzip2 members, the threads of
+§2 and of one stream can run at the same time.
+
+## 4. Verify
 
 | Rule | Test |
 | --- | --- |
+| §3, all | `tests/test_block_ahead.py` |
 | 1 | `test_a_pass_gives_the_same_bytes`, `test_damage_gives_the_same_errors` and `test_a_pass_that_skips_members_gives_the_same_bytes` in `tests/test_decode_ahead.py` |
 | 1, an error of the source | `test_an_error_of_the_source_that_lasts_is_raised_as_without_threads`, `test_an_error_of_the_source_that_passes_costs_no_bytes`, `test_a_unit_whose_source_raises_goes_serial`, `test_an_error_past_the_selected_members_does_not_reach_the_caller` |
 | 1, beside a member or folder that is not a unit | `test_a_member_that_is_not_ahead_leaves_the_ones_after_it`, `test_a_folder_that_is_not_ahead_opens_as_without_threads` |
@@ -126,8 +173,9 @@ either: the bytes read so far are the ratio guard's denominator there. Not under
 | 7 | `test_a_function_selector_is_asked_once_for_each_member_in_order`, `test_a_function_selector_sees_a_link_as_the_pass_yields_it` |
 | 8 | `test_auto_is_one_thread_for_each_cpu` |
 
-## 4. Open questions
+## 5. Open questions
 
 - Members under 1 MiB gain nothing. Several could share one unit, which decodes them in
   one step.
-- BCJ-filtered 7z folders, bzip2 members and compressed TARs have independent parts too.
+- BCJ-filtered 7z folders have independent parts too, and so do multi-block xz, lzip and
+  BGZF streams.

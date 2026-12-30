@@ -28,7 +28,7 @@ import pytest
 from archivey import ArchiveMember, ArchiveyConfig, open_archive
 from archivey.config import AcceleratorMode, DecoderLimits, ProcessIsolation
 from archivey.exceptions import ArchiveyError, ArchiveyUsageError, CorruptionError
-from archivey.internal import base_reader
+from archivey.internal import cpus as cpus_module
 from archivey.internal.backends.sevenzip import reader as sevenzip_reader
 from archivey.internal.backends.zip import reader as zip_reader
 from archivey.internal.streams import decode_ahead
@@ -927,7 +927,7 @@ def test_auto_is_one_thread_for_each_cpu(
     monkeypatch: pytest.MonkeyPatch,
     cpus: int,
 ) -> None:
-    monkeypatch.setattr(base_reader, "usable_cpus", lambda: cpus)
+    monkeypatch.setattr(cpus_module, "usable_cpus", lambda: cpus)
     got = _pass(archive, ArchiveyConfig(decode_threads="auto"))
     assert {name: data for name, data, _ in got} == _FILES
     assert thread_counts == ([cpus] if cpus > 1 else [])
