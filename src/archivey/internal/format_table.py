@@ -86,7 +86,10 @@ class HandlerEntry:
     handler's magic may sit behind an executable stub, which detection then scans for,
     calling ``stub_validator`` on each hit; ``stub_parser_scans`` says that an open with
     no answer from detection (``format=``) runs the same scan, and hands the reader the
-    archive alone. ``salvage`` says the reader searches past damage when
+    archive alone. ``header_check`` names a check ``(prefix) -> bool`` of archivey's own
+    for a file whose first block proves the format, where no signature can
+    (``ReadBackend.HEADER_CHECKS``): it runs whatever the file is named, and after every
+    signature and trailer. ``salvage`` says the reader searches past damage when
     opened in salvage mode (``ReadBackend.SUPPORTS_SALVAGE``); a reader without it reads
     as the default and records ``SALVAGE_UNAVAILABLE``.
 
@@ -122,6 +125,7 @@ class HandlerEntry:
     behind_stub: bool = False
     stub_validator: str | None = None
     stub_parser_scans: bool = False
+    header_check: str | None = None
     salvage: bool = False
     replaceable: bool = False
     speedup_codecs: tuple[Codec, ...] = ()
@@ -385,6 +389,8 @@ HINTED_FORMATS: tuple[HandlerEntry, ...] = (
             "can be anywhere in it"
         ),
         magic=((0, _KOLY), (0, b"encrcdsa")),
+        # A raw disk or volume, which has no trailer.
+        header_check="archivey.internal.hint_checks:apple_disk",
         supports_password=True,
         trailers=(
             TrailerSignature(

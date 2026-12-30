@@ -278,7 +278,7 @@ source shorter than 512 bytes skips the read too.
 A hit is `DMG` / `CERTAIN` / `magic`, and [`formats/dmg.md`](../formats/dmg.md) is the
 reader. Encrypted images have signatures of their own (`encrcdsa` at the start,
 `cdsaencr` at the end). The `.dmg` suffix is not registered, so a ZIP with that name
-stays a ZIP, and a raw disk image with that name is judged by its own bytes.
+stays a ZIP, and a raw disk image with that name is judged by its own bytes (§2.5).
 
 The step is not the ZIP tail probe, which runs only behind a PE and is part of the SFX
 step. It looks at one fixed block for one signature. A ZIP
@@ -294,6 +294,12 @@ magic out. The backend declares the check as data (`HEADER_CHECKS`, aggregated a
 equal to the unsigned or signed sum of the block, with the field itself counted as eight
 spaces, every numeric field is octal or base-256, and the name is non-empty. A zero block
 is not a header.
+
+A Mac's raw disk or volume has a check too (`header_check` in the format table,
+`hint_checks.apple_disk`), although it has a signature: an uncompressed UDIF image
+starts as the volume in it does, and a disc for a Mac and a PC has an Apple partition
+map in front of its ISO 9660 volume. So it has to come after the trailer and after far
+magic.
 
 A hit is `PROBABLE` / `content_probe`, and it is its own corroboration (DR-7): a later
 read failure is not stamped `format_unconfirmed`, as a probe-only choice would be. A name

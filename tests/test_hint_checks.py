@@ -11,7 +11,9 @@ import random
 import struct
 import subprocess
 import sys
+import uuid
 import zlib
+from collections.abc import Callable
 from pathlib import Path
 
 import pytest
@@ -20,6 +22,7 @@ from archivey import ArchiveFormat, StreamFormat, detect_format
 from archivey.detection import DetectionConfidence
 from archivey.exceptions import FormatDetectionError
 from archivey.internal.hint_checks import (
+    apple_disk,
     arj_main_header,
     binary_cpio,
     lha_member,
@@ -27,6 +30,7 @@ from archivey.internal.hint_checks import (
     squashfs_superblock,
 )
 from archivey.internal.sfx import HitOutcome
+from tests import dmg_build
 from tests.arj_util import archive as arj_archive, header as arj_header
 from tests.cab_util import CabFile, write_cab
 from tests.conftest import requires
@@ -337,3 +341,44 @@ def test_the_squashfs_check_refuses_a_superblock_of_no_image(
 def test_the_squashfs_check_refuses_a_cut_superblock() -> None:
     assert _squashfs_verdict(_SQUASHFS[:95], 95) is HitOutcome.NOT_THIS_FORMAT
     assert _squashfs_verdict(_SQUASHFS[:95]) is HitOutcome.NOT_THIS_FORMAT
+
+
+def _mac_volume() -> bytes:
+    volume = dmg_build.write_hfsplus([dmg_build.Node("a.txt", data=b"hi")]).volume
+    return volume + bytes(-len(volume) % 512)
+
+
+def _mapped(write: Callable[[list[dmg_build.Partition]], dmg_build.Disk]) -> bytes:
+    disk = write([dmg_build.Partition(_mac_volume())])
+    return b"".join(
+        s if isinstance(s, bytes) else bytes(s.sectors * 512) for s in disk.segments
+    )
+
+
+def test_a_mac_volume_or_disk_is_recognised_by_its_first_block() -> None:
+    for disk in (
+        _mac_volume(),
+        _mapped(dmg_build.write_gpt),
+        _mapped(dmg_build.write_apm),
+        bytes(32) + b"NXSB" + struct.pack("<I", 4096) + bytes(4000),
+    ):
+        assert apple_disk(disk[:4096])
+        # What detection sees of a compressed file's data: a pair no reader has.
+        assert not apple_disk(disk[:512])
+
+
+def test_a_disk_of_another_system_is_not_a_mac_s() -> None:
+    gpt = bytearray(_mapped(dmg_build.write_gpt))
+    gpt[1024:1040] = uuid.UUID("0FC63DAF-8483-4772-8E79-3D69D8477DE4").bytes_le  # Linux
+    apm = _mapped(dmg_build.write_apm).replace(b"Apple_HFS", b"Apple_UNIX")
+    volume = bytearray(_mac_volume())
+    volume[1024 + 40 : 1024 + 44] = struct.pack(">I", 5000)  # the block size
+    for disk in (gpt, apm, volume, b"", bytes(4096), b"ER" + bytes(4094)):
+        assert not apple_disk(bytes(disk[:4096]))
+
+
+def test_an_image_with_a_trailer_goes_by_its_trailer() -> None:
+    """An uncompressed UDIF image of a volume starts as the volume does."""
+    image = dmg_build.sample_image(layout="none", codec=1)
+    info = detect_format(io.BytesIO(image))
+    assert (info.format, info.detected_by) == (ArchiveFormat("dmg"), "magic")

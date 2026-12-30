@@ -360,9 +360,9 @@ An uncompressed image of an ISO 9660 disk is read as that ISO.
   (UDCO) and uncompressed (UDRO). Files that macOS stores compressed (decmpfs) read as their
   contents. Images encrypted with a password (`hdiutil create -encryption`), with `password=` and
   the `[recommended]` extra; without a password, opening one raises `EncryptionError`.
-- **Not supported:** a `.dmg` that is a raw disk (`hdiutil` UDRW, which has no UDIF trailer) is not
-  recognised as a disk image; an encrypted one is, and with its password raises
-  `UnsupportedFeatureError`. Segmented images, images encrypted before macOS 10.5 or locked by a
+- **Raw disks and volumes:** a read-write `.dmg` (`hdiutil` UDRW), a copy of a whole disk or of one
+  HFS+ or APFS partition reads the same way, whatever its name is.
+- **Not supported:** segmented images, and images encrypted before macOS 10.5 or locked by a
   certificate raise `UnsupportedFeatureError`. HFS+ volumes whose journal still holds changes,
   APFS volumes encrypted by APFS itself or sealed (macOS system volumes), and APFS Fusion
   containers raise it too when nothing else in the image can be read; beside a volume archivey
