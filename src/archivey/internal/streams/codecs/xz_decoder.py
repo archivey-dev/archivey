@@ -163,6 +163,11 @@ def _parse_xz_header(data: bytes) -> int:
     return stream_flags[1] & 0x0F
 
 
+class _ReservedFooterFlagsError(CorruptionError):
+    """A stream footer whose magic and CRC hold sets flag bits the format reserves.
+    liblzma has another error for this than for damage."""
+
+
 def _parse_xz_footer(data: bytes) -> tuple[int, int]:
     if len(data) < _STREAM_FOOTER_SIZE:
         raise CorruptionError(f"XZ stream footer too short: {len(data)} bytes")
@@ -180,11 +185,11 @@ def _parse_xz_footer(data: bytes) -> tuple[int, int]:
             f"XZ stream footer CRC32 mismatch: stored {stored_crc:#010x}, "
             f"computed {computed_crc:#010x}"
         )
-    if stream_flags[0] != 0:
-        raise CorruptionError(
-            f"XZ stream flags reserved byte is non-zero: {stream_flags[0]:#04x}"
+    if stream_flags[0] or stream_flags[1] & 0xF0:
+        raise _ReservedFooterFlagsError(
+            f"XZ stream footer sets reserved flag bits: {stream_flags.hex()}"
         )
-    check = stream_flags[1] & 0x0F
+    check = stream_flags[1]
     backward_size_bytes = (backward_size_raw + 1) * 4
     return check, backward_size_bytes
 

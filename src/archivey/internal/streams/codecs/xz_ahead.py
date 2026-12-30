@@ -25,6 +25,7 @@ from archivey.internal.streams.codecs.xz_decoder import (
     _block_dictionary,
     _check_size,
     _parse_xz_footer,
+    _ReservedFooterFlagsError,
     _XzBlockWalker,
     block_sizes,
     new_capped_decompressor,
@@ -294,8 +295,6 @@ class XzBlocksDecompressor:
             self._use(len(piece))
             return piece
         ends = self._walker.block_ends
-        while ends and ends[0][1] <= self._pos:
-            ends.popleft()
         size = len(self._held)
         if ends:
             end = ends[0][1]
@@ -309,6 +308,9 @@ class XzBlocksDecompressor:
     def _use(self, size: int) -> None:
         del self._held[:size]
         self._pos += size
+        ends = self._walker.block_ends
+        while ends and ends[0][1] <= self._pos:
+            ends.popleft()
         self._finder.jobs.decoding = len(self._held)
 
     def _at_boundary(self) -> bool:
@@ -365,18 +367,19 @@ class XzBlocksDecompressor:
             return False
         padding = walker.index_padding
         crc = zlib.crc32(bytes(held[: left - 4]), self._index_crc)
+        if crc != int.from_bytes(held[left - 4 : left], "little") or any(
+            held[left - 4 - padding : left - 4]
+        ):
+            raise _corrupt()
         try:
             check, backward = _parse_xz_footer(
                 bytes(held[left : left + _STREAM_FOOTER_SIZE])
             )
+        except _ReservedFooterFlagsError as exc:
+            raise lzma.LZMAError("Invalid or unsupported options") from exc
         except CorruptionError as exc:
             raise _corrupt() from exc
-        if (
-            crc != int.from_bytes(held[left - 4 : left], "little")
-            or any(held[left - 4 - padding : left - 4])
-            or check != self._check
-            or backward != size
-        ):
+        if check != self._check or backward != size:
             raise _corrupt()
         self.eof = True
         self.unused_data = bytes(held[left + _STREAM_FOOTER_SIZE :])

@@ -182,12 +182,33 @@ DAMAGE: dict[str, Callable[[bytes], bytes]] = {
     "zeros after": lambda b: b + bytes(4096),
     "odd zeros after": lambda b: b + bytes(4097),
 }
+
+
+def _footer(at: int, bits: int) -> Callable[[bytes], bytes]:
+    """The last footer with ``bits`` flipped at ``at``, and its CRC made to match."""
+
+    def damage(blob: bytes) -> bytes:
+        body = bytearray(blob[-8:-2])
+        body[at] ^= bits
+        return blob[:-12] + struct.pack("<I", zlib.crc32(body)) + body + b"YZ"
+
+    return damage
+
+
 XZ_DAMAGE: dict[str, Callable[[bytes], bytes]] = {
     "index": _flip(lambda b: _index_at(b) + 4),
     "index count": _flip(lambda b: _index_at(b) + 1),
     "index crc": _flip(lambda b: len(b) - 13),
     "footer crc": _flip(lambda b: len(b) - 12),
     "backward size": _flip(lambda b: len(b) - 8),
+    "backward size, crc right": _footer(0, 1),
+    "footer flags, first byte": _footer(4, 1),
+    "footer flags, reserved bits": _footer(5, 0x10),
+    "footer flags, another check": _footer(5, 1),
+    "footer flags, both": _footer(5, 0x11),
+    "index crc and footer flags": lambda b: _footer(5, 0x10)(
+        _flip(lambda b: len(b) - 13)(b)
+    ),
     "cut in the index": lambda b: b[: _index_at(b) + 5],
     "cut before the index": lambda b: b[: _index_at(b)],
     "cut before the footer": lambda b: b[:-12],
@@ -242,6 +263,26 @@ def test_damage_reads_the_same_with_threads(
         _same(got, want)
     if kind in WITH_JOBS:
         assert True in taken
+
+
+def test_the_blocks_taken_leave_nothing_behind(
+    taken: list[bool], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """What the walk of a stream keeps for each block goes as the block is taken."""
+    most = 0
+    use = xz_ahead.XzBlocksDecompressor._use
+
+    def watch(self: Any, size: int) -> None:
+        nonlocal most
+        use(self, size)
+        most = max(most, len(self._walker.block_ends))
+
+    monkeypatch.setattr(xz_ahead.XzBlocksDecompressor, "_use", watch)
+    # Data that does not compress: hardly a block waits for the ordinary decoder.
+    data = random.Random(1).randbytes(2_000_000)
+    assert _outcome(xz_stream(data, block=16_384)[0], 3)[:2] == (data, None)
+    assert taken.count(True) >= 60
+    assert most <= 16
 
 
 @pytest.mark.parametrize("kind", KINDS)
