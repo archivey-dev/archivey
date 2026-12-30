@@ -1000,6 +1000,27 @@ def _with_index_flags(data: bytes, flip: int) -> bytes:
     return bytes(changed)
 
 
+def _strong_in_the_local_header_only() -> bytes:
+    """PKWARE Strong Encryption is bit 6."""
+    data = bytearray(build_zipcrypto_zip(b"right", b"a.txt", _TEXT))
+    data[6] ^= 1 << 6
+    return bytes(data)
+
+
+def test_strong_encryption_in_the_local_header_only_ends_the_pass() -> None:
+    """Stricter than a read from a file, which goes by the index. The pass read the
+    member by the header that says it cannot be decrypted."""
+    data = _strong_in_the_local_header_only()
+    with archivey.open_archive(io.BytesIO(data), password=b"right") as archive:
+        assert archive.read("a.txt") == _TEXT
+    with (
+        _open_pipe(data, password=b"right") as archive,
+        pytest.raises(CorruptionError, match="another encryption than"),
+    ):
+        for _ in archive.stream_members():
+            pass
+
+
 def _with_index_aes(data: bytes, at: int, value: int) -> bytes:
     """``data`` with one byte of the AES record in its only index entry set."""
     changed = bytearray(data)

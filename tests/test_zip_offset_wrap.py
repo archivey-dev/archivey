@@ -12,7 +12,7 @@ import io
 import struct
 import zlib
 from collections.abc import Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 import pytest
 
@@ -25,6 +25,7 @@ from archivey.internal.backends.zip.parser import (
     ReadAt,
     local_header_at,
 )
+from archivey.internal.backends.zip.reader import size_may_wrap
 from archivey.internal.diagnostic_contexts import OffsetWrapContext, SizeWrapContext
 from archivey.types import ArchiveFormat
 from tests.streams_util import open_mode
@@ -691,6 +692,26 @@ def test_a_size_kept_modulo_4_gib_is_accepted_from_a_pipe_for_the_mac_writer(
     else:
         assert isinstance(report.error, CorruptionError)
         assert "another size than" in str(report.error)
+
+
+def test_only_the_methods_the_mac_writer_uses_may_have_a_wrapped_size() -> None:
+    # The file read and the pipe read both ask this, so they agree on which sizes the
+    # low 32 bits are enough for. Anyone can copy the writer's fields.
+    layout = _mac_layout([("a.txt", b"ay"), ("b.txt", b"bee")])
+    source = _Sparse(layout.segments, layout.size)
+
+    def read_at(offset: int, n: int) -> bytes:
+        source.seek(offset)
+        return source.read(n) or b""
+
+    entry, _ = CentralDirectoryWalk(read_at, find_end_record(read_at, layout.size))
+    may_wrap = {
+        method: size_may_wrap(replace(entry, method=method), zip64=False)
+        for method in (0, 8, 9, 12, 14, 93, 95)
+    }
+    assert [method for method, may in may_wrap.items() if may] == [0, 8]
+    assert not size_may_wrap(entry, zip64=True)
+    assert not size_may_wrap(replace(entry, extra=b""), zip64=False)
 
 
 def _padded_mac_member(

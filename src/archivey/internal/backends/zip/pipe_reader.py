@@ -64,7 +64,6 @@ from archivey.exceptions import (
     TruncatedError,
     UnsupportedFeatureError,
 )
-from archivey.internal.backends.zip.aes import parse_winzip_aes_extra
 from archivey.internal.backends.zip.extras import (
     _UNICODE_PATH_TAG,
     _unicode_path_name,
@@ -97,13 +96,13 @@ from archivey.internal.backends.zip.parser import (
     locate_end_record,
     read_end_record,
     spanned_parts_missing,
-    written_by_archive_utility,
 )
-from archivey.internal.backends.zip.passwords import (
-    _uses_strong_encryption,
-    encryption_differences,
+from archivey.internal.backends.zip.passwords import HeaderEncryption
+from archivey.internal.backends.zip.reader import (
+    ZipReader,
+    _ZipLocator,
+    size_may_wrap,
 )
-from archivey.internal.backends.zip.reader import ZipReader, _ZipLocator
 from archivey.internal.base_reader import (
     DEFAULT_FILE_COPY_PASS,
     _apply_last_entry_wins_is_current,
@@ -122,7 +121,6 @@ from archivey.types import (
 
 if TYPE_CHECKING:
     from archivey.diagnostics import ExtractionReport
-    from archivey.internal.backends.zip.aes import WinZipAesInfo
     from archivey.internal.base_reader import FileCopyPass, MemberStreamParts
     from archivey.internal.source import ArchiveSource
     from archivey.internal.streams.archive_stream import ArchiveStreamImpl
@@ -384,8 +382,9 @@ class _EntryData:
 
     @property
     def may_wrap(self) -> bool:
-        """After :meth:`finish`: its ``file_size`` was measured, and the descriptor has
-        the 4-byte sizes of a writer that keeps the low 32 bits in the index too."""
+        """After :meth:`finish`: its ``file_size`` was measured and its descriptor has
+        4-byte sizes, so the index may hold the low 32 bits (:func:`_sizes_agree` says
+        for which writer)."""
         descriptor = None if self._scan is None else self._scan.descriptor
         return (
             descriptor is not None
@@ -411,9 +410,7 @@ class _ReadMember:
     low_size_only: bool
     #: The index may hold ``file_size`` modulo 2**32 (:func:`_sizes_agree`).
     may_wrap: bool
-    #: The WinZip AES record, for method 99.
-    aes: WinZipAesInfo | None
-    strong_encryption: bool
+    encryption: HeaderEncryption
 
 
 class _EntryStream(ReadOnlyIOStream):
@@ -510,9 +507,8 @@ def _sizes_agree(entry: CentralEntry, read: _ReadMember, *, zip64: bool) -> bool
     A size a header or a descriptor merely states must be the same number. macOS
     Archive Utility writes the low 32 bits of a size past 4 GiB in the index as well as
     in the descriptor, and the seekable reader works out the real size for the entries
-    of that writer alone. So the low bits are enough for those, when the pass measured
-    the data. ``zip64``: the archive has a ZIP64 end record, which that writer never
-    writes."""
+    of that writer alone (:func:`size_may_wrap`). So the low bits are enough for those,
+    when the pass measured the data."""
     if entry.file_size == read.file_size:
         return True
     if read.low_size_only:
@@ -520,22 +516,8 @@ def _sizes_agree(entry: CentralEntry, read: _ReadMember, *, zip64: bool) -> bool
     return (
         read.may_wrap
         and entry.file_size == read.file_size & _U32_MAX
-        and not zip64
-        and written_by_archive_utility(entry)
+        and size_may_wrap(entry, zip64=zip64)
     )
-
-
-def _same_encryption(entry: CentralEntry, read: _ReadMember) -> bool:
-    """Whether the index's ``entry`` says what the local header does of how the data is
-    encrypted. A read from a file refuses a member whose two headers differ in it."""
-    aes = (
-        parse_winzip_aes_extra(entry.extra)
-        if entry.method == _WINZIP_AES_METHOD
-        else None
-    )
-    return not encryption_differences(
-        read.flags, read.method, read.aes, entry.flags, entry.method, aes
-    ) and read.strong_encryption == _uses_strong_encryption(entry.flags, entry.extra)
 
 
 # --- The reader -----------------------------------------------------------------------------
@@ -610,10 +592,7 @@ class ZipPipeReader(ZipReader):
                 header.file_size,
                 data.low_size_only,
                 data.may_wrap,
-                parse_winzip_aes_extra(header.extra)
-                if header.method == _WINZIP_AES_METHOD
-                else None,
-                _uses_strong_encryption(header.flags, header.extra),
+                HeaderEncryption.of(header),
             )
             if entry.deferred:
                 self._set_deferred_fields(
@@ -816,7 +795,10 @@ class ZipPipeReader(ZipReader):
             for what, same in (
                 ("name", local.name == entry.name and member.raw_name == name),
                 ("method", local.method == entry.method),
-                ("encryption", _same_encryption(entry, local)),
+                (
+                    "encryption",
+                    not local.encryption.differs_from(HeaderEncryption.of(entry)),
+                ),
                 (
                     "CRC-32",
                     local.crc == entry.crc
