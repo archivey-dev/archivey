@@ -161,6 +161,9 @@ line. How to write the entry: see
   time for a ZIP and half for a TAR. For 5,000 such files it takes about a seventh for
   that 7z and a third for a folder. Listing a ZIP takes a third less time, and half for
   one that the `zip` command wrote.
+- Listing an uncompressed TAR file takes about a fifth of the time: 9 ms instead of 48
+  for 1,000 files packed by GNU `tar`. It does not change for a TAR that stores each
+  file's exact times (`tar --format=pax`, Python's `tarfile.add()`).
 - Files of a `.tar.gz` opened out of order after a listing open faster without the
   `seekable` extra: a file of 256 KiB or less in about 1.5 ms instead of 2.5 to 4.5 ms.
   archivey now keeps its restart points at the starts of files. They take up to four

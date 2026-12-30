@@ -61,7 +61,6 @@ from __future__ import annotations
 
 import io
 import lzma
-import re
 import stat
 import struct
 import threading
@@ -275,6 +274,7 @@ from archivey.internal.logs import backends as logger, integrity as integrity_lo
 from archivey.internal.name_encoding import NameFallback
 from archivey.internal.naming import (
     emit_member_name_normalized,
+    may_need_normalizing,
     normalize_member_name,
 )
 from archivey.internal.open_site import OpenSite
@@ -902,10 +902,6 @@ def _member_typing(
     )
 
 
-#: A name that ``normalize_member_name`` may change, or that holds a NUL.
-_UNCLEAN_NAME = re.compile(rb"^/|//|^\./|/\./|/\.$|^\.$|\\|\0").search
-
-
 def _is_zip_command_extra(extra: bytes) -> bool:
     """Whether ``extra`` is just what Info-ZIP ``zip`` writes for every entry on Unix:
     an Extended Timestamp with the modification time, and the owner's ids in four bytes
@@ -944,7 +940,7 @@ def _plain_member(entry: CentralEntry, index: int) -> ArchiveMember | None:
         or (extra and not _is_zip_command_extra(extra))
         or entry.offset_correction
         or entry.undeferred_offset >= 0
-        or _UNCLEAN_NAME(name)
+        or may_need_normalizing(name)
     ):
         return None
     text = name.decode("ascii")
