@@ -118,7 +118,10 @@ operation slower, and the comparison against the previous tag is how that shows.
       release PR's branch with `baseline_ref` set to the previous tag. It runs both
       refs' harnesses alternately on one runner and writes the comparison table to
       the job summary, which removes most of the runner noise that the steps below
-      have. Use the steps below when that cannot run, or for a quick local check.
+      have. Use the steps below when that cannot run, or for a quick local check. If
+      `benchmarks/fixtures.py` changed since the previous tag, the two sides read
+      different archives: push a branch with the previous tag plus this `benchmarks/`
+      folder, and give that branch as `baseline_ref`.
 - [ ] On a quiet machine (or after pulling the latest successful
       `benchmark-wall-realistic` artifact), measure current `main`:
 

@@ -4,6 +4,9 @@ Two scales:
 
 - ``ci`` — small archives for the PR structural gate (fast; solid O(n²) still visible).
 - ``realistic`` — multi-MiB corpora for wall-time ratios vs stdlib (VISION ≤1.3× surface).
+  Its files have a spread of sizes (``mixed_sizes``), as real archives do. Until
+  2026-12-30 every one was 256 KiB, so a change tuned to that size, such as restart
+  points 256 KiB apart, showed its best or worst case as the typical one.
 
 Large solid 7z/RAR archives are generated when py7zr / ``rar`` are available.
 WinZip AES ZIPs need the ``[recommended]`` extra to build (and to decrypt under archivey).
@@ -13,6 +16,7 @@ from __future__ import annotations
 
 import gzip
 import io
+import math
 import os
 import random
 import shutil
@@ -20,8 +24,10 @@ import subprocess
 import tarfile
 import tempfile
 import zipfile
+import zlib
 from dataclasses import dataclass
 from pathlib import Path
+from statistics import NormalDist
 
 # Password for the generated WinZip AES fixture (must match harness open).
 ZIP_AES_PASSWORD = b"bench-secret"
@@ -36,19 +42,43 @@ ZIPCRYPTO_MAX_SIZE = 1024 * 1024
 # ---------------------------------------------------------------------------
 
 
+def mixed_sizes(count: int, *, median: int, sigma: float) -> tuple[int, ...]:
+    """``count`` file sizes spread log-normally around ``median``, in shuffled order.
+
+    File sizes on disk are close to log-normal: most files are small, and a few big ones
+    hold most of the bytes. The sizes are evenly spaced quantiles, not random draws, so
+    the total does not depend on luck. The shuffle has a fixed seed, so every run gets
+    the same archive, and the first N sizes are a sample of all of them.
+    """
+    normal = NormalDist()
+    sizes = [
+        max(1, round(median * math.exp(sigma * normal.inv_cdf((i + 0.5) / count))))
+        for i in range(count)
+    ]
+    random.Random(0).shuffle(sizes)
+    return tuple(sizes)
+
+
 @dataclass(frozen=True)
 class Scale:
     name: str
-    common_members: int
-    common_member_size: int
+    # One size per member, in archive order.
+    common_sizes: tuple[int, ...]
     gzip_size: int
-    solid_members: int
-    solid_member_size: int
+    solid_sizes: tuple[int, ...]
     # Tiny-payload listing corpora (header/member-build cost, not codec cost).
     list_members: int
     nonsolid_list_members: int
     # Many small files (20-600 bytes) for ``benchmarks/peers.py``: per-member cost.
     small_members: int
+
+    @property
+    def common_members(self) -> int:
+        return len(self.common_sizes)
+
+    @property
+    def solid_members(self) -> int:
+        return len(self.solid_sizes)
 
 
 SCALES: dict[str, Scale] = {
@@ -62,23 +92,22 @@ SCALES: dict[str, Scale] = {
     # tests/test_binaryio.py::TestSourceByteSize::test_buffered_reader_over_file_is_not_seeked.
     "ci": Scale(
         name="ci",
-        common_members=32,
-        common_member_size=4 * 1024,
+        common_sizes=(4 * 1024,) * 32,
         gzip_size=64 * 1024,
-        solid_members=32,
-        solid_member_size=64 * 1024,
+        solid_sizes=(64 * 1024,) * 32,
         list_members=1_000,
         nonsolid_list_members=256,
         small_members=200,
     ),
-    # ~16 MiB ZIP/TAR, 32 MiB gzip, ~16 MiB solid — wall-time vs stdlib.
+    # ~18 MiB ZIP/TAR, 32 MiB gzip, ~14 MiB solid — wall-time vs stdlib. The 400 files
+    # run from 26 bytes to 2.4 MiB: 345 are under 64 KiB, and the 14 of 256 KiB or more
+    # hold half the bytes. The solid corpus has 100 files, 318 bytes to 3.2 MiB: reading
+    # it backwards decodes about half of it again for each file.
     "realistic": Scale(
         name="realistic",
-        common_members=64,
-        common_member_size=256 * 1024,
+        common_sizes=mixed_sizes(400, median=8 * 1024, sigma=1.9),
         gzip_size=32 * 1024 * 1024,
-        solid_members=64,
-        solid_member_size=256 * 1024,
+        solid_sizes=mixed_sizes(100, median=32 * 1024, sigma=1.8),
         list_members=10_000,
         nonsolid_list_members=1_000,
         small_members=4_000,
@@ -133,8 +162,8 @@ def _payload(i: int, size: int) -> bytes:
 
 def build_zip(path: Path, scale: Scale) -> None:
     with zipfile.ZipFile(path, "w", compression=zipfile.ZIP_DEFLATED) as zf:
-        for i in range(scale.common_members):
-            zf.writestr(f"f{i:04d}.bin", _payload(i, scale.common_member_size))
+        for i, size in enumerate(scale.common_sizes):
+            zf.writestr(f"f{i:04d}.bin", _payload(i, size))
 
 
 def build_zip_lzma(path: Path, scale: Scale) -> None:
@@ -142,8 +171,18 @@ def build_zip_lzma(path: Path, scale: Scale) -> None:
     with zipfile.ZipFile(path, "w", compression=zipfile.ZIP_LZMA) as zf:
         # Fewer members than the deflate corpus: LZMA setup dominates at ci scale.
         n = max(2, scale.common_members // 2)
-        for i in range(n):
-            zf.writestr(f"lzma{i:04d}.bin", _payload(i, scale.common_member_size))
+        for i, size in enumerate(scale.common_sizes[:n]):
+            zf.writestr(f"lzma{i:04d}.bin", _payload(i, size))
+
+
+def _aes_payloads(scale: Scale) -> list[bytes]:
+    """Payloads of the AES members: an eighth of the common ones.
+
+    Enough to exercise the per-member password check and HMAC, and at the realistic
+    scale enough bytes to time the cipher, without dominating a ci run.
+    """
+    n = max(2, scale.common_members // 8)
+    return [_payload(i, size) for i, size in enumerate(scale.common_sizes[:n])]
 
 
 def build_zip_aes(
@@ -160,12 +199,10 @@ def build_zip_aes(
         return 0
     from tests.zip_aes_fixture import build_aes_zip
 
-    # AE-2 / AES-256 / underlying method = deflate. A handful of members is enough to
-    # exercise per-member password confirm + HMAC VerifyingStream without dominating ci.
-    n = max(2, min(4, scale.common_members))
+    # AE-2 / AES-256 / underlying method = deflate.
     members = [
-        (f"aes{i:04d}.bin".encode(), _payload(i, scale.common_member_size))
-        for i in range(n)
+        (f"aes{i:04d}.bin".encode(), payload)
+        for i, payload in enumerate(_aes_payloads(scale))
     ]
     path.write_bytes(
         build_aes_zip(
@@ -180,7 +217,7 @@ def build_zip_aes(
 
 
 def _zipcrypto_payload(scale: Scale) -> bytes:
-    size = min(scale.common_members * scale.common_member_size, ZIPCRYPTO_MAX_SIZE)
+    size = min(sum(scale.common_sizes), ZIPCRYPTO_MAX_SIZE)
     return _payload(0, size)
 
 
@@ -208,8 +245,8 @@ def build_zipcrypto(path: Path, scale: Scale) -> int:
 def build_tar(path: Path, scale: Scale, *, mode: str = "w") -> None:
     """Build a tar archive. ``mode`` may be ``w``, ``w:gz``, or ``w:bz2``."""
     with tarfile.open(path, mode) as tf:
-        for i in range(scale.common_members):
-            data = _payload(i, scale.common_member_size)
+        for i, size in enumerate(scale.common_sizes):
+            data = _payload(i, size)
             info = tarfile.TarInfo(name=f"f{i:04d}.bin")
             info.size = len(data)
             tf.addfile(info, io.BytesIO(data))
@@ -260,8 +297,8 @@ def build_solid_7z(path: Path, scale: Scale) -> int:
     src.mkdir(parents=True)
     total = 0
     files: dict[str, bytes] = {}
-    for i in range(scale.solid_members):
-        data = _payload(i, scale.solid_member_size)
+    for i, size in enumerate(scale.solid_sizes):
+        data = _payload(i, size)
         name = f"m{i:03d}.bin"
         files[name] = data
         total += len(data)
@@ -308,8 +345,8 @@ def build_bcj_7z(path: Path, scale: Scale, *, second_method: str) -> int:
         shutil.rmtree(src)
     src.mkdir(parents=True)
     total = 0
-    for i in range(_bcj_members(scale)):
-        data = _code_payload(i, scale.solid_member_size)
+    for i, size in enumerate(_bcj_sizes(scale)):
+        data = _code_payload(i, size)
         total += len(data)
         (src / f"c{i:03d}.bin").write_bytes(data)
     cmd = [
@@ -330,21 +367,18 @@ def build_bcj_7z(path: Path, scale: Scale, *, second_method: str) -> int:
     return total if path.exists() else 0
 
 
-def _bcj_members(scale: Scale) -> int:
-    """Members in the BCJ corpora — a quarter of the solid corpus.
+def _bcj_sizes(scale: Scale) -> tuple[int, ...]:
+    """Member sizes in the BCJ corpora — a quarter of the solid corpus.
 
     Enough bytes for the filter to show up in wall time, few enough that three
     extra 7z cases do not dominate a structural run.
     """
-    return max(2, scale.solid_members // 4)
+    return scale.solid_sizes[: max(2, scale.solid_members // 4)]
 
 
 def unpacked_bcj(scale: Scale) -> int:
     """Unpacked bytes of a BCJ corpus, for a fixture reused from a previous run."""
-    return sum(
-        len(_code_payload(i, scale.solid_member_size))
-        for i in range(_bcj_members(scale))
-    )
+    return sum(len(_code_payload(i, size)) for i, size in enumerate(_bcj_sizes(scale)))
 
 
 # Payload size for the tiny-member listing corpora. Public because
@@ -401,8 +435,8 @@ def build_solid_rar(path: Path, scale: Scale) -> int | None:
         shutil.rmtree(src)
     src.mkdir(parents=True)
     total = 0
-    for i in range(scale.solid_members):
-        data = _payload(i, scale.solid_member_size)
+    for i, size in enumerate(scale.solid_sizes):
+        data = _payload(i, size)
         total += len(data)
         (src / f"m{i:03d}.bin").write_bytes(data)
     cmd = ["rar", "a", "-m3", "-s", "-ep1", str(path), str(src / "*")]
@@ -448,9 +482,7 @@ def build_nonsolid_rar(path: Path, scale: Scale) -> bool:
 
 
 def _unpacked_solid(scale: Scale) -> int:
-    return sum(
-        len(_payload(i, scale.solid_member_size)) for i in range(scale.solid_members)
-    )
+    return sum(len(_payload(i, size)) for i, size in enumerate(scale.solid_sizes))
 
 
 def materialize_fixtures(
@@ -471,8 +503,9 @@ def materialize_fixtures(
         root = (
             Path(cache) if cache else Path(tempfile.mkdtemp(prefix="archivey-bench-"))
         )
-    # Isolate scales so a cached ``ci`` zip is never reused as ``realistic``.
-    root = root / scale_obj.name
+    # Isolate scales so a cached ``ci`` zip is never reused as ``realistic``, and
+    # archives cached before a scale's sizes changed are never reused after it.
+    root = root / f"{scale_obj.name}-{zlib.crc32(repr(scale_obj).encode()):08x}"
     root.mkdir(parents=True, exist_ok=True)
 
     zip_path = root / "common.zip"
@@ -515,10 +548,7 @@ def materialize_fixtures(
     if zip_aes_path_candidate.exists():
         zip_aes_path = zip_aes_path_candidate
         # Rebuild would need cryptography; reuse size from the same recipe.
-        n = max(2, min(4, scale_obj.common_members))
-        unpacked_zip_aes = sum(
-            len(_payload(i, scale_obj.common_member_size)) for i in range(n)
-        )
+        unpacked_zip_aes = sum(len(p) for p in _aes_payloads(scale_obj))
     else:
         built = build_zip_aes(zip_aes_path_candidate, scale_obj)
         if built > 0 and zip_aes_path_candidate.exists():
