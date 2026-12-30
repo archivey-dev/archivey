@@ -1361,18 +1361,20 @@ def test_a_second_reader_of_a_path_reads_what_the_file_holds(
         assert [ar.read(name) for name in _FILES] == list(_FILES.values())
 
 
-@pytest.mark.parametrize("how", ["name", "size", "tell", "read", "close", "nothing"])
+@pytest.mark.parametrize(
+    "how", ["name", "ordinary", "tell", "read", "close", "nothing"]
+)
 @pytest.mark.parametrize("source", ["callback", "caller's stream"])
 @pytest.mark.parametrize("kind", _KINDS)
 def test_a_call_from_a_callback_inside_the_read_changes_nothing(
     kind: str, how: str, source: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Asking the stream for its name turns it ordinary in the middle of its read,
-    which then must not hand the bytes out a second time."""
+    """Asking the stream for what only the ordinary one has turns it ordinary in the
+    middle of its read, which then must not hand the bytes out a second time."""
     files = {f"f{i}": bytes([i]) * 40_000 for i in range(3)}
     calls: dict[str, Callable[[ArchiveStreamImpl], object]] = {
         "name": lambda s: s.name,
-        "size": lambda s: s.size,
+        "ordinary": lambda s: s._level.member is not None,
         "tell": lambda s: s.tell(),
         "read": lambda s: s.read(1),
         "close": lambda s: s.close(),
@@ -1519,14 +1521,14 @@ class _FailsAfterAHook(io.BytesIO):
 def test_a_failed_read_of_a_stream_turned_ordinary_raises_the_sources_error(
     kind: str,
 ) -> None:
-    """A callback of the read, or another thread, can ask for the stream's ``name``
-    before the source fails."""
+    """A callback of the read, or another thread, can turn the stream ordinary before
+    the source fails."""
     source = _FailsAfterAHook(_archive(kind))
     with open_archive(source) as ar:
         ar.members()
         for _, stream in ar.stream_members():
             assert type(stream) is SmallMemberStream
-            source.hook = lambda stream=stream: stream.name
+            source.hook = lambda stream=stream: stream._level
             with pytest.raises(OSError) as caught:
                 stream.read()
             assert caught.value is source.error
