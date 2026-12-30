@@ -480,8 +480,12 @@ class _LateCheck(ReadOnlyIOStream):
             self._data.decoded_size = self.size
             return
         error: ArchiveyError
-        if self.size < header.file_size and self.size <= _U32_MAX:
-            # As from a file. A larger size against a 4-byte one says nothing.
+        if self.size < header.file_size and (
+            # A 4-byte descriptor has the size modulo 2**32, which says nothing of data
+            # past 4 GiB.
+            self.size <= _U32_MAX or not self._data.low_size_only
+        ):
+            # As from a file.
             error = TruncatedError(
                 f"Decompressed content ended after {self.size} of {header.file_size} "
                 "expected bytes."
@@ -728,15 +732,19 @@ class ZipPipeReader(ZipReader):
                 f"The ZIP's index leaves out {quoted(left_out.name)}, which was read from the "
                 f"archive before the index arrived. {_COPY_HINT}, by its index"
             )
-        try:
-            for member, entry in placed.values():
-                self._complete(member, entry, self._read[entry.header_offset])
-        except BaseException:
-            # A limit stopped it part way, so what the index decides stays unknown on
-            # every member, as when the index contradicts one.
-            for member, _ in placed.values():
-                member.__class__ = PipeMember
-            raise
+        # Charged in full before any member changes, so an index over the limit leaves
+        # them all as the caller had them, as one that contradicts a member does.
+        completed = []
+        for member, entry in placed.values():
+            read = self._read[entry.header_offset]
+            fresh = self._to_member(entry, member.member_id)
+            # The member keeps what the index says, and not what its local header did.
+            self._listing_tracker.account_retained_bytes(
+                member_metadata_bytes(fresh) - read.charged
+            )
+            completed.append((member, fresh, read))
+        for member, fresh, read in completed:
+            self._complete(member, fresh, read)
         # The index's order decides which copy of a name is current; the listing keeps
         # the order of the data.
         _apply_last_entry_wins_is_current([member for member, _ in placed.values()])
@@ -753,14 +761,20 @@ class ZipPipeReader(ZipReader):
 
     def _hold_tail(self) -> None:
         """Read everything after the members into memory, up to the most an index within
-        the listing limits takes, with room for the end records and their comment."""
+        the listing limits takes, with room for the end records and their comment. With
+        no
+        limit on the members, an index of the members that were read."""
         limits = self._config.listing_limits
-        most = None
+        most, within = None, ""
         if limits.max_metadata_bytes is not None:
-            # With no limit on the members, an index has the entries that were read.
             entries = limits.max_members
             if entries is None:
                 entries = len(self._read)
+                within = (
+                    f"for the {entries} members that were read, within ListingLimits."
+                )
+            else:
+                within = f"within ListingLimits.max_members={entries} and "
             most = (
                 entries * CENTRAL_HEADER_SIZE
                 + limits.max_metadata_bytes
@@ -774,8 +788,7 @@ class ZipPipeReader(ZipReader):
             if most is not None and len(tail) > most:
                 raise ResourceLimitError(
                     f"More than {most} bytes follow the ZIP's last member, which is more "
-                    "than an index within ListingLimits.max_members="
-                    f"{limits.max_members} and max_metadata_bytes="
+                    f"than an index {within}max_metadata_bytes="
                     f"{limits.max_metadata_bytes} takes"
                 )
 
@@ -867,15 +880,10 @@ class ZipPipeReader(ZipReader):
         )
 
     def _complete(
-        self, member: ArchiveMember, entry: CentralEntry, read: _ReadMember
+        self, member: ArchiveMember, fresh: ArchiveMember, read: _ReadMember
     ) -> None:
-        """Give the listed ``member`` everything the seekable reader takes from ``entry``.
-        In place: the listing holds it, and the caller may."""
-        fresh = self._to_member(entry, member.member_id)
-        # The member keeps what the index says, and not what its local header did.
-        self._listing_tracker.account_retained_bytes(
-            member_metadata_bytes(fresh) - read.charged
-        )
+        """Give the listed ``member`` everything of ``fresh``, which the seekable reader
+        makes from its index entry. In place: the listing holds it, and the caller may."""
         member.__class__ = ArchiveMember
         for f in dataclasses.fields(ArchiveMember):
             if f.name[0] != "_":
