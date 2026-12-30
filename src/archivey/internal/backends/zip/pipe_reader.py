@@ -705,8 +705,9 @@ class ZipPipeReader(ZipReader):
             if most is not None and len(tail) > most:
                 raise ResourceLimitError(
                     f"More than {most} bytes follow the ZIP's last member, which is more "
-                    "than an index within ListingLimits.max_members and "
-                    "max_metadata_bytes takes"
+                    "than an index within ListingLimits.max_members="
+                    f"{limits.max_members} and max_metadata_bytes="
+                    f"{limits.max_metadata_bytes} takes"
                 )
 
     @override

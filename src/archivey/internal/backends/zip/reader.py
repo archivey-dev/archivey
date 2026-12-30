@@ -4555,7 +4555,9 @@ class ZipReader(BaseArchiveReader):
                 # Read here only to find the data. The open checks and reports it, and
                 # does not find the unit if its data is somewhere else.
                 start = read_local_header(self._read_at, loc.header_offset).data_start
-            except (*_LOCAL_HEADER_ERRORS, OSError) as exc:
+            except Exception as exc:
+                # Any type: a caller's source raises its own, and this runs inside the
+                # read of an earlier member, which it must not fail.
                 if from_source_callback(exc):
                     raise
                 continue
