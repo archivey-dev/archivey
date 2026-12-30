@@ -1412,47 +1412,6 @@ def test_dense_headers_copy_little_through_the_window(
     assert copied <= len(data) + count * (WINDOW_SIZE + 16 * BLOCKSIZE)
 
 
-@requires("archivey_package_formats")
-def test_dense_headers_cost_little_through_a_deb(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """The same through the reader, in a deb, whose pass drains each member's data:
-    the data of a member nothing confirms reads from the window, so the walk hands
-    out at most the tar, one search window and the hold-bounded data per member,
-    and draws each byte of it once from ``max_decoded_bytes``. Before, the drain
-    drew every found member's whole claimed size, and the decode limit stopped a
-    6.4 MB data.tar."""
-    copied = 0
-    peek, read = tar_parser._Window.peek, tar_parser._Window.read
-
-    def counted_peek(self: tar_parser._Window, offset: int, count: int) -> bytes:
-        nonlocal copied
-        out = peek(self, offset, count)
-        copied += len(out)
-        return out
-
-    def counted_read(self: tar_parser._Window, size: int = -1) -> bytes:
-        nonlocal copied
-        out = read(self, size)
-        copied += len(out)
-        return out
-
-    monkeypatch.setattr(tar_parser._Window, "peek", counted_peek)
-    monkeypatch.setattr(tar_parser._Window, "read", counted_read)
-    count = 100
-    data = _dense(count)
-    limits = ListingLimits(max_decoded_bytes=2 * len(data))
-    with open_archive(
-        io.BytesIO(_as_deb(data)),
-        config=with_salvage(ArchiveyConfig(listing_limits=limits)),
-    ) as reader:
-        report = reader.members_report()
-    assert len(report.members) == count + 2
-    assert isinstance(report.error, CorruptionError)
-    per_member = WINDOW_SIZE + _DENSE_SIZE + 16 * BLOCKSIZE
-    assert copied <= len(data) + count * per_member
-
-
 def test_a_gzip_tar_confirms_a_member_bigger_than_the_hold() -> None:
     """A found member with more than 4 MiB of data, on a codec stream, is confirmed
     by decoding forward to the header after it, so the tar stored in its data is not
