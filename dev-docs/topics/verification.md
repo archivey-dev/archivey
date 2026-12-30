@@ -503,7 +503,7 @@ Only the rulings that shape behavior. Naming and wording are not listed.
   member. After a clean read, a member is below `verifiable` only when such a check
   covers it (a DMG partition's CRC-32s, `ReaderContext.register_spanning_pass`), so only
   then does the verb call it. It reads those members a second time. A forward-only
-  reader cannot, so there the check does not run.
+  reader cannot, so there the members count as "not verified".
 - **`verify()` leaves a seekable stream exactly as it was and consumes one that cannot
   seek, whatever the level** (davi, 2026-11-01, project thread "Plan the 0.3.0
   release"). It does whatever reading the target needs, a re-read from 0 included.

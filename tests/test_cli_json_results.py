@@ -19,6 +19,8 @@ import pytest
 
 from archivey.cli.exit_codes import EXIT_FAIL, EXIT_OK, EXIT_POLICY
 from archivey.cli.main import main
+from archivey.exceptions import ArchiveyUsageError, CorruptionError
+from archivey.internal.base_reader import BaseArchiveReader
 from archivey.types import ExtractionResult
 
 
@@ -278,6 +280,42 @@ def test_test_passes_an_intact_dmg() -> None:
     assert {m["status"] for m in members} == {"ok", "no_data"}
     assert summary is not None
     assert (summary["passed"], summary["failed"], summary["ok"]) == (5, 0, True)
+
+
+@pytest.mark.parametrize(
+    ("error", "failed", "not_verified"),
+    [(ArchiveyUsageError("one pass only"), 0, 5), (CorruptionError("cut"), 5, 0)],
+)
+def test_test_does_not_pass_members_whose_last_check_did_not_run(
+    error: Exception, failed: int, not_verified: int, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    pytest.importorskip("archivey_dmg")
+
+    def refuse(self: object) -> None:
+        raise error
+
+    monkeypatch.setattr(BaseArchiveReader, "verify_all", refuse)
+    fixture = Path(__file__).parent / "fixtures/external/dmg_hdiutil/hfs-UDRO.dmg"
+    code, _, summary = _run("test", "--json", str(fixture))
+    assert code == EXIT_FAIL
+    assert summary is not None
+    assert (summary["failed"], summary["not_verified"]) == (failed, not_verified)
+
+
+def test_test_says_that_the_last_checks_run() -> None:
+    # The bar has ended by then, and a large image takes a while.
+    pytest.importorskip("archivey_dmg")
+    pytest.importorskip("tqdm")
+    fixture = Path(__file__).parent / "fixtures/external/dmg_hdiutil/hfs-UDRO.dmg"
+
+    class Terminal(io.StringIO):
+        def isatty(self) -> bool:
+            return True
+
+    for args, shown in ([], True), (["--hide-progress"], False):
+        err = Terminal()
+        assert main(["test", *args, str(fixture)], out=io.StringIO(), err=err) == 0
+        assert ("cover more than one file" in err.getvalue()) is shown
 
 
 def test_test_json_of_a_tar_cut_between_members(tmp_path: Path) -> None:
