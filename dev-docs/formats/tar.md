@@ -189,7 +189,12 @@ when the content probes do not. Before this check, a v7 tar with no `.tar` name 
 The magic cannot tell one more thing. A **zero-filled file** named `.tar` opens as an
 empty archive by extension, while `detect_format()` on the same bytes refuses it,
 because an empty tar has no header to carry the magic
-([`docs/formats.md`](../../docs/formats.md)).
+([`docs/formats.md`](../../docs/formats.md)). A **compressed empty tar** follows the
+same rule (ADR 0015): when the name says compressed TAR (`.tar.gz`, `.tgz`) and the
+first decompressed block is 512 zeros, it is `TAR_GZ` by `extension`, as `GUESS`, and
+lists empty with `EXTENSION_FORMAT_UNCONFIRMED`. With no such name it stays `GZ`.
+conda-forge publishes them: a package with only metadata holds an empty `pkg-*.tar.zst`
+of 1,024 zeros (`robotframework-robocop-with-all` 9.6.0, seen 2026-12-30).
 
 TAR takes no part in the prefixed-archive scan. `open_read` calls `reject_start_offset`,
 so a tar behind a stub is not found or opened.
@@ -1201,7 +1206,7 @@ ours.
 | `extract_all` on `.tar.gz`/`.bz2`/`.xz` decodes once; limits still bind |
 | Truncation inside member data raises during iteration |
 | Trailing data reported, bounded, no error on an undecodable tail; zeros pass |
-| Zero-filled files are empty tars; detection refuses them |
+| Zero-filled files are empty tars; detection refuses them, and a compressed one is a TAR by its name alone |
 | A PAX header's size does not drive an allocation (O15); a chain of extended headers draws on one budget, charged before each read |
 | The parser reads each header encoding and refuses each damaged one; the walk ends cleanly on an extended header before the end marker and with `TruncatedError` on one at the end of the stream |
 | On well-formed archives written by `tarfile` and GNU tar, the walker lists the same members and bytes as `tarfile`. Where it follows GNU tar on purpose (no `prefix` outside the ustar magic, a GNU dumpdir as a directory, a PAX `uid` that is not a number ignored), the two differ |

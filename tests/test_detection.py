@@ -22,11 +22,19 @@ from typing import TYPE_CHECKING, ClassVar
 
 import pytest
 
-from archivey import ArchiveFormat, detect_format, open_archive, open_stream
+from archivey import (
+    ArchiveFormat,
+    detect_format,
+    open_archive,
+    open_pipe,
+    open_stream,
+)
 from archivey.config import ArchiveyConfig
 from archivey.detection import DetectionConfidence, FormatInfo
+from archivey.diagnostics import DiagnosticCode
 from archivey.exceptions import FormatDetectionError
 from archivey.format_policy import FormatPolicy
+from archivey.internal.diagnostic_contexts import UnconfirmedFormatContext
 from archivey.internal.source import ArchiveSource
 from archivey.internal.streams import codecs as codecs_module
 from archivey.internal.streams.streamtools import source_name
@@ -687,6 +695,92 @@ def test_deferred_inner_tar_does_not_warn(
         info = detect_format(path)
     assert info.format == ArchiveFormat.GZ
     assert not caplog.records
+
+
+_EMPTY_TARS = {
+    ".tar.gz": gzip.compress,
+    ".tgz": gzip.compress,
+    ".tar.bz2": bz2.compress,
+    ".tar.xz": lzma.compress,
+}
+
+
+@pytest.mark.parametrize("size", [1024, 10240], ids=["go", "tarfile"])
+@pytest.mark.parametrize("ending", list(_EMPTY_TARS))
+def test_an_empty_compressed_tar_is_named_by_its_extension(
+    tmp_path: Path, ending: str, size: int
+) -> None:
+    """An empty tar is all zeros (ADR 0015), so nothing in it says that it is a tar.
+    The name decides, as it does for an uncompressed one, and the report says so."""
+    path = tmp_path / f"empty{ending}"
+    path.write_bytes(_EMPTY_TARS[ending](bytes(size)))
+    info = detect_format(path)
+    assert info.format.container is ContainerFormat.TAR
+    assert info.confidence is DetectionConfidence.GUESS
+    assert info.detected_by == "extension"
+    with open_archive(path) as ar:
+        assert ar.members() == []
+        assert dict(ar.diagnostics.counts) == {
+            DiagnosticCode.EMPTY_ARCHIVE: 1,
+            DiagnosticCode.EXTENSION_FORMAT_UNCONFIRMED: 1,
+        }
+        (found,) = [
+            d
+            for d in ar.diagnostics.retained
+            if d.code is DiagnosticCode.EXTENSION_FORMAT_UNCONFIRMED
+        ]
+    # The bytes do confirm the compressor.
+    assert isinstance(found.context, UnconfirmedFormatContext)
+    assert (
+        found.context.detected_format
+        == ArchiveFormat(ContainerFormat.RAW_STREAM, info.format.stream).display_name
+    )
+
+
+def test_an_empty_tar_zst_is_named_by_its_extension(tmp_path: Path) -> None:
+    """The empty ``pkg-*.tar.zst`` of a conda package that holds only metadata."""
+    requires_zstd()
+    path = tmp_path / "pkg-meta-1.0-0.tar.zst"
+    path.write_bytes(zstd_backend().compress(bytes(1024)))
+    assert detect_format(path).format == ArchiveFormat.TAR_ZST
+    with open_archive(path) as ar:
+        assert ar.members() == []
+
+
+def test_an_empty_tar_gz_member_opens_as_an_empty_archive() -> None:
+    outer = io.BytesIO()
+    with zipfile.ZipFile(outer, "w") as z:
+        z.writestr("pkg.tar.gz", gzip.compress(bytes(1024)))
+    outer.seek(0)
+    with open_archive(outer) as ar, ar.open_nested("pkg.tar.gz") as inner:
+        assert inner.format == ArchiveFormat.TAR_GZ
+        assert inner.members() == []
+
+
+def test_an_empty_tar_gz_from_a_pipe_is_named_by_its_extension() -> None:
+    source = NonSeekableBytesIO(gzip.compress(bytes(10240)))
+    source.name = "empty.tar.gz"  # type: ignore[attr-defined]
+    with open_pipe(source) as ar:
+        assert ar.format == ArchiveFormat.TAR_GZ
+        assert list(ar) == []
+
+
+@pytest.mark.parametrize(
+    ("name", "payload"),
+    [
+        ("zeros.gz", bytes(1024)),  # the name promises no tar
+        ("zeros.bin", bytes(1024)),
+        ("short.tar.gz", bytes(511)),  # less than one tar block
+        ("nothing.tar.gz", b""),
+        ("text.tar.gz", bytes(511) + b"x"),
+    ],
+)
+def test_a_compressed_stream_that_is_no_empty_tar_stays_bare(
+    tmp_path: Path, name: str, payload: bytes
+) -> None:
+    path = tmp_path / name
+    path.write_bytes(gzip.compress(payload))
+    assert detect_format(path).format == ArchiveFormat.GZ
 
 
 # ---------------------------------------------------------------------------

@@ -142,6 +142,7 @@ class UnconfirmedFormatContext(DiagnosticContext):
       with zero members under a format chosen by an override or the filename, not by
       content. ``detected_format`` is what a fresh content detection reports now —
       ``None`` when every content signal declines (the extension fallback's usual case).
+      For a compressed tar whose name alone says that it is one, it is the compressor.
     * **Extension-only decode failure** (``chosen_by="extension"``): a read of a format
       chosen by the filename alone raised. ``detected_format`` is ``None``: detection
       had declined the bytes, which is why the filename decided.
