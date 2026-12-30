@@ -65,14 +65,19 @@ back:
 
 - **TAR.** GNU tar and Python's `tarfile` read a TAR without its end marker as complete.
   Both refuse one whose last header promises data that isn't there, so
-  `TarWriteBackend.poison` writes such a header, for a file of 1 byte.
+  `TarWriteBackend.poison` writes such a header, for a file of 1 MiB. An interrupt can
+  leave open whether the write it hit went out, and so whether a reader still waits for
+  data. If it does, the header is taken for that data. The backend therefore keeps every
+  count that is possible (`_owed`) and writes as many headers as are wrong for none of
+  them. Two rules keep that to a few blocks: the last block of a member goes out with
+  its padding in a write of its own, and a member that surely lacks data gets no header.
 - **Compressed output.** The compressor is left without its end (`Encoder.abandon`).
   Some tools take an empty file for an empty stream, so at least the magic is written.
 - **ZIP.** Most readers look for the directory, which is written last. Java's
   `ZipInputStream` walks the members instead and takes the end of its input for the end
   of the archive, so `ZipWriteBackend.poison` also leaves a header that promises 1 byte.
-  It does so for a member that is still held (§3) too, since nothing shows that it was
-  begun.
+  It does so wherever the output stopped. Inside a member those bytes are taken for its
+  data, and its checksum refuses them.
 
 `MemberWriter` always holds one piece of data back. A source that checks itself, such as
 a member of another archive with a checksum, reports damage only at its end. The piece
@@ -196,7 +201,7 @@ stream that fails part-way ends the archive. Limits always stop.
 | `tests/test_writing_zip.py` | ZIP: methods, ZIP64, descriptors, times, what is dropped |
 | `tests/test_writing_blocks.py` | `block_size=`: jumps, and other tools reading the output |
 | `tests/test_writing_sources.py` | `add_path()` and `add_members()` |
-| `tests/test_writing_interrupts.py` | Ctrl-C around every call, writing to a path |
+| `tests/test_writing_interrupts.py` | Ctrl-C around every call, writing to a path and to a stream |
 | `tests/test_cli_create.py` | `create` and `convert` |
 
 They read the output back with archivey and with `tarfile`, `zipfile`, GNU tar, `unzip`,

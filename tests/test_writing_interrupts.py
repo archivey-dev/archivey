@@ -1,5 +1,6 @@
-"""Ctrl-C while ``archivey.writing`` writes to a path: the file there stays or is
-replaced whole, no hidden file is left, and the caller gets the interrupt itself.
+"""Ctrl-C while ``archivey.writing`` writes. At a path the file there stays or is
+replaced whole, no hidden file is left, and the caller gets the interrupt itself. What
+went to a stream is whole, or no reader takes it for a whole archive.
 
 CPython raises an interrupt where a Python function starts, where a call into C returns
 and where a loop goes round. A profile function is called at the first two, so raising
@@ -13,7 +14,10 @@ import gzip
 import io
 import lzma
 import os
+import shutil
+import subprocess
 import sys
+import tarfile
 import warnings
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -22,6 +26,8 @@ import pytest
 
 import archivey.internal.writing
 import archivey.writing
+from archivey import open_pipe
+from archivey.exceptions import ArchiveyError
 from archivey.internal.streams.codecs import deps
 from archivey.writing import create_archive, create_stream
 
@@ -144,6 +150,106 @@ def test_an_interrupt_anywhere_leaves_the_old_file_or_the_new_one(
     finally:
         gc.enable()
     assert outcomes == {old, new}
+
+
+def _members(archive: Any) -> None:
+    archive.add_bytes("empty", b"")
+    archive.add_bytes("one block", b"o" * 512)
+    archive.add_bytes("n" * 150, b"a long name")
+    archive.add_stream("big", io.BytesIO(b"b" * 200_000), size=200_000)
+    archive.add_bytes("last", b"l")
+
+
+class _Pipe(io.RawIOBase):
+    def __init__(self, data: bytes) -> None:
+        super().__init__()
+        self._data = io.BytesIO(data)
+
+    def readable(self) -> bool:
+        return True
+
+    def readinto(self, buffer: Any, /) -> int:
+        return self._data.readinto(buffer)
+
+
+def _tarfile_refuses(data: bytes) -> bool:
+    try:
+        with tarfile.open(fileobj=io.BytesIO(data)) as archive:
+            archive.getmembers()
+    except tarfile.ReadError:
+        return True
+    return False
+
+
+def _tar_refuses(data: bytes) -> bool:
+    command = ["tar", "-tf", "-"]
+    done = subprocess.run(command, input=data, capture_output=True, check=False)
+    return done.returncode != 0
+
+
+def _open_pipe_refuses(data: bytes) -> bool:
+    try:
+        with open_pipe(io.BufferedReader(_Pipe(data))) as reader:
+            for _member, stream in reader.stream_members():
+                if stream is not None:
+                    stream.read()
+    except ArchiveyError:
+        return True
+    return False
+
+
+@pytest.mark.skipif(
+    sys.implementation.name != "cpython", reason="interrupts come at other places"
+)
+@pytest.mark.parametrize(
+    ("fmt", "options"),
+    [("tar", {}), ("zip", {}), ("zip", {"compression": "stored"})],
+    ids=["tar", "zip", "zip-stored"],
+)
+def test_an_interrupt_anywhere_leaves_a_stream_that_readers_refuse(
+    fmt: str, options: dict[str, Any]
+) -> None:
+    def write(out: io.BytesIO) -> None:
+        with create_archive(out, fmt, **options) as archive:
+            _members(archive)
+
+    write(whole := io.BytesIO())
+    assert not _open_pipe_refuses(whole.getvalue())
+    cuts: dict[bytes, tuple[str, str, str]] = {}
+    before = sys.getprofile()
+    gc.collect()
+    gc.disable()
+    try:
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore", ResourceWarning)
+            for n in range(1, 10_000):
+                interrupt = _InterruptAt(n)
+                out = io.BytesIO()
+                sys.setprofile(interrupt)
+                try:
+                    write(out)
+                except _Interrupt:
+                    pass
+                finally:
+                    sys.setprofile(before)
+                if interrupt.place is None:
+                    break
+                gc.collect(0)  # Drops a writer that the ``with`` block never had.
+                cuts.setdefault(out.getvalue(), interrupt.place)
+    finally:
+        gc.enable()
+    cut = {
+        data: at for data, at in cuts.items() if not data.startswith(whole.getvalue())
+    }
+    assert len(cut) > 5
+    for data, place in cut.items():
+        assert _open_pipe_refuses(data), (len(data), place)
+        if fmt == "tar":
+            assert _tarfile_refuses(data), (len(data), place)
+    if fmt == "tar" and shutil.which("tar") and sys.platform == "linux":
+        for data, place in cut.items():
+            # GNU tar takes no input at all for an empty archive.
+            assert not data or _tar_refuses(data), (len(data), place)
 
 
 class _FailsAtItsEnd(io.RawIOBase):

@@ -160,7 +160,8 @@ class MemberWriter:
         self._types: dict[bytes, MemberType] = {}
         #: Holds "call" while a call runs (:func:`_one_at_a_time`).
         self._claims: dict[str, object] = {}
-        #: ``output.taken`` after the last whole member.
+        #: ``output.taken`` after the last whole member: when it has not moved, no byte
+        #: of a later one went out.
         self._boundary = 0
         self._failure: BaseException | None = None
         self._state = "open"
@@ -188,8 +189,7 @@ class MemberWriter:
             # Most likely the destination fails again, and a caller's stream may raise
             # any type. That must not take the place of the first failure.
             with contextlib.suppress(Exception):
-                between = self.output.taken == self._boundary
-                if between and not self.output.destination.vanishes:
+                if not self.output.destination.vanishes:
                     self.backend.poison()
         finally:
             self.output.abandon()
@@ -263,12 +263,12 @@ class MemberWriter:
             self.backend.begin(member, size, compression=compression, level=level)
             begun = True
             self._write_data(member, chunks, size, size_error)
+            self._types[key] = member.type
+            self._boundary = self.output.taken
         except BaseException as exc:
             if begun or self.output.taken != self._boundary:
                 self._fail(exc)
             raise
-        self._boundary = self.output.taken
-        self._types[key] = member.type
 
     def _write_data(
         self,
