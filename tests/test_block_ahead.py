@@ -552,6 +552,35 @@ def test_a_tar_pass_reads_the_same_with_threads(taken: list[bool]) -> None:
     assert True in taken
 
 
+def test_a_block_over_the_decoder_limit_is_refused_as_without_threads(
+    taken: list[bool], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """decode-ahead.md §3 rules 1 and 4: a thread holds no more of the next block than
+    the ordinary decoder would, which then raises what it raises without threads. Each
+    block here decodes to 23 MB."""
+    cap = 4 << 20
+    held = 0
+    reserve = BlockJobs._reserve
+
+    def watch(self: BlockJobs, job: Any, size: int) -> bool:
+        nonlocal held
+        allowed = reserve(self, job, size)
+        held = max(held, job.held)
+        return allowed
+
+    monkeypatch.setattr(BlockJobs, "_reserve", watch)
+    monkeypatch.setattr(bzip2_ahead, "_CALL", 1 << 16)
+    runs = random.Random(3).randbytes(180_000).replace(b"\0", b"\1")
+    runs = b"".join(bytes([value]) * 130 for value in runs)
+    blob = bz2.compress(DATA, 1) + bz2.compress(runs * 2)
+    limits = DecoderLimits(max_decoder_memory=cap, max_ratio=None)
+    want = _outcome(blob, 1, decoder_limits=limits)
+    assert "max_decoder_memory" in want[1][1]
+    assert _outcome(blob, 4, decoder_limits=limits) == want
+    assert True in taken
+    assert cap // 2 < held <= cap
+
+
 def test_the_memory_of_the_jobs_is_the_decoder_limit_when_lower() -> None:
     def bound(limit: int | None) -> int:
         jobs = block_jobs(

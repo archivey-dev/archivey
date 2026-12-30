@@ -111,9 +111,12 @@ It works for ZIP members of 1 MiB or more compressed with deflate, for 7z archiv
 LZMA2 alone, and for bzip2 data such as a `.tar.bz2`, about three times faster on four cores. bzip2
 data also uses the threads when you read one member with `open()` or `read()`, or a `.bz2` file with
 `open_stream()`. Anything else reads as it does without it, including programs in a 7z, encrypted
-members, pipes, remote files and archives inside another archive. A ZIP opened with
-`seekable_members=True` or `use_rapidgzip="on"` doesn't use the threads either. They need up to
-about 128 MiB more memory, plus one more decompressor and about 2 MiB for each thread. If you only
+members and pipes. ZIP members and 7z archives don't use the threads either when the archive is a
+remote file or is inside another archive, but bzip2 data there does. Neither does a ZIP opened with
+`seekable_members=True` or `use_rapidgzip="on"`.
+
+The threads need up to about 128 MiB more memory for ZIP members and 7z archives, and as much again
+for bzip2 data, plus one more decompressor and about 2 MiB for each thread. If you only
 want some of the members, choose them with `members=`, as names or a function: archivey then
 decompresses only those ahead, and calls the function for all of them before the pass starts. In a
 7z with symlinks, archivey calls the function as it reaches each member instead, unless you

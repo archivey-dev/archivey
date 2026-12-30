@@ -62,12 +62,19 @@ class BlockJobs:
     ``max_bytes`` bounds what the jobs hold, input and output. The size of a block's
     output is not known before it is decoded, so each is taken to be as large as the
     largest of the last ones, and a job that would pass the bound all the same gives up,
-    unless it is the first.
+    unless it is the first. The reader needs that one next, so it may go on up to
+    ``max_block``: what the ordinary decoder holds of one block before it refuses it.
     """
 
-    def __init__(self, threads: int, max_bytes: int = MAX_AHEAD_BYTES) -> None:
+    def __init__(
+        self,
+        threads: int,
+        max_bytes: int = MAX_AHEAD_BYTES,
+        max_block: int | None = None,
+    ) -> None:
         self._threads = threads
         self._max_bytes = max_bytes
+        self._max_block = max_block
         self._changed = threading.Condition()
         self._jobs: OrderedDict[Hashable, _Job] = OrderedDict()
         self._waiting: deque[_Job] = deque()
@@ -183,7 +190,10 @@ class BlockJobs:
             if job.dropped:
                 return False
             first = next(iter(self._jobs.values()), None)
-            if job is not first and self._held + size > self._max_bytes:
+            if job is not first:
+                if self._held + size > self._max_bytes:
+                    return False
+            elif self._max_block is not None and job.held + size > self._max_block:
                 return False
             job.held += size
             self._held += size
@@ -196,7 +206,8 @@ def block_jobs(config: StreamConfig) -> BlockJobs | None:
     source cannot seek or has no known size. A pipe's bytes may not have come yet, and
     the bytes read of a source of unknown size are the ratio guard's denominator.
 
-    The jobs together, their input and output, stay within ``max_decoder_memory``.
+    The jobs together, their input and output, stay within ``max_decoder_memory``, and
+    so does the output of the block that the reader needs next.
     """
     if (
         config.decode_threads < 2
@@ -210,6 +221,7 @@ def block_jobs(config: StreamConfig) -> BlockJobs | None:
     return BlockJobs(
         config.decode_threads,
         MAX_AHEAD_BYTES if cap is None else min(cap, MAX_AHEAD_BYTES),
+        cap,
     )
 
 
