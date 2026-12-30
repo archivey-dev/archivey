@@ -19,6 +19,7 @@ the archive alone, so the package needs no scan of its own.
 from __future__ import annotations
 
 import struct
+import uuid
 import zlib
 from collections.abc import Callable
 
@@ -57,6 +58,61 @@ def binary_cpio(prefix: bytes) -> DetectionConfidence:
             return DetectionConfidence.PROBABLE
         return DetectionConfidence.REJECTED
     return DetectionConfidence.REJECTED
+
+
+# The GPT types of an HFS+ and an APFS partition, as a GPT stores them.
+_GPT_APPLE = frozenset(
+    uuid.UUID(kind).bytes_le
+    for kind in (
+        "48465300-0000-11AA-AA11-00306543ECAC",
+        "7C3457EF-0000-11AA-AA11-00306543ECAC",
+    )
+)
+
+
+def apple_disk(prefix: bytes) -> bool:
+    """A disk or volume of a Mac with no UDIF trailer, as ``hdiutil`` writes a
+    read-write ``.dmg``: an HFS+, HFSX or APFS volume, or a GPT or an Apple partition
+    map that names a partition as one. A disk with other partitions is not claimed,
+    since the package reads none of them.
+
+    A check and not signatures, so that it comes last: an uncompressed UDIF image of a
+    volume starts as the volume does and is known by its trailer, and a disc for both
+    a Mac and a PC is read as the ISO it also is."""
+    return _apple_volume(prefix) or _apple_partition(prefix)
+
+
+def _apple_volume(prefix: bytes) -> bool:
+    if len(prefix) < 1024 + 44:
+        # Also the 512 bytes a compressed file is judged by: no such pair is read.
+        return False
+    if prefix[1024:1028] in (b"H+\0\4", b"HX\0\5"):
+        order, at, smallest = ">I", 1024 + 40, 512
+    elif prefix[32:36] == b"NXSB":
+        order, at, smallest = "<I", 36, 4096
+    else:
+        return False
+    (block_size,) = struct.unpack_from(order, prefix, at)
+    return block_size >= smallest and block_size & (block_size - 1) == 0
+
+
+def _apple_partition(prefix: bytes) -> bool:
+    if prefix[512:520] == b"EFI PART" and len(prefix) >= 1024:
+        (first,) = struct.unpack_from("<Q", prefix, 512 + 72)
+        count, size = struct.unpack_from("<II", prefix, 512 + 80)
+        if size < 128:
+            return False
+        end = min(len(prefix), first * 512 + count * size)
+        return any(
+            prefix[at : at + 16] in _GPT_APPLE for at in range(first * 512, end, size)
+        )
+    if prefix[:2] == b"ER":
+        for at in range(512, len(prefix) - 80, 512):
+            if prefix[at : at + 2] != b"PM":
+                return False
+            if prefix[at + 48 : at + 80].startswith((b"Apple_HFS", b"Apple_APFS")):
+                return True
+    return False
 
 
 # LHA, ARJ and CAB behind a self-extracting stub: validators of a scan hit (``sfx``).

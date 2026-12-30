@@ -67,6 +67,9 @@ line. How to write the entry: see
 
 ### Added
 
+- A Mac disk or volume with no DMG wrapper opens as a DMG does: a read-write `.dmg`
+  (`hdiutil` UDRW), encrypted or not, and a copy of a disk or of an HFS+ or APFS
+  partition.
 - `archivey extract --json` and `archivey test --json` print an object for each member,
   with what happened to it and where it was written, and then a summary.
 - Every command that reads an archive takes it from stdin when its name is `-`, not only

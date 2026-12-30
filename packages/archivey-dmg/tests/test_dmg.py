@@ -408,16 +408,100 @@ def test_a_wrong_password_that_passes_the_padding_check_is_rejected() -> None:
         _open(image, password="secret")
 
 
-@_NEEDS_CRYPTO
-def test_an_encrypted_raw_disk_is_refused_after_its_password() -> None:
-    raw = d.write_gpt(
-        [d.Partition(d.write_hfsplus([d.Node("a.txt", data=b"hi")]).volume)]
+# ── Raw disks and volumes, with no UDIF trailer ──────────────────────────────────────
+
+
+def _raw_disk(name: str) -> bytes:
+    """The disk inside an uncompressed ``hdiutil`` image, byte for byte: what
+    ``hdiutil convert -format UDRW`` writes."""
+    path = _FIXTURES / name
+    stored = path.read_bytes()
+    raw, nothing = 1, (0, 2)
+    disk = bytearray()
+    for _, runs in d.blkx_tables(path):
+        for kind, sectors, offset, length in runs:
+            if kind == raw:
+                assert length == sectors * d.SECTOR
+                disk += stored[offset : offset + length]
+            elif kind in nothing:
+                disk += bytes(sectors * d.SECTOR)
+    return bytes(disk)
+
+
+def _contents(image: bytes) -> dict[str, object]:
+    with _open(image) as reader:
+        return {
+            m.name: (
+                m.type,
+                m.mode,
+                m.modified,
+                m.link_target,
+                reader.read(m) if m.type is MemberType.FILE else None,
+            )
+            for m in reader.members()
+        }
+
+
+@pytest.mark.parametrize("filesystem", ["hfs", "apfs"])
+def test_a_raw_disk_reads_as_the_image_it_came_from(filesystem: str) -> None:
+    name = f"{filesystem}-UDRO.dmg"
+    disk = _raw_disk(name)
+    info = detect_format(io.BytesIO(disk))
+    assert (info.format, info.detected_by) == (DMG, "content_probe")
+    assert _contents(disk) == _contents((_FIXTURES / name).read_bytes())
+    with _open(disk) as reader:
+        assert reader.info.format_version is None
+        assert reader.info.extra["dmg.partition_scheme"] == "GPT"
+        assert reader.info.extra["dmg.run_codecs"] == []
+        assert not _codes(reader)
+        # Nothing stores a checksum of a raw disk.
+        assert reader.verify_all().ok
+
+
+def _hfs_volume(**options: object) -> bytes:
+    volume = d.write_hfsplus([d.Node("a.txt", data=b"hi")], **options).volume  # type: ignore[arg-type]
+    return volume + bytes(-len(volume) % d.SECTOR)
+
+
+def _joined(disk: d.Disk) -> bytes:
+    return b"".join(
+        s if isinstance(s, bytes) else bytes(s.sectors * d.SECTOR)
+        for s in disk.segments
     )
-    disk = b"".join(s for s in raw.segments if isinstance(s, bytes))
-    image = d.encrypt_dmg(disk)
+
+
+@pytest.mark.parametrize("layout", ["volume", "hfsx", "gpt", "apm"])
+def test_a_raw_volume_or_disk_is_detected_and_read(layout: str) -> None:
+    volume = _hfs_volume(**({"case_sensitive": True} if layout == "hfsx" else {}))
+    disk = {
+        "gpt": lambda: _joined(d.write_gpt([d.Partition(volume)])),
+        "apm": lambda: _joined(d.write_apm([d.Partition(volume)])),
+    }.get(layout, lambda: volume)()
+    assert detect_format(io.BytesIO(disk)).format == DMG
+    for options in ({}, {"format": "dmg"}):
+        with _open(disk, **options) as reader:
+            assert reader.read("a.txt") == b"hi"
+
+
+def test_a_file_that_is_no_disk_still_lacks_a_koly_block() -> None:
+    with pytest.raises(CorruptionError, match="no UDIF koly block"):
+        _open(b"text " * 1000, format="dmg")
+
+
+@_NEEDS_CRYPTO
+def test_an_encrypted_raw_disk_opens_with_its_password() -> None:
+    image = d.encrypt_dmg(_joined(d.write_gpt([d.Partition(_hfs_volume())])))
     with pytest.raises(EncryptionError, match="Wrong password"):
         _open(image, password="nope")
-    with pytest.raises(UnsupportedFeatureError, match="read-write"):
+    with _open(image, password="secret") as reader:
+        assert reader.info.is_encrypted
+        assert reader.read("a.txt") == b"hi"
+
+
+@_NEEDS_CRYPTO
+def test_an_encrypted_image_of_something_else_is_refused_after_its_password() -> None:
+    image = d.encrypt_dmg(b"text " * 1024)
+    with pytest.raises(UnsupportedFeatureError, match="does not start as a disk"):
         _open(image, password="secret")
 
 

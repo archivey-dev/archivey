@@ -77,10 +77,11 @@ judge arbitrary bytes will sometimes say yes:
   its byte sum and whose numeric fields must parse). It is ``PROBABLE`` /
   ``content_probe``, and it runs on every source, named or not: the check is arithmetic
   over the peeked window, and a scan of 200 333 local files found no block that passed
-  it outside a real tar. The inner-TAR probe accepts it too, so a gzipped v7 tar is
-  ``TAR_GZ``. Stream codecs declare one too (``StreamCodec.header_check``: uuencode's
-  ``begin`` line, base64 lines that decode to a known magic); their hit is probed for
-  an inner TAR like any compressor's.
+  it outside a real tar. A Mac's raw disk or volume has a check too, so that it comes
+  after a DMG's trailer and an ISO's far magic. The inner-TAR probe accepts it too, so a
+  gzipped v7 tar is ``TAR_GZ``. Stream codecs declare one too
+  (``StreamCodec.header_check``: uuencode's ``begin`` line, base64 lines that decode to
+  a known magic); their hit is probed for an inner TAR like any compressor's.
 """
 
 from __future__ import annotations
