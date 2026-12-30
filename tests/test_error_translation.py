@@ -709,9 +709,14 @@ def test_a_zstd_window_that_does_not_fit_in_memory_is_a_memory_error() -> None:
     code = """
 import io, resource
 from archivey import open_stream
+# Loads the library before the limit, under which its import could fail.
+open_stream(io.BytesIO(bytes.fromhex("28b52ffd200109000058")), format="zst").read()
 # One raw block, in a frame that declares a 2 GiB window.
 frame = bytes.fromhex("28b52ffd00a809000058")
-resource.setrlimit(resource.RLIMIT_AS, (1 << 30, 1 << 30))
+with open("/proc/self/statm") as statm:
+    used = int(statm.read().split()[0]) * resource.getpagesize()
+limit = used + (1 << 30)
+resource.setrlimit(resource.RLIMIT_AS, (limit, limit))
 try:
     open_stream(io.BytesIO(frame), format="zst").read()
 except MemoryError:
