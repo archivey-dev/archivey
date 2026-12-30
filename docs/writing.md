@@ -102,7 +102,7 @@ If the new archive replaces the one you read, with `overwrite="replace"`, a memb
 read or that the new format can't hold always stops the call, whatever `on_problem` says: leaving it
 out would lose its only copy. What `members` or `filter` leaves out is up to you. An archive opened
 with `salvage` in its config can't be written over at all, because salvage can miss data. Neither
-can one that seems cut short or that holds data after its end. After any error of such a call the
+can one that seems cut short or that holds data it does not list. After any error of such a call the
 new archive can't be finished: closing it, or leaving the `with` block, raises
 `ArchiveyUsageError`, and the old archive stays as it was.
 

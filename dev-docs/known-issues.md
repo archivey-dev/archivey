@@ -550,3 +550,14 @@ member is left out with a warning and its data is gone.
 **What remains.** The ISO reader in `archivey-disk-images` opens the track files itself,
 and `ReaderContext` has no way for a reader to say which other files it reads. That
 needs a new public name.
+
+## Converting a ZIP over itself loses members that its index leaves out (open)
+
+**Symptom.** `add_members()` and `archivey convert` refuse to replace an archive whose
+reader reports that it may hold more than it lists. A ZIP with members that its central
+directory does not name, such as two ZIPs joined into one file, gets no such report. It
+is replaced with no notice, and those members are gone. With `--salvage` and another
+output name they are kept.
+
+**What remains.** Bytes before the first listed member are normal in a self-extracting
+ZIP, so a report needs to tell members there from a program.

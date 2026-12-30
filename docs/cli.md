@@ -217,8 +217,9 @@ archive that archivey can read into a new one, and takes the same patterns as `e
   would be lost. If `*` brought it in, leave it out with `--exclude`.
 - `convert` can write over the archive it reads, with `--overwrite replace`. Then it leaves nothing
   out by itself: a member that can't be read, or that the new format can't hold, stops it, and the
-  archive stays as it was. `--exclude` that member, or give the new archive another name. With
-  `--salvage`, another name is needed.
+  archive stays as it was. `--exclude` that member, or give the new archive another name. An
+  archive that seems cut short, or that holds data it does not list, such as two TARs joined, always
+  needs another name, and so does `--salvage`.
 - `--exclude` works as it does [below](#choosing-members). `create` warns about one that matches
   nothing.
 - A file that can't be read is left out with a warning, and the exit code is `1`. With

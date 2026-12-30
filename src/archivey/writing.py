@@ -763,7 +763,7 @@ class ArchiveWriter:
         cannot be read or that the format cannot hold always stops the call, so that
         its only copy stays. One that ``members`` or ``filter`` leaves out does not. A
         reader that salvages is refused there, because it can miss data. So is an
-        archive that seems cut short or holds data after its end. After any
+        archive that seems cut short or holds data it does not list. After any
         error of such a call the new archive cannot be finished.
         """
         call = "add_members()"
