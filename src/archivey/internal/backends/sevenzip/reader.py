@@ -182,7 +182,7 @@ from archivey.internal.password_confirm import (
 )
 from archivey.internal.pe_resources import ProgramResources
 from archivey.internal.salvage import ARCHIVE_LAYER, HeaderSearch, search_forward
-from archivey.internal.solid_opens import SolidDecoded, SolidRun
+from archivey.internal.solid_opens import SolidDecoded, SolidOpens, SolidRun
 from archivey.internal.source import ArchiveSource
 from archivey.internal.streams.archive_stream import (
     ArchiveStreamImpl,
@@ -990,23 +990,37 @@ class _FolderEndCheck(DelegatingStream):
 
 class _KeptOutput:
     """The :class:`KeptBlock` of the folder ``index``, and what ``read()`` and ``open()``
-    had it decode, as ``SolidOpens`` records it of ordinary opens."""
+    had it decode, as ``SolidOpens`` records it of ordinary opens. The record gets it
+    when the block is dropped: until then nothing is decoded again."""
 
-    __slots__ = ("_lock", "_reached", "block", "index", "opened")
+    __slots__ = ("_dropped", "_lock", "_opened", "_solid_opens", "block", "index", "to")
 
-    def __init__(self, index: int, block: KeptBlock) -> None:
+    def __init__(self, index: int, block: KeptBlock, solid_opens: SolidOpens) -> None:
         self.index = index
         self.block = block
-        self.opened = SolidDecoded()
-        self._reached = 0
+        #: How far opens had it decode: where an ordinary open's kept decoder would be.
+        #: The block itself decodes in larger steps, and for passes.
+        self.to = 0
+        self._opened = SolidDecoded()
+        self._solid_opens = solid_opens
+        self._dropped = False
         self._lock = threading.Lock()
 
     def note_open(self, run: SolidRun) -> None:
         end = run.offset + run.size
         with self._lock:
-            if end > self._reached:
-                self.opened.add(run._replace(start=self._reached))
-                self._reached = end
+            if end <= self.to:
+                return
+            self._opened.add(run._replace(start=self.to))
+            self.to = end
+            if self._dropped:
+                # Another thread's read took the block's place during this one.
+                self._solid_opens.add_decoded(self.index, self._opened)
+
+    def drop(self) -> None:
+        with self._lock:
+            self._dropped = True
+            self._solid_opens.add_decoded(self.index, self._opened)
 
 
 @dataclass(frozen=True)
@@ -1346,9 +1360,12 @@ class SevenZipReader(BaseArchiveReader):
         # decoder for each stream still open.
         self._kept_folder: _KeptFolder | None = None
         self._kept_folder_lock = threading.Lock()
-        # The last small solid folder that small files were read from. One attribute
-        # store publishes it: two threads that both miss it decode it twice.
+        # The last small solid folder that small files were read from, replaced under
+        # the lock above: two threads that both miss it decode it twice.
         self._kept_block: _KeptOutput | None = None
+        # ``into``: where a read() or open() on this thread learns which block served
+        # it.
+        self._block_served = threading.local()
         self._one_step_folders: dict[int, bool] = {}
         # A member's or coder's compressed data is the codec's whole input, so a
         # byte its codec leaves unread is refused (``StreamConfig.refuse_input_after_end``).
@@ -2953,10 +2970,25 @@ class SevenZipReader(BaseArchiveReader):
             done.stream.close()
 
     def _close_kept_folder(self) -> None:
+        """Before any folder decode, so that one decoder is kept at most: a kept block
+        that has not decoded all of its folder goes too."""
         with self._kept_folder_lock:
             kept, self._kept_folder = self._kept_folder, None
+            block = self._kept_block
+            if block is not None and block.block.has_decoder:
+                self._kept_block = None
+            else:
+                block = None
+        if block is not None:
+            block.drop()
         if kept is not None:
             kept.stream.close()
+
+    def _replace_kept_block(self, block: _KeptOutput | None) -> None:
+        with self._kept_folder_lock:
+            old, self._kept_block = self._kept_block, block
+        if old is not None:
+            old.drop()
 
     def _watch_folder_checks(self, folder_index: int, stream: BinaryIO) -> BinaryIO:
         """Wrap a folder decode in the checks that span its members (``_FolderChecks``).
@@ -3663,10 +3695,10 @@ class SevenZipReader(BaseArchiveReader):
         hold_to_ratio: bool,
         stream: SmallMemberStream | None = None,
     ) -> bytes | None:
-        """As in the base class. A ``read()`` or ``open()`` that would decode a dropped
-        :class:`KeptBlock` again is left to the ordinary open, which reports that
-        (``SolidOpens.note``) or is refused. A pass (``stream``) reports nothing there
-        either."""
+        """As in the base class. A ``read()`` or ``open()`` that would decode again what
+        an earlier one did, as when its :class:`KeptBlock` was dropped, is left to the
+        ordinary open, which reports that (``SolidOpens.note``) or is refused. A pass
+        (``stream``) reports nothing there either."""
         raw, size = member._raw, member.size
         if (
             stream is not None
@@ -3684,14 +3716,20 @@ class SevenZipReader(BaseArchiveReader):
         index = raw.folder_index
         run = SolidRun(index, raw.folder_prefix, size)
         kept = self._kept_block
-        if (kept is None or kept.index != index) and self._solid_opens.decodes_again(
-            run
+        reached = kept.to if kept is not None and kept.index == index else 0
+        # A block may be kept a second time, so each read further into it is judged.
+        if run.offset + size > reached and self._solid_opens.decodes_again(
+            run._replace(start=reached)
         ):
             return None
-        data = super()._whole_small_member(member, hold_to_ratio=hold_to_ratio)
-        kept = self._kept_block
-        if data is not None and kept is not None and kept.index == index:
-            kept.note_open(run)
+        served: list[_KeptOutput] = []
+        self._block_served.into = served
+        try:
+            data = super()._whole_small_member(member, hold_to_ratio=hold_to_ratio)
+        finally:
+            self._block_served.into = None
+        if data is not None and served:
+            served[0].note_open(run)
         return data
 
     @override
@@ -3747,11 +3785,7 @@ class SevenZipReader(BaseArchiveReader):
         if kept is None or kept.index != index:
             # One decoder at a time, as for the kept one of ``_take_folder``.
             self._close_kept_folder()
-            self._kept_block = None
-            if kept is not None:
-                # While it was kept, nothing was decoded again. From here on a read of
-                # its files may.
-                self._solid_opens.add_decoded(kept.index, kept.opened)
+            self._replace_kept_block(None)
             with self._view(start, packed_size) as view:
                 packed = view.read(packed_size)
             if len(packed) != packed_size:
@@ -3759,9 +3793,13 @@ class SevenZipReader(BaseArchiveReader):
             block = KeptBlock.of(folder, packed, config=self._stream_config)
             if block is None:
                 return None
-            kept = self._kept_block = _KeptOutput(index, block)
+            kept = _KeptOutput(index, block, self._solid_opens)
+            self._replace_kept_block(kept)
         elif self._source is None or self._source.caller_closed:
             return None
+        served: list[_KeptOutput] | None = getattr(self._block_served, "into", None)
+        if served is not None:
+            served.append(kept)
         return kept.block.read(raw.folder_prefix, size)
 
     @override
