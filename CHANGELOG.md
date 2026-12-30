@@ -13,7 +13,7 @@ line. How to write the entry: see
 
 ## [Unreleased]
 
-## [0.8.0] - 2026-12-29
+## [0.8.0] - 2026-12-30
 
 archivey can now write archives, read a pipe with a function of its own, and
 decompress on several cores. It reads most files in a ZIP about twice as fast as 0.7.0.
@@ -70,8 +70,9 @@ Checking and reporting:
   `member_name` and `member_id` read as `None` on a context without the field, where
   they raised `AttributeError`. A type checker sees only the fields that every context
   has.
-- `from archivey.diagnostics import *` binds only the 12 names that the module keeps
-  (see Deprecated).
+- `import *` binds fewer names: from `archivey.diagnostics` only the 11 that the module
+  keeps, and two fewer each from `archivey.types` and `archivey.config`. Import an old
+  name by its name (see Deprecated and Changed).
 
 The `archivey` command and plugins:
 
@@ -94,6 +95,11 @@ These still work, with a `DeprecationWarning`:
   from `archivey.formats`.
 - `format_path_name` (use `str(path)`) and `validate_code_context` (archivey checks each
   pair itself) in `archivey.diagnostics`, until 0.9.0.
+- `archivey.types.EXTRA_RAR_EXTRACT_VERSION`, until 0.9.0. Use
+  `RarExtra.EXTRACT_VERSION`, the same key.
+- `ProcessIsolation.NATIVE_DECODERS`, until 0.9.0. Leave `process_isolation` at its
+  default. `ArchiveyConfig.UNTRUSTED` still uses it, without a warning, and changes to
+  the default, `KNOWN_CRASHES`, in 0.9.0.
 - `archivey.formats.FormatReader`, for as long as the plugin interface is version 1. Use
   `IndexedReader` or `SequentialReader`.
 
@@ -129,13 +135,18 @@ Any release may change these.
   again in another format.
 - For plugins, `archivey.formats.API_VERSION` is `(1, 2)`: base classes for a format's
   own streams that need only a `read(n)`, `ReaderContext.inflate()`, and other helpers.
-  The [plugin
-  guide](https://archivey-dev.github.io/archivey/adding-a-format/#the-names-you-need-and-the-rest)
-  lists the ten names a first format needs.
+- `archivey.speedups` and `archivey.testing`, which only plugins use, are now listed as
+  experimental too.
 
 ### Changed
 
-- `help(archivey)` starts with the main calls and the mistakes that are easy to make.
+- Any release may now change or remove some tuning settings, such as the fields of
+  `DetectionBudget`, without a warning first:
+  [Versioning and stability](https://archivey-dev.github.io/archivey/versioning/) lists
+  them.
+- `RAPIDGZIP_AUTO_MIN_COMPRESSED_SIZE` and `INDEXED_BZIP2_AUTO_MIN_COMPRESSED_SIZE` in
+  `archivey.config`, `DiagnosticCodeStr` in `archivey.diagnostics` and `BackendKindStr`
+  in `archivey.types` are no longer public. They still import by name for now.
 - Printing a report from `extract_all()`, `verify_all()` or `members_report()` gives one
   line with the counts and the first problem.
 - A single compressed file from stdin that stores no name is called `data`. `hash` and
