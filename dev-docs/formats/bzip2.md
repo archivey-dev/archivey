@@ -103,30 +103,31 @@ and a block whose CRC fails gives none of its bytes; a block with intact data an
 wrong stored CRC gives none either. The blocks before it come out whole, then the error
 (`holds_back_errors`, so no re-decode runs). Nothing gives a block's length, so the
 input is scanned for the 48-bit block and end-of-stream magics. At each match the input
-is fed up to it and `bz2` drained: output there means a block ended there, none means
-the match was inside a block. Between matches no more is fed than ends before the first
-bit a match not found yet can start at, so no block ends unseen. The scan costs a few
-percent of the decode. The end-of-stream marker is never fed to `bz2`: archivey checks
-the combined CRC itself, from the CRC in each block's header. Holding a block holds its
-output: about 900 kB at level 9 for ordinary data, at most 46.6 MB for a crafted block
-of runs, which counts against `DecoderLimits.max_decoder_memory` as it grows. Bytes
-there that match those four in two or three places (`BYh9`, `BZh0`) are a stream with a
-damaged header and raise `CorruptionError`, although `bzip2 -t` ignores them as trailing
-garbage: the rule is the one every codec with a magic follows
-([`single-file.md`](single-file.md) §2.3). Anything else after the last stream is
-reported as `ARCHIVE_TRAILING_DATA` unless it is zeros that run to the end of the file
-(§2.3). After zeros, any byte ends the data, a further stream's header too (§6); the
-report names the first non-zero byte. One to three zeros that start a damaged header
-with the bytes after them raise as a damaged header does, since the damaged byte can be
-a zero. `bz2.open`, which this replaces, ignored trailing bytes without a word. A stream
-that ends before its end marker is `TruncatedError`. An `OSError` saying "Invalid data
-stream" is `CorruptionError`. On declared seek demand or restart points every block it
-checks is a seek point, whose state is the block's bit offset into its first byte, the
-stream's level digit and the combined CRC of the blocks before it. A resume feeds `bz2`
-a made-up stream header with that digit, then the input shifted to the block's bit, and
-checks the combined CRC at the end from the state, so it never decodes from the start.
-Without either, a backward seek decodes again from the start, and the rewind report says
-so.
+is fed up to it and `bz2` drained: output there means the block before it is whole, none
+means the match was inside a block. Then the magic itself is fed, so that `bz2` refuses
+bits between the block's end and the marker. Between matches no more is fed than ends
+before the first bit a match not found yet can start at, so no block ends unseen. The
+scan costs a few percent of the decode. `bz2` never gets all of the end-of-stream
+marker: archivey checks the combined CRC itself, from the CRC in each block's header.
+Holding a block holds its output: about 900 kB at level 9 for ordinary data, at most
+46.6 MB for a crafted block of runs, which counts against
+`DecoderLimits.max_decoder_memory` as it grows. Bytes there that match those four in two
+or three places (`BYh9`, `BZh0`) are a stream with a damaged header and raise
+`CorruptionError`, although `bzip2 -t` ignores them as trailing garbage: the rule is the
+one every codec with a magic follows ([`single-file.md`](single-file.md) §2.3). Anything
+else after the last stream is reported as `ARCHIVE_TRAILING_DATA` unless it is zeros
+that run to the end of the file (§2.3). After zeros, any byte ends the data, a further
+stream's header too (§6); the report names the first non-zero byte. One to three zeros
+that start a damaged header with the bytes after them raise as a damaged header does,
+since the damaged byte can be a zero. `bz2.open`, which this replaces, ignored trailing
+bytes without a word. A stream that ends before its end marker is `TruncatedError`. An
+`OSError` saying "Invalid data stream" is `CorruptionError`. On declared seek demand or
+restart points every block it checks is a seek point, whose state is the block's bit
+offset into its first byte, the stream's level digit and the combined CRC of the blocks
+before it. A resume feeds `bz2` a made-up stream header with that digit, then the input
+shifted to the block's bit, and checks the combined CRC at the end from the state, so it
+never decodes from the start. Without either, a backward seek decodes again from the
+start, and the rewind report says so.
 
 **Blocks on threads.** With `ArchiveyConfig.decode_threads` above 1 and no accelerator,
 the blocks after the first 1 MiB of a read are decoded on threads

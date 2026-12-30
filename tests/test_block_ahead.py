@@ -29,7 +29,7 @@ from archivey.internal.streams.block_ahead import BlockJobs, InputAhead, block_j
 from archivey.internal.streams.codecs import bzip2_ahead
 from archivey.internal.streams.codecs.bzip2_blocks import BLOCK_MAGIC, find_markers
 from archivey.internal.streams.decompressor_stream import DecompressorStream
-from tests.streams_util import NonSeekableBytesIO
+from tests.streams_util import NonSeekableBytesIO, insert_bits
 
 
 def _text(size: int, seed: int) -> bytes:
@@ -149,6 +149,10 @@ def _damaged(kind: str, what: str) -> bytes:
         blob[ends[len(ends) // 2] // 8 + 2] ^= 0x10
     elif what == "end crc":
         blob[ends[len(ends) // 2] // 8 + 8] ^= 0x10
+    elif what.endswith("before a block"):
+        return insert_bits(blob, middle, int(what[0]))
+    elif what.endswith("before an end"):
+        return insert_bits(blob, ends[len(ends) // 2], int(what[0]))
     elif what == "cut":
         del blob[middle // 8 + 5_000 :]
     elif what == "cut at a block":
@@ -170,6 +174,12 @@ def _damaged(kind: str, what: str) -> bytes:
         "block crc",
         "end marker",
         "end crc",
+        "1 bit before a block",
+        "4 bits before a block",
+        "7 bits before a block",
+        "1 bit before an end",
+        "4 bits before an end",
+        "7 bits before an end",
         "cut",
         "cut at a block",
         "trailing data",

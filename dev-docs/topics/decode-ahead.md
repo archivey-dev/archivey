@@ -151,7 +151,9 @@ each thread, and two once the reader has taken one. After a seek it starts again
 **bzip2.** Nothing gives a block's length, so `Bzip2BlockFinder` scans for the markers
 and takes each block to end at the next one. A marker can also turn up inside a block.
 The parts before and after it then do not decode, and the ordinary decoder takes the
-whole block.
+whole block. A job decodes through the magic at its end, so that `bz2` refuses a block
+that does not end exactly there. The ordinary decoder does the same (`_at_candidate`),
+because the block after it can come from a thread.
 
 **lzip.** A member's trailer gives its packed and unpacked size, so `LzipMemberFinder`
 looks for a header with a trailer in front of it that leads back to the header before.
