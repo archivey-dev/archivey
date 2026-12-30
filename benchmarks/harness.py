@@ -347,7 +347,10 @@ def _op_shuffled_read_all(
         base = _as_base(reader)
         files = [m for m in reader.members() if m.is_file]
         random.Random(0).shuffle(files)
-        unpacked = sum(len(reader.read(member)) for member in files)
+        for member in files:
+            reader.read(member)
+        # The listed sizes, so that a short read fails the structural check.
+        unpacked = sum(member.size or 0 for member in files)
         return base.bytes_decompressed, base.source_seek_count, unpacked
 
 
@@ -1114,7 +1117,7 @@ def run_cases(
             CaseResult(
                 case,
                 "tar.gz",
-                "read_all_random",
+                "read_all_shuffled",
                 wall,
                 bdec,
                 seeks,
@@ -1541,7 +1544,7 @@ def _structural_checks(
         # increments the shared ByteCounter even when only the second handle
         # is delivered to the caller).
         if (
-            r.operation == "read_all"
+            r.operation in ("read_all", "read_all_shuffled")
             and r.unpacked_bytes is not None
             and r.format in ("zip", "tar", "gzip", "Z", "tar.gz", "tar.bz2", "rar")
         ):

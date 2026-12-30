@@ -126,6 +126,24 @@ def test_benchmark_structural_gate(tmp_path: Path) -> None:
 
 
 @pytest.mark.timeout(120)
+def test_shuffled_reads_are_held_to_the_listed_sizes() -> None:
+    def failures(decoded: int) -> list[str]:
+        case = CaseResult(
+            "targz_random_accel_on",
+            "tar.gz",
+            "read_all_shuffled",
+            0.0,
+            decoded,
+            0,
+            unpacked_bytes=1000,
+        )
+        return _structural_checks([case])
+
+    assert failures(1000) == []
+    assert "< unpacked=1000" in failures(999)[0]
+    assert "non-solid re-decode" in failures(3000)[0]
+
+
 def test_accel_on_skip_is_not_reported_as_under_decode(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -241,7 +259,7 @@ def test_structural_baseline_committed() -> None:
         "zipcrypto_read_all",
         "zip_read_all_accel_off",
         "targz_random_accel_off",
-        # Every accel-ON cases, matching the fail-closed guard's set: a
+        # Every accel-ON case, matching the fail-closed guard's set: a
         # no-rapidgzip regeneration drops them together, so pinning only ZIP left the
         # tar keys protected by coincidence rather than by the assertion.
         *_ACCEL_ON_CASES,
