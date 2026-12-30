@@ -1386,10 +1386,10 @@ class _TakenView(io.BufferedIOBase):
         self._watch = watch
         self.end = end
         # The view's length, the bytes ``_view_fn`` checked the source holds, fewer
-        # than up to ``end`` when it ends inside them (``missing``): the inner reader's
-        # source takes it as a fact (``ArchiveSource.for_stream``),
-        # so a plain TAR's salvage walk seeks past data it does not need, as on a
-        # file of its own. None in a ``_TakenLayer``.
+        # than up to ``end`` when it ends inside them (``check_whole``): the inner
+        # reader's source takes it as a fact (``ArchiveSource.for_stream``), so a
+        # plain TAR's salvage walk seeks past data it does not need, as on a file of
+        # its own. None in a ``_TakenLayer``.
         self.size: int | None = size
         self._start = start
         # Set once the walk moved past these bytes: a read then is a bug.
