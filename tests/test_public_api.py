@@ -503,6 +503,20 @@ def test_the_old_rar_version_key_warns_at_the_callers_line() -> None:
     assert value is types_module.RarExtra.EXTRACT_VERSION
 
 
+@pytest.mark.parametrize(
+    "module_name", ["archivey.config", "archivey.diagnostics", "archivey.types"]
+)
+def test_a_star_import_leaves_out_the_names_that_left(module_name: str) -> None:
+    """As at the package root in 0.6.0 (CHANGELOG, Breaking changes): with an old name in
+    ``__all__``, every star import would warn, whether or not the code uses the name."""
+    namespace: dict[str, object] = {}
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        exec(f"from {module_name} import *", namespace)  # noqa: S102
+    module = importlib.import_module(module_name)
+    assert namespace.keys() - {"__builtins__"} == set(module.__all__)
+
+
 def test_no_public_name_reports_an_internal_module() -> None:
     """Every public class and function, at the root or in a public submodule's
     ``__all__``, reports a public module, not ``internal``.
