@@ -7,6 +7,7 @@ import io
 import os
 import shutil
 import subprocess
+import sys
 import tarfile
 import zipfile
 from pathlib import Path
@@ -263,88 +264,81 @@ def test_what_git_cannot_hold_is_refused(
         _hash(_tar(*entries))
 
 
-@requires_git
-@pytest.mark.parametrize(
-    "name",
-    [
-        ".git",
-        ".GIT",
-        ".git.",
-        ".git ",
-        "git~1",
-        "GIT~1. ",
-        ".git:x",
-        "x\\.git",
-        "x:y\\.git",
-    ]
-    + [".gitx", ".git~1", "git~2", " .git", ".git. x", "x:.git", "...", "..\\x"]
-    + ["\\.git"],
-)
-def test_names_like_dot_git_are_refused_where_git_refuses_them(
-    git: _Git, name: str
-) -> None:
-    blob = git("hash-object", "-w", "--stdin", stdin=b"x")
-    # The two settings have different defaults on macOS and Windows.
-    settings = ("-c", "core.protectNTFS=true", "-c", "core.protectHFS=false")
-    git(
-        *settings,
-        "update-index",
-        "--index-info",
-        stdin=f"100644 {blob}\td/{name}\n".encode(),
-    )
-    if git("ls-files"):
-        assert _hash(_tar((f"d/{name}", b"x"))) == git("write-tree")
-    else:
-        with pytest.raises(UnsupportedFeatureError, match="Git cannot track"):
-            _hash(_tar((f"d/{name}", b"x")))
+def _git_takes(git: _Git, mode: str, name: str, expected: bool) -> str | None:
+    """The hash of a tree with a file ``name`` that holds ``x``, or ``None`` when git
+    refuses the name, as ``expected`` says.
 
-
-@requires_git
-@pytest.mark.parametrize(
-    "name",
-    [
-        ".gitmodules",
-        ".GitModules. ",
-        ".gitmodules:x",
-        ".gitmodules/x",
-        "x\\.gitmodules",
-        "gitmod~1",
-        "gitmod~4",
-        "GI7EBA~9",
-        "gi7eb~10",
-        "~1000000",
-    ]
-    + [".gitmodulesx", ".gitmodules\\x", "\\.gitmodules", "gitmod~5", "gi7eba~0"]
-    + ["gi7eb~1", ".gitignore", ".gitattributes"],
-)
-def test_symlinks_like_dot_gitmodules_are_refused_where_git_refuses_them(
-    git: _Git, name: str
-) -> None:
+    Git for Windows also refuses each name that Windows cannot hold, and a backslash
+    separates folders there. ``git_tree_hash`` gives one answer on every system, so
+    Windows is not asked.
+    """
+    if sys.platform == "win32":
+        pytest.skip("Git for Windows has more rules")
     blob = git("hash-object", "-w", "--stdin", stdin=b"x")
-    settings = ("-c", "core.protectNTFS=true", "-c", "core.protectHFS=false")
-    git(
-        *settings,
-        "update-index",
-        "--index-info",
-        stdin=f"120000 {blob}\td/{name}\n".encode(),
-    )
-    symlink = _tar((f"d/{name}", "@x"))
-    if git("ls-files"):
-        assert _hash(symlink) == git("write-tree")
-    else:
-        with pytest.raises(UnsupportedFeatureError, match="Git cannot track"):
-            _hash(symlink)
-        with pytest.raises(UnsupportedFeatureError, match="Git cannot track"):
-            _hash(_tar(("a", "@x"), (f"d/{name}", "=a")))
-    # Git tracks a regular file with any of these names.
     git("read-tree", "--empty")
     git(
-        *settings,
-        "update-index",
-        "--index-info",
-        stdin=f"100644 {blob}\td/{name}\n".encode(),
+        # The two settings have different defaults on macOS and Windows.
+        *("-c", "core.protectNTFS=true", "-c", "core.protectHFS=false"),
+        *("update-index", "--index-info"),
+        stdin=f"{mode} {blob}\t{name}\n".encode(),
     )
-    assert _hash(_tar((f"d/{name}", b"x"))) == git("write-tree")
+    assert bool(git("ls-files")) is expected
+    return git("write-tree") if expected else None
+
+
+def _hash_or_none(source: io.BytesIO) -> str | None:
+    try:
+        return _hash(source)
+    except UnsupportedFeatureError as error:
+        assert "Git cannot track" in str(error)
+        return None
+
+
+_LIKE_DOT_GIT = [
+    *((name, False) for name in (".git", ".GIT", ".git.", ".git ", "git~1")),
+    *((name, False) for name in ("GIT~1. ", ".git:x", "x\\.git", "x:y\\.git")),
+    *((name, True) for name in (".gitx", ".git~1", "git~2", " .git", ".git. x")),
+    *((name, True) for name in ("x:.git", "...", "..\\x", "\\.git")),
+]
+_SYMLINKS_LIKE_DOT_GITMODULES = [
+    *((name, False) for name in (".gitmodules", ".GitModules. ", ".gitmodules:x")),
+    *((name, False) for name in (".gitmodules/x", "x\\.gitmodules", "gitmod~1")),
+    *((name, False) for name in ("gitmod~4", "GI7EBA~9", "gi7eb~10", "~1000000")),
+    *((name, True) for name in (".gitmodulesx", ".gitmodules\\x", "\\.gitmodules")),
+    *((name, True) for name in ("gitmod~5", "gi7eba~0", "gi7eb~1")),
+    *((name, True) for name in (".gitignore", ".gitattributes")),
+]
+
+
+@pytest.mark.parametrize(("name", "tracked"), _LIKE_DOT_GIT)
+def test_names_like_dot_git_are_refused(name: str, tracked: bool) -> None:
+    found = _hash_or_none(_tar((f"d/{name}", b"x")))
+    assert (found is not None) is tracked
+
+
+@pytest.mark.parametrize(("name", "tracked"), _SYMLINKS_LIKE_DOT_GITMODULES)
+def test_symlinks_like_dot_gitmodules_are_refused(name: str, tracked: bool) -> None:
+    symlink = _hash_or_none(_tar((f"d/{name}", "@x")))
+    assert (symlink is not None) is tracked
+    hard_link = _hash_or_none(_tar(("a", "@x"), (f"d/{name}", "=a")))
+    assert (hard_link is not None) is tracked
+    # Git tracks a regular file with any of these names.
+    assert _hash_or_none(_tar((f"d/{name}", b"x"))) is not None
+
+
+@requires_git
+@pytest.mark.parametrize(("name", "tracked"), _LIKE_DOT_GIT)
+def test_git_refuses_the_same_names(git: _Git, name: str, tracked: bool) -> None:
+    path = f"d/{name}"
+    assert _hash_or_none(_tar((path, b"x"))) == _git_takes(git, "100644", path, tracked)
+
+
+@requires_git
+@pytest.mark.parametrize(("name", "tracked"), _SYMLINKS_LIKE_DOT_GITMODULES)
+def test_git_refuses_the_same_symlinks(git: _Git, name: str, tracked: bool) -> None:
+    path = f"d/{name}"
+    assert _hash_or_none(_tar((path, "@x"))) == _git_takes(git, "120000", path, tracked)
+    assert _hash(_tar((path, b"x"))) == _git_takes(git, "100644", path, True)
 
 
 def test_strip_components_hides_no_file() -> None:
