@@ -422,7 +422,9 @@ curl -s https://example.com/backup.tar.gz | archivey extract -
 ```
 
 There's no name to take the folder's name from, so `extract -` calls it `stdin/`. Pass `-d` to
-choose another.
+choose another. A single compressed file has no name either, so it's written as `data`. If there's
+already a `data` in the current directory, `--overwrite replace` leaves it alone, and the new file
+stays in `stdin/`.
 
 A pipe can only be read once, from start to end, so archivey reads it in a single pass. That works
 for TAR (compressed or not), cpio, ar, deb, RPM and makeself archives, and single compressed files
