@@ -157,15 +157,14 @@ Against 0.7.0, timed on the same runner on 2026-12-30 (commit `5ef5c831`) with a
 of 400 files from 26 bytes to 2.4 MiB: reading a ZIP takes half the time, listing one a
 third less and extracting one 23% less. Reading a TAR takes 15% less. Reading a `.tar.gz`
 without the `seekable` extra takes 6 to 10% more, because archivey now keeps a restart
-point at the start of a file. Most other cases moved by 3% or less. archivey takes 1.1 to
-3.0 times as long as the standard library or reference reader to read, and 1.5 to 10.2
-times as long to list. [`benchmarks/RESULTS.md`](benchmarks/RESULTS.md) has the full
-table. Outside those cases:
+point at the start of a file. In return, reading its files in random order after a
+listing takes less than half the time (0.5 s instead of 1.1 s for all 400). Most other
+cases moved by 3% or less. archivey takes 1.1 to 3.0 times as long as the standard
+library or reference reader to read, and 1.5 to 10.2 times as long to list.
+[`benchmarks/RESULTS.md`](benchmarks/RESULTS.md) has the full table. Outside those cases:
 
 - Reading 25,000 files of under 1 KB one by one takes about a quarter of the time for a
   ZIP and half for a TAR.
-- Files of 256 KiB or less in a `.tar.gz`, opened out of order after a listing, open in
-  about 1.5 ms, down from 2.5 to 4.5 ms.
 - `for line in stream` and `readline()` no longer read one byte at a time: a 1 MB text
   file in a ZIP takes about 0.1 seconds, not several.
 - The first archive a program opens takes about a fifth less time to start.

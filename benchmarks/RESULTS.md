@@ -123,9 +123,19 @@ No case is slower by more than the flag's 15%. Reading, listing and extracting a
 reading a TAR and listing the small RAR take 15 to 52% less time, and listing the small 7z
 takes 10% less. `targz_read_all_accel_off` takes 10% longer (5.8 ms), and every round is
 slower than every 0.7.0 round: archivey now keeps a restart point at the start of a file
-in a `.tar.gz`. A run of PR 2521's first version measured 6%. `gzip_read_all` had one
-round of 21.8 ms against three of about 35 ms, so the table gives the fastest of those
-three. Every other time in the table moved by 3% or less.
+in a `.tar.gz`. A run of PR 2521's first version measured 6%. `gzip_read_all` took about
+two thirds of its usual time in 3 of 12 rounds over three runs, for a reason not known
+(21.8 ms once in this one), so the table gives the fastest of the usual rounds. Every
+other time in the table moved by 3% or less.
+
+The same restart points speed up reading out of order. This comes from run 52665690640,
+0.7.0 and 0.8.0 on one runner: a `.tar.gz` of 400 text files of mixed sizes, listed first,
+then every file read in shuffled order:
+
+| Case | archivey 0.7.0 | archivey 0.8.0 |
+| --- | ---: | ---: |
+| `targz_random_accel_off` | 1101 ms | 500 ms |
+| `targz_random_accel_on` | 343 ms | 348 ms |
 
 ### 0.7.0 against 0.6.2 (2026-12-26)
 
