@@ -481,7 +481,8 @@ class DiagnosticCode(StrEnum):
 
 
 #: The string spellings of :class:`DiagnosticCode` a type checker accepts: each value, and
-#: its dash form. The runtime also accepts a member's name in any case.
+#: its dash form. The runtime also accepts a member's name in any case. Not in
+#: ``__all__``, as the other ``…Str`` aliases are not: a typing aid, not API.
 DiagnosticCodeStr = Literal[
     "member_name_normalized",
     "member-name-normalized",
@@ -1591,7 +1592,6 @@ __all__ = [
     "ARCHIVE_INTEGRITY_CODES",
     "Diagnostic",
     "DiagnosticCode",
-    "DiagnosticCodeStr",
     "DiagnosticContext",
     "DiagnosticGroup",
     "DiagnosticPolicy",

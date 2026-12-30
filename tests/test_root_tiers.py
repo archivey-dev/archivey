@@ -140,7 +140,12 @@ def test_root_all_is_the_chosen_tier() -> None:
     assert set(archivey.__all__) == ROOT_NAMES
 
 
-@pytest.mark.parametrize("name", sorted(MOVED))
+#: Names of ``MOVED`` that their submodule stopped exporting in 0.8.0. They are still off
+#: the root, which the checks below cover.
+NOT_EXPORTED_FROM_0_8 = {"BackendKindStr"}
+
+
+@pytest.mark.parametrize("name", sorted(MOVED.keys() - NOT_EXPORTED_FROM_0_8))
 def test_a_moved_name_is_public_in_its_submodule(name: str) -> None:
     module = importlib.import_module(MOVED[name])
     assert name in module.__all__
