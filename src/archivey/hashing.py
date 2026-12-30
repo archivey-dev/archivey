@@ -18,6 +18,7 @@ from typing import BinaryIO, cast
 
 from archivey.config import SpoolLimits
 from archivey.exceptions import (
+    ArchiveyError,
     LinkTargetNotFoundError,
     LinkTargetNotFoundReason,
     ReadError,
@@ -112,9 +113,9 @@ def git_tree_hash(
     Raises:
         UnsupportedFeatureError: A git tree cannot hold the files: a device or another
             special entry, a path that is absolute or has a ``..`` or ``.git`` in it, a
-            symlink named ``.gitmodules``, or one path that is both a file and a folder.
-            Also when ``strip_components`` does not fit the archive, or ``members``
-            leaves out the file that a selected hard link needs.
+            symlink named ``.gitmodules``, one path that is both a file and a folder, or
+            two files with one path. Also when ``strip_components`` does not fit the
+            archive, or ``members`` leaves out the file that a selected hard link needs.
         ReadError: A member's data, or the archive, is damaged or cannot be read. No
             hash is returned for a part of an archive.
         ResourceLimitError: The archive exceeds a limit of the reader's config.
@@ -139,7 +140,15 @@ def git_tree_hash(
                     blobs[member.member_id] = _blob_of_stream(reader, member, stream)
     paths: dict[bytes, _Entry] = {}
     for member, entry in _current_entries(listed, blobs):
-        paths[_git_path(member, entry)] = entry
+        path = _git_path(member, entry)
+        if path in paths:
+            # Two names can be the same bytes: a 7z name can hold the surrogates that
+            # stand for the bytes of another name.
+            raise UnsupportedFeatureError(
+                "Another file of the archive has the same path in a git tree",
+                member_name=member.name,
+            )
+        paths[path] = entry
     return _tree(_without_top_folders(paths, strip_components)).hex()
 
 
@@ -211,33 +220,25 @@ def _current_entries(
     """The files and symlinks that extracting the archive leaves, in archive order."""
     # What each name is at this point of the archive. A hard link takes what its
     # target's name was when the link was made, which can be a symlink or a copy
-    # replaced later.
-    latest: dict[str, _Entry] = {}
+    # replaced later. An error counts only if a current member needs that name.
+    latest: dict[str, _Entry | ArchiveyError] = {}
+    listed = list(listed)
+    listed_ids = {member.member_id for member in listed}
     for member in listed:
         if member.type in (MemberType.DIRECTORY, MemberType.ANTI):
             continue
+        entry: _Entry | ArchiveyError
         if member.type is MemberType.OTHER:
-            if not member.is_current:
-                continue
-            raise UnsupportedFeatureError(
+            entry = UnsupportedFeatureError(
                 "A git tree cannot hold a device or another special entry",
                 member_name=member.name,
             )
-        if member.type is MemberType.SYMLINK:
-            target = blobs.get(member.member_id)
-            if member.link_target is not None:
-                target = _object_id(b"blob", _encoded(member.link_target))
-            elif target is None or member.is_reparse_point:
-                raise _unknown_target(member)
-            # Otherwise the pass read the target as data: a ZIP from a pipe says only at
-            # its end that the member was a symlink. A reparse point's data is a Windows
-            # structure around the target.
-            entry = _Entry(_SYMLINK, target)
+        elif member.type is MemberType.SYMLINK:
+            entry = _symlink_entry(member, blobs.get(member.member_id))
         elif member.type is MemberType.HARDLINK:
-            linked = latest.get(member.link_target or "")
-            if linked is None:
-                raise _missing_target(member)
-            entry = linked
+            entry = latest.get(member.link_target or "") or _missing_target(
+                member, listed_ids
+            )
         else:
             executable = member.mode is not None and member.mode & 0o100
             entry = _Entry(
@@ -245,7 +246,22 @@ def _current_entries(
             )
         latest[member.name] = entry
         if member.is_current:
+            if isinstance(entry, ArchiveyError):
+                raise entry
             yield member, entry
+
+
+def _symlink_entry(
+    member: ArchiveMember, data_blob: bytes | None
+) -> _Entry | ArchiveyError:
+    if member.link_target is not None:
+        return _Entry(_SYMLINK, _object_id(b"blob", _encoded(member.link_target)))
+    if data_blob is None or member.is_reparse_point:
+        return _unknown_target(member)
+    # The pass read the target as data: a ZIP from a pipe says only at its end that the
+    # member was a symlink. A reparse point's data is a Windows structure around the
+    # target.
+    return _Entry(_SYMLINK, data_blob)
 
 
 def _unknown_target(symlink: ArchiveMember) -> LinkTargetNotFoundError:
@@ -258,8 +274,15 @@ def _unknown_target(symlink: ArchiveMember) -> LinkTargetNotFoundError:
     )
 
 
-def _missing_target(hardlink: ArchiveMember) -> Exception:
-    if hardlink.link_target_member is not None:
+def _missing_target(hardlink: ArchiveMember, listed_ids: set[int]) -> ArchiveyError:
+    target = hardlink.link_target_member
+    if target is not None and target.type is MemberType.DIRECTORY:
+        return UnsupportedFeatureError(
+            "A git tree cannot hold a hard link to a folder",
+            member_name=hardlink.name,
+            link_target=hardlink.link_target,
+        )
+    if target is not None and target.member_id not in listed_ids:
         return UnsupportedFeatureError(
             "members= leaves out the file that this hard link needs",
             member_name=hardlink.name,

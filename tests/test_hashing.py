@@ -27,6 +27,7 @@ from archivey.exceptions import (
 )
 from archivey.hashing import git_tree_hash
 from tests.conftest import run_7z
+from tests.test_sevenzip_surrogate_names import _surrogate_7z
 
 requires_git = pytest.mark.skipif(shutil.which("git") is None, reason="needs git")
 
@@ -255,6 +256,8 @@ def test_a_path_with_more_folders_than_python_allows_calls() -> None:
         ([("d/.GIT/config", b"")], "Git cannot track"),
         ([("a", b""), ("a.txt", b""), ("a/b", b"")], "'a' as a file and as a folder"),
         ([("a/b", b""), ("a", "@x")], "'a' as a file and as a folder"),
+        ([("d", None), ("l", "=d")], "a hard link to a folder"),
+        ([("p", "!"), ("l", "=p"), ("p", b"")], "a device"),
     ],
 )
 def test_what_git_cannot_hold_is_refused(
@@ -339,6 +342,24 @@ def test_git_refuses_the_same_symlinks(git: _Git, name: str, tracked: bool) -> N
     path = f"d/{name}"
     assert _hash_or_none(_tar((path, "@x"))) == _git_takes(git, "120000", path, tracked)
     assert _hash(_tar((path, b"x"))) == _git_takes(git, "100644", path, True)
+
+
+def test_two_names_with_the_same_bytes_are_refused() -> None:
+    # A 7z name is UTF-16, so it can hold the surrogates that stand for the bytes of é.
+    archive = _surrogate_7z([("\udcc3\udca9", b"two"), ("é", b"one")])
+    with pytest.raises(UnsupportedFeatureError, match="the same path"):
+        _hash(io.BytesIO(archive))
+
+
+@pytest.mark.parametrize("replaced", ["=missing", "@", "!"])
+def test_a_replaced_copy_that_git_cannot_hold_does_not_count(replaced: str) -> None:
+    assert _hash(_tar(("x", replaced), ("x", b"1"))) == _hash(_tar(("x", b"1")))
+
+
+@pytest.mark.parametrize("replaced", ["=missing", "@"])
+def test_a_link_to_a_replaced_copy_without_a_target_is_refused(replaced: str) -> None:
+    with pytest.raises(LinkTargetNotFoundError):
+        _hash(_tar(("x", replaced), ("l", "=x"), ("x", b"1")))
 
 
 def test_strip_components_hides_no_file() -> None:
