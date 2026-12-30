@@ -2735,8 +2735,8 @@ class _Decoded:
                     break
             if size is not None and self.consumed > size:
                 raise CorruptionError(
-                    f"the decoded data of {quoted(self.name)} is longer than its listed "
-                    f"size of {size} bytes"
+                    f"the decoded data of {quoted(self.name)} is longer than its "
+                    f"declared size of {size} bytes"
                 )
         finally:
             self.close()
@@ -4002,10 +4002,8 @@ class SequentialReaderAdapter(_PluginAdapter):
                     f"{name}.walk() yielded {quoted(member.name)} with size {member.size} "
                     f"and data_length {length}: a member's data is stored as it is"
                 )
-        # The size as the reader gave it: ``_name_member`` lists some members with a
-        # size that does not describe their data stream (0 for a hard link), and the
-        # drain past the stream is not held to that one.
-        declared_size = member.size
+        # Taken before ``_name_member`` settles the listed size.
+        declared_size = self._declared_size(member)
         self._name_member(member, index)
         expected: dict[HashAlgorithm, bytes] | None = None
         custom: CustomDigests | None = None
@@ -4485,7 +4483,7 @@ class SequentialReaderAdapter(_PluginAdapter):
                             self._decoded_stream(data, index, walk.layer),
                             span.checked,
                             index,
-                            span.member.size,
+                            self._declared_size(span.member),
                             name,
                             on_demand=_on_demand(data),
                         )
@@ -4495,6 +4493,21 @@ class SequentialReaderAdapter(_PluginAdapter):
                     assert layer is not None
                     self._skip_data(layer.forward, span.data_length)
             index += 1
+
+    def _declared_size(self, member: ArchiveMember) -> int | None:
+        """The size the reader gave ``member``, which its decoded data is held to when
+        the walk moves past it. Archivey lists some members with a size that does not
+        describe that data (0 for a hard link, ``_settle_data_fields``), and a reader
+        may yield the same object in every walk: a member of this archive that was
+        listed before has the reader's size in its record."""
+        record = member._raw
+        if (
+            member._archive_id == self._archive_id
+            and isinstance(record, _Span)
+            and record.decoded is not None
+        ):
+            return record.decoded.size
+        return member.size
 
     def _matches_listing(self, span: MemberSpan, index: int) -> bool:
         """Whether a walk started over describes the member ``index`` as the listing

@@ -2694,12 +2694,44 @@ def test_decoded_data_longer_than_its_size_unread(
     path = _write(tmp_path, build_decoded(_DECODED_ENTRIES, sizes={3: 1000}))
     with (
         open_archive(path, format=fmt) as reader,
-        pytest.raises(CorruptionError, match="longer than its listed size"),
+        pytest.raises(CorruptionError, match="longer than its declared size"),
     ):
         reader.members()
 
 
-@pytest.mark.parametrize("streaming", [False, True], ids=["random", "streaming"])
+def _entry_with_data_handler(
+    fields: dict[str, Any], data: bytes, *, same_objects: bool = False
+) -> type[ToysHandler]:
+    """A handler whose archives hold ``a.txt``, an ``entry`` with ``fields`` that comes
+    with ``data`` decoded, and ``after.txt``. With ``same_objects`` every walk yields
+    the same ``ArchiveMember`` objects."""
+
+    class Reader(SequentialReader):
+        def __init__(self) -> None:
+            self._built: list[ArchiveMember] = []
+
+        def walk(self, stream: ForwardStream) -> Iterator[MemberSpan]:
+            if not (same_objects and self._built):
+                self._built = [
+                    ArchiveMember(type=MemberType.FILE, name="a.txt", size=5),
+                    ArchiveMember(name="entry", **fields),
+                    ArchiveMember(type=MemberType.FILE, name="after.txt", size=4),
+                ]
+            for member, payload in zip(self._built, (b"hello", data, b"more")):
+                yield MemberSpan(member, data=io.BytesIO(payload))
+
+    class Handler(ToysHandler):
+        def open_sequential(self, context: ReaderContext) -> Reader:
+            return Reader()
+
+    return Handler
+
+
+@pytest.mark.parametrize(
+    ("streaming", "same_objects"),
+    [(False, False), (False, True), (True, False)],
+    ids=["random", "random-same-objects", "streaming"],
+)
 @pytest.mark.parametrize(
     ("fields", "data", "listed_size"),
     [
@@ -2717,32 +2749,18 @@ def test_decoded_data_longer_than_its_size_unread(
     ids=["hardlink", "hardlink-no-size", "directory", "other", "symlink"],
 )
 def test_decoded_data_the_listed_size_does_not_describe_is_read_past(
-    fields: dict[str, Any], data: bytes, listed_size: int, streaming: bool
+    fields: dict[str, Any],
+    data: bytes,
+    listed_size: int,
+    streaming: bool,
+    same_objects: bool,
 ) -> None:
     """Archivey lists some members with a size of its own (0 for a hard link). The
     decoded data a reader hands over with one is held to the size the reader gave, so
-    the walk moves past it to the members after it."""
-
-    class Reader(SequentialReader):
-        def walk(self, stream: ForwardStream) -> Iterator[MemberSpan]:
-            yield MemberSpan(
-                ArchiveMember(type=MemberType.FILE, name="a.txt", size=5),
-                data=io.BytesIO(b"hello"),
-            )
-            yield MemberSpan(
-                ArchiveMember(name="entry", **fields), data=io.BytesIO(data)
-            )
-            yield MemberSpan(
-                ArchiveMember(type=MemberType.FILE, name="after.txt", size=4),
-                data=io.BytesIO(b"more"),
-            )
-
-    class Handler(ToysHandler):
-        def open_sequential(self, context: ReaderContext) -> Reader:
-            return Reader()
-
+    every walk moves past it to the members after it."""
+    handler = _entry_with_data_handler(fields, data, same_objects=same_objects)
     with registration_scope():
-        register_format(Handler)
+        register_format(handler)
         source = io.BytesIO(build_toys([]))
         with open_archive(source, format=TOYS, streaming=streaming) as reader:
             listed = [
@@ -2757,6 +2775,44 @@ def test_decoded_data_the_listed_size_does_not_describe_is_read_past(
         ("entry", listed_size, None),
         ("after.txt", 4, b"more"),
     ]
+
+
+def test_a_listing_walked_again_reads_past_decoded_data_with_the_same_objects() -> None:
+    """A listing that a limit stopped starts a new walk, which gets the members the
+    first one listed with a size of archivey's own."""
+    handler = _entry_with_data_handler(
+        {"type": MemberType.HARDLINK, "link_target": "a.txt", "size": 5},
+        b"hello",
+        same_objects=True,
+    )
+    config = ArchiveyConfig(listing_limits=archivey.config.ListingLimits(max_members=2))
+    with registration_scope():
+        register_format(handler)
+        source = io.BytesIO(build_toys([]))
+        with open_archive(source, format=TOYS, config=config) as reader:
+            for _ in range(2):
+                with pytest.raises(ResourceLimitError):
+                    reader.members()
+
+
+@pytest.mark.parametrize("streaming", [False, True], ids=["random", "streaming"])
+@pytest.mark.parametrize("kind", [MemberType.HARDLINK, MemberType.OTHER])
+def test_decoded_data_longer_than_the_size_given_for_a_link_or_device(
+    kind: MemberType, streaming: bool
+) -> None:
+    """A size the reader gave is enforced for a member that is not a file too."""
+    handler = _entry_with_data_handler(
+        {"type": kind, "link_target": "a.txt", "size": 5}, b"hello!"
+    )
+    with registration_scope():
+        register_format(handler)
+        source = io.BytesIO(build_toys([]))
+        with (
+            open_archive(source, format=TOYS, streaming=streaming) as reader,
+            pytest.raises(CorruptionError, match="declared size of 5 bytes"),
+        ):
+            for _ in reader.stream_members():
+                pass
 
 
 @pytest.mark.parametrize("pipe", [False, True], ids=["file", "pipe"])
