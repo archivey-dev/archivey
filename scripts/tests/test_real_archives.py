@@ -134,6 +134,7 @@ def test_a_difference_that_is_not_shown_is_not_marked_as_reported() -> None:
     body = issue.report([many[0], *many], 1, "run")
     left_out = issue.signature(many[-1])
     assert left_out not in body
+    assert "\n1 more kinds" in body
     assert issue.reported(bot(body)) == {issue.signature(f) for f in many[:-1]}
 
 

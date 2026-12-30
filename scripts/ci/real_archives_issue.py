@@ -63,8 +63,8 @@ def reported(issue: dict) -> set[str]:
 
 
 def report(findings: list[dict], checked: int, run_url: str) -> str:
-    # One finding for each signature, and the marker names only what is shown: the next
-    # run brings back what is cut here.
+    # One finding for each signature, and the marker names only what is shown: a
+    # signature that is cut is posted when a later run finds it again.
     first = {signature(f): f for f in reversed(findings)}
     shown = dict(sorted(first.items())[:MOST])
     lines = [f"{checked} new packages checked, {run_url}", ""]
@@ -81,8 +81,8 @@ def report(findings: list[dict], checked: int, run_url: str) -> str:
             "```",
             "",
         ]
-    if len(findings) > len(shown):
-        lines += [f"{len(findings) - len(shown)} more are in the run's log.", ""]
+    if hidden := len(first) - len(shown):
+        lines += [f"{hidden} more kinds of difference are in the run's log.", ""]
     return "\n".join([*lines, MARKER.format(json.dumps(list(shown)))])
 
 

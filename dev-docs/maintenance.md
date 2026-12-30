@@ -104,6 +104,8 @@ posted again, so the issue does not grow while it waits. It never closes by itse
 1. Reproduce a line with its address:
    `uv run python scripts/investigations/real_archives.py check URL`. A package can
    disappear from its server; the `sha256` tells whether you have the same file.
+   This unpacks the archive with the official tool in a temporary folder. When archivey
+   fails with an error, only 2 GB a file and 180 seconds limit what the tool writes.
 2. If archivey is wrong, fix it, with a small archive made in the test.
 3. If archivey is right, or the difference is a choice, add an entry with the reason to
    `scripts/investigations/real_archives_known.toml`. Make it as narrow as the cause.

@@ -569,7 +569,9 @@ def check_one(path: Path, work: Path) -> tuple[list[tuple[str, str]], str]:
     findings: list[tuple[str, str]] = []
     shutil.rmtree(work, ignore_errors=True)
     (work / "tool").mkdir(parents=True)
-    # archivey first: its limits stop a decompression bomb before a tool unpacks it.
+    # archivey first: its limits stop a bomb that it can read. When it fails with an
+    # error the tree is empty, and only the size limit per file and TIME_LIMIT bound
+    # what the tool writes.
     ours = _read_in_child(path, work, pipe=False)
     tool = TOOLS[ending(path.name) or ""]
     if "crash" in ours:
@@ -649,7 +651,13 @@ def _check_entry(
             log.append(f"  {kind}: {detail}")
             kinds.setdefault(kind, []).append(detail)
     report = [
-        {**entry, "ending": suffix, "kind": k, "count": len(d), "details": d[:3]}
+        {
+            **entry,
+            "ending": suffix,
+            "kind": k,
+            "count": len(d),
+            "details": [text[:1000] for text in d[:3]],
+        }
         for k, d in kinds.items()
     ]
     if "inside" not in entry:
