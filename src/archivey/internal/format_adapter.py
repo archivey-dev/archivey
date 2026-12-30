@@ -1028,6 +1028,18 @@ class _PluginAdapter(BaseArchiveReader):
         """Give a listed member the name callers see, and send what was reported on
         it before. A hard link's target is normalized at registration, as for every
         reader (``BaseReader._register_member``)."""
+        self._refuse_listed_twice(member, index)
+        presented = member.name
+        member.name = normalize_member_name(
+            presented, member.type, backslash_is_separator=False
+        )
+        _settle_data_fields(member)
+        self._send_held_reports(member)
+        self._report_listed(member, presented, index)
+
+    def _refuse_listed_twice(self, member: ArchiveMember, index: int) -> None:
+        """Raise when the ``member`` object is listed already at a place other than
+        ``index``. Called before anything is written to it: the caller may hold it."""
         if (
             member._archive_id == self._archive_id
             and member._member_id is not None
@@ -1041,13 +1053,6 @@ class _PluginAdapter(BaseArchiveReader):
                 f"object twice ({quoted(member.name)}, at {member._member_id} and "
                 f"{index}); each member needs an object of its own"
             )
-        presented = member.name
-        member.name = normalize_member_name(
-            presented, member.type, backslash_is_separator=False
-        )
-        _settle_data_fields(member)
-        self._send_held_reports(member)
-        self._report_listed(member, presented, index)
 
     @override
     def _iter_members(self) -> Iterator[ArchiveMember]:
@@ -4003,6 +4008,7 @@ class SequentialReaderAdapter(_PluginAdapter):
                     f"{name}.walk() yielded {quoted(member.name)} with size {member.size} "
                     f"and data_length {length}: a member's data is stored as it is"
                 )
+        self._refuse_listed_twice(member, index)
         forward = layer.forward
         record = _Span(layer, forward.offset, length, self._declared_size(member))
         # Set before ``_name_member`` puts the listed size over the reader's: it runs

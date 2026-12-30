@@ -2795,6 +2795,38 @@ def test_a_listing_walked_again_reads_past_decoded_data_with_the_same_objects() 
                     reader.members()
 
 
+@pytest.mark.parametrize("decoded_data", [False, True], ids=["stored", "decoded"])
+def test_a_member_yielded_twice_keeps_the_record_of_its_first_place(
+    decoded_data: bool,
+) -> None:
+    """The second place is refused as a plugin bug. The member that the caller already
+    holds still points at its own data, not at the refused entry's."""
+    shared = ArchiveMember(type=MemberType.FILE, name="a.txt", size=3)
+
+    class Reader(SequentialReader):
+        def walk(self, stream: ForwardStream) -> Iterator[MemberSpan]:
+            for payload in (b"one", b"two"):
+                if decoded_data:
+                    yield MemberSpan(shared, data=io.BytesIO(payload))
+                else:
+                    yield MemberSpan(shared, 3)
+
+    class Handler(ToysHandler):
+        def open_sequential(self, context: ReaderContext) -> Reader:
+            return Reader()
+
+    with registration_scope():
+        register_format(Handler)
+        with open_archive(io.BytesIO(b"onetwo"), format=TOYS) as reader:
+            members = reader.stream_members()
+            held, _ = next(members)
+            record = held._raw
+            assert record is not None
+            with pytest.raises(PluginError, match="object twice"):
+                next(members)
+            assert held._raw is record
+
+
 def test_a_listing_interrupted_at_a_member_with_data_walks_again() -> None:
     """The caller's callback is interrupted while the member is being listed, after it
     got its listed size. The next listing gets the same object and reads past its data."""
