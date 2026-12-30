@@ -506,7 +506,7 @@ def test_the_old_rar_version_key_warns_at_the_callers_line() -> None:
 @pytest.mark.parametrize(
     "module_name", ["archivey.config", "archivey.diagnostics", "archivey.types"]
 )
-def test_a_star_import_leaves_out_the_names_that_left(module_name: str) -> None:
+def test_a_star_import_binds_exactly_all_without_a_warning(module_name: str) -> None:
     """As at the package root in 0.6.0 (CHANGELOG, Breaking changes): with an old name in
     ``__all__``, every star import would warn, whether or not the code uses the name."""
     namespace: dict[str, object] = {}
