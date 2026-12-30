@@ -169,12 +169,13 @@ source checks the mark. Code below the source that finds a fault itself marks it
 error (`archiveys_own`): a remote object that changed, a volume that ended early.
 
 **On a source that can seek**, the next read goes on, except after an interrupt under a
-walk that only reads forward: the TAR walk with `streaming=True`, and the walk of a
-format built on `ForwardStream` (CPIO, ar, plugin formats) on any source, a plain file
-without `streaming=True` included (see below). After an error of the
-source, the next feed first seeks to the first byte that the decoder was not given. A
-decoder that an interrupt stopped is never called again, because nobody knows what it
-had done: the next read decodes from the last seek point.
+walk that only reads forward: the TAR walk with `streaming=True`, the walk of a pass
+over a solid 7z folder or a solid RAR, and the walk of a format built on `ForwardStream`
+(CPIO, ar, plugin formats) on any source, a plain file without `streaming=True` included
+(see below). After an error of the source, the next feed first seeks to the first byte
+that the decoder was not given. A decoder that an interrupt stopped is never called
+again, because nobody knows what it had done: the next read decodes from the last seek
+point.
 
 **On a pipe**, a read that raised may have taken bytes with it, and they cannot be asked
 for again. So every later read that needs more of the pipe raises `ArchiveyUsageError`,
@@ -186,10 +187,11 @@ over a pipe drops what it had gathered.
 
 An interrupt counts as such a read when the layer it stopped cannot ask for the bytes
 again. A walk that only reads forward is such a layer, whatever its source: the TAR walk
-of a `stream_members()` pass or of a pipe, and the walk of a format built on
-`ForwardStream` (CPIO, ar and the other plugin formats). An interrupt that stops a read
-or a skip of such a walk, in the walk or in any layer under it, makes every later read
-of that walk raise `ArchiveyUsageError`. The walk does not ask the stream below where it
+of a `stream_members()` pass or of a pipe, the walk over a solid 7z folder or a solid
+RAR (`SolidBlockReader`), and the walk of a format built on `ForwardStream` (CPIO, ar
+and the other plugin formats). An interrupt that stops a read or a skip of such a walk,
+in the walk or in any layer under it, makes every later read of that walk raise
+`ArchiveyUsageError`. The walk does not ask the stream below where it
 stands: a layer that lost bytes between its read and its count answers with a position
 that looks right. An interrupt above the walk's read (in the member's own stream, in a
 check over it) loses nothing, and the next read goes on. The same holds for the ratio

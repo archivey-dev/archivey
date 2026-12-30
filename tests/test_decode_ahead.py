@@ -9,11 +9,14 @@ import gc
 import io
 import itertools
 import lzma
+import os
 import random
+import signal
 import stat
 import sys
 import threading
 import time
+import warnings
 import zipfile
 import zlib
 from collections import deque
@@ -31,6 +34,7 @@ from archivey.exceptions import ArchiveyError, ArchiveyUsageError, CorruptionErr
 from archivey.internal import base_reader
 from archivey.internal.backends.sevenzip import reader as sevenzip_reader
 from archivey.internal.backends.zip import reader as zip_reader
+from archivey.internal.caller_stop import CallerStop
 from archivey.internal.streams import decode_ahead
 from archivey.internal.streams.callers_source import (
     mark_source_callback,
@@ -617,6 +621,71 @@ def test_a_callback_s_damage_error_stops_the_read_at_once(archive: bytes) -> Non
                 fails = True
 
 
+def test_an_interrupt_in_a_read_costs_no_bytes(
+    archive: bytes, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An interrupt after a read took bytes from its unit, before it returned them. The
+    caller reads on from ``tell()``, or the read says that it cannot."""
+    take = DecodeAhead._take
+    armed = False
+
+    def interrupted(self: DecodeAhead, *args: Any) -> bytes:
+        nonlocal armed
+        data = take(self, *args)
+        if armed:
+            armed = False
+            raise KeyboardInterrupt
+        return data
+
+    monkeypatch.setattr(DecodeAhead, "_take", interrupted)
+    config = ArchiveyConfig(decode_threads=3, use_rapidgzip="off")
+    with open_archive(io.BytesIO(archive), config=config) as reader:
+        for member, stream in reader.stream_members():
+            if member.name != "m2":
+                continue
+            assert stream is not None
+            data = _FILES["m2"]
+            assert stream.read(1000) == data[:1000]
+            armed = True
+            with pytest.raises(KeyboardInterrupt):
+                stream.read(300_000)
+            assert not armed
+            at = stream.tell()
+            with contextlib.suppress(ArchiveyUsageError):
+                assert stream.read() == data[at:]
+            break
+
+
+@pytest.mark.skipif(not hasattr(os, "fork"), reason="needs os.fork")
+def test_a_forked_child_reads_on_without_threads(archive: bytes) -> None:
+    config = ArchiveyConfig(decode_threads=3, use_rapidgzip="off")
+    with open_archive(io.BytesIO(archive), config=config) as reader:
+        walk = reader.stream_members()
+        member, stream = next(walk)
+        assert stream is not None
+        head = stream.read(100_000)
+
+        def rest() -> dict[str, bytes]:
+            left = {member.name: head + stream.read()}
+            return left | {m.name: s.read() for m, s in walk if s is not None}
+
+        expected = {name: data for name, data in _FILES.items() if data}
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore", DeprecationWarning)  # A fork with threads.
+            pid = os.fork()
+        if pid == 0:  # pragma: no cover - runs in the forked process
+            code = 1
+            try:
+                signal.alarm(20)  # Ends a child that hangs.
+                got = rest()
+                code = 0 if {n: d for n, d in got.items() if d} == expected else 2
+            finally:
+                os._exit(code)
+        _, status = os.waitpid(pid, 0)
+        assert status == 0
+        assert {n: d for n, d in rest().items() if d} == expected
+
+
 def test_leaving_a_pass_early_stops_the_threads(archive: bytes) -> None:
     with open_archive(io.BytesIO(archive), config=_THREADED) as reader:
         for _, stream in reader.stream_members():
@@ -1129,10 +1198,19 @@ def test_a_marked_error_of_the_caller_is_not_taken_for_damage(
 
     ahead = DecodeAhead([_unit(0, data)], 2)
     stream = AheadStream(ahead, [0, 1], Raises(data))
-    for _ in range(2):
-        with pytest.raises(CorruptionError, match="the caller's own"):
-            stream.read(400_000)
-    assert stream.read(len(data)) == data
+    with pytest.raises(CorruptionError) as raised:
+        stream.read(400_000)
+    assert raised.value is error
+    # A stop holds for good. After any other error the bytes before it are still there.
+    stops = mark is mark_source_callback
+    with pytest.raises(CallerStop if stops else CorruptionError) as again:
+        stream.read(400_000)
+    assert getattr(again.value, "error", again.value) is error
+    if stops:
+        with pytest.raises(CallerStop):
+            stream.read(1)
+    else:
+        assert stream.read(len(data)) == data
     stream.close()
     ahead.close()
 
