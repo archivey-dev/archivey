@@ -2085,6 +2085,11 @@ def test_help_that_a_full_disk_refuses_exits_1(
 def test_a_usage_error_that_stderr_refuses_still_exits_2(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    """An unbuffered stderr, as under ``python -u``: the write itself fails.
+
+    A buffered one fails at the final flush in ``main`` instead, and exits 1.
+    """
+
     class FullDisk(io.StringIO):
         def write(self, text: str, /) -> int:
             raise OSError(errno.ENOSPC, "No space left on device")

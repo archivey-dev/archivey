@@ -220,7 +220,8 @@ class _ArchiveyArgumentParser(argparse.ArgumentParser):
         # closed the pipe would see exit 0 or 2 for output it never got. Let a
         # broken pipe reach main(), which exits 141 for it. Any other error on the way
         # to stdout goes there too (a full disk), and exits 1. A usage error whose text
-        # stderr does not take still exits 2.
+        # stderr refuses at once still exits 2. A buffered stderr keeps the text, so
+        # the final flush in main() fails on it and exits 1.
         if message:
             try:
                 (file or sys.stderr).write(message)
