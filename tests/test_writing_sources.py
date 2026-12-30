@@ -1393,6 +1393,27 @@ def test_catching_the_error_does_not_finish_an_archive_over_its_source(
     assert os.listdir(tmp_path) == ["x.tar"]
 
 
+@pytest.mark.parametrize("piped", [False, True])
+@pytest.mark.parametrize("problem", ["joined", "no end marker"])
+def test_an_archive_that_may_hold_more_is_not_replaced(
+    problem: str, piped: bool, tmp_path: Path
+) -> None:
+    path = tmp_path / "x.tar"
+    with tarfile.open(path, "w") as tar:
+        tar.addfile(tarfile.TarInfo("a"), io.BytesIO())
+    whole = path.read_bytes()
+    before = whole + whole if problem == "joined" else whole[:512]
+    path.write_bytes(before)
+    opener: Any = archivey.open_pipe if piped else archivey.open_archive
+    with (
+        opener(path) as reader,
+        pytest.raises(UnsupportedFeatureError, match="would be lost"),
+        create_archive(path, "zip", overwrite="replace") as archive,
+    ):
+        archive.add_members(reader, on_problem="continue")
+    assert path.read_bytes() == before
+
+
 @pytest.mark.parametrize("fmt", FORMATS)
 @pytest.mark.parametrize(
     "first_kept",

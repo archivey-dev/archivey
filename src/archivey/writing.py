@@ -296,6 +296,15 @@ def create_archive(
         raise
 
 
+#: What says that an archive can hold more than its members.
+_UNLISTED = (
+    DiagnosticCode.ARCHIVE_EOF_MARKER_MISSING,
+    DiagnosticCode.ARCHIVE_TRAILING_DATA,
+    DiagnosticCode.ARCHIVE_UNLISTED_DATA,
+    DiagnosticCode.ARCHIVE_UNREAD_SESSION,
+)
+
+
 @public_methods
 class ArchiveWriter:
     """An archive being written. :func:`create_archive` makes one.
@@ -753,7 +762,8 @@ class ArchiveWriter:
         When the new archive replaces the file that ``reader`` reads, a member that
         cannot be read or that the format cannot hold always stops the call, so that
         its only copy stays. One that ``members`` or ``filter`` leaves out does not. A
-        reader that salvages is refused there, because it can miss data. After any
+        reader that salvages is refused there, because it can miss data. So is an
+        archive that seems cut short or holds data after its end. After any
         error of such a call the new archive cannot be finished.
         """
         call = "add_members()"
@@ -850,6 +860,15 @@ class ArchiveWriter:
                 # alone.
                 transfer.put(
                     member, kept, functools.partial(_open_data, random, member, call)
+                )
+        if only_copy:
+            counts = reader.diagnostics.counts
+            unlisted = [code.value for code in _UNLISTED if counts.get(code)]
+            if unlisted:
+                raise UnsupportedFeatureError(
+                    f"The archive seems cut short or holds data that is not listed "
+                    f"({', '.join(unlisted)}). The new archive replaces it, so that "
+                    f"data would be lost. Write the new archive under another name."
                 )
 
     def _transfer(
