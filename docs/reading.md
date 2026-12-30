@@ -114,7 +114,8 @@ These three also use the threads when you read one member with `open()` or `read
 as `log.bz2` with `open_stream()`. Anything else reads as it does without it, including programs in
 a 7z, encrypted members and pipes. ZIP members and 7z archives don't use the threads either when the
 archive is a remote file or is inside another archive, but bzip2, xz and lzip data there does.
-Neither does a ZIP opened with `seekable_members=True` or `use_rapidgzip="on"`.
+Deflated ZIP members don't use them either in a ZIP opened with `seekable_members=True` or
+`use_rapidgzip="on"`.
 
 The threads need up to about 128 MiB more memory for ZIP members and 7z archives, and as much again
 for bzip2, xz and lzip data, plus one more decompressor and about 2 MiB for each thread. If you only

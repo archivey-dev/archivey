@@ -45,7 +45,9 @@ BlockDecode = Callable[[Reserve], "T | None"]
 
 @dataclass(eq=False)
 class _Job(Generic[T]):
-    decode: BlockDecode[T] | None  # It has the input. ``None`` once it is decoded.
+    # Holds the input. ``None`` once a thread started it, which then holds the input
+    # until the job is done, or once it was dropped.
+    decode: BlockDecode[T] | None
     end: int
     packed: int
     size: int | None  # Its output, where the format says so ahead of the data.
