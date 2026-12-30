@@ -49,7 +49,7 @@ try:
 except ImportError:  # pragma: no cover - [core-only] leg
     pytest.skip("hypothesis not installed (dev group)", allow_module_level=True)
 
-from archivey import open_archive
+from archivey import ArchiveMember, open_archive, open_pipe
 from archivey.exceptions import (
     ArchiveyError,
     ArchiveyUsageError,
@@ -100,13 +100,16 @@ class Built:
     spans: dict[str, tuple[int, int]] = field(default_factory=dict)
     # Names of the members whose stored data the damage touches (or cuts).
     hit: frozenset[str] = frozenset()
+    #: Whether a ZIP's sizes and CRC-32s come after the data.
+    late: bool = False
 
     def __repr__(self) -> str:
         members = ", ".join(
             f"{m.name}:{'dir' if m.data is None else f'{len(m.data)}B/m{m.method}'}"
             for m in self.members
         )
-        return f"Built({self.fmt}, [{members}], damage={self.damage}, hit={sorted(self.hit)})"
+        late = ", late" if self.late else ""
+        return f"Built({self.fmt}{late}, [{members}], damage={self.damage}, hit={sorted(self.hit)})"
 
     @property
     def checked(self) -> bool:
@@ -151,9 +154,25 @@ def _specs(draw: st.DrawFn, fmt: str) -> tuple[Member, ...]:
     return tuple(out)
 
 
-def _write_zip(members: tuple[Member, ...]) -> tuple[bytes, dict[str, tuple[int, int]]]:
+class _PipeOut(io.RawIOBase):
+    """Cannot seek, so ``zipfile`` writes each member's sizes after its data."""
+
+    def __init__(self, out: io.BytesIO) -> None:
+        super().__init__()
+        self._out = out
+
+    def writable(self) -> bool:
+        return True
+
+    def write(self, data: Any, /) -> int:
+        return self._out.write(data)
+
+
+def _write_zip(
+    members: tuple[Member, ...], *, late: bool = False
+) -> tuple[bytes, dict[str, tuple[int, int]]]:
     buf = io.BytesIO()
-    with zipfile.ZipFile(buf, "w") as z:
+    with zipfile.ZipFile(_PipeOut(buf) if late else buf, "w") as z:
         for m in members:
             if m.data is None:
                 z.writestr(m.name + "/", b"")
@@ -199,11 +218,16 @@ def _archives(
     draw: st.DrawFn,
     damages: tuple[str, ...] = ("none", "flip-data", "flip-any", "cut"),
     fmts: tuple[str, ...] = ("zip", "tar"),
+    late: st.SearchStrategy[bool] | None = None,
 ) -> Built:
-    """A repeated entry in ``damages`` or ``fmts`` weights the draw toward it."""
+    """A repeated entry in ``damages`` or ``fmts`` weights the draw toward it. ``late``
+    draws whether a ZIP has its sizes after the data (never, by default)."""
     fmt = draw(st.sampled_from(fmts))
     members = draw(_specs(fmt))
-    clean, spans = (_write_zip if fmt == "zip" else _write_tar)(members)
+    sizes_late = fmt == "zip" and late is not None and draw(late)
+    clean, spans = (
+        _write_zip(members, late=sizes_late) if fmt == "zip" else _write_tar(members)
+    )
     damage = draw(st.sampled_from(damages))
     data = bytearray(clean)
     hit: set[str] = set()
@@ -224,7 +248,9 @@ def _archives(
         cut = draw(st.integers(0, len(data) - 1))
         del data[cut:]
         hit = {n for n, (s, e) in spans.items() if e > cut}
-    return Built(fmt, members, clean, bytes(data), damage, spans, frozenset(hit))
+    return Built(
+        fmt, members, clean, bytes(data), damage, spans, frozenset(hit), sizes_late
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -282,6 +308,20 @@ def _by_random_access(source: Any, fmt: str) -> list[Event]:
     return events
 
 
+def _by_zip_pipe(data: bytes) -> list[Event]:
+    """``open_pipe()`` on a ZIP: one pass, whose members get their types at its end."""
+    seen: list[tuple[ArchiveMember, bytes | str | None]] = []
+    end: list[Event] = []
+    try:
+        with open_pipe(NonSeekableBytesIO(data), format="zip") as reader:
+            for member, stream in reader.stream_members():
+                seen.append((member, None if stream is None else _drain(stream)))
+    except ArchiveyError as exc:
+        end.append(("<end>", "", type(exc).__name__))
+        return [(member.name, "", body) for member, body in seen] + end
+    return [(member.name, member.type.name, body) for member, body in seen]
+
+
 def _modes(built: Built, path: Path) -> dict[str, list[Event]]:
     # format= is given: a path has a name to detect by and a stream has none, which
     # may rightly change the outcome for a damaged archive.
@@ -293,7 +333,7 @@ def _modes(built: Built, path: Path) -> dict[str, list[Event]]:
         "path, streaming=True": _by_pass(path, fmt, streaming=True),
         "BytesIO, random access": _by_random_access(io.BytesIO(built.data), fmt),
     }
-    if fmt != "zip":  # a ZIP cannot be read from a pipe
+    if fmt != "zip":  # a ZIP from a pipe has its own rules (``_by_zip_pipe``)
         modes["pipe"] = _by_pass(NonSeekableBytesIO(built.data), fmt, pipe=True)
     return modes
 
@@ -332,6 +372,32 @@ def test_access_modes_agree(built: Built, scratch: Path) -> None:
         reference = outcomes["path, stream_members"]
         for mode, events in outcomes.items():
             assert events == reference, (mode, built, outcomes)
+
+
+@_DEEP
+@settings(
+    suppress_health_check=[HealthCheck.too_slow, HealthCheck.function_scoped_fixture]
+)
+@given(
+    built=_archives(damages=("none", "flip-data"), fmts=("zip",), late=st.booleans())
+)
+def test_a_zip_reads_from_a_pipe_as_from_a_file(built: Built, scratch: Path) -> None:
+    """INV-1 for a ZIP from a pipe, with the sizes before or after the data. Damage may
+    end the pass at the damaged member when its size comes after its data, since where
+    the next one starts is then not known."""
+    path = scratch / "archive.zip"
+    path.write_bytes(built.data)
+    from_file = _by_pass(path, "zip")
+    from_pipe = _by_zip_pipe(built.data)
+    if built.late and built.hit and from_pipe[-1][0] == "<end>":
+        *read, _end = from_pipe
+        names = [name.rstrip("/") for name, _type, _body in from_file]
+        (hit,) = built.hit
+        assert len(read) <= names.index(hit) + 1, (built, from_file, from_pipe)
+        expected = [(name, body) for name, _type, body in from_file]
+        assert [(name, body) for name, _type, body in read] == expected[: len(read)]
+        return
+    assert from_pipe == from_file, built
 
 
 # ---------------------------------------------------------------------------
