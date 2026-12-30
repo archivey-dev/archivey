@@ -656,6 +656,7 @@ def maybe_hoist_single_root(
     # Where the remainder is when the hoist stops: the wrapper, unless restoring it
     # failed and the remainder stayed in the aside directory.
     left_in = wrapper
+    side: Path | None = None
     try:
         if in_place:
             # Sole entry named like the wrapper: step the wrapper aside so the entry
@@ -720,6 +721,8 @@ def maybe_hoist_single_root(
         )
         return _stopped_hoist(left_in, result, moved, exists)
     except OSError as exc:
+        if side is not None and side != left_in:
+            exc = _named_under(exc, side, left_in)
         # The ``archivey: `` prefix: see main._parse_and_dispatch.
         print(f"archivey: hoist failed: {format_error_detail(exc)}", file=err)
         print(f"files left in {escape_path(left_in)}/", file=err)
@@ -736,6 +739,20 @@ def maybe_hoist_single_root(
     else:
         print(f"moved to {label}", file=err)
     return result
+
+
+def _named_under(exc: OSError, side: Path, left_in: Path) -> OSError:
+    """``exc`` with the file it names under ``left_in`` where it was under ``side``,
+    the folder's name during the move, which is gone when the error is shown."""
+    try:
+        name = left_in / Path(os.fsdecode(exc.filename)).relative_to(side)
+    except (TypeError, ValueError):
+        return exc  # no file name, or one outside the folder
+    # ``OSError`` picks the subclass that the errno has.
+    winerror = getattr(exc, "winerror", None)
+    shown = OSError(exc.errno, exc.strerror, str(name), winerror, exc.filename2)
+    shown.__cause__ = exc
+    return shown
 
 
 def _stopped_hoist(

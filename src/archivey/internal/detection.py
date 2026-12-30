@@ -2729,6 +2729,18 @@ def _content_probes(
         probes = named_probes
     if stopped_by is not None:
         return None
+    # A decoder that runs out of input answers "so far, yes". Past a few hundred bytes
+    # that is rare for other data; on a sample that a small budget cut shorter it is
+    # not, and the smaller budget would name a format that a larger one does not.
+    prefix_budget = detection.budget.max_prefix_bytes
+    whole_source = length is not None and length <= len(data)
+    if probes and _record_tier_limit(
+        workspace,
+        "content_probe",
+        enabled=prefix_budget > 0,
+        covered=prefix_budget >= HEADER_CHECK_BYTES or whole_source,
+    ):
+        return None
 
     read_at = ProbeReadAccess(
         workspace.probe_read_at,
