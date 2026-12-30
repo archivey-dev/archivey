@@ -78,7 +78,9 @@ themselves, are damaged or hide something. It stays out when a common tool write
 shape, when it is about the caller's arguments or way of reading, or when the read has
 already failed with its own error. The docstring of `ARCHIVE_INTEGRITY_CODES` has the
 reason for each code that is out. Every `DAMAGE` code is in `STRICT`, with three codes
-for names beside them.
+for names beside them, and `EXTENSION_FORMAT_UNCONFIRMED`. That one is not `DAMAGE`
+because an intact empty TAR has it, but a strict caller should not take a file of zeros
+for an archive on its name alone.
 
 A context class is public only where a format package creates it, and then in
 `archivey.formats`. Callers read the fields of `diagnostic.context` without the class,
