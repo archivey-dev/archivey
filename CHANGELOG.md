@@ -67,6 +67,8 @@ line. How to write the entry: see
 
 ### Added
 
+- An AppImage opens as the SquashFS image inside it. A SquashFS image is found behind a
+  program, a script or other bytes, as a ZIP or 7z is.
 - `archivey extract --json` and `archivey test --json` print an object for each member,
   with what happened to it and where it was written, and then a summary.
 - Every command that reads an archive takes it from stdin when its name is `-`, not only

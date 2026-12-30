@@ -24,6 +24,7 @@ from archivey.internal.hint_checks import (
     binary_cpio,
     lha_member,
     raw_cd_image,
+    squashfs_superblock,
 )
 from archivey.internal.sfx import HitOutcome
 from tests.arj_util import archive as arj_archive, header as arj_header
@@ -295,3 +296,44 @@ def test_the_lha_check_refuses_a_header_that_does_not_hold() -> None:
         data[at] = value
         verdict = _lha_verdict(bytes(data))
         assert verdict is HitOutcome.NOT_THIS_FORMAT, (level, at)
+
+
+_SQUASHFS = (Path(__file__).parent / "fixtures" / "squashfs" / "gzip.sqfs").read_bytes()
+
+
+def _squashfs_verdict(data: bytes, remaining: int | None = None) -> HitOutcome:
+    return squashfs_superblock(lambda n: data[:n], remaining)
+
+
+def test_the_squashfs_check_takes_an_image() -> None:
+    assert _squashfs_verdict(_SQUASHFS, len(_SQUASHFS)) is HitOutcome.VALID
+    # From a stream of unknown length, and an unfinished download: the reader says it.
+    assert _squashfs_verdict(_SQUASHFS) is HitOutcome.VALID
+    assert _squashfs_verdict(_SQUASHFS[:200], 200) is HitOutcome.VALID
+
+
+@pytest.mark.parametrize(
+    ("offset", "value"),
+    [
+        pytest.param(0, b"sqsh", id="big-endian"),
+        pytest.param(12, b"\0\0\0\0", id="block size"),
+        pytest.param(20, b"\7\0", id="compressor"),
+        pytest.param(22, b"\x0b\0", id="block log"),
+        pytest.param(28, b"\3\0", id="major version"),
+        pytest.param(30, b"\1\0", id="minor version"),
+        pytest.param(40, bytes(8), id="image size"),
+        pytest.param(48, b"\xff" * 8, id="id table"),
+        pytest.param(64, bytes(8), id="inode table"),
+        pytest.param(72, bytes(8), id="directory table"),
+    ],
+)
+def test_the_squashfs_check_refuses_a_superblock_of_no_image(
+    offset: int, value: bytes
+) -> None:
+    data = _SQUASHFS[:offset] + value + _SQUASHFS[offset + len(value) :]
+    assert _squashfs_verdict(data, len(data)) is HitOutcome.NOT_THIS_FORMAT
+
+
+def test_the_squashfs_check_refuses_a_cut_superblock() -> None:
+    assert _squashfs_verdict(_SQUASHFS[:95], 95) is HitOutcome.NOT_THIS_FORMAT
+    assert _squashfs_verdict(_SQUASHFS[:95]) is HitOutcome.NOT_THIS_FORMAT

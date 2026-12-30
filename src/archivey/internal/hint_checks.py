@@ -10,10 +10,10 @@ itself (``openspec/changes/archive/2026-12-26-plugin-platform``, ruling R13).
 The bar for one is high: arithmetic over the bytes detection already holds, in a few
 lines, with no decoding and no reading.
 
-LHA, ARJ and CAB have one for each place their signature turns up inside a program: it
-says whether an archive starts there, and so finds one behind a self-extracting stub.
-archivey runs it for detection and for a forced ``format=`` alike, and hands the reader
-the archive alone, so the package needs no scan of its own.
+LHA, ARJ, CAB and SquashFS have one for each place their signature turns up inside a
+program: it says whether an archive starts there, and so finds one behind a
+self-extracting stub. archivey runs it for detection and for a forced ``format=`` alike,
+and hands the reader the archive alone, so the package needs no scan of its own.
 """
 
 from __future__ import annotations
@@ -59,7 +59,8 @@ def binary_cpio(prefix: bytes) -> DetectionConfidence:
     return DetectionConfidence.REJECTED
 
 
-# LHA, ARJ and CAB behind a self-extracting stub: validators of a scan hit (``sfx``).
+# LHA, ARJ, CAB and SquashFS behind a self-extracting stub: validators of a scan hit
+# (``sfx``).
 
 # How many members past the first the LHA check walks looking for the end byte. The
 # decoy it looks for (the usage text Amiga LhASFX carries inside its stub) is one
@@ -288,5 +289,41 @@ def cabinet_header(
         if name.startswith(b"\0") or b"\0" not in name:
             return HitOutcome.NOT_THIS_FORMAT
     except (ShortPeek, TruncatedError):
+        return HitOutcome.NOT_THIS_FORMAT
+    return HitOutcome.VALID
+
+
+_SQUASHFS_SUPERBLOCK = struct.Struct("<4sIIIIHHHHHHQQQQQQQQ")
+
+
+def squashfs_superblock(
+    peek_more: Callable[[int], bytes], remaining: int | None
+) -> HitOutcome:
+    """Whether a SquashFS 4.0 image starts at the candidate, as after the program of an
+    AppImage: its version, compressor and block size are ones the format has, and its
+    tables lie in order inside the size it gives.
+
+    No checksum covers the superblock, and a program that mounts images holds the
+    signature in its code. An image the source ends inside is ``VALID`` too, as an
+    unfinished download is: nothing of it reads, since its tables come last, and the
+    reader says that it is cut short. A big-endian image (version 3 or older) is not
+    looked for, since the reader refuses every one.
+    """
+    source = PeekSource(peek_more, remaining)
+    try:
+        raw = source.read_exact(0, _SQUASHFS_SUPERBLOCK.size)
+    except (ShortPeek, TruncatedError):
+        return HitOutcome.NOT_THIS_FORMAT
+    fields = _SQUASHFS_SUPERBLOCK.unpack(raw)
+    magic, _, _, block_size, _, compressor, block_log, _, _, major, minor = fields[:11]
+    _, size, id_table, _, inode_table, directory_table, _, _ = fields[11:]
+    if (
+        magic != b"hsqs"
+        or (major, minor) != (4, 0)
+        or not 1 <= compressor <= 6
+        or not 12 <= block_log <= 20
+        or block_size != 1 << block_log
+        or not len(raw) <= inode_table < directory_table < id_table < size
+    ):
         return HitOutcome.NOT_THIS_FORMAT
     return HitOutcome.VALID

@@ -367,6 +367,10 @@ HINTED_FORMATS: tuple[HandlerEntry, ...] = (
         non_seekable_reason="its directory and inode tables come after the file data",
         extensions=(".squashfs", ".sqfs", ".snap"),
         magic=((0, b"hsqs"), (0, b"sqsh")),
+        # An AppImage: a Linux program with the image after it.
+        behind_stub=True,
+        stub_validator="archivey.internal.hint_checks:squashfs_superblock",
+        stub_parser_scans=True,
         replaceable=True,
         # LZO blocks only. gzip blocks are at most 1 MiB and passed with no decoded
         # size, far below rapidgzip's AUTO gate, so zlib is not listed.
