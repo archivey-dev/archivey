@@ -2654,8 +2654,8 @@ class _Decoded:
     """A member's decoded data as the reader handed it over (``MemberSpan.data``):
     good until the walk that yielded it moves on, when :meth:`finish` reads what is
     left of it and closes it. ``index`` is the member's place in the walk, where a
-    walk started over finds it again; ``size`` (the listed one) and ``name`` are the
-    member's, for the drain."""
+    walk started over finds it again; ``size`` (the one the reader declared) and
+    ``name`` are the member's, for the drain."""
 
     __slots__ = (
         "checked",
@@ -2719,7 +2719,7 @@ class _Decoded:
 
     def finish(self) -> None:
         """Read what the caller left, so the reader's library is past it, and close
-        the stream. A listed ``size`` caps the read at one byte past it: data longer
+        the stream. A declared ``size`` caps the read at one byte past it: data longer
         than that raises ``CorruptionError``."""
         if self.done:
             return
@@ -4002,6 +4002,10 @@ class SequentialReaderAdapter(_PluginAdapter):
                     f"{name}.walk() yielded {quoted(member.name)} with size {member.size} "
                     f"and data_length {length}: a member's data is stored as it is"
                 )
+        # The size as the reader gave it: ``_name_member`` lists some members with a
+        # size that does not describe their data stream (0 for a hard link), and the
+        # drain past the stream is not held to that one.
+        declared_size = member.size
         self._name_member(member, index)
         expected: dict[HashAlgorithm, bytes] | None = None
         custom: CustomDigests | None = None
@@ -4023,7 +4027,7 @@ class SequentialReaderAdapter(_PluginAdapter):
                 stream,
                 span.checked,
                 index,
-                member.size,
+                declared_size,
                 member.name,
                 unlocked,
                 span.digests,

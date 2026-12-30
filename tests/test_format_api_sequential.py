@@ -23,7 +23,7 @@ import threading
 import zlib
 from collections.abc import Callable, Iterator
 from pathlib import Path
-from typing import BinaryIO, ClassVar, cast
+from typing import Any, BinaryIO, ClassVar, cast
 
 import pytest
 
@@ -2697,6 +2697,66 @@ def test_decoded_data_longer_than_its_size_unread(
         pytest.raises(CorruptionError, match="longer than its listed size"),
     ):
         reader.members()
+
+
+@pytest.mark.parametrize("streaming", [False, True], ids=["random", "streaming"])
+@pytest.mark.parametrize(
+    ("fields", "data", "listed_size"),
+    [
+        (
+            {"type": MemberType.HARDLINK, "link_target": "a.txt", "size": 5},
+            b"hello",
+            0,
+        ),
+        ({"type": MemberType.HARDLINK, "link_target": "a.txt"}, b"hello", 0),
+        ({"type": MemberType.DIRECTORY}, b"hello", 0),
+        ({"type": MemberType.OTHER}, b"hello", 0),
+        # The target stored with its ending NUL.
+        ({"type": MemberType.SYMLINK, "link_target": "a.txt"}, b"a.txt\0", 5),
+    ],
+    ids=["hardlink", "hardlink-no-size", "directory", "other", "symlink"],
+)
+def test_decoded_data_the_listed_size_does_not_describe_is_read_past(
+    fields: dict[str, Any], data: bytes, listed_size: int, streaming: bool
+) -> None:
+    """Archivey lists some members with a size of its own (0 for a hard link). The
+    decoded data a reader hands over with one is held to the size the reader gave, so
+    the walk moves past it to the members after it."""
+
+    class Reader(SequentialReader):
+        def walk(self, stream: ForwardStream) -> Iterator[MemberSpan]:
+            yield MemberSpan(
+                ArchiveMember(type=MemberType.FILE, name="a.txt", size=5),
+                data=io.BytesIO(b"hello"),
+            )
+            yield MemberSpan(
+                ArchiveMember(name="entry", **fields), data=io.BytesIO(data)
+            )
+            yield MemberSpan(
+                ArchiveMember(type=MemberType.FILE, name="after.txt", size=4),
+                data=io.BytesIO(b"more"),
+            )
+
+    class Handler(ToysHandler):
+        def open_sequential(self, context: ReaderContext) -> Reader:
+            return Reader()
+
+    with registration_scope():
+        register_format(Handler)
+        source = io.BytesIO(build_toys([]))
+        with open_archive(source, format=TOYS, streaming=streaming) as reader:
+            listed = [
+                (m.name.rstrip("/"), m.size, s.read() if s is not None else None)
+                for m, s in reader.stream_members()
+            ]
+            if not streaming:
+                # A read after the listing walks again, past the same data.
+                assert reader.read("after.txt") == b"more"
+    assert listed == [
+        ("a.txt", 5, b"hello"),
+        ("entry", listed_size, None),
+        ("after.txt", 4, b"more"),
+    ]
 
 
 @pytest.mark.parametrize("pipe", [False, True], ids=["file", "pipe"])
