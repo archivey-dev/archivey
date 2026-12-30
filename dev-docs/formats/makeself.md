@@ -186,7 +186,10 @@ On a seekable source, a payload is a `take()` of
 the file's own bytes, stepping back over what the header read took of it. `open_nested`
 gives the TAR reader a seekable view of them, so a salvage search can go back, and a
 member opened out of order is reached through the compression's restart points
-(`_DataWalk`). The first open after a listing still decodes up to its member, as in a
+(`_DataWalk`). In a file cut inside the payload the view holds the bytes there are, so
+the TAR is read and salvaged as the same TAR cut there is; `open_nested` raises
+`TruncatedError` after its members, since a cut between two of them looks whole to the
+TAR reader. The first open after a listing still decodes up to its member, as in a
 `.deb` ([deb.md](deb.md) says why).
 
 On a pipe a payload is a `_Payload` stream (left-over header bytes, then

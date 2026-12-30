@@ -313,12 +313,17 @@ class MakeselfReader(SequentialReader):
                     header.cipher is not None and header.cipher.armored
                 ):
                     top = _Base64Reader(data, index)
+                    if watched is not None:
+                        top.raw_size = size
                     data = io.BufferedReader(top, _READ_SIZE)
                 unlocked: PasswordConfirmVerdict | None = None
                 if header.cipher is not None:
+                    over_stored = data is stored
                     top, unlocked = yield from self._decrypt(
                         data, header.cipher, header.compressor, index
                     )
+                    if watched is not None and over_stored:
+                        top.raw_size = size
                     data = io.BufferedReader(top, _READ_SIZE)
                 if watched is not None and top is not None:
                     data = top.under_tar(watched)
@@ -1309,9 +1314,14 @@ class _DecodeLayer(io.RawIOBase):
     until ``check_to_end``."""
 
     _ends_at_damage = False
+    # The size the header states for ``raw``, when that is a payload's stored bytes with
+    # random access: they end with no error where a cut file ends
+    # (``ForwardStream.take_watched``).
+    raw_size: int | None = None
 
-    def __init__(self, raw: BinaryIO, at: int) -> None:
+    def __init__(self, raw: BinaryIO, at: int, index: int) -> None:
         self._raw = raw
+        self._index = index
         # The offset in ``raw`` this decodes on from.
         self._raw_at = at
         self._seeks = raw.seekable()
@@ -1450,6 +1460,12 @@ class _DecodeLayer(io.RawIOBase):
             data = cast("io.BufferedIOBase", self._raw).read1(_READ_SIZE)
         else:
             data = self._raw.read(_READ_SIZE)
+        if not data and self.raw_size is not None and self._raw_at < self.raw_size:
+            raise TruncatedError(
+                f"makeself payload {self._index + 1} ends "
+                f"{self.raw_size - self._raw_at} bytes short of the size the header "
+                "states"
+            )
         self._raw_at += len(data)
         return data
 
@@ -1489,10 +1505,9 @@ class _OpenSSLReader(_DecodeLayer):
     def __init__(
         self, raw: BinaryIO, key: _Key, start: int, first: bytes, index: int
     ) -> None:
-        super().__init__(raw, start + len(first))
+        super().__init__(raw, start + len(first), index)
         self._key = key
         self._start = start
-        self._index = index
         self._decryptor = _decryptor(key)
         # The last decrypted block, held back until the end shows it is the last.
         self._held = self._decryptor.update(first)
@@ -1558,8 +1573,7 @@ class _Base64Reader(_DecodeLayer):
     """
 
     def __init__(self, raw: BinaryIO, index: int) -> None:
-        super().__init__(raw, 0)
-        self._index = index
+        super().__init__(raw, 0, index)
         self._carry = b""
         # The offset here, the offset in ``raw``, and ``_carry`` there.
         self._notes = [(0, 0, b"")]

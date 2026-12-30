@@ -1734,10 +1734,10 @@ def _truncated_deb(which: str) -> bytes:
 def test_a_deb_whose_tar_is_cut_short_is_truncated(which: str, tmp_path: Path) -> None:
     """The ar header says how long the tar is, so a deb on a file whose data.tar or
     control.tar ends early is truncated, from the listing and from extraction:
-    the seekable view is only taken when the file holds the tar's bytes, and
-    ``take()`` raises at the cut. Before, the view read short and the deb listed
-    and extracted the first members with no error (fails when
-    ``_view_of_taken`` ignores ``None`` from ``_view_fn``)."""
+    the seekable view ends with no error where the file does, so ``open_nested``
+    checks after the tar's members that it was whole. Without that, the deb listed
+    and extracted the first members with no error (fails without
+    ``_TakenView.check_whole``)."""
     raw = _truncated_deb(which)
     # A cut control.tar raises at open, where the deb reads its control file.
     with pytest.raises(TruncatedError), open_archive(io.BytesIO(raw)) as reader:
@@ -1746,6 +1746,97 @@ def test_a_deb_whose_tar_is_cut_short_is_truncated(which: str, tmp_path: Path) -
             raise report.error
     with pytest.raises(TruncatedError), open_archive(io.BytesIO(raw)) as reader:
         reader.extract_all(tmp_path)
+
+
+_CUT_WRAPS = ["stored", "gzip", "base64", "deb", "deb-gzip"]
+
+
+def _cut_nested(wrap: str, tar: bytes, part: float) -> tuple[bytes, bytes | None]:
+    """An archive that holds ``tar``, cut at ``part`` of its length, and the plain
+    (compressed) tar's bytes it holds, ``None`` where they are encoded once more."""
+    from tests.makeself_samples import with_payload
+
+    packed = tar if wrap in ("stored", "deb") else gzip.compress(tar, compresslevel=1)
+    if wrap == "stored":
+        whole = with_payload("nocomp-2.7.1.run", tar)
+    elif wrap == "gzip":
+        whole = _as_plain_makeself(packed)
+    elif wrap == "base64":
+        whole = _as_makeself(tar)
+    elif wrap == "deb":
+        whole = _as_deb(tar)
+    else:
+        whole = _as_deb_gz_of(packed)
+    cut = whole[: int(len(whole) * part)]
+    return cut, None if wrap == "base64" else cut[whole.index(packed) :]
+
+
+@requires("archivey_package_formats")
+@pytest.mark.parametrize("wrap", _CUT_WRAPS)
+@pytest.mark.parametrize("salvage", [False, True])
+@pytest.mark.parametrize("damaged", [False, True])
+def test_a_tar_in_a_cut_archive_gives_what_the_same_tar_cut_there_gives(
+    wrap: str, salvage: bool, damaged: bool
+) -> None:
+    """A makeself archive or a deb on a file that ends inside its tar: the tar's reader
+    reads the bytes there are with random access. It read them forward only, and
+    salvage then found nothing past the damage in a tar this small, since its search
+    met the cut while it read ahead."""
+    tar = _build(30, seed=3, max_size=60_000)
+    data = _zeroed(tar.data, tar.offsets[10], BLOCKSIZE) if damaged else tar.data
+    source, inner = _cut_nested(wrap, data, 0.9)
+    listing = _list(source, salvage=salvage)
+    names = [name for name in listing.names if not name.startswith("DEBIAN")]
+    assert isinstance(listing.error, CorruptionError)
+    if damaged:
+        assert len(names) == (26 if salvage else 10)
+    else:
+        assert len(names) == 27
+        assert isinstance(listing.error, TruncatedError)
+    if inner is not None:
+        plain = _list(inner, salvage=salvage)
+        assert names == plain.names
+        assert _flags(listing) == _flags(plain)
+
+
+@requires("archivey_package_formats")
+@pytest.mark.parametrize("wrap", _CUT_WRAPS)
+def test_a_big_read_in_a_cut_archive_gives_every_byte_before_the_cut(wrap: str) -> None:
+    """The last sized read before the cut returns what there is of it: a stream read
+    forward only raised there and dropped up to a whole read's bytes."""
+    content = random.Random(4).randbytes(3 << 20)
+    buf = io.BytesIO()
+    with tarfile.open(fileobj=buf, mode="w") as tar:
+        info = tarfile.TarInfo("big.bin")
+        info.size = len(content)
+        tar.addfile(info, io.BytesIO(content))
+    source, _ = _cut_nested(wrap, buf.getvalue(), 0.8)
+    got = b""
+    with open_archive(io.BytesIO(source)) as reader:
+        members = reader.members_report().members
+        (member,) = (m for m in members if m.name == "big.bin")
+        with reader.open(member) as stream, pytest.raises(TruncatedError):
+            while chunk := stream.read(1 << 20):
+                got += chunk
+    assert got == content[: len(got)]
+    assert len(got) > 0.78 * len(content)
+
+
+@requires("archivey_package_formats")
+@pytest.mark.parametrize("wrap", _CUT_WRAPS)
+def test_an_archive_cut_between_two_members_of_its_tar_is_truncated(wrap: str) -> None:
+    """Every cut raises, also one the tar's reader alone sees no error at: between two
+    members, or after the end-of-archive marker."""
+    tar = _build(6, seed=3, max_size=3000)
+    source, _ = _cut_nested(wrap, tar.data, 1)
+    ends = [len(source) - 1, len(source) - 1024]
+    if wrap in ("stored", "deb"):
+        start = source.index(tar.data)
+        ends += [start + offset for offset in tar.offsets[1:]]
+        ends.append(start + len(tar.data.rstrip(b"\0")) + 1536)
+    for end in ends:
+        with open_archive(io.BytesIO(source[:end])) as reader:
+            assert isinstance(reader.members_report().error, TruncatedError), end
 
 
 def _as_deb_gz(data_tar: bytes) -> bytes:
