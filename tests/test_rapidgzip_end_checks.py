@@ -20,6 +20,7 @@ accelerator ``ON`` (``AUTO`` engages only from 16 MiB) and compares with ``OFF``
 from __future__ import annotations
 
 import base64
+import bz2
 import functools
 import gzip
 import io
@@ -27,7 +28,7 @@ import random
 import zlib
 from collections.abc import Callable
 from pathlib import Path
-from typing import BinaryIO, cast
+from typing import Any, BinaryIO, cast
 
 import pytest
 
@@ -40,6 +41,7 @@ from archivey.exceptions import (
     TruncatedError,
 )
 from archivey.internal.config import AcceleratorMode, StreamConfig
+from archivey.internal.diagnostics_collector import DiagnosticCollector
 from archivey.internal.streams import codecs
 from archivey.internal.streams.archive_stream import ArchiveStreamImpl
 from archivey.internal.streams.codecs import (
@@ -910,6 +912,51 @@ def test_a_seek_to_the_end_lands_at_the_first_zlib_streams_end_under_a_ratio(
             assert s.seek(size - 50) == size - 50
             assert s.read() == _payload()[-50:]
             assert DiagnosticCode.ARCHIVE_TRAILING_DATA in s.diagnostics.counts
+
+
+@requires("rapidgzip")
+def test_after_a_takeover_only_the_standard_library_judges_trailing_bzip2_data(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The accelerator reported the trailing data, then the standard library took over:
+    its stream asks the policy, and the accelerator's wrapper does not ask as well."""
+    _require_the_accelerator_in_use()
+    check = codecs.bzip2_codec._Bzip2EmptyStreamCheck
+    takeover_type = codecs.stdlib_takeover._StdlibOnAcceleratorError
+    takeovers: list[codecs.stdlib_takeover._StdlibOnAcceleratorError] = []
+    init, report = takeover_type.__init__, check._report_trailing
+
+    def keep(
+        self: codecs.stdlib_takeover._StdlibOnAcceleratorError, *args: Any, **kw: Any
+    ) -> None:
+        takeovers.append(self)
+        init(self, *args, **kw)
+
+    asked: list[bool] = []
+
+    def spy(
+        self: codecs.bzip2_codec._Bzip2EmptyStreamCheck, *, again: bool = False
+    ) -> None:
+        asked.append(again)
+        report(self, again=again)
+
+    monkeypatch.setattr(takeover_type, "__init__", keep)
+    monkeypatch.setattr(check, "_report_trailing", spy)
+    collector = DiagnosticCollector()
+    config = StreamConfig(
+        seekable=True,
+        use_indexed_bzip2=_ON,
+        report_trailing_data=True,
+        collector=collector,
+    )
+    blob = bz2.compress(_payload()) + b"trailing junk"
+    with open_codec_stream(Codec.BZIP2, io.BytesIO(blob), config=config) as s:
+        assert s.read() == _payload()
+        assert s.seek(0) == 0
+        (takeover,) = takeovers
+        takeover.switch_to_stdlib(0)
+        assert s.read() == _payload()
+    assert asked == [False]
 
 
 def _seek_to_the_end(s: BinaryIO) -> None:

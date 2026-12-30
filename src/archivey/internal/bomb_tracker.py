@@ -621,6 +621,9 @@ class _RatioCheck:
         if not isinstance(e, Exception):
             self._after_interrupt(e)
         elif self._refused is not None and self._caller_at is None:
+            # Set already when ``read`` came here through ``_read_unread``: the nested
+            # ``read`` set it, and ``_read_unread`` moved it back over the kept bytes.
+            # This ``start`` is past them.
             self._caller_at = start
 
     def read(self, n: int = -1, /) -> bytes:

@@ -310,6 +310,8 @@ class _Bzip2EmptyStreamCheck(_EndCheckStream):
                 data += self._inner.read(size)
             elif (
                 self._rewound_to is not None
+                # After a takeover the standard library judges the end of each pass.
+                and self._takeover() is not None
                 and (not data or size < 0)
                 and before + len(data) > self._rewound_to
             ):
