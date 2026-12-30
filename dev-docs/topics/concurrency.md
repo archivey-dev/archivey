@@ -145,12 +145,14 @@ holds it for the next read, and a decoder gives up for good. Below that, a threa
 already holds the lock is still refused where it would wait for itself or move the
 handle under the read around it (`HandleLock`, `SharedSource`), because a logging
 handler or the caller's own file object can come back in too, and archivey does not see
-those start. A stream lets go of its state lock before
-it closes its inner stream, cleans up in the format's reader or gives its lease back,
-because each of these may take a handle lock or record a diagnostic. The lock on a
-shared handle is a leaf: nothing else is taken under it. The walk lock that orders a
-listing is the exception. It stays held while a password provider answers for that
-listing.
+those start. One read still meets that lower refusal: a function called inside a read
+of this reader that reads another reader, opened over a member stream of this one. The
+outer reader refuses it, below the inner reader's decoders. A stream lets go of its
+state lock before it closes its inner stream, cleans up in the format's reader or gives
+its lease back, because each of these may take a handle lock or record a diagnostic.
+The lock on a shared handle is a leaf: nothing else is taken under it. The walk lock
+that orders a listing is the exception. It stays held while a password provider answers
+for that listing.
 
 **What a format must do.** Archivey's own readers give each stream a view with a
 position of its own over one shared source. A library handle that seeks and then reads
