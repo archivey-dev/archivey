@@ -1320,7 +1320,8 @@ class KeptBlock:
                     break
             if len(self._data) < end or (end == self._size and not self._ended_well):
                 return None
-            return bytes(memoryview(self._data)[start:end])
+            # A ``memoryview`` that PyPy has not freed yet would refuse the next step.
+            return bytes(self._data[start:end])
 
     def _decode_more(self, end: int) -> bool:
         """Decode at least a step; whether there can be more. The decoder is dropped at
