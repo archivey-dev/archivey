@@ -146,13 +146,13 @@ provider answers for that listing.
 
 **What a format must do.** Archivey's own readers give each stream a view with a
 position of its own over one shared source. A library handle that seeks and then reads
-(TAR, ISO) is used under one lock per reader, for its closes too. A TAR opened without
-the flag has no lock, because only one call at a time gets past the live-stream gate. In
-the lock's place it holds a claim that raises `ArchiveyUsageError` when it is already
-taken (`OverlapTripwire`): a shortcut that forgot the gate then fails, where it would
-have returned another member's bytes. Opening a member keeps nothing on the reader that
-another open could overwrite. What a plugin's reader may assume is in
-[`docs/adding-a-format.md`](../../docs/adding-a-format.md).
+(TAR, ISO) is used under one lock per reader, for its closes too. A random-access TAR
+opened without the flag has no lock, because only one call at a time gets past the
+live-stream gate. In the lock's place it holds a claim that raises `ArchiveyUsageError`
+when it is already taken (`OverlapTripwire`): a shortcut that forgot the gate then
+fails, where it would have returned another member's bytes. Opening a member keeps
+nothing on the reader that another open could overwrite. What a plugin's reader may
+assume is in [`docs/adding-a-format.md`](../../docs/adding-a-format.md).
 
 ## 3. Decisions
 
