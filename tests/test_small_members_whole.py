@@ -1741,3 +1741,15 @@ def test_every_attribute_of_the_ordinary_stream_makes_it_ordinary() -> None:
             assert ordinary._on_close is None
             assert type(stream) is SmallMemberStream
             break
+
+
+@pytest.mark.parametrize("ordinary", [False, True])
+def test_seekable_after_the_close_answers(ordinary: bool) -> None:
+    with open_archive(io.BytesIO(_archive("zip")), seekable_members=True) as ar:
+        ar.members()
+        stream = ar.open("a.txt")
+        if ordinary:
+            stream.verify()
+            assert type(stream) is ArchiveStreamImpl
+        stream.close()
+        assert stream.seekable()
