@@ -2526,6 +2526,7 @@ class _Span:
 
     __slots__ = (
         "custom",
+        "declared_size",
         "decoded",
         "expected",
         "layer",
@@ -2539,20 +2540,20 @@ class _Span:
         layer: _Layer,
         offset: int,
         length: int,
-        expected: Mapping[HashAlgorithm, bytes] | None,
-        custom: CustomDigests | None,
-        decoded: _Decoded | None = None,
-        unlocked: PasswordConfirmVerdict | None = None,
+        declared_size: int | None,
     ) -> None:
         self.layer = layer
         self.offset = offset
         self.length = length
-        self.expected = expected
-        self.custom = custom
-        self.decoded = decoded
+        # The size the reader gave the member
+        # (``SequentialReaderAdapter._declared_size``).
+        self.declared_size = declared_size
+        self.expected: Mapping[HashAlgorithm, bytes] | None = None
+        self.custom: CustomDigests | None = None
+        self.decoded: _Decoded | None = None
         # The span's ``MemberSpan.unlocked``: how sure the password that unlocked
         # this member's data is, or ``None`` for data not encrypted.
-        self.unlocked = unlocked
+        self.unlocked: PasswordConfirmVerdict | None = None
 
 
 def _named(details: DiagnosticContext, name: str) -> DiagnosticContext:
@@ -4002,8 +4003,12 @@ class SequentialReaderAdapter(_PluginAdapter):
                     f"{name}.walk() yielded {quoted(member.name)} with size {member.size} "
                     f"and data_length {length}: a member's data is stored as it is"
                 )
-        # Taken before ``_name_member`` settles the listed size.
-        declared_size = self._declared_size(member)
+        forward = layer.forward
+        record = _Span(layer, forward.offset, length, self._declared_size(member))
+        # Set before ``_name_member`` puts the listed size over the reader's: it runs
+        # the caller's callback, and after an interrupt there the next walk may get this
+        # object again.
+        member._raw = record
         self._name_member(member, index)
         expected: dict[HashAlgorithm, bytes] | None = None
         custom: CustomDigests | None = None
@@ -4025,7 +4030,7 @@ class SequentialReaderAdapter(_PluginAdapter):
                 stream,
                 span.checked,
                 index,
-                declared_size,
+                record.declared_size,
                 member.name,
                 unlocked,
                 span.digests,
@@ -4035,14 +4040,13 @@ class SequentialReaderAdapter(_PluginAdapter):
             decoded.opens_again = (
                 isinstance(data, _NestedData) and data.nest is not None
             )
-        forward = layer.forward
         if unlocked is PasswordConfirmVerdict.CONFIRMED and member.is_encrypted:
             # The walk unlocked the member's data with a confirmed password.
             member._verified = max(member._verified, Verification.UNLOCKED)
-        record = _Span(
-            layer, forward.offset, length, expected, custom or None, decoded, unlocked
-        )
-        member._raw = record
+        record.expected = expected
+        record.custom = custom or None
+        record.decoded = decoded
+        record.unlocked = unlocked
         if (
             member.type is MemberType.SYMLINK
             and self._sequential.link_target_in_data
@@ -4498,15 +4502,12 @@ class SequentialReaderAdapter(_PluginAdapter):
         """The size the reader gave ``member``, which its decoded data is held to when
         the walk moves past it. Archivey lists some members with a size that does not
         describe that data (0 for a hard link, ``_settle_data_fields``), and a reader
-        may yield the same object in every walk: a member of this archive that was
-        listed before has the reader's size in its record."""
+        may yield the same object in every walk: one that a walk of this archive took
+        before has the reader's size in its record. It has no archive id yet when that
+        walk stopped before it was registered."""
         record = member._raw
-        if (
-            member._archive_id == self._archive_id
-            and isinstance(record, _Span)
-            and record.decoded is not None
-        ):
-            return record.decoded.size
+        if isinstance(record, _Span) and member._archive_id in (None, self._archive_id):
+            return record.declared_size
         return member.size
 
     def _matches_listing(self, span: MemberSpan, index: int) -> bool:

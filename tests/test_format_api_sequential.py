@@ -2714,7 +2714,7 @@ def _entry_with_data_handler(
             if not (same_objects and self._built):
                 self._built = [
                     ArchiveMember(type=MemberType.FILE, name="a.txt", size=5),
-                    ArchiveMember(name="entry", **fields),
+                    ArchiveMember(**{"name": "entry", **fields}),
                     ArchiveMember(type=MemberType.FILE, name="after.txt", size=4),
                 ]
             for member, payload in zip(self._built, (b"hello", data, b"more")):
@@ -2793,6 +2793,36 @@ def test_a_listing_walked_again_reads_past_decoded_data_with_the_same_objects() 
             for _ in range(2):
                 with pytest.raises(ResourceLimitError):
                     reader.members()
+
+
+def test_a_listing_interrupted_at_a_member_with_data_walks_again() -> None:
+    """The caller's callback is interrupted while the member is being listed, after it
+    got its listed size. The next listing gets the same object and reads past its data."""
+    handler = _entry_with_data_handler(
+        {
+            "name": "x//entry",
+            "type": MemberType.HARDLINK,
+            "link_target": "a.txt",
+            "size": 5,
+        },
+        b"hello",
+        same_objects=True,
+    )
+    interrupts = [KeyboardInterrupt()]
+
+    def on_diagnostic(diagnostic: Diagnostic) -> None:
+        if diagnostic.code is DiagnosticCode.MEMBER_NAME_NORMALIZED and interrupts:
+            raise interrupts.pop()
+
+    with registration_scope():
+        register_format(handler)
+        source = io.BytesIO(build_toys([]))
+        with open_archive(source, format=TOYS, on_diagnostic=on_diagnostic) as reader:
+            with pytest.raises(KeyboardInterrupt):
+                reader.members()
+            listed = [(m.name, m.size) for m in reader.members()]
+            assert reader.read("after.txt") == b"more"
+    assert listed == [("a.txt", 5), ("x/entry", 0), ("after.txt", 4)]
 
 
 @pytest.mark.parametrize("streaming", [False, True], ids=["random", "streaming"])
