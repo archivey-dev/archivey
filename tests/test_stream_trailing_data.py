@@ -312,7 +312,13 @@ def test_rereading_after_a_seek_reports_once(tmp_path: Path, suffix: str) -> Non
 @pytest.mark.parametrize(
     "size", [12_000, 3_000_000], ids=["one-buffer", "many-buffers"]
 )
-@pytest.mark.parametrize("mode", [AcceleratorMode.OFF, AcceleratorMode.ON])
+@pytest.mark.parametrize(
+    "mode",
+    [
+        AcceleratorMode.OFF,
+        pytest.param(AcceleratorMode.ON, marks=requires("rapidgzip")),
+    ],
+)
 @pytest.mark.parametrize("suffix", _params())
 def test_a_strict_policy_stops_every_pass_and_not_only_the_first(
     suffix: str, mode: AcceleratorMode, size: int
