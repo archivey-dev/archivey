@@ -20,12 +20,18 @@ from __future__ import annotations
 
 import os
 import sys
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
 
 from archivey import ArchiveyConfig, ExtractionPolicy, MemberType, open_archive
 from archivey.config import RarOptions
+from archivey.internal.backends.rar.headers import (
+    locale_mapped_escapes,
+    restore_locale_mapped,
+)
+from archivey.internal.backends.rar.parser import parse_rar_archive
 from tests.conftest import requires_binary
 from tests.test_audit_rar_iso_dir import (
     _fixture,
@@ -223,3 +229,20 @@ def test_only_marked_high_bytes_are_restored(
     with open_archive(path) as archive:
         first = archive.members()[0]
     assert (first.name, first.raw_name) == (shown, stored.encode())
+
+
+@pytest.mark.parametrize(
+    ("stored", "escaped"),
+    [
+        # The surrogate is a UTF-16 unit of the name, as WinRAR stores for an NTFS name.
+        ("\ufffe\ue0c3\ue0a9\udce9", False),
+        ("\ufffe\ue0e9", True),
+        ("\ufffe\ue0e9x\udce9", True),
+    ],
+)
+def test_only_a_restored_byte_counts_as_an_escape(stored: str, escaped: bool) -> None:
+    with _fixture("c_locale_names__rar4.rar").open("rb") as f:
+        info = parse_rar_archive(f).members[0]
+    name = restore_locale_mapped(stored)
+    info = replace(info, rar3_unicode_name=stored, filename=name)
+    assert locale_mapped_escapes(info) is escaped

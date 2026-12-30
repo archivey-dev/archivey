@@ -793,8 +793,10 @@ def restore_locale_mapped(text: str) -> str:
     stores ``\u00e9`` as ``U+FFFE U+E0C3 U+E0A9``. ``unrar`` undoes the mapping when it
     writes a file (``WideToCharMap``), and so does this, by the same two rules: only
     text that holds the mark is touched, and only U+E080 to U+E0FF go back to bytes, so
-    a mapping cannot hide a ``/`` or a control character. A byte that is not UTF-8 stays
-    as a lone surrogate, as an undecodable byte of any name does.
+    ASCII stays mapped. The result still needs the name checks of extraction, as any
+    name does: it can hold a C1 control character, or a ``..`` that the mark split. A
+    byte that is not UTF-8 stays as a lone surrogate, as an undecodable byte of any name
+    does.
     """
     if _LOCALE_MAP_MARK not in text:
         return text
@@ -803,14 +805,21 @@ def restore_locale_mapped(text: str) -> str:
 
 def locale_mapped_escapes(info: RarMemberInfo) -> bool:
     """Whether ``info``'s name was mapped (:func:`restore_locale_mapped`) from bytes that
-    are not UTF-8, so that it holds a surrogate escape."""
+    are not UTF-8, so that it holds a surrogate escape. A RAR 1.5-4 name is UTF-16 and
+    can store lone surrogates of its own, which are not escapes."""
     stored = info.rar3_unicode_name
     if stored is None:
         mark = _LOCALE_MAP_MARK.encode()
-        mapped = info.orig_filename is not None and mark in info.orig_filename
-    else:
-        mapped = _LOCALE_MAP_MARK in stored
-    return mapped and any("\udc80" <= c <= "\udcff" for c in info.filename)
+        if info.orig_filename is None or mark not in info.orig_filename:
+            return False
+        return _count_escapes(info.filename) > 0
+    if _LOCALE_MAP_MARK not in stored:
+        return False
+    return _count_escapes(info.filename) > _count_escapes(stored)
+
+
+def _count_escapes(text: str) -> int:
+    return sum("\udc80" <= c <= "\udcff" for c in text)
 
 
 def _mapped_run_text(run: re.Match[str]) -> str:

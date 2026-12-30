@@ -1154,8 +1154,9 @@ no code page to recover in RAR5. That mapping is common: `rar` in a cron job or 
 container runs under the C locale, so every byte above 0x7F of a UTF-8 name is mapped.
 `restore_locale_mapped` undoes it by the rules of `unrar`'s `WideToCharMap` (measured
 with `rar` 6.23 and 7.00: `unrar x` under a UTF-8 locale writes the real names, while
-its listing prints the mapped ones). U+E000 to U+E07F stay, so no `/` or control
-character can hide in a mapping. Evidence:
+its listing prints the mapped ones). U+E000 to U+E07F stay, so ASCII never comes out of
+a mapping. A C1 control character can, and dropping the mark can leave a `..`, so the
+restored name goes through the same checks at extraction as any other. Evidence:
 [`investigations/name-encoding-mismatch-writers.md`](../investigations/name-encoding-mismatch-writers.md).
 Such names used to decode with `replace`, so `a\xffq.txt` and `a\xfeq.txt` both listed
 as `a\ufffdq.txt` and the second superseded the first. `unrar` 7.00 reads both as `a`
