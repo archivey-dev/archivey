@@ -336,9 +336,10 @@ the entries for `member_count`. Every member open comes after that walk has ende
 streaming pass over a seekable source walks the whole directory before its first
 member's data, so it reads the directory once and then moves forward only. Only
 `info.member_count` read before the listing runs an index pass over the directory
-instead. The first listing then takes what that pass read, unless the directory was
-damaged, stopped at a limit, or has more than 32,768 entries, when it is read again.
-Both walks charge `ListingLimits.max_members` in every mode, because each keeps
+instead. The first listing then takes what that pass read. It reads the directory again
+when the directory was damaged, stopped at a limit, or is large (over 32,768 entries, or
+4 MiB of names, extra fields and comments), and always in salvage mode. Both walks
+charge `ListingLimits.max_members` in every mode, because each keeps
 an offset per entry; an end record that declares more entries than the limit, in a
 directory large enough to hold them (46 bytes each), is refused at open. A count the
 directory cannot hold is a wrong field: the walk charges the entries really there, and

@@ -1045,10 +1045,13 @@ def _plain_member(
 #: A 32-bit size or offset field that says "see the ZIP64 extra field".
 _ZIP64_SENTINEL = 0xFFFF_FFFF
 
-#: The most directory records that ``reader.info``, which counts them, keeps for the
-#: listing after it (``_DirectoryRead``). A larger directory is read twice instead: a
-#: caller that only asks for the count should not hold more than about 25 MB for it.
+#: The most directory records, and the most bytes of text in them (names, extra fields
+#: and comments), that ``reader.info``, which counts them, keeps for the listing after
+#: it (``_DirectoryRead``). A larger directory is read twice instead: a caller that only
+#: asks for the count should not hold more than about 40 MB for it. A record takes up to
+#: about 1 KB besides its text, and a plain one holds its name twice.
 _MAX_KEPT_RECORDS = 1 << 15
+_MAX_KEPT_TEXT = 4 << 20
 
 
 class _DirectoryRead(NamedTuple):
@@ -1887,7 +1890,8 @@ class ZipReader(BaseArchiveReader):
         refuse. That is ``"max_members"`` at the first record past it, or the text held
         once it is over ``max_metadata_bytes``.
 
-        With ``max_kept``, a directory of more records leaves only their offsets."""
+        With ``max_kept``, a directory of more records, or of more text than
+        ``_MAX_KEPT_TEXT``, leaves only their offsets."""
         walk, records, offsets = read
         limits = self._config.listing_limits
         max_members = limits.max_members
@@ -1907,15 +1911,14 @@ class ZipReader(BaseArchiveReader):
             else:
                 offset = record.header_offset
                 text = len(record.name) + len(record.extra) + len(record.comment)
-            if max_meta is not None:
-                held += text
-                if held > max_meta:
-                    return held
+            held += text
+            if max_meta is not None and held > max_meta:
+                return held
             # ``_bound_offset`` only for an offset out of its range (rare).
             offsets.append(
                 offset if 0 <= offset <= MAX_DATA_OFFSET else _bound_offset(offset)
             )
-            if max_kept is not None and index >= max_kept:
+            if max_kept is not None and (index >= max_kept or held > _MAX_KEPT_TEXT):
                 records.clear()
                 # The records after it are read for their offsets alone.
                 walk.plain = None

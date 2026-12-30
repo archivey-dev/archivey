@@ -396,12 +396,14 @@ def test_a_listing_after_the_count_is_the_same(what: str) -> None:
         assert seen[0] == seen[1]
 
 
+@pytest.mark.parametrize("cap", ["_MAX_KEPT_RECORDS", "_MAX_KEPT_TEXT"])
 @pytest.mark.parametrize("kept", [True, False])
 def test_the_directory_is_read_once_unless_it_is_large(
-    kept: bool, monkeypatch: pytest.MonkeyPatch
+    cap: str, kept: bool, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     data = _archive(*[(f"f{i}", _set()) for i in range(20)])
-    monkeypatch.setattr(zip_reader, "_MAX_KEPT_RECORDS", 20 if kept else 19)
+    size = 20 if cap == "_MAX_KEPT_RECORDS" else 10 * 2 + 10 * 3
+    monkeypatch.setattr(zip_reader, cap, size if kept else size - 1)
     walks = _walks(monkeypatch)
     with open_archive(io.BytesIO(data)) as ar:
         assert ar.info.member_count == 20
