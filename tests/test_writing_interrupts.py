@@ -182,8 +182,9 @@ def _tarfile_refuses(data: bytes) -> bool:
 
 
 def _tar_refuses(data: bytes) -> bool:
-    command = ["tar", "-tf", "-"]
-    done = subprocess.run(command, input=data, capture_output=True, check=False)
+    done = subprocess.run(
+        ["tar", "-tf", "-"], input=data, capture_output=True, check=False
+    )
     return done.returncode != 0
 
 
