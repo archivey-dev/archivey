@@ -2495,10 +2495,16 @@ class TarWalker:
             return run
         offset = self._pos
         size = 0
+        limit = 0
+        if region is not None:
+            # A file may have grown since the open: end where the stream's reads do.
+            limit = region.length
+            if self._end is not None:
+                limit = min(limit, self._end)
         try:
             while len(run) < count:
                 if region is not None:
-                    if offset + BLOCKSIZE > region.length:
+                    if offset + BLOCKSIZE > limit:
                         break
                     block = os.pread(region.fd, BLOCKSIZE, region.start + offset)
                     member = build(block, offset)
