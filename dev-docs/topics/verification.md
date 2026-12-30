@@ -498,6 +498,12 @@ Only the rulings that shape behavior. Naming and wording are not listed.
   ignores that code. `damage` covers the whole reader, not only this call, so an earlier
   read of a member cannot hide what it found. `members_report().ok` still says only that
   the listing reached the end. `archivey test` follows the same rule.
+- **`archivey test` calls `verify_all()` only for checks that no member's read reaches**
+  (agent). It has its own loop over `stream_members()`, for progress and a line per
+  member. After a clean read, a member is below `verifiable` only when such a check
+  covers it (a DMG partition's CRC-32s, `ReaderContext.register_spanning_pass`), so only
+  then does the verb call it. It reads those members a second time. A forward-only
+  reader cannot, so there the check does not run.
 - **`verify()` leaves a seekable stream exactly as it was and consumes one that cannot
   seek, whatever the level** (davi, 2026-11-01, project thread "Plan the 0.3.0
   release"). It does whatever reading the target needs, a re-read from 0 included.
@@ -518,10 +524,6 @@ Only the rulings that shape behavior. Naming and wording are not listed.
 
 ## 7. Open questions
 
-- **The CLI `test` verb does not call `verify_all()`.** It has its own loop over
-  `stream_members()` (`cli/test_cmd.py`), counts `ENCRYPTED_MEMBER_UNVERIFIED` and
-  `DIGEST_UNVERIFIABLE` as "not verified", and does not read levels. The redesign said
-  the verb *can* call `verify_all()`. Nothing is decided.
 - **Codec checks across seeks.** A codec's own checksum and "reached the end" without a
   verifier are dropped by any seek other than to 0 or to the current position. Keeping
   them across a seek that decodes through would raise more members. It under-reports

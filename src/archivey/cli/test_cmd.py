@@ -2,7 +2,8 @@
 
 ``main`` calls :func:`run_test`. It reads every selected member's data in one pass,
 which checks each stored digest as the bytes go by, then verifies the symlinks whose
-stored target the pass could not read (:func:`_link_needs_verification`). The summary
+stored target the pass could not read (:func:`_link_needs_verification`), and runs the
+checks that no member's read reaches (:func:`_run_unread_checks`). The summary
 counts members that passed, failed, were not tested, and were read without a digest
 to check them against, and the signs of damage that failed no check, such as a TAR's
 missing end marker; any but the first makes the exit code 1.
@@ -203,8 +204,14 @@ def run_test(
             verbose=verbose,
             err=err,
         )
-        failed = result.failed + links_failed
-        ok = result.ok + len(unverified) - links_failed
+        # Taken before the checks below read members again, which would count what those
+        # reads report twice.
+        diagnostics = reader.diagnostics
+        checks_failed = 0
+        if not result.ended_early:
+            checks_failed = _run_unread_checks(reader, result, record=record, err=err)
+        failed = result.failed + links_failed + checks_failed
+        ok = len(result.passed) + len(unverified) - links_failed - checks_failed
 
         # Without a complete index, the pass that just ran offered every member to the
         # patterns. Only the generator raising ends that pass early and leaves later
@@ -217,11 +224,10 @@ def run_test(
         ):
             return EXIT_FAIL
 
-        # Read before the reader closes; each such diagnostic was already logged with
-        # its reason, so the summary only counts them. ``counts`` includes the codes the
+        # Each such diagnostic was already logged with its reason, so the summary only
+        # counts them. ``counts`` includes the codes the
         # policy ignores, which are left out here as ``VerifyReport.ok`` leaves them
         # out.
-        diagnostics = reader.diagnostics
         ignored = (config or ArchiveyConfig()).diagnostic_policy.ignore
         counts = {
             code: count
@@ -272,7 +278,8 @@ def run_test(
 class _PassResult:
     """What the pass over the members' data found."""
 
-    ok: int = 0
+    # The members that read to their end without an error.
+    passed: list[ArchiveMember] = field(default_factory=list)
     failed: int = 0
     # Directories holding data archivey cannot decode: skipped, not failed.
     untested_dirs: int = 0
@@ -420,9 +427,52 @@ def _test_member(
     # Counted after the member's last progress event and its -v line, the writes in
     # the ``try``: an OSError from either fails the member, and a member is counted
     # only once, OK or failed.
-    result.ok += 1
+    result.passed.append(member)
     record(member, "ok", None)
     return None
+
+
+def _run_unread_checks(
+    reader: ForwardArchiveReader,
+    result: _PassResult,
+    *,
+    record: _Record,
+    err: TextIO,
+) -> int:
+    """Run the checks that no member's read reaches, such as a DMG partition's
+    checksum; return how many members that passed fail one.
+
+    Only ``verify_all()`` runs them. A member that one covers is still below its
+    ``verifiable`` level after a clean read, and no other is, so for any other archive
+    nothing is read again. One failed check can cover every member: it gets one ``FAIL``
+    line, and each member another record.
+    """
+    unproven = {id(m) for m in result.passed if m.verified < m.verifiable}
+    if not unproven:
+        return 0
+    try:
+        failures = reader.verify_all().failures
+    except ArchiveyUsageError:
+        # A forward-only reader has had its one pass.
+        return 0
+    except BrokenPipeError:
+        raise
+    except fault_types() as exc:
+        # The checks did not finish, so nothing proves these members.
+        failures = tuple((m, exc) for m in result.passed if id(m) in unproven)
+    covered: dict[int, tuple[BaseException, int]] = {}
+    failed = 0
+    for member, exc in failures:
+        if id(member) not in unproven:
+            continue
+        failed += 1
+        record(member, "failed", error_record(exc))
+        _, count = covered.get(id(exc), (exc, 0))
+        covered[id(exc)] = (exc, count + 1)
+    for exc, count in covered.values():
+        members = "1 member" if count == 1 else f"{count} members"
+        print(f"FAIL {members}: {format_error_detail(exc)}", file=err)
+    return failed
 
 
 def _verify_links(

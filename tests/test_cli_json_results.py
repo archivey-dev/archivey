@@ -228,6 +228,58 @@ def test_test_json_names_the_damaged_member(two_tops: Path) -> None:
     assert (summary["ok"], summary["passed"], summary["failed"]) == (False, 1, 1)
 
 
+@pytest.fixture
+def dmg(tmp_path: Path) -> Path:
+    """One bit differs in the partition's free space: every file still reads, and the
+    checksum of the partition does not match."""
+    pytest.importorskip("archivey_dmg")
+    fixture = Path(__file__).parent / "fixtures/external/dmg_hdiutil/hfs-UDRO.dmg"
+    data = bytearray(fixture.read_bytes())
+    data[357532] ^= 0x01
+    path = tmp_path / "flipped.dmg"
+    path.write_bytes(data)
+    return path
+
+
+def test_test_fails_a_dmg_whose_partition_checksum_fails(dmg: Path) -> None:
+    code, members, summary = _run("test", "--json", str(dmg))
+    assert code == EXIT_FAIL
+    members = [m for m in members if m["status"] != "no_data"]
+    assert [m["status"] for m in members] == ["ok"] * 5 + ["failed"] * 5
+    assert [m["name"] for m in members[:5]] == [m["name"] for m in members[5:]]
+    assert all("CRC-32" in m["error"]["message"] for m in members[5:])
+    assert summary is not None
+    assert (summary["passed"], summary["failed"], summary["ok"]) == (0, 5, False)
+
+    err = io.StringIO()
+    assert main(["test", str(dmg)], out=io.StringIO(), err=err) == EXIT_FAIL
+    # One failed check, so one line.
+    (line,) = (li for li in err.getvalue().splitlines() if li.startswith("FAIL"))
+    assert line.startswith("FAIL 5 members: ")
+    assert "0 OK, 5 failed" in err.getvalue()
+
+
+def test_test_counts_only_the_selected_members_of_a_damaged_dmg(dmg: Path) -> None:
+    code, members, summary = _run("test", "--json", str(dmg), "hello.txt")
+    assert code == EXIT_FAIL
+    assert [(m["name"], m["status"]) for m in members] == [
+        ("hello.txt", "ok"),
+        ("hello.txt", "failed"),
+    ]
+    assert summary is not None
+    assert (summary["passed"], summary["failed"]) == (0, 1)
+
+
+def test_test_passes_an_intact_dmg() -> None:
+    pytest.importorskip("archivey_dmg")
+    fixture = Path(__file__).parent / "fixtures/external/dmg_hdiutil/hfs-UDRO.dmg"
+    code, members, summary = _run("test", "--json", str(fixture))
+    assert code == EXIT_OK
+    assert {m["status"] for m in members} == {"ok", "no_data"}
+    assert summary is not None
+    assert (summary["passed"], summary["failed"], summary["ok"]) == (5, 0, True)
+
+
 def test_test_json_of_a_tar_cut_between_members(tmp_path: Path) -> None:
     # No member is to blame, so only the summary can say it.
     path = tmp_path / "cut.tar"
