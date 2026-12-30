@@ -42,6 +42,7 @@ from archivey.internal.streams.streamtools import DelegatingStream
 from archivey.internal.streams.streamtools.binaryio import (
     ask_cheap_size,
     decode_to,
+    dropping_reads,
     hold_output,
     read_blocking,
     read_held_to_end,
@@ -789,7 +790,8 @@ class _RatioCheck:
         self._refused = None
         self._caller_at = None
         try:
-            position = self._seek_steps(offset, whence)
+            with dropping_reads():
+                position = self._seek_steps(offset, whence)
         except BaseException as e:
             if isinstance(e, ResourceLimitError):
                 self._refused = KeptError.of(e)

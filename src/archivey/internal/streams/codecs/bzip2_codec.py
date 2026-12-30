@@ -15,6 +15,7 @@ from archivey.config import INDEXED_BZIP2_AUTO_MIN_COMPRESSED_SIZE, ProcessIsola
 from archivey.exceptions import (
     ArchiveyError,
     CorruptionError,
+    DiagnosticRaisedError,
     PackageNotInstalledError,
     TruncatedError,
     exception_detail,
@@ -84,6 +85,7 @@ from archivey.internal.streams.decompressor_stream import (
     report_trailing_data,
     truncated_message,
 )
+from archivey.internal.streams.streamtools.binaryio import reads_dropped
 from archivey.internal.streams.streamtools.slice import file_region
 from archivey.types import (
     ArchiveFormat,
@@ -291,20 +293,34 @@ class _Bzip2EmptyStreamCheck(_EndCheckStream):
         takeover = self._takeover()
         before = takeover.position if takeover is not None else 0
         data = self._inner.read(size)
-        if takeover is not None:
-            try:
-                data = self._stop_at_layout_gap(takeover, before, data, size)
-            except ArchiveyError:
-                raise  # a verdict
-            except BaseException:
-                # No verdict (the source, memory, Ctrl-C): the bytes this read took
-                # are not returned, so the decoder goes back to where it was, and a
-                # retry reads them again (a sized read has no seek back above).
+        try:
+            return self._after_read(takeover, before, data, size)
+        except BaseException as exc:
+            # The bytes this read took are not returned. After a verdict on the data
+            # they stay lost. Otherwise (the source, memory, Ctrl-C, and the strict
+            # policy, which stops one read) the decoder goes back to where it was, and
+            # a retry reads them again.
+            if takeover is not None and (
+                isinstance(exc, DiagnosticRaisedError)
+                or not isinstance(exc, ArchiveyError)
+            ):
                 try:
                     takeover.seek(before)
                 except Exception:  # noqa: BLE001, S110 - the read's error is raised
                     pass
-                raise
+            raise
+
+    def _after_read(
+        self,
+        takeover: _StdlibOnAcceleratorError | None,
+        before: int,
+        data: bytes,
+        size: int,
+    ) -> bytes:
+        """What a read of ``size`` returns, once the checks that ``data``, read from
+        output position ``before``, calls for have run."""
+        if takeover is not None:
+            data = self._stop_at_layout_gap(takeover, before, data, size)
         if not self._armed:
             if self._end_unchecked and (not data or size < 0) and self._check_end():
                 data += self._inner.read(size)
@@ -314,6 +330,7 @@ class _Bzip2EmptyStreamCheck(_EndCheckStream):
                 and self._takeover() is not None
                 and (not data or size < 0)
                 and before + len(data) > self._rewound_to
+                and not reads_dropped()
             ):
                 self._report_trailing(again=True)
             return data

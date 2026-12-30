@@ -19,7 +19,9 @@ import operator
 import os
 import stat
 import sys
-from collections.abc import Callable
+from collections.abc import Callable, Generator
+from contextlib import contextmanager
+from contextvars import ContextVar
 from pathlib import Path
 from typing import (
     TYPE_CHECKING,
@@ -194,6 +196,26 @@ def decode_to(stream: BinaryIO, target: int) -> int:
         return target + 1
     # The data ends at or before ``target``, so this decodes nothing more.
     return stream.seek(0, io.SEEK_END)
+
+
+_READS_DROPPED: ContextVar[bool] = ContextVar("archivey_reads_dropped", default=False)
+
+
+@contextmanager
+def dropping_reads() -> Generator[None]:
+    """For a layer that serves a seek with reads of the stream below: the caller gets
+    none of the bytes read in this block (:func:`reads_dropped`)."""
+    token = _READS_DROPPED.set(True)
+    try:
+        yield
+    finally:
+        _READS_DROPPED.reset(token)
+
+
+def reads_dropped() -> bool:
+    """Whether a read made now belongs to a seek (:func:`dropping_reads`). What a
+    decoder judges on each read to the end is not judged on such a read."""
+    return _READS_DROPPED.get()
 
 
 def is_closed_file_error(exc: BaseException) -> bool:

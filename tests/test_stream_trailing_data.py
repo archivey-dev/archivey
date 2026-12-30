@@ -347,6 +347,54 @@ def test_a_strict_policy_stops_every_pass_and_not_only_the_first(
         assert s.diagnostics.counts[code] == 1
 
 
+@pytest.mark.parametrize("max_ratio", [1000, None], ids=["ratio", "no-ratio"])
+@pytest.mark.parametrize("size", [12_000, 3_000_000])
+@pytest.mark.parametrize(
+    "mode",
+    [
+        AcceleratorMode.OFF,
+        pytest.param(AcceleratorMode.ON, marks=requires("rapidgzip")),
+    ],
+)
+@pytest.mark.parametrize("suffix", _params())
+def test_a_strict_policy_stops_reads_and_not_seeks(
+    suffix: str, mode: AcceleratorMode, size: int, max_ratio: int | None
+) -> None:
+    """A seek succeeds although it may decode to the end, and leaves the next read to
+    the end to the policy. That read gives nothing, and the same read again gives all."""
+    _name, compress, _marks = _CODECS[suffix]
+    data = random.Random(91).randbytes(size)
+    config = dataclasses.replace(
+        _accelerator_config(mode, DiagnosticPolicy.STRICT),
+        decoder_limits=DecoderLimits(max_ratio=max_ratio),
+    )
+    with open_stream(
+        io.BytesIO(compress(data) + _JUNK),
+        format=_format(suffix),
+        config=config,
+        seekable=True,
+    ) as s:
+
+        def stopped_once() -> None:
+            start = s.tell()
+            with pytest.raises(DiagnosticRaisedError):
+                s.read()
+            assert s.tell() == start
+            assert s.read() == data[start:]
+
+        stopped_once()
+        for start in (0, size // 2, size - 10, size - 1):
+            for target, whence in [(0, 2), (-1, 2), (size - 1, 0), (size, 0)]:
+                assert s.seek(0) == 0
+                assert (
+                    s.seek(target, whence)
+                    == s.tell()
+                    == size + (target if whence else target - size)
+                )
+            assert s.seek(start) == start
+            stopped_once()
+
+
 @pytest.mark.parametrize(
     ("suffix", "compress"),
     [

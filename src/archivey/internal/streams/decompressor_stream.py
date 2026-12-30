@@ -91,6 +91,7 @@ from archivey.internal.streams.streamtools import (
     ensure_bufferedio,
     resolve_seek,
 )
+from archivey.internal.streams.streamtools.binaryio import reads_dropped
 from archivey.internal.streams.verification import (
     VerificationProofs,
     ask_verification_proofs,
@@ -2546,8 +2547,9 @@ class DecompressorStream(ReadOnlyIOStream):
 
     def _judge_trailing_again(self) -> None:
         """Ask the policy again about the reported trailing data, once per seek: a read
-        that repeats one the policy stopped gets the data, as after the first report."""
-        if self._trailing_due and self._trailing_at is not None:
+        that repeats one the policy stopped gets the data, as after the first report. A
+        read that belongs to a seek is not asked about."""
+        if self._trailing_due and self._trailing_at is not None and not reads_dropped():
             self._trailing_due = False
             report_trailing_data(
                 self._diagnostics_collector,
