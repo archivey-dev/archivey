@@ -19,6 +19,7 @@ import warnings
 import zipfile
 from collections.abc import Callable, Iterator
 from pathlib import Path
+from typing import BinaryIO
 
 import pytest
 
@@ -835,3 +836,106 @@ def test_a_pass_leaves_no_superseded_target_on_a_link_that_resolves_to_none(
         with pytest.raises(LinkTargetNotFoundError):
             reader.read(name)
         assert reader.get(name).link_target_member is None  # type: ignore[union-attr]
+
+
+# -- a callback inside a read of a member stream ---------------------------------------
+
+_FILES = {f"f{i}": random.Random(i).randbytes(200_000 + i) for i in range(2)}
+_FILES["small"] = b"s" * 100
+
+
+def _tar_or_zip(kind: str) -> bytes:
+    out = io.BytesIO()
+    if kind == "zip":
+        with zipfile.ZipFile(out, "w") as zf:
+            for name, data in _FILES.items():
+                zf.writestr(name, data)
+    else:
+        with tarfile.open(fileobj=out, mode="w") as tar:
+            for name, data in _FILES.items():
+                info = tarfile.TarInfo(name)
+                info.size = len(data)
+                tar.addfile(info, io.BytesIO(data))
+    return out.getvalue()
+
+
+def _call_inside_a_stream_read(
+    kind: str, call: Callable[[ArchiveReader, BinaryIO], object]
+) -> object:
+    """What ``call`` gave or raised, run by the first ``on_source_read`` inside a read of
+    ``f1``, with the reader and an open stream of ``f0``. The read
+    runs on a daemon thread, so that a deadlock fails the test."""
+    armed = False
+    inner: list[object] = []
+    outer: list[object] = []
+
+    def on_source_read(progress: object) -> None:
+        nonlocal armed
+        if armed:
+            armed = False
+            try:
+                inner.append(call(reader, other))
+            except Exception as exc:  # noqa: BLE001 - the caller checks it
+                inner.append(exc)
+
+    with open_archive(
+        io.BytesIO(_tar_or_zip(kind)),
+        concurrent_operations=True,
+        on_source_read=on_source_read,
+        source_read_step=1,
+    ) as reader:
+        stream, other = reader.open("f1"), reader.open("f0")
+
+        def read() -> None:
+            nonlocal armed
+            armed = True
+            outer.append(stream.read())
+
+        thread = threading.Thread(target=read, daemon=True)
+        thread.start()
+        thread.join(20)
+        assert not thread.is_alive(), "the read waits for its own lock"
+        assert outer == [_FILES["f1"]]  # The callback's call changed nothing in it,
+        rest = other.read()  # nor in the other stream.
+        assert _FILES["f0"].endswith(rest)
+        assert len(rest) >= len(_FILES["f0"]) - 10
+    return inner[0]
+
+
+@pytest.mark.parametrize("kind", ["tar", "zip"])
+@pytest.mark.parametrize(
+    "call",
+    [
+        lambda reader, _: reader.read("small"),
+        lambda reader, _: reader.read("f0"),
+        lambda reader, _: reader.open("small"),
+        lambda reader, _: reader.open_nested("small"),
+        lambda reader, _: next(iter(reader.stream_members())),
+        lambda reader, _: reader.verify_all(),
+    ],
+    ids=["read-small", "read", "open", "open_nested", "stream_members", "verify_all"],
+)
+def test_a_callback_inside_a_stream_read_cannot_read_the_archive(
+    kind: str, call: Callable[[ArchiveReader, BinaryIO], object]
+) -> None:
+    result = _call_inside_a_stream_read(kind, call)
+    assert isinstance(result, ArchiveyUsageError), result
+
+
+@pytest.mark.parametrize("kind", ["tar", "zip"])
+def test_a_callback_inside_a_stream_read_can_look_members_up(kind: str) -> None:
+    def look_up(reader: ArchiveReader, _: BinaryIO) -> object:
+        member = reader.get("small")
+        return member is not None and [m.name for m in reader.members()]
+
+    assert _call_inside_a_stream_read(kind, look_up) == list(_FILES)
+
+
+def test_a_callback_inside_a_stream_read_that_reads_another_stream() -> None:
+    def read_other(_: ArchiveReader, other: BinaryIO) -> object:
+        return other.read(10)
+
+    # Streams of a TAR share one handle, which the read around the callback holds.
+    refused = _call_inside_a_stream_read("tar", read_other)
+    assert isinstance(refused, ArchiveyUsageError), refused
+    assert _call_inside_a_stream_read("zip", read_other) == _FILES["f0"][:10]

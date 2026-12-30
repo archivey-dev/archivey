@@ -66,7 +66,7 @@ import sys
 import threading
 import weakref
 from dataclasses import dataclass, field
-from typing import TYPE_CHECKING, ParamSpec, TypeVar
+from typing import TYPE_CHECKING, NoReturn, ParamSpec, TypeVar
 
 from archivey.exceptions import ArchiveyUsageError
 from archivey.internal.callback_scope import callback_depth, has_mark, set_mark
@@ -132,6 +132,16 @@ def closed_reader_error(op: str) -> ArchiveyUsageError:
     )
     set_mark(exc, _CLOSED_MARK)
     return exc
+
+
+def refuse_reentered_read() -> NoReturn:
+    """For the lock on a reader's shared handle, when a thread that holds it waits for
+    it again."""
+    raise ArchiveyUsageError(
+        "Cannot read from this archive inside another read of it, on this same thread "
+        "(e.g. from an on_source_read callback): both reads need the same open file. "
+        "Callbacks must not read the archive that triggered them."
+    )
 
 
 def closed_stream_error() -> ValueError:
@@ -704,6 +714,8 @@ class ReaderState:
         with self._lock:
             self._require_admissible_locked(name)
             self._reject_same_thread_reentry_locked(f"call {name!r}")
+            if name == "open":
+                self._reject_open_inside_stream_call()
             if self._root is not None:
                 raise _overlap_refused(
                     f"Cannot call {name!r}: another reader operation "
@@ -789,7 +801,8 @@ class ReaderState:
         Every member-stream call enters the stream's diagnostic scope on its thread,
         and the reader marks its streams' scopes with this state (``owner``), so the
         answer is a walk of the thread's scope stack, usually zero to three entries.
-        Asked on a close, a resume or an ``info``, never per read.
+        Asked when a call of the reader starts, on a close and on a resume, never per
+        read of a stream.
         """
         stack = self.scopes.stack if self.scopes is not None else None
         if not stack:
@@ -1458,6 +1471,20 @@ class ReaderState:
                 f"Cannot {action}: the reader was re-entered from inside its own "
                 f"{token.name!r} call on this same thread (e.g. from a diagnostic or "
                 "progress callback). Callbacks must not call back into the reader "
+                "that triggered them."
+            )
+
+    def _reject_open_inside_stream_call(self) -> None:
+        """Raise the usage error for an ``open()`` or ``read()`` from a callback of a
+        member stream's read, which holds no token of the reader and may hold the lock
+        on the shared handle. The other calls need no check: a pass that reads data is
+        refused beside the open stream, and a lookup reads nothing, because a stream
+        from ``open()`` exists only after the listing."""
+        if self.in_member_stream_call():
+            raise ArchiveyUsageError(
+                "Cannot call 'open' or 'read': it was called from inside a read of a "
+                "member stream of the same reader, on this same thread (e.g. from a "
+                "diagnostic or progress callback). Callbacks must not read the archive "
                 "that triggered them."
             )
 

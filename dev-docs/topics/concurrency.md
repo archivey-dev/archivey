@@ -53,7 +53,7 @@ Everything else on this page describes how it works today and may change.
 | Guarantee | Why |
 | --- | --- |
 | A function the caller passed (`on_diagnostic`, `on_progress`, `on_source_read`, a password provider, `members=`, `filter=`) runs on the thread whose call needs it, before that call returns. Archivey never calls it from a thread it started. The one exception is a stream or pass the caller dropped without closing: Python closes it on whatever thread frees it | Code that uses thread-local state, a GUI or a database connection breaks on a foreign thread |
-| Inside one, the reader's metadata is readable and the reader's `close()` works. A call that reads the archive raises `ArchiveyUsageError`, and so does the `close()` of a member stream: to stop the call, close the reader | The call around it holds the reader, so reading would deadlock or move its position |
+| Inside one, the reader's metadata is readable and the reader's `close()` works. A call that reads the archive raises `ArchiveyUsageError`, and so does the `close()` of a member stream: to stop the call, close the reader. Inside a read of a member stream the lookups (`get()`, `members()`) work too, and another open stream can be read where that needs no lock the read holds, as on a ZIP. Otherwise that read raises `ArchiveyUsageError` | The call around it holds the reader, so reading would deadlock or move its position |
 | One password request runs at a time per reader. A thread that needs another waits. A provider that reads the same reader raises instead of deadlocking, also through `asyncio.to_thread` or a copied context | A provider usually asks a person, and two prompts at once help nobody |
 
 ## 1. Limits worth knowing
@@ -135,10 +135,12 @@ never wrong bytes:
   interrupt can stop, so a retry there only moves the window.
 
 **Locks.** Reader-state locks are taken in the order lifecycle and operation, member
-list, password, and none is held while a key is derived or a decoder works. No archivey
-lock at all is held while a caller's function runs, a stream's state lock and a shared
-handle's lock included, except the stream's call claim, which no callback can wait for.
-A stream lets go of its state lock before it closes its inner stream, cleans up in the
+list, password, and none is held while a key is derived or a decoder works. Two locks
+can be held while a caller's function runs. One is the stream's call claim, which no
+callback can wait for. The other is the lock on a shared handle, because the source
+calls `on_source_read` inside a read. A thread that already holds that lock is refused
+with `ArchiveyUsageError` where it would wait for itself (`HandleLock`). A stream lets
+go of its state lock before it closes its inner stream, cleans up in the
 format's reader or gives its lease back, because each of these may take a handle lock or
 record a diagnostic. The lock on a shared handle is a leaf: nothing else is taken under
 it. The walk lock that orders a listing is the exception. It stays held while a password

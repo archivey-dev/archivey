@@ -145,6 +145,7 @@ from archivey.internal.plugin_passwords import (
 )
 from archivey.internal.probe_verdict import PROBE_REJECTED, PROBE_VERDICTS, ProbeVerdict
 from archivey.internal.providers import CORE_PROVIDER, check_new_provider, provider_name
+from archivey.internal.reader_state import refuse_reentered_read
 from archivey.internal.registry import BackendRegistry, ContentProbe, get_registry
 from archivey.internal.remote import MAX_PENDING_HINTS
 from archivey.internal.resource_usage import handler_name
@@ -376,7 +377,7 @@ class _PluginAdapter(BaseArchiveReader):
         # plugin, and the pass has the reader to itself. Decoded member data
         # (``MemberSpan.data``) is the plugin's stream, so it takes this lock too.
         if MemberStreams.CONCURRENT in member_streams:
-            self._handle_lock = HandleLock(self._state.closing)
+            self._handle_lock = HandleLock(self._state.closing, refuse_reentered_read)
         # Views over a seekable source, when the reader shape uses them.
         self._shared: SharedSource | None = None
         # The member decoder config, as ZIP builds its own: the compressed bytes a
@@ -3148,7 +3149,9 @@ class SequentialReaderAdapter(_PluginAdapter):
         it (random access), over the decoded bytes when the format is compressed."""
         if self._streaming:
             # The walk and the member windows read one stream, as a TAR pass does.
-            self._handle_lock = self._handle_lock or HandleLock(self._state.closing)
+            self._handle_lock = self._handle_lock or HandleLock(
+                self._state.closing, refuse_reentered_read
+            )
         if self._compressed:
             codec = self._codec_stream = self._open_outer_codec_stream(
                 source,
