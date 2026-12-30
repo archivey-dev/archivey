@@ -183,11 +183,12 @@ class BlockJobs(Generic[T]):
         with self._changed:
             self._own_memory = memory
             room = limit - self.max_bytes - memory
-            at_work = [
-                (key, job.memory)
-                for key, job in self._jobs.items()
-                if job.started and not job.done and job.memory
-            ]
+            at_work = []
+            # No comprehension with an ``if`` under a lock: on CPython 3.12 and 3.13 an
+            # interrupt at one point of it leaves the ``with`` without its exit.
+            for key, job in self._jobs.items():
+                if job.started and not job.done and job.memory:
+                    at_work.append((key, job.memory))
             used = sum(memory for _, memory in at_work)
             while at_work and used > room:
                 key, freed = at_work.pop()
