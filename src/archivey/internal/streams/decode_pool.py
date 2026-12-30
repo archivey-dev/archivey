@@ -13,6 +13,8 @@ from __future__ import annotations
 
 import os
 import threading
+import weakref
+from typing import Protocol
 
 # The most bytes held for reads to come: decoded ones, and the input of blocks that
 # threads decode. What a reader needs next may go past it, so a pool that others filled
@@ -86,5 +88,24 @@ class Share:
 
 POOL = DecodePool()
 
+
+class _Forks(Protocol):
+    def after_fork(self) -> None: ...
+
+
+_READERS: weakref.WeakSet[_Forks] = weakref.WeakSet()
+
+
+def restart_after_fork(reader: _Forks) -> None:
+    """Call ``reader.after_fork`` in a forked child, while the reader exists."""
+    _READERS.add(reader)
+
+
+def _after_fork() -> None:
+    POOL.restart()
+    for reader in list(_READERS):
+        reader.after_fork()
+
+
 if hasattr(os, "register_at_fork"):
-    os.register_at_fork(after_in_child=POOL.restart)
+    os.register_at_fork(after_in_child=_after_fork)

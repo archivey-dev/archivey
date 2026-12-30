@@ -193,6 +193,7 @@ from archivey.internal.base_reader import (
     BaseArchiveReader,
     pass_has_data,
 )
+from archivey.internal.caller_stop import refusal_after_interrupt
 from archivey.internal.config import (
     KeyDerivationBudget,
     check_decoder_memory,
@@ -286,7 +287,6 @@ from archivey.types import (
     EXTRA_IS_FILE_COPY,
     EXTRA_IS_JUNCTION,
     EXTRA_IS_REPARSE_POINT,
-    EXTRA_RAR_EXTRACT_VERSION,
     EXTRA_SPECIAL_FILE_TYPE,
     ArchiveFormat,
     ArchiveInfo,
@@ -1061,7 +1061,7 @@ def _rar_member_extra_and_link(
         assert info.file_version is not None
         extra[RarExtra.FILE_VERSION] = info.file_version
     if info.extract_version is not None:
-        extra[EXTRA_RAR_EXTRACT_VERSION] = info.extract_version
+        extra[RarExtra.EXTRACT_VERSION] = info.extract_version
     if _crc_is_tweaked(info):
         # Stored digests are key-tweaked; keep them out of ``hashes`` (see
         # ``_member_hashes``) but expose the raw values for callers / forward-verify.
@@ -4160,7 +4160,7 @@ class RarReader(BaseArchiveReader):
             try:
                 tracked = self._track_decompressed(run)
                 with _close_on_error(tracked):
-                    block = SolidBlockReader(tracked)
+                    block = SolidBlockReader(tracked, refusal=refusal_after_interrupt)
             except BaseException:
                 try:
                     run.close()
@@ -4469,7 +4469,7 @@ class RarReader(BaseArchiveReader):
         with _close_on_error(owned):
             tracked = self._track_decompressed(owned)
         with _close_on_error(tracked):
-            return SolidBlockReader(tracked)
+            return SolidBlockReader(tracked, refusal=refusal_after_interrupt)
 
     def _solid_pass_runs(
         self, runs: list[_PassRun], password: str | None
@@ -4593,7 +4593,8 @@ class RarReader(BaseArchiveReader):
                     tracked = self._track_decompressed(owned)
                 with _close_on_error(tracked):
                     solid = SolidBlockReader(
-                        tracked if sources is None else sources.tee(tracked)
+                        tracked if sources is None else sources.tee(tracked),
+                        refusal=refusal_after_interrupt,
                     )
             return solid
 

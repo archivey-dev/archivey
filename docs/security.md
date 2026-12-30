@@ -210,7 +210,8 @@ to be malicious. It doesn't count on them to handle every input: when one fails,
   single `.gz`, `.lz`, `.zst`, `.lz4`, `.bz2` and `.xz` files have salvage support; every other
   format reads as it does without salvage and records `SALVAGE_UNAVAILABLE`. A search has no cap by
   default and can cover the whole file, and everything it decompresses to. If a file you salvage may
-  be hostile, cap it with `SalvageLimits(max_search_bytes=...)`.
+  be hostile, cap it with `SalvageLimits(max_search_bytes=...)`,
+  a setting that [any release may change](versioning.md#what-counts-as-the-public-api).
 
 ## Decoders in a child process
 
@@ -227,8 +228,11 @@ costs only the member being read:
   start, such as in a frozen application, a PPMd member raises `ResourceUnavailableError`, and
   rapidgzip gives way to the standard library's decoder with one warning; a `.bz3` file raises
   `ResourceUnavailableError` too.
-- **`ProcessIsolation.NATIVE_DECODERS`** also isolates zlib, bz2, lzma, zstd, lz4, brotli,
-  inflate64 (Deflate64), compress-utils (LZO and Snappy), and Snappy's google-crc32c and
+- **`ProcessIsolation.NATIVE_DECODERS`** is deprecated: choosing it emits a `DeprecationWarning`,
+  and archivey 0.9.0 removes it. `ArchiveyConfig.UNTRUSTED` still uses it in 0.8, without a warning,
+  and will use `KNOWN_CRASHES` from 0.9.0. If a crash in any decoder must not end your program, read
+  the archive in a process of your own. The setting also isolates zlib, bz2, lzma, zstd, lz4,
+  brotli, inflate64 (Deflate64), compress-utils (LZO and Snappy), and Snappy's google-crc32c and
   crc32c, detection's trial decodes included. Without these packages, archivey decodes LZO and
   Snappy in Python, in your process. Reads take longer. Measured on one Linux machine, a single
   stream took about 1.05 to 1.5 times as long for bzip2, 1.1 to 1.6 times for xz, 1.4 to 2 times
@@ -268,7 +272,8 @@ RAR data is decompressed by an external program found on your `PATH`: `unrar` or
 when neither is installed. On Windows, archivey also looks in WinRAR's folder under Program Files.
 To run a binary you chose instead, pass its absolute path as `RarOptions(unrar_path=...)` (or
 `unar_path=`) in `ArchiveyConfig(format_options=[...])`: archivey then runs that file and
-searches nowhere else. Like the optional packages, it's
+searches nowhere else. `unar_path=` is a setting that [any release may
+change](versioning.md#what-counts-as-the-public-api). Like the optional packages, it's
 [trusted not to be malicious](#what-archivey-relies-on), and archivey checks only that it runs and
 that archivey works with its version, which can be several years old. Older versions can have
 security bugs that later ones fixed, so an up-to-date version is safer. `unar` receives the password
@@ -341,7 +346,8 @@ in the repository measures what each limit costs in time and memory on your mach
   that's held and handed to the decoder whole. A larger one is fed in pieces, which
   `process_isolation` keeps in a child process. It costs up to twice the limit in memory
   while a PPMd member decodes, 32 MiB at the default. With archivey-speedups installed nothing is
-  held, so the limit isn't used.
+  held, so the limit isn't used. It is a setting that [any release may
+  change](versioning.md#what-counts-as-the-public-api).
 - **`spool_limits.max_bytes`**, default 1 GiB, caps the temporary disk space for RAR archives, and
   separately the copy that `open_pipe(allow_temp_copy=True)` makes of an archive. `unrar` and `unar`
   need the archive as a file. Each `unrar` read of a member of an archive that is not solid copies
@@ -429,7 +435,8 @@ not how long it runs: without archivey-speedups, a 7z member's BCJ2 filter and
 ZipCrypto still decode in Python. With or without it, a time bound needs a worker you can stop.
 
 `ArchiveyConfig.UNTRUSTED` starts from that policy and adds the rest of the settings for
-uploads: `DiagnosticPolicy.STRICT`, every native decoder in a child process, lower listing,
+uploads: `DiagnosticPolicy.STRICT`, every native decoder in a child process (until 0.9.0, see
+[above](#decoders-in-a-child-process)), lower listing,
 decoder and extraction limits, and rapidgzip off. The
 [upload recipes](recipes.md#list-hash-and-test-an-upload) start from it and say what each
 setting does.

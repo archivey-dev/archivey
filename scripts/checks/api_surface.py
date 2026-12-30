@@ -93,6 +93,8 @@ OPEN_ENUMS = frozenset(
 #: callers.
 EXPERIMENTAL = (
     "archivey.formats",
+    "archivey.speedups",
+    "archivey.testing",
     "archivey.writing",
     "archivey.FormatPolicy.replace",
     "archivey.types.Verification",
@@ -105,12 +107,33 @@ EXPERIMENTAL = (
     "archivey.ArchiveReader.verify_all",
     "archivey.diagnostics.VerifyReport",
     "archivey.types.BackendUse",
-    "archivey.types.BackendKindStr",
     "archivey.ForwardArchiveReader.backends_used",
     "archivey.ArchiveReader.backends_used",
 )
-#: The literal type that lists every diagnostic code string, which grows with them.
-CODE_LITERALS = frozenset({"archivey.diagnostics.DiagnosticCodeStr"})
+
+#: The tuning settings any release may change or remove (``docs/versioning.md``,
+#: DR-12a). They are judged like :data:`EXPERIMENTAL` names, and so is the constructor
+#: parameter that sets each one (:func:`_stable_init`). ``tests/test_api_surface.py``
+#: pins the list.
+TUNING_SETTINGS = (
+    "archivey.detection_cost.FAST_BUDGET",
+    "archivey.detection_cost.BALANCED_BUDGET",
+    "archivey.detection_cost.THOROUGH_BUDGET",
+    "archivey.detection_cost.DetectionBudget.max_prefix_bytes",
+    "archivey.detection_cost.DetectionBudget.max_far_bytes",
+    "archivey.detection_cost.DetectionBudget.max_scan_bytes",
+    "archivey.detection_cost.DetectionBudget.max_decode_input",
+    "archivey.detection_cost.DetectionBudget.max_decode_output",
+    "archivey.detection_cost.DetectionBudget.completion_window_bytes",
+    "archivey.detection_cost.DetectionBudget.max_probe_forward_bytes",
+    "archivey.config.DecoderLimits.ratio_activation_threshold",
+    "archivey.config.DecoderLimits.live_ratio_activation_threshold",
+    "archivey.config.DecoderLimits.max_ppmd_held_input",
+    "archivey.config.SalvageLimits.max_reported_regions",
+    "archivey.config.SalvageLimits.max_search_bytes",
+    "archivey.ArchiveyConfig.max_retained_diagnostic_references",
+    "archivey.config.RarOptions.unar_path",
+)
 
 _SKIP_NAMES = frozenset({"__version__"})
 #: Classes whose constructor only archivey calls: a plugin receives these objects,
@@ -431,9 +454,6 @@ def _name_lines(qualname: str, obj: object) -> Iterator[str]:
         yield from _class_lines(qualname, obj)
     elif inspect.isfunction(obj):
         yield f"function {qualname}{_fmt_signature(obj)}"
-    elif qualname in CODE_LITERALS:
-        for value in typing.get_args(obj):
-            yield f"code-literal {qualname} {value!r}"
     elif isinstance(obj, types.UnionType) or typing.get_origin(obj) is not None:
         yield f"alias {qualname} = {_fmt_type(obj)}"
     elif isinstance(obj, (frozenset, set, tuple)):
@@ -530,19 +550,64 @@ def parse(text: str) -> list[str]:
 
 
 def _owner(line: str) -> str:
-    """The class or name a ``value`` or ``code-literal`` line adds to."""
+    """The class or name a ``value`` line adds to."""
     target = line.split(" ", 2)[1]
     return target.rsplit(".", 1)[0] if line.startswith("value ") else target
 
 
 def is_experimental(line: str) -> bool:
-    """Whether ``line`` describes a name under :data:`EXPERIMENTAL`."""
+    """Whether ``line`` describes a name under :data:`EXPERIMENTAL` or
+    :data:`TUNING_SETTINGS`."""
     parts = line.split(" ", 2)
     if len(parts) < 2:
         return False
     # ``init archivey.X(...)`` and ``function archivey.f(...)`` carry their signature.
     target = parts[1].split("(", 1)[0].rstrip(":")
-    return any(target == name or target.startswith(name + ".") for name in EXPERIMENTAL)
+    return any(
+        target == name or target.startswith(name + ".")
+        for name in EXPERIMENTAL + TUNING_SETTINGS
+    )
+
+
+def _split_params(text: str) -> list[str]:
+    """The parameters of a signature's text, split at the commas outside brackets."""
+    params, depth, start = [], 0, 0
+    for i, char in enumerate(text):
+        if char in "([{":
+            depth += 1
+        elif char in ")]}":
+            depth -= 1
+        elif char == "," and depth == 0:
+            params.append(text[start:i].strip())
+            start = i + 1
+    params.append(text[start:].strip())
+    return [param for param in params if param]
+
+
+def _stable_init(line: str) -> tuple[str, list[tuple[int | None, str]], str] | None:
+    """What an ``init`` line promises: all of it but the :data:`TUNING_SETTINGS`.
+
+    ``None`` for any other line. Each parameter comes with its position when a caller
+    can pass it by position, so taking out a setting that sits before a stable one,
+    which moves the stable one, still counts as a change.
+    """
+    if not line.startswith("init ") or "(" not in line:
+        return None
+    qualname, rest = line.removeprefix("init ").split("(", 1)
+    params, _, returns = rest.rpartition(")")
+    if " -> " in params:  # A return annotation that has brackets of its own.
+        return None
+    kept: list[tuple[int | None, str]] = []
+    position: int | None = 0
+    for param in _split_params(params):
+        if param.startswith("*"):
+            position = None
+        name = param.split(":", 1)[0].split(" ", 1)[0]
+        if f"{qualname}.{name}" not in TUNING_SETTINGS and param != "*":
+            kept.append((position, param))
+        if position is not None:
+            position += 1
+    return qualname, kept, returns
 
 
 def classify(old: list[str], new: list[str]) -> tuple[list[str], list[str]]:
@@ -551,28 +616,37 @@ def classify(old: list[str], new: list[str]) -> tuple[list[str], list[str]]:
     Each entry is a ``+`` or ``-`` line. A removed or changed line needs a minor
     release, unless the line's own name is experimental (:func:`is_experimental`). An
     added line is allowed in a patch only when its own name is experimental, or it adds
-    a value to an open-ended enum or a diagnostic code string (DR-12a). Anything else
-    added (a name, a parameter, a field, an item of ``ARCHIVE_INTEGRITY_CODES``, a CLI
-    option) needs a minor release. A stable line that only mentions an experimental
-    name, such as ``FormatPolicy``'s constructor with its ``replace=`` parameter, is
-    judged as a stable line: the maintainer then decides whether the change is a minor.
+    a value to an open-ended enum (DR-12a). Anything else added (a name, a parameter, a
+    field, an item of ``ARCHIVE_INTEGRITY_CODES``, a CLI option) needs a minor release.
+    A constructor that differs only in its :data:`TUNING_SETTINGS` is allowed in a
+    patch. A stable line that only mentions an experimental name, such as
+    ``FormatPolicy``'s constructor with its ``replace=`` parameter, is judged as a
+    stable line: the maintainer then decides whether the change is a minor.
     """
     old_set, new_set = set(old), set(new)
     open_enums = {
         line.split(" ", 1)[1] for line in old + new if line.startswith("open-enum ")
     }
+    old_inits = [init for line in old if (init := _stable_init(line)) is not None]
+    new_inits = [init for line in new if (init := _stable_init(line)) is not None]
+
+    def only_tuning(line: str) -> bool:
+        init = _stable_init(line)
+        return init is not None and init in old_inits and init in new_inits
+
     minor: list[str] = []
     patch: list[str] = []
     for line in old:
         if line not in new_set:
-            (patch if is_experimental(line) else minor).append("- " + line)
+            allowed = is_experimental(line) or only_tuning(line)
+            (patch if allowed else minor).append("- " + line)
     for line in new:
         if line in old_set:
             continue
         allowed = (
             (line.startswith("value ") and _owner(line) in open_enums)
-            or line.startswith("code-literal ")
             or is_experimental(line)
+            or only_tuning(line)
         )
         (patch if allowed else minor).append("+ " + line)
     return minor, patch

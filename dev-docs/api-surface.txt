@@ -339,7 +339,6 @@ reexport archivey.types.ArchiveFormat = archivey.ArchiveFormat
 reexport archivey.types.ArchiveInfo = archivey.ArchiveInfo
 class archivey.types.ArchiveInfoExtra(_ExtraBag)
 reexport archivey.types.ArchiveMember = archivey.ArchiveMember
-alias archivey.types.BackendKindStr = Literal['reader', 'codec', 'library', 'program']
 class archivey.types.BackendUse()
 init archivey.types.BackendUse(kind: BackendKindStr, name: str, used_for: str, path: str | None = None) -> None
 field archivey.types.BackendUse.kind: BackendKindStr
@@ -397,7 +396,6 @@ constant archivey.types.EXTRA_ALTERNATE_RAW_NAME = 'alternate_raw_name'
 constant archivey.types.EXTRA_IS_FILE_COPY = 'is_file_copy'
 constant archivey.types.EXTRA_IS_JUNCTION = 'is_junction'
 constant archivey.types.EXTRA_IS_REPARSE_POINT = 'is_reparse_point'
-constant archivey.types.EXTRA_RAR_EXTRACT_VERSION = 'rar.extract_version'
 constant archivey.types.EXTRA_SIZE_MOD_2_32 = 'size_mod_2_32'
 constant archivey.types.EXTRA_SPECIAL_FILE_TYPE = 'special_file_type'
 class archivey.types.ExtraKey(str, Generic[_V])
@@ -585,7 +583,6 @@ init archivey.config.ExtractionLimits(max_extracted_bytes: int | None = 21474836
 field archivey.config.ExtractionLimits.max_entries: int | None = 262144
 field archivey.config.ExtractionLimits.max_extracted_bytes: int | None = 2147483648
 attribute archivey.config.ExtractionLimits.UNLIMITED = ExtractionLimits(...)
-constant archivey.config.INDEXED_BZIP2_AUTO_MIN_COMPRESSED_SIZE = 1048576
 class archivey.config.ListingLimits()
 init archivey.config.ListingLimits(max_members: int | None = 262144, max_metadata_bytes: int | None = 67108864, max_decoded_bytes: int | None = 4294967296) -> None
 field archivey.config.ListingLimits.max_decoded_bytes: int | None = 4294967296
@@ -608,7 +605,6 @@ enum archivey.config.ProcessIsolation
 value archivey.config.ProcessIsolation.KNOWN_CRASHES = 'known_crashes'
 value archivey.config.ProcessIsolation.NATIVE_DECODERS = 'native_decoders'
 value archivey.config.ProcessIsolation.NONE = 'none'
-constant archivey.config.RAPIDGZIP_AUTO_MIN_COMPRESSED_SIZE = 16777216
 class archivey.config.RarDecompressor(Enum)
 enum archivey.config.RarDecompressor
 value archivey.config.RarDecompressor.UNRAR = 'unrar'
@@ -761,110 +757,6 @@ item archivey.diagnostics.ARCHIVE_INTEGRITY_CODES DiagnosticCode.SEEK_INDEX_DEGR
 item archivey.diagnostics.ARCHIVE_INTEGRITY_CODES DiagnosticCode.SYMLINK_TARGET_UNAVAILABLE
 reexport archivey.diagnostics.Diagnostic = archivey.Diagnostic
 reexport archivey.diagnostics.DiagnosticCode = archivey.DiagnosticCode
-code-literal archivey.diagnostics.DiagnosticCodeStr 'member_name_normalized'
-code-literal archivey.diagnostics.DiagnosticCodeStr 'member-name-normalized'
-code-literal archivey.diagnostics.DiagnosticCodeStr 'member_name_fallback_encoding'
-code-literal archivey.diagnostics.DiagnosticCodeStr 'member-name-fallback-encoding'
-code-literal archivey.diagnostics.DiagnosticCodeStr 'member_name_encoding_mismatch'
-code-literal archivey.diagnostics.DiagnosticCodeStr 'member-name-encoding-mismatch'
-code-literal archivey.diagnostics.DiagnosticCodeStr 'member_name_bidi_control'
-code-literal archivey.diagnostics.DiagnosticCodeStr 'member-name-bidi-control'
-code-literal archivey.diagnostics.DiagnosticCodeStr 'member_name_zero_width_character'
-code-literal archivey.diagnostics.DiagnosticCodeStr 'member-name-zero-width-character'
-code-literal archivey.diagnostics.DiagnosticCodeStr 'member_name_invisible_character'
-code-literal archivey.diagnostics.DiagnosticCodeStr 'member-name-invisible-character'
-code-literal archivey.diagnostics.DiagnosticCodeStr 'format_extension_conflict'
-code-literal archivey.diagnostics.DiagnosticCodeStr 'format-extension-conflict'
-code-literal archivey.diagnostics.DiagnosticCodeStr 'explicit_format_listed_empty'
-code-literal archivey.diagnostics.DiagnosticCodeStr 'explicit-format-listed-empty'
-code-literal archivey.diagnostics.DiagnosticCodeStr 'extension_format_unconfirmed'
-code-literal archivey.diagnostics.DiagnosticCodeStr 'extension-format-unconfirmed'
-code-literal archivey.diagnostics.DiagnosticCodeStr 'probe_format_unconfirmed'
-code-literal archivey.diagnostics.DiagnosticCodeStr 'probe-format-unconfirmed'
-code-literal archivey.diagnostics.DiagnosticCodeStr 'empty_archive'
-code-literal archivey.diagnostics.DiagnosticCodeStr 'empty-archive'
-code-literal archivey.diagnostics.DiagnosticCodeStr 'password_argument_unused'
-code-literal archivey.diagnostics.DiagnosticCodeStr 'password-argument-unused'
-code-literal archivey.diagnostics.DiagnosticCodeStr 'scan_entry_vanished'
-code-literal archivey.diagnostics.DiagnosticCodeStr 'scan-entry-vanished'
-code-literal archivey.diagnostics.DiagnosticCodeStr 'archive_eof_marker_missing'
-code-literal archivey.diagnostics.DiagnosticCodeStr 'archive-eof-marker-missing'
-code-literal archivey.diagnostics.DiagnosticCodeStr 'archive_trailing_data'
-code-literal archivey.diagnostics.DiagnosticCodeStr 'archive-trailing-data'
-code-literal archivey.diagnostics.DiagnosticCodeStr 'archive_unlisted_data'
-code-literal archivey.diagnostics.DiagnosticCodeStr 'archive-unlisted-data'
-code-literal archivey.diagnostics.DiagnosticCodeStr 'archive_unread_session'
-code-literal archivey.diagnostics.DiagnosticCodeStr 'archive-unread-session'
-code-literal archivey.diagnostics.DiagnosticCodeStr 'archive_structure_inconsistent'
-code-literal archivey.diagnostics.DiagnosticCodeStr 'archive-structure-inconsistent'
-code-literal archivey.diagnostics.DiagnosticCodeStr 'member_timestamp_invalid'
-code-literal archivey.diagnostics.DiagnosticCodeStr 'member-timestamp-invalid'
-code-literal archivey.diagnostics.DiagnosticCodeStr 'member_header_damaged'
-code-literal archivey.diagnostics.DiagnosticCodeStr 'member-header-damaged'
-code-literal archivey.diagnostics.DiagnosticCodeStr 'member_header_record_skipped'
-code-literal archivey.diagnostics.DiagnosticCodeStr 'member-header-record-skipped'
-code-literal archivey.diagnostics.DiagnosticCodeStr 'symlink_target_unavailable'
-code-literal archivey.diagnostics.DiagnosticCodeStr 'symlink-target-unavailable'
-code-literal archivey.diagnostics.DiagnosticCodeStr 'digest_unverifiable'
-code-literal archivey.diagnostics.DiagnosticCodeStr 'digest-unverifiable'
-code-literal archivey.diagnostics.DiagnosticCodeStr 'encrypted_member_unverified'
-code-literal archivey.diagnostics.DiagnosticCodeStr 'encrypted-member-unverified'
-code-literal archivey.diagnostics.DiagnosticCodeStr 'seek_index_degraded'
-code-literal archivey.diagnostics.DiagnosticCodeStr 'seek-index-degraded'
-code-literal archivey.diagnostics.DiagnosticCodeStr 'seek_table_thinned'
-code-literal archivey.diagnostics.DiagnosticCodeStr 'seek-table-thinned'
-code-literal archivey.diagnostics.DiagnosticCodeStr 'stream_rewind_redecompresses'
-code-literal archivey.diagnostics.DiagnosticCodeStr 'stream-rewind-redecompresses'
-code-literal archivey.diagnostics.DiagnosticCodeStr 'solid_open_redecompresses'
-code-literal archivey.diagnostics.DiagnosticCodeStr 'solid-open-redecompresses'
-code-literal archivey.diagnostics.DiagnosticCodeStr 'member_selector_unmatched'
-code-literal archivey.diagnostics.DiagnosticCodeStr 'member-selector-unmatched'
-code-literal archivey.diagnostics.DiagnosticCodeStr 'member_special_file_has_data'
-code-literal archivey.diagnostics.DiagnosticCodeStr 'member-special-file-has-data'
-code-literal archivey.diagnostics.DiagnosticCodeStr 'member_local_header_differs'
-code-literal archivey.diagnostics.DiagnosticCodeStr 'member-local-header-differs'
-code-literal archivey.diagnostics.DiagnosticCodeStr 'member_local_crc_used'
-code-literal archivey.diagnostics.DiagnosticCodeStr 'member-local-crc-used'
-code-literal archivey.diagnostics.DiagnosticCodeStr 'member_data_ignored'
-code-literal archivey.diagnostics.DiagnosticCodeStr 'member-data-ignored'
-code-literal archivey.diagnostics.DiagnosticCodeStr 'member_header_ambiguous'
-code-literal archivey.diagnostics.DiagnosticCodeStr 'member-header-ambiguous'
-code-literal archivey.diagnostics.DiagnosticCodeStr 'archive_offset_wrapped'
-code-literal archivey.diagnostics.DiagnosticCodeStr 'archive-offset-wrapped'
-code-literal archivey.diagnostics.DiagnosticCodeStr 'member_size_wrapped'
-code-literal archivey.diagnostics.DiagnosticCodeStr 'member-size-wrapped'
-code-literal archivey.diagnostics.DiagnosticCodeStr 'member_type_unknown'
-code-literal archivey.diagnostics.DiagnosticCodeStr 'member-type-unknown'
-code-literal archivey.diagnostics.DiagnosticCodeStr 'member_name_duplicate'
-code-literal archivey.diagnostics.DiagnosticCodeStr 'member-name-duplicate'
-code-literal archivey.diagnostics.DiagnosticCodeStr 'member_name_duplicate_unexpected'
-code-literal archivey.diagnostics.DiagnosticCodeStr 'member-name-duplicate-unexpected'
-code-literal archivey.diagnostics.DiagnosticCodeStr 'member_readers_disagree'
-code-literal archivey.diagnostics.DiagnosticCodeStr 'member-readers-disagree'
-code-literal archivey.diagnostics.DiagnosticCodeStr 'source_change_undetectable'
-code-literal archivey.diagnostics.DiagnosticCodeStr 'source-change-undetectable'
-code-literal archivey.diagnostics.DiagnosticCodeStr 'detection_decoder_limited'
-code-literal archivey.diagnostics.DiagnosticCodeStr 'detection-decoder-limited'
-code-literal archivey.diagnostics.DiagnosticCodeStr 'member_path_refused'
-code-literal archivey.diagnostics.DiagnosticCodeStr 'member-path-refused'
-code-literal archivey.diagnostics.DiagnosticCodeStr 'member_not_written'
-code-literal archivey.diagnostics.DiagnosticCodeStr 'member-not-written'
-code-literal archivey.diagnostics.DiagnosticCodeStr 'member_source_grew'
-code-literal archivey.diagnostics.DiagnosticCodeStr 'member-source-grew'
-code-literal archivey.diagnostics.DiagnosticCodeStr 'member_name_unsafe'
-code-literal archivey.diagnostics.DiagnosticCodeStr 'member-name-unsafe'
-code-literal archivey.diagnostics.DiagnosticCodeStr 'member_metadata_dropped'
-code-literal archivey.diagnostics.DiagnosticCodeStr 'member-metadata-dropped'
-code-literal archivey.diagnostics.DiagnosticCodeStr 'member_found_by_scan'
-code-literal archivey.diagnostics.DiagnosticCodeStr 'member-found-by-scan'
-code-literal archivey.diagnostics.DiagnosticCodeStr 'archive_region_skipped'
-code-literal archivey.diagnostics.DiagnosticCodeStr 'archive-region-skipped'
-code-literal archivey.diagnostics.DiagnosticCodeStr 'salvage_unavailable'
-code-literal archivey.diagnostics.DiagnosticCodeStr 'salvage-unavailable'
-code-literal archivey.diagnostics.DiagnosticCodeStr 'member_name_unknown'
-code-literal archivey.diagnostics.DiagnosticCodeStr 'member-name-unknown'
-code-literal archivey.diagnostics.DiagnosticCodeStr 'member_hidden'
-code-literal archivey.diagnostics.DiagnosticCodeStr 'member-hidden'
 class archivey.diagnostics.DiagnosticContext()
 property archivey.diagnostics.DiagnosticContext.archive_name: str | None
 property archivey.diagnostics.DiagnosticContext.kind: str

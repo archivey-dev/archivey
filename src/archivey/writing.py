@@ -74,7 +74,7 @@ from archivey.internal.writing.blocks import block_encoder, check_block_size
 from archivey.internal.writing.destination import (
     coerce_overwrite,
     destination_path,
-    open_destination,
+    make_destination,
 )
 from archivey.internal.writing.disk import (
     DiskReader,
@@ -273,15 +273,17 @@ def create_archive(
             raise _tar_compression_error(call)
         # A plain TAR compresses nothing: any other level is a mistake worth naming.
         encoder = _outer_encoder(fmt.stream, level, block_size, call)
-    output = EncodedOutput(open_destination(dest, replace=replace, call=call), encoder)
+    destination = make_destination(dest, replace=replace, call=call)
     try:
+        destination.open()
+        output = EncodedOutput(destination, encoder)
         backend: WriteBackend
         if fmt.container == ContainerFormat.ZIP:
             backend = ZipWriteBackend(
                 output,
                 method=method,
                 level=level,
-                to_pipe=not output.destination.vanishes,
+                to_pipe=not destination.vanishes,
                 naive_as_utc=reproducible,
             )
         else:
@@ -290,7 +292,7 @@ def create_archive(
             fmt, backend, output, config, on_diagnostic, reproducible=reproducible
         )
     except BaseException:
-        output.destination.discard()
+        destination.discard()
         raise
 
 
@@ -876,10 +878,15 @@ class ArchiveWriter:
         exc: BaseException | None,
         tb: TracebackType | None,
     ) -> None:
-        if exc_type is None:
-            self.close()
-        else:
+        if exc_type is not None:
             self.abort()
+            return
+        try:
+            self.close()
+        except BaseException:
+            # An interrupt can come before ``close`` is far enough to clean up itself.
+            self.abort()
+            raise
 
     def __del__(self) -> None:
         writer = getattr(self, "_writer", None)
@@ -1067,19 +1074,27 @@ def create_stream(
     if stream == StreamFormat.UNCOMPRESSED:
         raise _UsageValueError(f"{call} needs a compressed format.")
     encoder = _outer_encoder(stream, level, block_size, call)
-    output = EncodedOutput(open_destination(dest, replace=replace, call=call), encoder)
-    return cast("BinaryIO", _CompressedStream(output))
+    destination = make_destination(dest, replace=replace, call=call)
+    try:
+        destination.open()
+        compressed = _CompressedStream(EncodedOutput(destination, encoder))
+        return cast("BinaryIO", compressed)
+    except BaseException:
+        destination.discard()
+        raise
 
 
 class _CompressedStream(io.BufferedIOBase):
     """What :func:`create_stream` returns."""
 
     def __init__(self, output: EncodedOutput) -> None:
-        self._ended = False
         self._failure: BaseException | None = None
         self._size = 0
         self._output = output
         self.name = output.destination.name
+        #: Whether the output was finished or given up. Set only after either, so that
+        #: ``__del__`` gives it up when an interrupt cut that short.
+        self._ended = False
 
     @override
     def writable(self) -> bool:
@@ -1115,8 +1130,8 @@ class _CompressedStream(io.BufferedIOBase):
     def _give_up(self, reason: BaseException | None) -> None:
         self._failure = reason
         if not self._ended:
-            self._ended = True
             self._output.abandon()
+            self._ended = True
 
     @override
     def close(self) -> None:
@@ -1124,11 +1139,11 @@ class _CompressedStream(io.BufferedIOBase):
             super().close()
             self._refuse()
         if not self._ended:
-            self._ended = True
             try:
                 self._output.finish()
+                self._ended = True
             except BaseException as exc:
-                self._failure = exc
+                self._give_up(exc)
                 super().close()
                 raise
         super().close()

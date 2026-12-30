@@ -126,6 +126,7 @@ from archivey.internal.base_reader import (
     BaseArchiveReader,
     pass_has_data,
 )
+from archivey.internal.caller_stop import refusal_after_interrupt
 from archivey.internal.config import (
     KeyDerivationBudget,
     StreamConfig,
@@ -1078,7 +1079,9 @@ class _LazyFolder:
     def get(self, folder_index: int, member: ArchiveMember) -> SolidBlockReader:
         assert self._index is None or self._index == folder_index
         if self._solid is None:
-            self._solid = SolidBlockReader(self._open_folder(folder_index, member))
+            self._solid = SolidBlockReader(
+                self._open_folder(folder_index, member), refusal=refusal_after_interrupt
+            )
             self._index = folder_index
         return self._solid
 
@@ -1137,10 +1140,6 @@ class _HeadThenRestStream(ReadOnlyIOStream):
             self._rest.close()
         finally:
             super().close()
-
-
-# What finding a folder's segments can meet. The decode without threads meets it again.
-_AHEAD_DOUBTS = (ArchiveyError, OSError, ValueError)
 
 
 def _ahead_dictionary(folder: SevenZipFolder) -> int | None:
@@ -2281,7 +2280,9 @@ class SevenZipReader(BaseArchiveReader):
                 self._folder_pack_starts[folder_index]
             ]
             segments = lzma2_segments(view, packed_size, size)
-        except _AHEAD_DOUBTS as exc:
+        except Exception as exc:
+            # Any type: a caller's source raises its own, and this can run inside the
+            # read of a member of an earlier folder, which it must not fail.
             if from_source_callback(exc):
                 raise
             return None

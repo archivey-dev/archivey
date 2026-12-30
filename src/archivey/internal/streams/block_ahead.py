@@ -25,7 +25,12 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Generic, Protocol, TypeVar
 
 from archivey.config import ProcessIsolation
-from archivey.internal.streams.decode_pool import MAX_AHEAD_BYTES, POOL, Share
+from archivey.internal.streams.decode_pool import (
+    MAX_AHEAD_BYTES,
+    POOL,
+    Share,
+    restart_after_fork,
+)
 
 if TYPE_CHECKING:
     from archivey.internal.config import StreamConfig
@@ -123,6 +128,7 @@ class BlockJobs(Generic[T]):
         # One block for each thread, and two once a block was taken: a read that stops
         # early wastes less.
         self._window = max(2, threads)
+        restart_after_fork(self)
 
     @property
     def full(self) -> bool:
@@ -217,22 +223,21 @@ class BlockJobs(Generic[T]):
         """Start one for each job that waits, as far as ``threads`` allows."""
         for _ in range(self._threads):
             turn = object()
-            with self._changed:
-                if (
-                    not self._waiting
-                    or len(self._running) >= self._threads
-                    or not POOL.enter(turn, self._threads)
-                ):
-                    return
-                self._running.add(turn)
-            # Not under the lock: the thread then has its job when this returns, and
-            # the reader waits for that in place of decoding the block too.
             try:
+                with self._changed:
+                    if not self._waiting or len(self._running) >= self._threads:
+                        return
+                    self._running.add(turn)
+                    if not POOL.enter(turn, self._threads):
+                        self._running.discard(turn)
+                        return
+                # Not under the lock: the thread then has its job when this returns, and
+                # the reader waits for that in place of decoding the block too.
                 threading.Thread(
                     target=self._work, args=(turn,), name="archivey-decode", daemon=True
                 ).start()
             except BaseException as exc:
-                # An interrupt can come once it runs: it gives its turn back too.
+                # An interrupt can come anywhere here, also once the thread runs.
                 self._leave(turn)
                 # No more threads, or a platform without them.
                 if isinstance(exc, RuntimeError):
@@ -267,10 +272,30 @@ class BlockJobs(Generic[T]):
 
     def clear(self) -> None:
         """Drop every block. A thread in one ends at its next step."""
-        for key in list(self._jobs):
-            self._drop(key)
+        self._drop_all()
         self._window = max(2, self._threads)
         self.found = self.decoding = 0
+        self._count()
+
+    def _drop_all(self) -> None:
+        # Not one by one: an interrupt can have stopped ``add`` or ``_drop`` part way,
+        # with a job in only one of the two lists.
+        with self._changed:
+            for job in (*self._jobs.values(), *self._waiting):
+                job.dropped = True
+                job.out = job.decode = None
+                job.held = 0
+            self._jobs.clear()
+            self._waiting.clear()
+            self._held = 0
+
+    def after_fork(self) -> None:
+        """A forked child has none of the threads, and one of them may have held the
+        lock. The reader decodes the blocks that they had, and threads take new ones."""
+        self._changed = threading.Condition()
+        self._running.clear()
+        self._memory = 0
+        self._drop_all()
         self._count()
 
     def _drop(self, key: Hashable) -> None:

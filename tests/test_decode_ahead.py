@@ -9,11 +9,14 @@ import gc
 import io
 import itertools
 import lzma
+import os
 import random
+import signal
 import stat
 import sys
 import threading
 import time
+import warnings
 import zipfile
 import zlib
 from collections import deque
@@ -443,6 +446,63 @@ def test_an_error_of_the_source_that_lasts_is_raised_as_without_threads(
     assert outcome(3) == alone
 
 
+class _LibraryError(Exception):
+    """A caller's file object can raise its library's own class, not an ``OSError``."""
+
+
+class _FailsFrom(io.BytesIO):
+    """Every read that starts at ``at`` raises."""
+
+    def __init__(self, data: bytes, at: int) -> None:
+        super().__init__(data)
+        self._at = at
+
+    def read(self, n: int | None = -1, /) -> bytes:
+        if self.tell() == self._at:
+            raise _LibraryError
+        return super().read(n)
+
+
+@pytest.mark.parametrize("skipped", [set(), {"c"}], ids=["read", "skipped"])
+@pytest.mark.parametrize("kind", ["zip", "7z"])
+def test_an_error_where_a_later_member_starts_leaves_the_ones_before_it(
+    kind: str, skipped: set[str]
+) -> None:
+    """The threads look for the data of the members ahead while an earlier one is read.
+    What the source raises there is the later member's, and nobody's when the caller
+    skips it."""
+    files = {name: _content(name, 2 * _MIB) for name in "abcd"}
+    if kind == "zip":
+        out = io.BytesIO()
+        with zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED) as z:
+            for name, content in files.items():
+                z.writestr(name, content)
+        data, at = out.getvalue(), z.getinfo("c").header_offset
+    else:
+        data = write_7z(files)
+        at = sevenzip_salvage_util.packed_stream_spans(data)[2][0]
+
+    def outcome(threads: int) -> dict[str, bytes | type[Exception]]:
+        got: dict[str, bytes | type[Exception]] = {}
+        config = ArchiveyConfig(decode_threads=threads)
+        with open_archive(_FailsFrom(data, at), config=config) as reader:
+            for member, stream in reader.stream_members():
+                if member.name in skipped:
+                    continue
+                assert stream is not None
+                try:
+                    got[member.name] = stream.read()
+                except _LibraryError as exc:
+                    got[member.name] = type(exc)
+        return got
+
+    expected = {**files, "c": _LibraryError}
+    for name in skipped:
+        del expected[name]
+    assert outcome(1) == expected
+    assert outcome(3) == expected
+
+
 @pytest.mark.parametrize("part", [0.05, 0.5, 0.95])
 def test_an_error_of_the_source_that_passes_costs_no_bytes(
     archive: bytes, part: float
@@ -560,6 +620,71 @@ def test_a_callback_s_damage_error_stops_the_read_at_once(archive: bytes) -> Non
             if stream is not None:
                 assert len(stream.read(1 << 30)) == member.size
                 fails = True
+
+
+def test_an_interrupt_in_a_read_costs_no_bytes(
+    archive: bytes, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An interrupt after a read took bytes from its unit, before it returned them. The
+    caller reads on from ``tell()``, or the read says that it cannot."""
+    take = DecodeAhead._take
+    armed = False
+
+    def interrupted(self: DecodeAhead, *args: Any) -> bytes:
+        nonlocal armed
+        data = take(self, *args)
+        if armed:
+            armed = False
+            raise KeyboardInterrupt
+        return data
+
+    monkeypatch.setattr(DecodeAhead, "_take", interrupted)
+    config = ArchiveyConfig(decode_threads=3, use_rapidgzip="off")
+    with open_archive(io.BytesIO(archive), config=config) as reader:
+        for member, stream in reader.stream_members():
+            if member.name != "m2":
+                continue
+            assert stream is not None
+            data = _FILES["m2"]
+            assert stream.read(1000) == data[:1000]
+            armed = True
+            with pytest.raises(KeyboardInterrupt):
+                stream.read(300_000)
+            assert not armed
+            at = stream.tell()
+            with contextlib.suppress(ArchiveyUsageError):
+                assert stream.read() == data[at:]
+            break
+
+
+@pytest.mark.skipif(not hasattr(os, "fork"), reason="needs os.fork")
+def test_a_forked_child_reads_on_without_threads(archive: bytes) -> None:
+    config = ArchiveyConfig(decode_threads=3, use_rapidgzip="off")
+    with open_archive(io.BytesIO(archive), config=config) as reader:
+        walk = reader.stream_members()
+        member, stream = next(walk)
+        assert stream is not None
+        head = stream.read(100_000)
+
+        def rest() -> dict[str, bytes]:
+            left = {member.name: head + stream.read()}
+            return left | {m.name: s.read() for m, s in walk if s is not None}
+
+        expected = {name: data for name, data in _FILES.items() if data}
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore", DeprecationWarning)  # A fork with threads.
+            pid = os.fork()
+        if pid == 0:  # pragma: no cover - runs in the forked process
+            code = 1
+            try:
+                signal.alarm(20)  # Ends a child that hangs.
+                got = rest()
+                code = 0 if {n: d for n, d in got.items() if d} == expected else 2
+            finally:
+                os._exit(code)
+        _, status = os.waitpid(pid, 0)
+        assert status == 0
+        assert {n: d for n, d in rest().items() if d} == expected
 
 
 def test_leaving_a_pass_early_stops_the_threads(archive: bytes) -> None:

@@ -6,14 +6,18 @@
 
 from __future__ import annotations
 
+import contextlib
 import functools
 import io
 import lzma
+import os
 import random
+import signal
 import struct
 import threading
 import time
 import tracemalloc
+import warnings
 import zlib
 from collections.abc import Callable
 from typing import Any
@@ -21,6 +25,7 @@ from typing import Any
 import pytest
 
 from archivey.config import DecoderLimits, FormatPolicy
+from archivey.internal.streams import block_ahead
 from archivey.internal.streams.block_ahead import BlockJobs
 from archivey.internal.streams.codecs import (
     lzip_ahead,
@@ -28,9 +33,12 @@ from archivey.internal.streams.codecs import (
     xz_ahead,
     xz_decoder,
 )
+from archivey.internal.streams.decode_pool import POOL
 from archivey.types import CompressionAlgorithm
+from tests import test_block_ahead as test_block_ahead_bzip2
 from tests.streams_util import make_lzip_member, make_multi_member_lzip
-from tests.test_block_ahead import _Fails, _open, _outcome, taken
+from tests.test_block_ahead import _Fails, _open, _outcome, _wait_until, taken
+from tests.test_read_after_failure import _in_its_own_thread, _Interrupt, _interrupt_in
 
 # ``taken`` is a fixture.
 from tests.test_salvage_segments_xz import _stream as xz_stream, _text
@@ -578,3 +586,60 @@ def test_a_block_whose_input_does_not_fit_gets_no_job() -> None:
         jobs.add(n, n, 40, lambda reserve: b"" if wait.wait(10) else None, size=5)
     assert [jobs.end_of(n) for n in range(3)] == [0, 1, None]
     wait.set()
+
+
+_IN_THREADS = [
+    pytest.param(test_block_ahead_bzip2._blob, "one", id="bzip2"),
+    pytest.param(_blob, "xz", id="xz"),
+    pytest.param(_blob, "lzip", id="lzip"),
+]
+
+
+@_in_its_own_thread
+@pytest.mark.parametrize(("blob", "kind"), _IN_THREADS)
+def test_an_interrupt_on_any_line_costs_no_bytes_and_no_thread(
+    blob: Callable[[str], bytes], kind: str, taken: list[bool]
+) -> None:
+    """Lines of ``block_ahead`` on the reader's thread. The next read goes on from
+    ``tell()``, and every thread gives its turn back."""
+    data, raw = _outcome(blob(kind), 1)[0], blob(kind)
+    for line in range(1, 100_000, 9):
+        with _open(raw, 3) as stream:
+            with (
+                _interrupt_in(block_ahead, line) as ran,
+                contextlib.suppress(_Interrupt),
+            ):
+                stream.read(90_000)
+                stream.read(170_000)
+            if ran[0] < line:
+                break
+            at = stream.tell()
+            assert stream.read() == data[at:], line
+    assert line > 100
+    assert any(taken)
+    _wait_until(lambda: not POOL._running)
+
+
+@pytest.mark.skipif(not hasattr(os, "fork"), reason="needs os.fork")
+@pytest.mark.parametrize(("blob", "kind"), _IN_THREADS)
+def test_a_forked_child_reads_on(
+    blob: Callable[[str], bytes], kind: str, taken: list[bool]
+) -> None:
+    raw = blob(kind)
+    data = _outcome(raw, 1)[0]
+    with _open(raw, 3) as stream:
+        head = stream.read(100_000)
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore", DeprecationWarning)  # A fork with threads.
+            pid = os.fork()
+        if pid == 0:  # pragma: no cover - runs in the forked process
+            code = 1
+            try:
+                signal.alarm(20)  # Ends a child that hangs.
+                code = 0 if head + stream.read() == data else 2
+            finally:
+                os._exit(code)
+        _, status = os.waitpid(pid, 0)
+        assert status == 0
+        assert head + stream.read() == data
+    assert any(taken)
