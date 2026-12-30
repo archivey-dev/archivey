@@ -2265,8 +2265,9 @@ class TarWalker:
                     return False
                 window.skip_to(pos, keep=_FORWARD_HOLD)
             finally:
-                # Also when codec damage ended the look: the walk is no longer at the
-                # member's data, so its stream is not read through the walk.
+                # Also when codec damage ended the look or the scan: record where the
+                # window stands, so the member's stream reads through the walk only
+                # when that is still the start of its data (_ForwardSlice.in_place).
                 self._stream_pos = window.tell()
             look: bytes | _HoldExceeded = self._peek(pos, BLOCKSIZE)
         else:
@@ -3666,7 +3667,8 @@ class _Window:
         if that comes first, keeping the last ``keep`` bytes before it, held ones
         included, and put the read position at their start. A codec with a restart
         point ahead is seeked there, keeping nothing; any other inner is read
-        through (see the class docstring)."""
+        through (see the class docstring). On an error, the read position stays
+        where it was, or moves up to the first held byte if that is later."""
         if offset <= self.end:
             return
         if self._jumps(offset):
@@ -3687,8 +3689,9 @@ class _Window:
                 self._buf += data
                 self._drop_before(keep)
         except BaseException:
-            # Codec damage on the way: the read position may be behind the held bytes
-            # now, where a read would take the bytes held for the ones asked for.
+            # Codec damage, or any other error of the inner's read: the read position
+            # may be before the held bytes now, where a read would take the bytes held
+            # for the ones asked for.
             self._pos = max(self._pos, self._start)
             raise
         self._pos = self._start
