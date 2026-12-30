@@ -956,6 +956,13 @@ the rulings above.
   such as a level for every byte covered by some check, and one for a full read with no
   checksum). `EXPERIMENTAL` lists them. The checks themselves are not experimental: a
   failed check raises as it always did.
+- Some tuning settings are outside this rule too: the fields of `DetectionBudget`, its
+  three ready-made constants, and seven limits and options that `docs/versioning.md`
+  names (maintainer, 2026-12-30: listing them gives the same freedom as hiding them, and
+  removes nothing). `TUNING_SETTINGS` in `scripts/checks/api_surface.py` lists them.
+  `release.py notes` does not ask for a minor when one of them changes, nor when a
+  constructor changes only in them. It does when that moves a stable parameter that
+  callers can pass by position.
 
 Public docs: `docs/versioning.md`.
 

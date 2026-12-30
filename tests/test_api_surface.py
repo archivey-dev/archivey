@@ -12,6 +12,7 @@ import dataclasses
 import importlib
 import importlib.util
 import inspect
+import re
 import sys
 import typing
 from enum import Enum
@@ -172,9 +173,119 @@ def test_a_stable_name_beside_an_experimental_one_still_needs_a_minor() -> None:
         assert _classify([*_OLD, line]) == ([f"+ {line}"], [])
 
 
+def test_tuning_settings_are_pinned() -> None:
+    # The list in docs/versioning.md. Adding one takes away a promise to callers.
+    assert api_surface.TUNING_SETTINGS == (
+        "archivey.detection_cost.FAST_BUDGET",
+        "archivey.detection_cost.BALANCED_BUDGET",
+        "archivey.detection_cost.THOROUGH_BUDGET",
+        "archivey.detection_cost.DetectionBudget.max_prefix_bytes",
+        "archivey.detection_cost.DetectionBudget.max_far_bytes",
+        "archivey.detection_cost.DetectionBudget.max_scan_bytes",
+        "archivey.detection_cost.DetectionBudget.max_decode_input",
+        "archivey.detection_cost.DetectionBudget.max_decode_output",
+        "archivey.detection_cost.DetectionBudget.completion_window_bytes",
+        "archivey.detection_cost.DetectionBudget.max_probe_forward_bytes",
+        "archivey.config.DecoderLimits.ratio_activation_threshold",
+        "archivey.config.DecoderLimits.live_ratio_activation_threshold",
+        "archivey.config.DecoderLimits.max_ppmd_held_input",
+        "archivey.config.SalvageLimits.max_reported_regions",
+        "archivey.config.SalvageLimits.max_search_bytes",
+        "archivey.ArchiveyConfig.max_retained_diagnostic_references",
+        "archivey.config.RarOptions.unar_path",
+    )
+
+
+def _surface() -> list[str]:
+    return api_surface.parse(api_surface.SURFACE_FILE.read_text(encoding="utf-8"))
+
+
+def _without(lines: list[str], qualname: str, *names: str) -> list[str]:
+    """``lines`` as they are once ``qualname`` loses the fields ``names``."""
+    result = []
+    for line in lines:
+        if any(line.startswith(f"field {qualname}.{name}:") for name in names):
+            continue
+        if line.startswith(f"init {qualname}("):
+            for name in names:
+                line, count = re.subn(rf"(, )?\b{name}: [^,()]*(?=[,)])", "", line)
+                assert count == 1, (name, line)
+        result.append(line)
+    return result
+
+
+@pytest.mark.parametrize(
+    ("qualname", "names"),
+    [
+        (
+            "archivey.config.DecoderLimits",
+            (
+                "max_ppmd_held_input",
+                "ratio_activation_threshold",
+                "live_ratio_activation_threshold",
+            ),
+        ),
+        ("archivey.config.SalvageLimits", ("max_reported_regions",)),
+        ("archivey.config.RarOptions", ("unar_path",)),
+        ("archivey.ArchiveyConfig", ("max_retained_diagnostic_references",)),
+        ("archivey.detection_cost.DetectionBudget", ("max_probe_forward_bytes",)),
+    ],
+)
+def test_removing_a_tuning_setting(qualname: str, names: tuple[str, ...]) -> None:
+    old = _surface()
+    new = _without(old, qualname, *names)
+    minor, patch = api_surface.classify(old, new)
+    if qualname == "archivey.config.DecoderLimits":
+        # ``max_ratio`` and ``max_nest_decoded_bytes`` can be passed by position, and
+        # they move.
+        assert [line[:7] for line in minor] == ["- init ", "+ init "]
+        assert len(patch) == len(names)
+    else:
+        assert minor == []
+        assert len(patch) == len(names) + 2
+
+
+def test_a_budget_constant_may_go_in_a_patch() -> None:
+    old = _surface()
+    new = [line for line in old if ".FAST_BUDGET = " not in line]
+    assert len(new) == len(old) - 1
+    assert api_surface.classify(old, new)[0] == []
+
+
+@pytest.mark.parametrize(
+    ("before", "after"),
+    [
+        (
+            "ratio_activation_threshold: int = 5242880",
+            "ratio_activation_threshold: int = 7",
+        ),
+        ("max_ppmd_held_input: int | None = 16777216", "max_ppmd_held_input: int = 1"),
+    ],
+)
+def test_a_tuning_default_may_change_in_a_patch(before: str, after: str) -> None:
+    old = [line for line in _surface() if "DecoderLimits" in line]
+    new = [line.replace(before, after) for line in old]
+    minor, patch = api_surface.classify(old, new)
+    assert minor == []
+    assert len(patch) >= 4
+
+
+def test_a_stable_parameter_beside_a_tuning_setting_still_needs_a_minor() -> None:
+    old = [line for line in _surface() if line.startswith("init ")]
+    for before, after in (
+        ("max_ratio: float | None = 800.0", "max_ratio: float | None = 900.0"),
+        ("max_ratio: float | None = 800.0", "max_ratio: float | None"),
+        ("max_ratio: float | None = 800.0, ", ""),
+        ("unar_path: str | os.PathLike[str] | None = None", "x: int = 0"),
+    ):
+        new = [line.replace(before, after) for line in old]
+        minor, _ = api_surface.classify(old, new)
+        assert len(minor) == 2, (before, after)
+
+
 def test_every_experimental_entry_names_something() -> None:
     lines = api_surface.parse(api_surface.SURFACE_FILE.read_text(encoding="utf-8"))
-    for name in api_surface.EXPERIMENTAL:
+    for name in api_surface.EXPERIMENTAL + api_surface.TUNING_SETTINGS:
         assert any(
             api_surface.is_experimental(line) and name in line for line in lines
         ), name
