@@ -3083,8 +3083,10 @@ def test_an_interrupt_in_a_one_step_read_leaves_other_threads_reading(
                     data = reader.read("b.bin")
                     with reader.open("b.bin") as stream:
                         assert stream.read() == data
-                except ArchiveyUsageError as e:
-                    wrong.append(f"{where!r}: {e}")
+                # Every type, a failed assertion included: an error left on this thread
+                # would not fail the test.
+                except BaseException as e:  # noqa: BLE001
+                    wrong.append(f"{where!r}: {type(e).__name__}: {e}")
 
             thread = threading.Thread(target=other)
             thread.start()

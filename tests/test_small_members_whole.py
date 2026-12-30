@@ -967,7 +967,8 @@ def test_a_call_that_overlaps_a_one_step_read_is_refused_without_the_flag(
     during: dict[str, object] = {}
     with open_archive(source, concurrent_operations=concurrent) as ar:
         ar.members()
-        real = ar._small_member_data  # type: ignore[attr-defined]
+        assert isinstance(ar, BaseArchiveReader)
+        real = ar._small_member_data
 
         def open_and_read() -> bytes:
             with ar.open("a.txt") as stream:
