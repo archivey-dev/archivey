@@ -271,11 +271,24 @@ def _git_path(member: ArchiveMember) -> bytes:
     """
     path = _encoded(member.name)
     for part in path.split(b"/"):
-        if part in (b"", b".", b"..") or part.lower() == b".git" or b"\0" in part:
+        if part in (b"", b".", b"..") or b"\0" in part or _is_dot_git(part):
             raise UnsupportedFeatureError(
                 "Git cannot track a file at this path", member_name=member.name
             )
     return path
+
+
+def _is_dot_git(name: bytes) -> bool:
+    """Whether git takes ``name`` for its own ``.git`` folder, by its default rules.
+
+    Those include what Windows would open as ``.git``, on every system
+    (``core.protectNTFS``): any case, dots and spaces at the end, a ``:stream``, the
+    short name ``git~1``, and each of these beside a backslash.
+    """
+    return any(
+        part.partition(b":")[0].rstrip(b" .").lower() in (b".git", b"git~1")
+        for part in name.split(b"\\")
+    )
 
 
 def _without_top_folders(paths: dict[bytes, _Entry], count: int) -> dict[bytes, _Entry]:

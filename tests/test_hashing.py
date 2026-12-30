@@ -263,6 +263,41 @@ def test_what_git_cannot_hold_is_refused(
         _hash(_tar(*entries))
 
 
+@requires_git
+@pytest.mark.parametrize(
+    "name",
+    [
+        ".git",
+        ".GIT",
+        ".git.",
+        ".git ",
+        "git~1",
+        "GIT~1. ",
+        ".git:x",
+        "x\\.git",
+        "x:y\\.git",
+    ]
+    + [".gitx", ".git~1", "git~2", " .git", ".git. x", "x:.git", "...", "..\\x"],
+)
+def test_names_like_dot_git_are_refused_where_git_refuses_them(
+    git: _Git, name: str
+) -> None:
+    blob = git("hash-object", "-w", "--stdin", stdin=b"x")
+    # The two settings have different defaults on macOS and Windows.
+    settings = ("-c", "core.protectNTFS=true", "-c", "core.protectHFS=false")
+    git(
+        *settings,
+        "update-index",
+        "--index-info",
+        stdin=f"100644 {blob}\td/{name}\n".encode(),
+    )
+    if git("ls-files"):
+        assert _hash(_tar((f"d/{name}", b"x"))) == git("write-tree")
+    else:
+        with pytest.raises(UnsupportedFeatureError, match="Git cannot track"):
+            _hash(_tar((f"d/{name}", b"x")))
+
+
 def test_strip_components_hides_no_file() -> None:
     inside = ("p/f", b"x")
     assert _hash(_tar(("p", None), inside), strip_components=1) == _hash(
