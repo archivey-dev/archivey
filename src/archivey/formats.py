@@ -515,11 +515,11 @@ class MemberSpan(NamedTuple):
     """The member's decoded bytes, for a format whose library decodes each member
     (ACE, a libarchive wrapper), which has no stored bytes to describe with
     ``data_length``; that stays 0. The stream need only be good until the walk moves
-    on: archivey reads what the caller leaves of it, up to ``member.size``, before it
-    asks the walk for the next member, so the library is past it, and then closes it.
-    Data longer than a listed ``size`` raises ``CorruptionError``, and shorter
-    ``TruncatedError`` when read; a ``FILE`` with no ``size`` is read to the end of the
-    stream. A short read is taken as for :attr:`MemberData.stream`.
+    on: archivey reads what the caller leaves of it, up to the ``size`` you gave the
+    member, before it asks the walk for the next member, so the library is past it, and
+    then closes it. Data longer than that ``size`` raises ``CorruptionError``, and
+    shorter ``TruncatedError`` when read; with no ``size`` the stream is read to its
+    end. A short read is taken as for :attr:`MemberData.stream`.
 
     A member read out of order, or again, walks the archive again from the start to
     it, reading the members before it, as a solid archive does. Declare

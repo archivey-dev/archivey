@@ -85,10 +85,10 @@ To choose the folder yourself, pass `-d out/`, or `-d .` for the current directo
 
 ??? note "When does a single folder stay inside `photos/`?"
     Without `-d`, archivey never replaces or deletes anything in the current directory, except that
-    `--overwrite replace` on a single compressed file such as `notes.txt.gz` replaces `notes.txt`.
-    If a name it needs is already taken, the default `--overwrite rename` gives the new entry a free
-    name, such as `notes (1).txt`; with `error`, `skip` or `replace`, the folder stays in `photos/`
-    instead.
+    `--overwrite replace` on a single compressed file you name, such as `notes.txt.gz`, replaces
+    `notes.txt`. If a name it needs is already taken, the default `--overwrite rename` gives the new
+    entry a free name, such as `notes (1).txt`; with `error`, `skip` or `replace`, the folder stays
+    in `photos/` instead.
 
     For an archive that doesn't list its members up front, such as a TAR, archivey extracts into
     `photos/` first and moves the folder out at the end. It does the same for any archive whose
@@ -422,7 +422,9 @@ curl -s https://example.com/backup.tar.gz | archivey extract -
 ```
 
 There's no name to take the folder's name from, so `extract -` calls it `stdin/`. Pass `-d` to
-choose another.
+choose another. A single compressed file has no name either, so it's written as `data`. If there's
+already a `data` in the current directory, the new file is written as `data (1)`, or stays in
+`stdin/` with `--overwrite replace`, `skip` or `error`.
 
 A pipe can only be read once, from start to end, so archivey reads it in a single pass. That works
 for TAR (compressed or not), cpio, ar, deb, RPM and makeself archives, and single compressed files
