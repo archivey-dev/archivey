@@ -366,14 +366,15 @@ def check_limit(
         )
 
 
-def check_count(value: object, *, call: str) -> None:
-    """Refuse a keyword that takes an int of zero or more, or ``None``, given
-    anything else; ``call`` names it as the caller wrote it."""
-    if value is None:
+def check_count(value: object, *, call: str, allow_none: bool = True) -> None:
+    """Refuse an argument that takes an int of zero or more, or ``None`` where
+    ``allow_none``, given anything else; ``call`` names it as the caller wrote it."""
+    if value is None and allow_none:
         return
     if isinstance(value, bool) or not isinstance(value, int):
         raise _UsageTypeError(
-            f"{call} takes an int or None, but got {describe_value(value)}."
+            f"{call} takes an int{' or None' if allow_none else ''}, "
+            f"but got {describe_value(value)}."
         )
     if value < 0:
         raise _UsageValueError(f"{call} cannot be negative, but got {value!r}.")

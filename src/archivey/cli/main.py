@@ -15,7 +15,9 @@ import argparse
 import errno
 import functools
 import io
+import math
 import os
+import re
 import sys
 from collections.abc import Callable, Sequence
 from enum import Enum
@@ -63,10 +65,11 @@ from archivey.cli.hash_cmd import ALGORITHMS, run_hash
 from archivey.cli.info_cmd import run_info
 from archivey.cli.list_cmd import run_list
 from archivey.cli.logging_config import cli_logging
+from archivey.cli.password import CliPassword, read_password_file
 from archivey.cli.sources import redact
 from archivey.cli.test_cmd import run_test
 from archivey.cli.version_report import print_version_report
-from archivey.config import SalvageLimits
+from archivey.config import DecoderLimits, SalvageLimits
 from archivey.exceptions import ArchiveyError, PluginError
 from archivey.terminal import display_path, quoted
 from archivey.types import OverwritePolicy
@@ -108,6 +111,8 @@ examples:
   archivey x archive.zip -d out         extract into out/ (use -d . for cwd)
   archivey x archive.zip '*.py'         extract matching members only
   archivey x archive.zip --exclude '*.o' leave out .o files, in every folder
+  archivey x src.tar.gz --strip-components 1 -d src
+                                        extract without the top folder
   archivey x archive.zip --dry-run      run every check and read, write nothing
   archivey x data.tar.zst --outer       decompress only: write data.tar
 """
@@ -148,7 +153,7 @@ def _inject_default_list(argv: list[str]) -> list[str]:
         # Bare "-" is the stdin positional, not an option.
         if tok.startswith("-") and tok != "-":
             key = tok.split("=", 1)[0]
-            # Only the main parser's own options (today just ``--password``): before
+            # Only the main parser's own options (such as ``--password``): before
             # the verb argparse does not know a verb's options, so it does not consume
             # their value, and skipping it would blame that value as a bad verb.
             if key in grammar.value_options and "=" not in tok:
@@ -287,6 +292,30 @@ def _common_parent(
         else "archive password (prefer a TTY prompt; visible in process lists)",
     )
     p.add_argument(
+        "--password-file",
+        metavar="PATH",
+        default=default_none,
+        help=argparse.SUPPRESS
+        if writing
+        else (
+            "read the archive password from this file, so that it is not visible in "
+            "process lists; with several lines, each is tried in order"
+        ),
+    )
+    p.add_argument(
+        "--max-ratio",
+        type=parse_max_ratio,
+        metavar="N",
+        default=default_none,
+        help=argparse.SUPPRESS
+        if writing
+        else (
+            "refuse data that expands more than N times, or none for no limit "
+            f"(default: {DecoderLimits().max_ratio:.0f}). Raise it only for an "
+            "archive you trust, such as one of a blank disk image"
+        ),
+    )
+    p.add_argument(
         "-v",
         "--verbose",
         action="store_true",
@@ -336,6 +365,25 @@ def _common_parent(
         ),
     )
     return p
+
+
+class MaxRatio(NamedTuple):
+    """``--max-ratio``: how many times data may expand, or ``None`` for no limit."""
+
+    ratio: float | None
+
+
+def parse_max_ratio(text: str) -> MaxRatio:
+    """A number above zero, such as ``5000``, or ``none``."""
+    if text.lower() == "none":
+        return MaxRatio(None)
+    if re.fullmatch(r"[0-9]+(\.[0-9]+)?", text):
+        ratio = float(text)
+        if 0 < ratio < math.inf:
+            return MaxRatio(ratio)
+    raise argparse.ArgumentTypeError(
+        f"{quoted(text)} is not a ratio. Give a number such as 5000, or none"
+    )
 
 
 def _cli_spelling(enum_cls: type[Enum]) -> Callable[[str], str]:
@@ -397,7 +445,7 @@ class _Common(TypedDict):
     """The keyword arguments every verb's ``run_*`` takes."""
 
     archive: str
-    password: str | None
+    password: CliPassword
     track_io: bool
     verbose: bool
     hide_progress: bool
@@ -466,6 +514,7 @@ def _run_extract(args: argparse.Namespace, common: _Common) -> int:
         dry_run=bool(args.dry_run),
         outer=bool(args.outer),
         json_lines=bool(args.json),
+        strip=args.strip_components,
     )
 
 
@@ -536,11 +585,15 @@ def _binary_out(common: _Common) -> BinaryIO | None:
 
 
 def _run_create(args: argparse.Namespace, common: _Common) -> int:
-    if args.password is not None:
+    if args.password is not None or args.password_file is not None:
         # Taken in silence, it would look like the archive is encrypted.
         raise CliError("archivey cannot encrypt an archive yet", code=EXIT_USAGE)
-    if args.salvage or args.probe_content:
-        option = "--salvage" if args.salvage else "--probe-content"
+    reading = {
+        "--salvage": args.salvage,
+        "--probe-content": args.probe_content,
+        "--max-ratio": args.max_ratio is not None,
+    }
+    for option in (option for option, given in reading.items() if given):
         raise CliError(f"{option} is for reading an archive", code=EXIT_USAGE)
     return run_create(
         archive=common["archive"],
@@ -663,6 +716,14 @@ def _add_test_verb(
     _add_filter_args(p_test)
 
 
+def _parse_strip(text: str) -> int:
+    if re.fullmatch(r"[0-9]{1,9}", text) is None:
+        raise argparse.ArgumentTypeError(
+            f"{quoted(text)} is not a number of folders. Give one such as 1"
+        )
+    return int(text)
+
+
 def _add_extract_verb(
     sub: argparse._SubParsersAction[_ArchiveyArgumentParser],
     common_sub: _ArchiveyArgumentParser,
@@ -710,6 +771,16 @@ def _add_extract_verb(
         help=(
             "stop at the first member that fails or is refused "
             "(default: try every member, then report and exit non-zero)"
+        ),
+    )
+    p_extract.add_argument(
+        "--strip-components",
+        type=_parse_strip,
+        default=0,
+        metavar="N",
+        help=(
+            "drop the first N folders of each path, as tar does; an entry with nothing "
+            "left is skipped"
         ),
     )
     p_extract.add_argument(
@@ -991,13 +1062,25 @@ def _dispatch(args: argparse.Namespace, *, out: TextIO, err: TextIO) -> int:
     salvage = bool(args.salvage)
     if salvage and run is not _run_create:  # Its archive is the output.
         refuse_salvage_without_seek(args.archive)
+    password: CliPassword = args.password
+    if args.password_file is not None and run is not _run_create:
+        if password is not None:
+            raise CliError(
+                "--password and --password-file cannot be used together",
+                code=EXIT_USAGE,
+            )
+        password = read_password_file(args.password_file)
     common = _Common(
         archive=args.archive,
-        password=args.password,
+        password=password,
         track_io=bool(args.track_io),
         verbose=bool(args.verbose),
         hide_progress=bool(args.hide_progress),
-        config=_config(probe_content=bool(args.probe_content), salvage=salvage),
+        config=_config(
+            probe_content=bool(args.probe_content),
+            salvage=salvage,
+            max_ratio=args.max_ratio,
+        ),
         stdin=_nameless_stdin(),
         out=out,
         err=err,
@@ -1052,11 +1135,16 @@ def _nameless_stdin() -> BinaryIO | None:
     return cast(BinaryIO, _NamelessStdin(stdin))
 
 
-def _config(*, probe_content: bool, salvage: bool) -> ArchiveyConfig:
+def _config(
+    *, probe_content: bool, salvage: bool, max_ratio: MaxRatio | None
+) -> ArchiveyConfig:
     """The config every command opens its archives with."""
     return ArchiveyConfig(
         always_probe_content=probe_content,
         salvage=SalvageLimits() if salvage else None,
+        decoder_limits=DecoderLimits()
+        if max_ratio is None
+        else DecoderLimits(max_ratio=max_ratio.ratio),
         # The command has the process to itself, so it takes the cores there are.
         decode_threads="auto",
     )

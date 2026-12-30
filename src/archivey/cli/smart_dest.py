@@ -24,6 +24,7 @@ from archivey.types import (
     ArchiveFormat,
     ArchiveMember,
     ContainerFormat,
+    MemberFilter,
 )
 
 
@@ -157,8 +158,11 @@ def resolve_smart_dest(
     archive: Path | UrlName,
     *,
     pred: Callable[[ArchiveMember], bool] | None,
+    rename: MemberFilter | None = None,
 ) -> SmartDestPlan:
     """Choose the default dest without forcing a streaming metadata pass.
+
+    ``rename`` is the extraction's ``filter=``: the choice goes by the names it writes.
 
     - Single-file / raw-stream → cwd.
     - Indexed archive → tops on the **filtered** member set (wrap / cwd). A single
@@ -181,6 +185,8 @@ def resolve_smart_dest(
         return SmartDestPlan(_enclosing_dir(archive, format=fmt), may_hoist=True)
 
     members = [m for m in indexed if pred is None or pred(m)]
+    if rename is not None:
+        members = [m for m in map(rename, members) if m is not None]
     target = smart_dest(archive, format=fmt, members=members)
     tops = _top_level_names(members)
     if target == Path(".") and (

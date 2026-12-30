@@ -56,6 +56,19 @@ Another argument, `filter`, sees each member before it's checked and written. It
 member by returning a changed copy, with a new name or new permissions, for example, or skip it by
 returning `None`.
 
+A ready-made filter, `strip_components` from `archivey.paths`, drops the first folders of each path,
+as `tar --strip-components` does. This extracts a source release without the `project-1.2/` folder
+around it:
+
+```python
+from archivey.paths import strip_components
+
+with archivey.open_archive("project-1.2.tar.gz") as archive:
+    archive.extract_all("project/", filter=strip_components(1))
+```
+
+A member with nothing left is skipped, and `members=` still matches the full path.
+
 ## Options
 
 ```python
@@ -410,7 +423,8 @@ higher `limits`, or `archivey.config.ExtractionLimits.UNLIMITED` to turn the siz
 off. The expansion limit is `DecoderLimits.max_ratio`, set when you open the archive, because it
 holds reads too:
 `config=archivey.ArchiveyConfig(decoder_limits=archivey.config.DecoderLimits(max_ratio=None))`
-turns it off.
+turns it off. On the command line, that is
+[`--max-ratio none`](cli.md#file-names-and-shared-options).
 
 ??? note "Why ignore small outputs?"
     Small files compress very well without being dangerous. 1 MiB of zeros compresses about 1,000

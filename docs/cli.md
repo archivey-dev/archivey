@@ -138,6 +138,17 @@ before its summary, such as a limit refusal or `--stop-on-error`, prints no line
 memory counts only the allocations archivey checks itself: xz, LZMA Alone and zstd leave that check
 to their library.
 
+`--strip-components N` drops the first `N` folders of each path, as `tar` does. For a source release
+that wraps everything in one folder:
+
+```bash
+archivey extract project-1.2.tar.gz --strip-components 1 -d project
+```
+
+What has no name left is skipped, such as a file at the top of the archive, and the command says how
+many there were. Patterns and `--exclude` match the full path. If nothing at all is left, the
+command exits with `1`.
+
 `--outer` removes only the compression layer: `archivey extract data.tgz --outer` writes
 `data.tar` and keeps the original, as `gunzip -k` does.
 
@@ -371,6 +382,17 @@ fail as if no password had been given.
 `--password` passes it on the command line instead. If you use it, other users of the machine can
 see the password in the process list, and your shell may keep it in its history.
 
+In a script, use `--password-file PATH`, which reads the password from a file:
+
+```bash
+archivey extract backup.7z --password-file ~/.backup-password
+```
+
+If you aren't sure which password an archive has, put each one on a line of its own, and archivey
+tries them in order. Empty lines are ignored, and a space at the start or end of a line belongs to
+the password. The list should be short: archivey limits how much work an archive's passwords may
+cost, and for a 7z archive that is about 60 wrong ones.
+
 ## Reading a damaged archive
 
 `--salvage` reads past damage that ends the normal listing. archivey searches the rest of the file
@@ -491,7 +513,13 @@ starts with `-` goes after `--`: `archivey -- -weird.zip`. An empty name is an e
 current directory; write `.` for that.
 
 Options shared by every command can go before or after the command; a command's own options,
-such as `-d` or `--exclude`, go after it. Besides `--password` and `-v`, the shared ones are:
+such as `-d` or `--exclude`, go after it. Besides `-v` and the [password options](#passwords), the
+shared ones are:
+
+- `--max-ratio N` lets data expand up to `N` times, or without limit with `none`. By default
+  archivey refuses data that expands more than 800 times, because a small archive could otherwise
+  [fill your disk](extracting.md#archives-you-trust). A blank disk image or log expands more than
+  that too, so raise the limit for an archive you trust.
 
 - `--hide-progress` turns off progress bars. Without it, on a terminal with `tqdm` installed,
   every command shows how far it has read the archive's file once that takes more than half a
