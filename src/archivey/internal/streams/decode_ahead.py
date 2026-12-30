@@ -29,7 +29,7 @@ from dataclasses import dataclass, field
 from typing import Any, BinaryIO, Protocol
 
 from archivey.exceptions import ArchiveyUsageError, CorruptionError
-from archivey.internal.caller_stop import lost_bytes_on_interrupt
+from archivey.internal.caller_stop import CallerStop, lost_bytes_on_interrupt
 from archivey.internal.overrides import override
 from archivey.internal.streams.callers_source import (
     from_callers_source,
@@ -565,9 +565,8 @@ class AheadStream(ReadOnlyIOStream):
                 and not from_callers_source(exc)
             ):
                 self._kept = b"".join(parts) + self._kept
-                error = KeptError.of(exc)
-                if error.source_callback:
-                    self._stop = error
+                if isinstance(exc, CallerStop) or from_source_callback(exc):
+                    self._stop = KeptError.of(exc)
                 raise
             # ``serial`` raises it again on the next read.
         return parts[0] if len(parts) == 1 else b"".join(parts)

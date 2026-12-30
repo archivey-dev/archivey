@@ -621,11 +621,21 @@ def test_a_callback_s_damage_error_stops_the_read_at_once(archive: bytes) -> Non
                 fails = True
 
 
+class _Interrupts:
+    def __init__(self, inner: Any) -> None:
+        self._inner = inner
+
+    def read(self, n: int = -1) -> bytes:
+        self._inner.read(n)
+        raise KeyboardInterrupt
+
+
 def test_an_interrupt_in_a_read_costs_no_bytes(
     archive: bytes, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """An interrupt after a read took bytes from its unit, before it returned them. The
-    caller reads on from ``tell()``, or the read says that it cannot."""
+    caller reads on from ``tell()``, or the walk over a 7z folder says that it cannot.
+    """
     take = DecodeAhead._take
     armed = False
 
@@ -650,9 +660,23 @@ def test_an_interrupt_in_a_read_costs_no_bytes(
             with pytest.raises(KeyboardInterrupt):
                 stream.read(300_000)
             assert not armed
+            if archive[:2] != b"PK":
+                with pytest.raises(ArchiveyUsageError):
+                    stream.read()
+                break
             at = stream.tell()
-            with contextlib.suppress(ArchiveyUsageError):
-                assert stream.read() == data[at:]
+            assert stream.read(1000) == data[at : at + 1000]
+            # A second one, now in the ordinary decoder.
+            engine = stream
+            while not isinstance(engine, AheadStream):
+                engine = engine._inner
+            serial = engine._serial
+            with monkeypatch.context() as patch:
+                patch.setattr(engine, "_serial", _Interrupts(serial))
+                with pytest.raises(KeyboardInterrupt):
+                    stream.read(1000)
+            at = stream.tell()
+            assert stream.read() == data[at:]
             break
 
 
