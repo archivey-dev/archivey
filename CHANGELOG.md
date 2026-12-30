@@ -15,8 +15,8 @@ line. How to write the entry: see
 
 ## [0.8.0] - 2026-12-30
 
-archivey can now write archives, read a pipe with a function of its own, and
-decompress on several cores. It reads most files in a ZIP about twice as fast as 0.7.0.
+archivey can now write archives, read from a pipe with `open_pipe()`, and decompress on
+several cores. It reads most files in a ZIP about twice as fast as 0.7.0.
 
 **To upgrade:** run your tests on 0.7.0 with `python -W error::DeprecationWarning` and
 fix what it names. Then read "Breaking changes" below.
@@ -93,8 +93,8 @@ These still work, with a `DeprecationWarning`:
   [table of fields](https://archivey-dev.github.io/archivey/api/#fields-of-each-code)
   lists them. Plugins import the 14 classes they may create, and `raw_name_to_base64`,
   from `archivey.formats`.
-- `format_path_name` (use `str(path)`) and `validate_code_context` (archivey checks each
-  pair itself) in `archivey.diagnostics`, until 0.9.0.
+- `format_path_name` (use `str(path)`) and `validate_code_context` (nothing needed) in
+  `archivey.diagnostics`, until 0.9.0.
 - `archivey.types.EXTRA_RAR_EXTRACT_VERSION`, until 0.9.0. Use
   `RarExtra.EXTRACT_VERSION`, the same key.
 - `ProcessIsolation.NATIVE_DECODERS`, until 0.9.0. Leave `process_isolation` at its
@@ -147,10 +147,10 @@ Any release may change these.
 - `RAPIDGZIP_AUTO_MIN_COMPRESSED_SIZE` and `INDEXED_BZIP2_AUTO_MIN_COMPRESSED_SIZE` in
   `archivey.config`, `DiagnosticCodeStr` in `archivey.diagnostics` and `BackendKindStr`
   in `archivey.types` are no longer public. They still import by name for now.
-- Printing a report from `extract_all()`, `verify_all()` or `members_report()` gives one
-  line with the counts and the first problem.
-- A single compressed file from stdin that stores no name is called `data`. `hash` and
-  `cat` called it `<stdin>.uncompressed`.
+- Printing a report from `extract_all()`, `verify_all()` or `members_report()` gives a
+  one-line summary.
+- A single compressed file from stdin that stores no name is called `data`, not
+  `<stdin>.uncompressed`.
 
 ### Fixed
 
@@ -166,13 +166,14 @@ Any release may change these.
 
 Against 0.7.0, timed on the same runner on 2026-12-30 (commit `5ef5c831`) with archives
 of 400 files from 26 bytes to 2.4 MiB: reading a ZIP takes half the time, listing one a
-third less and extracting one 23% less. Reading a TAR takes 15% less. Reading a `.tar.gz`
-without the `seekable` extra takes 6 to 10% more, because archivey now keeps a restart
-point at the start of a file. In return, reading its files in random order after a
-listing takes less than half the time (0.5 s instead of 1.1 s for all 400). Most other
+third less and extracting one 23% less. Reading a TAR takes 15% less. Reading a
+`.tar.gz` without the `seekable` extra takes 6 to 10% more, because archivey now keeps a
+restart point at the start of a file. In return, reading its files in random order after
+a listing takes less than half the time (0.5 s instead of 1.1 s for all 400). Most other
 cases moved by 3% or less. archivey takes 1.1 to 3.0 times as long as the standard
 library or reference reader to read, and 1.5 to 10.2 times as long to list.
-[`benchmarks/RESULTS.md`](benchmarks/RESULTS.md) has the full table. Outside those cases:
+[`benchmarks/RESULTS.md`](benchmarks/RESULTS.md) has the full table. Outside those
+cases:
 
 - Reading 25,000 files of under 1 KB one by one takes about a quarter of the time for a
   ZIP and half for a TAR.

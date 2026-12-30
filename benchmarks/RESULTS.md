@@ -99,8 +99,9 @@ runs each.
 
 The archives are new, so these times and ratios do not compare with the tables below.
 The ZIP and the TAR hold 400 files from 26 bytes to 2.4 MiB (median 8 KiB), 18 MiB in
-all, and 14 files of 256 KiB or more hold half of the bytes. The solid 7z holds 100 files
-from 318 bytes to 3.2 MiB. Before, the ZIP, TAR and solid 7z held 64 files of 256 KiB.
+all, and 14 files of 256 KiB or more hold half of the bytes. The solid 7z holds 100
+files from 318 bytes to 3.2 MiB. Before, the ZIP, TAR and solid 7z held 64 files of 256
+KiB.
 
 | Case | archivey 0.7.0 | ratio 0.7.0 | archivey 0.8.0 | ratio 0.8.0 |
 | --- | ---: | ---: | ---: | ---: |
@@ -120,17 +121,17 @@ from 318 bytes to 3.2 MiB. Before, the ZIP, TAR and solid 7z held 64 files of 25
 | `zip_open_list` | 6.0 ms | 7.63× | 4.0 ms | 5.13× |
 
 No case is slower by more than the flag's 15%. Reading, listing and extracting a ZIP,
-reading a TAR and listing the small RAR take 15 to 52% less time, and listing the small 7z
-takes 10% less. `targz_read_all_accel_off` takes 10% longer (5.8 ms), and every round is
-slower than every 0.7.0 round: archivey now keeps a restart point at the start of a file
-in a `.tar.gz`. A run of PR 2521's first version measured 6%. `gzip_read_all` took about
-two thirds of its usual time in 3 of 12 rounds over three runs, for a reason not known
-(21.8 ms once in this one), so the table gives the fastest of the usual rounds. Every
-other time in the table moved by 3% or less.
+reading a TAR and listing the small RAR take 15 to 52% less time, and listing the small
+7z takes 10% less. `targz_read_all_accel_off` takes 10% longer (5.8 ms), and every round
+is slower than every 0.7.0 round: archivey now keeps a restart point at the start of a
+file in a `.tar.gz`. A run of PR 2521's first version measured 6%. `gzip_read_all` took
+about two thirds of its usual time in 3 of 12 rounds over three runs, for a reason not
+known (21.8 ms once in this one), so the table gives the fastest of the usual rounds.
+Every other time in the table moved by 3% or less.
 
 The same restart points speed up reading out of order. This comes from run 52665690640,
-0.7.0 and 0.8.0 on one runner: a `.tar.gz` of 400 text files of mixed sizes, listed first,
-then every file read in shuffled order:
+0.7.0 and 0.8.0 on one runner: a `.tar.gz` of 400 text files of mixed sizes, listed
+first, then every file read in shuffled order:
 
 | Case | archivey 0.7.0 | archivey 0.8.0 |
 | --- | ---: | ---: |
