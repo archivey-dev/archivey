@@ -85,6 +85,7 @@ from archivey.exceptions import (
     ResourceLimitError,
     TruncatedError,
 )
+from archivey.internal.backends.tar.kept_start import KEPT_START_SIZE, KeptStart
 from archivey.internal.backends.tar.parser import (
     BLOCKSIZE,
     MAX_OFFSET,
@@ -606,12 +607,14 @@ class _DecodeThroughSkips(ReadOnlyIOStream):
     would count bytes no decoder produced (a member size that lies past the end),
     and the ratio guard would refuse the archive for them.
 
-    Borrows the codec stream: the reader closes it, never this handle.
+    Borrows the codec stream: the reader closes it, never this handle. What it reads
+    goes to ``kept`` too.
     """
 
-    def __init__(self, inner: BinaryIO) -> None:
+    def __init__(self, inner: BinaryIO, kept: KeptStart | None = None) -> None:
         super().__init__()
         self._inner = inner
+        self._kept = kept
         # Asked once. A standard-library takeover can replace the rapidgzip layer
         # later; the walk then reads through where it could have seeked, which is
         # never wrong inside one segment. A target in a later salvage segment always
@@ -622,7 +625,13 @@ class _DecodeThroughSkips(ReadOnlyIOStream):
     @override
     def read(self, n: int = -1, /) -> bytes:
         self._checkClosed()
-        return read_blocking(self._inner, n)
+        kept = self._kept
+        if kept is None or kept.dropped:
+            return read_blocking(self._inner, n)
+        here = self._inner.tell()
+        data = read_blocking(self._inner, n)
+        kept.add(here, data)
+        return data
 
     @override
     def seek(self, offset: int, whence: int = io.SEEK_SET, /) -> int:
@@ -675,6 +684,8 @@ class _DecodeThroughSkips(ReadOnlyIOStream):
             if not chunk:
                 # The stream ends first: stay at its end.
                 return inner.tell()
+            if self._kept is not None:
+                self._kept.add(offset - remaining, chunk)
             remaining -= len(chunk)
         return offset
 
@@ -998,6 +1009,8 @@ class TarReader(BaseArchiveReader):
         self._level_members: list[ArchiveMember] = []
         self._level_done: list[bool] = []
         self._level_lock = threading.Lock()
+        # The decoded bytes of a small compressed tar, for reads of its small files.
+        self._kept_start: KeptStart | None = None
         # Random access only: the current walk's own buffered view (see _new_walker).
         self._walker_view: BinaryIO | None = None
         # The last PAX records a member without records of its own was built from,
@@ -1039,6 +1052,8 @@ class TarReader(BaseArchiveReader):
             self._stream = self._open_byte_stream(
                 source, format, streaming, member_streams=member_streams
             )
+            if self._compressed and self._reads_small_members_whole:
+                self._kept_start = KeptStart(self._nest)
             # The first member's headers are parsed at open, so a file that is not a
             # tar fails here (DR-15b).
             self._walker = self._new_walker()
@@ -1065,6 +1080,8 @@ class TarReader(BaseArchiveReader):
 
     def _release_owned_stream(self) -> None:
         """Close the streams this reader opened, if any. Safe to call more than once."""
+        if self._kept_start is not None:
+            self._kept_start.drop()
         try:
             # Never both (see __init__), so the codec stream alone needs the finally.
             self._close_walker_view()
@@ -1168,7 +1185,7 @@ class TarReader(BaseArchiveReader):
         handle: BinaryIO = self._stream
         restarts: _DecodeThroughSkips | None = None
         if self._compressed:
-            handle = restarts = _DecodeThroughSkips(handle)
+            handle = restarts = _DecodeThroughSkips(handle, self._kept_start)
 
         view = ReadAheadStream(
             SharedView(handle, 0, lock=self._io_guard()),
@@ -3659,12 +3676,24 @@ class TarReader(BaseArchiveReader):
 
     @override
     def _small_members_supported(self) -> bool:
-        # A compressed tar's members draw on the codec stream's own checks and limits.
+        assert self._source is not None
+        size = self._source.size
         return (
-            not self._compressed
-            and self._volume_count == 1
-            and self._plain_source_size is not None
+            self._volume_count == 1
+            and size is not None
+            # A compressed tar's members are read so only from what the walk keeps of a
+            # small archive. The decoded bytes are seldom fewer than the file's.
+            and (not self._compressed or size <= KEPT_START_SIZE)
             and not self._salvage_mode.enabled
+        )
+
+    @override
+    def _small_member_keep(self, member: ArchiveMember) -> int:
+        # Reading a part of the member saves nothing when all of it is decoded.
+        return (
+            self._SMALL_MEMBER_SIZE
+            if self._compressed
+            else super()._small_member_keep(member)
         )
 
     @override
@@ -3676,7 +3705,18 @@ class TarReader(BaseArchiveReader):
             or not isinstance(span, TarSpan)
             or span.sparse is not None
             or span.stored_size != size
-            or self._plain_source_size is None
+        ):
+            return None
+        if self._compressed:
+            # Never decoded here: what the codec raises, checks and counts comes from
+            # the ordinary stream and the walk.
+            kept = self._kept_start
+            if kept is None or kept.dropped:
+                return None
+            with self._io_guard():
+                return kept.get(span.data_offset, size)
+        if (
+            self._plain_source_size is None
             # A cut member: reading it here would move the walk past its data.
             or span.data_offset + size > self._plain_source_size
         ):

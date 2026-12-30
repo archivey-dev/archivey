@@ -11,6 +11,7 @@ from __future__ import annotations
 import gc
 import gzip
 import io
+import lzma
 import random
 import shutil
 import struct
@@ -36,10 +37,17 @@ from archivey import (
     ResourceLimitError,
     open_archive,
 )
-from archivey.config import AcceleratorMode, DecoderLimits, PartialDataRecovery
+from archivey.config import (
+    AcceleratorMode,
+    DecoderLimits,
+    PartialDataRecovery,
+    SpoolLimits,
+)
 from archivey.exceptions import SourceChangedError
 from archivey.internal.backends.sevenzip.pipeline import KeptBlock
 from archivey.internal.backends.sevenzip.reader import SevenZipReader
+from archivey.internal.backends.tar import kept_start, reader as tar_reader
+from archivey.internal.backends.tar.reader import TarReader
 from archivey.internal.backends.zip.reader import ZipReader
 from archivey.internal.base_reader import BaseArchiveReader
 from archivey.internal.streams.archive_stream import ArchiveStreamImpl
@@ -60,7 +68,9 @@ _FILES = {
     "last": b"the last file",
 }
 _FILE_BY_FILE = ["zip", "tar", "7z"]
-_KINDS = [*_FILE_BY_FILE, "7z solid", "7z stored"]
+_READ_LATE = [*_FILE_BY_FILE, "7z solid", "7z stored"]
+#: Compressed TARs keep what the listing decoded: a read then asks the source nothing.
+_KINDS = [*_READ_LATE, "tar.gz", "tar.xz"]
 
 
 def _archive(kind: str, files: dict[str, bytes] = _FILES) -> bytes:
@@ -71,6 +81,10 @@ def _archive(kind: str, files: dict[str, bytes] = _FILES) -> bytes:
         alone = [name for name in ("large", "last") if name in files]
         stored = tuple(files) if kind == "7z stored" else ()
         return write_7z(files, solid=True, alone=alone, stored=stored)
+    if kind == "tar.gz":
+        return gzip.compress(_archive("tar", files), mtime=0)
+    if kind == "tar.xz":
+        return lzma.compress(_archive("tar", files))
     buf = io.BytesIO()
     if kind == "zip":
         with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as zf:
@@ -348,7 +362,7 @@ class _FailsOnce(io.BytesIO):
         return super().read(size)
 
 
-@pytest.mark.parametrize("kind", _KINDS)
+@pytest.mark.parametrize("kind", _READ_LATE)
 @pytest.mark.parametrize("how", ["read", "pass", "pass, by size"])
 @pytest.mark.parametrize("where", ["header", "name", "data"])
 # An ordinary ZIP open reads the data too, up to 64 KiB.
@@ -776,14 +790,68 @@ def test_a_folder_reads_the_same_when_a_file_changes_after_the_listing(
     assert fast == outcome()
 
 
-def test_a_compressed_tar_is_left_to_the_ordinary_stream(
+def test_a_large_compressed_tar_is_left_to_the_ordinary_stream(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     served = _served(monkeypatch)
-    with open_archive(io.BytesIO(gzip.compress(_archive("tar")))) as ar:
-        assert ar.read("a.txt") == _FILES["a.txt"]
-        assert [s.read() for _, s in ar.stream_members() if s is not None]
+    monkeypatch.setattr(kept_start, "KEPT_START_SIZE", 100_000)
+    # Its file is over the limit only in the second.
+    large = {"large": random.Random(8).randbytes(200_000)}
+    for files in ({**_FILES, "large": bytes(1 << 20)}, {**_FILES, **large}):
+        with open_archive(io.BytesIO(_archive("tar.gz", files))) as ar:
+            ar.members()
+            assert ar.read("a.txt") == files["a.txt"]
+            assert [s.read() for _, s in ar.stream_members() if s] == [*files.values()]
+            assert isinstance(ar, TarReader)
+            assert ar._kept_start is None or ar._kept_start.dropped
+            assert ar._nest._account._seek_kept == 0
     assert served == []
+
+
+@pytest.mark.parametrize("room", [0, 5_000, None])
+def test_what_a_compressed_tar_keeps_is_charged(
+    room: int | None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    config = ArchiveyConfig(spool_limits=SpoolLimits(max_seek_bytes=room))
+    served = _served(monkeypatch)
+    ar = open_archive(io.BytesIO(_archive("tar.gz")), config=config)
+    with ar:
+        ar.members()
+        assert ar.read("a.txt") == _FILES["a.txt"]
+        kept = ar._nest._account._seek_kept
+        if room is None:
+            assert served == ["a.txt"]
+            assert kept > sum(map(len, _FILES.values()))
+        else:
+            assert served == []
+            assert kept == 0
+    assert ar._nest._account._seek_kept == 0
+
+
+def test_a_small_compressed_tar_is_decoded_once(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    source = _Counting(_archive("tar.gz"))
+    served = _served(monkeypatch)
+    with open_archive(source) as ar:
+        members = ar.members()
+        source.reads = 0
+        random.Random(1).shuffle(members)
+        for member in members:
+            if member.name != "large":  # Over the limit for one file.
+                assert ar.read(member) == _FILES[member.name]
+                with ar.open(member) as stream:
+                    assert stream.read(3) == _FILES[member.name][:3]
+        assert source.reads == 0
+        assert len(served) == 2 * (len(_FILES) - 1)
+
+
+class _Counting(io.BytesIO):
+    reads = 0
+
+    def read(self, size: int | None = -1, /) -> bytes:
+        self.reads += 1
+        return super().read(size)
 
 
 def _with_unicode_path_fields(size: int, count: int) -> bytes:
@@ -1363,7 +1431,7 @@ def test_a_second_reader_of_a_path_reads_what_the_file_holds(
 
 @pytest.mark.parametrize("how", ["name", "size", "tell", "read", "close", "nothing"])
 @pytest.mark.parametrize("source", ["callback", "caller's stream"])
-@pytest.mark.parametrize("kind", _KINDS)
+@pytest.mark.parametrize("kind", _READ_LATE)
 def test_a_call_from_a_callback_inside_the_read_changes_nothing(
     kind: str, how: str, source: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -1454,7 +1522,7 @@ def test_progress_after_each_file_is_the_same(
         assert fast == outcome()
 
 
-@pytest.mark.parametrize("kind", _KINDS)
+@pytest.mark.parametrize("kind", _READ_LATE)
 def test_what_the_progress_callback_raises_stops_the_read(kind: str) -> None:
     class Stop(Exception):
         pass
@@ -1515,7 +1583,7 @@ class _FailsAfterAHook(io.BytesIO):
         return super().read(n)
 
 
-@pytest.mark.parametrize("kind", _KINDS)
+@pytest.mark.parametrize("kind", _READ_LATE)
 def test_a_failed_read_of_a_stream_turned_ordinary_raises_the_sources_error(
     kind: str,
 ) -> None:
@@ -1547,8 +1615,10 @@ def test_an_attribute_asked_for_as_the_stream_turns_ordinary_has_its_value() -> 
 
 
 @pytest.mark.parametrize("fmt", ["tar", "tar.gz"])
-def test_a_pass_builds_the_light_stream_only_where_the_step_can_run(fmt: str) -> None:
-    """A compressed TAR reads no member in one step: a light stream there would be
+def test_a_pass_builds_the_light_stream_only_where_the_step_can_run(
+    fmt: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A large compressed TAR reads no member in one step: a light stream there would be
     built only to be replaced by the ordinary one, for every file."""
     raw = io.BytesIO()
     with tarfile.open(fileobj=raw, mode="w:gz" if fmt == "tar.gz" else "w") as tar:
@@ -1557,6 +1627,7 @@ def test_a_pass_builds_the_light_stream_only_where_the_step_can_run(fmt: str) ->
         tar.addfile(info, io.BytesIO(b"hello"))
     raw.seek(0)
     light = fmt == "tar"
+    monkeypatch.setattr(tar_reader, "KEPT_START_SIZE", 0)
     with open_archive(raw) as ar:
         for _, stream in ar.stream_members():
             assert stream is not None
@@ -1568,6 +1639,7 @@ def test_a_pass_builds_the_light_stream_only_where_the_step_can_run(fmt: str) ->
 def test_a_pass_builds_no_ordinary_stream_for_a_member_its_selector_rejects(
     monkeypatch: pytest.MonkeyPatch, level: PartialDataRecovery
 ) -> None:
+    monkeypatch.setattr(tar_reader, "KEPT_START_SIZE", 0)
     raw = io.BytesIO()
     with tarfile.open(fileobj=raw, mode="w:gz") as tar:
         for i in range(20):

@@ -928,6 +928,16 @@ tar keeps stepped reads: rewinding a codec would decode the tail again. After a 
 listing it reads the members' data in archive order, one forward sweep after a single
 seek back to the first member. `extract_all()` takes the one-pass path too (§2.4).
 
+**A small compressed tar keeps what its walk decodes** (`KeptStart`): the listing has
+those bytes anyway, and a read of a file of up to 1 MiB is then a slice of them. Small
+means at most 8 MiB, the file and its decoded bytes both. Past that everything kept is
+dropped, and also when `SpoolLimits.max_seek_bytes`, which the bytes are charged to, has
+no room. Only the one step for small files reads them ([member
+streams](../topics/member-streams.md#small-files-in-one-step)). The walk and the
+ordinary streams read the codec stream as if nothing was kept, so every error and check
+still comes from there. On 6,000 files of 40 to 900 bytes, a listing and a `read()` of
+each took 162 µs a file and takes 64; `read()` in random order took 550 µs and takes 8.
+
 **`streaming=True` hands each member out as the pass reaches it.** A member's stream is
 good only until the pass moves on, because the walk reads through whatever the consumer
 left and then reads the next header from the same stream; keeping one and reading it
@@ -1098,7 +1108,7 @@ ours.
 | --- | --- | --- |
 | `member_count` is `None`, even after listing | **format** | No index (§1). `len(reader.members())` after the walk is the count |
 | Listing a `.tar.gz` takes as long as extracting it | **format** | Headers are spread through the compressed stream, so finding them decodes everything (§1). The decode is held to `decoder_limits.max_ratio` (`DecodeRatioGuard`, ruling in [DR-9](../design-rules.md)), so a tiny bomb is refused within a few MiB instead of listing for minutes |
-| Reading members of a `.tar.gz` by name is slow, and reports `STREAM_REWIND_REDECOMPRESSES` | **format** / **archivey** | Each backward seek decodes from the nearest resume point (§2.3): with random access, about 1 MiB before the member for gzip (more past about 800 MiB of output, where the snapshots are thinned to fit `MAX_SNAPSHOT_BYTES`; rapidgzip's own index when `AUTO` engages it), the block before the member for multi-block xz, the start for plain bzip2 and single-block xz. `stream_members()` decodes once. `[seekable]` adds resume points for bzip2 |
+| Reading members of a `.tar.gz` by name is slow, and reports `STREAM_REWIND_REDECOMPRESSES` | **format** / **archivey** | Not for the small files of an archive of up to 8 MiB, which are kept decoded (§2.3). Otherwise each backward seek decodes from the nearest resume point: with random access, about 1 MiB before the member for gzip (more past about 800 MiB of output, where the snapshots are thinned to fit `MAX_SNAPSHOT_BYTES`; rapidgzip's own index when `AUTO` engages it), the block before the member for multi-block xz, the start for plain bzip2 and single-block xz. `stream_members()` decodes once. `[seekable]` adds resume points for bzip2 |
 | A tar with no trailer warns `ARCHIVE_EOF_MARKER_MISSING` and still lists | **format** | Complete-without-trailer and truncated-at-a-boundary are the same bytes. Set the code to `RAISE` when completeness matters |
 | Two tars joined with `cat` list as one archive's members plus `ARCHIVE_TRAILING_DATA` | **format** / **archivey** | The first trailer ends the walk. archivey does not read past it the way `tar -i` does (§6) |
 | A byte more than 1 MiB past the trailer goes unreported | **archivey** | The trailing-data scan is an effort bound, not a guarantee (§2.2). On a compressed tar that also leaves the stream checksum unchecked, reported as `DIGEST_UNVERIFIABLE` |
@@ -1174,6 +1184,7 @@ ours.
 | A member seek past its end returns the target, as in every other format |
 | A sized read of a cut compressed member gives its whole readable prefix before `TruncatedError`, in any chunk size, streaming or random access |
 | A `read()` with no size on a cut member raises and returns nothing, plain or compressed, in every mode |
+| After a listing of a small compressed tar, a read of a small file asks the source nothing, and gives what the ordinary stream gives; the kept bytes are charged to `max_seek_bytes` and given back (`tests/test_small_members_whole.py`) |
 | A plain tar member cut by the end of the archive raises `TruncatedError` through `read` and `open`, with no listing first, on a file and on a seekable source with no cheap size |
 | Cost matrix, plain and compressed |
 | No member count and no report peek before a pass |

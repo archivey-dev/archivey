@@ -17,6 +17,8 @@ points are spaced further apart, to keep their memory bounded. Other compressed 
 where the stream itself starts a new part (a new xz block, lzip member, zstd frame or bzip3 block).
 Multi-threaded `xz` (`-T0`) writes a block about every 24 MiB at its default level, but most tools
 write just one part, so there a read usually starts again from the beginning.
+A compressed TAR of up to 8 MiB decompressed is kept in memory instead, so its small files can be
+read in any order at no cost.
 
 An archive whose members are compressed together like this is called *solid*. Every
 compressed TAR is solid, and so are most 7z archives, since 7-Zip creates solid archives by
