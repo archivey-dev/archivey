@@ -308,3 +308,32 @@ def test_gzip_isize_not_read_from_a_pipe() -> None:
     with open_archive(source, pipe=True) as reader:
         member = next(iter(reader))
         assert "gzip.isize" not in member.extra
+
+
+def _alone_with_its_size(data: bytes) -> bytes:
+    """LZMA Alone as the LZMA SDK writes it, with the size in the header."""
+    stream = bytearray(lzma.compress(data, format=lzma.FORMAT_ALONE))
+    stream[5:13] = len(data).to_bytes(8, "little")
+    return bytes(stream)
+
+
+def test_a_read_corrects_the_size_of_an_lzma_alone_file_of_two_streams() -> None:
+    data = _alone_with_its_size(b"first" * 100) + _alone_with_its_size(b"second" * 100)
+    with open_archive(io.BytesIO(data), format="lzma") as reader:
+        (member,) = reader.members()
+        assert member.size == 500  # The first header knows no more.
+        with reader.open(member) as stream:
+            stream.read(500)
+            assert member.size == 500
+            assert len(stream.read()) == 600
+        assert member.size == 1100
+        assert reader.read(member) == b"first" * 100 + b"second" * 100
+        assert member.size == 1100
+
+
+@pytest.mark.parametrize("streams", [1, 2])
+def test_an_empty_xz_file_lists_its_size(streams: int) -> None:
+    with open_archive(io.BytesIO(lzma.compress(b"") * streams), format="xz") as reader:
+        (member,) = reader.members()
+        assert member.size == 0
+        assert reader.read(member) == b""

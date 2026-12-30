@@ -520,8 +520,7 @@ class MemberVerifier:
             return
         if self._end_check is not None:
             self._end_check(end)
-        if member.size is None:
-            member.size = end
+        member.size = end
         member._size_unread = False
 
     @property

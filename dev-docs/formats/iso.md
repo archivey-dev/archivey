@@ -220,7 +220,8 @@ promise.
 4. A `FILE` name must be a plain name beside the sheet. A path separator, `..`, an
    absolute name or a drive raises `UnsupportedFeatureError` before any file is opened.
 5. A sheet over 64 KiB, one with no data track and one with an unknown track mode raise
-   `UnsupportedFeatureError`. A malformed `TRACK`, `INDEX` or time, a track with no
+   `UnsupportedFeatureError`. A malformed `TRACK`, `INDEX` or time, a track, index
+   or session number over 99, a `REM SESSION 0`, a track with no
    `INDEX 01`, a `FILE` with no `TRACK` after it, track numbers that do not increase,
    and more than 99 tracks raise `CorruptionError`. Both come before any file is opened.
 6. The files are looked for on local disk only. A sheet with no local path (a file

@@ -85,6 +85,27 @@ def test_parse_reads_files_tracks_sessions_and_pregaps() -> None:
             "MODE9",
         ),
         ("REM nothing\n", CorruptionError, "no tracks"),
+        ("REM SESSION 0\n", CorruptionError, "bad REM SESSION"),
+        ("REM SESSION 100\n", CorruptionError, "bad REM SESSION"),
+        # More digits than ``int()`` takes.
+        pytest.param(
+            "REM SESSION " + "9" * 5000,
+            CorruptionError,
+            "bad REM SESSION",
+            id="session-5000-digits",
+        ),
+        pytest.param(
+            f'FILE "a.bin" BINARY\n  TRACK {"9" * 5000} MODE1/2352\n',
+            CorruptionError,
+            "bad TRACK",
+            id="track-5000-digits",
+        ),
+        pytest.param(
+            f'FILE "a.bin" BINARY\n  TRACK 01 AUDIO\n    INDEX {"9" * 5000} 00:00:00\n',
+            CorruptionError,
+            "bad INDEX",
+            id="index-5000-digits",
+        ),
     ],
 )
 def test_parse_refuses_a_bad_sheet(

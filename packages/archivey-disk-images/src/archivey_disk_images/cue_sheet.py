@@ -111,7 +111,9 @@ class CueFile:
 
 
 def _is_number(text: str) -> bool:
-    return text.isascii() and text.isdigit()
+    """Whether ``text`` is a number a sheet can hold: a disc has at most 99 tracks, 99
+    indexes in a track and 99 sessions."""
+    return text.isascii() and text.isdigit() and len(text.lstrip("0")) <= 2
 
 
 def _frames(text: str, line: int) -> int:
@@ -169,9 +171,14 @@ def parse_cue(text: str) -> list[CueFile]:
             if (
                 len(parts) == 2
                 and parts[0].upper() == "SESSION"
-                and _is_number(parts[1])
+                and parts[1].isascii()
+                and parts[1].isdigit()
             ):
-                session = int(parts[1])
+                session = int(parts[1]) if _is_number(parts[1]) else 0
+                if session == 0:
+                    raise CorruptionError(
+                        f"line {number} of the .cue sheet is a bad REM SESSION"
+                    )
             continue
         if command == "FILE":
             _check_has_tracks(files)

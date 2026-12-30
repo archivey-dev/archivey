@@ -877,13 +877,16 @@ class SingleFileReader(BaseArchiveReader):
         # The parts carry the reader's diagnostic collector/operation id. The handle
         # that serves them collapses the codec's own ArchiveStream into itself. A
         # member with no recorded size takes the length of the first read from the
-        # start to the end that skips no byte; the open-time probe is no such read.
+        # start to the end that skips no byte; the open-time probe is no such read. An
+        # LZMA Alone header declares the size of its own stream alone, and no other
+        # header says whether one follows, so a listed size is replaced in the same way.
         member = self._member
-        fill = attribute_member and member.size is None
+        first_only = self._codec is Codec.LZMA_ALONE
+        fill = attribute_member and (member.size is None or first_only)
         return self._member_parts(
             raw,
             member_name,
-            size=member.size,
+            size=None if first_only else member.size,
             verify_member=member if fill else None,
             fill_size=fill,
         )
