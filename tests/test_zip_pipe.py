@@ -37,7 +37,7 @@ from archivey import (
 from archivey.config import DecoderLimits, FormatPolicy, ListingLimits
 from archivey.cost import StreamCapability
 from archivey.exceptions import StreamNotSeekableError
-from archivey.internal.backends.zip.pipe_reader import _FROM_INDEX, _sizes_agree
+from archivey.internal.backends.zip.pipe_reader import _FROM_INDEX
 from archivey.internal.bomb_tracker import AlwaysStopResourceLimitError
 from archivey.types import CompressionAlgorithm, Verification
 from tests.conftest import requires
@@ -205,24 +205,43 @@ def test_zip64_sizes_after_the_data() -> None:
 _4_GIB = 1 << 32
 
 
-def _zip64_member(*, late: bool, local: int, descriptor: str = "<4sLQQ") -> bytes:
-    """A member of 5 bytes. Its index entry says 4 GiB more, in a ZIP64 field, its local
-    header (or its descriptor, when ``late``) says ``local``."""
+def _zip64_member(
+    *,
+    late: bool,
+    local: int,
+    descriptor: str = "<4sLQQ",
+    listed_size: int = _4_GIB + 5,
+    made_by: int = 45,
+    index_extra: bytes = b"",
+) -> bytes:
+    """A member of 5 bytes. Its index entry says ``listed_size``, its local header (or
+    its descriptor, when ``late``) says ``local``. A size past 4 GiB is in a ZIP64
+    field."""
     text = b"hello"
     packer = zlib.compressobj(wbits=-15)
     body = packer.compress(text) + packer.flush()
     crc, flags = zlib.crc32(text), 8 if late else 0
-    listed = struct.pack("<HHQ", 1, 8, _4_GIB + len(text))
-    sizes = (0, 0, 0) if late else (crc, len(body), local)
+    listed, size_field = index_extra, listed_size
+    if listed_size > 0xFFFFFFFF:
+        listed += struct.pack("<HHQ", 1, 8, listed_size)
+        size_field = 0xFFFFFFFF
+    sizes, local_extra = (crc, len(body), local), b""
+    if late:
+        sizes = (0, 0, 0)
+    elif local > 0xFFFFFFFF:
+        sizes = (crc, 0xFFFFFFFF, 0xFFFFFFFF)
+        local_extra = struct.pack("<HHQQ", 1, 16, local, len(body))
     data = struct.pack(
-        "<4s5H3L2H", b"PK\x03\x04", 45, flags, 8, 0, 0x21, *sizes, 1, 0
-    ) + (b"a" + body)
+        "<4s5H3L2H",
+        b"PK\x03\x04",
+        *(45, flags, 8, 0, 0x21, *sizes, 1, len(local_extra)),
+    ) + (b"a" + local_extra + body)
     if late:
         data += struct.pack(descriptor, b"PK\x07\x08", crc, len(body), local)
     entry = struct.pack(
         "<4s6H3L5H2L",
         b"PK\x01\x02",
-        *(45, 45, flags, 8, 0, 0x21, crc, len(body), 0xFFFFFFFF),
+        *(made_by, 45, flags, 8, 0, 0x21, crc, len(body), size_field),
         *(1, len(listed), 0, 0, 0, 0, 0),
     ) + (b"a" + listed)
     end = struct.pack("<4s4H2LH", b"PK\x05\x06", 0, 0, 1, 1, len(entry), len(data), 0)
@@ -258,12 +277,33 @@ def test_a_size_wrong_by_4_gib_is_refused(data: bytes, read: bool) -> None:
                 stream.read()
 
 
-def test_the_index_may_hold_the_low_32_bits_of_a_size() -> None:
-    assert _sizes_agree(5, 5)
-    assert _sizes_agree(5, _4_GIB + 5)
-    assert _sizes_agree(_4_GIB + 5, _4_GIB + 5)
-    assert not _sizes_agree(_4_GIB + 5, 5)
-    assert not _sizes_agree(_4_GIB + 5, 2 * _4_GIB + 5)
+# What marks an index entry as one of macOS Archive Utility, which keeps the low 32 bits
+# of a size there (tests/test_zip_offset_wrap.py reads such an archive from a pipe).
+_MAC: dict[str, Any] = {
+    "made_by": 0x0315,
+    "index_extra": b"UX" + struct.pack("<H2L", 8, 0, 0),
+}
+
+
+@pytest.mark.parametrize("read", [False, True], ids=["skipped", "read"])
+@pytest.mark.parametrize("mac", [{}, _MAC], ids=["any-writer", "mac-fields"])
+@pytest.mark.parametrize("late", [False, True], ids=["local-header", "descriptor"])
+def test_a_stated_size_4_gib_over_the_index_ends_the_pass(
+    late: bool, mac: dict[str, Any], read: bool
+) -> None:
+    """A file read goes by the index, so the pass must not end as if the two agreed."""
+    data = _zip64_member(late=late, local=_4_GIB + 5, listed_size=5, **mac)
+    with archivey.open_archive(io.BytesIO(data)) as archive:
+        assert archive.members()[0].size == 5
+        assert archive.read("a") == b"hello"
+    with _open_pipe(data) as archive:
+        with pytest.raises(CorruptionError, match="another size than"):
+            for _, stream in archive.stream_members():
+                if read:
+                    assert stream is not None
+                    with pytest.raises((CorruptionError, TruncatedError)):
+                        stream.read()
+        assert isinstance(archive.members_report().error, CorruptionError)
 
 
 @pytest.mark.parametrize("late", [False, True], ids=["sized", "late"])
@@ -949,6 +989,79 @@ def test_of_several_passwords_the_first_the_header_accepts_is_used() -> None:
             with pytest.raises((EncryptionError, CorruptionError)):
                 stream.read()
         assert archive.members_report().error is None
+
+
+def _with_index_flags(data: bytes, flip: int) -> bytes:
+    """``data`` with ``flip`` flipped in the flags of its first index entry."""
+    changed = bytearray(data)
+    at = _index_at(data) + 8
+    (flags,) = struct.unpack_from("<H", data, at)
+    struct.pack_into("<H", changed, at, flags ^ flip)
+    return bytes(changed)
+
+
+def _with_index_aes(data: bytes, at: int, value: int) -> bytes:
+    """``data`` with one byte of the AES record in its only index entry set."""
+    changed = bytearray(data)
+    record = data.index(b"\x01\x99\x07\x00", _index_at(data)) + 4
+    assert changed[record + at] != value
+    changed[record + at] = value
+    return bytes(changed)
+
+
+@pytest.mark.parametrize("read", [False, True], ids=["skipped", "read"])
+@pytest.mark.parametrize(
+    "build",
+    [
+        pytest.param(
+            lambda: _with_index_flags(_late_zip(_TEXT, zipfile.ZIP_STORED), 1),
+            id="index-only",
+        ),
+        pytest.param(
+            lambda: _with_index_flags(
+                build_zipcrypto_zip(b"right", b"a.txt", _TEXT), 1
+            ),
+            id="local-header-only",
+        ),
+        # Bit 6 is PKWARE Strong Encryption, which no read here can decrypt.
+        pytest.param(
+            lambda: _with_index_flags(
+                build_zipcrypto_zip(b"right", b"a.txt", _TEXT), 1 << 6
+            ),
+            id="strong-in-the-index-only",
+        ),
+        pytest.param(
+            lambda: _with_index_aes(
+                build_aes_zip([(b"a.txt", _TEXT)], password=b"right"), 4, 1
+            ),
+            id="aes-strength",
+            marks=_AES,
+        ),
+        pytest.param(
+            lambda: _with_index_aes(
+                build_aes_zip([(b"a.txt", _TEXT)], password=b"right"), 5, 0
+            ),
+            id="aes-method",
+            marks=_AES,
+        ),
+    ],
+)
+def test_headers_that_disagree_on_the_encryption_end_the_pass(
+    build: Callable[[], bytes], read: bool
+) -> None:
+    """A read from a file refuses such a member, so the pass must not end cleanly."""
+    data = build()
+    with (
+        archivey.open_archive(io.BytesIO(data), password=b"right") as archive,
+        pytest.raises((CorruptionError, UnsupportedFeatureError)),
+    ):
+        archive.read(archive.members()[0])
+    with _open_pipe(data, password=b"right") as archive:
+        with pytest.raises(CorruptionError, match="another encryption than"):
+            for _, stream in archive.stream_members():
+                if read and stream is not None:
+                    stream.read()
+        assert isinstance(archive.members_report().error, CorruptionError)
 
 
 @_AES

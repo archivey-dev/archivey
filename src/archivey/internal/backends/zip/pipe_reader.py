@@ -18,7 +18,7 @@ other format.
 
 **The index is checked, not merged.** The members have been handed out by the time it is
 read. When it names another member than the local headers did, leaves one out, lists
-one twice or contradicts a name, CRC-32 or size, the pass ends with
+one twice or contradicts a name, CRC-32, size or encryption, the pass ends with
 ``CorruptionError``, and the listing keeps the fields unknown. The seekable reader
 reads such archives by the index and reports the difference.
 
@@ -64,6 +64,7 @@ from archivey.exceptions import (
     TruncatedError,
     UnsupportedFeatureError,
 )
+from archivey.internal.backends.zip.aes import parse_winzip_aes_extra
 from archivey.internal.backends.zip.extras import (
     _UNICODE_PATH_TAG,
     _unicode_path_name,
@@ -96,6 +97,11 @@ from archivey.internal.backends.zip.parser import (
     locate_end_record,
     read_end_record,
     spanned_parts_missing,
+    written_by_archive_utility,
+)
+from archivey.internal.backends.zip.passwords import (
+    _uses_strong_encryption,
+    encryption_differences,
 )
 from archivey.internal.backends.zip.reader import ZipReader, _ZipLocator
 from archivey.internal.base_reader import (
@@ -116,6 +122,7 @@ from archivey.types import (
 
 if TYPE_CHECKING:
     from archivey.diagnostics import ExtractionReport
+    from archivey.internal.backends.zip.aes import WinZipAesInfo
     from archivey.internal.base_reader import FileCopyPass, MemberStreamParts
     from archivey.internal.source import ArchiveSource
     from archivey.internal.streams.archive_stream import ArchiveStreamImpl
@@ -375,6 +382,17 @@ class _EntryData:
             )
         )
 
+    @property
+    def may_wrap(self) -> bool:
+        """After :meth:`finish`: its ``file_size`` was measured, and the descriptor has
+        the 4-byte sizes of a writer that keeps the low 32 bits in the index too."""
+        descriptor = None if self._scan is None else self._scan.descriptor
+        return (
+            descriptor is not None
+            and descriptor.length < _WIDE_DESCRIPTOR
+            and not self.low_size_only
+        )
+
 
 @dataclasses.dataclass(slots=True)
 class _ReadMember:
@@ -391,6 +409,11 @@ class _ReadMember:
     file_size: int
     #: ``file_size`` is the size modulo 2**32.
     low_size_only: bool
+    #: The index may hold ``file_size`` modulo 2**32 (:func:`_sizes_agree`).
+    may_wrap: bool
+    #: The WinZip AES record, for method 99.
+    aes: WinZipAesInfo | None
+    strong_encryption: bool
 
 
 class _EntryStream(ReadOnlyIOStream):
@@ -481,11 +504,38 @@ class _Lent(ReadOnlyIOStream):
         return self._decoder.read(n)
 
 
-def _sizes_agree(listed: int, read: int) -> bool:
-    """Whether the index may give a member of ``read`` bytes the size ``listed``: that
-    size, or its low 32 bits, which macOS writes past 4 GiB. Never one more than was
-    read."""
-    return listed in (read, read & _U32_MAX)
+def _sizes_agree(entry: CentralEntry, read: _ReadMember, *, zip64: bool) -> bool:
+    """Whether the index's ``entry`` gives the uncompressed size ``read`` has.
+
+    A size a header or a descriptor merely states must be the same number. macOS
+    Archive Utility writes the low 32 bits of a size past 4 GiB in the index as well as
+    in the descriptor, and the seekable reader works out the real size for the entries
+    of that writer alone. So the low bits are enough for those, when the pass measured
+    the data. ``zip64``: the archive has a ZIP64 end record, which that writer never
+    writes."""
+    if entry.file_size == read.file_size:
+        return True
+    if read.low_size_only:
+        return entry.file_size & _U32_MAX == read.file_size
+    return (
+        read.may_wrap
+        and entry.file_size == read.file_size & _U32_MAX
+        and not zip64
+        and written_by_archive_utility(entry)
+    )
+
+
+def _same_encryption(entry: CentralEntry, read: _ReadMember) -> bool:
+    """Whether the index's ``entry`` says what the local header does of how the data is
+    encrypted. A read from a file refuses a member whose two headers differ in it."""
+    aes = (
+        parse_winzip_aes_extra(entry.extra)
+        if entry.method == _WINZIP_AES_METHOD
+        else None
+    )
+    return not encryption_differences(
+        read.flags, read.method, read.aes, entry.flags, entry.method, aes
+    ) and read.strong_encryption == _uses_strong_encryption(entry.flags, entry.extra)
 
 
 # --- The reader -----------------------------------------------------------------------------
@@ -559,6 +609,11 @@ class ZipPipeReader(ZipReader):
                 header.compressed_size,
                 header.file_size,
                 data.low_size_only,
+                data.may_wrap,
+                parse_winzip_aes_extra(header.extra)
+                if header.method == _WINZIP_AES_METHOD
+                else None,
+                _uses_strong_encryption(header.flags, header.extra),
             )
             if entry.deferred:
                 self._set_deferred_fields(
@@ -761,23 +816,16 @@ class ZipPipeReader(ZipReader):
             for what, same in (
                 ("name", local.name == entry.name and member.raw_name == name),
                 ("method", local.method == entry.method),
+                ("encryption", _same_encryption(entry, local)),
                 (
                     "CRC-32",
                     local.crc == entry.crc
                     or _local_crc_stands_in(entry, local.flags, local.crc),
                 ),
-                (
-                    "size",
-                    _sizes_agree(entry.file_size, local.file_size)
-                    or (
-                        local.low_size_only
-                        and entry.file_size & _U32_MAX == local.file_size
-                    ),
-                ),
-                (
-                    "compressed size",
-                    _sizes_agree(entry.compressed_size, local.compressed_size),
-                ),
+                ("size", _sizes_agree(entry, local, zip64=self._end.zip64)),
+                # The walk has put back what a wrapped one lost
+                # (``CentralDirectoryWalk``).
+                ("compressed size", entry.compressed_size == local.compressed_size),
             )
             if not same
         ]
