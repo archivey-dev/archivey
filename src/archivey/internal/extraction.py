@@ -729,6 +729,9 @@ class _RunState:
     # the pass has ended (``_repath_results_through_replaced_links``).
     aliased: dict[int, Path] = field(default_factory=dict)
     replaced_callers_links: list[Path] = field(default_factory=list)
+    # A path that leads through the very link its member replaced -> where the member
+    # is (``_past_replaced_link``).
+    past_links: dict[Path, Path] = field(default_factory=dict)
     # The folders among them that counted toward ``max_entries`` as a parent of some
     # member (``_makedirs``): a directory member that names one is not counted again.
     # Each is held by where it is (``RunPaths.physical_path``), so one named through the
@@ -2045,6 +2048,8 @@ class ExtractionCoordinator:
                 self._apply_anti_item(original, target), requested_path=requested
             )
 
+        if self._overwrite is OverwritePolicy.REPLACE:
+            target = self._past_replaced_link(target)
         asked_name = ""
         if self._overwrite is OverwritePolicy.RENAME:
             # A numbered name is made from the member's own spelling: ``readme``
@@ -2092,6 +2097,20 @@ class ExtractionCoordinator:
             transformed=transformed,
             result_index=result_index,
         )
+
+    def _past_replaced_link(self, target: Path) -> Path:
+        """``target``, or where a member that replaces the entry there ends up when it
+        is a link that ``target`` leads through (``RunPaths.past_replaced_link``). A
+        later copy of that member's name goes where its parked copy is: the link that
+        led there is gone."""
+        past_links = self._state.past_links
+        earlier = past_links.get(target)
+        if earlier is not None and earlier in self._current.parked:
+            return earlier
+        place = self._state.paths.past_replaced_link(target)
+        if place is not target:
+            past_links[target] = place
+        return place
 
     def _settle_placement(
         self,

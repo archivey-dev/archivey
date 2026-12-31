@@ -1,0 +1,166 @@
+"""A member that replaces the very link its path leads through.
+
+With the caller's link ``a -> .`` in the destination, ``a/a`` is the link ``a`` itself.
+``REPLACE`` puts the member there, and from then on ``a/a`` leads nowhere: the member is
+at ``a``, and the result, the later members and a later copy have to find it there.
+"""
+
+from __future__ import annotations
+
+import io
+import os
+import random
+import shutil
+import tarfile
+from contextlib import suppress
+from pathlib import Path
+
+import pytest
+
+from archivey import open_archive
+from archivey.types import ExtractionResult, ExtractionStatus
+
+_EXTRACTED = ExtractionStatus.EXTRACTED
+
+
+def _link(path: Path, target: str) -> None:
+    try:
+        path.symlink_to(Path(target), target_is_directory=True)
+    except OSError:
+        pytest.skip("no right to make a symlink")
+
+
+def _tar(files: list[tuple[str, bytes]]) -> io.BytesIO:
+    out = io.BytesIO()
+    with tarfile.open(fileobj=out, mode="w") as tf:
+        for name, data in files:
+            info = tarfile.TarInfo(name)
+            info.size = len(data)
+            tf.addfile(info, io.BytesIO(data))
+    out.seek(0)
+    return out
+
+
+def _extract(
+    files: list[tuple[str, bytes]],
+    dest: Path,
+    *,
+    overwrite: str = "replace",
+    streaming: bool = False,
+    dry_run: bool = False,
+) -> list[ExtractionResult]:
+    with open_archive(_tar(files), streaming=streaming) as reader:
+        report = reader.extract_all(
+            dest,
+            policy="standard",
+            overwrite=overwrite,
+            on_problem="continue",
+            dry_run=dry_run,
+        )
+    return list(report.results)
+
+
+@pytest.mark.parametrize("dry_run", [False, True])
+@pytest.mark.parametrize(
+    ("links", "name"),
+    [
+        ({"a": "."}, "a/a"),
+        ({"a": ".", "b": "a"}, "b/a"),
+        ({"a": "d/..", "b": "."}, "b/a/a"),
+    ],
+)
+def test_the_result_says_where_the_member_is(
+    tmp_path: Path, links: dict[str, str], name: str, dry_run: bool
+) -> None:
+    dest = tmp_path / "out"
+    (dest / "d").mkdir(parents=True)
+    for link, target in links.items():
+        _link(dest / link, target)
+    (result,) = _extract([(name, b"new")], dest, dry_run=dry_run)
+    assert result.status is _EXTRACTED
+    assert result.path == dest / "a"
+    assert result.requested_path == dest / name
+    if not dry_run:
+        assert not (dest / "a").is_symlink()
+        assert (dest / "a").read_bytes() == b"new"
+    # No temporary file stays (Windows could not find it once the link was gone).
+    assert {p.name for p in dest.iterdir()} == {"d", *links}
+
+
+def test_a_later_member_does_not_take_the_file_for_a_folder(tmp_path: Path) -> None:
+    dest = tmp_path / "out"
+    dest.mkdir()
+    _link(dest / "a", ".")
+    first, second = _extract([("a/a", b"one"), ("a/x", b"two")], dest)
+    assert first.status is _EXTRACTED
+    assert (dest / "a").read_bytes() == b"one"
+    # As for the members ``a`` and ``a/x`` in an empty folder.
+    assert second.status is ExtractionStatus.FAILED
+
+
+def test_a_later_member_at_the_real_name_replaces_it(tmp_path: Path) -> None:
+    dest = tmp_path / "out"
+    dest.mkdir()
+    _link(dest / "a", ".")
+    first, second = _extract([("a/a", b"one"), ("a", b"two")], dest)
+    assert first.status is ExtractionStatus.OVERWRITTEN
+    assert second.status is _EXTRACTED
+    assert second.path == dest / "a"
+    assert (dest / "a").read_bytes() == b"two"
+
+
+@pytest.mark.parametrize("streaming", [False, True])
+def test_a_later_copy_of_the_name_goes_to_the_same_place(
+    tmp_path: Path, streaming: bool
+) -> None:
+    dest = tmp_path / "out"
+    dest.mkdir()
+    _link(dest / "a", ".")
+    copies = [("a/a", b"one"), ("a/a", b"two"), ("a/a", b"three")]
+    *earlier, last = _extract(copies, dest, streaming=streaming)
+    assert {r.status for r in earlier} == {ExtractionStatus.SUPERSEDED}
+    assert last.status is _EXTRACTED
+    assert last.path == dest / "a"
+    assert (dest / "a").read_bytes() == b"three"
+
+
+def test_a_link_the_path_does_not_lead_through_keeps_the_path(tmp_path: Path) -> None:
+    dest = tmp_path / "out"
+    (dest / "real").mkdir(parents=True)
+    _link(dest / "alias", "real")
+    _link(dest / "real" / "f", "..")
+    (result,) = _extract([("alias/f", b"new")], dest)
+    assert result.path == result.requested_path == dest / "alias" / "f"
+    assert (dest / "real" / "f").read_bytes() == b"new"
+
+
+@pytest.mark.parametrize("block", range(4))
+def test_a_file_reported_extracted_is_there(tmp_path: Path, block: int) -> None:
+    """Random archives over links that lead to each other and to their own folder."""
+    dest = tmp_path / "out"
+    for seed in range(block * 1000, block * 1000 + 75):
+        rng = random.Random(seed)
+        shutil.rmtree(dest, ignore_errors=True)
+        dest.mkdir()
+        for name in ["a", "b", "x", "a/b", "b/a"]:
+            with suppress(OSError):
+                if rng.random() < 0.5:
+                    target = rng.choice([".", ".", "a", "b", "..", "a/b"])
+                    (dest / name).symlink_to(target, target_is_directory=True)
+                elif rng.random() < 0.4:
+                    (dest / name).mkdir()
+        files = [
+            (
+                "/".join(rng.choice("aabxf") for _ in range(rng.choice([1, 2, 2, 3]))),
+                b"%d" % i,
+            )
+            for i in range(rng.randint(2, 8))
+        ]
+        overwrite = rng.choice(["replace", "replace", "rename", "skip"])
+        streaming = rng.random() < 0.4
+        results = _extract(files, dest, overwrite=overwrite, streaming=streaming)
+        for (name, data), result in zip(files, results, strict=True):
+            if result.status is _EXTRACTED:
+                assert result.path is not None
+                assert not os.path.islink(result.path), (seed, name)
+                assert result.path.read_bytes() == data, (seed, name)

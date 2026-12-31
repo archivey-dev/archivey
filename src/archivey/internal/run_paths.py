@@ -27,6 +27,7 @@ Each such call also forgets the known folders, the ones a member was already let
 
 from __future__ import annotations
 
+import contextlib
 import os
 import stat
 from pathlib import Path
@@ -273,6 +274,37 @@ class RunPaths:
             # that path, and a join would only build an equal one (a few microseconds).
             return path
         return self.dest / rel
+
+    def past_replaced_link(self, path: Path) -> Path:
+        """Where a member that replaces the entry at ``path`` ends up: ``path``, unless
+        that entry is a symlink of the caller's which ``path`` itself leads through.
+        With ``a -> .``, ``a/a`` is the link ``a``: once the member has replaced it,
+        ``a/a`` leads nowhere, and the member is at ``a``."""
+        physical = self.physical_path(path)
+        if physical is path:
+            return path
+        try:
+            entry = os.lstat(long_path(physical))
+        except (OSError, ValueError):
+            return path
+        if not is_link(physical, entry):
+            return path
+        place = os.path.join(self.dest_root, os.path.relpath(physical, self.dest))
+
+        def replaced(found: str, st: os.stat_result) -> bool:
+            if st.st_ino:
+                return (st.st_dev, st.st_ino) == (entry.st_dev, entry.st_ino)
+            return found == place
+
+        for folder in path.parents:
+            if folder == self.dest:
+                break
+            with contextlib.suppress(OSError):
+                if replaced(
+                    os.fspath(folder), os.lstat(long_path(folder))
+                ) or self._links.caller_link_reaches(folder, replaced):
+                    return physical
+        return path
 
     def collision_key(self, path: Path, policy: ExtractionPolicy) -> str:
         """``ExtractionCoordinator._collision_key`` of ``path``. A member asks for its
