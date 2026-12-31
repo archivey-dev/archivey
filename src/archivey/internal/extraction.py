@@ -54,6 +54,7 @@ from __future__ import annotations
 import bisect
 import contextlib
 import errno
+import io
 import os
 import posixpath
 import re
@@ -100,9 +101,8 @@ from archivey.internal.filters import (
     SYMLINK_LOOPS,
     apply_name_policy,
     check_universal,
+    collision_key,
     disk_spelled,
-    file_mode,
-    is_plain_file_name,
     is_rooted_link_target,
     policy_transform,
     resolve_as_replaced,
@@ -416,7 +416,7 @@ def _file_identity(st: os.stat_result) -> tuple[int, int, int, int]:
     return (st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns)
 
 
-def _remove_temp(tmp: Path | str, *, shares_with: Path | None = None) -> None:
+def _remove_temp(tmp: Path, *, shares_with: Path | None = None) -> None:
     """Remove the temp file ``tmp`` that a write gave up on.
 
     Windows refuses to unlink a read-only file, and a member's stored mode makes its
@@ -460,7 +460,7 @@ _NEW_FILE_FLAGS = (
 )
 
 
-def _open_new_file(path: Path | str, mode: int) -> int:
+def _open_new_file(path: Path, mode: int) -> int:
     """Create ``path``, which must not exist, for writing; return the open fd.
 
     ``mode`` is the creation mode, so the umask applies to it as it does to any new
@@ -492,33 +492,6 @@ class _NameTakenSince(Exception):
     as the check would have skipped it: the caller reports it ``NOT_OVERWRITTEN``.
     A plain ``Exception``, so the per-member handlers let it through to that caller.
     """
-
-
-# Whether a file's owner, mode and times can be set through its open descriptor.
-# Windows takes none.
-_METADATA_BY_FD = not _WINDOWS and all(
-    f in os.supports_fd for f in (os.chmod, os.utime, os.chown)
-)
-
-
-class _FileSink:
-    """A new file's descriptor as the destination of a copy: each chunk goes straight
-    to ``os.write``. The copy's chunks are the member's own (up to ``_CHUNK``), so a
-    buffered file object would only cost its set-up."""
-
-    def __init__(self, fd: int) -> None:
-        self._fd = fd
-
-    def write(self, data: bytes) -> int:
-        size = len(data)
-        wrote = os.write(self._fd, data)
-        if wrote < size:
-            # A full disk or a signal can cut a write short; the next one then goes on
-            # or raises.
-            view = memoryview(data)
-            while wrote < size:
-                wrote += os.write(self._fd, view[wrote:])
-        return size
 
 
 class _CountingSink:
@@ -832,10 +805,6 @@ class _MemberState:
     # ``_make_room`` reads it to make the parent again after ``_prepare_destination``
     # removed one.
     entry_removed: bool = False
-    # Whether ``_prepare_destination`` gave up a symlink for this member, whose going
-    # changes what paths resolve to (``_old_entry_gone``). A directory is not recorded:
-    # it is removed at once, with nothing resolved after ``_note_link_change``.
-    old_entry_is_link: bool = False
     # Intra-member progress emit while copying a FILE (None when on_progress is unset
     # or the member has no streamed body).
     emit_progress: Callable[[], None] | None = None
@@ -860,12 +829,6 @@ class _MemberState:
     # The last name of ``rename_base`` as the archive spelled it, which the numbered
     # names are made from.
     rename_name: str = ""
-    # The known folder the member's name was checked in (``_transform``,
-    # ``RunPaths.known_folder_of``), so ``_make_room`` need not look at it again.
-    known_folder: str | None = None
-    # The destination ``_resolve_collision`` looked at and found free, so the
-    # overwrite policy (``_prepare_destination``) has nothing to look at again.
-    found_free: Path | None = None
 
 
 def hardlink_chain_end(
@@ -1411,14 +1374,16 @@ class ExtractionCoordinator:
             if current.parked:
                 self._drop_parked_copies(original.name, recorded_index)
 
-        with self._handling(original, kind=None, record=record, cleanup=cleanup):
+        with self._handling(
+            original, kind=original.type.value, record=record, cleanup=cleanup
+        ):
             if original.is_current:
                 # A copy already marked superseded takes nothing back: the backend
                 # knew the current copy before listing it (a ZIP whose directory
                 # lists the copies in another order than their data).
-                earlier = current_by_name.pop(original.name, None)
-                if earlier is not None or state.unremoved:
-                    self._park_earlier_copies(original.name, earlier)
+                self._park_earlier_copies(
+                    original.name, current_by_name.pop(original.name, None)
+                )
             # User filter sees every selected member (including non-current); the
             # is_current skip is hardwired after the filter and does not force a write
             # even if the filter returns the member.
@@ -1432,13 +1397,9 @@ class ExtractionCoordinator:
                     ExtractionResult(original, None, ExtractionStatus.SUPERSEDED, None)
                 )
             else:
-                result_index = len(results)
-                if original.type is not MemberType.FILE:
-                    # A link's or a folder's writer can revise its own result, so it
-                    # needs one. A file's is recorded once, when it is known.
-                    recorded_index = self._state.results.append(
-                        ExtractionResult(original, None, ExtractionStatus.FAILED, None)
-                    )
+                result_index = recorded_index = self._state.results.append(
+                    ExtractionResult(original, None, ExtractionStatus.FAILED, None)
+                )
                 current_by_name[original.name] = result_index
                 # Counted as an entry only once the overwrite policy lets it in
                 # (``_count_entry``): a member skipped or rejected before that does
@@ -1454,10 +1415,7 @@ class ExtractionCoordinator:
                 written = self._write_member(
                     original, transformed, stream, result_index
                 )
-                if recorded_index is None:
-                    recorded_index = self._state.results.append(written)
-                else:
-                    self._state.results.replace(result_index, written)
+                self._state.results.replace(result_index, written)
 
         if current.entry_counted and recorded_index is not None:
             state.counted[recorded_index] = tracker.member_bytes
@@ -1764,22 +1722,6 @@ class ExtractionCoordinator:
         reaches disk, else ``None``, and ``rewrites`` names each safety rewrite that
         reached disk (empty exactly when ``presented_name`` is ``None``). Raises a
         ``FilterRejectionError`` on a universal violation."""
-        if (
-            self._filter is None
-            and original.type is MemberType.FILE
-            and self._policy is not ExtractionPolicy.TRUSTED
-            and is_plain_file_name(original.name)
-        ):
-            # No step below changes or refuses such a name, and a file's permissions
-            # get the policy's mask when they are set (``_effective_mode``). Its folder
-            # is left: a known one was checked for an earlier member.
-            if self._dry is None:
-                folder = self._state.paths.known_folder_of(original.name)
-                self._current.known_folder = folder
-                if folder is not None:
-                    return original, None, frozenset()
-            self._check_universal(original)
-            return original, None, frozenset()
         # The re-root comes before the filter so the filter sees the name that would be
         # written, as it already sees the policy's permission changes, and a filter
         # need not strip roots itself under STANDARD or TRUSTED. Whether the re-root
@@ -2013,12 +1955,10 @@ class ExtractionCoordinator:
         # First of all, so that every record below is asked about one path per entry:
         # a folder RENAME moved is found by any spelling of its name.
         spelled = self._state.paths.settle_spelling(requested)
-        followed = target = spelled
-        if self._state.renamed_dirs:
-            followed = self._follow_renamed_dirs(
-                spelled, is_dir=transformed.type == MemberType.DIRECTORY
-            )
-            target = self._state.paths.settle_spelling(followed)
+        followed = self._follow_renamed_dirs(
+            spelled, is_dir=transformed.type == MemberType.DIRECTORY
+        )
+        target = self._state.paths.settle_spelling(followed)
         self._refuse_through_run_link(transformed, target)
 
         if original.is_anti:
@@ -2028,16 +1968,14 @@ class ExtractionCoordinator:
 
         if self._overwrite is OverwritePolicy.REPLACE:
             target = self._past_replaced_link(target)
-        asked_name = ""
-        if self._overwrite is OverwritePolicy.RENAME:
+        dest_path, prior, collided_with = self._resolve_collision(
+            original,
+            transformed,
+            target,
             # A numbered name is made from the member's own spelling: ``readme``
             # beside ``README`` is ``readme (1)``, in a renamed folder too. Only a
             # directory that RENAME moved itself goes by the name it has now.
-            asked_name = (
-                requested.name if followed.name == spelled.name else target.name
-            )
-        dest_path, prior, collided_with = self._resolve_collision(
-            original, transformed, target, asked_name=asked_name
+            asked_name=requested.name if followed.name == spelled.name else target.name,
         )
         # Stashed for the failure handler: an ERROR-policy collision becomes a FAILED
         # result built there, and it has to carry the collision too.
@@ -2300,17 +2238,11 @@ class ExtractionCoordinator:
 
         A parent that is a real directory, the common case, needs neither
         ``_make_room_for_parents`` nor ``_makedirs``, so one ``lstat`` answers for
-        both, and for a folder that ``_transform`` just looked at, none is needed. The
-        parents are still created when ``_prepare_destination`` removed an
+        both. The parents are still created when ``_prepare_destination`` removed an
         entry, because the parent can be reached through it (by a caller's link
         ``s -> a/..``)."""
         parent = self._parent(dest_path)
-        folder = self._current.known_folder
-        has_parent = (
-            folder is not None
-            and folder == os.fspath(dest_path)[: len(folder)]
-            and "/" not in os.fspath(dest_path)[len(folder) :]
-        ) or _is_real_directory(parent)
+        has_parent = _is_real_directory(parent)
         self._check_entry_room(dest_path, None if has_parent else parent)
         declined = self._declined(
             original,
@@ -2325,8 +2257,6 @@ class ExtractionCoordinator:
         self._count_entry()
         if not has_parent or self._current.entry_removed:
             self._makedirs(parent, transformed)
-        if folder is None and self._dry is None:
-            self._state.paths.note_folder(parent)
         return None
 
     def _declined(
@@ -2446,11 +2376,10 @@ class ExtractionCoordinator:
         already claimed THIS run, a collision is deterministic on every OS: route
         ERROR/SKIP/REPLACE to the prior path so the existing OverwritePolicy machinery
         handles it uniformly, or derive a fresh ``name (N)`` under RENAME, from
-        ``asked_name``, the last name as the archive spelled it (read under RENAME
-        only). TRUSTED keys on the exact name and defers to the local OS (no collision
-        *event*, but RENAME still uses the map to avoid re-deriving names). Hardlinks
-        held for the second pass claim their name here too, at their place in archive
-        order.
+        ``asked_name``, the last name as the archive spelled it. TRUSTED keys
+        on the exact name and defers to the local OS (no collision *event*, but RENAME
+        still uses the map to avoid re-deriving names). Hardlinks held for the second
+        pass claim their name here too, at their place in archive order.
 
         Under RENAME, a parent of ``requested`` that the caller holds as a file or a
         symlink first moves ``requested`` under a derived name for that parent
@@ -2470,20 +2399,16 @@ class ExtractionCoordinator:
         # filesystem gives that file (an 8.3 short name), else the claim under the
         # key. Under TRUSTED it raises no collision (``collided`` below), but a REPLACE
         # landing over it still retires its claim and revises its member's result; for
-        # the other policies the key's answer serves. The ``lstat`` is made either way,
-        # as a free destination answers the overwrite policy too.
+        # the other policies the key's answer serves, and costs no ``lstat``.
         placements = self._state.placements
         by_file = bool(placements) and (
             self._policy is not ExtractionPolicy.TRUSTED
             or self._overwrite is OverwritePolicy.REPLACE
             or self._on_problem is OnProblem.KEEP_PARTIAL
         )
-        occupied = self._occupied(requested)
-        free = not occupied and not self._current.parked
-        if free:
-            self._current.found_free = requested
+        occupied = self._occupied(requested) if by_file else None
         key = self._collision_key(requested)
-        prior = placements.owner(requested, key, occupied=by_file and occupied)
+        prior = placements.owner(requested, key, occupied=bool(occupied))
         self._current.owner = prior
         collided = (
             prior.path
@@ -2492,7 +2417,6 @@ class ExtractionCoordinator:
         )
         if (
             collided is None
-            and not free
             and transformed.type != MemberType.DIRECTORY
             and self._policy is not ExtractionPolicy.TRUSTED
         ):
@@ -2510,12 +2434,12 @@ class ExtractionCoordinator:
         if self._overwrite is OverwritePolicy.RENAME:
             self._current.rename_base = requested
             self._current.rename_name = asked_name
-            if prior is not None or occupied:
+            if prior is not None or (
+                occupied if occupied is not None else self._occupied(requested)
+            ):
                 is_dir = transformed.type == MemberType.DIRECTORY
-                derived = self._derive_free_name(
-                    requested, is_dir=is_dir, name=asked_name
-                )
-                return derived, None, collided
+                free = self._derive_free_name(requested, is_dir=is_dir, name=asked_name)
+                return free, None, collided
             return requested, None, None
         if prior is not None and collided is not None:
             return prior.physical, prior, collided
@@ -2707,7 +2631,7 @@ class ExtractionCoordinator:
         self,
         member: ArchiveMember,
         *,
-        kind: str | None,
+        kind: str,
         record: Callable[[ArchiveyError | OSError, ExtractionResult], bool],
         cleanup: Callable[[], None] | None = None,
     ) -> Generator[None, None, None]:
@@ -2748,8 +2672,6 @@ class ExtractionCoordinator:
                 collided_with=current.collided_with,
             )
             if not record(error, failed):
-                if kind is None:
-                    kind = member.type.value
                 self._stop_or_log(exc, error, status, kind=kind, name=member.name)
         finally:
             if cleanup is not None:
@@ -2935,7 +2857,11 @@ class ExtractionCoordinator:
         was accepted, so only a later change can do that) falls back to the name as
         written.
         """
-        return self._state.paths.collision_key(path, self._policy)
+        paths = self._state.paths
+        rel = paths.physical_rel(path)
+        if rel is None:
+            rel = paths.rel_name(path)
+        return collision_key(rel, self._policy)
 
     def _derive_free_name(
         self, requested: Path, *, is_dir: bool, name: str | None = None
@@ -3639,7 +3565,7 @@ class ExtractionCoordinator:
         (``_write_hardlink``), as a FILE lands (``_swap_into_place``), and return the
         name it landed on. The second pass replaces it with a file that carries the
         link's metadata, so none is applied here."""
-        fd, tmp = self._new_temp_file(dest_path)
+        fd, tmp = self._new_temp_file(self._parent(dest_path))
         os.close(fd)
         try:
             return self._swap_into_place(tmp, dest_path, member, fresh=True)
@@ -4054,12 +3980,10 @@ class ExtractionCoordinator:
         it was.
 
         The entry stops being offered as a hardlink source, and a held link's
-        placeholder there stops being live (``HardlinkSources.forget``). When it was a
-        symlink, the run's resolved folders are forgotten: ``_prepare_destination``
-        forgot them already, but a path resolved since still went through it. The
-        member's ``old_entry`` says what happened, for ``_write_member`` to revise the
-        earlier member's result and claim if the write then fails. A copy this run
-        parked (``_park_earlier_copies``) does not count: its result is already
+        placeholder there stops being live (``HardlinkSources.forget``). The member's
+        ``old_entry`` says what happened, for ``_write_member`` to revise the earlier
+        member's result and claim if the write then fails. A copy this run parked
+        (``_park_earlier_copies``) does not count: its result is already
         ``SUPERSEDED``, and its claim released. Nor does a landing on a name that was
         free."""
         current = self._current
@@ -4070,8 +3994,6 @@ class ExtractionCoordinator:
         if how is _OldEntry.REMOVED:
             current.entry_removed = True
             self._state.paths.spellings.entry_gone(path)
-        if current.old_entry_is_link:
-            self._state.paths.resolutions_changed()
         self._state.sources.forget(path)
         owner = current.owner
         if (
@@ -4473,8 +4395,6 @@ class ExtractionCoordinator:
 
         ``own=False``: ``dest_path`` is a parent of the member's destination, not the
         destination itself (``_make_room_for_parents``)."""
-        if dest_path is self._current.found_free:
-            return True
         try:
             st = os.lstat(long_path(dest_path))
         except (OSError, ValueError):  # the same errors ``os.path.lexists`` absorbs
@@ -4547,7 +4467,6 @@ class ExtractionCoordinator:
                 return True
         # Reached by a parked copy of this name (never a directory), and by REPLACE
         # over an existing file or symlink.
-        self._current.old_entry_is_link = stat.S_ISLNK(existing)
         if moves_links:
             self._note_link_change(dest_path)
         kept = atomic or (swaps and not parked)
@@ -4617,32 +4536,30 @@ class ExtractionCoordinator:
         # exists.
         self._state.tracker.check_recorded_size()
         if self._effective_mode(member) is None:
-            tmp = os.fspath(self._temp_sibling(self._parent(dest_path)))
+            tmp = self._temp_sibling(self._parent(dest_path))
             fd = _open_new_file(tmp, 0o666)
         else:
             # Write straight into the new file's fd (no close+reopen). Its 0o600 keeps
             # the content private until the chmod below.
-            fd, tmp = self._new_temp_file(dest_path)
+            fd, tmp = self._new_temp_file(self._parent(dest_path))
         if keep_partial:
             self._return_failed_chunks(stream)
         sink = None if self._dry is None else _CountingSink(self._dry.sink)
         try:
             try:
-                try:
+                # The buffer size is given so that ``open`` does not ask whether the new
+                # file is a terminal.
+                with os.fdopen(fd, "wb", io.DEFAULT_BUFFER_SIZE) as dst:
                     if copy_begins is not None:
                         copy_begins()
                     # A dry run reads and verifies the body like a real one; only the
                     # bytes go nowhere, and the file is left empty.
                     self._copy_to_fileobj(
                         stream,
-                        _FileSink(fd) if sink is None else sink,
+                        dst if sink is None else sink,
                         self._state.tracker,
                         emit_progress=self._current.emit_progress,
                     )
-                    if _METADATA_BY_FD:
-                        self._apply_metadata(fd, member)
-                finally:
-                    os.close(fd)
             except (ArchiveyError, OSError) as exc:
                 if keep_partial and self._keeps_partial(exc):
                     self._land_partial(
@@ -4653,8 +4570,7 @@ class ExtractionCoordinator:
                         wrote=None if sink is None else sink.wrote,
                     )
                 raise
-            if not _METADATA_BY_FD:
-                self._apply_metadata(tmp, member)
+            self._apply_metadata(tmp, member)
             return self._swap_into_place(tmp, dest_path, member, fresh=True)
         except _PartialKept:
             # The temp file is the partial file now, at the name it landed on.
@@ -4670,7 +4586,7 @@ class ExtractionCoordinator:
                 self._rebase_os_error(unlink_exc)
                 logger.warning(
                     "Could not remove %r, staged for %r: %s",
-                    str(self._shown(Path(tmp))),
+                    str(self._shown(tmp)),
                     member.name,
                     unlink_exc,
                 )
@@ -4690,7 +4606,7 @@ class ExtractionCoordinator:
 
     def _land_partial(
         self,
-        tmp: str,
+        tmp: Path,
         dest_path: Path,
         member: ArchiveMember,
         exc: ArchiveyError | OSError,
@@ -4720,11 +4636,11 @@ class ExtractionCoordinator:
     @staticmethod
     def _copy_to_fileobj(
         stream: BinaryIO | None,
-        dst: _FileSink | _CountingSink,
+        dst: BinaryIO | _CountingSink,
         tracker: BombTracker,
         emit_progress: Callable[[], None] | None = None,
     ) -> None:
-        """Copy ``stream`` into the open file ``dst`` in chunks, counting each toward the
+        """Copy ``stream`` into the already-open ``dst`` in chunks, counting each toward the
         bomb tracker. Cleanup of a partial ``dst`` on failure is the caller's job.
 
         When ``emit_progress`` is set, it is invoked after each full ``_CHUNK`` that
@@ -4921,12 +4837,7 @@ class ExtractionCoordinator:
         return self._occupied(dest) if atomic else os.path.lexists(long_path(dest))
 
     def _swap_into_place(
-        self,
-        tmp: Path | str,
-        dest: Path,
-        member: ArchiveMember,
-        *,
-        fresh: bool = False,
+        self, tmp: Path, dest: Path, member: ArchiveMember, *, fresh: bool = False
     ) -> Path:
         """Move the staged temp ``tmp`` onto ``dest``, the last step of every atomic
         write (``_write_file_atomic``, ``_place_link``), and return
@@ -4983,7 +4894,7 @@ class ExtractionCoordinator:
                 os.unlink(long_path(tmp))
             return dest
 
-    def _replace_entry(self, tmp: Path | str, dest: Path) -> None:
+    def _replace_entry(self, tmp: Path, dest: Path) -> None:
         """``os.replace`` the finished temp ``tmp`` onto ``dest`` and record that the
         old entry is gone, for ``_swap_into_place``.
 
@@ -5013,7 +4924,7 @@ class ExtractionCoordinator:
         os.rename(long_path(tmp), long_path(dest))
 
     def _land_on_free_name(
-        self, tmp: Path | str, dest: Path, member: ArchiveMember
+        self, tmp: Path, dest: Path, member: ArchiveMember
     ) -> Path | None:
         """Move ``tmp`` onto ``dest`` only if ``dest`` is still free, when the existence
         check found it free under ERROR, SKIP or RENAME; return the name it landed on,
@@ -5073,11 +4984,10 @@ class ExtractionCoordinator:
             member_name=member.name,
         ) from taken
 
-    def _new_temp_file(self, beside: Path) -> tuple[int, str]:
-        """Create a new ``.archivey-tmp-*`` file in the folder of ``beside`` at mode
-        0o600 and return its open fd and its path, the return of ``tempfile.mkstemp``,
-        with its flags (``_open_new_file``). The path is a string, as only the system
-        reads it.
+    def _new_temp_file(self, parent: Path) -> tuple[int, Path]:
+        """Create a new ``.archivey-tmp-*`` file in ``parent`` at mode 0o600 and return
+        its open fd and its path, the return of ``tempfile.mkstemp``, with its flags
+        (``_open_new_file``).
 
         The names are this run's random token and a counter, rather than ``mkstemp``'s
         random draw per file, which cost a few microseconds a member. So within a run
@@ -5086,17 +4996,16 @@ class ExtractionCoordinator:
         symlink planted underneath. On a name that is taken, the next number is tried.
         """
         state = self._state
-        folder = os.path.dirname(os.fspath(beside))
         for _ in range(_TEMP_ATTEMPTS):
             state.temp_count += 1
-            path = os.path.join(
-                folder, f"{TMP_PREFIX}{state.temp_token}{state.temp_count:x}"
-            )
+            path = parent / f"{TMP_PREFIX}{state.temp_token}{state.temp_count:x}"
             try:
                 return _open_new_file(path, 0o600), path
             except FileExistsError:
                 continue
-        raise FileExistsError(errno.EEXIST, "No usable temporary name found", folder)
+        raise FileExistsError(
+            errno.EEXIST, "No usable temporary name found", str(parent)
+        )
 
     @staticmethod
     def _temp_sibling(parent: Path) -> Path:
@@ -5175,15 +5084,11 @@ class ExtractionCoordinator:
         Only TRUSTED means "as stored", and a member that stored nothing gets the
         creation default.
         """
-        if member.is_file and self._filter is None:
-            # As the transform gives it. ``_transform`` hands a file with a plain name
-            # over as listed, so the mask is applied here, where the mode is used.
-            return file_mode(member.mode, self._policy)
         if member.mode is not None or self._policy is ExtractionPolicy.TRUSTED:
             return member.mode
         return 0o755 if member.is_dir else 0o644
 
-    def _apply_metadata(self, path: Path | str | int, member: ArchiveMember) -> None:
+    def _apply_metadata(self, path: Path | int, member: ArchiveMember) -> None:
         """Best-effort ownership / mode / mtime / birth time. Failures are swallowed
         (best-effort). The birth time is set where the system allows it
         (:mod:`~archivey.internal.birth_time`: Windows and macOS).

@@ -13,11 +13,6 @@ line. How to write the entry: see
 
 ## [Unreleased]
 
-### Performance
-
-- Extracting many small files takes about a quarter less time: 1,000 files of 1 KB from
-  a ZIP went from 0.22 s to 0.16 s on one machine.
-
 ## [0.8.0] - 2026-12-31
 
 archivey can now write archives, read from a pipe with `open_pipe()`, and decompress on

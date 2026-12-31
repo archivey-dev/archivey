@@ -21,7 +21,6 @@ import stat
 import unicodedata
 import uuid
 from collections.abc import Callable, Iterator
-from dataclasses import dataclass
 from pathlib import Path
 
 from archivey.internal.filters import collision_key, folded_name
@@ -231,14 +230,6 @@ _DEFAULT_IGNORABLE = re.compile(
 )
 
 
-def _plain_fold(name: str) -> str | None:
-    """``_entry_fold`` of a name made of nothing but plain ASCII, as almost every one
-    is, or ``None`` when it needs the full fold."""
-    if name.isascii() and name and "\\" not in name and not name.endswith((".", " ")):
-        return name.lower()
-    return None
-
-
 def _entry_fold(name: str) -> str:
     """``name`` folded at least as widely as any filesystem joins names into one
     entry: case and Unicode normalization (Linux casefold, APFS), Win32's trailing
@@ -246,42 +237,11 @@ def _entry_fold(name: str) -> str:
     letters Windows upper-cases alike and ``casefold`` keeps apart (``ı`` and ``i``),
     and without the default-ignorable code points Linux casefold drops. Too wide only
     keeps a superseded file; too narrow loses the member's."""
-    plain = _plain_fold(name)
-    if plain is not None:
-        return plain  # What the rest gives.
+    if name.isascii() and "\\" not in name and not name.endswith((".", " ")):
+        return name.lower()  # What the rest gives, for almost every name.
     return collision_key(
         _DEFAULT_IGNORABLE.sub("", name).upper(), ExtractionPolicy.STANDARD
     )
-
-
-@dataclass(frozen=True, slots=True)
-class KnownFolder:
-    """A folder of the destination that a member of this run was let into, whose
-    physical place is where its spelling says: no symlink is on the way to it. The
-    members that follow into it need not find that out again (``RunPaths``)."""
-
-    place: str
-    """Where it is, under the resolved destination."""
-    identity: tuple[int, int]
-    """Its ``(st_dev, st_ino)`` when it was recorded."""
-    names: dict[str | tuple[int, str], str]
-    """The spellings in use there (``Spellings._names``)."""
-    above: tuple[str, ...]
-    """The folders on the way to it, below the destination."""
-
-    def is_there(self) -> bool:
-        """Whether the same folder is still at ``place``, with no symlink on the way
-        below the destination: one ``lstat`` for each folder. Its identity alone would
-        not show a folder above it that was moved out and replaced by a symlink to
-        where it went."""
-        try:
-            for folder in self.above:
-                if not stat.S_ISDIR(os.lstat(long_path(folder)).st_mode):
-                    return False
-            st = os.lstat(long_path(self.place))
-        except (OSError, ValueError):
-            return False
-        return stat.S_ISDIR(st.st_mode) and (st.st_dev, st.st_ino) == self.identity
 
 
 class Spellings:
@@ -314,21 +274,6 @@ class Spellings:
         # The wide fold is the key by itself, a narrower one with its place in
         # ``_narrower_folds``.
         self._names: dict[str, dict[str | tuple[int, str], str]] = {}
-        # The known folders, by what comes before a name in one: its spelling and the
-        # separator. Forgotten with ``_folders``, and by ``RunPaths`` with its
-        # resolved parents.
-        self.known: dict[str, KnownFolder] = {}
-
-    def settled_in(self, folder: KnownFolder, name: str) -> bool:
-        """Whether ``name`` in ``folder`` is in the spelling this run uses, by one
-        look-up: ``True`` when no earlier name folds to it, which records it, or it is
-        the first that did. ``False`` leaves the question to ``settle``."""
-        fold = _plain_fold(name)
-        return fold is not None and folder.names.setdefault(fold, name) == name
-
-    def names_in(self, place: str) -> dict[str | tuple[int, str], str]:
-        """The spellings in use in the folder that is at ``place``, live."""
-        return self._names.setdefault(place, {})
 
     def settle(self, path: Path, place: Callable[[str], str]) -> Path:
         """``path`` with each name under the destination in the spelling this run uses;
@@ -367,7 +312,6 @@ class Spellings:
         """Look every folder up again, by the names in use."""
         self._folders = {self._top: self._top}
         self._folder_names.clear()
-        self.known.clear()
 
     def _join(self, folder: str, name: str) -> str:
         # Not ``os.path.join``: a Windows name can look like a drive.
@@ -377,7 +321,7 @@ class Spellings:
 
     def _spelling(self, folder: str, name: str, place: Callable[[str], str]) -> str:
         """The spelling to use for ``name`` in ``folder``, which is recorded."""
-        names = self.names_in(place(folder))
+        names = self._names.setdefault(place(folder), {})
         wide = _entry_fold(name)
         first = names.setdefault(wide, name)
         if first == name:

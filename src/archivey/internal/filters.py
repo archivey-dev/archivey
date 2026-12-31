@@ -562,26 +562,6 @@ def disk_spelled(member: ArchiveMember) -> ArchiveMember:
     return member.replace(name=name, link_target=disk_target)
 
 
-# A relative name of ASCII letters, digits and a few signs that every system takes as
-# they are, with no segment that is empty, ends in a dot or a space, or is a Windows
-# device name. ``test_plain_names_pass_every_check_unchanged`` ties it to the checks.
-_PLAIN_FILE_NAME = re.compile(
-    r"(?:(?!(?:aux|con|nul|prn|com[1-9]|lpt[1-9]) *(?:[./]|\Z))"
-    r"[A-Za-z0-9_@+=,()\[\]{}#!&;.-][A-Za-z0-9_@+=,()\[\]{}#!&; .-]*"
-    r"(?<![. ])(?:/(?=.)|\Z))+\Z",
-    re.ASCII | re.IGNORECASE,
-)
-
-
-def is_plain_file_name(name: str) -> bool:
-    """Whether a FILE member named ``name`` needs none of the name steps of an
-    extraction under ``STRICT`` or ``STANDARD``: :func:`reroot_absolute`,
-    :func:`disk_spelled`, :func:`check_name_shape` and :func:`apply_name_policy` would
-    each pass it unchanged, on every system. ``False`` says nothing: the steps decide.
-    What the name leads through on disk is still to be checked."""
-    return _PLAIN_FILE_NAME.match(name) is not None
-
-
 def _names_root(name: str) -> bool:
     """Whether ``name``, which has no ``..`` segment, is the destination itself: empty,
     or nothing but ``.`` segments. Split at ``\\`` only where it is a separator, unlike
@@ -818,18 +798,6 @@ def _carries_file_mode(member: ArchiveMember) -> bool:
     return member.type in (MemberType.FILE, MemberType.HARDLINK)
 
 
-def file_mode(mode: int | None, policy: ExtractionPolicy) -> int | None:
-    """The mode ``policy`` gives a file that is stored with ``mode``; ``None`` leaves
-    it to the system. Applied twice it changes nothing more."""
-    if policy is ExtractionPolicy.TRUSTED:
-        return mode
-    if mode is None:
-        return 0o644
-    if policy is ExtractionPolicy.STANDARD:
-        return mode & ~_HIGH_BITS
-    return mode & 0o755 if mode & 0o100 else mode & 0o644
-
-
 def transform_strict(member: ArchiveMember) -> ArchiveMember:
     """STRICT: drop ownership, strip high bits and group/other write.
 
@@ -865,7 +833,11 @@ def transform_strict(member: ArchiveMember) -> ArchiveMember:
     if member.is_dir:
         new["mode"] = 0o755 if member.mode is None else (member.mode & 0o055) | 0o700
     elif _carries_file_mode(member):
-        new["mode"] = file_mode(member.mode, ExtractionPolicy.STRICT)
+        mode = member.mode
+        if mode is None:
+            new["mode"] = 0o644
+        else:
+            new["mode"] = mode & 0o755 if mode & 0o100 else mode & 0o644
     return member.replace(**new)
 
 
@@ -878,7 +850,7 @@ def transform_standard(member: ArchiveMember) -> ArchiveMember:
     if member.is_dir:
         new["mode"] = 0o755 if member.mode is None else (member.mode & ~_HIGH_BITS)
     elif _carries_file_mode(member):
-        new["mode"] = file_mode(member.mode, ExtractionPolicy.STANDARD)
+        new["mode"] = 0o644 if member.mode is None else (member.mode & ~_HIGH_BITS)
     return member.replace(**new)
 
 
