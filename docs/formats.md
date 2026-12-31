@@ -361,7 +361,9 @@ An uncompressed image of an ISO 9660 disk is read as that ISO.
   contents. Images encrypted with a password (`hdiutil create -encryption`), with `password=` and
   the `[recommended]` extra; without a password, opening one raises `EncryptionError`.
 - **Raw disks and volumes:** a read-write `.dmg` (`hdiutil` UDRW), a copy of a whole disk or of one
-  HFS+ or APFS partition reads the same way, whatever its name is.
+  HFS+ or APFS partition reads the same way, whatever its name is. Two kinds of disk copy aren't
+  recognised and need `format="dmg"`: one whose Apple partition map has 4096-byte blocks, and one
+  whose first GPT is damaged, which is then read by the backup GPT at its end.
 - **Not supported:** segmented images, and images encrypted before macOS 10.5 or locked by a
   certificate raise `UnsupportedFeatureError`. HFS+ volumes whose journal still holds changes,
   APFS volumes encrypted by APFS itself or sealed (macOS system volumes), and APFS Fusion
