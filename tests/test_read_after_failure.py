@@ -54,7 +54,10 @@ from archivey.internal import (
     reader_state,
     walk_handoff,
 )
+from archivey.internal.backends.sevenzip import reader as sevenzip_reader
 from archivey.internal.backends.tar import parser as tar_parser
+from archivey.internal.backends.zip import reader as zip_reader
+from archivey.internal.base_reader import BaseArchiveReader
 from archivey.internal.source import ArchiveSource
 from archivey.internal.streams import (
     archive_stream,
@@ -75,8 +78,13 @@ from archivey.internal.streams.codecs.deflate_decoder import GzipDecompressorStr
 from archivey.internal.streams.codecs.framed_decoder import FramedDecoder
 from archivey.internal.streams.codecs.xz_decoder import XzDecoder
 from archivey.internal.streams.decompressor_stream import DecodeOut, DecompressorStream
-from archivey.internal.streams.streamtools import binaryio, kept, slice as slice_stream
-from tests.conftest import requires, requires_for
+from archivey.internal.streams.streamtools import (
+    binaryio,
+    kept,
+    slice as slice_stream,
+)
+from tests.conftest import requires, requires_binary, requires_for
+from tests.sevenzip_salvage_util import write_7z
 from tests.streams_util import (
     FailsAfter,
     NonSeekableBytesIO,
@@ -1456,32 +1464,54 @@ _PASS_ARCHIVES: dict[str, Any] = {
     "cpio": _layer_cpio,
     "ar": _layer_ar,
     "cpio.gz": lambda: gzip.compress(_layer_cpio()),
+    "7z": lambda: write_7z(_LAYER_MEMBERS, solid=True),
 }
-# A ZIP is not read from a pipe: its pass reads the directory at the end of a file.
+# A ZIP is not read from a pipe: its pass reads the directory at the end of a file. Nor
+# is a 7z. Both can be decoded ahead on threads.
 _PASS_CASES = [
     pytest.param(
         kind,
         pipe,
+        threads,
         marks=_PACKAGE_FORMATS if kind.startswith(("cpio", "ar")) else (),
-        id=f"{kind}-{'pipe' if pipe else 'file'}",
+        id=f"{kind}-{'pipe' if pipe else 'file'}" + ("-threads" if threads > 1 else ""),
     )
     for kind in _PASS_ARCHIVES
     for pipe in (True, False)
-    if not (pipe and kind.startswith("zip"))
+    for threads in ((1, 2) if kind in ("zip-deflated", "7z") else (1,))
+    if not (pipe and kind.startswith(("zip", "7z")))
 ]
+
+
+@pytest.fixture
+def small_units(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Threads take the small members of these archives too."""
+    monkeypatch.setattr(zip_reader, "MIN_UNIT_SIZE", 1_000)
+    monkeypatch.setattr(sevenzip_reader, "MIN_UNIT_SIZE", 1_000)
+    monkeypatch.setattr(zip_reader, "_reads_in_one_step", lambda loc: False)
+    monkeypatch.setattr(BaseArchiveReader, "_SMALL_MEMBER_SIZE", 0)
+
+
+def _pass_config(threads: int) -> ArchiveyConfig:
+    return ArchiveyConfig(use_rapidgzip="off", decode_threads=threads)
+
+
 _ARCHIVEY_ROOT = os.path.dirname(os.path.abspath(archivey.__file__))
 
 
 @contextmanager
-def _interrupt_anywhere(line: int) -> Iterator[tuple[list[int], list[str]]]:
+def _interrupt_anywhere(
+    line: int, skip: ModuleType | None = None
+) -> Iterator[tuple[list[int], list[str]]]:
     """:func:`_interrupt_in` for every module of archivey at once: raise before the
     ``line``-th line of archivey's own code that runs inside this block. Gives how
     many lines ran, and where the interrupt landed."""
     ran, where = [0], [""]
+    skipped = None if skip is None else skip.__file__
 
     def each_line(frame: FrameType, event: str, arg: object) -> Any:
         path = frame.f_code.co_filename
-        if not path.startswith(_ARCHIVEY_ROOT):
+        if not path.startswith(_ARCHIVEY_ROOT) or path == skipped:
             return None
         if event == "line":
             if _never_counted(path, frame.f_lineno):
@@ -1506,25 +1536,29 @@ _ANYWHERE_STEP = 4 if _PYPY else 1
 
 
 @_in_its_own_thread
-@pytest.mark.parametrize(("kind", "pipe"), _PASS_CASES)
+@pytest.mark.usefixtures("small_units")
+@pytest.mark.parametrize(("kind", "pipe", "threads"), _PASS_CASES)
 def test_an_interrupt_on_any_line_under_a_pass_member_never_gives_a_wrong_answer(
-    kind: str, pipe: bool
+    kind: str, pipe: bool, threads: int
 ) -> None:
     """member-streams.md, section 3, for a ``stream_members()`` pass, whichever layer
     the interrupt lands in: the walk, its read-ahead, a decoder under it, a count or a
-    limit. The table above takes one module at a time, and a layer nobody listed is
-    how each of these faults was left. Here every line of archivey that runs under
-    two reads of a member is interrupted in turn. The next read then returns the
-    bytes at ``tell()``, or raises ``ArchiveyUsageError``: no other bytes, no verdict
-    on sound data, and no other error type. A read that went on is followed by the
-    rest of the walk, which yields the last member or refuses the same way."""
+    limit. The table above takes one module at a time, and a layer nobody listed is how
+    each of these faults was left. Here every line of archivey that runs under two reads
+    of a member (every third where a round is slow) is interrupted in turn. The next
+    read then returns the bytes at ``tell()``, or raises ``ArchiveyUsageError``: no
+    other bytes, no verdict on sound data, and no other error type. A read that went on
+    is followed by the rest of the walk, which yields the last member or refuses the
+    same way."""
     raw = _PASS_ARCHIVES[kind]()
+    # A round that starts threads, or opens a 7z, takes several times as long.
+    step = _ANYWHERE_STEP * (3 if threads > 1 or kind == "7z" else 1)
     wrong: list[str] = []
-    read_on = refused = 0
-    for line in range(1, 100_000, _ANYWHERE_STEP):
+    read_on = refused = ahead = 0
+    for line in range(1, 100_000, step):
         source: Any = _LayerPipe(raw) if pipe else io.BytesIO(raw)
         with open_archive(
-            source, streaming=True, pipe=pipe, config=_NO_ACCELERATOR
+            source, streaming=True, pipe=pipe, config=_pass_config(threads)
         ) as reader:
             walk = reader.stream_members()
             stream = next(s for member, s in walk if member.name == "b.bin")
@@ -1540,6 +1574,7 @@ def test_an_interrupt_on_any_line_under_a_pass_member_never_gives_a_wrong_answer
                 break
             if not interrupted:
                 continue
+            ahead += "decode_ahead.py" in where[0]
             try:
                 at = stream.tell()
                 rest = stream.read()
@@ -1563,14 +1598,60 @@ def test_an_interrupt_on_any_line_under_a_pass_member_never_gives_a_wrong_answer
             if left != ["c.bin"]:
                 wrong.append(f"{where[0]}: the walk after yields {left}")
     assert not wrong, wrong
+    assert bool(ahead) == (threads > 1), "the threads were not used as asked"
     # Lines above the walk's own read lose nothing, and must not start to refuse.
-    assert read_on * _ANYWHERE_STEP > 100, (read_on, refused)
-    assert refused * _ANYWHERE_STEP > 20, (read_on, refused)
+    assert read_on * step > 100, (read_on, refused)
+    assert refused * step > 20, (read_on, refused)
 
 
-@pytest.mark.parametrize(("kind", "pipe"), _PASS_CASES)
+@_in_its_own_thread
+@requires_binary("unrar")
+def test_an_interrupt_under_a_solid_rar_pass_never_gives_a_wrong_answer() -> None:
+    """The test above for a solid RAR, whose members are parts of the output of one
+    ``unrar``. Not on the lines of ``archive_stream``: an interrupt as a call claims the
+    member there keeps the reader from closing ``unrar`` (concurrency.md, "Three things
+    an interrupt can still leave"), and the leak check reports it. Each round starts an
+    ``unrar``, so this takes every second line. The first read, which starts it, is left
+    alone."""
+    path = Path(__file__).parent / "fixtures" / "rar" / "solid_groups__.rar"
+    with open_archive(path) as reader:
+        content = {member.name: reader.read(member) for member in reader}
+    wrong: list[str] = []
+    refused = 0
+    for line in range(1, 100_000, 2):
+        with open_archive(path) as reader:
+            walk = reader.stream_members()
+            name, stream = next((m.name, s) for m, s in walk if m.name == "b.txt")
+            assert stream is not None
+            assert stream.read(1) == content[name][:1]
+            with (
+                _interrupt_anywhere(line, skip=archive_stream) as (ran, where),
+                contextlib.suppress(_Interrupt),
+            ):
+                stream.read(100)
+                stream.read(20)
+            if ran[0] < line:
+                break
+            try:
+                at = stream.tell()
+                if stream.read() != content[name][at:]:
+                    wrong.append(f"{where[0]}: other bytes than those at {at}")
+                for member, later in walk:
+                    if later is not None and later.read() != content[member.name]:
+                        wrong.append(f"{where[0]}: wrong bytes of {member.name}")
+            except ArchiveyUsageError:
+                refused += 1
+            except Exception as e:  # noqa: BLE001 - every other type is the fault
+                wrong.append(f"{where[0]}: {type(e).__name__}: {e}")
+    assert not wrong, wrong
+    assert line > 30
+    assert refused
+
+
+@pytest.mark.usefixtures("small_units")
+@pytest.mark.parametrize(("kind", "pipe", "threads"), _PASS_CASES)
 def test_a_callers_interrupt_from_its_callback_holds_under_a_pass_member(
-    kind: str, pipe: bool, monkeypatch: pytest.MonkeyPatch
+    kind: str, pipe: bool, threads: int, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """A ``KeyboardInterrupt`` that the caller's own ``on_source_read`` raises is the
     caller's stop, not an interrupt that landed between two lines: the layer it
@@ -1600,7 +1681,7 @@ def test_a_callers_interrupt_from_its_callback_holds_under_a_pass_member(
                 source,
                 streaming=True,
                 pipe=pipe,
-                config=_NO_ACCELERATOR,
+                config=_pass_config(threads),
                 on_source_read=callback,
                 source_read_step=0,
             )

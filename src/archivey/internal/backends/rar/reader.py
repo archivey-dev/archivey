@@ -193,6 +193,7 @@ from archivey.internal.base_reader import (
     BaseArchiveReader,
     pass_has_data,
 )
+from archivey.internal.caller_stop import refusal_after_interrupt
 from archivey.internal.config import (
     KeyDerivationBudget,
     check_decoder_memory,
@@ -4159,7 +4160,7 @@ class RarReader(BaseArchiveReader):
             try:
                 tracked = self._track_decompressed(run)
                 with _close_on_error(tracked):
-                    block = SolidBlockReader(tracked)
+                    block = SolidBlockReader(tracked, refusal=refusal_after_interrupt)
             except BaseException:
                 try:
                     run.close()
@@ -4468,7 +4469,7 @@ class RarReader(BaseArchiveReader):
         with _close_on_error(owned):
             tracked = self._track_decompressed(owned)
         with _close_on_error(tracked):
-            return SolidBlockReader(tracked)
+            return SolidBlockReader(tracked, refusal=refusal_after_interrupt)
 
     def _solid_pass_runs(
         self, runs: list[_PassRun], password: str | None
@@ -4592,7 +4593,8 @@ class RarReader(BaseArchiveReader):
                     tracked = self._track_decompressed(owned)
                 with _close_on_error(tracked):
                     solid = SolidBlockReader(
-                        tracked if sources is None else sources.tee(tracked)
+                        tracked if sources is None else sources.tee(tracked),
+                        refusal=refusal_after_interrupt,
                     )
             return solid
 

@@ -125,6 +125,7 @@ from archivey.internal.base_reader import (
     BaseArchiveReader,
     pass_has_data,
 )
+from archivey.internal.caller_stop import refusal_after_interrupt
 from archivey.internal.config import (
     KeyDerivationBudget,
     StreamConfig,
@@ -180,6 +181,7 @@ from archivey.internal.password_confirm import (
     run_password_confirm_plan,
 )
 from archivey.internal.pe_resources import ProgramResources
+from archivey.internal.reader_state import refuse_reentered_read
 from archivey.internal.salvage import ARCHIVE_LAYER, HeaderSearch, search_forward
 from archivey.internal.solid_opens import SolidRun
 from archivey.internal.source import ArchiveSource
@@ -1076,7 +1078,9 @@ class _LazyFolder:
     def get(self, folder_index: int, member: ArchiveMember) -> SolidBlockReader:
         assert self._index is None or self._index == folder_index
         if self._solid is None:
-            self._solid = SolidBlockReader(self._open_folder(folder_index, member))
+            self._solid = SolidBlockReader(
+                self._open_folder(folder_index, member), refusal=refusal_after_interrupt
+            )
             self._index = folder_index
         return self._solid
 
@@ -1334,7 +1338,11 @@ class SevenZipReader(BaseArchiveReader):
                 archive_name=archive_name,
                 source_format=ArchiveFormat.SEVEN_Z,
             )
-        self._shared = SharedSource(source, wrap_handle=self._seek_handle_wrapper())
+        self._shared = SharedSource(
+            source,
+            wrap_handle=self._seek_handle_wrapper(),
+            refuse_reentry=refuse_reentered_read,
+        )
         # Every offset a 7z archive records is relative to its signature header, so the
         # whole file geometry is rebased once here instead of each seek learning about
         # stubs: ``_view`` is the only thing that knows byte 0 of the archive is not

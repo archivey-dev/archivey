@@ -117,9 +117,11 @@ def gzip_corruption(exc: Exception, label: str = "gzip") -> CorruptionError:
     zlib names a failed trailer check "incorrect data check" (the gzip CRC-32 or the
     zlib Adler-32) or "incorrect length check" (gzip ISIZE); both cover the whole
     member, so they are :class:`StreamChecksumError`. Anything else is damage to
-    the deflate body itself.
+    the deflate body itself, except running out of memory, which raises ``MemoryError``.
     """
     text = str(exc)
+    if text.startswith("Error -4 "):  # Z_MEM_ERROR, which zlib raises as its own type.
+        raise MemoryError(text) from exc
     if "incorrect data check" in text or "incorrect length check" in text:
         return StreamChecksumError(
             f"Error reading {label} stream: {exception_detail(exc)}"
@@ -1072,6 +1074,7 @@ def build_index_backwards(
     collector: DiagnosticCollector | None = None,
     scan: str = "backwards_index",
     include_block: Callable[[_B], bool] | None = None,
+    empty_is_whole: bool = False,
 ) -> tuple[list[SeekPoint], int | None]:
     """Backward scan → seek points + total decompressed size.
 
@@ -1085,6 +1088,10 @@ def build_index_backwards(
     offset with the next real block and are never useful resume targets). The
     total size still comes from the last bound's ``decompressed_end``, so a scanner
     that thins its entries always keeps the last one.
+
+    ``empty_is_whole``: a scan that finds nothing and does not raise has read an index
+    that lists no data, so the file ends where it started. Otherwise it means that there
+    is no index, and the total is unknown.
     """
     file_size = inner.seek(0, io.SEEK_END)
     thinned = False
@@ -1122,7 +1129,11 @@ def build_index_backwards(
         if b.decompressed_start > last_known.decompressed_offset
         and (include_block is None or include_block(b))
     ]
-    total: int | None = bounds[-1].decompressed_end if bounds else None
+    total: int | None = None
+    if bounds:
+        total = bounds[-1].decompressed_end
+    elif empty_is_whole:
+        total = last_known.decompressed_offset
     return points, total
 
 
