@@ -66,6 +66,7 @@ from archivey.exceptions import (
     ArchiveyError,
     ArchiveyUsageError,
     CorruptionError,
+    EncryptionError,
     PackageNotInstalledError,
     PluginError,
     ResourceLimitError,
@@ -108,6 +109,7 @@ from archivey.internal.base_reader import (
     reject_start_offset,
 )
 from archivey.internal.bomb_tracker import DecodeRatioGuard, ReadRatioTally
+from archivey.internal.callback_scope import put_note, take_note
 from archivey.internal.caller_stop import CallerStop, as_raised_to_caller, combined
 from archivey.internal.config import (
     KeyDerivationBudget,
@@ -1604,11 +1606,10 @@ class _PluginAdapter(BaseArchiveReader):
         translated = (
             self._reader.translate_exception(exc) if self._reader_open else None
         )
-        return (
-            translated
-            if translated is not None
-            else self._plugin.translate_exception(exc)
-        )
+        if translated is None:
+            translated = self._plugin.translate_exception(exc)
+        _note_translated(exc, translated)
+        return translated
 
     def _member_digests(
         self, member: ArchiveMember, digests: tuple[MemberDigest, ...], method: str
@@ -2661,6 +2662,23 @@ def _may_wait(exc: Exception) -> bool:
     )
 
 
+# On an exception of a plugin's library: the ``_Decoded`` whose read raised it.
+_READ_FROM = "_archivey_read_from"
+
+
+def _note_translated(exc: Exception, translated: ArchiveyError | None) -> None:
+    """Tell the data whose read raised ``exc`` what the plugin made of it. The note is
+    taken off, so the caller finds no attribute of archivey's on the plugin's
+    exception, and no later translation of it sees the note again."""
+    decoded = take_note(exc, _READ_FROM)
+    if (
+        isinstance(decoded, _Decoded)
+        and translated is not None
+        and decoded.failed_own_check(translated)
+    ):
+        decoded.check_failed = True
+
+
 class _Decoded:
     """A member's decoded data as the reader handed it over (``MemberSpan.data``):
     good until the walk that yielded it moves on, when :meth:`finish` reads what is
@@ -2669,6 +2687,7 @@ class _Decoded:
     ``name`` are the member's, for the drain."""
 
     __slots__ = (
+        "check_failed",
         "checked",
         "consumed",
         "digests",
@@ -2703,6 +2722,9 @@ class _Decoded:
         # (``_OpenNest``): a seek back opens it again there.
         self.opens_again = False
         self.checked = checked
+        # A read raised that check's failure, so the reader's library is past the
+        # data: it is not read again.
+        self.check_failed = False
         # The span's digests as (name, expected): a rewalk must state the same ones.
         self.digests = _digest_values(digests)
         # The span's ``MemberSpan.unlocked``, from the walk that yielded this data.
@@ -2724,19 +2746,40 @@ class _Decoded:
             raise ArchiveyUsageError(
                 "member data is no longer readable: the pass has moved on"
             )
-        data = self.stream.read(n)
+        try:
+            data = self.stream.read(n)
+        except Exception as exc:
+            if self.checked:
+                self._note(exc)
+            raise
         self.consumed += len(data)
         return data
+
+    def _note(self, exc: Exception) -> None:
+        """Remember ``exc``, from a read, when it is the announced check's failure.
+        Only the plugin's translator can tell for an exception of its library, and it
+        runs without the reader's lock, which this read may hold: the exception carries
+        this data to the boundary that translates it (:func:`_note_translated`)."""
+        if isinstance(exc, ArchiveyError):
+            self.check_failed = self.check_failed or self.failed_own_check(exc)
+        elif not (
+            isinstance(exc, OverReadError)
+            or from_source_read(exc)
+            or from_source_callback(exc)
+        ):
+            # The rest never reach the translator.
+            put_note(exc, _READ_FROM, self)
 
     def finish(self) -> None:
         """Read what the caller left, so the reader's library is past it, and close
         the stream. A declared ``size`` caps the read at one byte past it: data longer
-        than that raises ``CorruptionError``."""
+        than that raises ``CorruptionError``. Nothing is read after a failed check
+        (:meth:`failed_own_check`)."""
         if self.done:
             return
         size = self.size
         try:
-            while True:
+            while not self.check_failed:
                 want = _SKIP_BY_READING
                 if size is not None:
                     want = min(want, size + 1 - self.consumed)
@@ -2751,6 +2794,17 @@ class _Decoded:
                 )
         finally:
             self.close()
+
+    def failed_own_check(self, exc: ArchiveyError) -> bool:
+        """Whether ``exc``, from a read of this data and already translated, is the
+        check that ``MemberSpan.checked`` announced.
+
+        It is this member's damage alone, as a failed digest is: it comes at the
+        data's end, so the reader's library is past the data and the walk goes on.
+        Whoever reads the member gets the error. ``consumed`` cannot confirm that it is
+        past: a library may raise in place of the last bytes, which it has read and
+        refused."""
+        return self.checked and is_failed_check(exc) and not from_source_callback(exc)
 
     def close(self) -> None:
         self.done = True
@@ -3786,8 +3840,7 @@ class SequentialReaderAdapter(_PluginAdapter):
             self._walk_index = index
             if decoded is not None:
                 self._listing_decoded = None
-                with self._translated_errors(member.name), guard:
-                    self._leave_decoded(decoded)
+                self._leave_decoded(decoded)
                 data = span.data if isinstance(span, MemberSpan) else None
                 passed = decoded.consumed
                 if isinstance(data, _NestedData) and data.nest is None:
@@ -4092,18 +4145,25 @@ class SequentialReaderAdapter(_PluginAdapter):
         (``SequentialReader.link_target_in_data``), or report it too long or damaged."""
         decoded = record.decoded
         target = b""
+        damage: CorruptionError | EncryptionError | None = None
         too_long = decoded is None and record.length > MAX_LINK_TARGET_BYTES
         if not too_long:
-            with self._translated_errors(member.name), self._handle_guard():
-                target = (
-                    record.layer.forward.read_exact(record.length)
-                    if decoded is None
-                    else read_exact(decoded, MAX_LINK_TARGET_BYTES + 1)
-                )
+            try:
+                with self._translated_errors(member.name), self._handle_guard():
+                    target = (
+                        record.layer.forward.read_exact(record.length)
+                        if decoded is None
+                        else read_exact(decoded, MAX_LINK_TARGET_BYTES + 1)
+                    )
+            except (CorruptionError, EncryptionError) as exc:
+                if decoded is None or not decoded.failed_own_check(exc):
+                    raise
+                damage = exc
         if too_long or len(target) > MAX_LINK_TARGET_BYTES:
             self._reports.link_target_too_long(member, member_id=index)
             return
-        damage = self._link_target_damage(member, record, target)
+        if damage is None:
+            damage = self._link_target_damage(member, record, target)
         if damage is None:
             # The kernel's CPIO writer counts the target's ending NUL in its size. No
             # target ends in one, so the NULs at the end are the writer's.
@@ -4113,7 +4173,10 @@ class SequentialReaderAdapter(_PluginAdapter):
                 # As for a target kept in a header: the length of the target as
                 # listed (member-model.md §Data fields).
                 member.size = link_target_length(member.link_target)
-        elif record.unlocked is PasswordConfirmVerdict.INCONCLUSIVE:
+        elif (
+            isinstance(damage, EncryptionError)
+            or record.unlocked is PasswordConfirmVerdict.INCONCLUSIVE
+        ):
             reason, message = locked_link_target_report(
                 member, unverified_data_error(damage.raw_message)
             )
@@ -4323,6 +4386,7 @@ class SequentialReaderAdapter(_PluginAdapter):
             decoded is self._listing_decoded
             and not decoded.done
             and decoded.consumed == 0
+            and not decoded.check_failed
         )
 
     def _decoded_by_walk(
@@ -4354,11 +4418,7 @@ class SequentialReaderAdapter(_PluginAdapter):
                 current, data_walk.current = data_walk.current, None
                 try:
                     if current is not None:
-                        with (
-                            self._translated_errors(current.name),
-                            self._handle_guard(),
-                        ):
-                            self._leave_decoded(current)
+                        self._leave_decoded(current)
                 except ArchiveyError:
                     # Safe to drop: the listing walk drained this member the same
                     # way and would have failed on it, so a member that raises here
@@ -4509,19 +4569,19 @@ class SequentialReaderAdapter(_PluginAdapter):
             name = _listed_name(span)
             if self._matches_listing(span, index):
                 data_walk.reached(index, data)
-            with self._translated_errors(name), guard:
-                if data is not None:
-                    self._leave_decoded(
-                        _Decoded(
-                            self._decoded_stream(data, index, walk.layer),
-                            span.checked,
-                            index,
-                            self._declared_size(span.member),
-                            name,
-                            on_demand=_on_demand(data),
-                        )
+            if data is not None:
+                with self._translated_errors(name), guard:
+                    passed = _Decoded(
+                        self._decoded_stream(data, index, walk.layer),
+                        span.checked,
+                        index,
+                        self._declared_size(span.member),
+                        name,
+                        on_demand=_on_demand(data),
                     )
-                elif span.data_length:
+                self._leave_decoded(passed)
+            elif span.data_length:
+                with self._translated_errors(name), guard:
                     layer = walk.layer
                     assert layer is not None
                     self._skip_data(layer.forward, span.data_length)
@@ -4558,11 +4618,19 @@ class SequentialReaderAdapter(_PluginAdapter):
         """The walk moves past ``decoded``: read what the caller left of it, so the
         reader's library is past it, and close it. A reader whose data reads the
         archive only when read (``SequentialReader.data_on_demand``) is not drained:
-        the stream is closed, and nothing it would have decoded is decoded."""
-        if self._sequential.data_on_demand or decoded.on_demand:
-            decoded.close()
-        else:
-            decoded.finish()
+        the stream is closed, and nothing it would have decoded is decoded.
+
+        A failed check that the member's data announced does not stop the walk
+        (:meth:`_Decoded.failed_own_check`)."""
+        try:
+            with self._translated_errors(decoded.name), self._handle_guard():
+                if self._sequential.data_on_demand or decoded.on_demand:
+                    decoded.close()
+                else:
+                    decoded.finish()
+        except ArchiveyError as exc:
+            if not decoded.failed_own_check(exc):
+                raise
 
     def _decoded_stream(
         self,

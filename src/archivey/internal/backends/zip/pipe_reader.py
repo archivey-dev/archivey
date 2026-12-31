@@ -405,6 +405,16 @@ class _EntryData:
             else None
         )
 
+    def stopped_by(self, exc: BaseException) -> None:
+        """Note that ``exc`` stopped a read of the data. After an interrupt neither the
+        data nor the walk reads on (:meth:`ForwardSource.stopped_by`)."""
+        self._source.stopped_by(exc)
+
+    def check_count(self) -> None:
+        """Raise the refusal of an earlier read that an interrupt stopped, if any: a
+        decoder can still hold bytes, and give them with no read of the source."""
+        self._source.check_count()
+
     def open(self) -> BinaryIO:
         if self._start is None:
             raise ArchiveyUsageError("A ZIP member's data was opened twice in one pass")
@@ -418,6 +428,7 @@ class _EntryData:
 
     def read(self, n: int) -> bytes:
         """Up to ``n`` bytes, fewer only at the end of the data."""
+        self._source.check_count()
         while len(self._ahead) < n:
             piece = self._next(n - len(self._ahead))
             if not piece:
@@ -463,6 +474,7 @@ class _EntryData:
     def finish(self) -> LocalHeader:
         """Move past the rest of the data. Returns the member's header, with the CRC-32
         and sizes from its data descriptor when they come after the data."""
+        self._source.check_count()
         self._ahead.clear()
         self._start = None
         while self._next(_READ_CHUNK):
@@ -547,12 +559,16 @@ class _EntryStream(ReadOnlyIOStream):
     @override
     def read(self, n: int = -1, /) -> bytes:
         self._checkClosed()
-        if n is not None and n >= 0:
-            return self._data.read(n)
-        parts = []
-        while piece := self._data.read(_READ_CHUNK):
-            parts.append(piece)
-        return b"".join(parts)
+        try:
+            if n is not None and n >= 0:
+                return self._data.read(n)
+            parts = []
+            while piece := self._data.read(_READ_CHUNK):
+                parts.append(piece)
+            return b"".join(parts)
+        except BaseException as exc:
+            self._data.stopped_by(exc)
+            raise
 
 
 class _LateCheck(ReadOnlyIOStream):
@@ -579,21 +595,28 @@ class _LateCheck(ReadOnlyIOStream):
         self._checkClosed()
         if self._failed is not None:
             self._failed.raise_again()
+        self._data.check_count()
         if n is None:
             n = -1
         try:
-            data = self._decoded.read(n)
-        except Exception as exc:
-            self._data.failed = KeptError.of(exc)
+            try:
+                data = self._decoded.read(n)
+            except Exception as exc:
+                self._data.failed = KeptError.of(exc)
+                raise
+            self._crc = zlib.crc32(data, self._crc)
+            self.size += len(data)
+            if self._link_scan is not None:
+                self._link_scan.feed(data)
+            if n < 0 or (n and not data):
+                self._data.unproven = False
+                self._check()
+            return data
+        except BaseException as exc:
+            # An interrupt between the decoder and the two counts here would make the
+            # check at the end report sound data as damaged.
+            self._data.stopped_by(exc)
             raise
-        self._crc = zlib.crc32(data, self._crc)
-        self.size += len(data)
-        if self._link_scan is not None:
-            self._link_scan.feed(data)
-        if n < 0 or (n and not data):
-            self._data.unproven = False
-            self._check()
-        return data
 
     def _check(self) -> None:
         header = self._data.finish()
@@ -631,23 +654,31 @@ class _LateCheck(ReadOnlyIOStream):
 
 
 class _Scanned(ReadOnlyIOStream):
-    """The decoded data of a member with its sizes in front, shown to ``scan`` as the
-    caller reads it. Owns ``decoded``."""
+    """The decoded data of a member with its sizes in front, shown to a
+    :class:`_LinkScan` as the caller reads it. Owns ``decoded``."""
 
-    def __init__(self, decoded: BinaryIO, scan: _LinkScan) -> None:
+    def __init__(self, decoded: BinaryIO, data: _EntryData) -> None:
         # Before anything that can raise, so close() can read it.
         self._decoded = decoded
         super().__init__()
-        self._scan = scan
+        self._data = data
+        # Its own, as a password that does not fit decodes to other bytes.
+        self._scan = data.link_scan = _LinkScan()
 
     @override
     def read(self, n: int = -1, /) -> bytes:
         self._checkClosed()
-        data = self._decoded.read(n)
-        self._scan.feed(data)
-        if n is None or n < 0 or (n and not data):
-            self._scan.at_end = True
-        return data
+        self._data.check_count()
+        try:
+            data = self._decoded.read(n)
+            self._scan.feed(data)
+            if n is None or n < 0 or (n and not data):
+                self._scan.at_end = True
+            return data
+        except BaseException as exc:
+            # An interrupt after the decoder's read would lose what it gave.
+            self._data.stopped_by(exc)
+            raise
 
     @override
     def close(self) -> None:
@@ -1315,9 +1346,7 @@ class ZipPipeReader(ZipReader):
         data = self._current
         if data is None or data.link_scan is None:
             return decoded
-        # Its own, as a password that does not fit decodes to other bytes.
-        scan = data.link_scan = _LinkScan()
-        return cast("BinaryIO", _Scanned(decoded, scan))
+        return cast("BinaryIO", _Scanned(decoded, data))
 
     @override
     def _verified_member_parts(

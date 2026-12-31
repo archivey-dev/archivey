@@ -9,22 +9,6 @@ mitigation imposes lives on the format handbook page ([`formats/`](formats/)), a
 behaviour lives in the handbook's sharp-edges tables and, when users hit it, in
 the user docs ([`docs/formats.md`](../docs/formats.md) for format behaviour).
 
-## `tell()` after an interrupt can count bytes that never came out (open)
-
-**Symptom.** A program catches a Ctrl-C that stopped a read of a member and reads on.
-When the interrupt landed on a line of a layer that had its bytes from the layer below
-and had not returned them, `tell()` counts those bytes, and the next read starts after
-them. The bytes returned are the ones at `tell()`, but a caller that joins what its
-reads returned has a hole. All formats, with and without threads. In a ZIP pass, about
-120 of the 280 lines that run under a read do this.
-
-**What archivey does.** `AheadStream` puts its own count back. No other layer does.
-
-**What remains.** The caller has to add up the bytes its reads returned and compare the
-sum with `tell()`. `ArchiveStreamImpl` has such a count (`_delivered`), but it adds a
-read's bytes before the `return`, where an interrupt can still land. So a fix there has
-to put the count back when the read raises, before it compares.
-
 ## MacPaw `unar` / XADMaster: RAR5 solid after an empty entry is silent-wrong (open)
 
 **Symptom.** On a RAR5 solid archive, `unar` fails on a member with data that comes after
@@ -536,6 +520,20 @@ bug (the `rzlib` cause above), not filed yet.
 it had 35 failures, 12 errors and no ENOMEM. On the runner, 800 dropped default-preset xz
 decoders hold 9 MB on CPython and 6.4 GB on PyPy; with 8 MiB of pressure each, the PyPy
 heap stays at 82 MB. The xdist worker count and `PYPY_GC_MAX` are not the cause.
+
+## Decoding threads can stay after a caught Ctrl-C (open)
+
+**Symptom.** With `decode_threads` above 1, a program that catches a Ctrl-C raised
+inside a read of a ZIP or 7z pass can keep that pass's threads, blocked, until it exits.
+They hold the reader, its source and up to 128 MB of decoded data. After such a ZIP
+pass, several `open()` calls at once (`concurrent_operations=True`) can report a sound
+archive as damaged. In a test that interrupts reads over and over, threads were left
+after 4 to 55 interrupts. The option is off by default.
+
+**What archivey does.** Nothing yet. A pass that no signal interrupts ends its threads.
+
+**What remains.** The fix changes how a pass ends, and comes with the next minor
+release.
 
 ## A damaged xz stream can lack the last good byte (open)
 
