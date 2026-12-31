@@ -37,6 +37,7 @@ from archivey.exceptions import (
     ArchiveyUsageError,
     CorruptionError,
 )
+from archivey.internal.callback_scope import running
 from archivey.internal.caller_stop import (
     CallerStop,
     archivey_error_in,
@@ -712,8 +713,9 @@ class ArchiveStreamImpl(ArchiveStream):
                 return None
         # ``try_get_size`` may read the source (an index scan), so this is a call on
         # the stream like ``read``: counted on a reader, inside this stream's
-        # diagnostics scope, and its errors translated. On a closed reader it
-        # answers what it learned before and leaves the inner alone.
+        # diagnostics scope, and its errors translated. On a closed reader, and in a
+        # callback inside a call on the reader, it answers what it learned before and
+        # leaves the inner alone.
         calls = self._calls
         if calls is None:
             return self._in_scope(self._inner_size)
@@ -725,6 +727,7 @@ class ArchiveStreamImpl(ArchiveStream):
             out = (
                 self._in_scope(self._inner_size)
                 if calls.lifecycle is _OPEN
+                and not (running.depth and calls.in_own_callback(running.depth))
                 else self._inner_known_size
             )
         except BaseException as e:
@@ -2606,10 +2609,17 @@ class ArchiveStreamImpl(ArchiveStream):
             super().__del__()
 
     def _in_scope(self, fn: Callable[..., _T], /, *args: object) -> _T:
-        """``fn(*args)`` inside the stream's diagnostic scope, when it has one."""
+        """``fn(*args)`` inside the stream's diagnostic scope, when it has one.
+
+        A reader's stream refuses the call first when it comes from a callback inside
+        another call on that reader (``ReaderState.refuse_callback_read``)."""
+        depth_of_callbacks = running.depth
+        if depth_of_callbacks and self._calls is not None:
+            self._calls.refuse_callback_read(depth_of_callbacks)
         scope = self._diagnostics_scope
         if scope is None:
             return fn(*args)
+        scope.callback_depth = depth_of_callbacks
         stack = scope._collector.scope_stack()
         # The push is inside the ``try``: an interrupt (Ctrl-C) between the two would
         # leave the scope on the thread's stack for good, and ``close()`` would then

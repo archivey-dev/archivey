@@ -140,8 +140,10 @@ rule is a promise.
 
 1. xz takes the size from its index and lzip from its trailers, when the source can seek
    and its end is cheap to reach. mozlz4 and LZMA Alone take it from the header, so a
-   pipe gives it too. An LZMA Alone header with the "unknown" marker gives none. No
-   other of these formats lists a size at open.
+   pipe gives it too. An LZMA Alone header with the "unknown" marker gives none. In a
+   file of several LZMA Alone streams the size is the first stream's, because its header
+   cannot say whether another follows; the first full read corrects it. No other of
+   these formats lists a size at open.
 2. What is cheap depends on the source only. `seekable_members` never changes what a
    member lists.
 3. A source whose seek may decode what it skips, such as a deflated ZIP member or a

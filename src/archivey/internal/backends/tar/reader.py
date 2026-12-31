@@ -138,6 +138,7 @@ from archivey.internal.nesting import NestDraws
 from archivey.internal.open_site import OpenSite
 from archivey.internal.overrides import override
 from archivey.internal.password import _PasswordCandidates
+from archivey.internal.reader_state import refuse_reentered_read
 from archivey.internal.salvage import ARCHIVE_LAYER, noting_search_limit
 from archivey.internal.salvage_segments import SalvageSegments, counts_exactly
 from archivey.internal.source import ArchiveSource
@@ -1009,7 +1010,7 @@ class TarReader(BaseArchiveReader):
         # handle while the walk moves because the pass refuses to move on beside a
         # read of its stream (``ArchiveStreamImpl._move_on``).
         self._handle_lock = (
-            HandleLock(self._state.closing)
+            HandleLock(self._state.closing, refuse_reentered_read)
             if MemberStreams.CONCURRENT in member_streams or streaming
             else None
         )

@@ -215,13 +215,24 @@ def test_a_check_that_runs_out_of_time_is_a_failure_and_costs_one_timeout(
     # nobody writes to: a builtin way to hang.
     fifo = tmp_path / "never"
     os.mkfifo(fifo)
-    _, log = _stand_in(tmp_path, f'read line < "{fifo}"\n')
+    _stand_in(tmp_path, f'read line < "{fifo}"\n')
     monkeypatch.setenv("PATH", str(tmp_path))
-    monkeypatch.setattr(cli, "PROBE_TIMEOUT_SECONDS", 0.3)
+    # Only the check gets the short limit, and it is counted here: on a slow machine
+    # the script is stopped before it has printed its banner or written its log.
+    checked: list[str] = []
+    real_check = unar._run_rar5_probe
+
+    def short_check(program: str, archive: Path) -> str | None:
+        checked.append(program)
+        with monkeypatch.context() as patch:
+            patch.setattr(cli, "PROBE_TIMEOUT_SECONDS", 0.3)
+            return real_check(program, archive)
+
+    monkeypatch.setattr(unar, "_run_rar5_probe", short_check)
     for _ in range(2):
         with pytest.raises(PackageNotInstalledError, match="within 0.3 seconds"):
             unar.find_unar(purpose="for a test")
-    assert len(_runs(log)) == 1
+    assert len(checked) == 1
 
 
 def test_auto_treats_a_refused_unar_as_absent(

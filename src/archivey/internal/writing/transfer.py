@@ -89,6 +89,7 @@ class Transfer:
         report_skipped: ReportSkipped,
         report_dropped: Callable[[ArchiveMember, tuple[str, ...]], None],
         limits: ExtractionLimits | None = None,
+        only_copy: bool = False,
     ) -> None:
         self._writer = writer
         self._call = call
@@ -99,6 +100,8 @@ class Transfer:
         self._names_from_archive = names_from_archive
         self._report_skipped = report_skipped
         self._report_dropped = report_dropped
+        #: The new archive replaces the source, so a member left out is lost.
+        self._only_copy = only_copy
         self._limits = limits
         self._entries = 0
         self._bytes = 0
@@ -144,10 +147,23 @@ class Transfer:
         """Write ``member``, which is what :meth:`choose` made of ``source``. ``data``
         is ``None`` when it cannot be read here."""
         backend = self._writer.backend
+        if set(member.name.split("/")) <= {"", "."}:
+            if member.type is not MemberType.DIRECTORY:
+                # Extracting it would fail on the destination folder itself.
+                refusal = "its name names no file"
+                if self._only_copy:
+                    raise self._would_be_lost(member, refusal)
+                self._report_skipped(member, refusal, failed=False)
+                return
+            if not backend.root_entry:
+                # Not reported: every ``tar cf x.tar .`` has one, and it holds nothing.
+                return
         if member.type is MemberType.OTHER:
             # No choice of the caller's helps: the format has no place for it.
             refusal = backend.refusal(member)
             if refusal is not None:
+                if self._only_copy:
+                    raise self._would_be_lost(member, refusal)
                 self._report_skipped(member, refusal, failed=False)
                 return
         try:
@@ -158,7 +174,20 @@ class Transfer:
             # A failed writer means that part of the member is in the output.
             if not self._go_on or not self._writer.is_open:
                 raise
+            if self._only_copy:
+                raise self._would_be_lost(member, str(exc)) from exc
             self._report_skipped(member, str(exc))
+
+    def _would_be_lost(
+        self, member: ArchiveMember, reason: str
+    ) -> UnsupportedFeatureError:
+        return UnsupportedFeatureError(
+            f"{quoted(member.name)} cannot go into the new archive: {reason}. The new "
+            f"archive replaces the one that is read, so leaving the member out would "
+            f"lose it. Exclude it yourself, or write the new archive under another "
+            f"name.",
+            member_name=member.name,
+        )
 
     def _renamed(self, member: ArchiveMember) -> str:
         """The name a filter chose. For the caller's own files it follows the rules of
@@ -185,6 +214,12 @@ class Transfer:
                 self._places[slot] = place
                 return
             if self._places.get(slot, 0) > place:
+                if self._only_copy and key not in self._written:
+                    raise UnsupportedFeatureError(
+                        f"{quoted(member.name)} is a hard link whose name a later member "
+                        f"has, and its data is under no other name in the new archive",
+                        member_name=member.name,
+                    )
                 # Its copy comes after all other members, so it would take the name
                 # back.
                 self._report_skipped(

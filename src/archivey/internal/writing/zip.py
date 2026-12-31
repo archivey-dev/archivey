@@ -100,6 +100,9 @@ class _Entry:
 
 class ZipWriteBackend(WriteBackend):
     unknown_size = True
+    # The TAR reader lists the root as ``.``, without the final "/" that makes a ZIP
+    # entry a folder: ``zipfile`` fails to extract it, and Info-ZIP writes a file ``_``.
+    root_entry = False
 
     def __init__(
         self,
@@ -437,7 +440,8 @@ class ZipWriteBackend(WriteBackend):
     def poison(self) -> None:
         # Most readers look for the directory first. One that walks the members instead
         # can take the end of its input for the end of the archive, so the last header
-        # promises a byte that is not there.
+        # promises a byte that is not there. Inside a member these bytes are data that
+        # its checksum refuses, so nothing has to say where the output stopped.
         name = INCOMPLETE_NAME.encode()
         self._put(
             struct.pack(

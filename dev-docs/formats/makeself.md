@@ -186,7 +186,10 @@ On a seekable source, a payload is a `take()` of
 the file's own bytes, stepping back over what the header read took of it. `open_nested`
 gives the TAR reader a seekable view of them, so a salvage search can go back, and a
 member opened out of order is reached through the compression's restart points
-(`_DataWalk`). The first open after a listing still decodes up to its member, as in a
+(`_DataWalk`). In a file cut inside the payload the view holds the bytes there are, so
+the TAR is read and salvaged as the same TAR cut there is; `open_nested` raises
+`TruncatedError` after its members, since a cut between two of them looks whole to the
+TAR reader. The first open after a listing still decodes up to its member, as in a
 `.deb` ([deb.md](deb.md) says why).
 
 On a pipe a payload is a `_Payload` stream (left-over header bytes, then
@@ -208,7 +211,11 @@ the stream under them does:
 layer over seekable bytes ends its data at damage and does not raise, because a
 decompressor reading with random access drops the bytes it decoded since its last
 restart point when its source raises, and the last files before the damage would be
-lost. The walk and the member streams then raise the layer's error (`damage`), not the
+lost. What the layer still held is part of that data: the openssl block kept back as
+possible padding, the whole bytes of an unfinished base64 group (`_before_damage`).
+When only base64 text after the last block is cut (its `=` or line break), that block's
+padding goes out as data, after the TAR's end and before the error.
+The walk and the member streams then raise the layer's error (`damage`), not the
 truncation the TAR reader saw.
 
 #### The payload digests

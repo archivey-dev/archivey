@@ -18,6 +18,7 @@ import threading
 from collections.abc import Callable
 from typing import TYPE_CHECKING, Any, NoReturn, cast
 
+from archivey.internal.callback_scope import running
 from archivey.internal.caller_stop import lost_bytes_on_interrupt
 from archivey.internal.overrides import override
 from archivey.internal.reader_state import LifecycleState, ReaderState
@@ -178,6 +179,8 @@ class SmallMemberStream(ArchiveStreamImpl):
         The stream can become ordinary meanwhile: a callback of the read, or another
         thread, asks for its ``name``. Then the ordinary state learns here that the
         bytes are out, before anything else can read."""
+        if running.depth:
+            self._reader._state.refuse_callback_read(running.depth)
         if self._served:
             return b""
         data = self._reader._whole_small_member(

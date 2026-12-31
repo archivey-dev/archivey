@@ -12,12 +12,12 @@ import io
 import struct
 import zlib
 from collections.abc import Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 import pytest
 
-from archivey import open_archive
-from archivey.config import ArchiveyConfig, DecoderLimits
+from archivey import open_archive, open_pipe
+from archivey.config import ArchiveyConfig, DecoderLimits, ListingLimits
 from archivey.diagnostics import DiagnosticCode, DiagnosticPolicy
 from archivey.exceptions import CorruptionError, TruncatedError
 from archivey.internal.backends.zip.parser import (
@@ -25,6 +25,7 @@ from archivey.internal.backends.zip.parser import (
     ReadAt,
     local_header_at,
 )
+from archivey.internal.backends.zip.reader import size_may_wrap
 from archivey.internal.diagnostic_contexts import OffsetWrapContext, SizeWrapContext
 from archivey.types import ArchiveFormat
 from tests.streams_util import open_mode
@@ -651,6 +652,66 @@ def test_a_mac_member_size_is_unknown_until_a_read_counts_it() -> None:
         # The key says what the archive stored; it stays once the size is known.
         assert listed.extra["size_mod_2_32"] == 100
         assert reader.read(after) == b"bee"
+
+
+class _PipeOf(io.RawIOBase):
+    """``source`` read once, forward."""
+
+    def __init__(self, source: io.RawIOBase) -> None:
+        super().__init__()
+        self._source = source
+
+    def readable(self) -> bool:
+        return True
+
+    def readinto(self, b) -> int | None:  # type: ignore[override]  # test double
+        return self._source.readinto(b)
+
+
+@pytest.mark.parametrize("mac", [True, False], ids=["mac", "another-writer"])
+def test_a_size_kept_modulo_4_gib_is_accepted_from_a_pipe_for_the_mac_writer(
+    mac: bool,
+) -> None:
+    # The index holds the low 32 bits of the big member's size. The pass measured the
+    # data, so it knows the size. A file read works the size out for this writer only,
+    # and reads any other's member by the index. This decodes 4 GiB of zeros.
+    stream = _zeros_deflated(_HUGE_ZEROS_SIZE)
+    member = _Deflated(stream, _HUGE_ZEROS_SIZE, _HUGE_ZEROS_CRC)
+    config = ArchiveyConfig(
+        decoder_limits=DecoderLimits(max_ratio=None),
+        listing_limits=ListingLimits(max_decoded_bytes=None),
+    )
+    layout = _mac_layout([("zeros.bin", member), ("b.txt", b"bee")], mac=mac)
+    source = _PipeOf(_Sparse(layout.segments, layout.size))
+    with open_pipe(source, format=ArchiveFormat.ZIP, config=config) as reader:
+        report = reader.members_report()
+    sizes = [listed.size for listed in report.members]
+    assert sizes == [_HUGE_ZEROS_SIZE, 3]
+    if mac:
+        assert report.error is None
+    else:
+        assert isinstance(report.error, CorruptionError)
+        assert "another size than" in str(report.error)
+
+
+def test_only_the_methods_the_mac_writer_uses_may_have_a_wrapped_size() -> None:
+    # The file read and the pipe read both ask this, so they agree on which sizes the
+    # low 32 bits are enough for. Anyone can copy the writer's fields.
+    layout = _mac_layout([("a.txt", b"ay"), ("b.txt", b"bee")])
+    source = _Sparse(layout.segments, layout.size)
+
+    def read_at(offset: int, n: int) -> bytes:
+        source.seek(offset)
+        return source.read(n) or b""
+
+    entry, _ = CentralDirectoryWalk(read_at, find_end_record(read_at, layout.size))
+    may_wrap = {
+        method: size_may_wrap(replace(entry, method=method), zip64=False)
+        for method in (0, 8, 9, 12, 14, 93, 95)
+    }
+    assert [method for method, may in may_wrap.items() if may] == [0, 8]
+    assert not size_may_wrap(entry, zip64=True)
+    assert not size_may_wrap(replace(entry, extra=b""), zip64=False)
 
 
 def _padded_mac_member(
