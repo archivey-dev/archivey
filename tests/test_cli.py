@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import errno
 import io
+import json
 import os
 import shutil
 import stat
@@ -44,6 +45,7 @@ from archivey.internal import base_reader
 from archivey.internal.member_pass import MemberPassImpl
 from archivey.internal.streams.decode_ahead import AheadUnit, DecodeAhead
 from archivey.reader import MemberPass
+from archivey.terminal import escape_control_chars
 from archivey.types import (
     ArchiveMember,
     ExtractionProgress,
@@ -2076,6 +2078,39 @@ def test_full_disk_on_stdout_exits_1_with_one_line(tmp_path: Path) -> None:
     assert stderr.splitlines() == ["archivey: No space left on device"]
 
 
+@pytest.mark.parametrize("argv", [["--help"], ["extract", "--help"]])
+def test_help_that_a_full_disk_refuses_exits_1(
+    argv: list[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """argparse prints help itself, and drops the error of a write that fails."""
+
+    class FullDisk(io.StringIO):
+        def write(self, text: str, /) -> int:
+            raise OSError(errno.ENOSPC, "No space left on device")
+
+    err = io.StringIO()
+    monkeypatch.setattr(sys, "stdout", FullDisk())
+    monkeypatch.setattr(sys, "stderr", err)
+    assert main(argv) == EXIT_FAIL
+    assert err.getvalue() == "archivey: No space left on device\n"
+
+
+def test_a_usage_error_that_stderr_refuses_still_exits_2(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """An unbuffered stderr, as under ``python -u``: the write itself fails.
+
+    A buffered one fails at the final flush in ``main`` instead, and exits 1.
+    """
+
+    class FullDisk(io.StringIO):
+        def write(self, text: str, /) -> int:
+            raise OSError(errno.ENOSPC, "No space left on device")
+
+    monkeypatch.setattr(sys, "stderr", FullDisk())
+    assert main(["list", "--no-such-option"]) == EXIT_USAGE
+
+
 def test_final_flush_interrupted_exits_130(tmp_path: Path) -> None:
     """Ctrl-C during the final flush: ``main`` returns 130 and prints "interrupted".
 
@@ -3966,6 +4001,51 @@ def test_hoist_escapes_the_wrapper_when_the_move_fails(
         "archivey: hoist failed: refused"
     ]
     assert "\u2028" not in err
+
+
+@pytest.mark.parametrize("name", ["bundle.tar", "top.tar"], ids=["merge", "in-place"])
+def test_a_failed_hoist_names_the_file_where_it_is(
+    name: str,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """The new folder has another name during the move. The error, in the line and in
+    ``--json``, names the file under the name the folder has at the end."""
+    from archivey.cli import hoist
+
+    monkeypatch.chdir(tmp_path)
+    if name == "bundle.tar":
+        (tmp_path / "top" / "sub").mkdir(parents=True)
+    archive = _tar(tmp_path / name, {"top/sub/b.txt": b"b"})
+    real_rename = hoist._rename
+    refused: list[Path] = []
+
+    def refuse(src: Path, dest: Path) -> None:
+        if refused:
+            real_rename(src, dest)
+            return
+        refused.append(src)
+        error = PermissionError(errno.EACCES, "Permission denied", str(src))
+        error.filename2 = str(dest)
+        raise error
+
+    monkeypatch.setattr(hoist, "_rename", refuse)
+    assert main(["x", str(archive), "--json"]) == EXIT_FAIL
+    out, err = capsys.readouterr()
+    [left_in] = _report_lines(err, "files left in ")
+    folder = Path(left_in.removeprefix("files left in "))
+    during = refused[0]
+    at_end = folder.joinpath(*during.parts[1:])
+    assert during != at_end
+    assert at_end.exists() and not during.exists()
+    [line] = _report_lines(err, "archivey: hoist failed: ")
+    # The line escapes the backslashes of a Windows path once more.
+    assert escape_control_chars(repr(str(at_end))) in line
+    assert escape_control_chars(repr(str(during))) not in line
+    message = json.loads(out.splitlines()[-1])["summary"]["error"]["message"]
+    assert message in line
+    assert "WinError" not in line
 
 
 # --- the hoist reports where the root landed, not where it was headed -------------

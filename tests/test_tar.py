@@ -4104,12 +4104,16 @@ def _tar_with_mtime_field(field: bytes, pax_mtime: str | None = None) -> bytes:
     )
 
 
-@pytest.mark.parametrize("field", [bytes(12), b" " * 12], ids=["nul", "blanks"])
+@pytest.mark.parametrize(
+    "field",
+    [bytes(12), b" " * 12, b"\t" * 12, b" \0x" + bytes(9)],
+    ids=["nul", "blanks", "tabs", "unread bytes"],
+)
 @pytest.mark.parametrize("streaming", [False, True])
 def test_an_mtime_field_with_no_digit_is_unknown(
     streaming: bool, field: bytes, tmp_path: Path
 ) -> None:
-    """An ``mtime`` field of NULs or blanks records no time. GNU tar 1.35 and tarfile
+    """An ``mtime`` field no digit is read from records no time. GNU tar 1.35 and tarfile
     read all NULs as 0 (GNU tar reports all blanks and lists -1); archivey lists no
     ``modified`` rather than guess 1970, and says nothing."""
     data = _tar_with_mtime_field(field)
@@ -4123,6 +4127,16 @@ def test_an_mtime_field_with_no_digit_is_unknown(
         assert DiagnosticCode.MEMBER_TIMESTAMP_INVALID not in ar.diagnostics.counts
     open_and_extract(io.BytesIO(data), tmp_path, format=ArchiveFormat.TAR)
     assert (tmp_path / "f").read_bytes() == b"x"
+
+
+def test_an_mtime_field_that_is_no_number_is_refused() -> None:
+    """The blank before the digit does not end the number: " 5x" is refused as "5x" is."""
+    data = _tar_with_mtime_field(b" 5x" + bytes(9))
+    with (
+        pytest.raises(CorruptionError),
+        open_archive(io.BytesIO(data), format=ArchiveFormat.TAR) as ar,
+    ):
+        ar.members()
 
 
 def test_an_octal_zero_mtime_is_the_epoch() -> None:

@@ -236,7 +236,6 @@ _NOT_BUILT: dict[str, str] = {
     "_SolidPassPipe": "a RAR solid pass run supplier",
     "_FolderChecks": "a 7z folder with CRC anchors and callbacks",
     "_ForwardSlice": "a TAR walker",
-    "_HeldSlice": "a TAR walker",
     "WinZipAesCodecEnd": "a WinZip AES decrypt stage",
     "WinZipAesDecryptStream": "WinZip AES keys and a cipher backend",
     "_BoundedPeekReader": "a detection candidate view",

@@ -3615,6 +3615,10 @@ class SevenZipReader(BaseArchiveReader):
         packed_size = self._archive.pack_sizes[pack_index]
         if folder_unpack_size(folder) != size or packed_size > size + LZMA2_GROWTH:
             return None
+        if size == 0:
+            # The ordinary read does not touch the source for it either. It is also the
+            # one that reports a stored CRC that is not the CRC of nothing.
+            return b"" if _member_crc(member) == 0 else None
         # As every folder decode does first (``_open_folder_stream``).
         self._close_kept_folder()
         start = self._archive.pack_pos + self._archive.pack_positions[pack_index]

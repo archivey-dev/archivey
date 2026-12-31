@@ -39,6 +39,7 @@ from typing import TYPE_CHECKING, BinaryIO, Never
 from archivey.internal.overrides import override
 from archivey.internal.streams.streamtools.binaryio import (
     ask_resume_offset,
+    drop_reads,
     is_seekable,
     read_blocking,
     readinto_via_read,
@@ -264,6 +265,8 @@ class DelegatingStream(ReadOnlyIOStream):
     # True: this class's offsets are the inner's, so ``nearest_resume_offset`` asks it.
     # Inventory test reads this.
     forwards_resume_offset: bool = False
+    # How many layers above drop what reads return now (``drop_reads``).
+    _dropping: int = 0
 
     def __init__(
         self,
@@ -297,6 +300,12 @@ class DelegatingStream(ReadOnlyIOStream):
         # __del__ or a subclass's cleanup) needs every field above.
         self._seekable = is_seekable(inner)
 
+    def drop_reads(self, change: int) -> None:
+        """Counted, for a swap of the inner stream, and passed on to it
+        (:func:`~archivey.internal.streams.streamtools.binaryio.drop_reads`)."""
+        self._dropping = max(0, self._dropping + change)
+        drop_reads(self._inner, change)
+
     def _replace_inner(self, inner: BinaryIO) -> None:
         """Swap the inner stream, recaching anything derived from it, and close the old
         one best-effort: the new one has taken over. A ``subclass_closes_inner`` stream
@@ -304,6 +313,8 @@ class DelegatingStream(ReadOnlyIOStream):
         it back, so such a subclass captures ``self._inner`` before the call."""
         old, self._inner = self._inner, inner
         self._seekable = is_seekable(inner)
+        if self._dropping:
+            drop_reads(inner, self._dropping)
         if self._subclass_closes_inner:
             return
         try:

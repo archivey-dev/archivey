@@ -88,6 +88,7 @@ from archivey.types import (
 )
 from archivey_legacy_formats import ARJ, ArjExtra
 from archivey_legacy_formats.lzh_decoder import LzhReads, back_to, decompressor
+from archivey_legacy_formats.ratio_hint import RAISE_RATIO_HINT
 
 # ``typing.override`` (Python 3.12) where there is one. A format written outside
 # archivey carries the same lines, so the module imports no internal name for it.
@@ -915,7 +916,7 @@ class ArjReader(_Headers, IndexedReader[_Location]):
             raise ResourceLimitError(
                 f"Decompression ratio {size / stored:.0f}:1 exceeds limit "
                 f"max_ratio={limits.max_ratio:.0f}:1 (from recorded sizes: {size} "
-                f"bytes from {stored} compressed)",
+                f"bytes from {stored} compressed){RAISE_RATIO_HINT}",
                 member_name=member.name,
             )
 
