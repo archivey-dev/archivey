@@ -961,6 +961,7 @@ def test_a_callback_inside_a_stream_read_cannot_read_another_stream(
     assert isinstance(refused, ArchiveyUsageError), refused
 
 
+@pytest.mark.usefixtures("tar_keeps_nothing")  # The read must reach the source.
 @pytest.mark.parametrize("kind", ["tar", "tar.gz", "zip", "7z"])
 def test_a_callback_inside_open_cannot_read_another_stream(kind: str) -> None:
     refused: list[Exception] = []

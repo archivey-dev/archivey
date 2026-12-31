@@ -17,9 +17,9 @@ line. How to write the entry: see
 
 - Opening and reading a small file (up to 64 KB) with `open()` takes about half the
   time: 39 µs instead of 94 in a ZIP, 54 instead of 90 in an uncompressed TAR.
-- Reading files one by one from a small solid 7z archive takes a fifth of the time: 28 µs
-  for each `read()` instead of 140. The reader keeps the last block it decompressed in
-  memory when the block is at most 8 MB, and no longer reports
+- Reading files one by one from a small solid 7z archive takes a fifth of the time: 28
+  µs for each `read()` instead of 140. The reader keeps the last block it decompressed
+  in memory when the block is at most 8 MB, and no longer reports
   `SOLID_OPEN_REDECOMPRESSES` for files it takes from there.
 - Reading files one by one from a small compressed TAR, such as a `.tar.gz`, takes less
   than half the time in the archive's order (64 µs for each file instead of 162) and
