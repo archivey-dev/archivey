@@ -51,7 +51,6 @@ from archivey.internal.streams.decode_ahead import (
 )
 from tests import sevenzip_salvage_util
 from tests.conftest import requires
-from tests.memory_util import wait_for_finalizer
 from tests.sevenzip_salvage_util import _DICT, write_7z
 from tests.test_read_after_failure import _in_its_own_thread, _Interrupt, _interrupt_in
 from tests.test_windows_reparse import (
@@ -829,11 +828,21 @@ class _Decoders:
 
     def within(self, limit: int) -> bool:
         """Whether they add up to ``limit`` at most, not counting one that nothing
-        refers to any more: PyPy finalizes it at a later collection."""
-        if sys.implementation.name == "pypy" and self.total() > limit:
-            gc.collect()
-            wait_for_finalizer(lambda: self.total() <= limit, timeout=1)
-        return self.total() <= limit
+        refers to any more: PyPy finalizes it at a later collection.
+
+        One count decides. The threads go on meanwhile, so a second count can include a
+        decoder made since, beside one that waits for its collection."""
+        if self.total() <= limit:
+            return True
+        if sys.implementation.name == "pypy":
+            deadline = time.monotonic() + 10
+            while time.monotonic() < deadline:
+                # Again each time: the threads drop more decoders after a collection.
+                gc.collect()
+                if self.total() <= limit:
+                    return True
+                time.sleep(0.001)  # Another thread may be running the finalizers.
+        return False
 
 
 @pytest.mark.skipif(
