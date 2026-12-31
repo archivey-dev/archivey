@@ -246,6 +246,7 @@ _NOT_BUILT: dict[str, str] = {
     "_ArrivedView": "an ArchiveSource",
     "_EntryStream": "a ZIP pipe reader's walk and entry",
     "_LateCheck": "a ZIP pipe reader's walk and entry",
+    "_Scanned": "a ZIP pipe reader's link scan",
     "_Lent": "a ZIP pipe reader's walk and entry",
     "Bcj2DecoderStream": "four BCJ2 input streams",
     "_Bzip2EmptyStreamCheck": "codec source views",

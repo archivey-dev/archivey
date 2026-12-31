@@ -49,10 +49,12 @@ the data is looked at as it passes, only what can be such a buffer is kept
 (:class:`_LinkScan`, :meth:`ZipPipeReader._link_data`), and the index then settles it.
 No member is decoded twice for this, or decoded only for this when that is slow or could
 ask for a password. A stored or deflated member is looked at whether or not the caller
-reads it, as a deflated one shows its first 8 bytes at little cost. So is a compressed
-one with its sizes after the data, which is decoded to its end anyway. Any other, and an
-encrypted one, is looked at when the caller reads it. A Unix symlink's target is plain
-text, which nothing in the data tells from a small file, so it is not kept.
+reads it, as a deflated one shows its first 8 bytes at little cost (unless isolated
+decoders or ``use_rapidgzip=ON`` send a deflated one to the codec layer). So is a
+compressed one with its sizes after the data, which is decoded to its end anyway. Any
+other, and an encrypted one, is looked at when the caller reads it. A Unix symlink's
+target is plain text, which nothing in the data tells from a small file, so it is not
+kept.
 """
 
 from __future__ import annotations
