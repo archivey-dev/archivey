@@ -14,7 +14,7 @@ archivey's, which has no public name yet (`archivey.internal.salvage`).
 | | |
 | --- | --- |
 | Read | Yes. `archivey_package_formats/cpio.py`, a `CpioHandler` (`SequentialFormatHandler`) and a `CpioReader` (`SequentialReader`), named by the package's `archivey-manifest.toml` |
-| Write | **Not shipped**, for any format ([writing design](../investigations/archive-writing-design.md)) |
+| Write | **Not shipped.** archivey writes ZIP, TAR and some single-file formats ([`topics/writing.md`](../topics/writing.md)) |
 | Source | A file, a stream that can seek, or a pipe (`open_pipe()`). Inside any single-file compression stream (`.cpio.gz`, `.cpio.xz`, …), as TAR is |
 | Listing cost | `REQUIRES_SCANNING`, header by header; inside a compression stream, `REQUIRES_DECOMPRESSION`, as a compressed TAR is, and for a file with a compressed later archive ([Cost of several archives](#cost-of-several-archives)) |
 | Access cost | `DIRECT` from a source that can seek; inside a compression stream, `SOLID`, as a compressed TAR is |

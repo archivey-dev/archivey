@@ -18,7 +18,7 @@ It was first written as a plugin outside this repository, from the
 | | |
 | --- | --- |
 | Read | Yes. `archivey_legacy_formats/zoo.py`, a `ZooHandler` (`IndexedFormatHandler`) and a `ZooReader` (`IndexedReader`) |
-| Write | **Not shipped**, for any format ([writing design](../investigations/archive-writing-design.md)) |
+| Write | **Not shipped.** archivey writes ZIP, TAR and some single-file formats ([`topics/writing.md`](../topics/writing.md)) |
 | Source | A file or a stream that can seek, from its start. Not a pipe: entries and comments can be anywhere in the file |
 | Listing cost | Entry by entry: two or three small reads each |
 | Access cost | `DIRECT`: each member is its own stream |
