@@ -20,9 +20,10 @@ reads returned has a hole. All formats, with and without threads. In a ZIP pass,
 
 **What archivey does.** `AheadStream` puts its own count back. No other layer does.
 
-**What remains.** `ArchiveStreamImpl` counts the bytes it returned (`_delivered`), so it
-can compare the two and seek back, or refuse. A caller can do the same: compare `tell()`
-with the bytes received.
+**What remains.** The caller has to add up the bytes its reads returned and compare the
+sum with `tell()`. `ArchiveStreamImpl` has such a count (`_delivered`), but it adds a
+read's bytes before the `return`, where an interrupt can still land. So a fix there has
+to put the count back when the read raises, before it compares.
 
 ## MacPaw `unar` / XADMaster: RAR5 solid after an empty entry is silent-wrong (open)
 
