@@ -3211,6 +3211,7 @@ class XzDecoder(BaseDecoder):
             # Zero-uncompressed_size blocks share a decompressed_start with the next
             # real block; they are never useful seek targets and must not collide.
             include_block=lambda b: b.uncompressed_size > 0,
+            empty_is_whole=True,
         )
 
 

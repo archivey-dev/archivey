@@ -484,8 +484,10 @@ class SingleFileReader(BaseArchiveReader):
         codec = self._stream_codec
         member._listing_checksum = codec.checks_content or codec.checks_frames
         # A size the format does not record comes from the first clean full read
-        # (``_open_codec_parts``).
-        member._size_unread = member.size is None
+        # (``_open_codec_parts``). An LZMA Alone header declares the size of its own
+        # stream alone, and no other header says whether one follows, so that read
+        # settles a listed size too.
+        member._size_unread = member.size is None or self._codec is Codec.LZMA_ALONE
         return member
 
     # --- metadata helpers ----------------------------------------------------------------
@@ -889,13 +891,16 @@ class SingleFileReader(BaseArchiveReader):
         # The parts carry the reader's diagnostic collector/operation id. The handle
         # that serves them collapses the codec's own ArchiveStream into itself. A
         # member with no recorded size takes the length of the first read from the
-        # start to the end that skips no byte; the open-time probe is no such read.
+        # start to the end that skips no byte; the open-time probe is no such read. So
+        # does one whose size is not final (``_size_unread``), and until then the handle
+        # answers ``size`` from the codec.
         member = self._member
-        fill = attribute_member and member.size is None
+        size = None if member._size_unread else member.size
+        fill = attribute_member and size is None
         return self._member_parts(
             raw,
             member_name,
-            size=member.size,
+            size=size,
             verify_member=member if fill else None,
             fill_size=fill,
         )
