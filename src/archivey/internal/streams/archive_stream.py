@@ -59,7 +59,7 @@ from archivey.internal.streams.decompressor_stream import (
     DecompressorStream,
     retire_decoder_children,
 )
-from archivey.internal.streams.kept_errors import KeptError
+from archivey.internal.streams.kept_errors import KeptError, cause_of_translated
 from archivey.internal.streams.kept_ranges import quiet_seeks, seek_room_ran_out
 from archivey.internal.streams.resume import ask_resume_offset, tell_expected_seek
 from archivey.internal.streams.stream_level import StreamLevel, ceiling_of, level_of
@@ -2678,7 +2678,7 @@ def raise_translated(
     try:
         if translated is None:
             raise e
-        raise translated from e
+        raise translated from cause_of_translated(translated, e)
     finally:
         del e, translated
 

@@ -73,6 +73,17 @@ def set_mark(exc: BaseException, mark: str) -> None:
     dict.__setitem__(_marks(exc), mark, True)
 
 
+def put_note(exc: BaseException, name: str, value: object) -> None:
+    """Leave ``value`` on ``exc`` for the code that catches it to take
+    (:func:`take_note`), as :func:`set_mark` leaves a mark."""
+    dict.__setitem__(_marks(exc), name, value)
+
+
+def take_note(exc: BaseException, name: str) -> object | None:
+    """What :func:`put_note` left on ``exc``, removed from it, or ``None``."""
+    return dict.pop(_marks(exc), name, None)
+
+
 def own_refusal(exc: _E, owner: object | None) -> _E:
     """Stamp ``exc``, a ``ResourceLimitError`` that one of archivey's shared limits
     raises (the listing limits, the decoder bomb guard, the nest totals, a TAR member's
