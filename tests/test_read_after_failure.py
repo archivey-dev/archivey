@@ -1834,7 +1834,9 @@ def test_an_interrupted_read_of_a_zip_from_a_pipe_is_no_damage(
             except Exception as e:  # noqa: BLE001 - every other type is the fault
                 wrong.append(f"{where[0]}: {type(e).__name__}: {e}")
     assert not wrong, wrong
-    assert rounds > right > 0
+    assert right
+    # Only 2 of 296 lines are refused in one case, so steps of several lines can miss them.
+    assert rounds > right or _ANYWHERE_STEP > 1
 
 
 @_in_its_own_thread
