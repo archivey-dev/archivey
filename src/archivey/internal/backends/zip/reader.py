@@ -1127,8 +1127,6 @@ class ZipReader(BaseArchiveReader):
         # A PE program's resources, when the archive may be stored as one: bytes
         # after that resource belong to the program (``_report_trailing_data``).
         self._program_resources = program_resources
-        # The members decoded ahead of the pass that runs, if any (``_iter_with_data``).
-        self._ahead: DecodeAhead | None = None
         self._refuse_lone_split_segment()
         self._open_index(source, start_offset, end_offset)
 

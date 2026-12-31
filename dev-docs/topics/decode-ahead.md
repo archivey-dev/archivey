@@ -91,6 +91,13 @@ unit failed before it. Otherwise the read raises `ArchiveyUsageError`. In a 7z p
 walk over the folder refuses first, solid or not ([member-streams.md](member-streams.md)
 §3).
 
+The threads end after an interrupt too, when the pass or the reader closes. A `with` on
+the threads' lock does not promise a release then, so `read()`, `drain()` and `close()`
+let go of a lock that their thread still holds (`release_left_held`). And an interrupted
+read can keep its stream's call claim ([concurrency.md](concurrency.md) §2), which puts
+off the pass's cleanup until the reader is collected. Waiting threads would keep the
+reader from that, so the pass stops them on its own as it ends (`DecodeAhead.stop`).
+
 **After a fork** the child has none of the worker threads, and one of them may have held
 the lock. So an `os.register_at_fork` hook gives every `DecodeAhead` in the child a new
 lock and marks it as one whose worker died: the child goes on without threads.
@@ -137,6 +144,7 @@ either: the bytes read so far are the ratio guard's denominator there. Not under
 | 3 | `test_decoded_bytes_held_stay_within_the_limit` |
 | 4 | `test_dictionaries_past_the_memory_limit_together_use_no_threads`, `test_the_memory_limit_lowers_the_thread_count`, `test_dictionaries_of_different_folders_stay_within_the_limit_together`, `test_a_large_dictionary_is_not_held_beside_the_threads_decoders`, `test_a_step_of_a_skipped_unit_counts_as_a_decoder` |
 | 5 | `test_leaving_a_pass_early_stops_the_threads` |
+| 5, after an interrupt | `test_an_interrupt_beside_the_lock_leaves_no_thread_waiting`, `test_a_call_claim_that_an_interrupt_kept_leaves_no_thread` |
 | 7 | `test_a_function_selector_is_asked_once_for_each_member_in_order`, `test_a_function_selector_sees_a_link_as_the_pass_yields_it` |
 | 8 | `test_auto_is_one_thread_for_each_cpu` |
 
