@@ -142,6 +142,10 @@ def test_parse_number(field: bytes, expected: int) -> None:
         # The leading NUL is skipped, never taken as the end of an empty number.
         b"\x00junk\x00\x00\x00",
         b"\xa012\x00\x00\x00\x00\x00",
+        # Nor is a leading blank, given back when what follows it does not match.
+        b" 5x\x00\x00\x00\x00\x00",
+        b"  x\x00\x00\x00\x00\x00",
+        b"\x00 9\x00\x00\x00\x00\x00",
     ],
 )
 def test_parse_number_refuses_what_is_not_octal(field: bytes) -> None:
