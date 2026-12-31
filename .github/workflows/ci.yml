@@ -1117,7 +1117,8 @@ jobs:
     # limit). Extras is the longer leg: 1.5x to 2.3x core-only on the finished runs of
     # 2026-11-13 to 11-18, so up to about 45 minutes on that slow runner. Size this
     # limit from the slowest leg on a slow runner, not from a typical run.
-    # 80 since 2026-12-31: extras took up to 58 minutes of the 60 it had.
+    # 80 since 2026-12-31: in the 79 queue runs from 2026-12-28 to 12-31 where extras
+    # passed, it took 30 to 58 of its 60 minutes (median 41); none was stopped.
     timeout-minutes: 80
     env:
       UV_PYTHON: ${{ matrix.python }}
