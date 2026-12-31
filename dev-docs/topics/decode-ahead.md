@@ -92,11 +92,12 @@ walk over the folder refuses first, solid or not ([member-streams.md](member-str
 §3).
 
 The threads end after an interrupt too, when the pass or the reader closes. A `with` on
-the threads' lock does not promise a release then, so `read()`, `drain()` and `close()`
-let go of a lock that their thread still holds (`release_left_held`). And an interrupted
-read can keep its stream's call claim ([concurrency.md](concurrency.md) §2), which puts
-off the pass's cleanup until the reader is collected. Waiting threads would keep the
-reader from that, so the pass stops them on its own as it ends (`DecodeAhead.stop`).
+the threads' lock does not promise a release then, so `read()`, `drain()`, `stop()` and
+`close()` let go of a lock that their thread still holds (`release_left_held`). And an
+interrupted read can keep its stream's call claim ([concurrency.md](concurrency.md) §2),
+which puts off the pass's cleanup until the reader is collected. Waiting threads would
+keep the reader from that, so the pass stops them on its own as it ends
+(`DecodeAhead.stop`).
 
 **After a fork** the child has none of the worker threads, and one of them may have held
 the lock. So an `os.register_at_fork` hook gives every `DecodeAhead` in the child a new

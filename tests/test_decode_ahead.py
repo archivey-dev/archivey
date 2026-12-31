@@ -250,6 +250,36 @@ def test_an_interrupt_beside_the_lock_leaves_no_thread_waiting(
     assert uses >= stop_at > 0  # The one in the close came.
 
 
+@pytest.mark.parametrize("build", [_zip, _folders_7z])
+def test_an_interrupted_pass_leaves_the_next_ones_threads_alone(
+    build: Callable[[], bytes],
+) -> None:
+    """The cleanup of a pass whose stream kept its call claim runs once that stream is
+    collected, which can be during the next pass."""
+    with open_archive(io.BytesIO(build()), config=_THREADED) as reader:
+        for _ in range(2):  # The second pass is interrupted the same way.
+            members = reader.stream_members()
+            _, stream = next(members)
+            assert stream is not None
+            assert stream.read(1000)
+            assert cast("Any", stream)._call_lock.acquire(False)
+            cast("Any", members).close()
+            _wait_until(lambda: not _threads())
+            following = reader.stream_members()
+            _, next_stream = next(following)
+            own = cast("Any", reader)._ahead
+            assert own is not None
+            closed = weakref.ref(stream)
+            del stream, members
+            gc.collect()
+            wait_for_finalizer(lambda closed=closed: closed() is None)
+            assert closed() is None
+            assert cast("Any", reader)._ahead is own
+            del next_stream
+            cast("Any", following).close()
+            assert cast("Any", reader)._ahead is None
+
+
 @pytest.mark.parametrize("build", [_zip, _solid_7z, _folders_7z])
 def test_a_call_claim_that_an_interrupt_kept_leaves_no_thread(
     build: Callable[[], bytes],

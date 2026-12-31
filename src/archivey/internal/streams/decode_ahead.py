@@ -226,9 +226,13 @@ class DecodeAhead:
     def stop(self) -> None:
         """End the threads, without waiting. Callable from any thread, also while a read
         runs or waits: reads go on without threads, as when a worker died."""
-        with self._ready:
-            self._broken = True
-            self._ready.notify_all()
+        try:
+            with self._ready:
+                self._broken = True
+                self._ready.notify_all()
+        except BaseException:
+            release_left_held(self._ready)
+            raise
 
     def close(self) -> None:
         """Stop the threads, without waiting: each ends after its current step, which
