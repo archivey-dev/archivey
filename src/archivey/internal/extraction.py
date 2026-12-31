@@ -823,7 +823,8 @@ class _MemberState:
     # result. See ``_park_earlier_copies``.
     parked: dict[Path, int] = field(default_factory=dict)
     # A streaming pass's earlier copy of this member's name, when it was a directory:
-    # where it was, if no other member has that place now (``_take_back_directory``).
+    # where it was, once it is removed (``_take_back_directory``). One that stays holds
+    # other members, and the name leads to an entry in it now.
     old_dir_place: Path | None = None
     # Under RENAME, the name collision resolution derived from (or kept): a FILE or
     # HARDLINK landing that finds its name taken since derives the next one from it,
@@ -1611,9 +1612,9 @@ class ExtractionCoordinator:
             and stat.S_ISDIR(st.st_mode)
             and self._state.dirs.is_ours(place, st)
         ):
-            self._current.old_dir_place = place
             with contextlib.suppress(OSError):  # not empty: members under it
                 os.rmdir(long_path(place))
+                self._current.old_dir_place = place
                 self._off_disk(path)
                 # A later link may take the name (``RunPaths.record_run_symlink``).
                 self._state.paths.resolutions_changed()

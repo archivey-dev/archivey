@@ -174,6 +174,39 @@ def test_a_later_copy_of_a_directory_leaves_the_place_another_member_took(
     assert (dest / "a" / "a").is_dir()
 
 
+@pytest.mark.parametrize("streaming", [False, True])
+def test_a_later_copy_of_a_directory_replaces_what_its_name_leads_to_now(
+    tmp_path: Path, streaming: bool
+) -> None:
+    """The first ``a/a/`` is at ``a`` and holds the archive's symlink, so it stays, and
+    the second one replaces that symlink."""
+    dest = tmp_path / "out"
+    dest.mkdir()
+    _link(dest / "a", ".")
+    out = _tar([("a/a/", b"")])
+    with tarfile.open(fileobj=out, mode="a") as tf:
+        info = tarfile.TarInfo("a/a")
+        info.type, info.linkname = tarfile.SYMTYPE, "d"
+        tf.addfile(info)
+        info = tarfile.TarInfo("a/a/")
+        info.type, info.mode = tarfile.DIRTYPE, 0o755
+        tf.addfile(info)
+        tf.addfile(tarfile.TarInfo("a/a/p"))
+    out.seek(0)
+    with open_archive(out, streaming=streaming) as reader:
+        report = reader.extract_all(
+            dest, policy="standard", overwrite="replace", on_problem="continue"
+        )
+    assert [r.status for r in report.results] == [
+        ExtractionStatus.SUPERSEDED,
+        ExtractionStatus.OVERWRITTEN,
+        _EXTRACTED,
+        _EXTRACTED,
+    ]
+    assert not (dest / "a" / "a").is_symlink()
+    assert (dest / "a" / "a" / "p").is_file()
+
+
 def test_members_of_a_directory_put_there_do_not_follow_it(tmp_path: Path) -> None:
     """The directory ``a/a/`` is at ``a`` then, so ``a/a/x`` makes an ``a`` in it."""
     dest = tmp_path / "out"
