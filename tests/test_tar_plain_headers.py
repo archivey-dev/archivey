@@ -206,6 +206,10 @@ _ODD: dict[str, tuple[bytes, bool]] = {
     "blank time, then a tab": (_header(fields={136: b" \0\t" + bytes(9)}), False),
     "blank time, then a number": (_header(fields={136: b"\0 \0" + b"7" * 9}), False),
     "base-256 time zero": (_header(fields={136: b"\x80" + bytes(11)}), True),
+    "blank, digit, letter in the time": (
+        _header(fields={136: b" 5x" + bytes(9)}),
+        False,
+    ),
     "time zero, then a letter": (_header(fields={136: b"0\0t" + bytes(9)}), True),
     "size after a tab": (_header(fields={124: b"\t" + b"0" * 9 + b"5\0"}), False),
     "size tail of one letter": (_header(fields={124: b"5\0t" + bytes(9)}), False),

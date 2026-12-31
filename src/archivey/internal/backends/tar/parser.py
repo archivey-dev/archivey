@@ -289,9 +289,11 @@ def _cut_nul(field: bytes) -> bytes:
 # C ``isspace`` in the C locale, which is what GNU tar skips and stops at.
 _BLANKS = b" \t\n\v\f\r"
 # An octal header field after its optional leading NUL: blanks, digits, then a NUL, a
-# blank or the end of the field. The bytes after that terminator are not read.
+# blank or the end of the field. The bytes after that terminator are not read. The run
+# of blanks is possessive (``*+``): in " 5x" the blank before the digit must not be
+# taken for the terminator of a number with no digits.
 _OCTAL_FIELD = re.compile(
-    rb"[" + _BLANKS + rb"]*([0-7]*)(?:[\x00" + _BLANKS + rb"]|\Z)"
+    rb"[" + _BLANKS + rb"]*+([0-7]*)(?:[\x00" + _BLANKS + rb"]|\Z)"
 )
 _HIGH_BYTES = bytes(range(0x80, 0x100))
 _ZERO_BLOCK = bytes(BLOCKSIZE)
