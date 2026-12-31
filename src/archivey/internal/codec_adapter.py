@@ -1340,9 +1340,6 @@ class PackagedCodec(PluginCodec):
     entry: ClassVar[HandlerCodecEntry | None] = None
     files: ClassVar[PluginPackage | None] = None
     hint: ClassVar[CodecHint | None] = None
-    chosen: ClassVar[bool] = False
-    """Whether only a call that names the package in ``FormatPolicy.replace`` decodes
-    with this one, which ``providers`` then does not bar."""
     _loaded: CodecHandler | None = None
 
     @property
@@ -1386,9 +1383,6 @@ class PackagedCodec(PluginCodec):
             ) from exc
         return handler()
 
-    def _barred(self, excluded: LibrariesOff) -> bool:
-        return not self.chosen and bars_provider(self.package, excluded)
-
     @property
     @override
     def requires(self) -> tuple[str, ...]:
@@ -1428,7 +1422,7 @@ class PackagedCodec(PluginCodec):
         return (
             runs is not None
             and self.entry is not None
-            and not self._barred(excluded)
+            and not bars_provider(self.package, excluded)
             and runs(excluded, isolated=isolated)
         )
 
@@ -1442,7 +1436,7 @@ class PackagedCodec(PluginCodec):
         return (
             installed is not None
             and self.entry is not None
-            and not self._barred(excluded)
+            and not bars_provider(self.package, excluded)
             and installed(excluded)
         )
 
@@ -1473,7 +1467,7 @@ class PackagedCodec(PluginCodec):
 
     @override
     def excluded_by(self, excluded: LibrariesOff) -> bool:
-        if self._barred(excluded):
+        if bars_provider(self.package, excluded):
             return True
         if self.requirement is not None:
             return StreamCodec.excluded_by(self, excluded)
@@ -1506,7 +1500,7 @@ class PackagedCodec(PluginCodec):
 
     @override
     def requirement_under(self, excluded: LibrariesOff) -> MissingComponent | None:
-        if self._barred(excluded):
+        if bars_provider(self.package, excluded):
             return MissingComponent(
                 self.package,
                 "",
@@ -1554,11 +1548,10 @@ def packaged_codec(
     extensions: tuple[str, ...] = (),
     magic: tuple[tuple[int, bytes], ...] = (),
     hint: CodecHint | None = None,
-    chosen: bool = False,
 ) -> PackagedCodec:
     """The registry's codec for ``name``, which ``package`` decodes. ``extensions`` and
     ``magic`` are what detection goes by, with ``hint`` what archivey knows of a codec
-    of its own packages. ``chosen`` is :attr:`PackagedCodec.chosen`."""
+    of its own packages."""
     stream = name if isinstance(name, StreamFormat) else None
     signatures: tuple[MagicSignature, ...] = ()
     if stream is not None:
@@ -1576,7 +1569,6 @@ def packaged_codec(
         "stream_format": stream,
         "magic": signatures,
         "extension_aliases": extensions,
-        "chosen": chosen,
     }
     if entry is not None:
         for flag in (
@@ -1811,7 +1803,6 @@ def _alternative_codec(
         files=files,
         extensions=default.extension_aliases,
         magic=tuple((sig.offset, sig.magic) for sig in default.magic),
-        chosen=True,
     )
 
 

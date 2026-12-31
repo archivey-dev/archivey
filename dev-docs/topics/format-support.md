@@ -54,7 +54,7 @@ install) and to limit what a hostile file can reach.
 | --- | --- |
 | Detection, `reader.format` and the names of the format stay as they are | Only the reader is exchanged |
 | The plugin never gets what it cannot read as one plain archive: a set of volumes, an archive behind other bytes, raw CD sectors or a source that cannot seek. Those are refused before it runs | It would read a part and report a damaged or shorter archive |
-| It runs whatever `providers=` says. The exception is a format that a package reads without `replace=`: that package has to be listed, because finding the file can run its code ([the hint table](plugin-packages.md#2-the-hint-table)) | The caller named it |
+| A handler class runs whatever `providers=` says. A package given by name has to be listed there, or the policy is refused. The package that reads the format without `replace=` has to be listed too, because finding the file can run its code ([the hint table](plugin-packages.md#2-the-hint-table)) | A class is the caller's own code. `providers=` promises that no code of a package it leaves out runs |
 
 `reader.backends_used` lists what ran. It is experimental, and its entries may change.
 

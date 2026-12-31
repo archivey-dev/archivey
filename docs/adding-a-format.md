@@ -1642,10 +1642,10 @@ On the command line it's `--reader dwarfs=archivey-extra-formats-experimental`.
 Any archive format can be a key, TAR included. For an archive format, the package has to read the
 format in one pass exactly when the default reader does: an indexed reader for TAR, or a one-pass
 reader for ZIP, is left out, and `list_providers()` says so. The file is still found by the default
-reader's signatures and probe. So if you also set `providers=`, list the default package there, and
-if the chosen package reads a variant with another signature, pass `format=` as well. If the package
-isn't installed, or doesn't have the format, opening a file of that format raises
-`PackageNotInstalledError`, and never falls back to the default reader.
+reader's signatures and probe. So if you also set `providers=`, list both the default package and
+the one you chose there, and if the chosen package reads a variant with another signature, pass
+`format=` as well. If the package isn't installed, or doesn't have the format, opening a file of
+that format raises `PackageNotInstalledError`, and never falls back to the default reader.
 
 For a type of compressed file, the key is a `StreamFormat`, and the package's codec decodes it:
 
@@ -1659,7 +1659,7 @@ On the command line that's `--reader gz=archivey-extra-formats-experimental`. Th
 the compression around the whole file, so a `.gz` file and the gzip of a `.tar.gz`. A compressed
 member of an archive, such as a bzip2 member of a ZIP, is decoded as usual. Here too the file is
 found as it is without `replace=`, so if you also set `providers=`, list the package that has the
-type by default (archivey itself for its own types, such as gz). In salvage mode, only archivey's
+type by default as well as the one you chose. In salvage mode, only archivey's
 own codecs look for more data after damage, so a file read by a chosen codec ends there.
 
 `list_providers()` and `archivey --version -v` say which packages have a format they aren't the
@@ -2140,8 +2140,9 @@ out with `providers={"archivey"}`, as `FormatPolicy.COMMON` does. A format whose
 listed is not detected either, so its code does not run. The rule holds inside an archive too: a
 `ReaderContext.decompress` or `ForwardStream.decompress` call that asks for such a codec raises
 `UnsupportedFeatureError`, and so does a `ReaderContext.open_nested` call for such a format. A
-[replacement](#replacing-a-built-in-reader) runs whatever `providers=` says, and only in a call
-whose config names it in `replace=`.
+[replacement](#replacing-a-built-in-reader) class runs whatever `providers=` says, and only in a
+call whose config names it in `replace=`. A package that `replace=` names has to be listed in
+`providers=`, or the policy is refused.
 
 Give your package's name when you register, so that a program can list it:
 
