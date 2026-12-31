@@ -14,19 +14,30 @@ import re
 import tempfile
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field
-from typing import BinaryIO, cast
+from typing import Any, BinaryIO, cast
 
-from archivey.config import SpoolLimits
 from archivey.exceptions import (
     ArchiveyError,
+    ArchiveyUsageError,
     LinkTargetNotFoundError,
     LinkTargetNotFoundReason,
     ReadError,
     UnsupportedFeatureError,
+    _UsageTypeError,
 )
 from archivey.internal.arg_checks import check_count, check_instance
-from archivey.internal.base_reader import BaseArchiveReader
+from archivey.internal.base_reader import (
+    UNREADABLE_LINK_TARGET_ERRORS,
+    BaseArchiveReader,
+)
+from archivey.internal.link_target_data import (
+    MAX_LINK_TARGET_BYTES,
+    apply_reparse_data,
+    read_bounded_link_data,
+)
 from archivey.internal.spool import SpoolBudget
+from archivey.internal.streams.callers_source import from_source_callback
+from archivey.internal.windows_reparse import shorten_reparse_data
 from archivey.reader import ForwardArchiveReader, MemberSelector
 from archivey.terminal import quoted
 from archivey.types import ArchiveMember, MemberType
@@ -128,19 +139,20 @@ def git_tree_hash(
         reader, ForwardArchiveReader, call="git_tree_hash()", allow_none=False
     )
     check_count(strip_components, call="git_tree_hash(strip_components=…)")
-    # The blob of each member that has data. What a member is can still be unknown while
-    # the pass runs (a ZIP from a pipe says it at the end), so nothing else is asked
-    # yet.
-    blobs: dict[int, bytes] = {}
+    if not isinstance(reader, BaseArchiveReader):
+        raise _UsageTypeError("git_tree_hash() needs a reader that archivey opened")
+    data: dict[int, _Data | ArchiveyError] = {}
     listed: list[ArchiveMember] = []
     with reader.stream_members(members) as pairs:
         for member, stream in pairs:
             listed.append(member)
             if stream is not None:
                 with stream:
-                    blobs[member.member_id] = _blob_of_stream(reader, member, stream)
+                    data[member.member_id] = _read_data(reader, member, stream)
+            elif not _type_comes_later(member) and member.type is MemberType.SYMLINK:
+                _read_target(reader, member, data)
     paths: dict[bytes, _Entry] = {}
-    for member, entry in _current_entries(listed, blobs):
+    for member, entry in _current_entries(reader, listed, data):
         path = _git_path(member, entry)
         if path in paths:
             # Two names can be the same bytes: a 7z name can hold the surrogates that
@@ -161,6 +173,17 @@ class _Entry:
     blob: bytes
 
 
+@dataclass(frozen=True)
+class _Data:
+    """What a pass keeps of a member's data."""
+
+    blob: bytes
+    size: int
+    # What parsing needs of a Windows reparse buffer, or a stand-in for data that is no
+    # such buffer. Only for a member that can still turn out to be a link.
+    reparse_data: bytes = b""
+
+
 def _object_id(kind: bytes, data: bytes | bytearray) -> bytes:
     digest = _new_object(kind, len(data))
     digest.update(data)
@@ -172,20 +195,58 @@ def _new_object(kind: bytes, size: int) -> hashlib._Hash:
     return hashlib.sha1(b"%s %d\0" % (kind, size), usedforsecurity=False)
 
 
-def _blob_of_stream(
-    reader: ForwardArchiveReader, member: ArchiveMember, stream: BinaryIO
-) -> bytes:
-    """The blob id of ``stream``, read to its end, which also runs its checks."""
+def _type_comes_later(member: ArchiveMember) -> bool:
+    """Whether the pass has not learned what ``member`` is: a ZIP from a pipe says it at
+    its end."""
+    try:
+        _ = member.type
+    except ArchiveyUsageError:
+        return True
+    return False
+
+
+def _read_target(
+    reader: BaseArchiveReader,
+    member: ArchiveMember,
+    data: dict[int, _Data | ArchiveyError],
+) -> None:
+    """Read the target of a symlink that keeps it as data, if no listing has: with
+    ``read_link_targets=False``, or when the listing's read failed."""
+    try:
+        reader._read_link_target_on_request(member)
+    except UNREADABLE_LINK_TARGET_ERRORS as error:
+        if from_source_callback(error):
+            raise
+        # Raised only if the link counts.
+        data[member.member_id] = error
+        return
+    if member.type is not MemberType.FILE:
+        return
+    # The data of a member that Windows flagged as a link was a file's content, and the
+    # pass gave no stream for it.
+    if reader._streaming:
+        raise ReadError(
+            "The member is flagged as a link but its data is a file's content, which a "
+            "streaming pass cannot go back for",
+            member_name=member.name,
+        )
+    stream = reader._lazy_member_stream(member)
+    try:
+        data[member.member_id] = _read_data(reader, member, stream)
+    finally:
+        # Not close(), which refuses inside a callback that made this call.
+        stream._close_owned()
+
+
+def _read_data(
+    reader: BaseArchiveReader, member: ArchiveMember, stream: BinaryIO
+) -> _Data:
+    """``stream`` read to its end, which also runs its checks."""
     size = member.size
     if size is not None:
-        return _blob_of_size(member, stream, size)
-    limits = (
-        reader._config.spool_limits
-        if isinstance(reader, BaseArchiveReader)
-        else SpoolLimits()
-    )
+        return _read_sized_data(member, stream, size)
     budget = SpoolBudget(
-        limits,
+        reader._config.spool_limits,
         what="git_tree_hash() copies a file whose size the archive does not say to a "
         "temporary file",
         archive_name=None,
@@ -197,12 +258,18 @@ def _blob_of_stream(
         budget.copy(stream, copy)
         size = copy.tell()
         copy.seek(0)
-        return _blob_of_size(member, copy, size)
+        return _read_sized_data(member, copy, size)
 
 
-def _blob_of_size(member: ArchiveMember, stream: BinaryIO, size: int) -> bytes:
+def _read_sized_data(member: ArchiveMember, stream: BinaryIO, size: int) -> _Data:
     digest = _new_object(b"blob", size)
     done = 0
+    reparse_data = b""
+    if _type_comes_later(member):
+        start = read_bounded_link_data(stream, is_reparse_point=True)
+        reparse_data = shorten_reparse_data(start, MAX_LINK_TARGET_BYTES)
+        digest.update(start)
+        done = len(start)
     while chunk := stream.read(_CHUNK):
         digest.update(chunk)
         done += len(chunk)
@@ -212,40 +279,38 @@ def _blob_of_size(member: ArchiveMember, stream: BinaryIO, size: int) -> bytes:
             f"The file has {done} bytes, but was listed with {size}",
             member_name=member.name,
         )
-    return digest.digest()
+    return _Data(digest.digest(), size, reparse_data)
 
 
 def _current_entries(
-    listed: Iterable[ArchiveMember], blobs: Mapping[int, bytes]
+    reader: BaseArchiveReader,
+    listed: Iterable[ArchiveMember],
+    data: Mapping[int, _Data | ArchiveyError],
 ) -> Iterable[tuple[ArchiveMember, _Entry]]:
     """The files and symlinks that extracting the archive leaves, in archive order."""
-    # What each name is at this point of the archive. A hard link takes what its
-    # target's name was when the link was made, which can be a symlink or a copy
-    # replaced later. An error counts only if a current member needs that name.
-    latest: dict[str, _Entry | ArchiveyError] = {}
-    listed = list(listed)
-    listed_ids = {member.member_id for member in listed}
+    # What each member is, by its id: a hard link is what its target is, which can be a
+    # symlink or a copy replaced later. An error counts only if a current member is it.
+    entries: dict[int, _Entry | ArchiveyError] = {}
     for member in listed:
+        found = data.get(member.member_id)
+        entry: _Entry | ArchiveyError | None = None
+        if member.type is MemberType.SYMLINK:
+            entry = _symlink_entry(reader, member, found)
+        # Not an elif: reading the target can show that the member is a file.
         if member.type in (MemberType.DIRECTORY, MemberType.ANTI):
             continue
-        entry: _Entry | ArchiveyError
         if member.type is MemberType.OTHER:
             entry = UnsupportedFeatureError(
                 "A git tree cannot hold a device or another special entry",
                 member_name=member.name,
             )
-        elif member.type is MemberType.SYMLINK:
-            entry = _symlink_entry(member, blobs.get(member.member_id))
         elif member.type is MemberType.HARDLINK:
-            entry = latest.get(member.link_target or "") or _missing_target(
-                member, listed_ids
-            )
-        else:
+            entry = _hardlink_entry(reader, member, entries)
+        elif entry is None:
+            assert isinstance(found, _Data)
             executable = member.mode is not None and member.mode & 0o100
-            entry = _Entry(
-                _EXECUTABLE if executable else _FILE, blobs[member.member_id]
-            )
-        latest[member.name] = entry
+            entry = _Entry(_EXECUTABLE if executable else _FILE, found.blob)
+        entries[member.member_id] = entry
         if member.is_current:
             if isinstance(entry, ArchiveyError):
                 raise entry
@@ -253,16 +318,59 @@ def _current_entries(
 
 
 def _symlink_entry(
-    member: ArchiveMember, data_blob: bytes | None
-) -> _Entry | ArchiveyError:
-    if member.link_target is not None:
-        return _Entry(_SYMLINK, _object_id(b"blob", _encoded(member.link_target)))
-    if data_blob is None or member.is_reparse_point:
+    reader: BaseArchiveReader, member: ArchiveMember, data: _Data | ArchiveyError | None
+) -> _Entry | ArchiveyError | None:
+    """The entry of a symlink, or ``None`` if its data shows that it is a file."""
+    if isinstance(data, ArchiveyError):
+        return data
+    if data is not None and not member._link_target_resolved:
+        # The pass read the target as data, before the archive said that the member is a
+        # link: only a ZIP does that. What follows is what a listing does with such data.
+        if member.is_reparse_point:
+            apply_reparse_data(
+                reader._reports,
+                member,
+                data.reparse_data,
+                fallback_type=cast("Any", member._raw).reparse_fallback,
+            )
+            if member.type is MemberType.FILE:
+                return None
+        elif not data.size:
+            reader._emit_empty_link_target(member)
+        elif data.size > MAX_LINK_TARGET_BYTES:
+            reader._reports.link_target_too_long(member)
+        else:
+            return _Entry(_SYMLINK, data.blob)
+    if member.link_target is None:
         return _unknown_target(member)
-    # The pass read the target as data: a ZIP from a pipe says only at its end that the
-    # member was a symlink. A reparse point's data is a Windows structure around the
-    # target.
-    return _Entry(_SYMLINK, data_blob)
+    return _Entry(_SYMLINK, _object_id(b"blob", _encoded(member.link_target)))
+
+
+def _hardlink_entry(
+    reader: BaseArchiveReader,
+    member: ArchiveMember,
+    entries: Mapping[int, _Entry | ArchiveyError],
+) -> _Entry | ArchiveyError:
+    # Not link_target_member, which is the end of a chain of links.
+    target = reader._hardlink_direct_target(member)
+    if target is None or target.type is MemberType.ANTI:
+        return LinkTargetNotFoundError(
+            "Link target not found in archive",
+            reason=LinkTargetNotFoundReason.UNRESOLVED,
+            member_name=member.name,
+            link_target=member.link_target,
+        )
+    if target.type is MemberType.DIRECTORY:
+        return UnsupportedFeatureError(
+            "A git tree cannot hold a hard link to a folder",
+            member_name=member.name,
+            link_target=member.link_target,
+        )
+    return entries.get(target.member_id) or UnsupportedFeatureError(
+        "members= leaves out the file that this hard link needs",
+        member_name=member.name,
+        link_target=member.link_target,
+    )
 
 
 def _unknown_target(symlink: ArchiveMember) -> LinkTargetNotFoundError:
@@ -272,28 +380,6 @@ def _unknown_target(symlink: ArchiveMember) -> LinkTargetNotFoundError:
         if symlink.link_target_unrecorded
         else LinkTargetNotFoundReason.UNREADABLE,
         member_name=symlink.name,
-    )
-
-
-def _missing_target(hardlink: ArchiveMember, listed_ids: set[int]) -> ArchiveyError:
-    target = hardlink.link_target_member
-    if target is not None and target.type is MemberType.DIRECTORY:
-        return UnsupportedFeatureError(
-            "A git tree cannot hold a hard link to a folder",
-            member_name=hardlink.name,
-            link_target=hardlink.link_target,
-        )
-    if target is not None and target.member_id not in listed_ids:
-        return UnsupportedFeatureError(
-            "members= leaves out the file that this hard link needs",
-            member_name=hardlink.name,
-            link_target=hardlink.link_target,
-        )
-    return LinkTargetNotFoundError(
-        "Link target not found in archive",
-        reason=LinkTargetNotFoundReason.UNRESOLVED,
-        member_name=hardlink.name,
-        link_target=hardlink.link_target,
     )
 
 
@@ -334,11 +420,11 @@ def _without_top_folders(paths: dict[bytes, _Entry], count: int) -> dict[bytes, 
     top: list[bytes] | None = None
     stripped: dict[bytes, _Entry] = {}
     for name, entry in paths.items():
-        parts = name.split(b"/", count)
-        if len(parts) <= count:
+        if name.count(b"/") < count:
             raise UnsupportedFeatureError(
                 f"strip_components={count} leaves nothing of the path {_shown(name)}"
             )
+        parts = name.split(b"/", count)
         folders = parts[:count]
         if top is None:
             top = folders

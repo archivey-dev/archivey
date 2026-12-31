@@ -10,6 +10,7 @@ import subprocess
 import sys
 import tarfile
 import zipfile
+from collections.abc import Callable
 from pathlib import Path
 
 import pytest
@@ -17,17 +18,21 @@ import pytest
 import archivey
 from archivey.cli.exit_codes import EXIT_FAIL, EXIT_OK, EXIT_USAGE
 from archivey.cli.main import main
-from archivey.config import SpoolLimits
+from archivey.config import ArchiveyConfig, SpoolLimits
 from archivey.exceptions import (
     ArchiveyUsageError,
     CorruptionError,
     LinkTargetNotFoundError,
+    ReadError,
     ResourceLimitError,
     UnsupportedFeatureError,
 )
 from archivey.hashing import git_tree_hash
+from archivey.internal.windows_reparse import IO_REPARSE_TAG_SYMLINK
+from archivey.types import ArchiveMember
 from tests.conftest import run_7z
 from tests.test_sevenzip_surrogate_names import _surrogate_7z
+from tests.test_windows_reparse import _reparse_buffer
 
 requires_git = pytest.mark.skipif(shutil.which("git") is None, reason="needs git")
 
@@ -160,6 +165,12 @@ def test_a_folder_and_a_7z_of_it(git: _Git, tmp_path: Path) -> None:
     packed = tmp_path / "packed.7z"
     run_7z(["a", "-snl", str(packed), ".", "-x!.git"], cwd=git.folder, check=True)
     assert _hash(packed) == tree
+    unread = ArchiveyConfig(read_link_targets=False)
+    for streaming in (False, True):
+        with archivey.open_archive(
+            packed, streaming=streaming, config=unread
+        ) as reader:
+            assert git_tree_hash(reader) == tree
 
 
 @requires_git
@@ -362,6 +373,92 @@ def test_a_link_to_a_replaced_copy_without_a_target_is_refused(replaced: str) ->
         _hash(_tar(("x", replaced), ("l", "=x"), ("x", b"1")))
 
 
+@pytest.mark.parametrize("streaming", [False, True])
+def test_a_hard_link_is_what_its_own_target_is(streaming: bool) -> None:
+    def hashed(source: io.BytesIO, members: Callable[[ArchiveMember], bool]) -> str:
+        with archivey.open_archive(source, streaming=streaming) as reader:
+            return git_tree_hash(reader, members=members)
+
+    seen: list[str] = []
+
+    def not_the_second(member: ArchiveMember) -> bool:
+        seen.append(member.name)
+        return len(seen) != 2
+
+    replaced = _tar(("f", b"old"), ("f", b"new"), ("l", "=f"))
+    with pytest.raises(UnsupportedFeatureError, match="members= leaves out"):
+        hashed(replaced, not_the_second)
+    folder = _tar(("f", b"old"), ("f", None), ("l", "=f"))
+    with pytest.raises(UnsupportedFeatureError, match="a hard link to a folder"):
+        hashed(folder, lambda member: member.name == "l" or member.is_file)
+
+
+def _link_zip(data: bytes, *, windows: bool) -> bytes:
+    out = io.BytesIO()
+    with zipfile.ZipFile(out, "w") as zf:
+        info = zipfile.ZipInfo("link")
+        info.create_system = 0 if windows else 3
+        info.external_attr = 0x400 if windows else 0o120777 << 16
+        zf.writestr(info, data)
+        zf.writestr("f", b"x")
+    return out.getvalue()
+
+
+_REPARSE = _reparse_buffer(IO_REPARSE_TAG_SYMLINK, "base", "base")
+
+
+@pytest.mark.parametrize("read_link_targets", [True, False])
+@pytest.mark.parametrize("way", ["open", "stream", "pipe"])
+@pytest.mark.parametrize(
+    ("data", "windows", "expected"),
+    [
+        (b"base", False, "@base"),
+        (b"", False, None),
+        (b"x" * 4097, False, None),
+        (_REPARSE, True, "@base"),
+        (_reparse_buffer(IO_REPARSE_TAG_SYMLINK, "", ""), True, None),
+        (b"", True, None),
+        (b"some content", True, b"some content"),
+        (_REPARSE + b"more", True, _REPARSE + b"more"),
+    ],
+)
+def test_a_zip_symlink_is_the_same_however_it_is_read(
+    data: bytes,
+    windows: bool,
+    expected: bytes | str | None,
+    way: str,
+    read_link_targets: bool,
+) -> None:
+    source = _link_zip(data, windows=windows)
+    config = ArchiveyConfig(read_link_targets=read_link_targets)
+    if way == "pipe":
+        reader = archivey.open_pipe(_Pipe(source), config=config)
+    else:
+        reader = archivey.open_archive(
+            io.BytesIO(source), streaming=way == "stream", config=config
+        )
+    with reader:
+        if expected is None:
+            with pytest.raises(LinkTargetNotFoundError, match="Link target is unknown"):
+                git_tree_hash(reader)
+        elif way == "stream" and not read_link_targets and isinstance(expected, bytes):
+            with pytest.raises(ReadError, match="cannot go back for"):
+                git_tree_hash(reader)
+        else:
+            assert git_tree_hash(reader) == _hash(_tar(("link", expected), ("f", b"x")))
+
+
+@pytest.mark.parametrize("way", ["open", "stream", "pipe"])
+def test_damage_in_a_symlink_target_is_reported_as_damage(way: str) -> None:
+    source = _link_zip(b"base", windows=False).replace(b"base", b"bent", 1)
+    if way == "pipe":
+        reader = archivey.open_pipe(_Pipe(source))
+    else:
+        reader = archivey.open_archive(io.BytesIO(source), streaming=way == "stream")
+    with reader, pytest.raises(CorruptionError):
+        git_tree_hash(reader)
+
+
 def test_strip_components_hides_no_file() -> None:
     inside = ("p/f", b"x")
     assert _hash(_tar(("p", None), inside), strip_components=1) == _hash(
@@ -369,6 +466,8 @@ def test_strip_components_hides_no_file() -> None:
     )
     with pytest.raises(UnsupportedFeatureError, match="leaves nothing of the path"):
         _hash(_tar(inside, ("beside", b"")), strip_components=1)
+    with pytest.raises(UnsupportedFeatureError, match="leaves nothing of the path"):
+        _hash(_tar(inside), strip_components=10**30)
     with pytest.raises(UnsupportedFeatureError, match="every file in one folder"):
         _hash(_tar(inside, ("q/g", b"")), strip_components=1)
 
