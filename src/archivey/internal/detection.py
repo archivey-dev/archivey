@@ -181,7 +181,11 @@ from archivey.internal.streams.streamtools import (
     resolve_seek,
     source_name,
 )
-from archivey.internal.unread_formats import unread_format
+from archivey.internal.unread_formats import (
+    VHD_FOOTER_SIZE,
+    unread_format,
+    unread_format_by_tail,
+)
 from archivey.internal.volumes import SourceItem, first_volume_for_stub, resolve_source
 from archivey.types import (
     ArchiveFormat,
@@ -2928,6 +2932,11 @@ def _undetected_error(
         "extension matched."
     )
     named = unread_format(detection.data)
+    if named is None:
+        # The tier is the trailer step's: a source with no cheap tail was recorded
+        # there.
+        tail = detection.workspace.read_tail(VHD_FOOTER_SIZE, tier="trailer")
+        named = None if tail is None else unread_format_by_tail(tail)
     if named is not None:
         message = f"Could not detect archive format: {named}."
     elif not detection.always_probe:

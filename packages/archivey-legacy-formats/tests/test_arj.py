@@ -43,6 +43,7 @@ from archivey.exceptions import (
     UnsupportedFeatureError,
 )
 from archivey.formats import PasswordConfirmVerdict
+from archivey.internal.bomb_tracker import RAISE_RATIO_HINT
 from archivey.internal.measurement import enable_measurement
 from archivey.internal.password import is_unverified_data_error
 from archivey.types import CompressionAlgorithm, CreateSystem, Verification
@@ -231,9 +232,10 @@ def test_a_garbled_member_over_the_ratio_is_refused_before_any_full_check(
         open_archive(
             _FIXTURES / "garbled_m1.arj", password=["secret", "other"], config=config
         ) as reader,
-        pytest.raises(ResourceLimitError, match="max_ratio=2:1"),
+        pytest.raises(ResourceLimitError, match="max_ratio=2:1") as caught,
     ):
         reader.read("words.txt")  # 15,995 bytes from 6,080
+    assert RAISE_RATIO_HINT in str(caught.value)
     assert full_checks == []
 
 
