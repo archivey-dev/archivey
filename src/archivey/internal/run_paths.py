@@ -12,7 +12,9 @@ through one is refused (``goes_through_run_link``): its place on disk would be c
 a link the archive made, not by its name and the caller's destination.
 
 The two belong together because a change of symlink makes the cached answers of both
-stale, and the coordinator reports each change in one place (``resolutions_changed``):
+stale, and the coordinator reports each change in one place (``resolutions_changed``).
+Each such call also forgets the known folders, the ones a member was already let into
+(``note_folder``):
 
 - A symlink replaced or removed drops every cached answer: the parent resolutions,
   the spellings' folders, the through-a-run-link answers and the caller symlink walks.
@@ -32,7 +34,7 @@ from pathlib import Path
 from archivey.internal.filters import collision_key, resolve_or_raise_on_loop
 from archivey.internal.link_watch import LinkWatch
 from archivey.internal.long_paths import long_path
-from archivey.internal.spellings import Spellings
+from archivey.internal.spellings import KnownFolder, Spellings
 from archivey.internal.windows_reparse import is_link
 from archivey.types import ExtractionPolicy
 
@@ -77,6 +79,10 @@ class RunPaths:
         # The last path ``physical_rel`` answered for, and its answer: a member asks
         # for its own destination several times. Reset with ``_resolved_parents``.
         self._resolved_last: tuple[Path | None, str] = (None, "")
+        # The last path found to be where its spelling says (``settle_spelling`` in a
+        # known folder), and the last one ``collision_key`` answered for, with its key.
+        self._itself: Path | None = None
+        self._key_last: tuple[Path | None, str] = (None, "")
 
     def has_run_symlinks(self) -> bool:
         """Whether this run has created any symlink."""
@@ -88,8 +94,59 @@ class RunPaths:
 
     def settle_spelling(self, path: Path) -> Path:
         """``path`` with each name in the spelling this run uses for that entry, where
-        the disk keeps one entry under several (``Spellings``)."""
+        the disk keeps one entry under several (``Spellings``).
+
+        In a known folder only the last name is left to settle, and a plain one that
+        nothing there folds to is as it should be."""
+        text = os.fspath(path)
+        cut = text.rfind("/") + 1
+        folder = self.spellings.known.get(text[:cut])
+        if folder is not None and self.spellings.settled_in(folder, text[cut:]):
+            self._resolved_last = (path, text[len(self.dest_prefix) :])
+            self._itself = path
+            return path
         return self.spellings.settle(path, self.physical_folder)
+
+    def note_folder(self, parent: Path) -> None:
+        """Record ``parent``, a real directory that a member was just let into, as a
+        known folder (``KnownFolder``), when its place is where its spelling says.
+        POSIX only: Windows also keeps folders under names that the spelling does not
+        show (8.3 short names), and finds them by a costlier look-up."""
+        if os.name == "nt":
+            return
+        text = os.fspath(parent)
+        at_top = text == self.dest_as_parent or parent == self.dest
+        spelled = self.dest_prefix if at_top else text + "/"
+        known = self.spellings.known
+        if spelled in known:
+            return
+        if self.physical_folder(self.dest_as_parent if at_top else text) != spelled:
+            return
+        root = os.fspath(self.dest_root)
+        place = os.path.join(root, spelled[len(self.dest_prefix) :]).rstrip("/") or "/"
+        try:
+            st = os.lstat(long_path(place))
+        except OSError:
+            return
+        if stat.S_ISDIR(st.st_mode) and st.st_ino:
+            known[spelled] = KnownFolder(
+                place, (st.st_dev, st.st_ino), self.spellings.names_in(spelled)
+            )
+
+    def known_folder_of(self, name: str) -> str | None:
+        """The folder of the member name ``name`` as its path starts (``dest/a/`` for
+        ``a/f``), when it is a known folder and still there; else ``None``. A member
+        in it is inside the destination, with no symlink on its way."""
+        spelled = self.dest_prefix + name[: name.rfind("/") + 1]
+        known = self.spellings.known
+        folder = known.get(spelled)
+        if folder is None:
+            return None
+        if folder.is_there():
+            return spelled
+        # Something outside the run took it away, so nothing about it is known.
+        del known[spelled]
+        return None
 
     def physical_rel(self, path: Path) -> str | None:
         """Where ``path`` is, relative to the destination root and ``/``-separated, with
@@ -199,6 +256,8 @@ class RunPaths:
         """Where ``path`` is, under the destination as given, with its parent
         resolved (``physical_rel``); ``path`` itself when that parent does not resolve
         inside the root."""
+        if path is self._itself:
+            return path
         rel = self.physical_rel(path)
         if rel is None:
             return path
@@ -208,6 +267,18 @@ class RunPaths:
             # that path, and a join would only build an equal one (a few microseconds).
             return path
         return self.dest / rel
+
+    def collision_key(self, path: Path, policy: ExtractionPolicy) -> str:
+        """``ExtractionCoordinator._collision_key`` of ``path``. A member asks for its
+        own twice, so the last answer is kept."""
+        if path is self._key_last[0]:
+            return self._key_last[1]
+        rel = self.physical_rel(path)
+        if rel is None:
+            rel = self.rel_name(path)
+        key = collision_key(rel, policy)
+        self._key_last = (path, key)
+        return key
 
     def physical_key(self, path: Path) -> str:
         """The key of the directory at ``path`` in the two maps of ``RunDirectories``:
@@ -235,6 +306,9 @@ class RunPaths:
         ``record_run_symlink`` checks once the link is recorded."""
         self._resolved_parents.clear()
         self._resolved_last = (None, "")
+        self._itself = None
+        self._key_last = (None, "")
+        self.spellings.known.clear()
         if not created:
             self.spellings.forget_folders()
             self._through_run_link.clear()

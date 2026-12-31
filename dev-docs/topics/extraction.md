@@ -104,6 +104,17 @@ a collision with a member of this run, `overwrite`, and then the write. The filt
 on a copy, so the member in the result keeps what the archive says. A member that is not
 current goes through the filter too and is then left out.
 
+**Two of these are skipped when an earlier step answers them.** A file whose name is
+plain (`is_plain_file_name`: ASCII, no segment that any system treats specially) goes
+past the name steps, which would each pass it as it is; a filter, `TRUSTED` and every
+other kind of member get them all. A folder that a member of this run was let into, with
+no symlink on its way, is a *known folder* (`RunPaths.note_folder`): the next plain name
+in it is not resolved again. One `lstat` per member still asks that the same folder is
+there, by device and inode, so one that something swapped for a symlink meanwhile is
+refused as before. Any symlink the run makes or removes, and any folder it removes,
+forgets them all. Known folders are POSIX only, and a dry run has none.
+`tests/test_extraction_known_folders.py` compares runs with and without both skips.
+
 `archivey.paths.sanitize_names` is a filter that repairs a name where the checks would
 refuse it: it drops a root, resolves `..` and drops one with nothing left to climb,
 removes reordering characters, adds `_` to a Windows device name, and writes `_` for `:`

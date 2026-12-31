@@ -161,6 +161,8 @@ line. How to write the entry: see
   time for a ZIP and half for a TAR. For 5,000 such files it takes about a seventh for
   that 7z and a third for a folder. Listing a ZIP takes a third less time, and half for
   one that the `zip` command wrote.
+- Extracting many small files takes about a quarter less time: 1,000 files of 1 KB from
+  a ZIP went from 0.22 s to 0.16 s on one machine.
 - Files of a `.tar.gz` opened out of order after a listing open faster without the
   `seekable` extra: a file of 256 KiB or less in about 1.5 ms instead of 2.5 to 4.5 ms.
   archivey now keeps its restart points at the starts of files. They take up to four
