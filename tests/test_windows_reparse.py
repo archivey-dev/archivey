@@ -10,6 +10,7 @@ ones the format would allow.
 
 from __future__ import annotations
 
+import lzma
 import os
 import stat
 import struct
@@ -649,8 +650,10 @@ def _zip_with_reparse_member(
         zf.writestr(info, data)
 
 
-def _sevenzip_with_members(path: Path, entries: list[tuple[str, int, bytes]]) -> None:
-    """A 7z archive with one Copy folder holding each ``(name, attributes, data)``.
+def _sevenzip_with_members(
+    path: Path, entries: list[tuple[str, int, bytes]], *, lzma2: bool = False
+) -> None:
+    """A 7z archive with one Copy (or LZMA2) folder holding each ``(name, attributes, data)``.
 
     No 7z writer stores a reparse-flagged file with arbitrary data, so the header is
     built here. Every entry needs data: a zero-size entry would need an empty-stream
@@ -658,7 +661,12 @@ def _sevenzip_with_members(path: Path, entries: list[tuple[str, int, bytes]]) ->
     """
     num = _7z_number
     datas = [data for _, _, data in entries]
-    packed = b"".join(datas)
+    unpacked = packed = b"".join(datas)
+    coder = b"\x01\x00"  # a one-byte id, Copy
+    if lzma2:
+        filters = [{"id": lzma.FILTER_LZMA2, "dict_size": 1 << 20}]
+        packed = lzma.compress(unpacked, lzma.FORMAT_RAW, filters=filters)
+        coder = b"\x21\x21\x01\x10"  # LZMA2 and its one property, the 1 MiB
     substreams = b"\x08\x0d" + num(len(datas))
     if len(datas) > 1:
         substreams += b"\x09" + b"".join(num(len(d)) for d in datas[:-1])
@@ -676,9 +684,10 @@ def _sevenzip_with_members(path: Path, entries: list[tuple[str, int, bytes]]) ->
         + b"\x07\x0b"
         + num(1)
         + b"\x00"
-        + b"\x01\x01\x00"  # one coder, a one-byte id, Copy
+        + b"\x01"  # one coder
+        + coder
         + b"\x0c"
-        + num(len(packed))
+        + num(len(unpacked))
         + b"\x00"
         + substreams
         + b"\x00"

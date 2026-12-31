@@ -26,17 +26,13 @@ from archivey.exceptions import (
     _UsageTypeError,
 )
 from archivey.internal.arg_checks import check_count, check_instance
-from archivey.internal.base_reader import (
-    UNREADABLE_LINK_TARGET_ERRORS,
-    BaseArchiveReader,
-)
+from archivey.internal.base_reader import BaseArchiveReader
 from archivey.internal.link_target_data import (
     MAX_LINK_TARGET_BYTES,
     apply_reparse_data,
     read_bounded_link_data,
 )
 from archivey.internal.spool import SpoolBudget
-from archivey.internal.streams.callers_source import from_source_callback
 from archivey.internal.windows_reparse import shorten_reparse_data
 from archivey.reader import ForwardArchiveReader, MemberSelector
 from archivey.terminal import quoted
@@ -147,7 +143,7 @@ def git_tree_hash(
     check_count(strip_components, call="git_tree_hash(strip_components=…)")
     if not isinstance(reader, BaseArchiveReader):
         raise _UsageTypeError("git_tree_hash() needs a reader that archivey opened")
-    data: dict[int, _Data | ArchiveyError] = {}
+    data: dict[int, _Data] = {}
     listed: list[ArchiveMember] = []
     with reader.stream_members(members) as pairs:
         for member, stream in pairs:
@@ -156,7 +152,9 @@ def git_tree_hash(
                 with stream:
                     data[member.member_id] = _read_data(reader, member, stream)
             elif not _type_comes_later(member) and member.type is MemberType.SYMLINK:
-                _read_target(reader, member, data)
+                content = _read_target(reader, member)
+                if content is not None:
+                    data[member.member_id] = content
     paths: dict[bytes, _Entry] = {}
     for member, entry in _current_entries(reader, listed, data):
         path = _git_path(member, entry)
@@ -211,25 +209,20 @@ def _type_comes_later(member: ArchiveMember) -> bool:
     return False
 
 
-def _read_target(
-    reader: BaseArchiveReader,
-    member: ArchiveMember,
-    data: dict[int, _Data | ArchiveyError],
-) -> None:
+def _read_target(reader: BaseArchiveReader, member: ArchiveMember) -> _Data | None:
     """Read the target of a symlink that keeps it as data, if no listing has: with
-    ``read_link_targets=False``, or when the listing's read failed."""
-    try:
-        content = reader._read_link_or_content(member)
-    except UNREADABLE_LINK_TARGET_ERRORS as error:
-        if from_source_callback(error):
-            raise
-        # Raised only if the link counts.
-        data[member.member_id] = error
-        return
+    ``read_link_targets=False``, or when the listing's read failed. Returns the data of
+    a member that turns out to be a file.
+
+    An error is raised even if a later copy replaces the member, as for a file's data.
+    """
+    content = reader._read_link_or_content(member)
     if content is None:
-        return
+        return None
     try:
-        data[member.member_id] = _read_data(reader, member, content)
+        # As the pass does for the streams it yields itself.
+        reader._hold_to_ratio(content, member, counted_as=member)
+        return _read_data(reader, member, content)
     finally:
         # Not close(), which refuses inside a callback that made this call.
         content._close_owned()
@@ -246,7 +239,7 @@ def _read_data(
         reader._config.spool_limits,
         what="git_tree_hash() copies a file whose size the archive does not say to a "
         "temporary file",
-        archive_name=None,
+        archive_name=reader._archive_name,
         source_format=reader.format,
         remedy="Raise the limit (None removes it).",
     )
@@ -286,7 +279,7 @@ def _read_sized_data(
 def _current_entries(
     reader: BaseArchiveReader,
     listed: Iterable[ArchiveMember],
-    data: Mapping[int, _Data | ArchiveyError],
+    data: Mapping[int, _Data],
 ) -> Iterable[tuple[ArchiveMember, _Entry]]:
     """The files and symlinks that extracting the archive leaves, in archive order."""
     # What each member is, by its id: a hard link is what its target is, which can be a
@@ -308,7 +301,7 @@ def _current_entries(
         elif member.type is MemberType.HARDLINK:
             entry = _hardlink_entry(reader, member, entries)
         elif entry is None:
-            assert isinstance(found, _Data)
+            assert found is not None
             executable = member.mode is not None and member.mode & 0o100
             entry = _Entry(_EXECUTABLE if executable else _FILE, found.blob)
         entries[member.member_id] = entry
@@ -319,11 +312,9 @@ def _current_entries(
 
 
 def _symlink_entry(
-    reader: BaseArchiveReader, member: ArchiveMember, data: _Data | ArchiveyError | None
+    reader: BaseArchiveReader, member: ArchiveMember, data: _Data | None
 ) -> _Entry | ArchiveyError | None:
     """The entry of a symlink, or ``None`` if its data shows that it is a file."""
-    if isinstance(data, ArchiveyError):
-        return data
     if data is not None and not member._link_target_resolved:
         # The pass read the target as data, before the archive said that the member is a
         # link: only a ZIP does that. What follows is what a listing does with such data.

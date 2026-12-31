@@ -19,6 +19,7 @@ import archivey
 from archivey.cli.exit_codes import EXIT_FAIL, EXIT_OK, EXIT_USAGE
 from archivey.cli.main import main
 from archivey.config import ArchiveyConfig, ListingLimits, SpoolLimits
+from archivey.diagnostics import DiagnosticCode
 from archivey.exceptions import (
     ArchiveyUsageError,
     CorruptionError,
@@ -506,6 +507,56 @@ def test_damage_in_a_symlink_target_is_reported_as_damage(way: str) -> None:
         git_tree_hash(reader)
 
 
+@pytest.mark.parametrize("way", ["open", "stream", "pipe"])
+def test_damage_in_a_replaced_symlink_gives_no_hash(way: str) -> None:
+    out = io.BytesIO(_link_zip(b"base", windows=False).replace(b"base", b"bent", 1))
+    with zipfile.ZipFile(out, "a") as zf, pytest.warns(UserWarning, match="Duplicate"):
+        zf.writestr("link", b"replacement")
+    out.seek(0)
+    if way == "pipe":
+        reader = archivey.open_pipe(_Pipe(out.getvalue()))
+    else:
+        reader = archivey.open_archive(out, streaming=way == "stream")
+    with reader, pytest.raises(CorruptionError):
+        git_tree_hash(reader)
+
+
+@pytest.mark.parametrize("read_link_targets", [True, False])
+@pytest.mark.parametrize("streaming", [False, True])
+@pytest.mark.parametrize("fmt", ["zip", "7z"])
+def test_a_file_flagged_as_a_link_is_held_to_the_ratio(
+    tmp_path: Path, fmt: str, streaming: bool, read_link_targets: bool
+) -> None:
+    bomb = bytes(20 * 1024 * 1024)
+    archive = tmp_path / f"bomb.{fmt}"
+    if fmt == "7z":
+        _sevenzip_with_members(archive, [("bomb", 0x420, bomb)], lzma2=True)
+    else:
+        with zipfile.ZipFile(archive, "w", zipfile.ZIP_DEFLATED) as zf:
+            info = zipfile.ZipInfo("bomb")
+            info.create_system = 0
+            info.external_attr = 0x400
+            zf.writestr(info, bomb, zipfile.ZIP_DEFLATED)
+    config = ArchiveyConfig(read_link_targets=read_link_targets)
+    reader = archivey.open_archive(archive, streaming=streaming, config=config)
+    with reader, pytest.raises(ResourceLimitError, match="ratio"):
+        git_tree_hash(reader)
+
+
+@pytest.mark.parametrize("way", ["open", "stream", "pipe"])
+def test_an_empty_reparse_point_is_reported_once(way: str) -> None:
+    source = _link_zip(b"", windows=True)
+    if way == "pipe":
+        reader = archivey.open_pipe(_Pipe(source))
+    else:
+        reader = archivey.open_archive(io.BytesIO(source), streaming=way == "stream")
+    with reader:
+        with pytest.raises(LinkTargetNotFoundError):
+            git_tree_hash(reader)
+        counts = reader.diagnostics.counts
+    assert counts.get(DiagnosticCode.SYMLINK_TARGET_UNAVAILABLE) == 1
+
+
 def test_a_backslash_in_a_windows_zip_separates_folders() -> None:
     """``git archive`` marks its regular files as Windows ones too, so a literal
     backslash in its ZIP cannot be told from a separator (docs/cli.md says so)."""
@@ -547,17 +598,20 @@ def test_damage_and_missing_data_give_no_hash() -> None:
         _hash(linked, members=["l"])
 
 
-def test_a_file_of_unknown_size_is_held_to_the_spool_limit() -> None:
+def test_a_file_of_unknown_size_is_held_to_the_spool_limit(tmp_path: Path) -> None:
     data = gzip.compress(b"hello")
     named = archivey.ArchiveyConfig(spool_limits=SpoolLimits(max_bytes=5))
     with archivey.open_archive(io.BytesIO(data), config=named) as reader:
         assert len(git_tree_hash(reader)) == 40
     small = archivey.ArchiveyConfig(spool_limits=SpoolLimits(max_bytes=4))
+    archive = tmp_path / "f.gz"
+    archive.write_bytes(data)
     with (
-        archivey.open_archive(io.BytesIO(data), config=small) as reader,
-        pytest.raises(ResourceLimitError, match="git_tree_hash"),
+        archivey.open_archive(archive, config=small) as reader,
+        pytest.raises(ResourceLimitError, match="git_tree_hash") as caught,
     ):
         git_tree_hash(reader)
+    assert caught.value.archive_name == str(archive)
 
 
 @pytest.mark.parametrize("count", [-1, True, "1"])
