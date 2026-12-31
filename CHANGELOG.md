@@ -30,6 +30,8 @@ A bug-fix release. Nothing in your code needs to change.
 - After a `ResourceLimitError` for data that unpacks to far more than its size, every
   later read of that file raises the error too. Before, a program that caught it and read
   on could get data with a piece missing in the middle.
+- Reading a cut or damaged file line by line gives the unfinished last line before the
+  error, as reading it in pieces does. Before, that line was lost.
 - After a Ctrl-C during a read, the next read goes on right after the last byte your
   program received, or raises `ArchiveyUsageError` if the data can't be read again. 0.8.0
   fixed only some of these cases.
@@ -42,8 +44,8 @@ A bug-fix release. Nothing in your code needs to change.
 - archivey finds more in a makeself installer or a `.deb` that was cut short, with or
   without `salvage=True`. A `.deb` cut in its last bytes raises `TruncatedError`; it
   looked whole.
-- A TAR with a size or date field that isn't a number, such as a space, a digit and a
-  letter, is refused as damaged. The field was read as 0.
+- A TAR with a number field that isn't a number, such as a size or a date made of a space,
+  a digit and a letter, is refused as damaged. The field was read as 0.
 - Good TAR files in conda packages built with rattler are no longer reported as ambiguous.
 - Error messages say what to do about a web address, a kind of file that archivey doesn't
   read, and a file of zeros that the ratio limit refuses.
@@ -51,11 +53,10 @@ A bug-fix release. Nothing in your code needs to change.
 
 ### Performance
 
-Against 0.8.0, timed on the same runner on 2026-12-31 (`main` at `96ac18eb` with the last
-fix), every case moved by 6% or less, inside the noise of one benchmark run. archivey takes
-1.0 to 3.4 times as long as the standard library or reference reader to read, and 1.7 to
-10.7 times as long to list. [`benchmarks/RESULTS.md`](benchmarks/RESULTS.md) has the full
-table.
+Against 0.8.0, timed on the same runner on 2026-12-31 (`main` at `463f0530`), every time in
+the table of [`benchmarks/RESULTS.md`](benchmarks/RESULTS.md) moved by 6% or less, inside
+the noise of one benchmark run. archivey takes 1.0 to 3.4 times as long as the standard
+library or reference reader to read, and 1.7 to 10.7 times as long to list.
 
 ## [0.8.0] - 2026-12-31
 
