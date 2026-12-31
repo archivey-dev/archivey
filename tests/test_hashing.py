@@ -24,6 +24,7 @@ from archivey.exceptions import (
     ArchiveyUsageError,
     CorruptionError,
     LinkTargetNotFoundError,
+    LinkTargetNotFoundReason,
     ResourceLimitError,
     UnsupportedFeatureError,
 )
@@ -264,6 +265,7 @@ def test_a_path_with_more_folders_than_python_allows_calls() -> None:
         ([("a", b""), ("a.txt", b""), ("a/b", b"")], "'a' as a file and as a folder"),
         ([("a/b", b""), ("a", "@x")], "'a' as a file and as a folder"),
         ([("d", None), ("l", "=d")], "a hard link to a folder"),
+        ([("d", None), ("d", b""), ("l", "=d/")], "a hard link to a folder"),
         ([("p", "!"), ("l", "=p"), ("p", b"")], "a device"),
     ],
 )
@@ -518,6 +520,24 @@ def test_a_file_flagged_as_a_link_is_held_to_the_ratio(
 
 
 @pytest.mark.parametrize("way", ["open", "stream", "pipe"])
+def test_a_replaced_link_without_a_target_does_not_count(way: str) -> None:
+    for windows in (False, True):
+        out = io.BytesIO(_link_zip(b"", windows=windows))
+        with (
+            zipfile.ZipFile(out, "a") as zf,
+            pytest.warns(UserWarning, match="Duplicate"),
+        ):
+            zf.writestr("link", b"new")
+        out.seek(0)
+        if way == "pipe":
+            reader = archivey.open_pipe(_Pipe(out.getvalue()))
+        else:
+            reader = archivey.open_archive(out, streaming=way == "stream")
+        with reader:
+            assert git_tree_hash(reader) == _hash(_tar(("f", b"x"), ("link", b"new")))
+
+
+@pytest.mark.parametrize("way", ["open", "stream", "pipe"])
 def test_an_empty_reparse_point_is_reported_once(way: str) -> None:
     source = _link_zip(b"", windows=True)
     if way == "pipe":
@@ -525,8 +545,9 @@ def test_an_empty_reparse_point_is_reported_once(way: str) -> None:
     else:
         reader = archivey.open_archive(io.BytesIO(source), streaming=way == "stream")
     with reader:
-        with pytest.raises(LinkTargetNotFoundError):
+        with pytest.raises(LinkTargetNotFoundError) as caught:
             git_tree_hash(reader)
+        assert caught.value.reason is LinkTargetNotFoundReason.NOT_RECORDED
         counts = reader.diagnostics.counts
     assert counts.get(DiagnosticCode.SYMLINK_TARGET_UNAVAILABLE) == 1
 

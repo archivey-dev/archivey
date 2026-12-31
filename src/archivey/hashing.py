@@ -258,7 +258,7 @@ def _current_entries(
                         raise entry
                     yield member, entry
         # A folder's name ends in a slash, and a hard link can name it without one.
-        named[member.name.rstrip("/")] = member
+        named[member.name] = named[member.name.rstrip("/")] = member
 
 
 def _entry(
@@ -293,12 +293,12 @@ def _symlink_entry(
         return _Entry(_SYMLINK, _object_id(b"blob", _encoded(member.link_target)))
     if member.link_target_unrecorded:
         return _no_target(member)
-    if data is not None and not member.is_reparse_point:
+    if data is not None:
         # A ZIP from a pipe says that a member is a symlink after its data, which is the
         # target. (A Windows link's data is a buffer with the target inside.)
         if not data.size:
             return _no_target(member)
-        if data.size <= MAX_LINK_TARGET_BYTES:
+        if not member.is_reparse_point and data.size <= MAX_LINK_TARGET_BYTES:
             return _Entry(_SYMLINK, data.blob)
     # Raised for a replaced copy too, as damage in a file's data is.
     raise _target_not_read(member)
@@ -329,11 +329,7 @@ def _hardlink_entry(
 ) -> _Entry | ArchiveyError:
     # Not link_target_member, which is the end of a chain of links: a hard link to a
     # symlink is a symlink. A hard link names the latest member before it.
-    name = member.link_target or ""
-    target = named.get(name.rstrip("/"))
-    # With a slash, it names a folder only.
-    if target is None or not (target.name == name or target.name == f"{name}/"):
-        target = None
+    target = named.get(member.link_target or "")
     if target is None or target.type is MemberType.ANTI:
         return LinkTargetNotFoundError(
             "Link target not found in archive",
