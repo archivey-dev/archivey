@@ -733,13 +733,17 @@ with every case's result under each policy.
   it) it is any byte after the first NUL, the NUL padding aside, a blank included,
   since a blank is a byte of a name. They are ignored, as GNU tar ignores them. Two
   times in the last 24 bytes of `prefix` are not a tail (`_STAR_TIMES`): star stores the
-  access and change times there, and so does node-tar, which packs npm's packages. A
-  size field of `000000 1000` is 0 to GNU tar and 512 to a reader that skips the blank,
-  which then reads the next header as data (tar-minefield F12, N14); in an extended
-  header that reader also reads other records or another long name. The walk checks
-  the member fields inline for every member and calls `_field_tails` only when that
-  check trips. A member field that an extended header overrode (a PAX `size`, an `L`,
-  `K` or PAX name) is not reported.
+  access and change times there, and so does node-tar, which packs npm's packages. Nor
+  is the end of `././@LongLink` behind a name of up to 11 bytes in a GNU header
+  (`_LONG_LINK_NAME`), at its own place in the field and with nothing after it: rattler,
+  which builds conda packages, fills the name field with that text and writes the real
+  name and a NUL over its start (`bin/yt\0ngLink`; conda-forge's memray, yt and upv,
+  2026-12-30). A size field of `000000 1000` is 0 to GNU tar and 512 to a reader that
+  skips the blank, which then reads the next header as data (tar-minefield F12, N14); in
+  an extended header that reader also reads other records or another long name. The walk
+  checks the member fields inline for every member and calls `_field_tails` only when
+  that check trips. A member field that an extended header overrode (a PAX `size`, an
+  `L`, `K` or PAX name) is not reported.
 - `size_on_no_data` (field `size`): a `5`, `1` or `2` header with a size of its own,
   when the block after it is a header, member or extended, which the walk reads next
   (no PAX `size`, and for a link, `link_data` is `None`). A reader that skips the size

@@ -147,6 +147,11 @@ _STAR_PREFIX_LENGTH = 131
 # tar library (node-tar, ``lib/header.js``) stores them there too, without star's mark.
 _STAR_TIMES = re.compile(rb"(?:[0-7]{11}[ \x00]|\x00{12}){2}")
 GNU_MAGIC = b"ustar  \x00"
+# The name of GNU's long-name headers. rattler, which builds conda packages, puts it in
+# every header's name field and writes the real name and a NUL over its start
+# (``prepare_header`` in rattler_package_streaming), so a name of up to 11 bytes leaves
+# the end of it behind the NUL.
+_LONG_LINK_NAME = b"././@LongLink"
 # The version bytes after POSIX_MAGIC that writers use: "00", and NULs, which some Java
 # archivers write. Any other is MAGIC_VERSION.
 _USTAR_VERSIONS = (b"00", b"\x00\x00")
@@ -1270,13 +1275,14 @@ def _field_tails(block: bytes, entry: TarEntry) -> list[tuple[Ambiguity, bytes]]
     is the only one that joins it) has a tail when it still holds a NUL once its
     trailing NULs go: a blank is a byte of a name, so a blank after the NUL counts.
     The access and change times star and npm store at the end of ``prefix`` are not a
-    tail (:func:`_prefix_has_tail`).
+    tail (:func:`_prefix_has_tail`), nor is what rattler leaves behind a short name
+    (:func:`_name_has_tail`).
     """
     found = []
     if _size_has_tail(block) and b"size" not in entry.pax:
         found.append((Ambiguity.FIELD_TAIL, b"size"))
     if entry.name_source is NameSource.HEADER:
-        if b"\x00" in block[0:100].rstrip(b"\x00"):
+        if _name_has_tail(block):
             found.append((Ambiguity.FIELD_TAIL, b"name"))
         if block[257:263] == POSIX_MAGIC and _prefix_has_tail(block):
             found.append((Ambiguity.FIELD_TAIL, b"prefix"))
@@ -1285,6 +1291,25 @@ def _field_tails(block: bytes, entry: TarEntry) -> list[tuple[Ambiguity, bytes]]
     ):
         found.append((Ambiguity.FIELD_TAIL, b"linkname"))
     return found
+
+
+def _name_has_tail(block: bytes) -> bool:
+    """Whether a header's name field has bytes after the NUL that ends the name.
+
+    The rest of ``././@LongLink`` at its own place in the field is no tail in a GNU
+    header: rattler leaves it (:data:`_LONG_LINK_NAME`), and every reader ends the name
+    at its NUL. The text is fixed, so an archive cannot say anything with it. Behind an
+    empty name it is a tail: rattler writes no empty name.
+    """
+    field = block[0:100].rstrip(b"\x00")
+    end = field.find(b"\x00")
+    if end < 0:
+        return False
+    return not (
+        end > 0
+        and block[257:265] == GNU_MAGIC
+        and field[end + 1 :] == _LONG_LINK_NAME[end + 1 :]
+    )
 
 
 def _prefix_has_tail(block: bytes) -> bool:
