@@ -82,6 +82,7 @@ from archivey.internal.backends.rar.headers import (
     _solid_damage_after,
     _span_in_file,
     comment_metadata_bytes,
+    restore_locale_mapped,
 )
 from archivey.internal.backends.rar.unar import walk_solid_start
 from archivey.internal.excluded_libraries import NO_EXCLUSIONS, LibrariesOff
@@ -385,7 +386,9 @@ def decode_rar3_cmt_text(raw: bytes, *, utf16: bool, encoding: str | None) -> st
     if not utf16:
         return _decode_comment_text(raw, encoding=encoding)
     even = raw[: len(raw) - len(raw) % 2]
-    return even.decode("utf-16le", "surrogatepass").split("\0", 1)[0]
+    return restore_locale_mapped(
+        even.decode("utf-16le", "surrogatepass").split("\0", 1)[0]
+    )
 
 
 def _decode_comment_text(raw: bytes, *, encoding: str | None) -> str:
@@ -1911,7 +1914,9 @@ def _decode_rar3_name(
             )
         else:
             unicode_name = decoded
-            filename = _fix_rar3_astral_truncation(decoded, orig_filename)
+            filename = restore_locale_mapped(
+                _fix_rar3_astral_truncation(decoded, orig_filename)
+            )
     else:
         orig_filename = name
         filename, fallback_encoding = _decode_rar3_8bit_name(

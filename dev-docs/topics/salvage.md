@@ -53,7 +53,8 @@ byte is tried until a header passes, unless the codec says where the next part b
 range is searched twice. A member that spans a hole reads up to it and raises.
 
 An archive that a format reads inside its own is salvaged too, unless it is read forward
-only. Then it records `SALVAGE_UNAVAILABLE` with `forward_only_reader`.
+only: the search goes back over bytes it has read. Then it records `SALVAGE_UNAVAILABLE`
+with `forward_only_reader`.
 
 ## 2. Decisions
 

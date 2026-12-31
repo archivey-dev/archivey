@@ -136,12 +136,15 @@ from archivey.internal.naming import (
     emit_member_name_normalized,
     normalize_member_name,
 )
-from archivey.internal.nesting import NestDraws
 from archivey.internal.open_site import OpenSite
 from archivey.internal.overrides import override
 from archivey.internal.password import _PasswordCandidates
 from archivey.internal.reader_state import OverlapTripwire, refuse_reentered_read
-from archivey.internal.salvage import ARCHIVE_LAYER, noting_search_limit
+from archivey.internal.salvage import (
+    ARCHIVE_LAYER,
+    emit_salvage_unavailable,
+    noting_search_limit,
+)
 from archivey.internal.salvage_segments import SalvageSegments, counts_exactly
 from archivey.internal.source import ArchiveSource
 from archivey.internal.streams.archive_stream import (
@@ -775,23 +778,20 @@ class _SalvageWalk:
     ``default_end`` is the end the walk would stop on without salvage, with the last
     member and the member count at that point: the pass ends in its error once the
     searches are done (Q3). ``found_at`` is where the chain of the entry about to be
-    listed starts, when a search found it. ``trusted`` is, for the member
-    just listed, its member header's offset, when a forward-only walk trusted its
-    size (``TarWalker.salvage_confirms``).
+    listed starts, when a search found it. Only a random-access walk salvages.
 
     A found chain is provisional until its member is confirmed: what it changes for
     the rest of the walk (``_WalkState``) is kept as it stood before the search
     found it, put back when the next search starts (:meth:`search_starts`), and
     dropped when the member is confirmed (:meth:`confirm`). Every way a found member
-    ends up unconfirmed (its chain makes no member, the block after its data does
-    not confirm it, or nothing confirms the size a forward-only walk trusted) leads
-    to a next search, so that one point puts the state back on every path. A gap
-    the first pass leaves is such a search, deferred: it keeps the state that
-    search starts from (:meth:`search_state`), and the second pass starts from it
+    ends up unconfirmed (its chain makes no member, or the block after its data does not
+    confirm it) leads to a next search, so that one point puts the state back on every
+    path. A gap the first pass leaves is such a search, deferred: it keeps the state
+    that search starts from (:meth:`search_state`), and the second pass starts from it
     (:meth:`enter_gap`).
 
-    The two-pass rule (design.md, "Notes from the TAR PR"): on a random-access walk (a
-    plain file or a codec stream) the first pass reads the layer forward once, and
+    The two-pass rule (design.md, "Notes from the TAR PR"): on a plain file or a
+    codec stream the first pass reads the layer forward once, and
     ``gaps`` holds, in order, the ranges of found members' data it read past without
     searching them, which the second pass searches. ``known`` is where the chain of each
     member the first pass listed past the default end starts, and every header its
@@ -807,7 +807,6 @@ class _SalvageWalk:
     default_count: int = 0
     found_at: int | None = None
     provisional: _WalkState | None = None
-    trusted: int | None = None
     limit_reached: bool = False
     gaps: list[_Gap] = field(default_factory=list)
     known: set[int] = field(default_factory=set)
@@ -852,7 +851,6 @@ class _SalvageWalk:
         before, self.provisional = self.provisional, None
         if before is not None:
             walker.restore_global_records(before.records)
-        self.trusted = None
         self.jumped = None
 
     def chain_found(self, walker: TarWalker) -> None:
@@ -877,12 +875,10 @@ class _SalvageWalk:
         ended with others."""
         walker.restore_global_records(state.records if records is None else records)
         self.provisional = None
-        self.trusted = None
 
     def confirm(self) -> None:
         """The found member is confirmed: what its chain changed stands."""
         self.provisional = None
-        self.trusted = None
 
     def begin(self, end: TarEnd, last: ArchiveMember | None, count: int) -> None:
         """Keep the default walk's end, the first time the walk ends on damage."""
@@ -1033,14 +1029,17 @@ class TarReader(BaseArchiveReader):
             self._handle_lock or OverlapTripwire()
         )
 
-        # The data offsets of the members a salvage search found and nothing
-        # confirms, on a forward-only walk: their data reads from the walk's window
-        # and does not move the walk (TarWalker.open_held_data).
-        self._held_spans: set[int] = set()
-        # The data offsets of found members whose size a forward-only walk trusted
-        # (``_SalvageWalk.trusted``): their data ends quietly where the stream ends
-        # (TarWalker.open_data, ``quiet_end``).
-        self._trusted_spans: set[int] = set()
+        if self._salvage_mode.enabled and streaming:
+            # The search goes back over bytes the walk has read, so a forward-only
+            # walk does not salvage: it reads as the default.
+            self._salvage_mode.enabled = False
+            if not self._salvage_mode.repeat:
+                emit_salvage_unavailable(
+                    self._diagnostics_collector,
+                    archive_name=archive_name,
+                    format_name=format.display_name,
+                    reason="forward_only_reader",
+                )
         # Salvage over a damaged compressed stream's segments (design §5 of
         # ``openspec/changes/archive/2026-12-23-salvage-stream-segments``): the segment
         # search and the streams it mounts (``internal.salvage_segments``), the decoded
@@ -1491,11 +1490,6 @@ class TarReader(BaseArchiveReader):
             try:
                 if isinstance(entry, TarEntry):
                     self._expect_member_at(entry.data_end)
-                    if salvage.trusted is not None:
-                        # The block after a trusted member's data made this entry, and
-                        # passed the checks a confirmation makes
-                        # (TarWalker.salvage_confirms): the member is confirmed.
-                        salvage.confirm()
                     search_from = None
                     if salvage.default_end is not None:
                         # Past the default walk's end every member is an added one.
@@ -1533,17 +1527,6 @@ class TarReader(BaseArchiveReader):
                     self._refresh_member_levels()
                     continue
                 start = self._salvage_start(walker, entry, salvage)
-                trusted = salvage.trusted
-                if (
-                    trusted is not None
-                    and not salvage.limit_reached
-                    and (start is not None or entry.kind is not TarEndKind.ZERO_BLOCK)
-                ):
-                    # Nothing confirms the size a forward-only walk trusted (the block
-                    # at its claimed end, or the stream's end before that): search back
-                    # inside the member's data, as far as the walk's window still keeps
-                    # it (design.md, "Notes from the TAR PR").
-                    start = walker.search_floor(trusted + BLOCKSIZE)
                 if start is None:
                     break
                 salvage.begin(entry, last_member, index)
@@ -1672,7 +1655,6 @@ class TarReader(BaseArchiveReader):
             return None
         try:
             with self._translated_errors(), self._walk_guard():
-                walker.resume_after_zero_end()
                 clean = walker.zeros_to_end(end.offset + BLOCKSIZE)
         except CorruptionError as exc:
             if from_source_callback(exc):
@@ -1976,15 +1958,10 @@ class TarReader(BaseArchiveReader):
         Such a block confirms a member whose data ends there, whether or not its chain
         makes a member, and the second pass answers from these past its gap. Only the
         first pass of a walk that has left a gap keeps them: the second pass asks only
-        about positions past a gap's end, and a forward-only walk never asks. Each one
-        is charged to ``max_metadata_bytes`` (``_FOUND_OFFSET_BYTES``), so a flood of
-        headers that make no member cannot grow memory the listing limits do not see."""
-        if (
-            self._streaming
-            or not salvage.gaps
-            or salvage.gap is not None
-            or found in salvage.known
-        ):
+        about positions past a gap's end. Each one is charged to ``max_metadata_bytes``
+        (``_FOUND_OFFSET_BYTES``), so a flood of headers that make no member cannot grow
+        memory the listing limits do not see."""
+        if not salvage.gaps or salvage.gap is not None or found in salvage.known:
             return
         self._listing_tracker.charge_walk(
             _FOUND_OFFSET_BYTES, "offsets of headers the salvage search found"
@@ -2004,20 +1981,18 @@ class TarReader(BaseArchiveReader):
         found, the next search starts at the block after its header when nothing
         confirms it (design decision 6); ``None`` lets the normal walk go on. A
         member the normal walk reached is followed by the walk when the block at its
-        claimed end confirms it, or when a forward-only walk cannot see that far
-        (its size is then trusted). Otherwise it is searched inside, as a found
-        member that nothing confirms: its size points past the archive's end, or
-        the block at its claimed end is not a header.
+        claimed end confirms it. Otherwise it is searched inside, as a found member
+        that nothing confirms: its size points past the archive's end, or the block
+        at its claimed end is not a header.
 
-        On a random-access walk (the two-pass rule, design.md "Notes from the TAR
-        PR"), the first pass looks at the block after a found member's data by
-        moving forward to it, whatever its size (a codec decodes, a plain file
-        seeks to the hold before it). When that block does not confirm it, the
-        search goes on from the first byte the walk's window still keeps, at most
-        4 MiB before the block, and the data before that is a gap for the second
-        pass. The second pass does not decode past the gap it searches to look: a
-        member whose data ends past the gap is confirmed when the first pass listed
-        a member there or found the clean end there.
+        By the two-pass rule (design.md, "Notes from the TAR PR"), the first pass looks
+        at the block after a found member's data by moving forward to it, whatever its
+        size (a codec decodes, a plain file seeks to the hold before it). When that
+        block does not confirm it, the search goes on from the first byte the walk's
+        window still keeps, at most 4 MiB before the block, and the data before that is
+        a gap for the second pass. The second pass does not decode past the gap it
+        searches to look: a member whose data ends past the gap is confirmed when the
+        first pass listed a member there or found the clean end there.
         """
         searched = salvage.found_at is not None
         found = salvage.found_at if searched else entry.header_offset
@@ -2041,7 +2016,7 @@ class TarReader(BaseArchiveReader):
         # The second pass, past its gap and the hold: what the first pass listed
         # there answers. A member the walk reached that it does not confirm is
         # searched inside, since the walk cannot go on past the gap.
-        known = looked is None and not self._streaming
+        known = looked is None
         if known:
             pos = walker.position
             span = salvage.clean_span
@@ -2057,12 +2032,6 @@ class TarReader(BaseArchiveReader):
                 # ends before it, in the limit's error.
                 assert salvage.refused is not None
                 raise salvage.refused
-        # ``None``: a forward-only walk cannot see the block after the data within
-        # the span it holds. The member's size is then trusted: the walk reads
-        # on through its data. When the block there does not confirm the member, or
-        # the stream ends first, the search goes back through the bytes the window
-        # still holds. This fallback stays for forward-only walks.
-        trusted = looked is None
         confirmed = bool(looked)
         provisional = salvage.provisional
         # Whether a g header in the found chain changed the global records.
@@ -2074,16 +2043,8 @@ class TarReader(BaseArchiveReader):
         if confirmed and searched:
             salvage.confirm()
         # Otherwise the chain stays provisional: an unconfirmed member's next search
-        # puts back what it changed, and a trusted member's waits for the block
-        # after its data.
-        if trusted:
-            # The member header, not the chain's start: a search back starts after
-            # it, so the chain before it is not found again.
-            salvage.trusted = entry.header.offset
-            if self._streaming:
-                self._trusted_spans.add(entry.data_offset)
-        if searched and looked is False and self._streaming:
-            self._held_spans.add(entry.data_offset)
+        # puts back what it changed.
+        #
         # A member the walk reached whose size points past the archive's end, or
         # whose claimed end holds a block that is not a header: the walk cannot go
         # on from there, so the search goes inside its data, as for a found member
@@ -2091,10 +2052,9 @@ class TarReader(BaseArchiveReader):
         # listed, not lost behind it.
         reached = not searched and not confirmed
         beyond = reached and (known or walker.points_past_end())
-        past = beyond or (reached and looked is not None)
         search_from: int | None = None
         unread = 0
-        if (searched or past) and not confirmed and not trusted:
+        if not confirmed:
             # After the member's own header: its data is searched, and the chain
             # before it is not found again.
             after_header = entry.header.offset + BLOCKSIZE
@@ -2129,7 +2089,7 @@ class TarReader(BaseArchiveReader):
                     "goes on inside its data"
                 )
             )
-        elif past:
+        elif reached:
             how = (
                 "the walk reached it from a member the search found, and its size "
                 + (
@@ -2138,17 +2098,6 @@ class TarReader(BaseArchiveReader):
                     else "ends where no header passes the same checks"
                 )
                 + ", so the search goes on inside its data"
-            )
-        elif trusted:
-            how = (
-                ""
-                if searched
-                else "the walk reached it from a member the search found; "
-            ) + (
-                "its data runs past the bytes a forward-only read holds, so its size "
-                "is trusted and the walk reads on through it; if the header after "
-                "its data does not pass the same checks, the search goes back "
-                "inside the last of its data"
             )
         elif not searched:
             how = (
@@ -2184,10 +2133,7 @@ class TarReader(BaseArchiveReader):
             )
         if searched and not confirmed and global_in_chain:
             how += (
-                "; a global PAX header in its chain applies to later members only "
-                "if the header after its data passes the same checks"
-                if trusted
-                else "; a global PAX header in its chain applies to it alone, "
+                "; a global PAX header in its chain applies to it alone, "
                 "because nothing confirms it"
             )
         return _Found(
@@ -2695,7 +2641,7 @@ class TarReader(BaseArchiveReader):
             self._member_body(member, in_walk=True),
             member.name,
             size=member.size,
-            draw_budget=self._member_draws(member),
+            draw_budget=not self._compressed,
         )
 
     def _verify_tar_eof(
@@ -3664,7 +3610,7 @@ class TarReader(BaseArchiveReader):
             self._member_body(member, in_walk=False),
             member.name,
             size=member.size,
-            draw_budget=self._member_draws(member),
+            draw_budget=not self._compressed,
         )
 
     @override
@@ -3724,6 +3670,10 @@ class TarReader(BaseArchiveReader):
             or span.data_offset + size > self._plain_source_size
         ):
             return None
+        if size == 0:
+            # The ordinary read does not touch the source for it either, so it works
+            # when the source no longer reads.
+            return b""
         if self._walk_done:
             with self._io_guard():
                 self._stream.seek(span.data_offset)
@@ -3822,12 +3772,8 @@ class TarReader(BaseArchiveReader):
             if sparse_error is not None:
                 raise sparse_error
         stream: BinaryIO
-        if self._streaming and span.data_offset in self._held_spans:
-            stream = self._walker.open_held_data(span, self._held_drawer())
-        elif self._streaming:
-            stream = self._walker.open_data(
-                span, quiet_end=span.data_offset in self._trusted_spans
-            )
+        if self._streaming:
+            stream = self._walker.open_data(span)
         elif in_walk:
             with self._walk_lock:
                 stream = self._walk_data(span)
@@ -3847,38 +3793,6 @@ class TarReader(BaseArchiveReader):
         # current stream on another thread (``ArchiveStreamImpl._move_on``), so
         # nothing else reads the handle during a member read.
         return stream
-
-    def _member_draws(self, member: ArchiveMember) -> bool:
-        """Whether ``member``'s data stream draws what it delivers from the budget.
-
-        Not on a compressed tar, whose codec stream draws every byte it decodes, and
-        not for the data of a member a salvage search found and nothing confirms on
-        a forward-only walk, which draws each byte of the stream once itself
-        (:meth:`_held_drawer`)."""
-        if self._compressed:
-            return False
-        span = member._raw
-        return not (
-            self._streaming
-            and isinstance(span, TarSpan)
-            and span.data_offset in self._held_spans
-        )
-
-    def _held_drawer(self) -> Callable[[int], object] | None:
-        """What draws the bytes of a held member's data (``open_held_data``), as
-        ``_track_decompressed`` would draw them, but each byte of the stream once:
-        overlapping found members share their bytes. ``None`` on a compressed tar,
-        whose codec stream drew them as it decoded them."""
-        if self._compressed:
-            return None
-        count = self._listing_decode
-        stage = count is not None and count.room() is not None
-        budget = self._stage_draws if stage else self._nest
-        if budget is None or (
-            isinstance(budget, NestDraws) and budget.max_decoded_bytes is None
-        ):
-            return None
-        return budget._draw_bytes
 
     def _hole_drawer(self) -> Callable[[int], int] | None:
         """Draws a sparse member's holes from the budget when its stored bytes are

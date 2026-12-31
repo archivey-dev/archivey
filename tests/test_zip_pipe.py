@@ -16,7 +16,8 @@ import zipfile
 import zlib
 from collections.abc import Callable
 from pathlib import Path
-from typing import Any
+from types import SimpleNamespace
+from typing import Any, cast
 
 import pytest
 
@@ -37,7 +38,7 @@ from archivey import (
 from archivey.config import DecoderLimits, FormatPolicy, ListingLimits
 from archivey.cost import StreamCapability
 from archivey.exceptions import StreamNotSeekableError
-from archivey.internal.backends.zip.pipe_reader import _FROM_INDEX
+from archivey.internal.backends.zip.pipe_reader import _FROM_INDEX, _LateCheck
 from archivey.internal.bomb_tracker import AlwaysStopResourceLimitError
 from archivey.types import CompressionAlgorithm, Verification
 from tests.conftest import requires
@@ -908,6 +909,96 @@ def test_a_local_name_a_unicode_path_field_replaces_is_counted() -> None:
     assert names == ["0", "1", "2", "3"]
 
 
+def _index_extra(data: bytes, field: bytes) -> bytes:
+    """``data`` with ``field`` added to the extra fields of its first index entry."""
+    at = _index_at(data)
+    name_len, extra_len = struct.unpack_from("<HH", data, at + 28)
+    end = data.rindex(b"PK\x05\x06")
+    changed = bytearray(data)
+    struct.pack_into("<H", changed, at + 30, extra_len + len(field))
+    (size,) = struct.unpack_from("<I", data, end + 12)
+    struct.pack_into("<I", changed, end + 12, size + len(field))
+    put = at + 46 + name_len + extra_len
+    return bytes(changed[:put]) + field + bytes(changed[put:])
+
+
+@pytest.mark.parametrize(
+    "build",
+    [
+        pytest.param(_zip, id="member-comments"),
+        pytest.param(
+            lambda: _index_extra(
+                _zip(), struct.pack("<HH", 0x9999, 3000) + b"e" * 3000
+            ),
+            id="extra-field",
+        ),
+        pytest.param(lambda: _zip(comment=b"c" * 3000), id="archive-comment"),
+    ],
+)
+def test_the_text_of_the_index_counts_as_from_a_file(
+    build: Callable[[], bytes],
+) -> None:
+    """``max_metadata_bytes`` refuses the same archives from a pipe and from a file, to
+    the byte."""
+    data = build()
+
+    def refused(pipe: bool, most: int) -> bool:
+        config = ArchiveyConfig(
+            listing_limits=ListingLimits(max_metadata_bytes=most),
+            read_link_targets=False,  # a pipe keeps none, so it counts none
+        )
+        source = NonSeekableBytesIO(data) if pipe else io.BytesIO(data)
+        opener = archivey.open_pipe if pipe else archivey.open_archive
+        with opener(source, config=config) as archive:
+            try:
+                assert archive.members_report().error is None
+            except ResourceLimitError:
+                return True
+            return False
+
+    low, high = 0, 100_000
+    while high - low > 1:
+        middle = (low + high) // 2
+        low, high = (middle, high) if refused(False, middle) else (low, middle)
+    assert refused(True, low)
+    assert not refused(True, high)
+
+
+def test_a_refused_index_leaves_its_fields_unknown() -> None:
+    # The first member's index entry fits, with a field that its local header does not
+    # have, and a later one's does not.
+    data = _index_extra(_zip(), struct.pack("<HH", 0x9999, 4) + b"eeee")
+    config = ArchiveyConfig(listing_limits=ListingLimits(max_metadata_bytes=145))
+    members, before = [], []
+    with (
+        _open_pipe(data, config=config) as archive,
+        pytest.raises(ResourceLimitError, match="max_metadata_bytes=145"),
+    ):
+        for member, _ in archive.stream_members():
+            members.append(member)
+            before.append((dict(member.extra), member.modified))
+    assert len(members) == 5
+    assert [(member.extra, member.modified) for member in members] == before
+    for member in members:
+        with pytest.raises(ArchiveyUsageError):
+            member.comment  # noqa: B018
+
+
+def test_the_bytes_held_after_the_members_have_a_bound_without_max_members() -> None:
+    config = ArchiveyConfig(
+        listing_limits=ListingLimits(max_members=None, max_metadata_bytes=10_000)
+    )
+    with (
+        _open_pipe(_zip() + bytes(2_000_000), config=config) as archive,
+        pytest.raises(
+            ResourceLimitError,
+            match="follow the ZIP's last member.*for the 5 members that were read, "
+            r"within ListingLimits\.max_metadata_bytes=10000 takes",
+        ),
+    ):
+        _read(archive)
+
+
 def test_bytes_after_the_members_are_held_up_to_the_listing_limits() -> None:
     config = ArchiveyConfig(
         listing_limits=ListingLimits(max_members=10, max_metadata_bytes=10_000)
@@ -1109,3 +1200,82 @@ def test_the_check_after_the_data_uses_the_descriptor() -> None:
                 assert stream is not None
                 while stream.read(1000):
                     pass
+
+
+@pytest.mark.parametrize("chunk", [-1, 1000])
+def test_a_late_member_that_ends_early_is_truncated_as_from_a_file(chunk: int) -> None:
+    """Its data decodes to fewer bytes than the descriptor and the index say."""
+    data = _late_zip(_TEXT, zipfile.ZIP_DEFLATED)
+    size = struct.pack("<I", len(_TEXT))
+    assert data.count(size) == 2
+    data = data.replace(size, struct.pack("<I", len(_TEXT) + 100))
+
+    def outcome(archive: archivey.ArchiveReader) -> list[tuple[str, str]]:
+        seen = []
+        for member, stream in archive.stream_members():
+            assert stream is not None
+            try:
+                while stream.read(chunk) and chunk > 0:
+                    pass
+                seen.append((member.name, "read"))
+            except ArchiveyError as exc:
+                # The error stays: the stream does not end after it as if whole.
+                with pytest.raises(type(exc)):
+                    stream.read(1)
+                seen.append((member.name, f"{type(exc).__name__}: {exc.message}"))
+        return seen
+
+    with archivey.open_archive(io.BytesIO(data)) as archive:
+        from_file = outcome(archive)
+    with _open_pipe(data) as archive:
+        from_pipe = outcome(archive)
+    assert from_file[0][1].startswith("TruncatedError")
+    assert from_pipe == from_file
+
+
+def test_a_stored_size_the_data_does_not_have_ends_the_pass() -> None:
+    """The descriptor and the index give the same wrong stored size. The CRC-32 finds the
+    end of the data, and a file read takes the stated number of bytes, and fails."""
+    data = bytearray(_late_zip(_TEXT, zipfile.ZIP_STORED))
+    wrong = struct.pack("<I", len(_TEXT) + 5)
+    at = data.index(b"PK\x07\x08")
+    data[at + 8 : at + 12] = wrong
+    index = _index_at(bytes(data))
+    data[index + 20 : index + 24] = wrong
+    with (
+        archivey.open_archive(io.BytesIO(data)) as archive,
+        pytest.raises(CorruptionError),
+    ):
+        archive.read("big")
+    with (
+        _open_pipe(bytes(data)) as archive,
+        pytest.raises(CorruptionError, match="another compressed size than"),
+    ):
+        _read(archive)
+
+
+@pytest.mark.parametrize(
+    ("low_only", "error"), [(False, TruncatedError), (True, CorruptionError)]
+)
+def test_a_late_member_past_4_gib_that_ends_early(
+    low_only: bool, error: type[ArchiveyError]
+) -> None:
+    """Truncated against a descriptor with the full size. One with 4 bytes holds the
+    size modulo 2**32, which says nothing of data past 4 GiB."""
+
+    class Data:
+        low_size_only = low_only
+        unproven = True
+        decoder: Any = None
+
+        def finish(self) -> Any:
+            size = 2 * _4_GIB
+            return SimpleNamespace(crc=1, file_size=6 if low_only else size)
+
+        def stopped_by(self, exc: BaseException) -> None:
+            assert isinstance(exc, ArchiveyError)  # no interrupt
+
+    check = _LateCheck(io.BytesIO(b"hello"), cast("Any", Data()))
+    check.size = _4_GIB  # as if that much was read already
+    with pytest.raises(error):
+        check.read()

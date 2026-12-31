@@ -10,18 +10,28 @@ it the shared way (``%FF`` under ``STRICT``/``STANDARD``, the raw byte under
 ``unrar`` 7.00 reads a RAR5 name only up to its first invalid byte, so both of those
 names are ``a`` to it. A read through ``unrar`` must still return each member's own
 bytes; each reads through a synthetic archive, under a placeholder name.
+
+``rar`` run under the C locale (a cron job, a container) decodes no byte above 0x7F and
+stores each as a private-use character behind a U+FFFE mark. The ``c_locale_names``
+fixtures hold such names, and both ``unrar`` and archivey put the bytes back.
 """
 
 from __future__ import annotations
 
 import os
 import sys
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
 
-from archivey import ArchiveyConfig, ExtractionPolicy, open_archive
+from archivey import ArchiveyConfig, ExtractionPolicy, MemberType, open_archive
 from archivey.config import RarOptions
+from archivey.internal.backends.rar.headers import (
+    locale_mapped_escapes,
+    restore_locale_mapped,
+)
+from archivey.internal.backends.rar.parser import parse_rar_archive
 from tests.conftest import requires_binary
 from tests.test_audit_rar_iso_dir import (
     _fixture,
@@ -143,3 +153,96 @@ def test_rar3_undefined_bytes_extract_escaped(tmp_path: Path) -> None:
         archive.extract_all(dest, policy=ExtractionPolicy.STANDARD)
     assert (dest / "b%81.txt").read_bytes() == expected[0]
     assert (dest / "b%8D.txt").read_bytes() == expected[1]
+
+
+_LONG_NAME = "\u00fcn\u00efc\u00f6d\u00e9 \u65e5\u672c.txt"
+_C_LOCALE_FIXTURES = ["c_locale_names__.rar", "c_locale_names__rar4.rar"]
+
+
+@pytest.mark.parametrize("fixture", _C_LOCALE_FIXTURES)
+def test_names_stored_under_the_c_locale_are_restored(fixture: str) -> None:
+    with open_archive(_fixture(fixture)) as archive:
+        members = {m.name: m for m in archive.members()}
+        report = archive.diagnostics
+    assert set(members) == {
+        "d\u00efr/",
+        "d\u00efr/l\u00efnk",
+        "d\u00efr/h\u00e4rd.txt",
+        f"d\u00efr/{_LONG_NAME}",
+        "latin_\udce9.txt",
+    }
+    assert members["d\u00efr/l\u00efnk"].link_target == _LONG_NAME
+    # One byte is not UTF-8: it is an escape, as in any name, and nothing is reported,
+    # because RAR itself writes names this way.
+    escaped = members.pop("latin_\udce9.txt")
+    assert escaped.name_encoding == "surrogateescape"
+    assert all(m.name_encoding is None for m in members.values())
+    assert report.counts == {}
+
+
+def test_a_hard_link_stored_under_the_c_locale_finds_its_target() -> None:
+    with open_archive(_fixture("c_locale_names__.rar")) as archive:
+        (link,) = [m for m in archive.members() if m.type is MemberType.HARDLINK]
+        assert link.link_target in ("d\u00efr/h\u00e4rd.txt", f"d\u00efr/{_LONG_NAME}")
+        assert archive.read(link) == b"hello\n"
+
+
+def test_a_rar5_comment_stored_under_the_c_locale_is_restored() -> None:
+    with open_archive(_fixture("c_locale_names__.rar")) as archive:
+        assert archive.info.comment == "caf\u00e9 \u65e5\u672c"
+
+
+@pytest.mark.parametrize("fixture", _C_LOCALE_FIXTURES)
+def test_names_stored_under_the_c_locale_extract_by_their_own_name(
+    tmp_path: Path, fixture: str
+) -> None:
+    with open_archive(_fixture(fixture)) as archive:
+        archive.extract_all(
+            tmp_path,
+            # Not the symlink (Windows may refuse one) or the name that is not UTF-8
+            # (STRICT refuses it).
+            members=lambda m: m.type is not MemberType.SYMLINK and m.name.isprintable(),
+        )
+    assert (tmp_path / "d\u00efr" / _LONG_NAME).read_bytes() == b"hello\n"
+
+
+@pytest.mark.parametrize(
+    ("stored", "shown"),
+    [
+        # Without the mark, a private-use character is itself: unrar maps nothing.
+        ("a\ue0c3\ue0a9.txt", "a\ue0c3\ue0a9.txt"),
+        # U+E000 to U+E07F never go back to ASCII, so no "/" or control is hidden.
+        ("a\ufffe\ue0c3\ue0a9\ue02f\ue000b", "a\u00e9\ue02f\ue000b"),
+        # The mark stands once, before the first mapped byte; later runs need none.
+        ("\ufffe\ue0c3\ue0a9x\ue0c3\ue0a9", "\u00e9x\u00e9"),
+        # An overlong "/" is not UTF-8, so it stays two escapes.
+        ("a\ufffe\ue0c0\ue0afb", "a\udcc0\udcafb"),
+    ],
+)
+def test_only_marked_high_bytes_are_restored(
+    tmp_path: Path, stored: str, shown: str
+) -> None:
+    blocks = _rar5_parse(_fixture("hostile_argv__.rar").read_bytes())
+    _rar5_file_blocks(blocks)[0]["name"] = stored.encode()
+    path = tmp_path / "mapped.rar"
+    path.write_bytes(_rar5_build(blocks))
+    with open_archive(path) as archive:
+        first = archive.members()[0]
+    assert (first.name, first.raw_name) == (shown, stored.encode())
+
+
+@pytest.mark.parametrize(
+    ("stored", "escaped"),
+    [
+        # The surrogate is a UTF-16 unit of the name, as WinRAR stores for an NTFS name.
+        ("\ufffe\ue0c3\ue0a9\udce9", False),
+        ("\ufffe\ue0e9", True),
+        ("\ufffe\ue0e9x\udce9", True),
+    ],
+)
+def test_only_a_restored_byte_counts_as_an_escape(stored: str, escaped: bool) -> None:
+    with _fixture("c_locale_names__rar4.rar").open("rb") as f:
+        info = parse_rar_archive(f).members[0]
+    name = restore_locale_mapped(stored)
+    info = replace(info, rar3_unicode_name=stored, filename=name)
+    assert locale_mapped_escapes(info) is escaped
