@@ -851,9 +851,10 @@ class _MemberState:
     # ``_make_room`` reads it to make the parent again after ``_prepare_destination``
     # removed one.
     entry_removed: bool = False
-    # Whether the entry the overwrite policy gave up for this member is a symlink or a
-    # directory, so that its going changes what paths resolve to (``_old_entry_gone``).
-    old_entry_moves_links: bool = False
+    # Whether ``_prepare_destination`` gave up a symlink for this member, whose going
+    # changes what paths resolve to (``_old_entry_gone``). A directory is not recorded:
+    # it is removed at once, with nothing resolved after ``_note_link_change``.
+    old_entry_is_link: bool = False
     # Intra-member progress emit while copying a FILE (None when on_progress is unset
     # or the member has no streamed body).
     emit_progress: Callable[[], None] | None = None
@@ -4056,10 +4057,12 @@ class ExtractionCoordinator:
         it was.
 
         The entry stops being offered as a hardlink source, and a held link's
-        placeholder there stops being live (``HardlinkSources.forget``). The member's
-        ``old_entry`` says what happened, for ``_write_member`` to revise the earlier
-        member's result and claim if the write then fails. A copy this run parked
-        (``_park_earlier_copies``) does not count: its result is already
+        placeholder there stops being live (``HardlinkSources.forget``). When it was a
+        symlink, the run's resolved folders are forgotten: ``_prepare_destination``
+        forgot them already, but a path resolved since still went through it. The
+        member's ``old_entry`` says what happened, for ``_write_member`` to revise the
+        earlier member's result and claim if the write then fails. A copy this run
+        parked (``_park_earlier_copies``) does not count: its result is already
         ``SUPERSEDED``, and its claim released. Nor does a landing on a name that was
         free."""
         current = self._current
@@ -4070,9 +4073,7 @@ class ExtractionCoordinator:
         if how is _OldEntry.REMOVED:
             current.entry_removed = True
             self._state.paths.spellings.entry_gone(path)
-        if current.old_entry_moves_links:
-            # ``_prepare_destination`` forgot them already, but a path resolved since
-            # still went through the entry.
+        if current.old_entry_is_link:
             self._state.paths.resolutions_changed()
         self._state.sources.forget(path)
         owner = current.owner
@@ -4543,7 +4544,7 @@ class ExtractionCoordinator:
                 return True
         # Reached by a parked copy of this name (never a directory), and by REPLACE
         # over an existing file or symlink.
-        self._current.old_entry_moves_links = moves_links
+        self._current.old_entry_is_link = stat.S_ISLNK(existing)
         if moves_links:
             self._note_link_change(dest_path)
         if (
