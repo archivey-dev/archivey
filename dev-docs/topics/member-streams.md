@@ -222,7 +222,10 @@ of a pass too. If it cannot, the read raises `ArchiveyUsageError` when the strea
 stands elsewhere, and a layer that a forward-only walk reads through refuses for itself
 once an interrupt stopped a read of it (`SolidBlockReader`, the TAR walk, and
 `ForwardSource` under a ZIP from a pipe, whose next member would otherwise be looked for
-at the wrong offset). A read with no interrupt before it pays for one test of a flag.
+at the wrong offset). That seek goes back, or nowhere, so it skips no byte that a check
+needs: a stream read from its start keeps its run, and `verified` at the end is what it
+would be without the interrupt. A read with no interrupt before it pays for one test of
+a flag.
 
 The verifier's own checks hold through an interrupt too. A flag that says a check
 ran stands only once that check's verdict was returned, or raised and kept: an

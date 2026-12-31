@@ -83,6 +83,7 @@ from archivey.internal.streams.streamtools import (
     kept,
     slice as slice_stream,
 )
+from archivey.types import Verification
 from tests.conftest import requires, requires_binary, requires_for
 from tests.sevenzip_salvage_util import write_7z
 from tests.streams_util import (
@@ -1710,6 +1711,61 @@ def test_an_interrupted_read_of_a_seekable_stream_costs_no_bytes(
     assert not wrong, wrong
     assert rounds > 30
     assert refused < rounds / 10, (refused, rounds)
+
+
+def _broken_end(packed: bytes, at: int) -> bytes:
+    broken = bytearray(packed)
+    broken[at] ^= 1
+    return bytes(broken)
+
+
+@pytest.mark.parametrize("inside", [False, True], ids=["on entry", "bytes taken"])
+@pytest.mark.parametrize("as_archive", [False, True], ids=["stream", "archive"])
+@pytest.mark.parametrize(
+    ("pack", "checksum_at"),
+    [(gzip.compress, -8), (bz2.compress, -3), (lzma.compress, -60)],
+    ids=["gz", "bz2", "xz"],
+)
+def test_an_interrupted_read_leaves_the_end_checks_in_force(
+    pack: Callable[[bytes], bytes], checksum_at: int, as_archive: bool, inside: bool
+) -> None:
+    """The seek back after an interrupt skips nothing, so a read to the end proves as
+    much as with no interrupt, and still finds a damaged checksum."""
+    data = b"".join(
+        random.Random(n).randbytes(40).hex().encode() for n in range(20_000)
+    )
+    good = pack(data)
+
+    def read(raw: bytes) -> tuple[bytes, Any]:
+        with contextlib.ExitStack() as opened:
+            source = io.BytesIO(raw)
+            if as_archive:
+                reader = opened.enter_context(
+                    open_archive(source, seekable_members=True, config=_NO_ACCELERATOR)
+                )
+                stream = opened.enter_context(reader.open(reader.members()[0]))
+            else:
+                stream = opened.enter_context(
+                    open_stream(source, seekable=True, config=_NO_ACCELERATOR)
+                )
+            out = stream.read(1_200_000)
+            inner = cast("Any", stream)._inner
+            take = inner.read
+
+            def interrupted(n: int = -1) -> bytes:
+                if inside:
+                    take(200_000)
+                raise _Interrupt
+
+            inner.read = interrupted
+            with pytest.raises(_Interrupt):
+                stream.read(1_000)
+            del inner.read
+            return out + stream.read(), stream.verified
+
+    assert read(good) == (data, Verification.CHECKSUM)
+    with pytest.raises(CorruptionError):
+        read(_broken_end(good, checksum_at))
 
 
 class _Unseekable(io.RawIOBase):

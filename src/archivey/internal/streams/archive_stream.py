@@ -1262,8 +1262,9 @@ class ArchiveStreamImpl(ArchiveStream):
                         data.seek(at)
             except Exception as e:  # noqa: BLE001 - re-raised via the translator
                 self._fail_unless_closed(e)
-            finally:
-                self._level.note_seek(at)
+            # Not ``StreamLevel.note_seek``: the layers below only went forward from
+            # here, so this skips no byte that a check needs, and a run from the start
+            # goes on.
         self._unsettled = False
 
     def _read(self, n: int | None) -> bytes:
