@@ -1632,14 +1632,15 @@ Use it when two packages read the same format and you want the one that isn't th
 read a format of archivey's own with a package:
 
 ```python
+DWARFS = ContainerFormat("dwarfs")
 config = ArchiveyConfig(
-    formats=FormatPolicy(replace={"dwarfs": "archivey-extra-formats-experimental"})
+    formats=FormatPolicy(replace={DWARFS: "archivey-extra-formats-experimental"})
 )
 ```
 
 On the command line it's `--reader dwarfs=archivey-extra-formats-experimental`.
 
-Any archive format can be a key, TAR included, but not a type of compressed file such as `gz`. The
+A key is a `ContainerFormat`, not a plain string. Any archive format can be one, TAR included. The
 package has to read the format in one pass exactly when the default reader does: an indexed reader
 for TAR, or a one-pass reader for ZIP, is left out, and `list_providers()` says so. The file is
 still found by the default reader's signatures and probe. So if you also set `providers=`, list both

@@ -17,7 +17,7 @@ line. How to write the entry: see
 
 - Two installed packages can read the same format. A package whose manifest says
   `experimental = true` never becomes the default over another one, and a call chooses
-  it with `FormatPolicy(replace={"dwarfs": "package-name"})` or
+  it with `FormatPolicy(replace={ContainerFormat("dwarfs"): "package-name"})` or
   `--reader dwarfs=package-name`. A package can also read archivey's own archive formats
   this way. The plugin interface version is 1.3.
 

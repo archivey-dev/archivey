@@ -274,11 +274,13 @@ def _coerce_replacements(values: object) -> _Replacements:
         # imports the config, which builds a default policy as it loads.
         from archivey.internal.format_adapter import check_replacement
 
-        param = "a key of replace="
-        for key, plugin in values.items():
-            container = coerce_name(key, ContainerFormat, call=_CALL, param=param)
-            if container in found:
-                raise _UsageValueError(f"{_CALL} got {container!r} twice in replace=.")
+        for container, plugin in values.items():
+            # Typed names only, as in ``only=`` and ``exclude=``.
+            if not isinstance(container, ContainerFormat):
+                raise _UsageTypeError(
+                    f"{_CALL} takes ContainerFormat members as the keys of replace=, "
+                    f"got {container!r} ({type(container).__name__})."
+                )
             if isinstance(plugin, str):
                 plugin = provider_name(plugin, call=_CALL, param="replace=")
             check_replacement(container, plugin)
@@ -425,18 +427,19 @@ class FormatPolicy:
 
     Experimental, with ``archivey.formats``: any release may change it.
 
-    A value is the name of an installed package, or a handler class. A key is a
-    ``ContainerFormat`` or its name as a string.
+    A key is a ``ContainerFormat``, not a plain string. A value is the name of an
+    installed package, or a handler class.
 
     **A package** is named as in :attr:`providers`, and reads any container its manifest
     has, archivey's own (TAR included) or another package's::
 
-        FormatPolicy(replace={"dwarfs": "archivey-extra-formats-experimental"})
+        DWARFS = ContainerFormat("dwarfs")
+        FormatPolicy(replace={DWARFS: "archivey-extra-formats-experimental"})
 
     ``"archivey"`` is archivey's own reader. The package that reads the format anyway
     may be named, and changes nothing. A package that is not installed, or that does not
     have the format, raises :class:`~archivey.PackageNotInstalledError` when a file of
-    the format is opened. A compressed file type, such as ``"gz"``, cannot be a key.
+    the format is opened. A ``StreamFormat`` cannot be a key.
 
     **A handler class** replaces a built-in reader. A key is then
     ``ContainerFormat.ZIP``, ``SEVEN_Z``, ``RAR``, ``ISO``, ``SQUASHFS``, ``CAB``,
@@ -519,7 +522,6 @@ class FormatPolicy:
         exclude: Iterable[ContainerFormat | StreamFormat | CompressionAlgorithm] = (),
         providers: Iterable[str] | None = None,
         replace: Mapping[ContainerFormat, type[IndexedFormatHandler] | str]
-        | Mapping[str, type[IndexedFormatHandler] | str]
         | None = None,
         exclude_libraries: Iterable[OptionalLibrary | str] = (),
         only_libraries: Iterable[OptionalLibrary | str] | None = None,

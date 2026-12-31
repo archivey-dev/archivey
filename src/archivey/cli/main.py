@@ -1100,7 +1100,7 @@ def _readers(args: argparse.Namespace) -> list[tuple[str, str]]:
     return [*(args.readers_before or ()), *(after or ())]
 
 
-def _check_reader(name: str, package: str) -> None:
+def _check_reader(name: str, container: ContainerFormat, package: str) -> None:
     """Refuse, in the command line's words, what the library would explain with names
     that a Python program uses."""
     try:
@@ -1109,7 +1109,7 @@ def _check_reader(name: str, package: str) -> None:
         raise CliError(
             f"--reader: {quoted(package)} is not a package name", code=EXIT_USAGE
         ) from None
-    if _known(FormatPolicy(replace={name: package})):
+    if _known(FormatPolicy(replace={container: package})):
         return
     stream = StreamFormat(name.lower())
     if stream is StreamFormat.UNCOMPRESSED:
@@ -1135,12 +1135,13 @@ def _reader_policy(readers: Sequence[tuple[str, str]]) -> FormatPolicy:
     """The policy for ``--reader``. A name no format goes by is refused here, before a
     file is opened; whether the package has the format is known when one is."""
     try:
-        # The last one given for a format counts, as for any option given twice. A
-        # policy for each one gives the format's own key for every spelling of it.
+        # The last one given for a format counts, as for any option given twice.
+        # ``ArchiveFormat`` reads every spelling of a name, which a policy does not.
         chosen: dict[ContainerFormat, type[IndexedFormatHandler] | str] = {}
         for name, package in readers:
-            _check_reader(name, package)
-            chosen.update(FormatPolicy(replace={name: package}).replace)
+            container = ArchiveFormat(name).container
+            _check_reader(name, container, package)
+            chosen[container] = package
         policy = FormatPolicy(replace=chosen)
         policy.allows(ArchiveFormat.ZIP)  # Looks the names up.
     except ArchiveyUsageError as exc:
