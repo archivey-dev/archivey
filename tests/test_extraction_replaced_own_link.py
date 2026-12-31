@@ -20,7 +20,7 @@ from pathlib import Path
 import pytest
 
 from archivey import open_archive
-from archivey.types import ExtractionResult, ExtractionStatus
+from archivey.types import ArchiveMember, ExtractionResult, ExtractionStatus
 
 _EXTRACTED = ExtractionStatus.EXTRACTED
 
@@ -156,6 +156,71 @@ def test_a_later_copy_of_a_directory_goes_to_the_same_place(
     assert last.status is _EXTRACTED
     assert last.path == dest / "a"
     assert [p.name for p in dest.rglob("*")] == ["a"]
+
+
+@pytest.mark.parametrize("name", ["a/a/", "a/a"])
+@pytest.mark.parametrize("kind", ["zip", "tar", "tar pass"])
+def test_the_place_is_kept_past_a_copy_the_filter_drops(
+    tmp_path: Path, kind: str, name: str
+) -> None:
+    """The dropped second copy takes the first one back and leaves its place empty."""
+    dest = tmp_path / "out"
+    dest.mkdir()
+    _link(dest / "a", ".")
+    archive = _zip([name] * 3) if kind == "zip" else _tar([(name, b"")] * 3)
+    calls = 0
+
+    def drop_the_second(member: ArchiveMember) -> ArchiveMember | None:
+        nonlocal calls
+        calls += 1
+        return None if calls == 2 else member
+
+    with open_archive(archive, streaming=kind == "tar pass") as reader:
+        report = reader.extract_all(
+            dest, policy="standard", overwrite="replace", filter=drop_the_second
+        )
+    assert calls == 3
+    last = report.results[-1]
+    assert last.status is _EXTRACTED
+    assert last.path == dest / "a"
+    assert [p.name for p in dest.rglob("*")] == ["a"]
+
+
+@pytest.mark.parametrize("streaming", [False, True])
+def test_a_free_place_is_not_used_when_the_name_leads_elsewhere(
+    tmp_path: Path, streaming: bool
+) -> None:
+    """The first ``b/a/a`` is at ``s/a``. ``b`` is a directory of the archive after
+    that and ``s`` its symlink, which nothing may be written through."""
+    dest = tmp_path / "out"
+    (dest / "s").mkdir(parents=True)
+    (dest / "d").mkdir()
+    _link(dest / "b", "s")
+    _link(dest / "s" / "a", ".")
+    out = _tar([("b/a/a", b"one"), ("b/a/a", b"two"), ("b/", b"")])
+    with tarfile.open(fileobj=out, mode="a") as tf:
+        info = tarfile.TarInfo("s")
+        info.type, info.linkname = tarfile.SYMTYPE, "d"
+        tf.addfile(info)
+        info = tarfile.TarInfo("b/a/a")
+        info.size = 5
+        tf.addfile(info, io.BytesIO(b"three"))
+    out.seek(0)
+    calls = 0
+
+    def drop_the_second(member: ArchiveMember) -> ArchiveMember | None:
+        nonlocal calls
+        calls += 1
+        return None if calls == 2 else member
+
+    with open_archive(out, streaming=streaming) as reader:
+        report = reader.extract_all(
+            dest, policy="standard", overwrite="replace", filter=drop_the_second
+        )
+    assert (dest / "s").is_symlink()
+    assert list((dest / "d").iterdir()) == []
+    assert report.results[-1].path == dest / "b" / "a" / "a"
+    assert (dest / "b" / "a" / "a").read_bytes() == b"three"
 
 
 @pytest.mark.parametrize("kind", ["zip", "tar", "tar pass"])

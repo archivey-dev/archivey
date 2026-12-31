@@ -200,9 +200,9 @@ link.
 
 A TAR and every one-pass reader learn that a member is not current when the next one of
 that name comes. The earlier copy stays on disk until then, and its result is changed.
-This cannot be undone afterwards: a file of the caller's that the earlier copy replaced,
-and what a member in between made of the earlier copy. When the selection leaves the
-later copy out, the earlier one stays `EXTRACTED`.
+This cannot be undone afterwards: a file or symlink of the caller's that the earlier
+copy replaced, and what a member in between made of the earlier copy. When the selection
+leaves the later copy out, the earlier one stays `EXTRACTED`.
 
 **A symlink whose target the archive does not have** is `LINK_TARGET_UNAVAILABLE`. That
 is no failure, and it does not touch what is at its place. A target that exists and

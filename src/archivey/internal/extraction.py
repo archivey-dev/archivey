@@ -822,10 +822,6 @@ class _MemberState:
     # is handled so it can replace one atomically: path -> index of the superseded
     # result. See ``_park_earlier_copies``.
     parked: dict[Path, int] = field(default_factory=dict)
-    # A streaming pass's earlier copy of this member's name, when it was a directory:
-    # where it was, once it is removed (``_take_back_directory``). One that stays holds
-    # other members, and the name leads to an entry in it now.
-    old_dir_place: Path | None = None
     # Under RENAME, the name collision resolution derived from (or kept): a FILE or
     # HARDLINK landing that finds its name taken since derives the next one from it,
     # so the numbering goes on from ``name (1)`` rather than ``name (1) (1)``.
@@ -1614,7 +1610,6 @@ class ExtractionCoordinator:
         ):
             with contextlib.suppress(OSError):  # not empty: members under it
                 os.rmdir(long_path(place))
-                self._current.old_dir_place = place
                 self._off_disk(path)
                 # A later link may take the name (``RunPaths.record_run_symlink``).
                 self._state.paths.resolutions_changed()
@@ -2022,15 +2017,22 @@ class ExtractionCoordinator:
     def _past_replaced_link(self, target: Path) -> Path:
         """``target``, or where a member that replaces the entry there ends up when it
         is a link that ``target`` leads through (``RunPaths.past_replaced_link``). A
-        later copy of that member's name goes where its earlier copy is parked, or
-        where that directory was: the link that led there is gone."""
+        later member of that path goes there too while its earlier copy is parked
+        there, or the place is free again and ``target`` still leads to it: the link
+        that led further is gone."""
         past_links = self._state.past_links
+        paths = self._state.paths
         earlier = past_links.get(target)
         if earlier is not None and (
-            earlier in self._current.parked or earlier == self._current.old_dir_place
+            earlier in self._current.parked
+            or (
+                not os.path.lexists(long_path(earlier))
+                # Not so once a member replaced a link before it on the way.
+                and earlier in paths.physical_path(target).parents
+            )
         ):
             return earlier
-        place = self._state.paths.past_replaced_link(target)
+        place = paths.past_replaced_link(target)
         if place is not target:
             past_links[target] = place
         return place
