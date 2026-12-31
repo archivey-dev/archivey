@@ -822,6 +822,9 @@ class _MemberState:
     # is handled so it can replace one atomically: path -> index of the superseded
     # result. See ``_park_earlier_copies``.
     parked: dict[Path, int] = field(default_factory=dict)
+    # A streaming pass's earlier copy of this member's name, when it was a directory:
+    # where it was, if no other member has that place now (``_take_back_directory``).
+    old_dir_place: Path | None = None
     # Under RENAME, the name collision resolution derived from (or kept): a FILE or
     # HARDLINK landing that finds its name taken since derives the next one from it,
     # so the numbering goes on from ``name (1)`` rather than ``name (1) (1)``.
@@ -1608,6 +1611,7 @@ class ExtractionCoordinator:
             and stat.S_ISDIR(st.st_mode)
             and self._state.dirs.is_ours(place, st)
         ):
+            self._current.old_dir_place = place
             with contextlib.suppress(OSError):  # not empty: members under it
                 os.rmdir(long_path(place))
                 self._off_disk(path)
@@ -2017,11 +2021,13 @@ class ExtractionCoordinator:
     def _past_replaced_link(self, target: Path) -> Path:
         """``target``, or where a member that replaces the entry there ends up when it
         is a link that ``target`` leads through (``RunPaths.past_replaced_link``). A
-        later copy of that member's name goes where its parked copy is: the link that
-        led there is gone."""
+        later copy of that member's name goes where its earlier copy is parked, or
+        where that directory was: the link that led there is gone."""
         past_links = self._state.past_links
         earlier = past_links.get(target)
-        if earlier is not None and earlier in self._current.parked:
+        if earlier is not None and (
+            earlier in self._current.parked or earlier == self._current.old_dir_place
+        ):
             return earlier
         place = self._state.paths.past_replaced_link(target)
         if place is not target:

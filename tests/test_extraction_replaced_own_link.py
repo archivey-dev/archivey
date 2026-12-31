@@ -12,6 +12,8 @@ import os
 import random
 import shutil
 import tarfile
+import warnings
+import zipfile
 from contextlib import suppress
 from pathlib import Path
 
@@ -124,6 +126,52 @@ def test_a_later_copy_of_the_name_goes_to_the_same_place(
     assert last.status is _EXTRACTED
     assert last.path == dest / "a"
     assert (dest / "a").read_bytes() == b"three"
+
+
+def _zip(names: list[str]) -> io.BytesIO:
+    out = io.BytesIO()
+    with zipfile.ZipFile(out, "w") as zf, warnings.catch_warnings():
+        warnings.simplefilter("ignore")  # the duplicate names
+        for name in names:
+            zf.writestr(name, b"")
+    out.seek(0)
+    return out
+
+
+@pytest.mark.parametrize("copies", [2, 3])
+@pytest.mark.parametrize("kind", ["zip", "tar", "tar pass"])
+def test_a_later_copy_of_a_directory_goes_to_the_same_place(
+    tmp_path: Path, kind: str, copies: int
+) -> None:
+    """A ZIP reader knows the last copy before it writes; a TAR's finds it later."""
+    dest = tmp_path / "out"
+    dest.mkdir()
+    _link(dest / "a", ".")
+    names = ["a/a/"] * copies
+    archive = _zip(names) if kind == "zip" else _tar([(name, b"") for name in names])
+    with open_archive(archive, streaming=kind == "tar pass") as reader:
+        report = reader.extract_all(dest, policy="standard", overwrite="replace")
+    *earlier, last = report.results
+    assert {r.status for r in earlier} == {ExtractionStatus.SUPERSEDED}
+    assert last.status is _EXTRACTED
+    assert last.path == dest / "a"
+    assert [p.name for p in dest.rglob("*")] == ["a"]
+
+
+@pytest.mark.parametrize("kind", ["zip", "tar", "tar pass"])
+def test_a_later_copy_of_a_directory_leaves_the_place_another_member_took(
+    tmp_path: Path, kind: str
+) -> None:
+    """``a/`` is another member's directory by then, so the later ``a/a/`` is in it."""
+    dest = tmp_path / "out"
+    dest.mkdir()
+    _link(dest / "a", ".")
+    names = ["a/a/", "a/", "a/a/"]
+    archive = _zip(names) if kind == "zip" else _tar([(name, b"") for name in names])
+    with open_archive(archive, streaming=kind == "tar pass") as reader:
+        report = reader.extract_all(dest, policy="standard", overwrite="replace")
+    assert [r.path for r in report.results] == [None, dest / "a", dest / "a" / "a"]
+    assert (dest / "a" / "a").is_dir()
 
 
 def test_members_of_a_directory_put_there_do_not_follow_it(tmp_path: Path) -> None:
