@@ -18,7 +18,7 @@ import pytest
 import archivey
 from archivey.cli.exit_codes import EXIT_FAIL, EXIT_OK, EXIT_USAGE
 from archivey.cli.main import main
-from archivey.config import ArchiveyConfig, SpoolLimits
+from archivey.config import ArchiveyConfig, ListingLimits, SpoolLimits
 from archivey.exceptions import (
     ArchiveyUsageError,
     CorruptionError,
@@ -446,6 +446,32 @@ def test_a_zip_symlink_is_the_same_however_it_is_read(
                 git_tree_hash(reader)
         else:
             assert git_tree_hash(reader) == _hash(_tar(("link", expected), ("f", b"x")))
+
+
+def test_a_replaced_copy_whose_content_is_out_of_reach_does_not_count() -> None:
+    out = io.BytesIO(_link_zip(b"some content", windows=True))
+    with zipfile.ZipFile(out, "a") as zf, pytest.warns(UserWarning, match="Duplicate"):
+        zf.writestr("link", b"new")
+    out.seek(0)
+    config = ArchiveyConfig(read_link_targets=False)
+    with archivey.open_archive(out, streaming=True, config=config) as reader:
+        assert git_tree_hash(reader) == _hash(_tar(("link", b"new"), ("f", b"x")))
+
+
+def test_link_data_kept_from_a_pipe_counts_as_metadata() -> None:
+    out = io.BytesIO()
+    target = "x" * 4000
+    with zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED) as zf:
+        for number in range(5):
+            zf.writestr(
+                str(number), _reparse_buffer(IO_REPARSE_TAG_SYMLINK, target, target)
+            )
+    with archivey.open_pipe(_Pipe(out.getvalue())) as reader:
+        assert len(git_tree_hash(reader)) == 40
+    config = ArchiveyConfig(listing_limits=ListingLimits(max_metadata_bytes=30_000))
+    reader = archivey.open_pipe(_Pipe(out.getvalue()), config=config)
+    with reader, pytest.raises(ResourceLimitError):
+        git_tree_hash(reader)
 
 
 @pytest.mark.parametrize("way", ["open", "stream", "pipe"])

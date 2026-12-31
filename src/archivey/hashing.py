@@ -225,11 +225,12 @@ def _read_target(
     # The data of a member that Windows flagged as a link was a file's content, and the
     # pass gave no stream for it.
     if reader._streaming:
-        raise ReadError(
+        data[member.member_id] = ReadError(
             "The member is flagged as a link but its data is a file's content, which a "
             "streaming pass cannot go back for",
             member_name=member.name,
         )
+        return
     stream = reader._lazy_member_stream(member)
     try:
         data[member.member_id] = _read_data(reader, member, stream)
@@ -244,7 +245,7 @@ def _read_data(
     """``stream`` read to its end, which also runs its checks."""
     size = member.size
     if size is not None:
-        return _read_sized_data(member, stream, size)
+        return _read_sized_data(reader, member, stream, size)
     budget = SpoolBudget(
         reader._config.spool_limits,
         what="git_tree_hash() copies a file whose size the archive does not say to a "
@@ -258,16 +259,20 @@ def _read_data(
         budget.copy(stream, copy)
         size = copy.tell()
         copy.seek(0)
-        return _read_sized_data(member, copy, size)
+        return _read_sized_data(reader, member, copy, size)
 
 
-def _read_sized_data(member: ArchiveMember, stream: BinaryIO, size: int) -> _Data:
+def _read_sized_data(
+    reader: BaseArchiveReader, member: ArchiveMember, stream: BinaryIO, size: int
+) -> _Data:
     digest = _new_object(b"blob", size)
     done = 0
     reparse_data = b""
     if _type_comes_later(member):
         start = read_bounded_link_data(stream, is_reparse_point=True)
         reparse_data = shorten_reparse_data(start, MAX_LINK_TARGET_BYTES)
+        # Up to 8 KB for a member, from data that compresses to much less.
+        reader._listing_tracker.keep(len(reparse_data), "link targets read ahead")
         digest.update(start)
         done = len(start)
     while chunk := stream.read(_CHUNK):
@@ -307,9 +312,13 @@ def _current_entries(
         elif member.type is MemberType.HARDLINK:
             entry = _hardlink_entry(reader, member, entries)
         elif entry is None:
-            assert isinstance(found, _Data)
+            assert found is not None
             executable = member.mode is not None and member.mode & 0o100
-            entry = _Entry(_EXECUTABLE if executable else _FILE, found.blob)
+            entry = (
+                found
+                if isinstance(found, ArchiveyError)
+                else _Entry(_EXECUTABLE if executable else _FILE, found.blob)
+            )
         entries[member.member_id] = entry
         if member.is_current:
             if isinstance(entry, ArchiveyError):
