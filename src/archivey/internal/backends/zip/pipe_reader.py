@@ -848,12 +848,7 @@ class ZipPipeReader(ZipReader):
             member._size_unread = False
             member.extra.pop(EXTRA_SIZE_MOD_2_32, None)
         # The target was the member's data, which the caller has had.
-        # Unless the index settled it: an empty reparse point has none.
-        member._link_target_resolved = fresh._link_target_resolved
-        member._link_target_absent = fresh._link_target_absent
-        member._link_target_unread = (
-            member.type is MemberType.SYMLINK and not fresh._link_target_resolved
-        )
+        member._link_target_unread = member.type is MemberType.SYMLINK
 
     @override
     def _earlier_same_name(self, member: ArchiveMember) -> ArchiveMember | None:

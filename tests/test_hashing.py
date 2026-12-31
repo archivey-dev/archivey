@@ -18,7 +18,7 @@ import pytest
 import archivey
 from archivey.cli.exit_codes import EXIT_FAIL, EXIT_OK, EXIT_USAGE
 from archivey.cli.main import main
-from archivey.config import ArchiveyConfig, ListingLimits, SpoolLimits
+from archivey.config import ArchiveyConfig, SpoolLimits
 from archivey.diagnostics import DiagnosticCode
 from archivey.exceptions import (
     ArchiveyUsageError,
@@ -28,8 +28,6 @@ from archivey.exceptions import (
     UnsupportedFeatureError,
 )
 from archivey.hashing import git_tree_hash
-from archivey.internal.base_reader import BaseArchiveReader
-from archivey.internal.measurement import enable_measurement
 from archivey.internal.windows_reparse import IO_REPARSE_TAG_SYMLINK
 from archivey.types import ArchiveMember
 from tests.conftest import run_7z
@@ -167,12 +165,8 @@ def test_a_folder_and_a_7z_of_it(git: _Git, tmp_path: Path) -> None:
     packed = tmp_path / "packed.7z"
     run_7z(["a", "-snl", str(packed), ".", "-x!.git"], cwd=git.folder, check=True)
     assert _hash(packed) == tree
-    unread = ArchiveyConfig(read_link_targets=False)
-    for streaming in (False, True):
-        with archivey.open_archive(
-            packed, streaming=streaming, config=unread
-        ) as reader:
-            assert git_tree_hash(reader) == tree
+    with archivey.open_archive(packed, streaming=True) as reader:
+        assert git_tree_hash(reader) == tree
 
 
 @requires_git
@@ -439,71 +433,51 @@ def test_a_zip_symlink_is_the_same_however_it_is_read(
         reader = archivey.open_archive(
             io.BytesIO(source), streaming=way == "stream", config=config
         )
+    # A pipe says what a member is after its data, so a plain target has been read. The
+    # target inside a Windows link's data is not given to the caller there.
+    unread = windows if way == "pipe" else not read_link_targets
     with reader:
-        if expected is None:
-            with pytest.raises(LinkTargetNotFoundError, match="Link target is unknown"):
+        if expected is None or (unread and data):
+            with pytest.raises(LinkTargetNotFoundError):
                 git_tree_hash(reader)
         else:
             assert git_tree_hash(reader) == _hash(_tar(("link", expected), ("f", b"x")))
 
 
-@pytest.mark.parametrize("read_link_targets", [True, False])
 @pytest.mark.parametrize("streaming", [False, True])
 def test_a_solid_7z_member_flagged_as_a_link_is_what_its_data_is(
-    tmp_path: Path, streaming: bool, read_link_targets: bool
+    tmp_path: Path, streaming: bool
 ) -> None:
     archive = tmp_path / "odd.7z"
     content = b"some content" * 5000
-    _sevenzip_with_members(
-        archive,
-        [
-            ("a", 0x20, b"before"),
-            ("file", 0x420, content),
-            ("link", 0x420, _REPARSE),
-            ("z", 0x20, b"after"),
-        ],
-    )
-    config = ArchiveyConfig(read_link_targets=read_link_targets)
+    entries = [
+        ("a", 0x20, b"before"),
+        ("file", 0x420, content),
+        ("link", 0x420, _REPARSE),
+        ("z", 0x20, b"after"),
+    ]
+    _sevenzip_with_members(archive, entries)
     expected = _tar(
         ("a", b"before"), ("file", content), ("link", "@base"), ("z", b"after")
     )
-    total = len(b"before") + len(content) + len(_REPARSE) + len(b"after")
-    with (
-        enable_measurement(),
-        archivey.open_archive(archive, streaming=streaming, config=config) as reader,
-    ):
+    with archivey.open_archive(archive, streaming=streaming) as reader:
         assert git_tree_hash(reader) == _hash(expected)
-        assert isinstance(reader, BaseArchiveReader)
-        # One read: nothing is decoded again for the flagged members. A random-access
-        # listing that reads link targets has decoded them before the pass.
-        if streaming or not read_link_targets:
-            assert reader.bytes_decompressed == total
-
-
-def test_link_data_kept_from_a_pipe_counts_as_metadata() -> None:
-    out = io.BytesIO()
-    target = "x" * 4000
-    with zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED) as zf:
-        for number in range(5):
-            zf.writestr(
-                str(number), _reparse_buffer(IO_REPARSE_TAG_SYMLINK, target, target)
-            )
-    with archivey.open_pipe(_Pipe(out.getvalue())) as reader:
-        assert len(git_tree_hash(reader)) == 40
-    config = ArchiveyConfig(listing_limits=ListingLimits(max_metadata_bytes=30_000))
-    reader = archivey.open_pipe(_Pipe(out.getvalue()), config=config)
-    with reader, pytest.raises(ResourceLimitError):
+    unread = ArchiveyConfig(read_link_targets=False)
+    reader = archivey.open_archive(archive, streaming=streaming, config=unread)
+    with reader, pytest.raises(LinkTargetNotFoundError, match="read_link_targets=True"):
         git_tree_hash(reader)
 
 
 @pytest.mark.parametrize("way", ["open", "stream", "pipe"])
-def test_damage_in_a_symlink_target_is_reported_as_damage(way: str) -> None:
+def test_damage_in_a_symlink_target_gives_no_hash(way: str) -> None:
     source = _link_zip(b"base", windows=False).replace(b"base", b"bent", 1)
     if way == "pipe":
         reader = archivey.open_pipe(_Pipe(source))
     else:
         reader = archivey.open_archive(io.BytesIO(source), streaming=way == "stream")
-    with reader, pytest.raises(CorruptionError):
+    # Outside a pipe, the reader reports the damage and lists the link without a target.
+    error = CorruptionError if way == "pipe" else LinkTargetNotFoundError
+    with reader, pytest.raises(error):
         git_tree_hash(reader)
 
 
@@ -517,15 +491,16 @@ def test_damage_in_a_replaced_symlink_gives_no_hash(way: str) -> None:
         reader = archivey.open_pipe(_Pipe(out.getvalue()))
     else:
         reader = archivey.open_archive(out, streaming=way == "stream")
-    with reader, pytest.raises(CorruptionError):
+    # Outside a pipe, the reader reports the damage and lists the link without a target.
+    error = CorruptionError if way == "pipe" else LinkTargetNotFoundError
+    with reader, pytest.raises(error):
         git_tree_hash(reader)
 
 
-@pytest.mark.parametrize("read_link_targets", [True, False])
 @pytest.mark.parametrize("streaming", [False, True])
 @pytest.mark.parametrize("fmt", ["zip", "7z"])
 def test_a_file_flagged_as_a_link_is_held_to_the_ratio(
-    tmp_path: Path, fmt: str, streaming: bool, read_link_targets: bool
+    tmp_path: Path, fmt: str, streaming: bool
 ) -> None:
     bomb = bytes(20 * 1024 * 1024)
     archive = tmp_path / f"bomb.{fmt}"
@@ -537,8 +512,7 @@ def test_a_file_flagged_as_a_link_is_held_to_the_ratio(
             info.create_system = 0
             info.external_attr = 0x400
             zf.writestr(info, bomb, zipfile.ZIP_DEFLATED)
-    config = ArchiveyConfig(read_link_targets=read_link_targets)
-    reader = archivey.open_archive(archive, streaming=streaming, config=config)
+    reader = archivey.open_archive(archive, streaming=streaming)
     with reader, pytest.raises(ResourceLimitError, match="ratio"):
         git_tree_hash(reader)
 

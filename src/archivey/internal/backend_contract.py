@@ -53,7 +53,6 @@ HOOKS: Mapping[str, str] = MappingProxyType(
         # --- Link targets -----------------------------------------------------------------
         "_ensure_link_target": "Fill link_target from the member's data.",
         "_prepare_link_target_reads": "Links are about to have their targets read.",
-        "_read_link_or_content": "A yielded link's target, or its content if a file.",
         # --- Opening and reading member data ----------------------------------------------
         "_open_member_handle": "_open_member as an open handle.",
         "_solid_run": "Where open(member) starts decoding, in a shared run.",
