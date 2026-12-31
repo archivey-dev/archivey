@@ -147,8 +147,8 @@ Any release may change these.
 - `RAPIDGZIP_AUTO_MIN_COMPRESSED_SIZE` and `INDEXED_BZIP2_AUTO_MIN_COMPRESSED_SIZE` in
   `archivey.config`, `DiagnosticCodeStr` in `archivey.diagnostics` and `BackendKindStr`
   in `archivey.types` are no longer public. They still import by name for now.
-- Printing a report from `extract_all()`, `verify_all()` or `members_report()` gives a
-  one-line summary.
+- `EXTENSION_FORMAT_UNCONFIRMED` moved from `DiagnosticGroup.DAMAGE` to `DETECTION`,
+  because an intact empty TAR has it.
 - A single compressed file from stdin that stores no name is called `data`, not
   `<stdin>.uncompressed`.
 
