@@ -37,6 +37,7 @@ from archivey.exceptions import (
     ArchiveyUsageError,
     CorruptionError,
 )
+from archivey.internal.callback_scope import running
 from archivey.internal.caller_stop import (
     CallerStop,
     archivey_error_in,
@@ -69,7 +70,11 @@ from archivey.internal.streams.streamtools import (
     is_seekable,
     readinto_via_read,
 )
-from archivey.internal.streams.streamtools.binaryio import OverReadError, ask_cheap_size
+from archivey.internal.streams.streamtools.binaryio import (
+    OverReadError,
+    ask_cheap_size,
+    drop_reads,
+)
 from archivey.internal.streams.streamtools.locked import (
     CLOSE_DEFERRED,
     CLOSE_DONE,
@@ -707,8 +712,9 @@ class ArchiveStreamImpl(ArchiveStream):
                 return None
         # ``try_get_size`` may read the source (an index scan), so this is a call on
         # the stream like ``read``: counted on a reader, inside this stream's
-        # diagnostics scope, and its errors translated. On a closed reader it
-        # answers what it learned before and leaves the inner alone.
+        # diagnostics scope, and its errors translated. On a closed reader, and in a
+        # callback inside a call on the reader, it answers what it learned before and
+        # leaves the inner alone.
         calls = self._calls
         if calls is None:
             return self._in_scope(self._inner_size)
@@ -720,6 +726,7 @@ class ArchiveStreamImpl(ArchiveStream):
             out = (
                 self._in_scope(self._inner_size)
                 if calls.lifecycle is _OPEN
+                and not (running.depth and calls.in_own_callback(running.depth))
                 else self._inner_known_size
             )
         except BaseException as e:
@@ -742,6 +749,10 @@ class ArchiveStreamImpl(ArchiveStream):
     def _inner_size_raw(self) -> int | None:
         """The inner's ``try_get_size()`` (or ``size``), as an int or ``None``."""
         return ask_cheap_size(self._inner)
+
+    def drop_reads(self, change: int) -> None:
+        """Passed on to the inner stream (:func:`drop_reads`)."""
+        drop_reads(self._inner, change)
 
     def _ensure_open(self, *, defer_sync: bool = False) -> BinaryIO:
         """The inner stream, opened now if the handle is lazy. An open can prove the
@@ -1348,7 +1359,7 @@ class ArchiveStreamImpl(ArchiveStream):
                     step = self._read(_LINE_STEP)
                 except BaseException as e:
                     kept = b"".join(taken)
-                    if self._return_before_failure(kept, e):
+                    if self._return_before_failure(kept, e, sized=True):
                         line = kept
                         break
                     raise
@@ -1394,7 +1405,7 @@ class ArchiveStreamImpl(ArchiveStream):
         try:
             rest = self._read(n if n < 0 else n - len(start))
         except BaseException as e:
-            if self._return_before_failure(start, e):
+            if self._return_before_failure(start, e, sized=n >= 0):
                 return start
             raise
         if self._tell_after_verdict is not None:
@@ -1402,13 +1413,19 @@ class ArchiveStreamImpl(ArchiveStream):
             self._tell_after_verdict += len(start)
         return start + rest
 
-    def _return_before_failure(self, taken: bytes, e: BaseException) -> bool:
+    def _return_before_failure(
+        self, taken: bytes, e: BaseException, *, sized: bool
+    ) -> bool:
         """A read raised ``e`` after its call took ``taken``. Whether the call returns
-        those bytes, with ``e`` left for the next read (``return_failed_chunks``).
+        those bytes, with ``e`` left for the next read.
 
-        If not, they are withheld with the rest of the chunk when every later read
-        raises too. After another error (the source's own), a later read may succeed:
-        then they wait for it."""
+        They came from reads that raised nothing, so before a verdict on the data a
+        caller who reads in chunks has them already. A ``sized`` call returns them
+        too. A read to the end returns all of the data or raises, unless
+        ``return_failed_chunks``.
+
+        If not returned, they go when every later read raises too. After another error
+        (the source's own), a later read may succeed: then they wait for it."""
         if (
             taken
             and self._returns_failed_chunks
@@ -1419,7 +1436,13 @@ class ArchiveStreamImpl(ArchiveStream):
             if self._tell_after_verdict is not None:
                 self._tell_after_verdict += len(taken)
             return True
-        if self._verdict is None and self._caller_stop is None and not self._over_read:
+        # A verdict a seek has rewound does not raise from the next read.
+        verdict = self._verdict is not None and not self._verdict_rewound
+        if verdict and taken and sized and isinstance(e, Exception):
+            if self._tell_after_verdict is not None:
+                self._tell_after_verdict += len(taken)
+            return True
+        if not verdict and self._caller_stop is None and not self._over_read:
             self._ahead, self._ahead_at = taken, 0
         return False
 
@@ -2472,10 +2495,17 @@ class ArchiveStreamImpl(ArchiveStream):
             super().__del__()
 
     def _in_scope(self, fn: Callable[..., _T], /, *args: object) -> _T:
-        """``fn(*args)`` inside the stream's diagnostic scope, when it has one."""
+        """``fn(*args)`` inside the stream's diagnostic scope, when it has one.
+
+        A reader's stream refuses the call first when it comes from a callback inside
+        another call on that reader (``ReaderState.refuse_callback_read``)."""
+        depth_of_callbacks = running.depth
+        if depth_of_callbacks and self._calls is not None:
+            self._calls.refuse_callback_read(depth_of_callbacks)
         scope = self._diagnostics_scope
         if scope is None:
             return fn(*args)
+        scope.callback_depth = depth_of_callbacks
         stack = scope._collector.scope_stack()
         # The push is inside the ``try``: an interrupt (Ctrl-C) between the two would
         # leave the scope on the thread's stack for good, and ``close()`` would then

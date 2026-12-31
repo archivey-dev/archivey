@@ -894,7 +894,9 @@ def walk(self, stream: ForwardStream) -> Iterator[MemberSpan]:
   it a stream archivey reads forward only. `stream.take_watched(size, digest.update)` gives
   you the bytes and leaves the take as it is: hand `.stream` to `open_nested()`, and call
   `.finish()` once the inner archive is read, which passes on the bytes nothing read. It
-  returns `None` when the source is read once: take the bytes and wrap them then. When you
+  returns `None` when the source is read once: take the bytes and wrap them then. In an
+  archive that is cut inside those bytes, the stream ends where the file does, with no
+  error, and `open_nested()` and `.finish()` raise `TruncatedError` afterwards. When you
   decode the bytes first (decryption, base64), hand `open_nested()` what
   `.over(data, damage)` returns, where `data` is your decoded stream, able to seek.
 - **Cost.** Inner members are decoded data, so the rules of the next section hold: a

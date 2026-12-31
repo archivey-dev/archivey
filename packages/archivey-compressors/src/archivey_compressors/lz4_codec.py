@@ -328,6 +328,9 @@ class Lz4Handler(CodecHandler):
             return None
         message = exc.message or exc.type_name
         if exc.type_name == "RuntimeError" and message.startswith("LZ4"):
+            if "allocation_failed" in message:
+                # Not translated: the file may be sound.
+                raise MemoryError(message) from exc
             if "headerVersion_wrong" in message:
                 # The frame's version bits are not 01, the only version the LZ4 frame
                 # format defines; the lz4 CLI's decoder refuses it the same way.

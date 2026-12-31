@@ -31,7 +31,7 @@ describes how it is done today and may change.
 | **Reading in chunks gives the bytes before damaged compressed data first, the same ones for every chunk size**, on a source that can seek and with no seek by an index before it. (A failed check is the row above: it withholds the last chunk, whatever its size.) On a pipe the decoder step that fails can lose up to 64 KiB of output. A damaged bzip2 block gives none of its own bytes, on a pipe or in a file; the blocks before it are delivered. `recover_partial_data=OFF` gives up this work, and never changes the error | How much of a damaged file can be saved must not depend on a buffer size. A pipe cannot be read twice |
 | **The error stays.** After one of these errors every read that asks for bytes raises it again. A seek allows reading again, and the read that reaches the end raises again | A retry, or a seek back after a caught error, must not make a damaged member look complete |
 | **`close()` never raises an error about the data.** It can raise one about closing, such as an `OSError`. A caller who stops early gets no verdict and no error | `close()` runs in `finally` and `with`, where an error would hide the one that matters |
-| After a read that raised, `tell()` is the number of bytes the caller has received | A caller can note how far it got and go on from there |
+| After a read that raised, `tell()` is the number of bytes the caller has received. After an interrupt it can be more ([known issue](../known-issues.md#tell-after-an-interrupt-can-count-bytes-that-never-came-out-open)) | A caller can note how far it got and go on from there |
 | **After any call that raised, the next read returns the bytes at `tell()` or raises.** That covers an error from the caller's own source, a seek that failed and an interrupt such as Ctrl-C. It never returns bytes from another place, and never calls good data damaged. When it can go on, and when it refuses, is [below](#3-after-an-error-or-an-interrupt) | A program tries a network read again, or runs a notebook cell again. Going on past a gap without a word is the one answer it cannot use |
 | **Damage and missing pieces raise archivey's own errors**, with the decoder's as `__cause__`: `CorruptionError`, `TruncatedError`, `UnsupportedFeatureError` for a valid feature archivey cannot decode, `ResourceLimitError` for a decoder over the memory limit, `PackageNotInstalledError` naming the package. An empty file opened as a compression format is `TruncatedError`, not an empty result (uuencode and Base64 are encodings, and an empty Base64 file is empty data) | One `except` serves every codec. "Damaged", "not supported" and "too big for my limits" lead to different actions |
 
@@ -86,8 +86,9 @@ describes how it is done today and may change.
   and what was rejected.
 - **`readline()` and iteration read in steps of 8 KiB** and keep what comes past the
   line (`_ahead`). `read()`, `tell()` and `seek()` count from the last byte the caller
-  got. A failed check withholds the last step, as for a caller who reads in chunks, and
-  a line from a live pipe waits until its step is full.
+  got. Damage or a failed check withholds the last step, as for a caller who reads in
+  chunks: the steps before it come back as an unfinished line, and the next call raises.
+  A line from a live pipe waits until its step is full.
 - **A `read()` to the end of a member with a declared size loops in capped steps**, and
   does not pass `-1` down. The cap is what stops an over-long member from filling
   memory.
@@ -145,7 +146,9 @@ input.
 - **`recover_partial_data`** turns the extra work off (`OFF`), or extends it to bytes
   that failed a check (`ALL`). A compressed TAR's own stream always recovers, so members
   before the damage read whole at every level. A resource limit, a raised diagnostic and
-  an error from the caller's callback are raised at once at every level.
+  an error from the caller's callback are raised at once at every level. The bytes that
+  a read decoded past the ratio limit are gone, so every read raises the limit again
+  until a seek, also where later input would bring the ratio down again.
 
 ## 3. After an error or an interrupt
 
@@ -169,12 +172,13 @@ source checks the mark. Code below the source that finds a fault itself marks it
 error (`archiveys_own`): a remote object that changed, a volume that ended early.
 
 **On a source that can seek**, the next read goes on, except after an interrupt under a
-walk that only reads forward: the TAR walk with `streaming=True`, and the walk of a
+walk that only reads forward: the TAR walk with `streaming=True`, the walk of a pass
+over a 7z folder or over the members that one `unrar` run gives, and the walk of a
 format built on `ForwardStream` (CPIO, ar, plugin formats) on any source, a plain file
-without `streaming=True` included (see below). After an error of the
-source, the next feed first seeks to the first byte that the decoder was not given. A
-decoder that an interrupt stopped is never called again, because nobody knows what it
-had done: the next read decodes from the last seek point.
+without `streaming=True` included (see below). After an error of the source, the next
+feed first seeks to the first byte that the decoder was not given. A decoder that an
+interrupt stopped is never called again, because nobody knows what it had done: the next
+read decodes from the last seek point.
 
 **On a pipe**, a read that raised may have taken bytes with it, and they cannot be asked
 for again. So every later read that needs more of the pipe raises `ArchiveyUsageError`,
@@ -186,29 +190,32 @@ over a pipe drops what it had gathered.
 
 An interrupt counts as such a read when the layer it stopped cannot ask for the bytes
 again. A walk that only reads forward is such a layer, whatever its source: the TAR walk
-of a `stream_members()` pass or of a pipe, and the walk of a format built on
+of a `stream_members()` pass or of a pipe, the walk over a 7z folder or over the members
+that one `unrar` run gives (`SolidBlockReader`), and the walk of a format built on
 `ForwardStream` (CPIO, ar and the other plugin formats). An interrupt that stops a read
 or a skip of such a walk, in the walk or in any layer under it, makes every later read
 of that walk raise `ArchiveyUsageError`. The walk does not ask the stream below where it
 stands: a layer that lost bytes between its read and its count answers with a position
 that looks right. An interrupt above the walk's read (in the member's own stream, in a
-check over it) loses nothing, and the next read goes on. The same holds for the ratio
-check over a member whose stream cannot say where it stands (a member of a pass over a
-pipe), when the interrupt landed on a line of the check itself. An interrupt raised
-inside that member stream's own read gave the check no bytes, so the stream below
-answers for it. What the member's verifier does next depends on what it owes. With
-nothing owed and no verdict given yet, it follows the stream below by asking where it
-stands; over one that cannot say, an interrupt during a read makes every later read
-raise `ArchiveyUsageError` until a seek places the stream. With bytes held for a retry,
-a verdict kept for the next read, or the member's end already concluded, it does not
-follow: its own count is the position. A whole `read()` that takes the data in steps
-keeps every piece the stream below gave, also the one in flight when the interrupt
-landed, and the next read returns them first. In those states an interrupt that lands
-while any read asks the stream below for bytes, or after the bytes arrived and before
-they were counted or handed back, is the exception: that stream may stand past the
-count. The verifier then asks where it stands, and refuses as above if it moved or
-cannot say. While a seek's read-through or a conclusion's restore is owed, the stream
-below is known to be elsewhere and the retry seeks it first, so nothing is asked.
+check over it) does not make the walk refuse, and the next read goes on from `tell()`,
+which can lie past bytes that never came out ([known
+issue](../known-issues.md#tell-after-an-interrupt-can-count-bytes-that-never-came-out-open)).
+The same holds for the ratio check over a member whose stream cannot say where it stands
+(a member of a pass over a pipe), when the interrupt landed on a line of the check
+itself. An interrupt raised inside that member stream's own read gave the check no
+bytes, so the stream below answers for it. What the member's verifier does next depends
+on what it owes. With nothing owed and no verdict given yet, it follows the stream below
+by asking where it stands; over one that cannot say, an interrupt during a read makes
+every later read raise `ArchiveyUsageError` until a seek places the stream. With bytes
+held for a retry, a verdict kept for the next read, or the member's end already
+concluded, it does not follow: its own count is the position. A whole `read()` that
+takes the data in steps keeps every piece the stream below gave, also the one in flight
+when the interrupt landed, and the next read returns them first. In those states an
+interrupt that lands while any read asks the stream below for bytes, or after the bytes
+arrived and before they were counted or handed back, is the exception: that stream may
+stand past the count. The verifier then asks where it stands, and refuses as above if it
+moved or cannot say. While a seek's read-through or a conclusion's restore is owed, the
+stream below is known to be elsewhere and the retry seeks it first, so nothing is asked.
 
 The verifier's own checks hold through an interrupt too. A flag that says a check
 ran stands only once that check's verdict was returned, or raised and kept: an

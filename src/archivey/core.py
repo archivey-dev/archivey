@@ -74,6 +74,7 @@ from archivey.internal.arg_checks import (
     check_path_not_empty,
     raise_if_text_stream,
     raise_if_write_only_stream,
+    refuse_url_string,
 )
 from archivey.internal.backends.zip.detect import (
     ZIP_LONE_PART_MSG,
@@ -1898,6 +1899,7 @@ def open_stream(
                 raise
     elif isinstance(source, (str, Path)):
         check_path_not_empty(source, call="open_stream()")
+        refuse_url_string(source)
         path = Path(source)
         if path.is_dir():
             # Split out of the is_file() check: a directory exists, so "not found" sends

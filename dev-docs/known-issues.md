@@ -9,6 +9,22 @@ mitigation imposes lives on the format handbook page ([`formats/`](formats/)), a
 behaviour lives in the handbook's sharp-edges tables and, when users hit it, in
 the user docs ([`docs/formats.md`](../docs/formats.md) for format behaviour).
 
+## `tell()` after an interrupt can count bytes that never came out (open)
+
+**Symptom.** A program catches a Ctrl-C that stopped a read of a member and reads on.
+When the interrupt landed on a line of a layer that had its bytes from the layer below
+and had not returned them, `tell()` counts those bytes, and the next read starts after
+them. The bytes returned are the ones at `tell()`, but a caller that joins what its
+reads returned has a hole. All formats, with and without threads. In a ZIP pass, about
+120 of the 280 lines that run under a read do this.
+
+**What archivey does.** `AheadStream` puts its own count back. No other layer does.
+
+**What remains.** The caller has to add up the bytes its reads returned and compare the
+sum with `tell()`. `ArchiveStreamImpl` has such a count (`_delivered`), but it adds a
+read's bytes before the `return`, where an interrupt can still land. So a fix there has
+to put the count back when the read raises, before it compares.
+
 ## MacPaw `unar` / XADMaster: RAR5 solid after an empty entry is silent-wrong (open)
 
 **Symptom.** On a RAR5 solid archive, `unar` fails on a member with data that comes after
@@ -537,6 +553,23 @@ would have released the last byte. So it gives liblzma one xz block at a time
 (`_BlockwiseDecompressor`), which does not help in the cases above.
 
 **Evidence.** `tests/test_decode_prefix.py` covers the xz cases that work.
+
+## A seek to the end that a strict policy stops leaves the position where the decoder is (open)
+
+**Symptom.** A compressed stream has data after its end, the policy raises for
+`ARCHIVE_TRAILING_DATA`, and the first thing that reaches the end is
+`seek(0, SEEK_END)`. The seek raises. After it, `tell()` is where it was before the seek
+for some codecs and settings, and the end or a place on the way for others: it depends
+on the accelerator and on `max_ratio`. The next `read()` starts from there.
+
+**What archivey does.** `tell()` is right in every case, so a caller that asks for it,
+or seeks again, reads the right bytes. Once the data has been reported, a seek no longer
+raises for it.
+
+**Evidence.** 12,000 random bytes and a short trailer,
+`open_stream(..., seekable=True)`: bzip2 under the default ratio limit gives 0 without
+the accelerator and 12,000 with it; zlib without a ratio limit gives the opposite. gzip,
+zlib and bzip2 of 3 MB give 2,097,152 with the limit.
 
 ## Converting a `.cue` disc over one of its track files can lose members (open)
 

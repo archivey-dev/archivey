@@ -879,11 +879,12 @@ class ForwardStream:
         # Bytes counted in ``_offset`` that are not skipped yet (``_skip_later``).
         self._owed = 0
         # Internal, set by the adapter; not for plugins. ``_view_fn(offset, n)``
-        # returns a seekable view of the archive's ``n`` bytes at ``offset``, when
+        # returns a seekable view of the archive's ``n`` bytes at ``offset``, or of
+        # those before the source's end, and how many bytes the view holds, when
         # the stream reads a seekable source of its own (a plain file, not a pipe
-        # or a decoded layer) and that source holds them (``_view_of_taken``).
-        # ``None`` when the source ends first.
-        self._view_fn: Callable[[int, int], BinaryIO | None] | None = None
+        # or a decoded layer; ``_view_of_taken``). ``None`` when the source's size is
+        # not known, or it holds none of them.
+        self._view_fn: Callable[[int, int], tuple[BinaryIO, int] | None] | None = None
         # ``_pass_view_fn(offset)`` moves the stream to ``offset``, the end of such a
         # view, in a streaming walk; ``None`` where ``skip`` seeks anyway.
         self._pass_view_fn: Callable[[int], object] | None = None
@@ -1108,8 +1109,13 @@ class ForwardStream:
         looked for the end of a header.
 
         ``None``, with the stream left where it was, when the bytes cannot be read
-        twice (a pipe, a streaming open, decoded bytes) or the archive ends inside
+        twice (a pipe, a streaming open, decoded bytes) or the archive ends before
         them: use :meth:`take` then, with a wrapper that follows the bytes.
+
+        When the archive ends inside the bytes, :attr:`WatchedTake.stream` holds those
+        there are, and ends with no error. :meth:`ReaderContext.open_nested` raises
+        ``TruncatedError`` after the inner archive's members, and so does
+        :meth:`WatchedTake.finish`.
         """
         if n < 0 or unread < 0:
             raise ValueError(
@@ -1125,12 +1131,11 @@ class ForwardStream:
         start = self._offset - unread
         if self._owed or start < 0:
             return None
-        # The source must hold all n bytes. Checked before the stream moves, so that
-        # None leaves it where it was.
-        whole = view_fn(start, n)
-        if whole is None:
+        # Checked before the stream moves, so that None leaves it where it was.
+        there = view_fn(start, n)
+        if there is None:
             return None
-        whole.close()
+        there[0].close()
         if unread:
             self._move_to(start, seek)
         taken = cast("_TakenBytes", self.take(n))
@@ -1141,9 +1146,9 @@ class ForwardStream:
             left = start + n - watch.seen
             if not left:
                 return
-            view = view_fn(watch.seen, left)
-            if view is not None:
-                with view:
+            rest = view_fn(watch.seen, left)
+            if rest is not None:
+                with rest[0] as view:
                     while chunk := view.read(min(left, _WATCH_READ)):
                         watch.saw(watch.seen, chunk)
                         left -= len(chunk)
@@ -1368,21 +1373,37 @@ class _TakenView(io.BufferedIOBase):
     _view: BinaryIO | None = None
 
     def __init__(
-        self, view: BinaryIO, end: int, size: int, watch: _TakeWatch | None = None
+        self,
+        view: BinaryIO,
+        start: int,
+        end: int,
+        size: int,
+        watch: _TakeWatch | None = None,
     ) -> None:
         self._view = view
         # What follows the reads (``ForwardStream.take_watched``), told each one's
         # offset in the walk's stream.
         self._watch = watch
         self.end = end
-        # The view's length, which ``_view_fn`` checked the source holds: the
-        # inner reader's source takes it as a fact (``ArchiveSource.for_stream``),
-        # so a plain TAR's salvage walk seeks past data it does not need, as on a
-        # file of its own. None in a ``_TakenLayer``.
+        # The view's length, the bytes ``_view_fn`` checked the source holds, fewer
+        # than up to ``end`` when it ends inside them (``check_whole``): the inner
+        # reader's source takes it as a fact (``ArchiveSource.for_stream``), so a
+        # plain TAR's salvage walk seeks past data it does not need, as on a file of
+        # its own. None in a ``_TakenLayer``.
         self.size: int | None = size
-        self._start = end - size
+        self._start = start
         # Set once the walk moved past these bytes: a read then is a bug.
         self.ended = False
+
+    def check_whole(self) -> None:
+        """Raise ``TruncatedError`` when the archive ends inside these bytes. The view
+        ends there with no error, so an inner archive cut between two of its members
+        can look whole."""
+        if self.size is not None and self._start + self.size < self.end:
+            raise TruncatedError(
+                f"the archive ends at offset {self._start + self.size}, inside the "
+                f"{self.end - self._start} bytes up to offset {self.end}"
+            )
 
     def gone(self) -> bool:
         """Whether the walk moved past these bytes."""
@@ -1473,6 +1494,10 @@ class _TakenLayer(_TakenView):
         return self._under.ended or self._under.closed
 
     @override
+    def check_whole(self) -> None:
+        self._under.check_whole()
+
+    @override
     def read(self, size: int | None = -1, /) -> bytes:
         self._check()
         assert self._view is not None
@@ -1498,28 +1523,28 @@ class _TakenLayer(_TakenView):
 def _view_of_taken(data: BinaryIO) -> BinaryIO:
     """Internal (``ReaderContext.open_nested``): ``data``, or a seekable view of the
     same bytes when ``data`` is what :meth:`ForwardStream.take` returned last, nothing
-    has read it yet, and its stream reads a seekable source that holds them all
-    (``_view_fn``). The view takes ``data``'s place, which refuses reads from then
-    on, so the inner archive's reader can go back (``TarReader``'s salvage
-    confirmations) while the public ``take()`` stream stays forward-only.
+    has read it yet, and its stream reads a seekable source (``_view_fn``). The view
+    takes ``data``'s place, which refuses reads from then on, so the inner archive's
+    reader can go back (``TarReader``'s salvage confirmations) while the public
+    ``take()`` stream stays forward-only.
 
     The view reads the source at its own position, so the walk's offset does not move
     while it is read: the walk resumes after the bytes as after any ``take()``
-    (``_end_take``). When the source ends inside them, ``data`` stays, and raises
-    ``TruncatedError`` at the cut."""
+    (``_end_take``). When the source ends inside them, the view holds those there
+    are, so that a cut archive is read, and salvaged, as a whole one is: the caller
+    raises for the cut once the inner archive is read (``_TakenView.check_whole``)."""
     if not isinstance(data, _TakenBytes) or data.ended:
         return data
     forward = data._forward
     view_fn = forward._view_fn
     if view_fn is None or forward._taken is not data or forward._offset != data.start:
         return data
-    view = view_fn(data.start, data.end - data.start)
-    if view is None:
+    found = view_fn(data.start, data.end - data.start)
+    if found is None:
         return data
     data.ended = True
-    taken = forward._taken = _TakenView(
-        view, data.end, data.end - data.start, data.watch
-    )
+    view, held = found
+    taken = forward._taken = _TakenView(view, data.start, data.end, held, data.watch)
     return cast(BinaryIO, taken)
 
 

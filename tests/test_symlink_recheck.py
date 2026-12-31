@@ -661,6 +661,27 @@ def test_an_anti_item_deleting_a_symlink_rechecks(tmp_path: Path) -> None:
     assert [link.path.name for link in outcome.escaped] == ["l"]
 
 
+def test_an_anti_item_deleting_a_folder_counts_as_a_changed_way(tmp_path: Path) -> None:
+    # With the caller's ``a -> d/..``, a result at ``a/x`` has to be looked at again
+    # once ``d`` is gone (``_repath_results_through_replaced_links``).
+    root = tmp_path / "out"
+    (root / "d").mkdir(parents=True)
+    coordinator = ExtractionCoordinator()
+    state = coordinator._state = _RunState(
+        dest=root,
+        dest_root=root.resolve(),
+        tracker=BombTracker(None, None),
+        reader=cast("BaseArchiveReader", SimpleNamespace()),
+        written_paths={root / "d"},
+        links=link_watch.LinkWatch(root.resolve(), budget=None),
+    )
+    assert not state.paths.ways_changed
+    anti = ArchiveMember(type=MemberType.ANTI, name="d")
+    coordinator._apply_anti_item(anti, root / "d")
+    assert not (root / "d").exists()
+    assert state.paths.ways_changed
+
+
 @pytest.mark.parametrize("streaming", [False, True])
 @pytest.mark.parametrize(
     "target",
