@@ -27,6 +27,8 @@ from archivey.exceptions import (
     UnsupportedFeatureError,
 )
 from archivey.hashing import git_tree_hash
+from archivey.internal.base_reader import BaseArchiveReader
+from archivey.internal.measurement import enable_measurement
 from archivey.internal.windows_reparse import IO_REPARSE_TAG_SYMLINK
 from archivey.types import ArchiveMember
 from tests.conftest import run_7z
@@ -464,8 +466,17 @@ def test_a_solid_7z_member_flagged_as_a_link_is_what_its_data_is(
     expected = _tar(
         ("a", b"before"), ("file", content), ("link", "@base"), ("z", b"after")
     )
-    with archivey.open_archive(archive, streaming=streaming, config=config) as reader:
+    total = len(b"before") + len(content) + len(_REPARSE) + len(b"after")
+    with (
+        enable_measurement(),
+        archivey.open_archive(archive, streaming=streaming, config=config) as reader,
+    ):
         assert git_tree_hash(reader) == _hash(expected)
+        assert isinstance(reader, BaseArchiveReader)
+        # One read: nothing is decoded again for the flagged members. A random-access
+        # listing that reads link targets has decoded them before the pass.
+        if streaming or not read_link_targets:
+            assert reader.bytes_decompressed == total
 
 
 def test_link_data_kept_from_a_pipe_counts_as_metadata() -> None:

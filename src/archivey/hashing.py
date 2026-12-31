@@ -213,24 +213,20 @@ def _read_target(
     """Read the target of a symlink that keeps it as data, if no listing has: with
     ``read_link_targets=False``, or when the listing's read failed."""
     try:
-        reader._read_link_target_on_request(member)
+        content = reader._read_link_or_content(member)
     except UNREADABLE_LINK_TARGET_ERRORS as error:
         if from_source_callback(error):
             raise
         # Raised only if the link counts.
         data[member.member_id] = error
         return
-    if member.type is not MemberType.FILE:
+    if content is None:
         return
-    # The data of a member that Windows flagged as a link was a file's content, and the
-    # pass gave no stream for it. Only ZIP and 7z have such members, and their sources
-    # can seek in a streaming pass too (a ZIP from a pipe gives a stream instead).
-    stream = reader._lazy_member_stream(member)
     try:
-        data[member.member_id] = _read_data(reader, member, stream)
+        data[member.member_id] = _read_data(reader, member, content)
     finally:
         # Not close(), which refuses inside a callback that made this call.
-        stream._close_owned()
+        content._close_owned()
 
 
 def _read_data(

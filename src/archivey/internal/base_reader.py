@@ -4208,6 +4208,20 @@ class BaseArchiveReader(ArchiveReader):
                     member._member_id, partial(self._fill_link_target_locked, member)
                 )
 
+    def _read_link_or_content(self, member: ArchiveMember) -> ArchiveStreamImpl | None:
+        """:meth:`_read_link_target_on_request` for a link a data pass has just yielded
+        without a stream. Returns the content of a member whose data shows that it is a
+        file and not a link, which the caller closes before the pass moves on.
+
+        Only a ZIP or 7z member flagged as a Windows reparse point is typed by its data,
+        and their sources can seek in a streaming pass too, so the member is opened
+        again. (The ZIP pipe reader yields a stream with every member.)
+        """
+        self._read_link_target_on_request(member)
+        if member.type is not MemberType.FILE:
+            return None
+        return self._lazy_member_stream(member)
+
     def _fill_link_target_locked(self, member: ArchiveMember) -> None:
         """:meth:`_read_link_target_on_request` under its lock, for a caller that runs
         it in its own :meth:`_record_once`."""

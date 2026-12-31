@@ -2438,6 +2438,27 @@ class SevenZipReader(BaseArchiveReader):
             return content
 
     @override
+    def _read_link_or_content(self, member: ArchiveMember) -> ArchiveStreamImpl | None:
+        pass_link = self._pass_link
+        if (
+            pass_link is not None
+            and pass_link[0] is member
+            and member.link_target is None
+            and not member._link_target_resolved
+        ):
+            # Through the pass's own decoder, which goes on into the content. Opening
+            # the member again would decode its folder a second time.
+            opener = pass_link[1]
+            with self._walk_lock:
+                content = self._record_once(
+                    member._member_id,
+                    lambda: self._capture_link_data(member, opener, in_pass=True),
+                )
+            if content is not None:
+                return content
+        return super()._read_link_or_content(member)
+
+    @override
     def _prepare_link_target_reads(self, members: list[ArchiveMember]) -> None:
         """Sweep each folder holding one of ``members`` once, up to its last link.
 
