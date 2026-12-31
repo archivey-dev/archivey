@@ -520,8 +520,12 @@ class MemberVerifier:
             return
         if self._end_check is not None:
             self._end_check(end)
-        if member.size is None:
-            member.size = end
+        self._fill(member, end)
+
+    def _fill(self, member: ArchiveMember, size: int) -> None:
+        # A listed size that is not final (``_size_unread``) may be too small.
+        if member.size is None or member._size_unread:
+            member.size = size
         member._size_unread = False
 
     @property
@@ -553,7 +557,7 @@ class MemberVerifier:
             member is not None
             # A member with a digest is filled by the digest verdict alone.
             and not self._expected
-            and member.size is None
+            and (member.size is None or member._size_unread)
         )
 
     def _end(self) -> int | None:
@@ -793,9 +797,7 @@ class MemberVerifier:
         self._digest_matched = True
         fill = self._fill_member
         if fill is not None:
-            if fill.size is None:
-                fill.size = end
-            fill._size_unread = False
+            self._fill(fill, end)
 
     def _keep_verdict(self, exc: Exception) -> None:
         """Keep a verdict on the member's bytes, for every later read to raise again

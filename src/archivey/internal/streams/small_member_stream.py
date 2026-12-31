@@ -28,6 +28,7 @@ from collections.abc import Callable
 from typing import TYPE_CHECKING, Any, BinaryIO, NoReturn, cast
 
 from archivey.diagnostics import DiagnosticSummary
+from archivey.internal.callback_scope import running
 from archivey.internal.overrides import override
 from archivey.internal.reader_state import LifecycleState, ReaderState
 from archivey.internal.streams.archive_stream import (
@@ -169,6 +170,8 @@ class SmallMemberStream(ArchiveStreamImpl):
             if self._close_pending or calls.lifecycle is not _OPEN:
                 self._refuse_call()
             if type(self) is SmallMemberStream:
+                if running.depth:
+                    calls.refuse_callback_read(running.depth)
                 n = check_read_size(n)
                 loaded = self._loaded
                 if loaded is None:
@@ -262,6 +265,8 @@ class SmallMemberStream(ArchiveStreamImpl):
     def _seek_loaded(self, offset: int, whence: int) -> int:
         if type(self) is not SmallMemberStream:
             return self._in_scope(self._seek, offset, whence)
+        if running.depth:
+            self._reader._state.refuse_callback_read(running.depth)
         loaded = self._loaded
         if not self._seekable_hint or loaded is None:
             raise io.UnsupportedOperation("seek")
