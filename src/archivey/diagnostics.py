@@ -481,7 +481,8 @@ class DiagnosticCode(StrEnum):
 
 
 #: The string spellings of :class:`DiagnosticCode` a type checker accepts: each value, and
-#: its dash form. The runtime also accepts a member's name in any case.
+#: its dash form. The runtime also accepts a member's name in any case. Not in
+#: ``__all__``, as the other ``…Str`` aliases are not: a typing aid, not API.
 DiagnosticCodeStr = Literal[
     "member_name_normalized",
     "member-name-normalized",
@@ -670,7 +671,6 @@ _CODE_GROUPS: Mapping[DiagnosticCode, DiagnosticGroup] = MappingProxyType(
         DiagnosticCode.SYMLINK_TARGET_UNAVAILABLE: DiagnosticGroup.DAMAGE,
         DiagnosticCode.DIGEST_UNVERIFIABLE: DiagnosticGroup.DAMAGE,
         DiagnosticCode.SCAN_ENTRY_VANISHED: DiagnosticGroup.DAMAGE,
-        DiagnosticCode.EXTENSION_FORMAT_UNCONFIRMED: DiagnosticGroup.DAMAGE,
         DiagnosticCode.SEEK_INDEX_DEGRADED: DiagnosticGroup.DAMAGE,
         DiagnosticCode.MEMBER_NAME_NORMALIZED: DiagnosticGroup.NAMES,
         DiagnosticCode.MEMBER_NAME_BIDI_CONTROL: DiagnosticGroup.NAMES,
@@ -697,6 +697,7 @@ _CODE_GROUPS: Mapping[DiagnosticCode, DiagnosticGroup] = MappingProxyType(
         DiagnosticCode.SEEK_TABLE_THINNED: DiagnosticGroup.CALLER,
         DiagnosticCode.ENCRYPTED_MEMBER_UNVERIFIED: DiagnosticGroup.CALLER,
         DiagnosticCode.SOURCE_CHANGE_UNDETECTABLE: DiagnosticGroup.CALLER,
+        DiagnosticCode.EXTENSION_FORMAT_UNCONFIRMED: DiagnosticGroup.DETECTION,
         DiagnosticCode.PROBE_FORMAT_UNCONFIRMED: DiagnosticGroup.DETECTION,
         DiagnosticCode.FORMAT_EXTENSION_CONFLICT: DiagnosticGroup.DETECTION,
         DiagnosticCode.DETECTION_DECODER_LIMITED: DiagnosticGroup.DETECTION,
@@ -1591,7 +1592,6 @@ __all__ = [
     "ARCHIVE_INTEGRITY_CODES",
     "Diagnostic",
     "DiagnosticCode",
-    "DiagnosticCodeStr",
     "DiagnosticContext",
     "DiagnosticGroup",
     "DiagnosticPolicy",

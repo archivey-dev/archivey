@@ -69,12 +69,12 @@ from archivey.internal.streams.respawn import RespawnStream
 from archivey.reader import ArchiveReader
 from archivey.terminal import display_path
 from archivey.types import (
-    EXTRA_RAR_EXTRACT_VERSION,
     ArchiveMember,
     CompressionAlgorithm,
     ExtractionStatus,
     HashAlgorithm,
     MemberType,
+    RarExtra,
 )
 from tests.conftest import (
     requires,
@@ -1164,7 +1164,7 @@ def test_stored_m0_direct_read() -> None:
     with open_archive(_fixture("stored_m0.rar")) as archive:
         member = next(m for m in archive.members() if m.is_file)
         assert member.compression[0].algo is CompressionAlgorithm.STORED
-        assert member.extra[EXTRA_RAR_EXTRACT_VERSION] == 50
+        assert member.extra[RarExtra.EXTRACT_VERSION] == 50
         assert archive.read(member) == b"stored payload"
 
 
@@ -1197,7 +1197,7 @@ def test_member_reports_exact_compression_and_extract_version(
         method = member.compression[0]
         assert method.algo is algo
         assert method.level is level
-        assert member.extra[EXTRA_RAR_EXTRACT_VERSION] == extract_version
+        assert member.extra[RarExtra.EXTRACT_VERSION] == extract_version
 
 
 def test_rar3_unp_ver_byte_is_reported_unvalidated() -> None:
@@ -1211,7 +1211,7 @@ def test_rar3_unp_ver_byte_is_reported_unvalidated() -> None:
     assert parsed.members[0].extract_version == 200
     with open_archive(io.BytesIO(blob)) as archive:
         member = next(m for m in archive.members() if m.name == "a.txt")
-        assert member.extra[EXTRA_RAR_EXTRACT_VERSION] == 200
+        assert member.extra[RarExtra.EXTRACT_VERSION] == 200
 
 
 def test_unknown_method_byte_omits_level() -> None:

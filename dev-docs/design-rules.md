@@ -938,22 +938,31 @@ the rulings above.
 - The plugin interface is experimental and outside this rule: `archivey.formats` and the
   name that exists only for it (`FormatPolicy.replace`) may change or go in any release,
   with no deprecation release (maintainer, 2026-10-31: it should not freeze before the
-  maintainer has reviewed it closely). `scripts/checks/api_surface.py` `EXPERIMENTAL`
-  lists them, and `release.py notes` does not ask for a minor for a line whose own name
-  is one of them. A stable signature that only mentions one (`FormatPolicy`'s
-  constructor with `replace=`) still shows as a minor; the maintainer judges that
-  change. `FormatPolicy.providers` is stable: `providers={"archivey"}`, which refuses
-  every plugin, keeps working whatever happens to the interface it refuses. It replaced
-  `plugins=`, which 0.8.0 removed after a release with a warning (ruling
-  R2, maintainer, 2026-11-26, which supersedes the 2026-10-31 rule that
-  `FormatPolicy.plugins` stays stable). Declaring the interface stable is the
-  maintainer's call.
+  maintainer has reviewed it closely). So are `archivey.speedups` and
+  `archivey.testing`, which only plugin authors use (maintainer, 2026-12-30, with the
+  names 0.8.0 stopped exporting: after a release each one costs a deprecation cycle).
+  `scripts/checks/api_surface.py` `EXPERIMENTAL` lists them, and `release.py notes` does
+  not ask for a minor for a line whose own name is one of them. A stable signature that
+  only mentions one (`FormatPolicy`'s constructor with `replace=`) still shows as a
+  minor; the maintainer judges that change. `FormatPolicy.providers` is stable:
+  `providers={"archivey"}`, which refuses every plugin, keeps working whatever happens
+  to the interface it refuses. It replaced `plugins=`, which 0.8.0 removed after a
+  release with a warning (ruling R2, maintainer, 2026-11-26, which supersedes the
+  2026-10-31 rule that `FormatPolicy.plugins` stays stable). Declaring the interface
+  stable is the maintainer's call.
 - The verification level is experimental too, on the same terms: `Verification`,
   `ArchiveStream.verified` and `ArchiveStream.verifiable` may change or be removed in any
   release (maintainer, 2026-11-01: the levels are still confusing and need a redesign,
   such as a level for every byte covered by some check, and one for a full read with no
   checksum). `EXPERIMENTAL` lists them. The checks themselves are not experimental: a
   failed check raises as it always did.
+- Some tuning settings are outside this rule too: the fields of `DetectionBudget`, its
+  three ready-made constants, and seven limits and options that `docs/versioning.md`
+  names (maintainer, 2026-12-30: listing them gives the same freedom as hiding them, and
+  removes nothing). `TUNING_SETTINGS` in `scripts/checks/api_surface.py` lists them.
+  `release.py notes` does not ask for a minor when one of them changes, nor when a
+  constructor changes only in them. It does when that moves a stable parameter that
+  callers can pass by position.
 
 Public docs: `docs/versioning.md`.
 
