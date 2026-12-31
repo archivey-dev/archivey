@@ -52,6 +52,7 @@ from archivey.internal.streams.decode_ahead import (
 )
 from tests import sevenzip_salvage_util
 from tests.conftest import requires
+from tests.memory_util import wait_for_finalizer
 from tests.sevenzip_salvage_util import _DICT, write_7z
 from tests.test_read_after_failure import _in_its_own_thread, _Interrupt, _interrupt_in
 from tests.test_windows_reparse import (
