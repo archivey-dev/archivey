@@ -35,7 +35,7 @@ from pathlib import Path
 from archivey.internal.filters import collision_key, resolve_or_raise_on_loop
 from archivey.internal.link_watch import LinkWatch
 from archivey.internal.long_paths import long_path
-from archivey.internal.spellings import KnownFolder, Spellings
+from archivey.internal.spellings import KnownFolder, Spellings, entry_at
 from archivey.internal.windows_reparse import is_link
 from archivey.types import ExtractionPolicy
 
@@ -279,30 +279,29 @@ class RunPaths:
         """Where a member that replaces the entry at ``path`` ends up: ``path``, unless
         that entry is a symlink of the caller's which ``path`` itself leads through.
         With ``a -> .``, ``a/a`` is the link ``a``: once the member has replaced it,
-        ``a/a`` leads nowhere, and the member is at ``a``."""
+        ``a/a`` leads nowhere, and the member is at ``a``.
+
+        A later member under the replaced name is resolved against the disk as it is
+        then. It does not follow the member, as members of a folder that RENAME moved
+        do: after the directory ``a/a/``, ``a/a/x`` makes a folder ``a`` in it. Where
+        the filesystem gives no inode numbers the link is not recognized
+        (``entry_at``), and the answer is ``path``."""
         physical = self.physical_path(path)
         if physical is path:
             return path
         try:
-            entry = os.lstat(long_path(physical))
+            if not is_link(physical, os.lstat(long_path(physical))):
+                return path
         except (OSError, ValueError):
             return path
-        if not is_link(physical, entry):
-            return path
-        place = os.path.join(self.dest_root, os.path.relpath(physical, self.dest))
-
-        def replaced(found: str, st: os.stat_result) -> bool:
-            if st.st_ino:
-                return (st.st_dev, st.st_ino) == (entry.st_dev, entry.st_ino)
-            return found == place
-
+        is_replaced = entry_at(physical)
         for folder in path.parents:
             if folder == self.dest:
                 break
             with contextlib.suppress(OSError):
-                if replaced(
+                if is_replaced(
                     os.fspath(folder), os.lstat(long_path(folder))
-                ) or self._links.caller_link_reaches(folder, replaced):
+                ) or self._links.caller_link_reaches(folder, is_replaced):
                     return physical
         return path
 

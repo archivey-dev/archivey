@@ -126,7 +126,7 @@ from archivey.internal.run_directories import RunDirectories
 from archivey.internal.run_paths import RunPaths
 from archivey.internal.run_results import RunResults
 from archivey.internal.selection import CollectionSelector
-from archivey.internal.spellings import TMP_PREFIX, is_entry_at
+from archivey.internal.spellings import TMP_PREFIX, entry_at, is_entry_at
 from archivey.internal.streams.callers_source import from_source_callback
 from archivey.internal.win32_errors import (
     ERROR_FILENAME_EXCED_RANGE,
@@ -280,7 +280,7 @@ def _symlink_problem(
     joined = link_path.parent / target
     try:
         if replacing and not _WINDOWS:
-            resolved = resolve_as_replaced(joined, _replaced_by(link_path), target)
+            resolved = resolve_as_replaced(joined, entry_at(link_path), target)
         else:
             resolved = resolve_or_raise_on_loop(joined)
     except OSError as exc:
@@ -302,27 +302,6 @@ def _symlink_problem(
                 if is_entry_at(place, link_path):
                     return SYMLINK_LOOPS
     return None
-
-
-def _replaced_by(link_path: Path) -> Callable[[str, os.stat_result], bool]:
-    """Whether a name a walk looks at, with its ``lstat``, is the entry at
-    ``link_path`` (``is_entry_at``), for ``resolve_as_replaced``. Only a name with
-    that entry's ``(st_dev, st_ino)`` is asked further; with none to compare (gone, or
-    inode 0), nothing is."""
-    try:
-        st = os.lstat(long_path(link_path))
-    except OSError:
-        return lambda _name, _st: False
-    identity = (st.st_dev, st.st_ino)
-
-    def replaced(name: str, found: os.stat_result) -> bool:
-        return (
-            bool(found.st_ino)
-            and (found.st_dev, found.st_ino) == identity
-            and is_entry_at(Path(name), link_path)
-        )
-
-    return replaced
 
 
 def _typed_os_error(

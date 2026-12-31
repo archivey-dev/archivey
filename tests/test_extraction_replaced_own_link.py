@@ -35,6 +35,8 @@ def _tar(files: list[tuple[str, bytes]]) -> io.BytesIO:
     with tarfile.open(fileobj=out, mode="w") as tf:
         for name, data in files:
             info = tarfile.TarInfo(name)
+            if name.endswith("/"):
+                info.type, info.mode = tarfile.DIRTYPE, 0o755
             info.size = len(data)
             tf.addfile(info, io.BytesIO(data))
     out.seek(0)
@@ -122,6 +124,18 @@ def test_a_later_copy_of_the_name_goes_to_the_same_place(
     assert last.status is _EXTRACTED
     assert last.path == dest / "a"
     assert (dest / "a").read_bytes() == b"three"
+
+
+def test_members_of_a_directory_put_there_do_not_follow_it(tmp_path: Path) -> None:
+    """The directory ``a/a/`` is at ``a`` then, so ``a/a/x`` makes an ``a`` in it."""
+    dest = tmp_path / "out"
+    dest.mkdir()
+    _link(dest / "a", ".")
+    directory, file = _extract([("a/a/", b""), ("a/a/x", b"x")], dest)
+    assert directory.status is file.status is _EXTRACTED
+    assert directory.path == dest / "a"
+    assert file.path == dest / "a" / "a" / "x"
+    assert (dest / "a" / "a" / "x").read_bytes() == b"x"
 
 
 def test_a_link_the_path_does_not_lead_through_keeps_the_path(tmp_path: Path) -> None:
