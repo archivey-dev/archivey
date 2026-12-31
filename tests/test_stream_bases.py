@@ -657,6 +657,8 @@ def test_readonly_stream_resume_offset_inventory() -> None:
         # A pass's stream for a small member: forward-only, and once it needs a
         # decoder it holds the ordinary stream's state.
         small_member_stream.SmallMemberStream,
+        # The decoded bytes of a small file: no seek-point table under them.
+        small_member_stream._KeptBytes,
     }
 
     found = _readonly_stream_subclasses()
