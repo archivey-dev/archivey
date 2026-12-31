@@ -14,7 +14,7 @@ both tars with archivey's own TAR reader, in the one forward pass.
 | | |
 | --- | --- |
 | Read | Yes. `archivey_package_formats/deb.py`, a `DebHandler` (`SequentialFormatHandler`) and a `DebReader` (`SequentialReader`), named by the package's `archivey-manifest.toml` |
-| Write | **Not shipped**, for any format ([writing design](../investigations/archive-writing-design.md)) |
+| Write | **Not shipped.** archivey writes ZIP, TAR and some single-file formats ([`topics/writing.md`](../topics/writing.md)) |
 | Source | A file, a stream that can seek, or a pipe (`open_pipe()`) |
 | Listing cost | `REQUIRES_DECOMPRESSION`: listing reads both tars (`is_solid=True`) |
 | Access cost | `SOLID`: a member is reached by walking the package, and its tar, from the start |

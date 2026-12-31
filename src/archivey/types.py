@@ -1339,7 +1339,9 @@ class ArchiveMember:
     RAR5 declares UTF-8, so it gets ``MEMBER_NAME_ENCODING_MISMATCH`` instead, except
     for the forms RAR's own ``WideToUtf`` writes (a lone surrogate in three bytes,
     WinRAR's form for an NTFS name; a value above U+10FFFF in four bytes, which RAR for
-    Linux keeps), which get no report."""
+    Linux keeps), which get no report. Neither does a name whose bytes RAR for Unix
+    could not decode and stored as private-use characters: archivey puts the bytes back,
+    and one that is not UTF-8 is an escape."""
 
     # Private internal fields (not part of the public contract)
     _member_id: int | None = field(default=None, repr=False, compare=False)
