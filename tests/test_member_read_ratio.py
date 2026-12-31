@@ -21,10 +21,12 @@ import pytest
 from archivey import (
     ArchiveMember,
     ArchiveyConfig,
+    ArchiveyError,
     CorruptionError,
     ResourceLimitError,
     TruncatedError,
     open_archive,
+    open_pipe,
 )
 from archivey.config import AcceleratorMode, DecoderLimits, ExtractionLimits
 from archivey.internal import bomb_tracker
@@ -39,7 +41,7 @@ from archivey.internal.streams.codecs.rapidgzip_child import (
 )
 from archivey.internal.streams.decompressor_stream import DataAfterEndError
 from archivey.internal.streams.streamtools.binaryio import decode_to
-from archivey.types import MemberType
+from archivey.types import MemberType, Verification
 from tests import tar_build
 from tests.conftest import requires
 from tests.streams_util import (
@@ -901,3 +903,120 @@ def test_a_seek_that_raised_part_way_leaves_tell_where_the_next_read_starts() ->
             stream.seek(0, io.SEEK_END)
         at = stream.tell()
         assert stream.read(50) == data[at : at + 50]
+
+
+_LOW_FLOORS = ArchiveyConfig(
+    decoder_limits=DecoderLimits(
+        max_ratio=50,
+        ratio_activation_threshold=64 * 1024,
+        live_ratio_activation_threshold=_MIB,
+    )
+)
+
+
+def _read_on_after_errors(stream: BinaryIO) -> tuple[bytes, list[str], bool]:
+    """Read in steps and go on after each error, as a caller that retries does: the
+    bytes received, the errors, and whether the stream came to a clean end."""
+    received: list[bytes] = []
+    errors: list[str] = []
+    while len(errors) < 400:
+        at = stream.tell()
+        assert at == sum(map(len, received))
+        try:
+            chunk = stream.read(65536)
+        except ArchiveyError as e:
+            errors.append(type(e).__name__)
+            continue
+        if not chunk:
+            return b"".join(received), errors, True
+        received.append(chunk)
+    return b"".join(received), errors, False
+
+
+def test_a_piped_member_refused_by_the_ratio_never_ends_as_complete() -> None:
+    """The bytes read so far are what the ratio is judged by, so data that compresses
+    badly after the zeros brings a later read under the limit again. That read must not
+    skip the bytes refused before it."""
+
+    class Sink(io.RawIOBase):
+        """Cannot seek, so ``zipfile`` writes the sizes after the data."""
+
+        data = b""
+
+        def writable(self) -> bool:
+            return True
+
+        def write(self, b: bytes) -> int:  # type: ignore[override]
+            self.data += bytes(b)
+            return len(b)
+
+    plain = bytes(20 * _MIB) + Random(90).randbytes(900_000)
+    sink = Sink()
+    with zipfile.ZipFile(cast("BinaryIO", sink), "w", zipfile.ZIP_DEFLATED) as zf:
+        zf.writestr("bomb.bin", plain)
+    with open_pipe(NonSeekableBytesIO(sink.data), config=_LOW_FLOORS) as reader:
+        passed = reader.stream_members()
+        member, stream = next(passed)
+        assert stream is not None
+        received, errors, ended = _read_on_after_errors(stream)
+        assert not ended
+        assert plain.startswith(received)
+        assert set(errors) == {"ResourceLimitError"}
+        assert member.verified is not Verification.CHECKSUM
+        passed.close()
+
+
+def test_every_read_after_a_ratio_refusal_raises_the_limit(tmp_path: Path) -> None:
+    plain = bytes(8 * _MIB) + Random(90).randbytes(20_000)
+    path = tmp_path / "bomb.zip"
+    with zipfile.ZipFile(path, "w", zipfile.ZIP_DEFLATED) as zf:
+        zf.writestr("bomb.bin", plain)
+    with (
+        open_archive(path, config=_LOW_FLOORS) as reader,
+        reader.open("bomb.bin") as stream,
+    ):
+        received, errors, ended = _read_on_after_errors(stream)
+    assert not ended
+    assert plain.startswith(received)
+    assert set(errors) == {"ResourceLimitError"}
+
+
+@pytest.mark.parametrize("kept", [False, True], ids=["sized", "with-kept-bytes"])
+def test_a_refused_read_leaves_the_position_where_the_caller_is(kept: bool) -> None:
+    """``tell()``, ``SEEK_CUR`` and a failed seek count from the last byte the caller
+    got, not from the decoder, which is past the refused bytes."""
+
+    class Decoder(_Decoder):
+        fail = 0
+
+        def readinto(self, b: memoryview) -> int:  # type: ignore[override]
+            if self.fail and self._data.tell() >= self.fail:
+                self.fail = 0
+                raise OSError("once")
+            return super().readinto(b)
+
+        def seek(self, offset: int, whence: int = io.SEEK_SET, /) -> int:
+            if offset == 7:
+                raise OSError("bad seek")
+            return super().seek(offset, whence)
+
+    decoder = Decoder(Random(1).randbytes(8 * _MIB))
+    limits = DecoderLimits(max_ratio=50, ratio_activation_threshold=2 * _MIB)
+    guard = _guard(decoder, size=None, compressed_size=100, limits=limits)
+    start = guard.read(100_000)
+    if kept:
+        # The read to the end keeps the bytes it had when the source failed.
+        decoder.fail = _MIB
+        with pytest.raises(OSError, match="once"):
+            guard.read()
+    for _ in range(2):
+        with pytest.raises(ResourceLimitError):
+            guard.read(6 * _MIB)
+        assert guard.tell() == len(start)
+    with pytest.raises(OSError, match="bad seek"):
+        guard.seek(7)
+    assert guard.tell() == len(start)
+    with pytest.raises(ResourceLimitError):
+        guard.read(1)
+    assert guard.seek(10, io.SEEK_CUR) == len(start) + 10
+    assert guard.read(10) == decoder._data.getvalue()[100_010:100_020]

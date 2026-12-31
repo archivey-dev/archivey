@@ -13,7 +13,7 @@ recognises an image and refuses it with `pip install archivey-disk-images`.
 | | |
 | --- | --- |
 | Read | Yes. `archivey_disk_images/squashfs.py`, a `SquashfsHandler` (`IndexedFormatHandler`) and a `SquashfsReader` (`IndexedReader`), named by the package's `archivey-manifest.toml` |
-| Write | **Not shipped**, for any format ([writing design](../investigations/archive-writing-design.md)) |
+| Write | **Not shipped.** archivey writes ZIP, TAR and some single-file formats ([`topics/writing.md`](../topics/writing.md)) |
 | Source | A file or a stream that can seek. Not a pipe: the directory and inode tables come after the data |
 | Listing cost | From the index (the inode and directory tables) |
 | Access cost | `DIRECT`. Small files share a fragment block, which is decoded once and kept (four at a time) |

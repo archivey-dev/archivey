@@ -13,7 +13,7 @@ RPM's does ([RPM](rpm.md) says what archivey itself keeps).
 | | |
 | --- | --- |
 | Read | Yes. `archivey_package_formats/xar.py`, a `XarHandler` (`IndexedFormatHandler`) and a `XarReader` (`IndexedReader`), named by the package's `archivey-manifest.toml` |
-| Write | **Not shipped**, for any format ([writing design](../investigations/archive-writing-design.md)) |
+| Write | **Not shipped.** archivey writes ZIP, TAR and some single-file formats ([`topics/writing.md`](../topics/writing.md)) |
 | Source | A file or a stream that can seek. Not a pipe: the index points at data anywhere after it |
 | Listing cost | From the index, read whole at open |
 | Access cost | `DIRECT`: each file's data is its own stream |

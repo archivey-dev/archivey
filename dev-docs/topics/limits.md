@@ -82,6 +82,8 @@ decoding any. The other formats' rules are in the docstring of `ListingLimits`.
   model](../threat-model.md#reads-have-no-output-bound)).
 - **The default ratio is 800**, below the 1003 to 1032 that Deflate reaches on zeros, so
   a gzip of zeros fails each time and not by a few bytes.
+- **A ratio error names the limit and how to raise it**, because an honest file of zeros
+  crosses it: 1025 to 1 in Deflate, over 20,000 to 1 in RAR.
 - **Kept bytes are declined, copies are refused.** Reading must not fail for lack of a
   shortcut.
 - **Options of one format are not fields of the config**, so a plugin's format is set

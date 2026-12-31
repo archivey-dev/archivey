@@ -129,6 +129,10 @@ from archivey.internal.link_target_data import (
     MAX_LINK_TARGET_BYTES,
     apply_reparse_data,
 )
+from archivey.internal.listing_limits import (
+    archive_comment_bytes,
+    member_metadata_bytes,
+)
 from archivey.internal.overrides import override
 from archivey.internal.streams.kept_errors import KeptError
 from archivey.internal.streams.streamtools import ReadOnlyIOStream
@@ -527,6 +531,10 @@ class _ReadMember:
     #: What the member's data holds if the index says that it is a Windows link:
     #: the reparse buffer, shortened, or :data:`_NO_LINK_DATA`. ``None``: not known.
     link_data: bytes | None
+    #: How long the stored data was, which the descriptor may state wrongly.
+    stored_size: int
+    #: What the member was charged to ``max_metadata_bytes`` as it was listed.
+    charged: int
 
 
 class _EntryStream(ReadOnlyIOStream):
@@ -564,13 +572,13 @@ class _LateCheck(ReadOnlyIOStream):
         self._crc = 0
         #: The decoded bytes read so far.
         self.size = 0
-        self._failed: CorruptionError | None = None
+        self._failed: KeptError | None = None
 
     @override
     def read(self, n: int = -1, /) -> bytes:
         self._checkClosed()
         if self._failed is not None:
-            raise CorruptionError(str(self._failed))
+            self._failed.raise_again()
         if n is None:
             n = -1
         try:
@@ -593,11 +601,25 @@ class _LateCheck(ReadOnlyIOStream):
         if header.crc == self._crc and header.file_size == size:
             self._data.decoded_size = self.size
             return
-        self._failed = CorruptionError(
-            f"ZIP member's data has CRC-32 {self._crc:08x} and {self.size} bytes, and "
-            f"the data descriptor after it says {header.crc:08x} and {header.file_size}"
-        )
-        raise self._failed
+        error: ArchiveyError
+        if self.size < header.file_size and (
+            # A 4-byte descriptor has the size modulo 2**32, which says nothing of data
+            # past 4 GiB.
+            self.size <= _U32_MAX or not self._data.low_size_only
+        ):
+            # As from a file.
+            error = TruncatedError(
+                f"Decompressed content ended after {self.size} of {header.file_size} "
+                "expected bytes."
+            )
+        else:
+            error = CorruptionError(
+                f"ZIP member's data has CRC-32 {self._crc:08x} and {self.size} bytes, "
+                f"and the data descriptor after it says {header.crc:08x} and "
+                f"{header.file_size}"
+            )
+        self._failed = KeptError.of(error)
+        raise error
 
     @override
     def close(self) -> None:
@@ -760,6 +782,8 @@ class ZipPipeReader(ZipReader):
                 data.may_wrap,
                 HeaderEncryption.of(header),
                 link_data,
+                data.stored_size()[0] if entry.deferred else header.compressed_size,
+                member_metadata_bytes(member),
             )
             if entry.deferred:
                 self._set_deferred_fields(
@@ -893,6 +917,10 @@ class ZipPipeReader(ZipReader):
         except SpannedPartsError as exc:
             raise spanned_parts_missing(exc) from None
         self._refuse_declared_count_over_limit()
+        # The walk's start asked for it before the end record was there.
+        self._listing_tracker.account_retained_bytes(
+            archive_comment_bytes(self._archive_comment())
+        )
         self._report_zip64_damage()
         self._report_other_end_record()
         self._report_end_record_conflicts(self._read_at)
@@ -921,8 +949,19 @@ class ZipPipeReader(ZipReader):
                 f"The ZIP's index leaves out {quoted(left_out.name)}, which was read from the "
                 f"archive before the index arrived. {_COPY_HINT}, by its index"
             )
+        # Charged in full before any member changes, so an index over the limit leaves
+        # them all as the caller had them, as one that contradicts a member does.
+        completed = []
         for member, entry in placed.values():
-            self._complete(member, entry, self._read[entry.header_offset])
+            read = self._read[entry.header_offset]
+            fresh = self._to_member(entry, member.member_id)
+            # The member keeps what the index says, and not what its local header did.
+            self._listing_tracker.account_retained_bytes(
+                member_metadata_bytes(fresh) - read.charged
+            )
+            completed.append((member, fresh, read))
+        for member, fresh, read in completed:
+            self._complete(member, fresh, read)
         # The index's order decides which copy of a name is current; the listing keeps
         # the order of the data.
         _apply_last_entry_wins_is_current([member for member, _ in placed.values()])
@@ -939,12 +978,22 @@ class ZipPipeReader(ZipReader):
 
     def _hold_tail(self) -> None:
         """Read everything after the members into memory, up to the most an index within
-        the listing limits takes, with room for the end records and their comment."""
+        the listing limits takes, with room for the end records and their comment. With
+        no
+        limit on the members, an index of the members that were read."""
         limits = self._config.listing_limits
-        most = None
-        if limits.max_members is not None and limits.max_metadata_bytes is not None:
+        most, within = None, ""
+        if limits.max_metadata_bytes is not None:
+            entries = limits.max_members
+            if entries is None:
+                entries = len(self._read)
+                within = (
+                    f"for the {entries} members that were read, within ListingLimits."
+                )
+            else:
+                within = f"within ListingLimits.max_members={entries} and "
             most = (
-                limits.max_members * CENTRAL_HEADER_SIZE
+                entries * CENTRAL_HEADER_SIZE
                 + limits.max_metadata_bytes
                 + 4 * EOCD_SEARCH_WINDOW
             )
@@ -956,8 +1005,7 @@ class ZipPipeReader(ZipReader):
             if most is not None and len(tail) > most:
                 raise ResourceLimitError(
                     f"More than {most} bytes follow the ZIP's last member, which is more "
-                    "than an index within ListingLimits.max_members="
-                    f"{limits.max_members} and max_metadata_bytes="
+                    f"than an index {within}max_metadata_bytes="
                     f"{limits.max_metadata_bytes} takes"
                 )
 
@@ -1024,7 +1072,10 @@ class ZipPipeReader(ZipReader):
                 ("size", _sizes_agree(entry, local, zip64=self._end.zip64)),
                 # The walk has put back what a wrapped one lost
                 # (``CentralDirectoryWalk``).
-                ("compressed size", entry.compressed_size == local.compressed_size),
+                (
+                    "compressed size",
+                    entry.compressed_size == local.compressed_size == local.stored_size,
+                ),
             )
             if not same
         ]
@@ -1046,12 +1097,11 @@ class ZipPipeReader(ZipReader):
         )
 
     def _complete(
-        self, member: ArchiveMember, entry: CentralEntry, read: _ReadMember
+        self, member: ArchiveMember, fresh: ArchiveMember, read: _ReadMember
     ) -> None:
-        """Give the listed ``member`` everything the seekable reader takes from ``entry``.
-        In place: the listing holds it, and the caller may."""
+        """Give the listed ``member`` everything of ``fresh``, which the seekable reader
+        makes from its index entry. In place: the listing holds it, and the caller may."""
         member.__class__ = ArchiveMember
-        fresh = self._to_member(entry, member.member_id)
         for f in dataclasses.fields(ArchiveMember):
             if f.name[0] != "_":
                 setattr(member, f.name, getattr(fresh, f.name))
@@ -1073,7 +1123,7 @@ class ZipPipeReader(ZipReader):
         loc = member._raw
         assert isinstance(loc, _ZipLocator)
         if loc.reparse_fallback is not None and read.link_data is not None:
-            self._link_buffers[entry.header_offset] = read.link_data
+            self._link_buffers[loc.header_offset] = read.link_data
 
     @override
     def _earlier_same_name(self, member: ArchiveMember) -> ArchiveMember | None:
