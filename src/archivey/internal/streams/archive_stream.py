@@ -59,7 +59,7 @@ from archivey.internal.streams.decompressor_stream import (
     DecompressorStream,
     retire_decoder_children,
 )
-from archivey.internal.streams.kept_errors import KeptError
+from archivey.internal.streams.kept_errors import KeptError, cause_of_translated
 from archivey.internal.streams.kept_ranges import quiet_seeks, seek_room_ran_out
 from archivey.internal.streams.resume import ask_resume_offset, tell_expected_seek
 from archivey.internal.streams.stream_level import StreamLevel, ceiling_of, level_of
@@ -70,7 +70,11 @@ from archivey.internal.streams.streamtools import (
     is_seekable,
     readinto_via_read,
 )
-from archivey.internal.streams.streamtools.binaryio import OverReadError, ask_cheap_size
+from archivey.internal.streams.streamtools.binaryio import (
+    OverReadError,
+    ask_cheap_size,
+    drop_reads,
+)
 from archivey.internal.streams.streamtools.locked import (
     CLOSE_DEFERRED,
     CLOSE_DONE,
@@ -746,6 +750,10 @@ class ArchiveStreamImpl(ArchiveStream):
         """The inner's ``try_get_size()`` (or ``size``), as an int or ``None``."""
         return ask_cheap_size(self._inner)
 
+    def drop_reads(self, change: int) -> None:
+        """Passed on to the inner stream (:func:`drop_reads`)."""
+        drop_reads(self._inner, change)
+
     def _ensure_open(self, *, defer_sync: bool = False) -> BinaryIO:
         """The inner stream, opened now if the handle is lazy. An open can prove the
         password and settle the member's ``verifiable`` (``_sync_member_level``).
@@ -1351,7 +1359,7 @@ class ArchiveStreamImpl(ArchiveStream):
                     step = self._read(_LINE_STEP)
                 except BaseException as e:
                     kept = b"".join(taken)
-                    if self._return_before_failure(kept, e):
+                    if self._return_before_failure(kept, e, sized=True):
                         line = kept
                         break
                     raise
@@ -1397,7 +1405,7 @@ class ArchiveStreamImpl(ArchiveStream):
         try:
             rest = self._read(n if n < 0 else n - len(start))
         except BaseException as e:
-            if self._return_before_failure(start, e):
+            if self._return_before_failure(start, e, sized=n >= 0):
                 return start
             raise
         if self._tell_after_verdict is not None:
@@ -1405,13 +1413,19 @@ class ArchiveStreamImpl(ArchiveStream):
             self._tell_after_verdict += len(start)
         return start + rest
 
-    def _return_before_failure(self, taken: bytes, e: BaseException) -> bool:
+    def _return_before_failure(
+        self, taken: bytes, e: BaseException, *, sized: bool
+    ) -> bool:
         """A read raised ``e`` after its call took ``taken``. Whether the call returns
-        those bytes, with ``e`` left for the next read (``return_failed_chunks``).
+        those bytes, with ``e`` left for the next read.
 
-        If not, they are withheld with the rest of the chunk when every later read
-        raises too. After another error (the source's own), a later read may succeed:
-        then they wait for it."""
+        They came from reads that raised nothing, so before a verdict on the data a
+        caller who reads in chunks has them already. A ``sized`` call returns them
+        too. A read to the end returns all of the data or raises, unless
+        ``return_failed_chunks``.
+
+        If not returned, they go when every later read raises too. After another error
+        (the source's own), a later read may succeed: then they wait for it."""
         if (
             taken
             and self._returns_failed_chunks
@@ -1422,7 +1436,13 @@ class ArchiveStreamImpl(ArchiveStream):
             if self._tell_after_verdict is not None:
                 self._tell_after_verdict += len(taken)
             return True
-        if self._verdict is None and self._caller_stop is None and not self._over_read:
+        # A verdict a seek has rewound does not raise from the next read.
+        verdict = self._verdict is not None and not self._verdict_rewound
+        if verdict and taken and sized and isinstance(e, Exception):
+            if self._tell_after_verdict is not None:
+                self._tell_after_verdict += len(taken)
+            return True
+        if not verdict and self._caller_stop is None and not self._over_read:
             self._ahead, self._ahead_at = taken, 0
         return False
 
@@ -2658,7 +2678,7 @@ def raise_translated(
     try:
         if translated is None:
             raise e
-        raise translated from e
+        raise translated from cause_of_translated(translated, e)
     finally:
         del e, translated
 

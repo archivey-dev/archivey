@@ -232,3 +232,23 @@ def test_the_length_probe_leaves_the_source_where_the_codec_left_it(
 
     unguarded = ArchiveyConfig(decoder_limits=DecoderLimits(max_ratio=None))
     assert opened_at(ArchiveyConfig()) == opened_at(unguarded)
+
+
+def test_a_read_after_a_refused_one_skips_nothing() -> None:
+    """On a pipe the ratio is judged by the bytes taken so far, so noise after the zeros
+    brings it under the limit again. A read that went on would leave out what the
+    refused reads decoded, and the stream would end as if it were whole."""
+    plain = bytes(4 * _MIB) + _random(600_000)
+    config = ArchiveyConfig(
+        decoder_limits=DecoderLimits(
+            max_ratio=50,
+            ratio_activation_threshold=64 * 1024,
+            live_ratio_activation_threshold=_MIB,
+        )
+    )
+    with open_stream(NonSeekableBytesIO(gzip.compress(plain)), config=config) as s:
+        assert s.read(_MIB) == plain[:_MIB]
+        for size in [_MIB] + [65536] * 100 + [-1]:
+            with pytest.raises(ResourceLimitError):
+                s.read(size)
+            assert s.tell() == _MIB

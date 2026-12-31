@@ -16,9 +16,15 @@ from collections.abc import Callable
 
 import pytest
 
-from archivey import ArchiveyConfig, ArchiveyUsageError, open_archive, open_stream
+from archivey import (
+    ArchiveStream,
+    ArchiveyConfig,
+    ArchiveyUsageError,
+    open_archive,
+    open_stream,
+)
 from archivey.config import PartialDataRecovery
-from archivey.exceptions import CorruptionError
+from archivey.exceptions import CorruptionError, TruncatedError
 from archivey.internal.streams import archive_stream
 from archivey.types import Verification
 
@@ -157,7 +163,9 @@ def test_a_failed_checksum_withholds_the_last_step() -> None:
             while True:
                 got.append(stream.readline())
         whole_steps = len(data) // _STEP * _STEP
-        assert got == [line] * (whole_steps // 100)
+        # The line that the last step would have finished comes as far as it was read.
+        assert got == io.BytesIO(data[:whole_steps]).readlines()
+        assert not got[-1].endswith(b"\n")
         assert stream.tell() == len(b"".join(got))
         for call in (stream.readline, stream.read):
             with pytest.raises(CorruptionError):
@@ -306,3 +314,76 @@ def test_a_line_costs_a_read_a_step(monkeypatch: pytest.MonkeyPatch) -> None:
     with open_archive(_archive("deflated", data)) as ar, ar.open("a.txt") as stream:
         assert len(list(stream)) == 10_000
     assert len(reads) <= len(data) // _STEP + 3
+
+
+@pytest.mark.parametrize("cut", [True, False], ids=["cut", "bad-crc"])
+def test_a_line_that_damage_ends_loses_only_its_last_step(cut: bool) -> None:
+    """Reads in chunks deliver the bytes before the damage, so the start of a line
+    longer than a step is not lost either."""
+    text = random.Random(3).choices(b"abcdefghij ", k=300_000)
+    text[29_999::30_000] = [ord("\n")] * 10
+    data = bytes(text)
+    packed = gzip.compress(data)
+    if cut:
+        packed = packed[: len(packed) * 2 // 3]
+    else:
+        # The last line has no end, so the step that fails the check is not its first.
+        packed = bytearray(gzip.compress(data[:-1]))
+        packed[-8] ^= 1
+
+    def deliver(call: Callable[[ArchiveStream], bytes]) -> bytes:
+        got = b""
+        with open_stream(io.BytesIO(packed)) as stream:
+            with pytest.raises(CorruptionError if not cut else TruncatedError) as first:
+                while chunk := call(stream):
+                    got += chunk
+                    assert stream.tell() == len(got)
+            assert stream.tell() == len(got)
+            for again in (stream.readline, stream.read):
+                with pytest.raises(type(first.value)):
+                    again()
+        return got
+
+    by_chunks = deliver(lambda s: s.read(_STEP))
+    assert data.startswith(by_chunks)
+    assert deliver(lambda s: s.readline()) == by_chunks
+    # A sized read that finds only part of its bytes waiting returns that part.
+    calls = itertools.cycle([lambda s: s.readline(100), lambda s: s.read(_STEP + 7)])
+    assert deliver(lambda s: next(calls)(s)) == by_chunks
+
+
+def test_a_read_to_the_end_returns_no_part_of_a_damaged_file() -> None:
+    packed = gzip.compress(random.Random(5).randbytes(50_000))
+    with open_stream(io.BytesIO(packed[:-9])) as stream:
+        start = stream.readline(10)
+        with pytest.raises(TruncatedError):
+            stream.read()
+        assert stream.tell() == len(start) == 10
+
+
+def test_a_source_error_after_a_rewound_verdict_loses_nothing() -> None:
+    """The damage found before the seek is not what stops this line, so its start waits
+    for the retry."""
+    data = b"z" * (6 * _STEP) + b"\n"
+    fail: list[bool] = []
+
+    class Source(io.BytesIO):
+        def read(self, size: int | None = -1, /) -> bytes:
+            if fail and self.tell() > 3 * _STEP:
+                fail.clear()
+                raise OSError("once")
+            return super().read(size)
+
+    raw = _damaged(data).getvalue()
+    with (
+        open_archive(Source(raw), seekable_members=True) as ar,
+        ar.open("a.txt") as stream,
+    ):
+        with pytest.raises(CorruptionError):
+            stream.read()
+        stream.seek(0)
+        fail.append(True)
+        with pytest.raises(OSError, match="once"):
+            stream.readline()
+        assert stream.tell() == 0
+        assert stream.read(2 * _STEP) == data[: 2 * _STEP]
