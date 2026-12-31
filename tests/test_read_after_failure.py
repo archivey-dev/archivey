@@ -1607,9 +1607,9 @@ def test_an_interrupt_on_any_line_under_a_pass_member_never_gives_a_wrong_answer
     assert refused * step > 20, (read_on, refused)
 
 
-def _fill(stream: BinaryIO, n: int) -> bytes:
+def _fill(stream: io.RawIOBase, n: int) -> bytes:
     buffer = bytearray(n)
-    return bytes(buffer[: stream.readinto(buffer)])  # type: ignore[attr-defined]
+    return bytes(buffer[: stream.readinto(buffer)])
 
 
 def _verify(stream: Any) -> bytes:
