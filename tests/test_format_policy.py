@@ -802,6 +802,7 @@ def test_a_replacement_reads_the_builtin_container(tmp_path: Path) -> None:
 
 def test_a_replacement_is_hashable_and_compares_by_value() -> None:
     again = FormatPolicy(replace={C.ZIP: StdlibZipPlugin})
+    assert FormatPolicy(replace={"zip": StdlibZipPlugin}) == again
     assert again == _REPLACE_ZIP.formats
     assert hash(again) == hash(_REPLACE_ZIP.formats)
     assert hash(_REPLACE_ZIP)
@@ -830,7 +831,8 @@ class _BareZip(FormatHandler):
     [
         ({C.TAR: StdlibZipPlugin}, "cannot replace ContainerFormat.TAR"),
         ({C.DIRECTORY: StdlibZipPlugin}, "cannot replace ContainerFormat.DIRECTORY"),
-        ({"zip": StdlibZipPlugin}, "ContainerFormat keys"),
+        ({"tar": StdlibZipPlugin}, "cannot replace ContainerFormat.TAR"),
+        ({1: StdlibZipPlugin}, "ContainerFormat"),
         ({C.ZIP: object}, "IndexedFormatHandler subclass"),
         ({C.ZIP: _SequentialZip}, "SequentialFormatHandler"),
         ({C.ZIP: _BareZip}, "IndexedFormatHandler subclass"),

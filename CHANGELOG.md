@@ -13,6 +13,14 @@ line. How to write the entry: see
 
 ## [Unreleased]
 
+### Plugins
+
+- Two installed packages can read the same format. A package whose manifest says
+  `experimental = true` never becomes the default over another one, and a call chooses
+  it with `FormatPolicy(replace={"dwarfs": "package-name"})` or
+  `--reader dwarfs=package-name`. A package can also read archivey's own archive formats
+  this way. The plugin interface version is 1.3.
+
 ## [0.8.0] - 2026-12-31
 
 archivey can now write archives, read from a pipe with `open_pipe()`, and decompress on

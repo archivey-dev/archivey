@@ -5307,6 +5307,59 @@ def _covers(wants: object, has: object) -> bool:
     return has == wants
 
 
+def register_alternative(
+    registry: BackendRegistry,
+    entry: HandlerEntry,
+    *,
+    provider: str,
+    load: Callable[[str], object],
+) -> str | None:
+    """Keep a format of the installed package ``provider`` that another reader has, for
+    a call that names the package in ``FormatPolicy.replace``; return what to tell a
+    person. ``None``, with nothing kept, when no other reader has the format.
+
+    The file is found by the signatures of the registered reader, so those of ``entry``
+    are not used.
+    """
+    container = entry.format.container
+    default = registry.registered_reader(entry.format)
+    owner = registry.provider_of(container)
+    if default is None or container in UNREPLACEABLE or owner == provider:
+        return None
+    who = f"the format {container.value!r} of {provider}"
+    if entry.sequential != default.STREAM_PAIRS:
+        raise ArchiveyUsageError(
+            f"{who}: {owner or 'another plugin'} has it as a format that is "
+            f"{'' if default.STREAM_PAIRS else 'not '}read in one pass"
+        )
+    if entry.salvage:
+        raise ArchiveyUsageError(_salvage_refusal(who))
+    written = entry
+    entry = replace(entry, extensions=(), magic=(), probe=None, refines=())
+
+    def checked(path: str) -> object:
+        loaded = load(path)
+        _check_loaded(written, provider, loaded)
+        return loaded
+
+    registry.add_alternative(
+        provider, _backend_class(entry, provider=provider, load=checked)
+    )
+    return (
+        f"{who} is not the default, because {owner or 'another plugin'} has that "
+        f"format: FormatPolicy(replace={{{container.value!r}: {provider!r}}}) reads "
+        "with it"
+    )
+
+
+def _salvage_refusal(who: str) -> str:
+    """The search is not public, so another package's claim would be false."""
+    return (
+        f"{who}: 'salvage' is for archivey's own packages, since the search it "
+        "promises is not public"
+    )
+
+
 def register_found(
     registry: BackendRegistry,
     entry: HandlerEntry,
@@ -5342,11 +5395,8 @@ def register_found(
             )
     if entry.salvage:
         # After the checks of its name and signatures, which no change to this key
-        # would pass. The search is not public, so the claim would be false.
-        raise ArchiveyUsageError(
-            f"{who}: 'salvage' is for archivey's own packages, since the search it "
-            f"promises is not public"
-        )
+        # would pass.
+        raise ArchiveyUsageError(_salvage_refusal(who))
     left_out: dict[str, ArchiveFormat] = {}
     for ext in entry.extensions:
         # ``.ace``, or a pair made from it (``.ace.gz``).
@@ -5528,23 +5578,28 @@ def _extensions(entry: HandlerEntry) -> dict[str, ArchiveFormat]:
     return extensions
 
 
-def check_replacement(container: object, plugin: object) -> None:
+UNREPLACEABLE = frozenset(
+    {ContainerFormat.DIRECTORY, ContainerFormat.RAW_STREAM, ContainerFormat.UNKNOWN}
+)
+"""The containers that no reader of an archive file has."""
+
+
+def check_replacement(container: ContainerFormat, plugin: object) -> None:
     """Refuse a ``FormatPolicy(replace={container: plugin})`` entry that cannot be used.
 
     Run when the policy is built, so a bad plugin fails before any open.
     """
     call = "FormatPolicy(replace=…)"
-    if not isinstance(container, ContainerFormat):
-        raise _UsageTypeError(
-            f"{call} takes ContainerFormat keys, got {container!r} "
-            f"({type(container).__name__})."
-        )
+    if isinstance(plugin, str):
+        _check_replacing_package(container, plugin, call)
+        return
     if container not in replaceable_containers():
         names = ", ".join(
             sorted(f"ContainerFormat.{c.name}" for c in replaceable_containers())
         )
         raise _UsageValueError(
-            f"{call} cannot replace ContainerFormat.{container.name}; it takes {names}."
+            f"{call} cannot replace ContainerFormat.{container.name} with a handler "
+            f"class; that takes {names}."
         )
     if isinstance(plugin, type) and issubclass(plugin, SequentialFormatHandler):
         raise _UsageValueError(
@@ -5553,8 +5608,8 @@ def check_replacement(container: object, plugin: object) -> None:
         )
     if not (isinstance(plugin, type) and issubclass(plugin, IndexedFormatHandler)):
         raise _UsageTypeError(
-            f"{call} takes an IndexedFormatHandler subclass for ContainerFormat."
-            f"{container.name}, got {plugin!r}."
+            f"{call} takes an IndexedFormatHandler subclass or the name of an "
+            f"installed package for ContainerFormat.{container.name}, got {plugin!r}."
         )
     name = plugin.__name__
     expected = ArchiveFormat(container, StreamFormat.UNCOMPRESSED)
@@ -5572,11 +5627,48 @@ def check_replacement(container: object, plugin: object) -> None:
     check_requires(name, plugin.requires)
 
 
+def _check_replacing_package(
+    container: ContainerFormat, package: str, call: str
+) -> None:
+    """Refuse what no installed package could make right. Whether the package is there
+    is the open's question (:func:`missing_alternative`)."""
+    if container in UNREPLACEABLE:
+        raise _UsageValueError(
+            f"{call} cannot replace ContainerFormat.{container.name}, which is no "
+            "archive format."
+        )
+    if package == CORE_PROVIDER and is_plugin_name(container):
+        raise _UsageValueError(
+            f"{call} got {CORE_PROVIDER!r} for {container!r}, which archivey does not "
+            "read itself: name the package that does."
+        )
+
+
 @functools.cache
 def replacement_backend(plugin: type[FormatHandler]) -> type[ReadBackend]:
     """The backend that reads a built-in container with ``plugin``, built once per
     plugin class. It is not registered, so detection never sees it."""
     return _backend_class(entry_of(plugin))
+
+
+def replacement_name(backend: type[ReadBackend]) -> str:
+    """What a message calls the reader ``FormatPolicy.replace`` names: the package, or
+    the handler class."""
+    if backend.PROVIDER is not None:
+        return backend.PROVIDER
+    return cast("type[_PluginBackend]", backend).handler().__name__
+
+
+@functools.cache
+def missing_alternative(
+    container: ContainerFormat, provider: str, sequential: bool
+) -> type[ReadBackend]:
+    """The stand-in for a package that ``FormatPolicy.replace`` names and that has no
+    reader for ``container`` here. ``autoload.missing_package`` says why at the open."""
+    entry = HandlerEntry(provider, ArchiveFormat(container), sequential=sequential)
+    backend = _backend_class(entry, provider=provider)
+    backend.READS_FOR = provider
+    return backend
 
 
 def _backend_class(

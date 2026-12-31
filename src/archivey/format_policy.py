@@ -33,6 +33,7 @@ from archivey.types import (
 
 if TYPE_CHECKING:
     from archivey.formats import IndexedFormatHandler
+    from archivey.internal.base_reader import ReadBackend
 
 __all__ = ["FormatPolicy"]
 
@@ -183,7 +184,7 @@ _PolicyProviders = frozenset
 
 
 def _check_named_plugins(
-    replace: Mapping[ContainerFormat, type[IndexedFormatHandler]],
+    replace: Mapping[ContainerFormat, type[IndexedFormatHandler] | str],
     only: frozenset[_FormatEntry] | None,
     excluded: LibrariesOff,
 ) -> None:
@@ -202,6 +203,8 @@ def _check_named_plugins(
             plugin.requires,
         )
         for container, plugin in replace.items()
+        # A package by name is not looked up before an open needs it.
+        if not isinstance(plugin, str)
     ]
     listed = {
         e for e in only or () if isinstance(e, ContainerFormat) and is_plugin_name(e)
@@ -227,19 +230,19 @@ def _check_named_plugins(
             )
 
 
-class _Replacements(Mapping[ContainerFormat, "type[IndexedFormatHandler]"]):
+class _Replacements(Mapping[ContainerFormat, "type[IndexedFormatHandler] | str"]):
     """A read-only, hashable mapping, so a policy and the config holding it stay
     hashable as every other config field is."""
 
     __slots__ = ("_items",)
 
     def __init__(
-        self, items: Mapping[ContainerFormat, type[IndexedFormatHandler]]
+        self, items: Mapping[ContainerFormat, type[IndexedFormatHandler] | str]
     ) -> None:
         self._items = dict(items)
 
     @override
-    def __getitem__(self, key: ContainerFormat) -> type[IndexedFormatHandler]:
+    def __getitem__(self, key: ContainerFormat) -> type[IndexedFormatHandler] | str:
         return self._items[key]
 
     @override
@@ -262,17 +265,25 @@ class _Replacements(Mapping[ContainerFormat, "type[IndexedFormatHandler]"]):
 def _coerce_replacements(values: object) -> _Replacements:
     if not isinstance(values, Mapping):
         raise _UsageTypeError(
-            f"{_CALL} takes a mapping of ContainerFormat to IndexedFormatHandler subclass for "
-            f"replace=, got {values!r}."
+            f"{_CALL} takes a mapping of ContainerFormat to an IndexedFormatHandler "
+            f"subclass or a package name for replace=, got {values!r}."
         )
+    found: dict[ContainerFormat, type[IndexedFormatHandler] | str] = {}
     if values:
         # Imported here, and only when there is something to check: the plugin adapter
         # imports the config, which builds a default policy as it loads.
         from archivey.internal.format_adapter import check_replacement
 
-        for container, plugin in values.items():
+        param = "a key of replace="
+        for key, plugin in values.items():
+            container = coerce_name(key, ContainerFormat, call=_CALL, param=param)
+            if container in found:
+                raise _UsageValueError(f"{_CALL} got {container!r} twice in replace=.")
+            if isinstance(plugin, str):
+                plugin = provider_name(plugin, call=_CALL, param="replace=")
             check_replacement(container, plugin)
-    return _Replacements(values)
+            found[container] = plugin
+    return _Replacements(found)
 
 
 @dataclass(frozen=True, init=False)
@@ -407,20 +418,36 @@ class FormatPolicy:
     ``exclude`` do not do that: the code that identifies a format they refuse still
     runs. A ``replace=`` reader was named by the caller, so it runs whatever this says."""
 
-    replace: Mapping[ContainerFormat, type[IndexedFormatHandler]]
-    """Built-in containers read by a plugin instead of the built-in reader.
+    replace: Mapping[ContainerFormat, type[IndexedFormatHandler] | str]
+    """Containers read by another reader than the usual one.
 
     Experimental, with ``archivey.formats``: any release may change it.
 
-    A key is ``ContainerFormat.ZIP``, ``SEVEN_Z``, ``RAR``, ``ISO``, ``SQUASHFS``,
-    ``CAB``, ``XAR``, ``LHA``, ``ARJ`` or ``zoo``.
-    Its plugin is a ``archivey.formats.IndexedFormatHandler`` that is not registered: its
-    ``format`` is the built-in one (``ArchiveFormat.ZIP``), and it declares no
-    ``extensions``, ``magic`` or ``probe``, because the file is found by the built-in
-    detection. The reader's ``format`` is the built-in format and
-    ``format_info.provider`` is ``"archivey"``. The plugin gets what any indexed plugin
-    gets, a seekable source from the start of the archive, so a multi-volume set and an
-    archive behind a self-extracting stub are refused with
+    A value is the name of an installed package, or a handler class. A key is a
+    ``ContainerFormat`` or its name as a string.
+
+    **A package** is named as in :attr:`providers`, and reads any container its manifest
+    has, archivey's own (TAR included) or another package's::
+
+        FormatPolicy(replace={"dwarfs": "archivey-extra-formats-experimental"})
+
+    ``"archivey"`` is archivey's own reader. The package that reads the format anyway
+    may be named, and changes nothing. A package that is not installed, or that does not
+    have the format, raises :class:`~archivey.PackageNotInstalledError` when a file of
+    the format is opened. A compressed file type, such as ``"gz"``, cannot be a key.
+
+    **A handler class** replaces a built-in reader. A key is then
+    ``ContainerFormat.ZIP``, ``SEVEN_Z``, ``RAR``, ``ISO``, ``SQUASHFS``, ``CAB``,
+    ``XAR``, ``LHA``, ``ARJ`` or ``zoo``. Its plugin is a
+    ``archivey.formats.IndexedFormatHandler`` that is not registered: its ``format`` is
+    the built-in one (``ArchiveFormat.ZIP``), and it declares no ``extensions``,
+    ``magic`` or ``probe``.
+
+    With both, the file is found as it is without ``replace=``. The reader's ``format``
+    does not change, and ``format_info.provider`` is who reads the format without it
+    (``"archivey"`` for ZIP), which :attr:`providers` has to list. The plugin gets what
+    any plugin gets, a source from the start of the archive, so a multi-volume set and
+    an archive behind a self-extracting stub are refused with
     :class:`~archivey.UnsupportedFeatureError`, a source that cannot seek with
     :class:`~archivey.exceptions.StreamNotSeekableError`, and a raw CD sector image
     detected as ISO (only the built-in reader strips its sectors). The
@@ -477,7 +504,8 @@ class FormatPolicy:
         init=False, repr=False, compare=False
     )
     """The names in :attr:`only`, :attr:`exclude`, :attr:`exclude_libraries` and
-    :attr:`only_libraries` that archivey has no constant for: what
+    :attr:`only_libraries`, and the keys of :attr:`replace` that name a package, that
+    archivey has no constant for: what
     :meth:`_check_names` has to look up."""
 
     # A hand-written __init__, as DiagnosticPolicy has: the parameters take any
@@ -488,7 +516,9 @@ class FormatPolicy:
         only: Iterable[ContainerFormat | StreamFormat] | None = None,
         exclude: Iterable[ContainerFormat | StreamFormat | CompressionAlgorithm] = (),
         providers: Iterable[str] | None = None,
-        replace: Mapping[ContainerFormat, type[IndexedFormatHandler]] | None = None,
+        replace: Mapping[ContainerFormat, type[IndexedFormatHandler] | str]
+        | Mapping[str, type[IndexedFormatHandler] | str]
+        | None = None,
         exclude_libraries: Iterable[OptionalLibrary | str] = (),
         only_libraries: Iterable[OptionalLibrary | str] | None = None,
     ) -> None:
@@ -558,6 +588,7 @@ class FormatPolicy:
             *exclude_parsed,
             *libraries,
             *(only_libs or ()),
+            *(c for c, plugin in replace_parsed.items() if isinstance(plugin, str)),
         )
         object.__setattr__(
             self,
@@ -604,14 +635,24 @@ class FormatPolicy:
         halves = (fmt.container, fmt.stream)
         return tuple(name for name in halves if self._provider_refusal(name))
 
-    def _replacement_for(self, fmt: ArchiveFormat) -> type[IndexedFormatHandler] | None:
-        """The plugin :attr:`replace` names to read ``fmt``, else ``None``.
+    def _replacement_for(self, fmt: ArchiveFormat) -> type[ReadBackend] | None:
+        """The backend of what :attr:`replace` names to read ``fmt``, or ``None`` for
+        the registered one.
 
         The one place that answers it: the open's refusals for a replacement and the
         reader it opens with both follow this answer.
         """
         plugin = self.replace.get(fmt.container)
-        return plugin if plugin is not None and plugin.format == fmt else None
+        if plugin is None:
+            return None
+        # Imported here: both import the config, which builds a policy as it loads.
+        if isinstance(plugin, str):
+            from archivey.internal.registry import get_registry
+
+            return get_registry().alternative(fmt.container, plugin)
+        from archivey.internal.format_adapter import replacement_backend
+
+        return replacement_backend(plugin) if plugin.format == fmt else None
 
     def _check_names(self, call: str) -> None:
         """Refuse a name nothing goes by, when a call starts: a container, a stream, a
@@ -634,7 +675,7 @@ class FormatPolicy:
             if isinstance(name, OptionalLibrary):
                 problem = unknown_library(
                     name,
-                    self.replace.values(),
+                    [p for p in self.replace.values() if not isinstance(p, str)],
                     excluded=name in self.exclude_libraries,
                 )
             elif isinstance(name, CompressionAlgorithm):

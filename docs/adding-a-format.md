@@ -1625,6 +1625,30 @@ with `NeedsPassword`, as any plugin does, and `fallback_encoding` reaches it thr
 `ReaderContext.decode_name()`. A missing module in `requires` raises
 `PackageNotInstalledError` naming the plugin, without falling back to the built-in reader.
 
+### Choosing between two packages
+
+`replace=` also takes the name of an [installed package](#a-package-archivey-finds-by-itself).
+Use it when two packages read the same format and you want the one that isn't the default, or to
+read a format of archivey's own with a package:
+
+```python
+config = ArchiveyConfig(
+    formats=FormatPolicy(replace={"dwarfs": "archivey-extra-formats-experimental"})
+)
+```
+
+On the command line it's `--reader dwarfs=archivey-extra-formats-experimental`.
+
+Any archive format can be a key, TAR included, but not a type of compressed file such as `gz`. A
+package can read a format in one pass only if the default reader does too. The file is still found
+by the default reader's signatures and probe. So if you also set `providers=`, list the default
+package there, and if the chosen package reads a variant with another signature, pass `format=` as
+well. If the package isn't installed, or doesn't have the format, opening a file of that format
+raises `PackageNotInstalledError`, and never falls back to the default reader.
+
+`list_providers()` and `archivey --version -v` say which packages have a format they aren't the
+default for.
+
 ## Adding a compression format
 
 A compression format, such as one that a library outside archivey decodes, is one
@@ -2179,6 +2203,14 @@ archivey 0.8.0, and is for a package that uses one of these: a `refines` check's
 0.8.0, and is for a package that uses `ReadStream`, `WrapperStream`, `decoder_stream()`,
 `read_at_stream()`, `prefixed_stream()` or `resolve_seek()`.
 
+`"1.3"` is archivey 0.9.0, and is for a package that says `experimental`.
+
+Write `experimental = true` below the `api` line if your package is a trial, such as a new reader
+for a format that a stable package already has. It then takes no format from another package:
+where both are installed, the other one reads the file, unless the call [asks for
+yours](#choosing-between-two-packages). Without that line, the package whose name comes first in
+the alphabet is the default for a format that two packages have.
+
 The other keys of a format are optional:
 
 | Key | Type | The handler's attribute |
@@ -2247,9 +2279,10 @@ then. The reader's module is imported when a file of its format is opened, and t
 file has to be identified by it, and neither in a call whose `providers=` leaves the package out.
 The name to list there is the package's own.
 
-A plugin adds formats and takes nothing over. A format whose name or signature another format has is
-refused, and an extension another format has is dropped. The same holds for a format that archivey
-knows and a package of its own reads, even where that package isn't installed.
+A plugin adds formats and takes nothing over. A format whose name another format has is kept for the
+calls that [name the package](#choosing-between-two-packages). One whose signature another format
+has is refused, and an extension another format has is dropped. The same holds for a format that
+archivey knows and a package of its own reads, even where that package isn't installed.
 When two installed packages contain the same top-level package,
 neither one's code runs.
 

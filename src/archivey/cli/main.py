@@ -34,7 +34,7 @@ from typing import (
 )
 
 import archivey
-from archivey import ArchiveyConfig, ExtractionPolicy
+from archivey import ArchiveyConfig, ExtractionPolicy, FormatPolicy
 from archivey.cli import sources
 from archivey.cli.cat_cmd import run_cat
 from archivey.cli.choices import cli_choices
@@ -67,9 +67,9 @@ from archivey.cli.sources import redact
 from archivey.cli.test_cmd import run_test
 from archivey.cli.version_report import print_version_report
 from archivey.config import SalvageLimits
-from archivey.exceptions import ArchiveyError, PluginError
+from archivey.exceptions import ArchiveyError, ArchiveyUsageError, PluginError
 from archivey.terminal import display_path, quoted
-from archivey.types import OverwritePolicy
+from archivey.types import ArchiveFormat, OverwritePolicy
 
 if TYPE_CHECKING:
     from _typeshed import SupportsWrite
@@ -266,6 +266,16 @@ def _unrecognized_hints(tokens: list[str]) -> str:
     return hints
 
 
+def _reader_choice(text: str) -> tuple[str, str]:
+    """A ``--reader`` value. The names are looked up by the open."""
+    name, equals, package = text.partition("=")
+    if not (name and equals and package):
+        raise argparse.ArgumentTypeError(
+            f"{quoted(text)} is not FORMAT=PACKAGE, such as dwarfs=archivey-dwarfs"
+        )
+    return name, package
+
+
 def _common_parent(
     *, suppress_defaults: bool, writing: bool = False
 ) -> _ArchiveyArgumentParser:
@@ -320,6 +330,22 @@ def _common_parent(
         else (
             "recognise a raw LZMA, zlib or Brotli stream by trial-decoding it, "
             "whatever the file is named (off by default: random files can pass)"
+        ),
+    )
+    p.add_argument(
+        "--reader",
+        # One name for each copy of the option: a value after the verb would otherwise
+        # take the place of those before it.
+        dest="readers_after" if suppress_defaults else "readers_before",
+        action="append",
+        type=_reader_choice,
+        metavar="FORMAT=PACKAGE",
+        default=default_none,
+        help=argparse.SUPPRESS
+        if writing
+        else (
+            "read a format with this installed plugin package instead of the usual "
+            "reader, such as dwarfs=archivey-dwarfs (repeat it for more formats)"
         ),
     )
     p.add_argument(
@@ -539,8 +565,13 @@ def _run_create(args: argparse.Namespace, common: _Common) -> int:
     if args.password is not None:
         # Taken in silence, it would look like the archive is encrypted.
         raise CliError("archivey cannot encrypt an archive yet", code=EXIT_USAGE)
-    if args.salvage or args.probe_content:
-        option = "--salvage" if args.salvage else "--probe-content"
+    reading_only = {
+        "--salvage": args.salvage,
+        "--probe-content": args.probe_content,
+        "--reader": _readers(args),
+    }
+    option = next((name for name, given in reading_only.items() if given), None)
+    if option is not None:
         raise CliError(f"{option} is for reading an archive", code=EXIT_USAGE)
     return run_create(
         archive=common["archive"],
@@ -997,7 +1028,11 @@ def _dispatch(args: argparse.Namespace, *, out: TextIO, err: TextIO) -> int:
         track_io=bool(args.track_io),
         verbose=bool(args.verbose),
         hide_progress=bool(args.hide_progress),
-        config=_config(probe_content=bool(args.probe_content), salvage=salvage),
+        config=_config(
+            probe_content=bool(args.probe_content),
+            salvage=salvage,
+            readers=_readers(args),
+        ),
         stdin=_nameless_stdin(),
         out=out,
         err=err,
@@ -1052,9 +1087,33 @@ def _nameless_stdin() -> BinaryIO | None:
     return cast(BinaryIO, _NamelessStdin(stdin))
 
 
-def _config(*, probe_content: bool, salvage: bool) -> ArchiveyConfig:
+def _readers(args: argparse.Namespace) -> list[tuple[str, str]]:
+    """Every ``--reader`` value, in the order given."""
+    after = getattr(args, "readers_after", None)
+    return [*(args.readers_before or ()), *(after or ())]
+
+
+def _reader_policy(readers: Sequence[tuple[str, str]]) -> FormatPolicy:
+    """The policy for ``--reader``. A name no format goes by is refused here, before a
+    file is opened; whether the package has the format is known when one is."""
+    try:
+        # The last one given for a format counts, as for any option given twice.
+        policy = FormatPolicy(replace=dict(readers))
+        policy.allows(ArchiveFormat.ZIP)  # Looks the names up.
+    except ArchiveyUsageError as exc:
+        reason = exc.raw_message.removeprefix(
+            "FormatPolicy.allows() got a FormatPolicy that lists "
+        )
+        raise CliError(f"--reader: {reason}", code=EXIT_USAGE) from None
+    return policy
+
+
+def _config(
+    *, probe_content: bool, salvage: bool, readers: Sequence[tuple[str, str]] = ()
+) -> ArchiveyConfig:
     """The config every command opens its archives with."""
     return ArchiveyConfig(
+        formats=_reader_policy(readers) if readers else FormatPolicy(),
         always_probe_content=probe_content,
         salvage=SalvageLimits() if salvage else None,
         # The command has the process to itself, so it takes the cores there are.

@@ -515,3 +515,7 @@ such as `-d` or `--exclude`, go after it. Besides `--password` and `-v`, the sha
   (`.lzma`, `.zz`, `.br` and the like). With this option it tries decoding the start of the file
   instead. It's off by default because some unrelated files pass the trial. `--outer` always tries
   decoding, so it doesn't need this option.
+- `--reader FORMAT=PACKAGE` reads one format with the installed plugin package you name, instead of
+  the reader archivey would use: `--reader dwarfs=archivey-extra-formats-experimental`. Repeat it
+  for more formats. [Choosing between two
+  packages](adding-a-format.md#choosing-between-two-packages) has the rules.

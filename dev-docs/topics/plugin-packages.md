@@ -15,7 +15,8 @@ how archivey makes sure that only the package's own code runs. To write a packag
 | Finding packages, listing formats and asking for availability run none of a package's code | Asking what is there must be safe |
 | **A package's code runs only when a call needs it and its `FormatPolicy` allows the package**: the reader when a file of the format is opened, the probe when a file can be recognised by it only. A probe whose format needs a library that the policy turns off does not run either, nor does a codec's probe while such a library is missing | A program that reads hostile files chooses whose code runs |
 | **Only files of the package itself run for it.** When another package, a directory on `sys.path` or an import hook could answer to the same name, the open is refused. For an import hook that is added while the package itself is being imported, the refusal comes after the hook's file ran ([§4](#4-running-only-the-packages-own-files)) | Otherwise a policy that allows one package would allow whatever has its name |
-| A plugin adds and takes nothing over. A format whose name or signature is taken is refused, and an extension that is taken is left out. An extension with a path separator refuses the format, as it refuses a codec (maintainer ruling 2026-12-26). A signature that ends past the far window (`max_far_bytes` of the three budgets, 32 774) is kept and listed in the provider's `problems`: it matches only under a budget a caller builds with a wider window. Both rules are for declarations that register as new detection rules. A package named in archivey's own tables (`HINTED_FORMATS`, the codec table) takes its extensions and signatures from the table: a declaration the table lacks is listed in `problems` and left out, and the package still loads ([§2](#2-the-hint-table)) | Installing something must not change how existing files are read |
+| A plugin adds and takes nothing over. A format whose name is taken is not used, except in a call whose `FormatPolicy(replace=)` names the package. One whose signature is taken is refused, and an extension that is taken is left out. An extension with a path separator refuses the format, as it refuses a codec (maintainer ruling 2026-12-26). A signature that ends past the far window (`max_far_bytes` of the three budgets, 32 774) is kept and listed in the provider's `problems`: it matches only under a budget a caller builds with a wider window. Both rules are for declarations that register as new detection rules. A package named in archivey's own tables (`HINTED_FORMATS`, the codec table) takes its extensions and signatures from the table: a declaration the table lacks is listed in `problems` and left out, and the package still loads ([§2](#2-the-hint-table)) | Installing something must not change how existing files are read |
+| **A package whose manifest says `experimental = true` takes no format from another package**, whatever the two names are. For two packages that both say it, or both do not, the first name in the alphabet is the default (maintainer ruling 2026-12-31) | Someone who installs a trial version must not find that their stable reader changed |
 | A fault in one package changes nothing for the others, and never makes an unrelated call fail | One bad install must not stop a program |
 | `archivey.formats.list_providers()` and `archivey --version -v` list every package found, with what was refused and why | Otherwise "it does not work" has no answer |
 | A format of a package that cannot be used is still known by name, and opening it raises `PackageNotInstalledError` with the reason | "No such format" would send the user the wrong way |
@@ -34,7 +35,8 @@ holds the two equal and imports every path in the table. A reader written agains
 `BaseArchiveReader` is named by its class.
 
 The registry is filled on its first use, once for the process, from core's table and
-then from the packages in the order of their names. A first use that is interrupted
+then from the packages in the order of their names, those marked `experimental` last.
+With `load_provider()` the order is that of the calls. A first use that is interrupted
 leaves nothing behind, so the next one starts again. Threads that ask at the same time
 all see the whole table.
 
@@ -92,8 +94,9 @@ An entry point in the group `archivey.plugins` names one top-level package. Its
 `archivey-manifest.toml` is read as a file of the distribution that has the entry point.
 `api` is checked first: same major version, and a minor version no higher than
 archivey's. For any other version only the names of the formats, codecs and methods are
-read. In an accepted one an unknown key is an error, so that a typo is not lost. Every
-path to code in it (`handler`, `probe`) has to begin with the manifest's own package.
+read. The optional `experimental` line needs 1.3. In an accepted one an unknown key is
+an error, so that a typo is not lost. Every path to code in it (`handler`, `probe`) has
+to begin with the manifest's own package.
 
 For a file that a package's codec compresses, detection already runs the codec, when the
 policy allows it: it reads the start of the data, which may be a TAR. When the codec
@@ -106,6 +109,11 @@ names the library.
 | Refused | Two packages have the same top-level name; the metadata does not say which files are the package's (an editable install through an import hook); the package has the name of archivey or of a standard library module; or it has more than one entry point, or one that names no top-level package |
 | Unreadable | No manifest, not TOML, over 1 MiB, a value of the wrong kind |
 | Incompatible | It asks for another version. Both versions are reported |
+
+A `[[format]]` whose name another reader has is kept beside it
+(`BackendRegistry.add_alternative`) without its signatures, extensions, probe and
+refinements, and has to be read in one pass exactly when the other is.
+`list_providers()` says how to choose it. A `[[codec]]` with a taken name is refused.
 
 A format may refine only an earlier one of the same manifest (`refines`). A check that
 raises counts as "no", with a warning in the log, and the file stays the wider format.
@@ -143,4 +151,4 @@ before any decode. A `native` that names a library's module is imported by name.
 
 `test_format_table.py`, `test_registry.py`, `test_plugin_manifest.py`,
 `test_packaged_codecs.py`, `test_plugin_discovery.py`, `test_plugin_autoload.py`,
-`test_hinted_formats.py` and `test_open_names.py`.
+`test_hinted_formats.py`, `test_experimental_packages.py` and `test_open_names.py`.
