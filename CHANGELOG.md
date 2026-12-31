@@ -13,6 +13,46 @@ line. How to write the entry: see
 
 ## [Unreleased]
 
+## [0.8.1] - 2026-12-31
+
+A bug-fix release. Nothing in your code needs to change.
+
+### Security
+
+- `ListingLimits.max_metadata_bytes` also counts the comments and extra fields that come
+  at the end of a ZIP read with `open_pipe()`. In 0.8.0, a crafted ZIP could make archivey
+  keep more of them than the limit allows.
+
+### Fixed
+
+- Extracting with `OverwritePolicy.REPLACE` into a folder that holds a symlink back to
+  that folder no longer deletes a file that it reports as extracted.
+- After a `ResourceLimitError` for data that unpacks to far more than its size, every
+  later read of that file raises the error too. Before, a program that caught it and read
+  on could get data with a piece missing in the middle.
+- After a Ctrl-C during a read, the next read goes on right after the last byte your
+  program received, or raises `ArchiveyUsageError` if the data can't be read again. 0.8.0
+  fixed only some of these cases.
+- With `concurrent_operations=True`, a callback that reads the same archive raises
+  `ArchiveyUsageError`. In some formats the program froze.
+- Accented and Asian file names in a RAR made without a UTF-8 locale, as in many
+  containers and scheduled jobs, are read as `unrar` reads them.
+- `archivey test` exits with 1 for a DMG whose partition checksum fails. It said that all
+  files were fine.
+- archivey finds more in a makeself installer or a `.deb` that was cut short, with or
+  without `salvage=True`. A `.deb` cut in its last bytes raises `TruncatedError`; it
+  looked whole.
+- A TAR with a size or date field that isn't a number, such as a space, a digit and a
+  letter, is refused as damaged. The field was read as 0.
+- Good TAR files in conda packages built with rattler are no longer reported as ambiguous.
+- Error messages say what to do about a web address, a kind of file that archivey doesn't
+  read, and a file of zeros that the ratio limit refuses.
+- Many smaller bugs.
+
+### Performance
+
+The comparison with 0.8.0 is still running; its figures go here before the release.
+
 ## [0.8.0] - 2026-12-31
 
 archivey can now write archives, read from a pipe with `open_pipe()`, and decompress on
@@ -1240,7 +1280,8 @@ What goes in this file, from 0.2.0 on:
 `scripts/release/release.py start` writes the compare links below this comment.
 -->
 
-[Unreleased]: https://github.com/archivey-dev/archivey/compare/v0.8.0...HEAD
+[Unreleased]: https://github.com/archivey-dev/archivey/compare/v0.8.1...HEAD
+[0.8.1]: https://github.com/archivey-dev/archivey/compare/v0.8.0...v0.8.1
 [0.8.0]: https://github.com/archivey-dev/archivey/compare/v0.7.0...v0.8.0
 [0.7.0]: https://github.com/archivey-dev/archivey/compare/v0.6.2...v0.7.0
 [0.6.2]: https://github.com/archivey-dev/archivey/compare/v0.6.1...v0.6.2
