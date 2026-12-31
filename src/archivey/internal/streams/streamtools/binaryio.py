@@ -21,7 +21,6 @@ import stat
 import sys
 from collections.abc import Callable, Generator
 from contextlib import contextmanager
-from contextvars import ContextVar
 from pathlib import Path
 from typing import (
     TYPE_CHECKING,
@@ -198,24 +197,32 @@ def decode_to(stream: BinaryIO, target: int) -> int:
     return stream.seek(0, io.SEEK_END)
 
 
-_READS_DROPPED: ContextVar[bool] = ContextVar("archivey_reads_dropped", default=False)
-
-
 @contextmanager
-def dropping_reads() -> Generator[None]:
-    """For a layer that serves a seek with reads of the stream below: the caller gets
-    none of the bytes read in this block (:func:`reads_dropped`)."""
-    token = _READS_DROPPED.set(True)
+def dropping_reads(inner: object) -> Generator[None]:
+    """For a layer that serves a seek with reads of ``inner``: the caller gets none of
+    the bytes read in this block, so what a decoder judges on each read to the end is
+    not judged on them.
+
+    Told to the streams of this chain only (:func:`drop_reads`), down to the decoder,
+    which does not tell its source. A callback or a source that reads another stream
+    during the seek gets that stream's bytes, and its decoder judges them.
+    """
+    drop_reads(inner, 1)
     try:
         yield
     finally:
-        _READS_DROPPED.reset(token)
+        drop_reads(inner, -1)
 
 
-def reads_dropped() -> bool:
-    """Whether a read made now belongs to a seek (:func:`dropping_reads`). What a
-    decoder judges on each read to the end is not judged on such a read."""
-    return _READS_DROPPED.get()
+def drop_reads(inner: object, change: int) -> None:
+    """Tell ``inner`` that one more (``1``) or one fewer (``-1``) layer above it drops
+    what the reads from here on return. A count, because such layers nest; never below
+    0, because a stream opened inside the block hears only its end. Does nothing when
+    the
+    stream has no use for it (no ``drop_reads``)."""
+    drop = getattr(inner, "drop_reads", None)
+    if drop is not None:
+        drop(change)
 
 
 def is_closed_file_error(exc: BaseException) -> bool:

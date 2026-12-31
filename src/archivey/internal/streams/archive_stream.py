@@ -69,7 +69,11 @@ from archivey.internal.streams.streamtools import (
     is_seekable,
     readinto_via_read,
 )
-from archivey.internal.streams.streamtools.binaryio import OverReadError, ask_cheap_size
+from archivey.internal.streams.streamtools.binaryio import (
+    OverReadError,
+    ask_cheap_size,
+    drop_reads,
+)
 from archivey.internal.streams.streamtools.locked import (
     CLOSE_DEFERRED,
     CLOSE_DONE,
@@ -742,6 +746,10 @@ class ArchiveStreamImpl(ArchiveStream):
     def _inner_size_raw(self) -> int | None:
         """The inner's ``try_get_size()`` (or ``size``), as an int or ``None``."""
         return ask_cheap_size(self._inner)
+
+    def drop_reads(self, change: int) -> None:
+        """Passed on to the inner stream (:func:`drop_reads`)."""
+        drop_reads(self._inner, change)
 
     def _ensure_open(self, *, defer_sync: bool = False) -> BinaryIO:
         """The inner stream, opened now if the handle is lazy. An open can prove the

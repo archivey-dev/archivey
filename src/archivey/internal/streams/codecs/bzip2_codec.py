@@ -85,7 +85,6 @@ from archivey.internal.streams.decompressor_stream import (
     report_trailing_data,
     truncated_message,
 )
-from archivey.internal.streams.streamtools.binaryio import reads_dropped
 from archivey.internal.streams.streamtools.slice import file_region
 from archivey.types import (
     ArchiveFormat,
@@ -332,7 +331,7 @@ class _Bzip2EmptyStreamCheck(_EndCheckStream):
                 and self._takeover() is not None
                 and (not data or size < 0)
                 and before + len(data) > self._rewound_to
-                and not reads_dropped()
+                and not self._dropping
             ):
                 self._report_trailing(again=True)
             return data

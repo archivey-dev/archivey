@@ -91,7 +91,6 @@ from archivey.internal.streams.streamtools import (
     ensure_bufferedio,
     resolve_seek,
 )
-from archivey.internal.streams.streamtools.binaryio import reads_dropped
 from archivey.internal.streams.verification import (
     VerificationProofs,
     ask_verification_proofs,
@@ -1266,6 +1265,8 @@ class DecompressorStream(ReadOnlyIOStream):
         # A seek after the report: the next read to the end is judged by the policy
         # again.
         self._trailing_due = False
+        # How many layers above drop what reads return now (``drop_reads``).
+        self._dropping = 0
         # Compressed bytes read from the start of the source, for the offset of
         # trailing data on a source that cannot tell() (a seek resets it).
         self._compressed_read = 0
@@ -2545,11 +2546,16 @@ class DecompressorStream(ReadOnlyIOStream):
             )
         return data
 
+    def drop_reads(self, change: int) -> None:
+        """See :func:`~archivey.internal.streams.streamtools.binaryio.drop_reads`. Not
+        passed on: the bytes of the source are used."""
+        self._dropping = max(0, self._dropping + change)
+
     def _judge_trailing_again(self) -> None:
         """Ask the policy again about the reported trailing data, once per seek: a read
         that repeats one the policy stopped gets the data, as after the first report. A
         read that belongs to a seek is not asked about."""
-        if self._trailing_due and self._trailing_at is not None and not reads_dropped():
+        if self._trailing_due and self._trailing_at is not None and not self._dropping:
             self._trailing_due = False
             report_trailing_data(
                 self._diagnostics_collector,

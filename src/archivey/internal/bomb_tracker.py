@@ -790,7 +790,7 @@ class _RatioCheck:
         self._refused = None
         self._caller_at = None
         try:
-            with dropping_reads():
+            with dropping_reads(self._inner):
                 position = self._seek_steps(offset, whence)
         except BaseException as e:
             if isinstance(e, ResourceLimitError):

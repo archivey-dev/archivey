@@ -20,6 +20,7 @@ import random
 import zlib
 from collections.abc import Callable
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -394,6 +395,77 @@ def test_after_the_report_a_strict_policy_stops_reads_and_not_seeks(
                 )
             assert s.seek(start) == start
             stopped_once()
+
+
+@pytest.mark.parametrize("inside", ["callback", "source"])
+@pytest.mark.parametrize(
+    "mode",
+    [
+        AcceleratorMode.OFF,
+        pytest.param(AcceleratorMode.ON, marks=requires("rapidgzip")),
+    ],
+)
+@pytest.mark.parametrize("suffix", _params())
+def test_a_seek_on_one_stream_leaves_another_stream_to_the_policy(
+    suffix: str, mode: AcceleratorMode, inside: str
+) -> None:
+    """The seek decodes to the end and drops the bytes. What a callback or the source
+    reads from another stream meanwhile is not dropped, so the strict policy stops it."""
+    _name, compress, _marks = _CODECS[suffix]
+    config = _accelerator_config(mode, DiagnosticPolicy.STRICT)
+    armed = False
+    clean = compress(random.Random(92).randbytes(12_000))
+    stopped: list[bool] = []
+
+    def read_other() -> None:
+        other.seek(0)
+        try:
+            other.read()
+        except DiagnosticRaisedError:
+            stopped.append(True)
+        else:
+            stopped.append(False)
+
+    class Source(io.BytesIO):
+        armed = False
+
+        def read(self, n: int | None = -1, /) -> bytes:
+            if self.armed:
+                read_other()
+            return super().read(n)
+
+        def readinto(self, b: Any, /) -> int:
+            if self.armed:
+                read_other()
+            return super().readinto(b)
+
+    source = Source(clean)
+    with (
+        open_stream(
+            io.BytesIO(compress(b"other" * 1000) + _JUNK),
+            format=_format(suffix),
+            config=config,
+            seekable=True,
+        ) as other,
+        open_stream(
+            source,
+            format=_format(suffix),
+            config=config,
+            seekable=True,
+            on_source_read=(lambda _: armed and read_other())
+            if inside == "callback"
+            else None,
+            source_read_step=0 if inside == "callback" else None,
+        ) as stream,
+    ):
+        with pytest.raises(DiagnosticRaisedError):
+            other.read()
+        armed = True
+        source.armed = inside == "source"
+        assert stream.seek(0, io.SEEK_END) == 12_000
+        armed = source.armed = False
+    assert stopped
+    assert all(stopped)
 
 
 @pytest.mark.parametrize(
