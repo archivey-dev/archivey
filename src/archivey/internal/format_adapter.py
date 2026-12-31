@@ -1393,6 +1393,8 @@ class _PluginAdapter(BaseArchiveReader):
                 muted=muted,
                 repeat=repeat,
             )
+            if isinstance(data, _TakenView):
+                data.check_whole()
         finally:
             if isinstance(data, _TakenView):
                 data.close()
@@ -1447,7 +1449,7 @@ class _PluginAdapter(BaseArchiveReader):
                 cast(BinaryIO, PrefixedStream(head, data))
                 if head and not seekable
                 else data,
-                # The view's length is a fact: the outer source holds its bytes.
+                # The view's length is a fact: the bytes the outer source holds.
                 length=data.size if isinstance(data, _TakenView) else None,
             )
             # What reads it is the outer reader's own code: its errors are about the
@@ -3526,11 +3528,15 @@ class SequentialReaderAdapter(_PluginAdapter):
             # them, so its reader can go back (maintainer ruling, 2026-11-22). In one
             # streaming pass too: a decoder that fails then gives every byte before the
             # damage, as with random access.
-            def view(offset: int, n: int) -> BinaryIO | None:
+            def view(offset: int, n: int) -> tuple[BinaryIO, int] | None:
                 size = shared.size
-                if size is None or base + offset + n > size:
+                if size is None:
                     return None
-                return shared.view(base + offset, n)
+                left = size - base - offset
+                if left < 0 or (n and not left):
+                    return None
+                held = min(n, left)
+                return shared.view(base + offset, held), held
 
             layer.forward._view_fn = view
             if self._walk_start is None:
