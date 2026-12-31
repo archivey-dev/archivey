@@ -520,9 +520,10 @@ def test_a_raw_volume_cut_short_is_truncated(filesystem: str) -> None:
         volume = _hfs_volume()
     else:
         volume = a.write_apfs([a.Node("a.txt", data=b"hi")]).container
+    end = len(volume) * 2 // 3 // d.SECTOR * d.SECTOR + 100
     with (
-        pytest.raises(TruncatedError, match="the disk image ends at byte"),
-        _open(volume[: len(volume) * 2 // 3], format="dmg") as reader,
+        pytest.raises(TruncatedError, match=f"the disk image ends at byte {end} "),
+        _open(volume[:end], format="dmg") as reader,
     ):
         reader.members()
 

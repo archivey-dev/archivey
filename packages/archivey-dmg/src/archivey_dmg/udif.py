@@ -1317,5 +1317,6 @@ def check_volume_fits(
         and source.start == 0
         and source.length == source.image.disk_size
     ):
-        raise TruncatedError(f"{declared}, but the disk image ends at byte {size}")
+        end = source.image.file_size  # not ``size``, which is in whole sectors
+        raise TruncatedError(f"{declared}, but the disk image ends at byte {end}")
     raise CorruptionError(f"{declared}, more than its {size}-byte partition")
