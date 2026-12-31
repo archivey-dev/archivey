@@ -5714,7 +5714,8 @@ class BaseArchiveReader(ArchiveReader):
             # The source failed, which is no doubt about the data: reading again could
             # hide it.
             if stream is not None:
-                stream._fail_as_ordinary(failed, in_open=in_open)
+                # Through the class: the stream may have turned ordinary in the read.
+                SmallMemberStream._fail_as_ordinary(stream, failed, in_open=in_open)
             self._raise_translated(failed, member.name)
         if data is None:
             return None

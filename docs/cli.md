@@ -85,10 +85,10 @@ To choose the folder yourself, pass `-d out/`, or `-d .` for the current directo
 
 ??? note "When does a single folder stay inside `photos/`?"
     Without `-d`, archivey never replaces or deletes anything in the current directory, except that
-    `--overwrite replace` on a single compressed file such as `notes.txt.gz` replaces `notes.txt`.
-    If a name it needs is already taken, the default `--overwrite rename` gives the new entry a free
-    name, such as `notes (1).txt`; with `error`, `skip` or `replace`, the folder stays in `photos/`
-    instead.
+    `--overwrite replace` on a single compressed file you name, such as `notes.txt.gz`, replaces
+    `notes.txt`. If a name it needs is already taken, the default `--overwrite rename` gives the new
+    entry a free name, such as `notes (1).txt`; with `error`, `skip` or `replace`, the folder stays
+    in `photos/` instead.
 
     For an archive that doesn't list its members up front, such as a TAR, archivey extracts into
     `photos/` first and moves the folder out at the end. It does the same for any archive whose
@@ -215,6 +215,11 @@ archive that archivey can read into a new one, and takes the same patterns as `e
 - The new file appears only once it's complete. If one is already there, the command stops, unless
   you pass `--overwrite replace`. `create` then refuses to pack that same file, since its contents
   would be lost. If `*` brought it in, leave it out with `--exclude`.
+- `convert` can write over the archive it reads, with `--overwrite replace`. Then it leaves nothing
+  out by itself: a member that can't be read, or that the new format can't hold, stops it, and the
+  archive stays as it was. `--exclude` that member, or give the new archive another name. An
+  archive that seems cut short, or that holds data it does not list, such as two TARs joined, always
+  needs another name, and so does `--salvage`.
 - `--exclude` works as it does [below](#choosing-members). `create` warns about one that matches
   nothing.
 - A file that can't be read is left out with a warning, and the exit code is `1`. With
@@ -422,7 +427,9 @@ curl -s https://example.com/backup.tar.gz | archivey extract -
 ```
 
 There's no name to take the folder's name from, so `extract -` calls it `stdin/`. Pass `-d` to
-choose another.
+choose another. A single compressed file has no name either, so it's written as `data`. If there's
+already a `data` in the current directory, the new file is written as `data (1)`, or stays in
+`stdin/` with `--overwrite replace`, `skip` or `error`.
 
 A pipe can only be read once, from start to end, so archivey reads it in a single pass. That works
 for TAR (compressed or not), cpio, ar, deb, RPM and makeself archives, and single compressed files

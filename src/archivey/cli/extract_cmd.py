@@ -221,7 +221,9 @@ def run_extract(
                 if is_remote(archive)
                 else Path("stdin" if archive == "-" else archive)
             )
-            plan = resolve_smart_dest(reader, named, pred=pred)
+            plan = resolve_smart_dest(
+                reader, named, pred=pred, name_typed=archive != "-"
+            )
             if plan.target != Path("."):
                 verb = "would extract" if dry_run else "extracting"
                 print(f"{verb} into {escape_path(plan.target)}/", file=err)
