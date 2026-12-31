@@ -338,7 +338,6 @@ class _KeptBytes(ReadOnlyIOStream):
     caller closed ``source``, as :meth:`SmallMemberStream._serve` refuses them."""
 
     def __init__(self, loaded: io.BytesIO, source: ArchiveSource) -> None:
-        super().__init__()
         self._loaded = loaded
         self._source = source
 
