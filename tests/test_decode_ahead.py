@@ -54,6 +54,7 @@ from tests import sevenzip_salvage_util
 from tests.conftest import requires
 from tests.memory_util import wait_for_finalizer
 from tests.sevenzip_salvage_util import _DICT, write_7z
+from tests.test_read_after_failure import _in_its_own_thread, _Interrupt, _interrupt_in
 from tests.test_windows_reparse import (
     FILE_ATTRIBUTE_REPARSE_POINT,
     _sevenzip_with_members,
@@ -1288,6 +1289,62 @@ def test_a_read_that_raises_keeps_the_bytes_before_it() -> None:
     assert stream.read(340_000) == (data * 2)[:340_000]
     stream.close()
     ahead.close()
+
+
+@pytest.mark.parametrize("passed", [0, 1])
+def test_an_error_on_the_way_to_the_position_costs_no_bytes(
+    passed: int, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The ordinary decoder cannot seek, so it reads up to where the unit failed. A read
+    there that raises, the first or the second, took nothing."""
+    monkeypatch.setattr(decode_ahead, "_STEP", 100_000)
+    data = _content("x", 300_000)
+    left = [passed]
+
+    class RaisesOnce(_Forward):
+        def read(self, n: int | None = -1, /) -> bytes:
+            left[0] -= 1
+            if left[0] == -1:
+                raise OSError("stalled")
+            return super().read(n)
+
+    ahead = DecodeAhead([_unit(0, data), _unit(1, data, packed=b"\xff" * 50)], 2)
+    stream = AheadStream(ahead, [0, 1], RaisesOnce(data * 2))
+    assert stream.read(len(data)) == data
+    with pytest.raises(OSError, match="stalled"):
+        stream.read(10)
+    assert stream.tell() == len(data)
+    assert stream.read() == data
+    stream.close()
+    ahead.close()
+
+
+@_in_its_own_thread
+@pytest.mark.parametrize("serial", [io.BytesIO, _Forward])
+def test_an_interrupt_on_any_line_of_a_read_leaves_the_position(
+    serial: type[io.BytesIO],
+) -> None:
+    """``tell()`` counts what the reads returned, and the next read goes on from there,
+    wherever the interrupt lands: also between the count and the return."""
+    data = _content("x", 20_000)
+    for line in range(1, 10_000):
+        ahead = DecodeAhead([_unit(0, data)], 2)
+        stream = AheadStream(ahead, [0], serial(data))
+        got = [stream.read(1000)]
+        with (
+            _interrupt_in(decode_ahead, line) as ran,
+            contextlib.suppress(_Interrupt),
+        ):
+            got.append(stream.read(2000))
+            got.append(stream.read(3000))
+        at = stream.tell()
+        assert at == sum(map(len, got)), line
+        assert b"".join(got) + stream.read() == data, line
+        stream.close()
+        ahead.close()
+        if ran[0] < line:
+            break
+    assert line > 40
 
 
 @pytest.mark.parametrize("mark", [mark_source_callback, mark_source_read])
