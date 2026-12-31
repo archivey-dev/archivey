@@ -126,7 +126,7 @@ from archivey.internal.run_directories import RunDirectories
 from archivey.internal.run_paths import RunPaths
 from archivey.internal.run_results import RunResults
 from archivey.internal.selection import CollectionSelector
-from archivey.internal.spellings import TMP_PREFIX, is_entry_at
+from archivey.internal.spellings import TMP_PREFIX, entry_at, is_entry_at
 from archivey.internal.streams.callers_source import from_source_callback
 from archivey.internal.win32_errors import (
     ERROR_FILENAME_EXCED_RANGE,
@@ -280,7 +280,7 @@ def _symlink_problem(
     joined = link_path.parent / target
     try:
         if replacing and not _WINDOWS:
-            resolved = resolve_as_replaced(joined, _replaced_by(link_path), target)
+            resolved = resolve_as_replaced(joined, entry_at(link_path), target)
         else:
             resolved = resolve_or_raise_on_loop(joined)
     except OSError as exc:
@@ -302,27 +302,6 @@ def _symlink_problem(
                 if is_entry_at(place, link_path):
                     return SYMLINK_LOOPS
     return None
-
-
-def _replaced_by(link_path: Path) -> Callable[[str, os.stat_result], bool]:
-    """Whether a name a walk looks at, with its ``lstat``, is the entry at
-    ``link_path`` (``is_entry_at``), for ``resolve_as_replaced``. Only a name with
-    that entry's ``(st_dev, st_ino)`` is asked further; with none to compare (gone, or
-    inode 0), nothing is."""
-    try:
-        st = os.lstat(long_path(link_path))
-    except OSError:
-        return lambda _name, _st: False
-    identity = (st.st_dev, st.st_ino)
-
-    def replaced(name: str, found: os.stat_result) -> bool:
-        return (
-            bool(found.st_ino)
-            and (found.st_dev, found.st_ino) == identity
-            and is_entry_at(Path(name), link_path)
-        )
-
-    return replaced
 
 
 def _typed_os_error(
@@ -698,10 +677,12 @@ class _RunState:
     created_dirs: set[Path] = field(default_factory=set)
     # Result index -> where its entry physically is, for each result whose ``path`` runs
     # through a symlink the caller had in the destination (``l/x`` through ``l -> d`` is
-    # ``d/x``). When a member replaces that link, the result is moved to this place when
-    # the pass has ended (``_repath_results_through_replaced_links``).
+    # ``d/x``). When a member replaces what the path ran through, the result is moved to
+    # this place when the pass has ended (``_repath_results_through_replaced_links``).
     aliased: dict[int, Path] = field(default_factory=dict)
-    replaced_callers_links: list[Path] = field(default_factory=list)
+    # A path that leads through the very link its member replaced -> where the member
+    # is (``_past_replaced_link``).
+    past_links: dict[Path, Path] = field(default_factory=dict)
     # The folders among them that counted toward ``max_entries`` as a parent of some
     # member (``_makedirs``): a directory member that names one is not counted again.
     # Each is held by where it is (``RunPaths.physical_path``), so one named through the
@@ -1281,7 +1262,7 @@ class ExtractionCoordinator:
             # the ones of a completed run do.
             self._apply_directory_metadata()
 
-        if self._state.replaced_callers_links:
+        if self._state.aliased and self._state.paths.ways_changed:
             self._repath_results_through_replaced_links()
         if unmatched_pending is not None:
             unmatched_pending.report_unmatched(
@@ -1985,6 +1966,8 @@ class ExtractionCoordinator:
                 self._apply_anti_item(original, target), requested_path=requested
             )
 
+        if self._overwrite is OverwritePolicy.REPLACE:
+            target = self._past_replaced_link(target)
         dest_path, prior, collided_with = self._resolve_collision(
             original,
             transformed,
@@ -2030,6 +2013,31 @@ class ExtractionCoordinator:
             transformed=transformed,
             result_index=result_index,
         )
+
+    def _past_replaced_link(self, target: Path) -> Path:
+        """``target``, or where a member that replaces the entry there ends up when it
+        is a link that ``target`` leads through (``RunPaths.past_replaced_link``). A
+        later member of that path goes there too while its earlier copy is parked
+        there, or the place is free again and ``target`` still leads to it: the link
+        that led further is gone."""
+        past_links = self._state.past_links
+        paths = self._state.paths
+        earlier = past_links.get(target)
+        if earlier is not None and (
+            earlier in self._current.parked
+            or (
+                not os.path.lexists(long_path(earlier))
+                # ``target``'s way still runs through it. The parent of
+                # ``physical_path`` is resolved, so no link is on the way to
+                # ``earlier`` now, one of the archive's included.
+                and earlier in paths.physical_path(target).parents
+            )
+        ):
+            return earlier
+        place = paths.past_replaced_link(target)
+        if place is not target:
+            past_links[target] = place
+        return place
 
     def _settle_placement(
         self,
@@ -4164,8 +4172,8 @@ class ExtractionCoordinator:
 
     def _repath_results_through_replaced_links(self) -> None:
         """Move each result whose ``path`` no longer leads to its entry, because a
-        member replaced a symlink of the caller's that it ran through
-        (``replaced_callers_links``), to where the entry is.
+        member replaced a symlink of the caller's that it ran through, or a folder
+        on that symlink's way, to where the entry is.
 
         The link was followed, so ``link/x`` was written into the directory it named,
         and it is still there. Once the link is replaced, ``link/x`` names nothing, or
@@ -4174,14 +4182,20 @@ class ExtractionCoordinator:
         finds the entry by the path its result has.
 
         The test is where the path leads now, not how it is spelled: with ``m -> l``
-        and ``l -> d``, replacing ``l`` strands ``m/x``, which does not name ``l``."""
+        and ``l -> d``, replacing ``l`` strands ``m/x``, which does not name ``l``, and
+        with ``a -> d/..`` replacing the folder ``d`` strands ``a/x``.
+        ``physical_path`` takes ``d/..`` for ``d``'s parent even then, so the path is
+        looked at too."""
         state = self._state
         for index, physical in state.aliased.items():
             result = state.results.recorded[index]
             if (
                 result.path is not None
                 and _wrote_at_path(result)
-                and self._state.paths.physical_path(result.path) != physical
+                and (
+                    self._state.paths.physical_path(result.path) != physical
+                    or not os.path.lexists(long_path(result.path))
+                )
             ):
                 requested = result.requested_path
                 self._state.results.replace(
@@ -4466,13 +4480,6 @@ class ExtractionCoordinator:
         # over an existing file or symlink.
         if moves_links:
             self._note_link_change(dest_path)
-        if (
-            self._state.aliased
-            and stat.S_ISLNK(existing)
-            and not self._state.paths.is_run_link_entry(dest_path, st)
-        ):
-            # A symlink of the caller's, which members were written through.
-            self._state.replaced_callers_links.append(dest_path)
         kept = atomic or (swaps and not parked)
         if not kept:
             with self._readonly_cleared(dest_path):

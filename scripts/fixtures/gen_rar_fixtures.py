@@ -851,6 +851,35 @@ def _build_stdin_volumes(rar5_bin: Path, out_dir: Path) -> None:
             print(f"wrote {_shown(volume)}")
 
 
+def _build_c_locale_names(rar_bin: Path, out: Path, *, extra: Sequence[str]) -> None:
+    """Names ``rar`` could not decode: it ran under the C locale, as in a cron job or a
+    container image. Each byte above 0x7F is stored as U+E000 plus the byte, behind a
+    U+FFFE mark. ``latin_\\xe9.txt`` is not UTF-8 in any locale."""
+    long_name = "\u00fcn\u00efc\u00f6d\u00e9 \u65e5\u672c.txt"
+    with tempfile.TemporaryDirectory() as td:
+        comment = Path(td) / "comment"
+        comment.write_text("caf\u00e9 \u65e5\u672c", encoding="utf-8")
+        root = Path(td) / "tree"
+        folder = root / "d\u00efr"
+        folder.mkdir(parents=True)
+        (folder / long_name).write_bytes(b"hello\n")
+        (folder / "h\u00e4rd.txt").hardlink_to(folder / long_name)
+        (folder / "l\u00efnk").symlink_to(long_name)
+        (root / os.fsdecode(b"latin_\xe9.txt")).write_bytes(b"latin\n")
+        out.unlink(missing_ok=True)
+        # "-r ." and not the names: rar 6 finds no file named by an argument the C
+        # locale cannot decode.
+        cmd = [str(rar_bin), "a", "-idq", "-r", "-oh", "-ol", *extra]
+        subprocess.run(
+            [*cmd, f"-z{comment}", str(out), "."],
+            cwd=root,
+            check=True,
+            capture_output=True,
+            env={**os.environ, "TZ": "UTC", "LC_ALL": "C"},
+        )
+    print(f"wrote {_shown(out)}")
+
+
 def generate_all(*, rar5_bin: Path, rar4_bin: Path, out_dir: Path) -> None:
     out_dir.mkdir(parents=True, exist_ok=True)
 
@@ -1250,6 +1279,11 @@ def generate_all(*, rar5_bin: Path, rar4_bin: Path, out_dir: Path) -> None:
         "symlinks_encrypted__rar4.rar",
         _SYMLINKS,
         extra=("-ma4", "-m3", "-ppassword"),
+    )
+
+    _build_c_locale_names(rar5_bin, out_dir / "c_locale_names__.rar", extra=("-m0",))
+    _build_c_locale_names(
+        rar4_bin, out_dir / "c_locale_names__rar4.rar", extra=("-ma4", "-m0")
     )
 
     kept = ", ".join(sorted(_LEGACY_KEEP))

@@ -48,9 +48,10 @@ These are not read at all, and opening one raises `FormatDetectionError`:
 
 - Windows images and virtual disks: WIM and ESD (`.wim`, `.esd`), MSI (`.msi`), VHD and VHDX
   (`.vhd`, `.vhdx`), VMDK (`.vmdk`) and QCOW2 (`.qcow2`). 7-Zip reads them.
+- Linux disk images holding an ext2, ext3 or ext4 file system. 7-Zip reads them.
 - Older archive formats: ACE (`.ace`), StuffIt (`.sit`) and ARC (`.arc`). The Unarchiver's `unar`
   reads them.
-- ZPAQ (`.zpaq`), which the `zpaq` tool reads.
+- ZPAQ (`.zpaq`) and lrzip (`.lrz`), which the `zpaq` and `lrzip` tools read.
 
 Where this page names a diagnostic, such as `ARCHIVE_TRAILING_DATA`, archivey records it on the
 reader and carries on: it is a warning by default and an exception under `DiagnosticPolicy.STRICT`

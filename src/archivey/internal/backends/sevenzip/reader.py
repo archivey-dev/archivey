@@ -3758,6 +3758,10 @@ class SevenZipReader(BaseArchiveReader):
             return data
         if total != size:
             return None
+        if size == 0:
+            # The ordinary read does not touch the source for it either. It is also the
+            # one that reports a stored CRC that is not the CRC of nothing.
+            return b"" if _member_crc(member) == 0 else None
         # As every folder decode does first (``_open_folder_stream``).
         self._close_kept_folder()
         with self._view(start, packed_size) as view:

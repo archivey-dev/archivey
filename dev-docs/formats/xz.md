@@ -14,7 +14,7 @@ this page states the behaviour and links the row.
 | | |
 | --- | --- |
 | Read | xz, lzip and LZMA Alone as one-member archives; `.tar.xz`, `.tar.lz`, `.tar.lzma` |
-| Write | **Not shipped** |
+| Write | xz with `archivey.writing.create_stream()`, experimental ([`topics/writing.md`](../topics/writing.md)). lzip and LZMA Alone: **not shipped** |
 | Backends | The standard library's `lzma`, always available. `streams/codecs/xz_decoder.py` and `streams/codecs/lzip_decoder.py` are archivey's own framing parsers over it |
 | Seeking | xz: from the nearest block or stream. lzip: from the nearest member. LZMA Alone: a backward seek decodes again from the start |
 | Size | xz: from the index. lzip: from the member trailers. LZMA Alone: from the first header, unless it holds the "unknown" marker, and corrected by a full read when more streams follow. xz and lzip need a seekable source whose end is cheap to reach (a stored ZIP entry or an uncompressed TAR member is; a deflated member stream, a standard-library decompressor and usually a member of a compressed TAR are not) |
@@ -309,7 +309,9 @@ Nothing here is specific to these formats ([`single-file.md`](single-file.md) §
 
 ### 2.5 Write
 
-Not shipped.
+`create_stream()` writes xz, and `create_archive()` a `.tar.xz`. Nothing writes lzip or
+LZMA Alone. `archivey.writing` is experimental. What it promises and how it works:
+[`topics/writing.md`](../topics/writing.md).
 
 ## 3. In the wild
 

@@ -13,7 +13,7 @@ and links the row.
 | | |
 | --- | --- |
 | Read | Yes. `internal/backends/directory_reader.py`, a walk over `os.scandir` with one `lstat` per entry |
-| Write | **Not shipped**, for any format ([writing design](../investigations/archive-writing-design.md)) |
+| Write | **Not shipped.** archivey writes ZIP, TAR and some single-file formats ([`topics/writing.md`](../topics/writing.md)) |
 | Source | A directory path only (`str` or `Path`). A symlink to a directory opens its target. No stream, no start offset |
 | Listing cost | `REQUIRES_SCANNING`. `members_report_if_available()` is `None` until a pass has run, and `member_count` is always `None` |
 | Access cost | `DIRECT`; `is_solid=False` |
@@ -278,10 +278,8 @@ they would over a tar. The format-shaped outcomes are these.
 
 ### 2.5 Write
 
-Not shipped for any format. Whether a writer can take a directory reader in one forward
-pass, without buffering the tree, is a question for the change that adds writing
-([writing design](../investigations/archive-writing-design.md)); no page states it
-today.
+Nothing here writes a folder except extraction. To pack one into a ZIP or TAR, use
+`ArchiveWriter.add_path()` ([`topics/writing.md`](../topics/writing.md)).
 
 ## 3. In the wild
 
