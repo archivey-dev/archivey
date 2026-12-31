@@ -962,8 +962,8 @@ class ArchiveWriter:
 
         Raises :class:`~archivey.ArchiveyUsageError` when a member failed part-way: the
         archive was given up then. Raises :class:`~archivey.UnsupportedFeatureError`
-        when an archive that this one replaces turns out to hold data it does not list,
-        as in :meth:`add_members`. A second call does nothing."""
+        when an archive that this one replaces has turned out by then to hold data it
+        does not list, as in :meth:`add_members`. A second call does nothing."""
         if self._writer.is_open:
             try:
                 # Again: a reader around the one that was added can still have been in
