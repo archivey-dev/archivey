@@ -123,10 +123,8 @@ class RunPaths:
         if self.physical_folder(self.dest_as_parent if at_top else text) != spelled:
             return
         root = os.fspath(self.dest_root)
-        place, above = root, []
-        for part in spelled[len(self.dest_prefix) :].split("/")[:-1]:
-            place = os.path.join(place, part)
-            above.append(place)
+        rel = spelled[len(self.dest_prefix) : -1]
+        place = os.path.join(root, rel) if rel else root
         try:
             st = os.lstat(long_path(place))
         except OSError:
@@ -136,7 +134,7 @@ class RunPaths:
                 place,
                 (st.st_dev, st.st_ino),
                 self.spellings.names_in(spelled),
-                tuple(above[:-1]),
+                len(place) - len(rel),
             )
 
     def known_folder_of(self, name: str) -> str | None:

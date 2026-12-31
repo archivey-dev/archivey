@@ -246,8 +246,10 @@ class KnownFolder:
     """Its ``(st_dev, st_ino)`` when it was recorded."""
     names: dict[str | tuple[int, str], str]
     """The spellings in use there (``Spellings._names``)."""
-    above: tuple[str, ...]
-    """The folders on the way to it, below the destination."""
+    below: int
+    """Where in ``place`` the names below the destination start. The folders on the
+    way are read off ``place``: a list of them for each folder of a deep chain would
+    hold the depth cubed in characters."""
 
     def is_there(self) -> bool:
         """Whether the same folder is still at ``place``, with no symlink on the way
@@ -255,10 +257,13 @@ class KnownFolder:
         not show a folder above it that was moved out and replaced by a symlink to
         where it went."""
         try:
-            for folder in self.above:
-                if not stat.S_ISDIR(os.lstat(long_path(folder)).st_mode):
+            place = self.place
+            cut = place.find("/", self.below)
+            while cut >= 0:
+                if not stat.S_ISDIR(os.lstat(long_path(place[:cut])).st_mode):
                     return False
-            st = os.lstat(long_path(self.place))
+                cut = place.find("/", cut + 1)
+            st = os.lstat(long_path(place))
         except (OSError, ValueError):
             return False
         return stat.S_ISDIR(st.st_mode) and (st.st_dev, st.st_ino) == self.identity

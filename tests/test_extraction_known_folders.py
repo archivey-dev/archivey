@@ -18,6 +18,7 @@ import stat
 import tarfile
 import zipfile
 from collections.abc import Callable
+from dataclasses import fields
 from pathlib import Path
 
 import pytest
@@ -130,6 +131,35 @@ def test_a_known_folder_is_not_resolved_again(
     assert checked == ["a/f1", "g1"]
 
 
+@_POSIX_ONLY
+def test_a_deep_chain_of_known_folders_stays_small(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """What is held for each folder is a fixed number of strings as long as its path,
+    not a path for every folder above it."""
+    kept: dict[str, KnownFolder] = {}
+    note = RunPaths.note_folder
+
+    def noting(self: RunPaths, parent: Path) -> None:
+        note(self, parent)
+        kept.update(self.spellings.known)
+
+    monkeypatch.setattr(RunPaths, "note_folder", noting)
+    depth = 200
+    with open_archive(_tar(["d/" * n + "f" for n in range(depth)])) as reader:
+        reader.extract_all(tmp_path / "out")
+    assert len(kept) == depth
+
+    def characters(value: object) -> int:
+        if isinstance(value, tuple):
+            return sum(characters(item) for item in value)
+        return len(value) if isinstance(value, str) else 0
+
+    for spelled, folder in kept.items():
+        held = sum(characters(getattr(folder, f.name)) for f in fields(folder))
+        assert held <= len(os.fspath(tmp_path.resolve())) + len(spelled)
+
+
 @pytest.mark.parametrize("policy", [ExtractionPolicy.STRICT, ExtractionPolicy.STANDARD])
 @pytest.mark.skipif(os.name == "nt", reason="POSIX modes")
 def test_a_plain_file_still_loses_its_setuid_bit(
@@ -194,7 +224,7 @@ def test_a_link_to_its_own_folder_that_a_member_replaces_leads_nowhere_after(
 def test_a_name_that_folds_to_an_earlier_one_is_left_to_settle() -> None:
     # A case-insensitive disk keeps both as one entry, so only the disk can answer.
     spellings = Spellings("out/", "out")
-    folder = KnownFolder("out", (1, 1), spellings.names_in("out/"), ())
+    folder = KnownFolder("out", (1, 1), spellings.names_in("out/"), 4)
     assert spellings.settled_in(folder, "File")
     assert spellings.settled_in(folder, "File")
     assert not spellings.settled_in(folder, "file")
