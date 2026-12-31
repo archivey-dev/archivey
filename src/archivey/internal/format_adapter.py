@@ -167,7 +167,12 @@ from archivey.internal.sfx import (
     scan_reader_source,
 )
 from archivey.internal.source import ArchiveSource, seeks_to_end_are_cheap
-from archivey.internal.streams.archive_stream import MemberStreamParts, RewindWarning
+from archivey.internal.streams.archive_stream import (
+    ExceptionTranslator,
+    MemberStreamParts,
+    RewindWarning,
+    translated_error,
+)
 from archivey.internal.streams.blocks import BlockStream
 from archivey.internal.streams.callers_source import (
     from_callers_source,
@@ -2665,6 +2670,8 @@ class _Decoded:
     ``name`` are the member's, for the drain."""
 
     __slots__ = (
+        "_translate",
+        "check_failed",
         "checked",
         "consumed",
         "digests",
@@ -2687,6 +2694,7 @@ class _Decoded:
         index: int,
         size: int | None,
         name: str,
+        translate: ExceptionTranslator,
         unlocked: PasswordConfirmVerdict | None = None,
         digests: tuple[MemberDigest, ...] = (),
         *,
@@ -2699,6 +2707,10 @@ class _Decoded:
         # (``_OpenNest``): a seek back opens it again there.
         self.opens_again = False
         self.checked = checked
+        # A read raised that check's failure, so the reader's library is past the
+        # data: it is not read again.
+        self.check_failed = False
+        self._translate = translate
         # The span's digests as (name, expected): a rewalk must state the same ones.
         self.digests = _digest_values(digests)
         # The span's ``MemberSpan.unlocked``, from the walk that yielded this data.
@@ -2720,19 +2732,25 @@ class _Decoded:
             raise ArchiveyUsageError(
                 "member data is no longer readable: the pass has moved on"
             )
-        data = self.stream.read(n)
+        try:
+            data = self.stream.read(n)
+        except Exception as exc:
+            if self.failed_own_check(exc):
+                self.check_failed = True
+            raise
         self.consumed += len(data)
         return data
 
     def finish(self) -> None:
         """Read what the caller left, so the reader's library is past it, and close
         the stream. A declared ``size`` caps the read at one byte past it: data longer
-        than that raises ``CorruptionError``."""
+        than that raises ``CorruptionError``. Nothing is read after a failed check
+        (:meth:`failed_own_check`)."""
         if self.done:
             return
         size = self.size
         try:
-            while True:
+            while not self.check_failed:
                 want = _SKIP_BY_READING
                 if size is not None:
                     want = min(want, size + 1 - self.consumed)
@@ -2748,16 +2766,23 @@ class _Decoded:
         finally:
             self.close()
 
-    def failed_own_check(self, exc: ArchiveyError) -> bool:
-        """Whether ``exc``, from a read of this data and already translated, is the
-        check that ``MemberSpan.checked`` announced.
+    def failed_own_check(self, exc: Exception) -> bool:
+        """Whether ``exc``, from a read of this data, translated or not, is the check
+        that ``MemberSpan.checked`` announced.
 
         It is this member's damage alone, as a failed digest is: it comes at the
         data's end, so the reader's library is past the data and the walk goes on.
         Whoever reads the member gets the error. ``consumed`` cannot confirm that it is
         past: a library may raise in place of the last bytes, which it has read and
         refused."""
-        return self.checked and is_failed_check(exc) and not from_source_callback(exc)
+        if not self.checked or from_source_callback(exc):
+            return False
+        seen = (
+            exc
+            if isinstance(exc, ArchiveyError)
+            else translated_error(exc, self._translate)
+        )
+        return seen is not None and is_failed_check(seen)
 
     def close(self) -> None:
         self.done = True
@@ -4049,6 +4074,7 @@ class SequentialReaderAdapter(_PluginAdapter):
                 index,
                 record.declared_size,
                 member.name,
+                self._translate_exception,
                 unlocked,
                 span.digests,
                 on_demand=_on_demand(data),
@@ -4321,6 +4347,7 @@ class SequentialReaderAdapter(_PluginAdapter):
             decoded is self._listing_decoded
             and not decoded.done
             and decoded.consumed == 0
+            and not decoded.check_failed
         )
 
     def _decoded_by_walk(
@@ -4433,6 +4460,7 @@ class SequentialReaderAdapter(_PluginAdapter):
             decoded.index,
             decoded.size,
             decoded.name,
+            self._translate_exception,
             decoded.unlocked,
             on_demand=True,
         )
@@ -4495,6 +4523,7 @@ class SequentialReaderAdapter(_PluginAdapter):
                     index,
                     decoded.size,
                     decoded.name,
+                    self._translate_exception,
                     self._checked_verdict(span.unlocked),
                     span.digests,
                     on_demand=_on_demand(data),
@@ -4511,6 +4540,7 @@ class SequentialReaderAdapter(_PluginAdapter):
                         index,
                         self._declared_size(span.member),
                         name,
+                        self._translate_exception,
                         on_demand=_on_demand(data),
                     )
                 self._leave_decoded(passed)

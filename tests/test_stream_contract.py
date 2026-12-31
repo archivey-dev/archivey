@@ -1039,7 +1039,7 @@ def _budget_draws_unsized(inner: BinaryIO) -> io.IOBase:
 def _decoded_window(inner: BinaryIO) -> io.IOBase:
     from archivey.internal.format_adapter import _Decoded, _DecodedWindow
 
-    return _DecodedWindow(_Decoded(inner, False, 0, None, "member"))
+    return _DecodedWindow(_Decoded(inner, False, 0, None, "member", lambda _exc: None))
 
 
 def _span_window(inner: BinaryIO) -> io.IOBase:
@@ -1628,7 +1628,9 @@ def test_a_window_serves_no_kept_bytes_once_its_walk_moved_on(window: str) -> No
         span = cast("_Span", SimpleNamespace(offset=0, length=len(DATA)))
         stream = _SpanWindow(forward, span, "archive")
     else:
-        decoded = _Decoded(cast("BinaryIO", inner), False, 0, None, "member")
+        decoded = _Decoded(
+            cast("BinaryIO", inner), False, 0, None, "member", lambda _exc: None
+        )
         stream = _DecodedWindow(decoded)
     with pytest.raises(OSError, match="transient"):
         stream.read()
@@ -1718,7 +1720,9 @@ def test_a_sized_read_after_a_failed_read_to_the_end_returns_the_kept_bytes(
         stream = _SpanWindow(forward, span, "archive")
     else:
         stream = _DecodedWindow(
-            _Decoded(cast("BinaryIO", inner), False, 0, None, "member")
+            _Decoded(
+                cast("BinaryIO", inner), False, 0, None, "member", lambda _exc: None
+            )
         )
     with pytest.raises(OSError, match="transient"):
         stream.read()
@@ -1770,7 +1774,9 @@ def test_the_read_after_kept_bytes_were_returned_raises_the_held_error(
         stream = _SpanWindow(forward, span, "archive")
     else:
         stream = _DecodedWindow(
-            _Decoded(cast("BinaryIO", inner), False, 0, None, "member")
+            _Decoded(
+                cast("BinaryIO", inner), False, 0, None, "member", lambda _exc: None
+            )
         )
     with pytest.raises(OSError, match="transient"):
         stream.read()

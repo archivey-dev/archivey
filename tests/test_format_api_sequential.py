@@ -3082,6 +3082,105 @@ def test_a_failed_check_that_the_plugin_translates_leaves_the_others_readable() 
         assert seen == ["first", "damaged", "last"]
 
 
+class _RefusingData(_FailingData):
+    """Raises its check's failure once, and refuses every later read, as a library that
+    ends its decoder on an error does. ``withheld`` raises it in place of the data."""
+
+    error = _LibraryCheckError
+    withheld = False
+    failed = False
+
+    def read(self, size: int | None = -1, /) -> bytes:
+        if self.failed:
+            raise ValueError("the decoder has ended")
+        try:
+            data = super().read(size)
+            if self.withheld:
+                raise self.error("the library's own check failed")
+        except Exception:
+            self.failed = True
+            raise
+        return data
+
+
+@pytest.mark.parametrize("translated", [StreamChecksumError, EncryptionError])
+@pytest.mark.parametrize("withheld", [False, True])
+@pytest.mark.parametrize("read", ["pass", "listing", "link"])
+def test_data_is_not_read_again_after_its_check_failed(
+    read: str, withheld: bool, translated: type[archivey.ArchiveyError]
+) -> None:
+    """Whoever read it: the caller, the walk, or the walk for a link's target. An
+    ``EncryptionError`` the plugin gave the failed check as its cause keeps it."""
+
+    class Data(_RefusingData):
+        pass
+
+    Data.withheld = withheld
+
+    class Reader(_FailingCheckReader):
+        link_target_in_data = read == "link"
+        failing = Data
+        data: ClassVar = {"first": b"A" * 9, "damaged": b"first", "last": b"C" * 9}
+
+        def walk(self, stream: ForwardStream) -> Iterator[MemberSpan]:
+            for span in super().walk(stream):
+                if read == "link" and span.member.name == "damaged":
+                    span.member.type = MemberType.SYMLINK
+                yield span
+
+        def translate_exception(self, exc: Exception) -> archivey.ArchiveyError | None:
+            if isinstance(exc, _LibraryCheckError):
+                error = translated("the check failed")
+                if translated is EncryptionError:
+                    error.__cause__ = StreamChecksumError("bad MAC")
+                return error
+            return CorruptionError(str(exc)) if isinstance(exc, ValueError) else None
+
+    with registration_scope():
+        fmt = _variant(Reader, ContainerFormat("toys-decoded"))
+        with open_archive(io.BytesIO(build_decoded([])), format=fmt) as reader:
+            seen = []
+            for member, stream in reader.stream_members() if read != "listing" else ():
+                seen.append(member.name)
+                if member.name == "damaged" and read == "pass":
+                    assert stream is not None
+                    with pytest.raises(translated) as failed:
+                        stream.read()
+                    if translated is EncryptionError:
+                        assert isinstance(failed.value.__cause__, StreamChecksumError)
+                    with pytest.raises(translated):
+                        stream.read()
+            assert seen in ([], list(Reader.data))
+            assert [m.name for m in reader.members()] == list(Reader.data)
+            assert reader.read("last") == b"C" * 9
+
+
+def test_a_translated_error_that_is_no_failed_check_is_raised_from_the_librarys() -> (
+    None
+):
+    class Data(_FailingData):
+        error = _LibraryCheckError
+
+    class Reader(_FailingCheckReader):
+        failing = Data
+
+        def translate_exception(self, exc: Exception) -> archivey.ArchiveyError | None:
+            if isinstance(exc, _LibraryCheckError):
+                error = CorruptionError("damaged")
+                error.__cause__ = OSError("the plugin's own cause")
+                return error
+            return None
+
+    with registration_scope():
+        fmt = _variant(Reader, ContainerFormat("toys-decoded"))
+        with (
+            open_archive(io.BytesIO(build_decoded([])), format=fmt) as reader,
+            pytest.raises(CorruptionError) as failed,
+        ):
+            reader.members()
+    assert isinstance(failed.value.__cause__, _LibraryCheckError)
+
+
 @pytest.mark.parametrize(
     ("error", "reason"),
     [

@@ -530,7 +530,7 @@ class _TypedAfterSwitch:
             or from_callers_source(exc)
             or from_source_read(exc)
             # A stream broke the read contract, never damage in the data
-            # (``archive_stream._translation``).
+            # (``archive_stream.translated_error``).
             or isinstance(exc, OverReadError)
         ):
             return False
