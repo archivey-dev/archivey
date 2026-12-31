@@ -502,41 +502,57 @@ def test_a_slow_method_is_decoded_once(
     assert link.link_target == ("dir/a.txt" if run is _pass_whole else None)
 
 
-@pytest.mark.parametrize("read", [False, True])
-@pytest.mark.parametrize(
-    "build",
-    [
-        pytest.param(
-            lambda: build_zipcrypto_zip(b"right", b"link", _BUFFER), id="zipcrypto"
-        ),
-        pytest.param(
-            lambda: build_aes_zip(
-                [(b"link", _BUFFER)], password=b"right", vendor_version=1
-            ),
-            id="ae1",
-            marks=_AES,
-        ),
-        pytest.param(
-            lambda: build_aes_zip(
-                [(b"link", _BUFFER)], password=b"right", vendor_version=2
-            ),
-            id="ae2",
-            marks=_AES,
-        ),
-    ],
-)
-def test_an_encrypted_windows_link_has_its_target_when_it_was_read(
-    build: Callable[[], bytes], read: bool
-) -> None:
-    data = bytearray(build())
-    entry = data.index(b"PK\x01\x02")
+def _encrypted(kind: str, content: bytes) -> bytes:
+    """One encrypted member that the index marks as a Windows link."""
+    if kind == "zipcrypto":
+        data = bytearray(build_zipcrypto_zip(b"right", b"stub", content))
+    else:
+        version = 1 if kind == "ae1" else 2
+        data = bytearray(
+            build_aes_zip(
+                [(b"stub", content)], password=b"right", vendor_version=version
+            )
+        )
+    entry = data.rindex(b"PK\x01\x02")
     data[entry + 5] = 0  # made on DOS
     data[entry + 38 : entry + 42] = struct.pack("<I", FILE_ATTRIBUTE_REPARSE_POINT)
-    with _open_pipe(bytes(data), password=b"right") as archive:
+    return bytes(data)
+
+
+_KINDS = [
+    "zipcrypto",
+    pytest.param("ae1", marks=_AES),
+    pytest.param("ae2", marks=_AES),
+]
+
+
+@pytest.mark.parametrize("read", [False, True])
+@pytest.mark.parametrize("kind", _KINDS)
+def test_an_encrypted_windows_link_has_its_target_when_it_was_read(
+    kind: str, read: bool
+) -> None:
+    with _open_pipe(_encrypted(kind, _BUFFER), password=b"right") as archive:
         (_pass_whole if read else _pass_unread)(archive)
         (link,) = archive.members_report().members
     assert link.type is MemberType.SYMLINK
     assert link.link_target == ("dir/a.txt" if read else None)
+
+
+@pytest.mark.parametrize("content", [b"abc", b"text" * 30, bytes(70_000)], ids=len)
+@pytest.mark.parametrize("kind", _KINDS)
+def test_an_encrypted_file_only_marked_as_a_link_is_a_file_once_read(
+    kind: str, content: bytes
+) -> None:
+    data = _encrypted(kind, content)
+    with archivey.open_archive(io.BytesIO(data), password=b"right") as archive:
+        listed = _links(archive)
+    with _open_pipe(data, password=b"right") as archive:
+        _pass_whole(archive)
+        assert _links(archive) == listed
+        assert archive.members_report().members[0].type is MemberType.FILE
+    with _open_pipe(data, password=b"right") as archive:
+        _pass_unread(archive)
+        assert archive.members_report().members[0].type is MemberType.SYMLINK
 
 
 @pytest.mark.parametrize("read", [False, True])
