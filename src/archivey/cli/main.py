@@ -1149,6 +1149,7 @@ def _reader_policy(readers: Sequence[tuple[str, str]]) -> FormatPolicy:
             "FormatPolicy.allows() got a FormatPolicy that lists ",
             "FormatPolicy(replace=…) ",
             "FormatPolicy() ",
+            "ContainerFormat() ",
         ):
             reason = reason.removeprefix(call)
         raise CliError(f"--reader: {reason}", code=EXIT_USAGE) from None
