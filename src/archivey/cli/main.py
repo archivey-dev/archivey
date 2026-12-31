@@ -1111,7 +1111,10 @@ def _check_reader(name: str, package: str) -> None:
         ) from None
     if _known(FormatPolicy(replace={name: package})):
         return
-    if _known(FormatPolicy(only=[StreamFormat(name.lower())])):
+    stream = StreamFormat(name.lower())
+    if stream is StreamFormat.UNCOMPRESSED:
+        raise CliError(f"--reader: {name} is not an archive format", code=EXIT_USAGE)
+    if _known(FormatPolicy(only=[stream])):
         raise CliError(
             f"--reader: {name} is a type of compressed file, not an archive format, "
             "and its reader cannot be chosen",
