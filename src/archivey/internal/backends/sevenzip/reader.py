@@ -125,6 +125,7 @@ from archivey.internal.base_reader import (
     BaseArchiveReader,
     pass_has_data,
 )
+from archivey.internal.caller_stop import refusal_after_interrupt
 from archivey.internal.config import (
     KeyDerivationBudget,
     StreamConfig,
@@ -1077,7 +1078,9 @@ class _LazyFolder:
     def get(self, folder_index: int, member: ArchiveMember) -> SolidBlockReader:
         assert self._index is None or self._index == folder_index
         if self._solid is None:
-            self._solid = SolidBlockReader(self._open_folder(folder_index, member))
+            self._solid = SolidBlockReader(
+                self._open_folder(folder_index, member), refusal=refusal_after_interrupt
+            )
             self._index = folder_index
         return self._solid
 

@@ -345,3 +345,34 @@ def test_skip_forward_refuses_a_read_longer_than_asked() -> None:
         skip_forward(_OverReads(), 4, on_chunk=calls.append)  # type: ignore[arg-type]  # RawIOBase double
     # The refused chunk has left the stream: the owner's position counts it.
     assert calls == [5]
+
+
+def test_the_refusal_after_a_stopped_read_is_raised_by_every_later_call() -> None:
+    class _Stops(io.BytesIO):
+        stop = False
+
+        def read(self, n: int | None = -1, /) -> bytes:
+            data = super().read(n)
+            if self.stop:
+                raise KeyboardInterrupt
+            return data
+
+    block = _Stops(b"0123456789")
+    solid = SolidBlockReader(
+        block, refusal=lambda exc: OSError(f"after {type(exc).__name__}")
+    )
+    member = solid.open_member(0, 4)
+    assert member.read(2) == b"01"
+    block.stop = True
+    with pytest.raises(KeyboardInterrupt):
+        member.read(1)
+    block.stop = False
+    for again in (
+        member.read,
+        lambda: solid.open_member(4, 4),
+        lambda: solid.open_member(4, 4, lazy=True),
+        lambda: solid.skip_to(5),
+    ):
+        with pytest.raises(OSError, match="after KeyboardInterrupt"):
+            again()
+    assert member.tell() == 2
