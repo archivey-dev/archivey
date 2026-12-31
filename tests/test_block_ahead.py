@@ -144,6 +144,22 @@ def test_a_cut_near_a_marker_is_told_as_without_threads(
     assert errors == {TruncatedError} | ({CorruptionError} if damaged else set())
 
 
+def test_a_cut_file_is_judged_within_the_memory_limit(taken: list[bool]) -> None:
+    """The last block decodes to exactly the limit, and is judged again for the cut."""
+    rng = random.Random(1)
+    data = rng.randbytes(100_000) + b"a" * 400_000 + rng.randbytes(500)
+    blob = bz2.compress(data, 1)
+    _, second, end = (bit for bit, _, _ in find_markers(blob, 0, len(blob) * 8))
+    assert second % 8
+    limits = DecoderLimits(max_decoder_memory=400_519)
+    cut = blob[: end // 8 + 1]
+    want = _outcome(cut, 1, decoder_limits=limits)
+    assert len(want[0]) == len(data)
+    assert want[1][0] is TruncatedError
+    assert _outcome(cut, 4, decoder_limits=limits) == want
+    assert True in taken
+
+
 @pytest.mark.parametrize("size", [777, 50_000, -1])
 @pytest.mark.parametrize("kind", KINDS)
 def test_the_threads_change_nothing_a_caller_sees(
