@@ -69,10 +69,12 @@ from archivey.cli.version_report import print_version_report
 from archivey.config import SalvageLimits
 from archivey.exceptions import ArchiveyError, ArchiveyUsageError, PluginError
 from archivey.terminal import display_path, quoted
-from archivey.types import ArchiveFormat, OverwritePolicy
+from archivey.types import ArchiveFormat, ContainerFormat, OverwritePolicy
 
 if TYPE_CHECKING:
     from _typeshed import SupportsWrite
+
+    from archivey.formats import IndexedFormatHandler
 
 _TOP_EPILOG = """\
 examples:
@@ -1097,13 +1099,21 @@ def _reader_policy(readers: Sequence[tuple[str, str]]) -> FormatPolicy:
     """The policy for ``--reader``. A name no format goes by is refused here, before a
     file is opened; whether the package has the format is known when one is."""
     try:
-        # The last one given for a format counts, as for any option given twice.
-        policy = FormatPolicy(replace=dict(readers))
+        # The last one given for a format counts, as for any option given twice. A
+        # policy for each one gives the format's own key for every spelling of it.
+        chosen: dict[ContainerFormat, type[IndexedFormatHandler] | str] = {}
+        for name, package in readers:
+            chosen.update(FormatPolicy(replace={name: package}).replace)
+        policy = FormatPolicy(replace=chosen)
         policy.allows(ArchiveFormat.ZIP)  # Looks the names up.
     except ArchiveyUsageError as exc:
-        reason = exc.raw_message.removeprefix(
-            "FormatPolicy.allows() got a FormatPolicy that lists "
-        )
+        reason = exc.raw_message
+        for call in (
+            "FormatPolicy.allows() got a FormatPolicy that lists ",
+            "FormatPolicy(replace=…) ",
+            "FormatPolicy() ",
+        ):
+            reason = reason.removeprefix(call)
         raise CliError(f"--reader: {reason}", code=EXIT_USAGE) from None
     return policy
 

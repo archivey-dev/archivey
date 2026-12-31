@@ -1639,12 +1639,13 @@ config = ArchiveyConfig(
 
 On the command line it's `--reader dwarfs=archivey-extra-formats-experimental`.
 
-Any archive format can be a key, TAR included, but not a type of compressed file such as `gz`. A
-package can read a format in one pass only if the default reader does too. The file is still found
-by the default reader's signatures and probe. So if you also set `providers=`, list the default
-package there, and if the chosen package reads a variant with another signature, pass `format=` as
-well. If the package isn't installed, or doesn't have the format, opening a file of that format
-raises `PackageNotInstalledError`, and never falls back to the default reader.
+Any archive format can be a key, TAR included, but not a type of compressed file such as `gz`. The
+package has to read the format in one pass exactly when the default reader does: an indexed reader
+for TAR, or a one-pass reader for ZIP, is left out, and `list_providers()` says so. The file is
+still found by the default reader's signatures and probe. So if you also set `providers=`, list the
+default package there, and if the chosen package reads a variant with another signature, pass
+`format=` as well. If the package isn't installed, or doesn't have the format, opening a file of
+that format raises `PackageNotInstalledError`, and never falls back to the default reader.
 
 `list_providers()` and `archivey --version -v` say which packages have a format they aren't the
 default for.

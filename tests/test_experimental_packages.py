@@ -403,12 +403,24 @@ def test_the_command_line_chooses_a_reader(
         assert name in capsys.readouterr().out
 
 
+def test_the_last_reader_for_a_format_counts_in_any_spelling(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    path = tmp_path / "x.zip"
+    with zipfile.ZipFile(path, "w") as archive:
+        archive.writestr("inside", b"")
+    readers = ["--reader", "zip=archivey-absent", "--reader", "ZIP=archivey"]
+    assert main(["list", str(path), *readers]) == 0
+    assert "inside" in capsys.readouterr().out
+
+
 @pytest.mark.parametrize(
     ("value", "message"),
     [
         ("ace", "is not FORMAT=PACKAGE"),
         ("acee=x", "no container archivey has"),
         ("ace=a b", "not a distribution name"),
+        ("directory=x", "--reader: cannot replace ContainerFormat.DIRECTORY"),
     ],
 )
 def test_a_reader_option_that_names_nothing(
