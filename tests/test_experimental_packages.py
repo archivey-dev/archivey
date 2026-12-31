@@ -439,6 +439,7 @@ def test_the_last_reader_for_a_format_counts_in_any_spelling(
         ("ace", "is not FORMAT=PACKAGE"),
         ("acee=x", "no container archivey has"),
         ("ace=a b", "'a b' is not a package name"),
+        ("tar+gz=x", "--reader: got 'tar+gz', which is not a well-formed name"),
         ("uncompressed=x", "--reader: uncompressed is not an archive format"),
         ("gz=x", "--reader: gz is a type of compressed file"),
         ("directory=x", "--reader: cannot replace ContainerFormat.DIRECTORY"),
