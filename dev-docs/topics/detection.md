@@ -399,7 +399,8 @@ refuses a file, so the bytes did not confirm the choice. Two things follow from 
 - A listing that completes with zero members also emits `EXTENSION_FORMAT_UNCONFIRMED`. 32
   KiB of zeros named `z.tar` opens as an empty TAR, and without that diagnostic nothing
   would say that the bytes never confirmed it. The open is not refused, because an empty tar
-  is byte-for-byte the same file.
+  is byte-for-byte the same file. For the same reason the code is in
+  `DiagnosticGroup.DETECTION` and not `DAMAGE`, so `verify_all().ok` stays `True`.
 
 When no step matches, `FormatDetectionError` says so, and its `unavailable_tiers` lists
 the steps that were skipped or cut short (§4), so a caller can tell whether a larger
