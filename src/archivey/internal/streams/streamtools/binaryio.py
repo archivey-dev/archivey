@@ -218,8 +218,7 @@ def drop_reads(inner: object, change: int) -> None:
     """Tell ``inner`` that one more (``1``) or one fewer (``-1``) layer above it drops
     what the reads from here on return. A count, because such layers nest; never below
     0, because a stream opened inside the block hears only its end. Does nothing when
-    the
-    stream has no use for it (no ``drop_reads``)."""
+    the stream has no use for it (no ``drop_reads``)."""
     drop = getattr(inner, "drop_reads", None)
     if drop is not None:
         drop(change)
