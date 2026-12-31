@@ -19,6 +19,7 @@ from collections.abc import Callable
 from typing import TYPE_CHECKING, Any, NoReturn, cast
 
 from archivey.internal.callback_scope import running
+from archivey.internal.caller_stop import lost_bytes_on_interrupt
 from archivey.internal.overrides import override
 from archivey.internal.reader_state import LifecycleState, ReaderState
 from archivey.internal.streams.archive_stream import ArchiveStreamImpl
@@ -101,35 +102,56 @@ class SmallMemberStream(ArchiveStreamImpl):
                 from archivey.internal.base_reader import _data_owner
 
                 reader._hold_to_ratio(stream, _data_owner(member), counted_as=member)
+            self._take_state(stream)
+
+    def _take_state(self, stream: ArchiveStreamImpl) -> None:
+        """The last step of :meth:`_become_ordinary`: all of it, or none of it."""
+        state = self.__dict__
+        taken: list[str] = []
+        try:
             for name, value in stream.__dict__.items():
                 # What this stream already has stands: its claim, its close.
-                self.__dict__.setdefault(name, value)
+                if name not in state:
+                    taken.append(name)
+                    state[name] = value
             # Its finalizer has nothing to close: the state is this stream's now.
             stream._close_pending = True
             cast("Any", self).__class__ = ArchiveStreamImpl
+        except BaseException:
+            # An interrupt before the class changed: a whole read may still come, and
+            # the state of a stream at its start must not outlive it.
+            if type(self) is SmallMemberStream:
+                for name in taken:
+                    state.pop(name, None)
+            raise
 
     @override
     def read(self, n: int | None = -1, /) -> bytes:
         if SmallMemberStream._asks_for_all(self, n):
             calls = self._calls
             assert calls is not None
-            if self._call_lock.acquire(False):
-                data: bytes | None = None
-                try:
-                    if (
-                        type(self) is SmallMemberStream
-                        and not self._close_pending
-                        and calls.lifecycle is _OPEN
-                    ):
-                        data = SmallMemberStream._read_whole(self)
-                        if calls.lifecycle is not _OPEN:
-                            self._stop_if_closed(calls, "read()")
-                except BaseException as e:
-                    self._release(e)
-                    raise
-                self._release()
-                if data is not None:
-                    return data
+            before = self._delivered
+            try:
+                if self._call_lock.acquire(False):
+                    data: bytes | None = None
+                    try:
+                        if (
+                            type(self) is SmallMemberStream
+                            and not self._close_pending
+                            and calls.lifecycle is _OPEN
+                        ):
+                            data = SmallMemberStream._read_whole(self)
+                            if calls.lifecycle is not _OPEN:
+                                self._stop_if_closed(calls, "read()")
+                    except BaseException as e:
+                        self._release(e)
+                        raise
+                    self._release()
+                    if data is not None:
+                        return data
+            except BaseException as e:
+                self._note_interrupt(e, before)
+                raise
         # A smaller read, a member that step does not vouch for, a closed stream, or
         # one in another call: the ordinary stream reads it from the start, or refuses
         # with its own error. The methods here are called through the class, because the
@@ -166,11 +188,24 @@ class SmallMemberStream(ArchiveStreamImpl):
         )
         if data is not None:
             with _BECOMING:
-                self._served = True
+                # The count first: ``_note_interrupt`` goes by it.
                 self._delivered = len(data)
+                self._served = True
                 if type(self) is not SmallMemberStream:
                     _stand_at_end(self, self._reader, self._small_member)
         return data
+
+    @override
+    def _note_interrupt(self, e: BaseException, before: int) -> None:
+        """The bytes of the whole member did not reach the caller, so the next read
+        reads them again. A stream that turned ordinary in the call cannot: it stands
+        over :class:`_AtEnd`, which refuses (``ArchiveStreamImpl._settle``)."""
+        with _BECOMING:
+            if type(self) is not SmallMemberStream:
+                ArchiveStreamImpl._note_interrupt(self, e, before)
+            elif lost_bytes_on_interrupt(e) and self._delivered != before:
+                self._served = False
+                self._delivered = before
 
     def _fail_as_ordinary(self, error: Exception, *, in_open: bool) -> NoReturn:
         """Raise ``error``, which a read of the source raised, as the ordinary stream
@@ -205,6 +240,15 @@ class SmallMemberStream(ArchiveStreamImpl):
         io.RawIOBase.close(self)
 
 
+class _AtEnd(io.BytesIO):
+    """What a stream whose bytes are out stands over: zeros, never to be read, so it
+    does not say it can seek back to them."""
+
+    @override
+    def seekable(self) -> bool:
+        return False
+
+
 def _stand_at_end(
     stream: ArchiveStreamImpl, reader: BaseArchiveReader, member: ArchiveMember
 ) -> None:
@@ -213,9 +257,12 @@ def _stand_at_end(
     Nothing is left to open, and nothing can read the bytes again (a pass's stream does
     not seek), so zeros of their length stand in for them."""
     assert member.size is not None and stream._inner is None
+    # At its end before the stream has it: an interrupt in between must leave no zeros
+    # to read.
+    at_end = _AtEnd(bytes(member.size))
+    at_end.seek(0, io.SEEK_END)
     stream._open_fn = None
-    stream._inner = io.BytesIO(bytes(member.size))
-    stream._inner.seek(0, io.SEEK_END)
+    stream._inner = at_end
     # The step counted the bytes toward the decode ratio itself.
     stream._ratio = None
     level = stream._level

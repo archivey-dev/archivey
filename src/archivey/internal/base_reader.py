@@ -273,6 +273,7 @@ from archivey.internal.streams.counting import (
 from archivey.internal.streams.decompressor_stream import StreamChecksumError
 from archivey.internal.streams.kept_errors import (
     KeptError,
+    cause_of_translated,
     copy_to_raise,
     drop_frames,
     without_frames,
@@ -1535,7 +1536,7 @@ class BaseArchiveReader(ArchiveReader):
             raise exc
         if stamp_encryption or not isinstance(translated, EncryptionError):
             self._stamp_error_context(translated, member_name)
-        raise translated from exc
+        raise translated from cause_of_translated(translated, exc)
 
     def _translated_errors(
         self,
@@ -5435,6 +5436,7 @@ class BaseArchiveReader(ArchiveReader):
         self._require_random_access(call)
         # Before the member opens: a refused call opens nothing (INV-14).
         nested_format = _check_open_arguments(
+            function="open_nested",
             format=format,
             streaming=streaming,
             pipe=False,
