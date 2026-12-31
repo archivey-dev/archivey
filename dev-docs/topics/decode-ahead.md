@@ -97,7 +97,8 @@ the threads' lock does not promise a release then, so `read()`, `drain()`, `stop
 interrupted read can keep its stream's call claim ([concurrency.md](concurrency.md) §2),
 which puts off the pass's cleanup until the reader is collected. Waiting threads would
 keep the reader from that, so the pass stops them on its own as it ends
-(`DecodeAhead.stop`).
+(`DecodeAhead.stop`), and forgets them: an `open()` after it must not take a member from
+what only the pass's thread may read.
 
 **After a fork** the child has none of the worker threads, and one of them may have held
 the lock. So an `os.register_at_fork` hook gives every `DecodeAhead` in the child a new

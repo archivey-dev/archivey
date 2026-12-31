@@ -232,6 +232,9 @@ class DecodeAhead:
                 self._ready.notify_all()
         except BaseException:
             release_left_held(self._ready)
+            with self._ready:
+                self._broken = True  # Nothing else may end the threads.
+                self._ready.notify_all()
             raise
 
     def close(self) -> None:
