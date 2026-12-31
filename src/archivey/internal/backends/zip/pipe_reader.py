@@ -409,8 +409,8 @@ class _EntryData:
         )
         #: Looks for a link's data in any other member that can be one. Fed
         #: here when the size comes after the data and the stored bytes are the content,
-        #: and else by the member's decoder. An encrypted member has one at any size: its
-        #: size alone settles nothing, as nobody may have opened it.
+        #: and else by the member's decoder. An encrypted member has one at any size: a file
+        #: read settles it only once the data decrypts, which takes the right password.
         self.link_scan = (
             _LinkScan()
             if scan_links and self.raw is None and (entry.deferred or fits or not plain)
