@@ -653,7 +653,9 @@ def _zip_with_reparse_member(
 def _sevenzip_with_members(
     path: Path, entries: list[tuple[str, int, bytes]], *, lzma2: bool = False
 ) -> None:
-    """A 7z archive with one Copy (or LZMA2) folder holding each ``(name, attributes, data)``.
+    """A 7z archive with one folder holding each ``(name, attributes, data)``.
+
+    The folder's coder is Copy, or LZMA2 if asked.
 
     No 7z writer stores a reparse-flagged file with arbitrary data, so the header is
     built here. Every entry needs data: a zero-size entry would need an empty-stream
