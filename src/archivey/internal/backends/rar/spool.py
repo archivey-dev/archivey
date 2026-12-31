@@ -213,6 +213,7 @@ class RarSpool:
                 # That join is the one source-level object a backend still opens and
                 # closes itself, because the boundary hands RAR volume 1's path.
                 self.paths = siblings
+                source.note_volumes(siblings)
                 self._archive_path = siblings[0]
                 self.numbers = _gapped_volume_numbers(siblings)
                 concat = ConcatenatedFile(siblings)
