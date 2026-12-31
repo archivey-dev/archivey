@@ -616,6 +616,29 @@ def test_extraction_writes_a_reparse_member_that_is_not_a_link_as_a_file(
         assert (dest / "weird").read_bytes() == b"not a reparse buffer"
 
 
+@pytest.mark.parametrize("fmt", ["zip", "7z"])
+def test_the_first_read_of_a_reparse_member_that_is_not_a_link_gives_its_data(
+    tmp_path: Path, fmt: str
+) -> None:
+    """The read that asks for the target finds a file, so there is no link to follow.
+
+    It raised ``LinkTargetNotFoundError``, and only a second read gave the data.
+    """
+    archive = tmp_path / f"odd_reparse.{fmt}"
+    attributes = 0x20 | FILE_ATTRIBUTE_REPARSE_POINT
+    data = b"not a reparse buffer"
+    if fmt == "zip":
+        _zip_with_reparse_member(
+            archive, name="weird", attributes=attributes, data=data
+        )
+    else:
+        _sevenzip_with_members(archive, [("weird", attributes, data)])
+    config = ArchiveyConfig(read_link_targets=False)
+    with open_archive(archive, config=config) as opened:
+        assert opened.read("weird") == data
+        assert opened.get("weird").type is MemberType.FILE
+
+
 def test_a_filter_sees_a_reparse_member_again_once_it_is_known_to_be_a_file(
     tmp_path: Path,
 ) -> None:
