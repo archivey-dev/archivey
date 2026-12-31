@@ -74,6 +74,9 @@ class RunPaths:
         # ``_resolved_parents`` (``resolutions_changed``). A run link made at a name
         # such a resolution looked up clears it alone (``record_run_symlink``).
         self._through_run_link: dict[str, bool] = {}
+        # Whether the run removed or replaced a symlink or a folder, so that a path it
+        # wrote through may lead elsewhere now (``resolutions_changed``).
+        self.ways_changed = False
         # ``physical_rel``'s resolved parents, as spelled -> relative to the root with
         # a trailing ``/`` (``""`` for the root itself).
         self._resolved_parents: dict[str, str] = {}
@@ -347,6 +350,7 @@ class RunPaths:
         self._key_last = (None, "")
         self.spellings.known.clear()
         if not created:
+            self.ways_changed = True
             self.spellings.forget_folders()
             self._through_run_link.clear()
             self._links.forget_caller_walks()

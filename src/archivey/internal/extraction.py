@@ -707,8 +707,6 @@ class _RunState:
     # ``d/x``). When a member replaces what the path ran through, the result is moved to
     # this place when the pass has ended (``_repath_results_through_replaced_links``).
     aliased: dict[int, Path] = field(default_factory=dict)
-    # Whether a symlink or a folder was replaced or removed (``_note_link_change``).
-    ways_changed: bool = False
     # A path that leads through the very link its member replaced -> where the member
     # is (``_past_replaced_link``).
     past_links: dict[Path, Path] = field(default_factory=dict)
@@ -1301,7 +1299,7 @@ class ExtractionCoordinator:
             # the ones of a completed run do.
             self._apply_directory_metadata()
 
-        if self._state.aliased and self._state.ways_changed:
+        if self._state.aliased and self._state.paths.ways_changed:
             self._repath_results_through_replaced_links()
         if unmatched_pending is not None:
             unmatched_pending.report_unmatched(
@@ -4099,7 +4097,6 @@ class ExtractionCoordinator:
 
     def _note_link_change(self, path: Path) -> None:
         """Report a symlink or directory at ``path`` replaced or removed this member."""
-        self._state.ways_changed = True
         self._state.paths.resolutions_changed()
         self._state.links.note_change(path)
 
