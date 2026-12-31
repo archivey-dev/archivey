@@ -1610,9 +1610,9 @@ def test_an_interrupt_under_a_solid_rar_pass_never_gives_a_wrong_answer() -> Non
     """The test above for a solid RAR, whose members are parts of the output of one
     ``unrar``. Not on the lines of ``archive_stream``: an interrupt as a call claims the
     member there keeps the reader from closing ``unrar`` (concurrency.md, "Three things
-    an interrupt can still leave"), and the leak check reports it. Each round starts
-    one, so
-    this takes every second line. The first read, which starts it, is left alone."""
+    an interrupt can still leave"), and the leak check reports it. Each round starts an
+    ``unrar``, so this takes every second line. The first read, which starts it, is left
+    alone."""
     path = Path(__file__).parent / "fixtures" / "rar" / "solid_groups__.rar"
     with open_archive(path) as reader:
         content = {member.name: reader.read(member) for member in reader}
