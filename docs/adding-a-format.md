@@ -922,13 +922,15 @@ def walk(self, stream: ForwardStream) -> Iterator[MemberSpan]:
 
 - **When it is read.** The stream needs to be good only until the walk moves on.
   Before archivey asks `walk()` for the next member, it reads what the caller left of
-  the data, up to the member's `size`, and closes the stream. So when `walk()` resumes,
+  the data, up to the `size` you gave the member, and closes the stream. So when `walk()` resumes,
   the library is past the member, and the walk reads on from there.
 - **Sizes.** Give `size` when the header lists it. Data longer than it raises
   `CorruptionError`, and shorter `TruncatedError`, as for any member. A `FILE` with no
   `size` is read to the end of the stream, and `size` is filled in once it has been.
-  Draining unread data stops one byte past the listed size, so a header that lies
-  about it cannot make archivey decode without end.
+  Draining unread data stops one byte past the `size` you gave, so a header that lies
+  about it cannot make archivey decode without end. That holds for a hard link too, which
+  archivey lists with `size` 0. With no `size`, the data is drained to the end of the
+  stream, within the reader's limits.
 - **Checks.** `MemberSpan.digests` are checked against the decoded bytes. If the
   library checks them itself and raises when they do not match, set
   `MemberSpan(checked=True)`, as for `MemberData.checked`.

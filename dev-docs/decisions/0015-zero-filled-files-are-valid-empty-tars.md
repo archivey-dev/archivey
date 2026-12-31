@@ -151,7 +151,8 @@ Two shapes near this decision are already handled and are not affected:
 - **`EXTENSION_FORMAT_UNCONFIRMED` fires on legitimately empty archives**, including
   every Docker layer. This is correct — the format really was unconfirmed — but it means
   a pipeline over container images will see it constantly and should set that code to
-  `IGNORE` via `DiagnosticPolicy`.
+  `IGNORE` via `DiagnosticPolicy`. It does not count as damage: `verify_all().ok` is
+  `True` for an empty archive, and `archivey test` exits with 0.
 - **The question will be re-asked.** It has been proposed three times across two review
   rounds. The `tar -b 64` byte-identity above is the short answer: the file we wanted to
   reject is a file `tar` produces.
