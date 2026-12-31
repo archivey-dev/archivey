@@ -8,7 +8,6 @@ timeout: a deadlock fails the test instead of hanging the suite.
 
 from __future__ import annotations
 
-import gc
 import io
 import logging
 import os
@@ -400,12 +399,12 @@ def _write_archive(tmp_path: Path, backend: str) -> Path:
 def test_a_sibling_collected_inside_a_read_closes_after_it(
     tmp_path: Path, backend: str
 ) -> None:
-    """A callback inside a read of A drops the last reference to B, which has read
-    data, so its inner close takes the backend's locks (``_LEVEL_LOCK`` through the
-    level sync, the TAR level lock, RAR's spool lock, which ``compressed.rar``'s
-    member close takes, the adapter's data-walk lock, the handle lock) while the
-    read may hold them. The collector's close is queued to the read's way
-    out instead (§3.4): the read finishes, and B's close then drops its lease."""
+    """The collector finalizes B, which has read data, inside a read of A. B's inner
+    close takes the backend's locks (``_LEVEL_LOCK`` through the level sync, the TAR
+    level lock, RAR's spool lock, which ``compressed.rar``'s member close takes, the
+    adapter's data-walk lock, the handle lock) while the read may hold them. So the
+    close is queued to the read's way out (§3.4): the read finishes, and B's close then
+    drops its lease."""
     path = _write_archive(tmp_path, backend)
     a_name, b_name = ("zeros.bin", "repeated.txt") if backend == "rar" else _NAMES
     if backend == "rar":
@@ -419,18 +418,13 @@ def test_a_sibling_collected_inside_a_read_closes_after_it(
 
     def on_read(_progress: object) -> None:
         if held:
-            reader = held[0]
-            # Automatic collection off from the drop to the collect: on a free-threaded
-            # build another thread's collection can find B first and close it there,
-            # outside A's read, so nothing is queued to the read's way out.
-            was_enabled = gc.isenabled()
-            gc.disable()
-            try:
-                held.clear()
-                gc.collect()
-            finally:
-                if was_enabled:
-                    gc.enable()
+            reader, b = held
+            held.clear()
+            # The finalizer, called as the collector would on this thread. A dropped
+            # reference does not do: PyPy runs the finalizer on any running thread, and
+            # a free-threaded build can too. B is then closed there, outside A's read,
+            # so nothing is queued to the read's way out.
+            b.__del__()  # type: ignore[attr-defined]
             dropped.append("dropped")
             leases_in_callback.append(_leases(reader))
 
@@ -458,11 +452,6 @@ def test_a_sibling_collected_inside_a_read_closes_after_it(
                 a._read = read_after_a_collection  # type: ignore[attr-defined]
 
             def open_b_then_read_a() -> bytes:
-                # B is made on the reading thread. On a free-threaded build an object
-                # belongs to the thread that made it, and a drop on another thread
-                # only queues it to that thread: a B made here on the main thread
-                # would be freed, and closed, by the main thread as soon as it runs
-                # any bytecode, outside A's read.
                 b = reader.open(b_name)
                 assert len(b.read(1)) == 1
                 held.extend((reader, b))
@@ -474,8 +463,6 @@ def test_a_sibling_collected_inside_a_read_closes_after_it(
                 return a.read()
 
             thread, out = _run(open_b_then_read_a)
-            # The main thread only waits here: no spin loop. PyPy can run B's
-            # finalizer on any thread that runs bytecode, outside A's read.
             _joined(thread)
             assert not (out and isinstance(out[0], BaseException)), out
             assert dropped == ["dropped"], "no source read inside A's read"

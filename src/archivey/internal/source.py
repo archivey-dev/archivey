@@ -85,7 +85,7 @@ import os
 import stat
 import sys
 import zipfile
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Iterator, Sequence
 from pathlib import Path
 from typing import TYPE_CHECKING, BinaryIO, Protocol, cast
 
@@ -473,6 +473,12 @@ class ArchiveSource(ReadOnlyIOStream):
     _full_count: _GatheringReader | None = None
     _close_callbacks: tuple[Callable[[], None], ...] = ()
     _remote: tuple[RangeSource, ...] = ()
+    # The file that ``_path`` named before :meth:`start_at`.
+    _wrapped_path: Path | None = None
+    # What a temporary copy was made of (:meth:`for_temporary_file`).
+    _copied_from: tuple[Path | tuple[int, int], ...] | None = None
+    # Other volumes that the reader found beside ``path`` (:meth:`note_volumes`).
+    _found_volumes: tuple[Path, ...] = ()
     # The ``on_source_read`` reporter for the bytes this source takes from a local
     # file or stream; ``None`` when unset, and for a range source, which reports its
     # requests itself (:meth:`report_reads`).
@@ -642,13 +648,15 @@ class ArchiveSource(ReadOnlyIOStream):
 
     @classmethod
     def for_temporary_file(
-        cls, path: Path, *, name: str | None, directory: BinaryIO
+        cls, path: Path, *, original: ArchiveSource, directory: BinaryIO
     ) -> ArchiveSource:
-        """A source over ``path``, a copy archivey made of the caller's source, under
-        the ``name`` that source had. Closing it closes its own handle on the file, then
+        """A source over ``path``, a copy archivey made of ``original``, under the name
+        that source had. Closing it closes its own handle on the file, then
         ``directory``, which removes the file."""
         source = cls.for_path(path)
-        source._name = name
+        source._name = original._name
+        # Asked now: the caller may close a stream that was copied.
+        source._copied_from = tuple(original.files())
         source._owned_beneath = directory
         return source
 
@@ -862,6 +870,11 @@ class ArchiveSource(ReadOnlyIOStream):
         """Record the range sources this source reads (one, or a volume list's)."""
         self._remote = ranges
 
+    def note_volumes(self, paths: Sequence[Path]) -> None:
+        """Record the volumes a reader found itself beside :attr:`path` and reads
+        without this source, for :meth:`files`."""
+        self._found_volumes = tuple(paths)
+
     def report_reads(
         self,
         callback: OnSourceRead,
@@ -1015,6 +1028,38 @@ class ArchiveSource(ReadOnlyIOStream):
     def joined(self) -> JoinedVolumes | None:
         """The joined set this source reads, for a volume list; else ``None``."""
         return self._joined
+
+    def files(self) -> Iterator[Path | tuple[int, int]]:
+        """The files of this machine that the bytes come from, one for each volume: the
+        path, or the ``(st_dev, st_ino)`` of an open file, whose name may be another
+        file's by now or not a path at all. The view that ``open_pipe()`` puts on a
+        source, a temporary copy, fsspec and a script before the archive hide none
+        of them."""
+        if self._copied_from is not None:
+            yield from self._copied_from
+            return
+        if self._remote:
+            from archivey.internal.remote import protocol_of
+
+            for ranged in self._remote:
+                if protocol_of(ranged.fs) in ("file", "local"):
+                    yield Path(ranged.path)
+        if self._joined is not None:
+            for item in self._joined.volume_items:
+                yield from (item,) if isinstance(item, Path) else _open_file(item)
+        elif self._fsspec_decompressed is not None and self._owned_beneath is not None:
+            yield from _open_file(self._owned_beneath)
+        elif (path := self._path or self._wrapped_path) is not None:
+            yield path
+            yield from self._found_volumes
+        else:
+            stream = self._caller_stream
+            if isinstance(stream, PipeView):
+                stream = stream._inner
+            if isinstance(stream, ArchiveSource):
+                yield from stream.files()
+            elif stream is not None:
+                yield from _open_file(stream)
 
     @property
     def size(self) -> int | None:
@@ -1785,7 +1830,7 @@ class ArchiveSource(ReadOnlyIOStream):
         """
         self.seek(offset)
         self.rebase_to_current_position()
-        self._path = None
+        self._wrapped_path, self._path = self._path, None
 
     def on_close(self, callback: Callable[[], None]) -> None:
         """Call ``callback`` when this source closes (at once if it already has). It
@@ -1878,6 +1923,16 @@ _DECODING_STREAMS: tuple[type, ...] = (
     lzma.LZMAFile,
     zipfile.ZipExtFile,
 )
+
+
+def _open_file(stream: BinaryIO) -> Iterator[tuple[int, int]]:
+    """The ``(st_dev, st_ino)`` of the file ``stream`` reads, when it is one."""
+    try:
+        st = os.fstat(stream.fileno())
+    except (AttributeError, OSError, ValueError, TypeError):
+        return  # Not a file of this machine.
+    if st.st_ino:
+        yield st.st_dev, st.st_ino
 
 
 def absolute_path(path: Path) -> Path:

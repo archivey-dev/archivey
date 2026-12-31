@@ -6,6 +6,7 @@ top-level name with ``%``, and a root that holds a child of its own name.
 
 from __future__ import annotations
 
+import gzip
 import io
 import os
 import sys
@@ -17,6 +18,7 @@ import pytest
 
 from archivey.cli.exit_codes import EXIT_OK
 from archivey.cli.main import main
+from tests.streams_util import NonSeekableBytesIO
 
 
 def _tar(path: Path, entries: list[tarfile.TarInfo | tuple[str, bytes]]) -> Path:
@@ -133,3 +135,75 @@ def test_the_hoist_lifts_a_root_that_holds_a_child_of_its_own_name(
         assert (tmp_path / "foo" / "a.txt").read_bytes() == b"a"
         assert (tmp_path / "foo" / "foo" / "__init__.py").read_bytes() == b"x"
         assert sorted(p.name for p in tmp_path.iterdir()) == ["foo", "foo.tar"]
+
+
+class _Stdin:
+    """A ``sys.stdin`` that holds ``data``: a redirect from a file, or a pipe."""
+
+    def __init__(self, data: bytes, *, pipe: bool = False) -> None:
+        self.buffer = NonSeekableBytesIO(data) if pipe else io.BytesIO(data)
+
+
+@pytest.mark.parametrize(
+    ("pipe", "extra"),
+    [(True, []), (False, []), (False, ["--outer"])],
+    ids=["pipe", "redirect", "outer"],
+)
+@pytest.mark.parametrize(
+    ("overwrite", "written"),
+    [
+        ("replace", "stdin/data"),
+        ("skip", "stdin/data"),
+        ("error", "stdin/data"),
+        ("rename", "data (1)"),
+    ],
+)
+def test_extract_from_stdin_never_replaces_a_file_named_data(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    pipe: bool,
+    extra: list[str],
+    overwrite: str,
+    written: str,
+) -> None:
+    """A compressed file from stdin has no name, so archivey calls it ``data``. The
+    user did not type that name: a ``data`` that is there stays, and the new file goes
+    where any other entry with a taken name goes."""
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(sys, "stdin", _Stdin(gzip.compress(b"new"), pipe=pipe))
+    (tmp_path / "data").write_text("mine")
+    err = io.StringIO()
+    args = ["extract", "-", "--overwrite", overwrite, *extra]
+    code = main(args, out=io.StringIO(), err=err)
+    assert code == EXIT_OK, err.getvalue()
+    files = {
+        p.relative_to(tmp_path).as_posix(): p.read_bytes()
+        for p in tmp_path.rglob("*")
+        if p.is_file()
+    }
+    assert files == {"data": b"mine", written: b"new"}
+
+
+def test_extract_from_stdin_writes_data_when_the_name_is_free(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(sys, "stdin", _Stdin(gzip.compress(b"new"), pipe=True))
+    err = io.StringIO()
+    args = ["extract", "-", "--overwrite", "replace"]
+    assert main(args, out=io.StringIO(), err=err) == EXIT_OK, err.getvalue()
+    assert [p.name for p in tmp_path.iterdir()] == ["data"]
+    assert (tmp_path / "data").read_bytes() == b"new"
+
+
+def test_a_compressed_file_named_by_the_user_still_replaces(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The name comes from the one that was typed, as with ``gunzip -f``."""
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "notes.txt.gz").write_bytes(gzip.compress(b"new"))
+    (tmp_path / "notes.txt").write_text("old")
+    err = io.StringIO()
+    args = ["extract", "notes.txt.gz", "--overwrite", "replace"]
+    assert main(args, out=io.StringIO(), err=err) == EXIT_OK, err.getvalue()
+    assert (tmp_path / "notes.txt").read_bytes() == b"new"
