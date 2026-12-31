@@ -9,8 +9,9 @@ starts with none of it. It is in one of three states:
 - **Loaded.** The first call that needs data decodes and checks the whole file in one
   step (``BaseArchiveReader._whole_small_member``), and every later call is served from
   the bytes. No check of the data can fail there: every one ran before the bytes were
-  kept. A closed stream, an overlapping call, a bad argument and a source that the
-  caller has closed are refused as ever. ``open()`` hands a stream out in this state.
+  kept. A closed stream, an overlapping call, a call from a callback inside another
+  call on the reader, a bad argument and a source that the caller has closed are
+  refused as ever. ``open()`` hands a stream out in this state.
 - **Ordinary.** For a larger file, one the step does not vouch for, or a source that
   failed, the stream becomes the ordinary one before any byte is out
   (:meth:`SmallMemberStream._become_ordinary`), class included, so
