@@ -78,6 +78,7 @@ from archivey.internal.backends.zip.parser import (
     read_local_header,
     truncated_local_header,
 )
+from archivey.internal.caller_stop import refusal_after_interrupt
 from archivey.internal.sfx import (
     LAYOUT_PREFIX,
     SFX_MAX,
@@ -174,26 +175,47 @@ class ForwardSource:
     :attr:`offset` is the position of the next byte :meth:`read` returns, counted from
     the start of the stream: reading moves it forward,
     :meth:`unread` moves it back.
+
+    A read that an interrupt stops may have taken bytes that nobody counted, so every
+    later read is refused (:meth:`stopped_by`): reading on from the wrong place would
+    report a sound archive as damaged.
     """
 
     def __init__(self, stream: BinaryIO) -> None:
         self._stream = stream
         self._pending = bytearray()
         self.offset = 0
+        self._refused: Exception | None = None
+
+    def stopped_by(self, exc: BaseException) -> None:
+        """Note that ``exc`` stopped a read of this stream, or of a layer over it that
+        keeps its own count of the bytes."""
+        if self._refused is None:
+            self._refused = refusal_after_interrupt(exc)
+
+    def check_count(self) -> None:
+        """Raise the refusal of an earlier read that an interrupt stopped, if any."""
+        if self._refused is not None:
+            raise self._refused.with_traceback(None)
 
     def read(self, n: int) -> bytes:
         """Up to ``n`` bytes; fewer only at the end of the stream."""
+        self.check_count()
         if n <= 0:
             return b""
-        if self._pending:
-            out = bytes(self._pending[:n])
-            if len(out) < n:
-                out += read_exact(self._stream, n - len(out))
-            del self._pending[:n]
-        else:
-            out = read_exact(self._stream, n)
-        self.offset += len(out)
-        return out
+        try:
+            if self._pending:
+                out = bytes(self._pending[:n])
+                if len(out) < n:
+                    out += read_exact(self._stream, n - len(out))
+                del self._pending[:n]
+            else:
+                out = read_exact(self._stream, n)
+            self.offset += len(out)
+            return out
+        except BaseException as exc:
+            self.stopped_by(exc)
+            raise
 
     def unread(self, data: bytes | bytearray | memoryview) -> None:
         """Put ``data``, the bytes most recently read, back in front of the stream."""
