@@ -14,7 +14,7 @@ from typing import Any
 import pytest
 
 from archivey import open_archive
-from archivey.exceptions import PluginError
+from archivey.exceptions import PluginError, TruncatedError
 from archivey.formats import ForwardStream, MemberSpan, WatchedTake
 from tests.nested_samples import FILES, jump_reads, shuffled
 from tests.streams_util import NonSeekableBytesIO
@@ -144,10 +144,9 @@ def _forward(data: bytes) -> ForwardStream:
     def skip(offset: int, n: int) -> None:
         source.seek(offset + n)
 
-    def view(offset: int, n: int) -> io.BytesIO | None:
-        return (
-            io.BytesIO(data[offset : offset + n]) if offset + n <= len(data) else None
-        )
+    def view(offset: int, n: int) -> tuple[io.BytesIO, int] | None:
+        held = data[offset : offset + n]
+        return (io.BytesIO(held), len(held)) if held or not n else None
 
     forward = ForwardStream(source.read, skip)
     forward._view_fn = view
@@ -181,10 +180,23 @@ def test_a_watched_take_shows_each_byte_once_and_in_order() -> None:
 
 def test_a_watched_take_needs_bytes_it_can_read_again() -> None:
     forward = _forward(b"x" * 100)
-    assert forward.take_watched(101, lambda _: None) is None
-    assert forward.offset == 0
+    forward.read(100)
+    assert forward.take_watched(1, lambda _: None) is None
+    assert forward.offset == 100
     pipe = ForwardStream(io.BytesIO(b"x" * 100).read, lambda offset, n: None)
     assert pipe.take_watched(10, lambda _: None) is None
+
+
+def test_a_watched_take_the_archive_ends_inside_holds_the_bytes_there_are() -> None:
+    forward = _forward(b"head" + b"x" * 96)
+    forward.read(4)
+    seen: list[bytes] = []
+    watched = forward.take_watched(100, seen.append)
+    assert watched is not None
+    assert watched.stream.read() == b"x" * 96
+    with pytest.raises(TruncatedError, match="ends 4 bytes before offset 104"):
+        watched.finish()
+    assert b"".join(seen) == b"x" * 96
 
 
 def test_a_stream_over_a_watched_take_reads_while_the_take_is_there() -> None:

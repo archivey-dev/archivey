@@ -17,7 +17,7 @@ this page states the behaviour and links the row.
 | Write | **Not shipped** |
 | Backends | The standard library's `lzma`, always available. `streams/codecs/xz_decoder.py` and `streams/codecs/lzip_decoder.py` are archivey's own framing parsers over it |
 | Seeking | xz: from the nearest block or stream. lzip: from the nearest member. LZMA Alone: a backward seek decodes again from the start |
-| Size | xz: from the index. lzip: from the member trailers. LZMA Alone: from the header, unless it holds the "unknown" marker. xz and lzip need a seekable source whose end is cheap to reach (a stored ZIP entry or an uncompressed TAR member is; a deflated member stream, a standard-library decompressor and usually a member of a compressed TAR are not) |
+| Size | xz: from the index. lzip: from the member trailers. LZMA Alone: from the first header, unless it holds the "unknown" marker, and corrected by a full read when more streams follow. xz and lzip need a seekable source whose end is cheap to reach (a stored ZIP entry or an uncompressed TAR member is; a deflated member stream, a standard-library decompressor and usually a member of a compressed TAR are not) |
 | Digests | lzip only: the CRC-32 of the whole content, combined from each member's trailer. xz checks (CRC-32, CRC-64, SHA-256) are verified on read, not listed. A check ID liblzma cannot compute (2, 3, 5 to 9, 11 to 15) reads unverified with `DIGEST_UNVERIFIABLE`. LZMA Alone has no check at all (§4), and reports nothing |
 | Metadata | None beyond the shared fields |
 | Truncation | Always raised, as `TruncatedError` |

@@ -1383,9 +1383,10 @@ class ArchiveMember:
     its own. Kept apart from ``diagnostics``, which a zero retention cap leaves empty.
     Not part of the public contract."""
     _size_unread: bool = field(default=False, repr=False, compare=False)
-    """Set while ``size`` is ``None`` and a full read of the member would fill it in.
+    """Set while a full read of the member would settle ``size``: it is ``None``, or it
+    may be too small (an LZMA Alone file's first header).
 
-    Cleared only when a read fills the size (or the archive's index gives it). Not
+    Cleared only when a read settles the size (or the archive's index gives it). Not
     when a ``streaming=True`` pass ends or fails, nor when the reader closes: they
     stop the read without counting the bytes. Not part of the public contract."""
     _link_target_absent: bool = field(default=False, repr=False, compare=False)
