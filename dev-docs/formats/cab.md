@@ -12,7 +12,7 @@ RPM's does ([RPM](rpm.md) says what archivey itself keeps).
 | | |
 | --- | --- |
 | Read | Yes. `archivey_package_formats/cab.py`, a `CabHandler` (`IndexedFormatHandler`) and a `CabReader` (`IndexedReader`), named by the package's `archivey-manifest.toml` |
-| Write | **Not shipped**, for any format ([writing design](../investigations/archive-writing-design.md)) |
+| Write | **Not shipped.** archivey writes ZIP, TAR and some single-file formats ([`topics/writing.md`](../topics/writing.md)) |
 | Source | A file or a stream that can seek. Not a pipe: the file table points at folders anywhere in the file |
 | Listing cost | From the index (the `CFFILE` table) |
 | Access cost | `SOLID` when any folder is compressed, else `DIRECT` |

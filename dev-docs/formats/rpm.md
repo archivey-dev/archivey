@@ -16,7 +16,7 @@ package an RPM is still recognised, and refused with what to install.
 | | |
 | --- | --- |
 | Read | Yes. `archivey_package_formats/rpm.py`, an `RpmHandler` (`SequentialFormatHandler`) and an `RpmReader` (`SequentialReader` with `data_on_demand`), named by the package's `archivey-manifest.toml` |
-| Write | **Not shipped**, for any format ([writing design](../investigations/archive-writing-design.md)) |
+| Write | **Not shipped.** archivey writes ZIP, TAR and some single-file formats ([`topics/writing.md`](../topics/writing.md)) |
 | Source | A file, a stream that can seek, or a pipe (`open_pipe()`) |
 | Listing cost | `INDEXED`: the file list is the header's, and listing decodes none of the payload |
 | Access cost | `SOLID`: one compression stream holds every file (`DIRECT` for an uncompressed payload) |

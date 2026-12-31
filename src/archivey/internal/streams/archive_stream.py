@@ -59,7 +59,7 @@ from archivey.internal.streams.decompressor_stream import (
     DecompressorStream,
     retire_decoder_children,
 )
-from archivey.internal.streams.kept_errors import KeptError
+from archivey.internal.streams.kept_errors import KeptError, cause_of_translated
 from archivey.internal.streams.kept_ranges import quiet_seeks, seek_room_ran_out
 from archivey.internal.streams.resume import ask_resume_offset, tell_expected_seek
 from archivey.internal.streams.stream_level import StreamLevel, ceiling_of, level_of
@@ -70,7 +70,11 @@ from archivey.internal.streams.streamtools import (
     is_seekable,
     readinto_via_read,
 )
-from archivey.internal.streams.streamtools.binaryio import OverReadError, ask_cheap_size
+from archivey.internal.streams.streamtools.binaryio import (
+    OverReadError,
+    ask_cheap_size,
+    drop_reads,
+)
 from archivey.internal.streams.streamtools.locked import (
     CLOSE_DEFERRED,
     CLOSE_DONE,
@@ -422,9 +426,14 @@ class ArchiveStreamImpl(ArchiveStream):
     # reopening the member gives a fresh stream.
     _over_read: KeptError | None = None
     # The caller's position as this layer counts it: where the last seek put it, plus
-    # the bytes ``read`` / ``read_ahead`` returned since. Like
+    # the bytes that its calls returned since and those that ``verify()`` read. Every
+    # path that moves the inner keeps it in step, because ``_settle`` seeks to it. Like
     # ``StreamLevel.uninterrupted``, it assumes the inner starts at 0.
     _delivered: int = 0
+    # An interrupt (Ctrl-C) stopped a read, on any line of this layer or of one below.
+    # A layer below may have counted bytes that never came out, so the inner can stand
+    # past ``_delivered``: the next call moves it back or refuses (``_settle``).
+    _unsettled = False
     # Bytes read from the inner that the caller has not received: what a step of
     # ``readline`` brought past its line, or what a ``readline`` or ``read`` had taken
     # when the source failed under it (``_return_before_failure``). The caller gets
@@ -745,6 +754,10 @@ class ArchiveStreamImpl(ArchiveStream):
     def _inner_size_raw(self) -> int | None:
         """The inner's ``try_get_size()`` (or ``size``), as an int or ``None``."""
         return ask_cheap_size(self._inner)
+
+    def drop_reads(self, change: int) -> None:
+        """Passed on to the inner stream (:func:`drop_reads`)."""
+        drop_reads(self._inner, change)
 
     def _ensure_open(self, *, defer_sync: bool = False) -> BinaryIO:
         """The inner stream, opened now if the handle is lazy. An open can prove the
@@ -1178,28 +1191,96 @@ class ArchiveStreamImpl(ArchiveStream):
 
     @override
     def read(self, n: int | None = -1, /) -> bytes:
-        calls = self._calls
-        if calls is None:
-            out = self._in_scope(self._read, n)
+        before = self._delivered
+        try:
+            calls = self._calls
+            if calls is None:
+                out = self._in_scope(self._read, n)
+                self._delivered += len(out)
+                return out
+            # ``_counted``, written out: this is the hot path. Calling it costs 1.5 to
+            # 1.7% of a 2,000-member pass (valgrind instructions, 2026-12-11). A copy by
+            # hand stays only where it saves about 1% of such a pass or more.
+            if not self._call_lock.acquire(False):
+                self._refuse_busy("read()")
+            try:
+                if self._close_pending or calls.lifecycle is not _OPEN:
+                    self._refuse_call()
+                out = self._in_scope(self._read, n)
+                if calls.lifecycle is not _OPEN:
+                    self._stop_if_closed(calls, "read()")
+            except BaseException as e:
+                self._release(e)
+                raise
+            self._release()
             self._delivered += len(out)
             return out
-        # ``_counted``, written out: this is the hot path. Calling it costs 1.5 to 1.7%
-        # of a 2,000-member pass (valgrind instructions, 2026-12-11). A copy by hand
-        # stays only where it saves about 1% of such a pass or more.
-        if not self._call_lock.acquire(False):
-            self._refuse_busy("read()")
-        try:
-            if self._close_pending or calls.lifecycle is not _OPEN:
-                self._refuse_call()
-            out = self._in_scope(self._read, n)
-            if calls.lifecycle is not _OPEN:
-                self._stop_if_closed(calls, "read()")
         except BaseException as e:
-            self._release(e)
+            self._note_interrupt(e, before)
             raise
-        self._release()
-        self._delivered += len(out)
-        return out
+
+    def _note_interrupt(self, e: BaseException, before: int) -> None:
+        """A read that started at ``before`` raises ``e``, so the caller got nothing of
+        it. An interrupt can land after the bytes were counted, here or below.
+
+        It runs after the call claim was let go, as the count of a read's bytes does,
+        because the interrupt can land there too. So a stream that two threads take
+        turns on can lose this note, or have its count put back, when the other
+        thread's call comes in these few lines. Accepted: it takes a Ctrl-C there, and
+        the claim cannot be held to the ``return``."""
+        if lost_bytes_on_interrupt(e):
+            self._unsettled = True
+            self._delivered = before
+            if self._tell_after_verdict is not None:
+                # A verdict this call left for the next read, with bytes it was about
+                # to return.
+                self._tell_after_verdict = before
+
+    def _settle(self) -> None:
+        """Put the inner back at the caller's position after an interrupt, or raise
+        when it stands elsewhere and cannot seek. A handle that never seeks for the
+        caller (``_make_forward_only``) still does here if its inner can."""
+        inner = self._inner
+        if (
+            inner is None
+            or self._inner_closed()
+            or self._consumed_by_verify
+            or self._caller_stop is not None
+            or self._over_read is not None
+            or self._tell_after_verdict is not None
+        ):
+            return  # The next read raises, or opens the inner, whatever is done here.
+        at = self._delivered
+        if not is_seekable(inner):
+            try:
+                here: int | None = self._inner_tell(inner)
+            except Exception:  # noqa: BLE001 - it does not know where it stands
+                here = None
+            if here != at:
+                raise ArchiveyUsageError(
+                    "Cannot read on in this member stream: an interrupt stopped a read "
+                    "part way, and the bytes that read took cannot be read again. Open "
+                    "the archive again."
+                )
+        else:
+            # Whatever ``tell()`` says: a layer that the interrupt stopped before it
+            # counted what it took answers with the caller's position while the
+            # decoder stands past it.
+            self._ahead = b""
+            verifier = self._verifier
+            data = self._data(inner)
+            try:
+                with quiet_seeks():
+                    if verifier is not None:
+                        verifier.seek(data, at, io.SEEK_SET)
+                    else:
+                        data.seek(at)
+            except Exception as e:  # noqa: BLE001 - re-raised via the translator
+                self._fail_unless_closed(e)
+            # Not ``StreamLevel.note_seek``: the layers below only went forward from
+            # here, so this skips no byte that a check needs, and a run from the start
+            # goes on.
+        self._unsettled = False
 
     def _read(self, n: int | None) -> bytes:
         """``read`` inside the stream's diagnostic scope, already entered."""
@@ -1218,6 +1299,8 @@ class ArchiveStreamImpl(ArchiveStream):
             if self._consumed_by_verify:
                 raise _consumed_by_verify_error()
             return b""
+        if self._unsettled:
+            self._settle()
         if self._ahead:
             return self._read_from_ahead(n)
         if self._returns_failed_chunks and not self._inner_closed():
@@ -1332,7 +1415,23 @@ class ArchiveStreamImpl(ArchiveStream):
     def readline(self, size: int | None = -1, /) -> bytes:
         # Not the base class's, which reads one byte a call. Iteration and
         # ``readlines()`` come here too.
-        return self._counted("readline()", self._in_scope, self._readline, size)
+        before = self._delivered
+        try:
+            return self._counted("readline()", self._in_scope, self._readline, size)
+        except BaseException as e:
+            self._note_interrupt(e, before)
+            raise
+
+    @override
+    def readlines(self, hint: int | None = -1, /) -> list[bytes]:
+        # The base class's, which calls ``readline()`` for each line: an interrupt
+        # drops every line of the call, not only the one it stopped.
+        before = self._delivered
+        try:
+            return super().readlines(-1 if hint is None else hint)
+        except BaseException as e:
+            self._note_interrupt(e, before)
+            raise
 
     def _readline(self, size: int | None) -> bytes:
         """The next line, or its first ``size`` bytes, read in steps of
@@ -1340,6 +1439,8 @@ class ArchiveStreamImpl(ArchiveStream):
         size = check_read_size(size)
         if size == 0:
             return self._read(0)
+        if self._unsettled:
+            self._settle()
         line = self._line_in_ahead(size)
         if line is None:
             # What waited is the start of the line.
@@ -1351,7 +1452,7 @@ class ArchiveStreamImpl(ArchiveStream):
                     step = self._read(_LINE_STEP)
                 except BaseException as e:
                     kept = b"".join(taken)
-                    if self._return_before_failure(kept, e):
+                    if self._return_before_failure(kept, e, sized=True):
                         line = kept
                         break
                     raise
@@ -1397,7 +1498,7 @@ class ArchiveStreamImpl(ArchiveStream):
         try:
             rest = self._read(n if n < 0 else n - len(start))
         except BaseException as e:
-            if self._return_before_failure(start, e):
+            if self._return_before_failure(start, e, sized=n >= 0):
                 return start
             raise
         if self._tell_after_verdict is not None:
@@ -1405,13 +1506,19 @@ class ArchiveStreamImpl(ArchiveStream):
             self._tell_after_verdict += len(start)
         return start + rest
 
-    def _return_before_failure(self, taken: bytes, e: BaseException) -> bool:
+    def _return_before_failure(
+        self, taken: bytes, e: BaseException, *, sized: bool
+    ) -> bool:
         """A read raised ``e`` after its call took ``taken``. Whether the call returns
-        those bytes, with ``e`` left for the next read (``return_failed_chunks``).
+        those bytes, with ``e`` left for the next read.
 
-        If not, they are withheld with the rest of the chunk when every later read
-        raises too. After another error (the source's own), a later read may succeed:
-        then they wait for it."""
+        They came from reads that raised nothing, so before a verdict on the data a
+        caller who reads in chunks has them already. A ``sized`` call returns them
+        too. A read to the end returns all of the data or raises, unless
+        ``return_failed_chunks``.
+
+        If not returned, they go when every later read raises too. After another error
+        (the source's own), a later read may succeed: then they wait for it."""
         if (
             taken
             and self._returns_failed_chunks
@@ -1422,20 +1529,35 @@ class ArchiveStreamImpl(ArchiveStream):
             if self._tell_after_verdict is not None:
                 self._tell_after_verdict += len(taken)
             return True
-        if self._verdict is None and self._caller_stop is None and not self._over_read:
+        # A verdict a seek has rewound does not raise from the next read.
+        verdict = self._verdict is not None and not self._verdict_rewound
+        if verdict and taken and sized and isinstance(e, Exception):
+            if self._tell_after_verdict is not None:
+                self._tell_after_verdict += len(taken)
+            return True
+        if not verdict and self._caller_stop is None and not self._over_read:
             self._ahead, self._ahead_at = taken, 0
         return False
 
     @override
     def read_ahead(self, need: int, n: int, /) -> bytes:
-        out = self._counted("read_ahead()", self._in_scope, self._read_ahead, need, n)
-        self._delivered += len(out)
-        return out
+        before = self._delivered
+        try:
+            out = self._counted(
+                "read_ahead()", self._in_scope, self._read_ahead, need, n
+            )
+            self._delivered += len(out)
+            return out
+        except BaseException as e:
+            self._note_interrupt(e, before)
+            raise
 
     def _read_ahead(self, need: int, n: int) -> bytes:
         inner = self._ensure_open()
         if self._consumed_by_verify:
             raise _consumed_by_verify_error()
+        if self._unsettled:
+            self._settle()
         # A verdict raises again as ``read`` raises it. A verifier sees each byte in
         # ``read``, and bytes that skipped it would go out unchecked. No codec stream
         # under a reader's buffer has one, so this costs nothing; ``read(n)`` is still
@@ -1518,7 +1640,12 @@ class ArchiveStreamImpl(ArchiveStream):
     def readinto(self, b: WriteableBuffer, /) -> int:
         # Always route through read() so the one-read / stop-on-short policy above
         # (and fused verify) stay consistent — inner.readinto may be up-to-n.
-        return readinto_via_read(self, b)
+        before = self._delivered
+        try:
+            return readinto_via_read(self, b)
+        except BaseException as e:
+            self._note_interrupt(e, before)
+            raise
 
     @override
     def seek(self, offset: int, whence: int = io.SEEK_SET, /) -> int:
@@ -1552,6 +1679,13 @@ class ArchiveStreamImpl(ArchiveStream):
         if after_verdict is not None and whence == io.SEEK_CUR:
             # Relative to the caller's position, not to the inner's past withheld bytes.
             offset, whence = max(after_verdict + offset, 0), io.SEEK_SET
+        unsettled = self._unsettled
+        if unsettled:
+            # The same for the bytes that an interrupted read lost. What waits in
+            # ``_ahead`` may not lie next to them.
+            if whence == io.SEEK_CUR:
+                offset, whence = max(self._delivered + offset, 0), io.SEEK_SET
+            self._ahead = b""
         if self._ahead:
             # The same for the bytes ``readline`` read ahead. A seek to one of them,
             # or back into the step they came in, needs no decoding. Not after a call
@@ -1575,19 +1709,21 @@ class ArchiveStreamImpl(ArchiveStream):
         verifier_seeked = False
         try:
             before = inner.tell()
-            # A seek to where the caller stands changes nothing, so it leaves every
-            # flag as it is: the run from the start goes on (``StreamLevel``). The
-            # inner is not asked, so it takes no shortcut past a trailer. Passed on
-            # still: a ``SEEK_END``, whose target only the inner knows; any seek after
-            # a call raised (``_failed_since_seek``), since the inner restarts a spent
-            # decoder on a seek, in place too, so the next read decodes again; and any
-            # seek once a verdict is kept, which marks it rewound. The caller's
+            # A seek to where the caller stands changes nothing, so it leaves every flag
+            # as it is: the run from the start goes on (``StreamLevel``). The inner is
+            # not asked, so it takes no shortcut past a trailer. Passed on still: any
+            # seek after an interrupt, when the inner may stand elsewhere than it says
+            # (``_settle``); a ``SEEK_END``, whose target only the inner knows; any seek
+            # after a call raised (``_failed_since_seek``), since the inner restarts a
+            # spent decoder on a seek, in place too, so the next read decodes again; and
+            # any seek once a verdict is kept, which marks it rewound. The caller's
             # position is the verifier's while it holds a deferred seek
             # (``MemberVerifier.tell``).
             if (
                 whence != io.SEEK_END
                 and self._verdict is None
                 and not self._failed_since_seek
+                and not unsettled
             ):
                 here = before if verifier is None else verifier.tell(inner)
                 if offset == (here if whence == io.SEEK_SET else 0):
@@ -1616,7 +1752,11 @@ class ArchiveStreamImpl(ArchiveStream):
                 self._tell_after_verdict = None
             raise
         self._failed_since_seek = False
+        caller_at = after_verdict
+        if caller_at is None:
+            caller_at = self._delivered if unsettled else before
         self._delivered = result
+        self._unsettled = False
         self._tell_after_verdict = None
         if self._verdict is not None:
             self._verdict_rewound = True
@@ -1630,10 +1770,9 @@ class ArchiveStreamImpl(ArchiveStream):
         if not self._rewind_quiet:
             # A rewind is reported from where the caller stood: after a verdict that
             # withheld bytes, the inner is past that position (``_tell_after_verdict``),
-            # and a seek back to it is no rewind of the caller's.
-            self._maybe_warn_rewind(
-                before if after_verdict is None else after_verdict, result
-            )
+            # and a seek back to it is no rewind of the caller's. The same goes for the
+            # bytes an interrupted read lost.
+            self._maybe_warn_rewind(caller_at, result)
         return result
 
     def _fail_seek(
@@ -1810,6 +1949,7 @@ class ArchiveStreamImpl(ArchiveStream):
     def _decode_to(self, target: int) -> int:
         self._seek(target, io.SEEK_SET)
         if self._read(1):
+            self._delivered = target + 1
             return target + 1
         quiet, self._rewind_quiet = self._rewind_quiet, True
         try:
@@ -1943,13 +2083,20 @@ class ArchiveStreamImpl(ArchiveStream):
         inner = self._inner
         if inner is None:
             return 0
-        inner = self._data(inner)
+        if self._unsettled and self._tell_after_verdict is None:
+            return self._delivered
         # Asked even while a verdict stands: a given-up stream's tell() raises.
-        here = inner.tell() if self._verifier is None else self._verifier.tell(inner)
-        if self._ahead:
-            here -= len(self._ahead) - self._ahead_at
+        here = self._inner_tell(inner)
         after_verdict = self._tell_after_verdict
         return here if after_verdict is None else after_verdict
+
+    def _inner_tell(self, inner: BinaryIO) -> int:
+        """The caller's position as the layers below count it."""
+        data = self._data(inner)
+        here = data.tell() if self._verifier is None else self._verifier.tell(data)
+        if self._ahead:
+            here -= len(self._ahead) - self._ahead_at
+        return here
 
     def _hold_inner(self, wrap: Callable[[BinaryIO], BinaryIO]) -> None:
         """Serve the member through ``wrap(inner)`` (a budget draw, or the ratio guard of
@@ -1991,8 +2138,9 @@ class ArchiveStreamImpl(ArchiveStream):
         """Refuse ``seek()`` on this handle from now on, whatever it was built with.
 
         ``stream_members()`` calls this on every handle it yields: a pass owns the
-        position, so its handles never seek, on any format, even when the reader
-        declared ``seekable_members=True`` and the inner stream could seek.
+        position, so its handles never seek for the caller, on any format, even when the
+        reader declared ``seekable_members=True`` and the inner stream could seek. After
+        an interrupt the handle itself may seek the inner back (``_settle``).
         """
         self._seekable_hint = False
 
@@ -2037,11 +2185,17 @@ class ArchiveStreamImpl(ArchiveStream):
         # One call, under one claim: its steps use the private operations (the
         # ``_verify_*`` hooks below), which do not take the claim again, and its
         # position restore and proof refresh stay inside it.
-        return self._counted(
-            "verify()",
-            self._in_scope,
-            partial(super().verify, password_only=password_only),
-        )
+        # An interrupt leaves the restore out, so it is the next read's (``_settle``).
+        before = self._delivered
+        try:
+            return self._counted(
+                "verify()",
+                self._in_scope,
+                partial(super().verify, password_only=password_only),
+            )
+        except BaseException as e:
+            self._note_interrupt(e, before)
+            raise
 
     @override
     def _verify_read(self, n: int) -> bytes:
@@ -2658,7 +2812,7 @@ def raise_translated(
     try:
         if translated is None:
             raise e
-        raise translated from e
+        raise translated from cause_of_translated(translated, e)
     finally:
         del e, translated
 

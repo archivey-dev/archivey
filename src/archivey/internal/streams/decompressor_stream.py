@@ -1270,8 +1270,14 @@ class DecompressorStream(ReadOnlyIOStream):
         self._diagnostics_collector = collector
         self._codec_name = codec_name
         self._report_trailing_data = report_trailing_data
-        # Reported once per stream: a seek back re-decodes to the same end.
-        self._trailing_reported = False
+        # Where the trailing data starts, once reported. Recorded once per stream: a
+        # seek back reads to the same end.
+        self._trailing_at: int | None = None
+        # A seek after the report: the next read to the end is judged by the policy
+        # again.
+        self._trailing_due = False
+        # How many layers above drop what reads return now (``drop_reads``).
+        self._dropping = 0
         # Compressed bytes read from the start of the source, for the offset of
         # trailing data on a source that cannot tell() (a seek resets it).
         self._compressed_read = 0
@@ -2541,10 +2547,33 @@ class DecompressorStream(ReadOnlyIOStream):
             self._eof = True
             self._publish_size(self._decoder_pos)
             self._index_built = True
-        if self._report_trailing_data and not self._trailing_reported:
-            self._trailing_reported = True
-            self._report_trailing(self._trailing_data_offset())
+        if self._trailing_at is not None:
+            self._judge_trailing_again()
+        elif self._report_trailing_data:
+            offset = self._source_origin + self._trailing_data_offset()
+            self._trailing_at = offset
+            report_trailing_data(
+                self._diagnostics_collector, self._codec_name or "compressed", offset
+            )
         return data
+
+    def drop_reads(self, change: int) -> None:
+        """See :func:`~archivey.internal.streams.streamtools.binaryio.drop_reads`. Not
+        passed on: the bytes of the source are used."""
+        self._dropping = max(0, self._dropping + change)
+
+    def _judge_trailing_again(self) -> None:
+        """Ask the policy again about the reported trailing data, once per seek: a read
+        that repeats one the policy stopped gets the data, as after the first report. A
+        read that belongs to a seek is not asked about."""
+        if self._trailing_due and self._trailing_at is not None and not self._dropping:
+            self._trailing_due = False
+            report_trailing_data(
+                self._diagnostics_collector,
+                self._codec_name or "compressed",
+                self._trailing_at,
+                again=True,
+            )
 
     def _trailing_data_offset(self) -> int:
         """The source offset of the first trailing byte the decoder found."""
@@ -2554,13 +2583,6 @@ class DecompressorStream(ReadOnlyIOStream):
             # A resuming decoder (xz's block hand-off) moves the source itself.
             end = self._inner.tell()
         return max(end - trailing, 0)
-
-    def _report_trailing(self, offset: int) -> None:
-        report_trailing_data(
-            self._diagnostics_collector,
-            self._codec_name or "compressed",
-            self._source_origin + offset,
-        )
 
     def _deferring_raises(
         self,
@@ -2609,6 +2631,8 @@ class DecompressorStream(ReadOnlyIOStream):
                         chunks.append(bytes(self._buffer))
                         self._buffer.clear()
                     if self._eof:
+                        if chunks and self._trailing_due:
+                            self._judge_trailing_again()
                         break
                     chunk = self._read_decompressed_chunk()
                     if chunk:
@@ -2757,6 +2781,9 @@ class DecompressorStream(ReadOnlyIOStream):
                 except Exception as exc:
                     if from_callers_source(exc) or not self._returns_before_spent():
                         raise
+            if self._trailing_due and self._eof and 0 < len(self._buffer) <= n:
+                # The last bytes, still buffered from the pass that found the end.
+                self._judge_trailing_again()
             held = pending()
             if held is not None:
                 raise held
@@ -3042,6 +3069,7 @@ class DecompressorStream(ReadOnlyIOStream):
             if is_interrupt(exc):
                 self._after_failure(exc)
             raise
+        self._trailing_due = self._trailing_at is not None
         return new_pos
 
     def _move_without_decode(self, new_pos: int) -> bool:
@@ -3310,9 +3338,14 @@ def damaged_stream_error(offset: int | None = None) -> CorruptionError:
 
 
 def report_trailing_data(
-    collector: DiagnosticCollector | None, codec_name: str, offset: int
+    collector: DiagnosticCollector | None,
+    codec_name: str,
+    offset: int,
+    *,
+    again: bool = False,
 ) -> None:
     """Report non-zero bytes at compressed ``offset``, past the end of a codec's data.
+    ``again``: this stream reported them before, so only the policy is asked.
 
     ``offset`` counts from the file's first byte: the caller adds the source's origin
     (``StreamConfig.source_origin``).
@@ -3320,23 +3353,25 @@ def report_trailing_data(
     Shared by :class:`DecompressorStream` and the accelerator wrappers that find the
     same thing another way, so every path says it identically.
     """
-    resolve_collector(collector).emit(
-        code=DiagnosticCode.ARCHIVE_TRAILING_DATA,
-        message=(
-            f"The {codec_name} stream ends before the file does: bytes that are not "
-            f"part of it start at compressed offset {offset}. The data was read in "
-            "full; the bytes after it were not decoded (something may have been "
-            "appended to the file)."
-        ),
-        context=ArchiveEofContext(
-            format=codec_name,
-            expected_marker="end_of_stream",
-            expected_bytes=0,
-            observed_bytes=offset,
-            observed_kind="nonzero",
-        ),
-        logger=logger,
+    collector = resolve_collector(collector)
+    code = DiagnosticCode.ARCHIVE_TRAILING_DATA
+    message = (
+        f"The {codec_name} stream ends before the file does: bytes that are not "
+        f"part of it start at compressed offset {offset}. The data was read in "
+        "full; the bytes after it were not decoded (something may have been "
+        "appended to the file)."
     )
+    context = ArchiveEofContext(
+        format=codec_name,
+        expected_marker="end_of_stream",
+        expected_bytes=0,
+        observed_bytes=offset,
+        observed_kind="nonzero",
+    )
+    if again:
+        collector.escalate_only(code=code, message=message, context=context)
+    else:
+        collector.emit(code=code, message=message, context=context, logger=logger)
 
 
 _CODECS_PACKAGE = "archivey.internal.streams.codecs."
