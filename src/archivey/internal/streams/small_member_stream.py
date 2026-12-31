@@ -254,9 +254,12 @@ def _stand_at_end(
     Nothing is left to open, and nothing can read the bytes again (a pass's stream does
     not seek), so zeros of their length stand in for them."""
     assert member.size is not None and stream._inner is None
+    # At its end before the stream has it: an interrupt in between must leave no zeros
+    # to read.
+    at_end = _AtEnd(bytes(member.size))
+    at_end.seek(0, io.SEEK_END)
     stream._open_fn = None
-    stream._inner = _AtEnd(bytes(member.size))
-    stream._inner.seek(0, io.SEEK_END)
+    stream._inner = at_end
     # The step counted the bytes toward the decode ratio itself.
     stream._ratio = None
     level = stream._level

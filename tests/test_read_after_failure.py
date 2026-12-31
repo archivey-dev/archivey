@@ -40,6 +40,7 @@ from archivey import (
     open_pipe,
     open_stream,
 )
+from archivey.config import DecoderLimits
 from archivey.exceptions import (
     ArchiveyError,
     CorruptionError,
@@ -80,6 +81,7 @@ from archivey.internal.streams.codecs.deflate_decoder import GzipDecompressorStr
 from archivey.internal.streams.codecs.framed_decoder import FramedDecoder
 from archivey.internal.streams.codecs.xz_decoder import XzDecoder
 from archivey.internal.streams.decompressor_stream import DecodeOut, DecompressorStream
+from archivey.internal.streams.small_member_stream import SmallMemberStream
 from archivey.internal.streams.streamtools import (
     binaryio,
     kept,
@@ -1889,6 +1891,51 @@ def test_an_interrupted_whole_read_of_a_small_member_is_done_again(
     assert not wrong, wrong
     # ``readline`` makes it the ordinary stream, which refuses more often.
     assert right > (0 if "line" in take else rounds / 2), (right, rounds)
+
+
+@_in_its_own_thread
+def test_an_interrupted_whole_read_that_turned_ordinary_gives_no_other_bytes(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Another thread's call can turn the stream ordinary while the one step reads the
+    member. The bytes are then out, and nothing can read them again: after an interrupt
+    the next read refuses, unless it can still open the member."""
+    small = BaseArchiveReader._whole_small_member
+
+    def turned_meanwhile(self: Any, *args: Any, **kwargs: Any) -> bytes | None:
+        data = small(self, *args, **kwargs)
+        SmallMemberStream._become_ordinary(kwargs["stream"])
+        return data
+
+    monkeypatch.setattr(BaseArchiveReader, "_whole_small_member", turned_meanwhile)
+    data = b"one\ntwo\nthree\n"
+    packed = io.BytesIO()
+    with zipfile.ZipFile(packed, "w", zipfile.ZIP_DEFLATED) as z:
+        z.writestr("m", data)
+    # No ratio check, which would stop a read of the placeholder in its own way.
+    config = ArchiveyConfig(
+        use_rapidgzip="off", decoder_limits=DecoderLimits(max_ratio=None)
+    )
+    refused = 0
+    for line in range(1, 100_000, _ANYWHERE_STEP):
+        with open_archive(io.BytesIO(packed.getvalue()), config=config) as reader:
+            _, stream = next(walk := reader.stream_members())
+            assert stream is not None
+            out = b""
+            with (
+                _interrupt_anywhere(line) as (ran, where),
+                contextlib.suppress(_Interrupt),
+            ):
+                out = stream.read()
+            if ran[0] < line:
+                break
+            try:
+                assert out + stream.read() == data, where[0]
+            except ArchiveyUsageError:
+                refused += 1
+            finally:
+                walk.close()
+    assert refused
 
 
 @_in_its_own_thread
