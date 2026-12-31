@@ -13,7 +13,7 @@ line. How to write the entry: see
 
 ## [Unreleased]
 
-## [0.8.0] - 2026-12-30
+## [0.8.0] - 2026-12-31
 
 archivey can now write archives, read from a pipe with `open_pipe()`, and decompress on
 several cores. It reads most files in a ZIP about twice as fast as 0.7.0.
