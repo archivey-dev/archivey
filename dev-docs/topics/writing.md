@@ -24,11 +24,12 @@ contract. Everything else on this page describes how it works today and may chan
 | `reproducible=True` also gives every member one time, no owner and plain permissions | The same files on two machines differ in these |
 | Names that the caller gives follow one rule in every format: no absolute name, no `..` part, no NUL, and none twice. Only `/` separates; a backslash is stored as a character. This holds for a name that a filter of `add_path()` chooses | An archive nobody can unpack safely should not be made by accident |
 | `add_members()` keeps the names of the source, unsafe and repeated ones too, and reports them: `MEMBER_NAME_UNSAFE`, `MEMBER_NAME_DUPLICATE`. One with a NUL is refused | Converting must not lose or rename files, and whoever unpacks the result should have been warned. Readers end a name at its NUL, so that one would come out as another name. For the report a backslash separates too, because an unpacking tool on Windows takes `..\x` for a path |
-| What the format can't hold is reported: `MEMBER_METADATA_DROPPED` for a field, `MEMBER_NOT_WRITTEN` for a member. §3 names two exceptions in a ZIP | A caller who needs everything sets these codes to raise |
+| What the format can't hold is reported: `MEMBER_METADATA_DROPPED` for a field, `MEMBER_NOT_WRITTEN` for a member. §3 names three exceptions in a ZIP | A caller who needs everything sets these codes to raise |
 | `add_members()` is held to `ExtractionLimits`, as `extract_all()` is, copies of hard links included. `add_path()` has no limit | An archive from outside can expand without end; the caller's own files don't |
 | `add_path()` follows no symlink, and refuses a file that was swapped between listing and opening | It opens files the way [the folder reader](../formats/directory.md) does |
 | An archive never contains itself, under any of its names. Another hard link to the file it replaces is packed, because that name keeps the old contents | Packing a folder into a file inside it would not end |
 | A path given to `add_path()` that is itself the file being replaced is refused, not left out | The caller asked to pack it, and replacing it would lose it |
+| When the output replaces a file that `add_members()` reads (the archive, any volume of it, the archive around a nested one), only the caller's own choice leaves a member out. One that can't be read or stored stops the call, whatever `on_problem` says, and a salvaging reader is refused. So is an archive whose reader reports that it may hold more than it lists (`_UNLISTED` in `writing.py`). Both rules look at every reader from the one added up to the one whose file is replaced, and the second is checked again at `close()`, for a reader around the added one that is still in its own pass. That check sees only what the pass has read by then. Any error of the call ends the writer, so a caller that catches it cannot finish the archive. One entry is still left out and reported: a hard link whose name a later member has, if its data is in the archive under another name | The source holds the only copy, and salvage can miss data without knowing it |
 
 ## 1. How failure is made visible
 
@@ -105,6 +106,16 @@ one.
 A ZIP keeps the first eight Windows attributes, the DOS ones. Any other is reported,
 with the exceptions a TAR has.
 
+A ZIP gets no entry for the archive's root, the `./` that `tar cf x.tar .` stores.
+The TAR reader lists the root as `.`, without the final `/` that makes a ZIP entry a
+folder. Stored under that name, it would be a file: Python's `zipfile` fails to extract
+it, and Info-ZIP's `unzip` writes a file named `_`. Other ZIP tools store no root entry
+either. Its mode and time are lost without a report, because nearly every such TAR has
+one and the root has no other content.
+
+A member of any other type whose name is only `.` and `/` is left out of both formats
+and reported (`MEMBER_NOT_WRITTEN`), since no tool can extract it.
+
 A member of up to 1 MiB is held until its end, so its header has the sizes and the
 checksum. A larger one is streamed, with a data descriptor after it. The output is
 never sought.
@@ -122,7 +133,7 @@ never sought.
   fits nowhere and is reported.
 - Owner ids need 32 bits. Larger ones are left out and reported, since readers drop
   them.
-- Two losses are not reported: the owner's names when the numbers are stored, and
+- Two more losses are not reported: the owner's names when the numbers are stored, and
   `ctime`, which no tool can set on a file. Nearly every member from a TAR or a folder
   has them, so they would hide the losses that matter.
 
