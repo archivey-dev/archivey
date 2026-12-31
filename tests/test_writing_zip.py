@@ -259,10 +259,10 @@ def test_a_member_that_fails_on_a_stream_is_seen(size: int, failure: str) -> Non
     with pytest.raises((OSError, ArchiveyUsageError)):
         archive.add_stream("bad", Failing(b"b" * size), size=size + 5)
     data = out.getvalue()
-    # Either a header with a missing byte, or the member's own header and part of it.
-    unfinished = data.endswith(b"archivey-incomplete-archive")
-    assert unfinished is (size == 5_000)
-    assert (b"bad" in data) is not unfinished
+    # A header with a missing byte, after what went out of the member if it was not
+    # held.
+    assert data.endswith(b"archivey-incomplete-archive")
+    assert (b"bad" in data) is (size == 5_000_000)
 
 
 def test_metadata() -> None:

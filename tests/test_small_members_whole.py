@@ -1584,3 +1584,43 @@ def test_the_end_of_a_kept_file_needs_no_source(ordinary: bool) -> None:
         assert stream.read() == _FILES["a.txt"]
         source.close()
         assert stream.read() == b""
+
+
+@pytest.mark.parametrize("kind", ["zip", "tar"])
+def test_a_callback_inside_a_read_cannot_read_a_kept_file(kind: str) -> None:
+    """The rule of every member stream (``ReaderState.refuse_callback_read``), though
+    these bytes need no read of the archive."""
+    big = random.Random(3).randbytes(3 << 20)
+    data = _archive(kind, {"a": b"some text", "big": big})
+    kept: list[SmallMemberStream] = []
+    seen: list[object] = []
+
+    def during(progress: object) -> None:
+        for stream in kept:
+            for call in (
+                lambda s=stream: s.read(2),
+                stream.readline,
+                lambda s=stream: s.seek(0),
+            ):
+                seen.append(_attempt(call))
+
+    with open_archive(
+        io.BytesIO(data),
+        on_source_read=during,
+        concurrent_operations=True,
+        seekable_members=True,
+    ) as ar:
+        ar.members()
+        small = ar.open("a")
+        assert type(small) is SmallMemberStream
+        with ar.open("big") as other:
+            kept.append(small)
+            assert other.read() == big
+            kept.clear()
+        assert seen
+        assert {error[0] for error in seen if isinstance(error, tuple)} == {
+            "ArchiveyUsageError"
+        }
+        assert all(isinstance(error, tuple) for error in seen)
+        assert small.tell() == 0
+        assert small.read() == b"some text"
