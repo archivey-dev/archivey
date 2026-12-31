@@ -1109,14 +1109,15 @@ def _reader_entry(name: str, package: str) -> FormatPolicy:
         raise CliError(
             f"--reader: {quoted(package)} is not a package name", code=EXIT_USAGE
         ) from None
-    archive = FormatPolicy(replace={name: package})
-    if _known(archive):
-        return archive
+    # The kind first: a policy that names the wrong one can refuse the package.
     for spelling in (name, name.lower()):
-        compressed = FormatPolicy(replace={StreamFormat(spelling): package})
-        if _known(compressed):
-            return compressed
-    return archive
+        try:
+            compressed = _known(FormatPolicy(only=[StreamFormat(spelling)]))
+        except ArchiveyUsageError:
+            break  # No well-formed name: the policy below says so.
+        if compressed:
+            return FormatPolicy(replace={StreamFormat(spelling): package})
+    return FormatPolicy(replace={name: package})
 
 
 def _known(policy: FormatPolicy) -> bool:

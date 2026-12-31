@@ -426,7 +426,7 @@ def test_the_last_reader_for_a_format_counts_in_any_spelling(
         ("ace", "is not FORMAT=PACKAGE"),
         ("acee=x", "no container archivey has"),
         ("ace=a b", "'a b' is not a package name"),
-        ("uncompressed=x", "--reader: "),
+        ("uncompressed=x", "cannot replace StreamFormat.UNCOMPRESSED"),
         ("directory=x", "--reader: cannot replace ContainerFormat.DIRECTORY"),
     ],
 )
@@ -478,10 +478,11 @@ class Upper:
     def decompress(self, data, max_length=-1):
         cut = min(self._skip, len(data))
         self._skip -= cut
-        out = self._decoder.decompress(data[cut:], max(max_length, 0))
+        data = self._decoder.unconsumed_tail + data[cut:]
+        out = self._decoder.decompress(data, max(max_length, 0))
         return out.replace({old!r}, {new!r})
 
-    needs_input = True
+    needs_input = property(lambda self: not self._decoder.unconsumed_tail)
     eof = property(lambda self: self._decoder.eof)
     unused_data = property(lambda self: self._decoder.unused_data)
 
@@ -655,3 +656,5 @@ def test_the_command_line_chooses_a_codec(
     path.write_bytes(gzip.compress(b"a mark"))
     assert main(["cat", str(path), "x", "--reader", f"{spelling}={TRIAL}"]) == 0
     assert capsysbinary.readouterr().out == b"a MARK"
+    assert main(["cat", str(path), "x", "--reader", f"{spelling}=archivey"]) == 0
+    assert capsysbinary.readouterr().out == b"a mark"

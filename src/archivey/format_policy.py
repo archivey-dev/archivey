@@ -443,9 +443,10 @@ class FormatPolicy:
     the format is opened.
 
     A ``StreamFormat`` key takes a package only, whose codec decodes the compression
-    around the whole file: with ``{S.GZIP: package}`` a ``.gz`` file and the gzip of a
-    ``.tar.gz``. A compressed member of an archive is decoded as without it. In salvage
-    mode, damage ends such a file's data: only archivey's own codecs look for more.
+    around the whole file: with ``{StreamFormat.GZIP: package}`` a ``.gz`` file and the
+    gzip of a ``.tar.gz``. A compressed member of an archive is decoded as without it.
+    In salvage mode, damage ends such a file's data: only archivey's own codecs look for
+    more.
 
     **A handler class** replaces a built-in reader. A key is then
     ``ContainerFormat.ZIP``, ``SEVEN_Z``, ``RAR``, ``ISO``, ``SQUASHFS``, ``CAB``,

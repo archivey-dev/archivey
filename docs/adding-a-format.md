@@ -1657,8 +1657,10 @@ config = ArchiveyConfig(
 
 On the command line that's `--reader gz=archivey-extra-formats-experimental`. The codec then decodes
 the compression around the whole file, so a `.gz` file and the gzip of a `.tar.gz`. A compressed
-member of an archive, such as a bzip2 member of a ZIP, is decoded as usual. In salvage mode, only
-archivey's own codecs look for more data after damage, so a file read by a chosen codec ends there.
+member of an archive, such as a bzip2 member of a ZIP, is decoded as usual. Here too the file is
+found as it is without `replace=`, so if you also set `providers=`, list the package that has the
+type by default (archivey itself for its own types, such as gz). In salvage mode, only archivey's
+own codecs look for more data after damage, so a file read by a chosen codec ends there.
 
 `list_providers()` and `archivey --version -v` say which packages have a format they aren't the
 default for.

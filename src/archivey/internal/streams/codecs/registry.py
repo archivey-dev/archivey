@@ -224,7 +224,10 @@ def stream_codec_for_format(stream_format: StreamFormat) -> StreamCodec:
 def _codec_under(codec: CodecId, config: StreamConfig) -> StreamCodec:
     """The codec object that decodes ``codec`` under ``config``."""
     chosen = config.chosen_codec
-    return _BY_CODEC[codec] if chosen is None else chosen
+    if chosen is None:
+        return _BY_CODEC[codec]
+    assert chosen.codec == codec, (chosen.codec, codec)
+    return chosen
 
 
 def codec_for_stream_format(stream_format: StreamFormat) -> CodecId:
