@@ -1612,10 +1612,16 @@ def _fill(stream: BinaryIO, n: int) -> bytes:
     return bytes(buffer[: stream.readinto(buffer)])  # type: ignore[attr-defined]
 
 
+def _verify(stream: Any) -> bytes:
+    stream.verify()
+    return b""
+
+
 _TAKES: dict[str, Callable[[Any], bytes]] = {
     "read": lambda stream: stream.read(3_000),
     "readline": lambda stream: stream.readline(),
     "readinto": lambda stream: _fill(stream, 3_000),
+    "verify": _verify,
 }
 
 
@@ -1682,6 +1688,30 @@ def test_an_interrupted_read_of_a_seekable_stream_costs_no_bytes(
     assert not wrong, wrong
     assert rounds > 30
     assert refused < rounds / 10, (refused, rounds)
+
+
+def test_an_interrupt_after_decode_to_goes_on_from_the_byte_it_reached() -> None:
+    """``decode_to(10)`` reads one byte more to see that there is one, so the stream
+    stands at 11, and the read that an interrupt stopped is done again from there."""
+    data = bytes(range(200))
+    with open_stream(
+        io.BytesIO(gzip.compress(data)), seekable=True, config=_NO_ACCELERATOR
+    ) as stream:
+        assert stream.read(3) == data[:3]
+        assert binaryio.decode_to(stream, 10) == 11
+        inner = cast("Any", stream)._inner
+        take = inner.read
+
+        def interrupted(n: int = -1) -> bytes:
+            take(n)
+            raise _Interrupt
+
+        with pytest.MonkeyPatch.context() as patch:
+            patch.setattr(inner, "read", interrupted)
+            with pytest.raises(_Interrupt):
+                stream.read(5)
+        assert stream.tell() == 11
+        assert stream.read(5) == data[11:16]
 
 
 @_in_its_own_thread

@@ -421,7 +421,8 @@ class ArchiveStreamImpl(ArchiveStream):
     # reopening the member gives a fresh stream.
     _over_read: KeptError | None = None
     # The caller's position as this layer counts it: where the last seek put it, plus
-    # the bytes ``read`` / ``read_ahead`` returned since. Like
+    # the bytes that its calls returned since and those that ``verify()`` read. Every
+    # path that moves the inner keeps it in step, because ``_settle`` seeks to it. Like
     # ``StreamLevel.uninterrupted``, it assumes the inner starts at 0.
     _delivered: int = 0
     # An interrupt (Ctrl-C) stopped a read, on any line of this layer or of one below.
@@ -1209,7 +1210,13 @@ class ArchiveStreamImpl(ArchiveStream):
 
     def _note_interrupt(self, e: BaseException, before: int) -> None:
         """A read that started at ``before`` raises ``e``, so the caller got nothing of
-        it. An interrupt can land after the bytes were counted, here or below."""
+        it. An interrupt can land after the bytes were counted, here or below.
+
+        It runs after the call claim was let go, as the count of a read's bytes does,
+        because the interrupt can land there too. So a stream that two threads take
+        turns on can lose this note, or have its count put back, when the other
+        thread's call comes in these few lines. Accepted: it takes a Ctrl-C there, and
+        the claim cannot be held to the ``return``."""
         if lost_bytes_on_interrupt(e):
             self._unsettled = True
             self._delivered = before
@@ -2087,8 +2094,9 @@ class ArchiveStreamImpl(ArchiveStream):
         """Refuse ``seek()`` on this handle from now on, whatever it was built with.
 
         ``stream_members()`` calls this on every handle it yields: a pass owns the
-        position, so its handles never seek, on any format, even when the reader
-        declared ``seekable_members=True`` and the inner stream could seek.
+        position, so its handles never seek for the caller, on any format, even when the
+        reader declared ``seekable_members=True`` and the inner stream could seek. After
+        an interrupt the handle itself may seek the inner back (``_settle``).
         """
         self._seekable_hint = False
 
@@ -2133,11 +2141,17 @@ class ArchiveStreamImpl(ArchiveStream):
         # One call, under one claim: its steps use the private operations (the
         # ``_verify_*`` hooks below), which do not take the claim again, and its
         # position restore and proof refresh stay inside it.
-        return self._counted(
-            "verify()",
-            self._in_scope,
-            partial(super().verify, password_only=password_only),
-        )
+        # An interrupt leaves the restore out, so it is the next read's (``_settle``).
+        before = self._delivered
+        try:
+            return self._counted(
+                "verify()",
+                self._in_scope,
+                partial(super().verify, password_only=password_only),
+            )
+        except BaseException as e:
+            self._note_interrupt(e, before)
+            raise
 
     @override
     def _verify_read(self, n: int) -> bytes:
