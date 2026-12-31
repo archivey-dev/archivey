@@ -146,12 +146,15 @@ def test_a_cut_near_a_marker_is_told_as_without_threads(
 
 def test_a_cut_file_is_judged_within_the_memory_limit(taken: list[bool]) -> None:
     """The last block decodes to exactly the limit, and is judged again for the cut."""
-    rng = random.Random(1)
-    data = rng.randbytes(100_000) + b"a" * 400_000 + rng.randbytes(500)
+    rng = random.Random(2)
+    # The first block packs to half its size, so a thread takes it within the limit.
+    data = bytes(rng.choices(range(16), k=100_000)) + b"a" * 400_000
+    data += rng.randbytes(500)
     blob = bz2.compress(data, 1)
     _, second, end = (bit for bit, _, _ in find_markers(blob, 0, len(blob) * 8))
     assert second % 8
-    limits = DecoderLimits(max_decoder_memory=400_519)
+    first_size = len(bz2.BZ2Decompressor().decompress(blob[: second // 8 + 7]))
+    limits = DecoderLimits(max_decoder_memory=len(data) - first_size)
     cut = blob[: end // 8 + 1]
     want = _outcome(cut, 1, decoder_limits=limits)
     assert len(want[0]) == len(data)
