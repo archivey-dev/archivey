@@ -164,6 +164,33 @@ def test_a_write_the_system_cuts_short_goes_on(
     assert written == b"a/some_file.txt"
 
 
+@pytest.mark.parametrize("overwrite", ["replace", "error"])
+def test_a_link_to_its_own_folder_that_a_member_replaces_leads_nowhere_after(
+    tmp_path: Path, overwrite: str
+) -> None:
+    """``a`` is the caller's symlink to ``.``, so the member ``a/a`` is written over the
+    link it was reached through. What ``a/x`` resolved to before is no longer so."""
+    dest = tmp_path / "out"
+    dest.mkdir()
+    try:
+        (dest / "a").symlink_to(".", target_is_directory=True)
+    except OSError:
+        pytest.skip("no right to make a symlink")
+    with open_archive(_tar(["a/a", "x", "a/x"])) as reader:
+        report = reader.extract_all(
+            dest,
+            policy="standard",
+            overwrite=OverwritePolicy(overwrite),
+            on_problem="continue",
+        )
+    statuses = {r.member.name: r.status for r in report.results}
+    assert statuses["x"] is ExtractionStatus.EXTRACTED
+    assert (dest / "x").read_bytes() == b"x"
+    if overwrite == "replace":
+        assert statuses["a/x"] is ExtractionStatus.EXTRACTED
+        assert (dest / "a" / "x").read_bytes() == b"a/x"
+
+
 def test_a_name_that_folds_to_an_earlier_one_is_left_to_settle() -> None:
     # A case-insensitive disk keeps both as one entry, so only the disk can answer.
     spellings = Spellings("out/", "out")
@@ -181,7 +208,9 @@ _ODD += ["K", "\u212a", "q\u200b", "n" * 256, "\x01z", "~a", "a\u202eb", "/abs"]
 _FOLDERS = ["", "", "a/", "a/", "b/", "A/", "m/n/", "a/b/"]
 
 
-def _random_name(rng: random.Random) -> str:
+def _random_name(rng: random.Random, few_names: bool = False) -> str:
+    if few_names:
+        return "/".join(rng.choice("aabxf") for _ in range(rng.choice([1, 2, 2, 3])))
     if rng.random() < 0.15:
         return "/".join(
             rng.choice([*_ODD, "a", "b", "f1"]) for _ in range(rng.randint(1, 3))
@@ -190,14 +219,14 @@ def _random_name(rng: random.Random) -> str:
     return rng.choice(_FOLDERS) + leaf
 
 
-def _random_archive(rng: random.Random) -> bytes:
+def _random_archive(rng: random.Random, few_names: bool = False) -> bytes:
     names: list[str] = []
     out = io.BytesIO()
     if rng.random() < 0.4:
         with zipfile.ZipFile(out, "w") as zf:
-            for i in range(rng.randint(3, 40)):
+            for i in range(rng.randint(3, 12 if few_names else 40)):
                 info = zipfile.ZipInfo("x", (2001, 1, 1 + i % 28, 0, 0, 0))
-                info.filename = _random_name(rng)
+                info.filename = _random_name(rng, few_names)
                 info.create_system = 3
                 mode = rng.choice([0, 0o644, 0o4755, 0o600])
                 if info.filename.endswith("/"):
@@ -206,10 +235,10 @@ def _random_archive(rng: random.Random) -> bytes:
                 zf.writestr(info, b"%d" % i * rng.choice([0, 1, 50]))
         return out.getvalue()
     with tarfile.open(fileobj=out, mode="w") as tf:
-        for i in range(rng.randint(3, 40)):
-            name = (
-                rng.choice(names) if names and rng.random() < 0.1 else _random_name(rng)
-            )
+        for i in range(rng.randint(3, 12 if few_names else 40)):
+            name = _random_name(rng, few_names)
+            if names and rng.random() < 0.1:
+                name = rng.choice(names)
             info = tarfile.TarInfo(name)
             info.mtime = 10**9 + i
             info.mode = rng.choice([0o644, 0o4755, 0o600])
@@ -230,9 +259,20 @@ def _random_archive(rng: random.Random) -> bytes:
     return out.getvalue()
 
 
-def _prepare(dest: Path, rng: random.Random) -> None:
-    """``dest`` as a caller may have it: missing, or with entries of its own."""
+def _prepare(dest: Path, rng: random.Random, few_names: bool = False) -> None:
+    """``dest`` as a caller may have it: missing, or with entries of its own; with
+    ``few_names``, links that lead to each other and to the folder they are in."""
     shutil.rmtree(dest, ignore_errors=True)
+    if few_names:
+        dest.mkdir()
+        for name in ["a", "b", "x", "a/b", "b/a"]:
+            with contextlib.suppress(OSError):
+                if rng.random() < 0.5:
+                    target = rng.choice([".", ".", "a", "b", "..", "a/b", "../out/b"])
+                    (dest / name).symlink_to(target, target_is_directory=True)
+                elif rng.random() < 0.4:
+                    (dest / name).mkdir()
+        return
     if rng.random() < 0.5:
         return
     dest.mkdir()
@@ -270,9 +310,9 @@ def _error(exc: BaseException | None) -> str:
     return re.sub(r"archivey-tmp-[0-9a-f]+", "TMP", f"{type(exc).__name__}: {exc}")
 
 
-def _outcome(data: bytes, dest: Path, seed: int) -> object:
+def _outcome(data: bytes, dest: Path, seed: int, few_names: bool) -> object:
     rng = random.Random(seed)
-    _prepare(dest, rng)
+    _prepare(dest, rng, few_names)
     reports: list[tuple[object, ...]] = []
 
     def on_progress(p: ExtractionProgress) -> None:
@@ -299,9 +339,10 @@ def _outcome(data: bytes, dest: Path, seed: int) -> object:
     return listed, _tree(dest), reports
 
 
+@pytest.mark.parametrize("few_names", [False, True])
 @pytest.mark.parametrize("block", range(8))
 def test_the_skips_change_no_outcome(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, block: int
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, block: int, few_names: bool
 ) -> None:
     """Random archives, destinations and options: the same files, results, errors and
     progress reports as with every skip off."""
@@ -316,11 +357,12 @@ def test_the_skips_change_no_outcome(
 
     monkeypatch.setattr(KnownFolder, "is_there", counting)
     for seed in range(block * 1000, block * 1000 + 25):
-        data = _random_archive(random.Random(seed))
-        skipping = _outcome(data, dest, seed)
+        data = _random_archive(random.Random(seed), few_names)
+        skipping = _outcome(data, dest, seed, few_names)
         with monkeypatch.context() as mp:
             mp.setattr(extraction_module, "is_plain_file_name", lambda name: False)
             mp.setattr(RunPaths, "note_folder", lambda self, parent: None)
-            assert skipping == _outcome(data, dest, seed), f"seed {seed}"
-    # The comparison says nothing when no archive reaches the skips.
-    assert hits > 25 or os.name == "nt"
+            assert skipping == _outcome(data, dest, seed, few_names), f"seed {seed}"
+    # The comparison says nothing when no archive reaches the skips. With few names it
+    # is about the links, and few folders are free of them.
+    assert hits > 25 or few_names or os.name == "nt"

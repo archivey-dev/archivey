@@ -851,6 +851,9 @@ class _MemberState:
     # ``_make_room`` reads it to make the parent again after ``_prepare_destination``
     # removed one.
     entry_removed: bool = False
+    # Whether the entry the overwrite policy gave up for this member is a symlink or a
+    # directory, so that its going changes what paths resolve to (``_old_entry_gone``).
+    old_entry_moves_links: bool = False
     # Intra-member progress emit while copying a FILE (None when on_progress is unset
     # or the member has no streamed body).
     emit_progress: Callable[[], None] | None = None
@@ -4067,6 +4070,10 @@ class ExtractionCoordinator:
         if how is _OldEntry.REMOVED:
             current.entry_removed = True
             self._state.paths.spellings.entry_gone(path)
+        if current.old_entry_moves_links:
+            # ``_prepare_destination`` forgot them already, but a path resolved since
+            # still went through the entry.
+            self._state.paths.resolutions_changed()
         self._state.sources.forget(path)
         owner = current.owner
         if (
@@ -4536,6 +4543,7 @@ class ExtractionCoordinator:
                 return True
         # Reached by a parked copy of this name (never a directory), and by REPLACE
         # over an existing file or symlink.
+        self._current.old_entry_moves_links = moves_links
         if moves_links:
             self._note_link_change(dest_path)
         if (
