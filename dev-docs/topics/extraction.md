@@ -109,9 +109,13 @@ plain (`is_plain_file_name`: ASCII, no segment that any system treats specially)
 past the name steps, which would each pass it as it is; a filter, `TRUSTED` and every
 other kind of member get them all. A folder that a member of this run was let into, with
 no symlink on its way, is a *known folder* (`RunPaths.note_folder`): the next plain name
-in it is not resolved again. One `lstat` per member still asks that the same folder is
-there, by device and inode, so one that something swapped for a symlink meanwhile is
-refused as before. Any symlink the run makes or removes, and any folder it removes,
+in it is not resolved again. For each member, one `lstat` per folder below the
+destination still asks that the same folder is there, by device and inode, and that no
+folder on the way is a symlink. The identity alone would miss a folder above it that was
+moved out and replaced by a symlink to where it went. So a folder of the destination
+swapped for a symlink during the run is refused as before. The destination itself is
+resolved for each member that is resolved, so a swap of that is followed, with or
+without the skip. Any symlink the run makes or removes, and any folder it removes,
 forgets them all. Known folders are POSIX only, and a dry run has none.
 `tests/test_extraction_known_folders.py` compares runs with and without both skips.
 

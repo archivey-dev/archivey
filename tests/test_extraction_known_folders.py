@@ -25,7 +25,7 @@ import pytest
 from archivey import ArchiveyError, ExtractionPolicy, open_archive
 from archivey.internal import extraction as extraction_module
 from archivey.internal.run_paths import RunPaths
-from archivey.internal.spellings import KnownFolder
+from archivey.internal.spellings import KnownFolder, Spellings
 from archivey.types import ExtractionProgress, ExtractionStatus, OverwritePolicy
 
 _POSIX_ONLY = pytest.mark.skipif(os.name == "nt", reason="known folders are POSIX only")
@@ -80,6 +80,26 @@ def test_a_folder_swapped_for_a_symlink_is_not_written_through(
     assert statuses["a/b/f3"] is ExtractionStatus.BLOCKED
     assert statuses["a/b/f4"] is ExtractionStatus.BLOCKED
     assert not [p for p in outside.rglob("*") if p.is_file()]
+
+
+@_POSIX_ONLY
+@pytest.mark.parametrize("swapped", ["a", "a/b", "a/b/c"])
+def test_a_folder_moved_out_and_linked_back_is_not_written_through(
+    tmp_path: Path, swapped: str
+) -> None:
+    """As above, but the symlink leads to the folder itself in its new place, so the
+    folder found through it has the identity of the known one."""
+    dest = tmp_path / "out"
+    moved = tmp_path / "moved"
+
+    def swap() -> None:
+        shutil.move(dest / swapped, moved)
+        (dest / swapped).symlink_to(moved)
+
+    statuses = _extract_and_disturb([f"a/b/c/f{i}" for i in range(1, 5)], dest, swap)
+    assert statuses["a/b/c/f3"] is ExtractionStatus.BLOCKED
+    assert statuses["a/b/c/f4"] is ExtractionStatus.BLOCKED
+    assert sorted(p.name for p in moved.rglob("f*")) == ["f1", "f2"]
 
 
 @_POSIX_ONLY
@@ -144,6 +164,16 @@ def test_a_write_the_system_cuts_short_goes_on(
     assert written == b"a/some_file.txt"
 
 
+def test_a_name_that_folds_to_an_earlier_one_is_left_to_settle() -> None:
+    # A case-insensitive disk keeps both as one entry, so only the disk can answer.
+    spellings = Spellings("out/", "out")
+    folder = KnownFolder("out", (1, 1), spellings.names_in("out/"), ())
+    assert spellings.settled_in(folder, "File")
+    assert spellings.settled_in(folder, "File")
+    assert not spellings.settled_in(folder, "file")
+    assert not spellings.settled_in(folder, "\u212a")
+
+
 # --- with and without the skips ----------------------------------------------------
 
 _ODD = ["..", ".", "", "D.", "e ", "nul", "con.txt", "x:y", "a%b", "a\\b", "É", "é"]
@@ -169,7 +199,10 @@ def _random_archive(rng: random.Random) -> bytes:
                 info = zipfile.ZipInfo("x", (2001, 1, 1 + i % 28, 0, 0, 0))
                 info.filename = _random_name(rng)
                 info.create_system = 3
-                info.external_attr = rng.choice([0, 0o644, 0o4755, 0o600]) << 16
+                mode = rng.choice([0, 0o644, 0o4755, 0o600])
+                if info.filename.endswith("/"):
+                    mode |= 0o700  # ``_tree`` has to look inside.
+                info.external_attr = mode << 16
                 zf.writestr(info, b"%d" % i * rng.choice([0, 1, 50]))
         return out.getvalue()
     with tarfile.open(fileobj=out, mode="w") as tf:
@@ -184,6 +217,8 @@ def _random_archive(rng: random.Random) -> bytes:
                 [tarfile.REGTYPE, tarfile.DIRTYPE, tarfile.SYMTYPE, tarfile.LNKTYPE],
                 [80, 8, 6, 6],
             )[0]
+            if info.isdir() or name.endswith("/"):
+                info.mode |= 0o700  # As above.
             data = b""
             if info.islnk() or info.issym():
                 info.linkname = rng.choice([*names, "a", "b", "../x", "."])
