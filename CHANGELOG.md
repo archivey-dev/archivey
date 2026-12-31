@@ -51,7 +51,11 @@ A bug-fix release. Nothing in your code needs to change.
 
 ### Performance
 
-The comparison with 0.8.0 is still running; its figures go here before the release.
+Against 0.8.0, timed on the same runner on 2026-12-31 (`main` at `96ac18eb` with the last
+fix), every case moved by 6% or less, inside the noise of one benchmark run. archivey takes
+1.0 to 3.4 times as long as the standard library or reference reader to read, and 1.7 to
+10.7 times as long to list. [`benchmarks/RESULTS.md`](benchmarks/RESULTS.md) has the full
+table.
 
 ## [0.8.0] - 2026-12-31
 
