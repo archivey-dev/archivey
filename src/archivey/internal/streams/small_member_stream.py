@@ -9,8 +9,8 @@ starts with none of it. It is in one of three states:
 - **Loaded.** The first call that needs data decodes and checks the whole file in one
   step (``BaseArchiveReader._whole_small_member``), and every later call is served from
   the bytes. No check of the data can fail there: every one ran before the bytes were
-  kept. A closed stream, an overlapping call and a bad argument are refused as ever.
-  ``open()`` hands a stream out in this state.
+  kept. A closed stream, an overlapping call, a bad argument and a source that the
+  caller has closed are refused as ever. ``open()`` hands a stream out in this state.
 - **Ordinary.** For a larger file, one the step does not vouch for, or a source that
   failed, the stream becomes the ordinary one before any byte is out
   (:meth:`SmallMemberStream._become_ordinary`), class included, so
@@ -25,17 +25,22 @@ import io
 import sys
 import threading
 from collections.abc import Callable
-from typing import TYPE_CHECKING, Any, NoReturn, cast
+from typing import TYPE_CHECKING, Any, BinaryIO, NoReturn, cast
 
 from archivey.diagnostics import DiagnosticSummary
 from archivey.internal.overrides import override
 from archivey.internal.reader_state import LifecycleState, ReaderState
-from archivey.internal.streams.archive_stream import ArchiveStreamImpl
+from archivey.internal.streams.archive_stream import (
+    ArchiveStreamImpl,
+    closed_source_error,
+)
+from archivey.internal.streams.streamtools.base import ReadOnlyIOStream
 from archivey.internal.streams.streamtools.binaryio import check_read_size, resolve_seek
 from archivey.types import Verification
 
 if TYPE_CHECKING:
     from archivey.internal.base_reader import BaseArchiveReader
+    from archivey.internal.source import ArchiveSource
     from archivey.types import ArchiveMember
 
 _OPEN = LifecycleState.OPEN
@@ -178,11 +183,15 @@ class SmallMemberStream(ArchiveStreamImpl):
                         loaded = SmallMemberStream._load(self, everything)
                 if loaded is not None:
                     data = take(loaded, n)
+                    source = self._reader._source
+                    if data and source is not None and source.caller_closed:
+                        # The ordinary stream would have to read it now.
+                        raise closed_source_error(self._small_member.name)
                 if calls.lifecycle is not _OPEN:
                     self._stop_if_closed(calls, op)
         except BaseException as e:
             if loaded is not None:
-                # An interrupt lost the bytes that were on their way to the caller.
+                # The caller does not get the bytes taken: an interrupt, or a refusal.
                 loaded.seek(min(self._delivered, sys.maxsize))
             self._release(e)
             raise
@@ -324,12 +333,51 @@ class SmallMemberStream(ArchiveStreamImpl):
         io.RawIOBase.close(self)
 
 
+class _KeptBytes(ReadOnlyIOStream):
+    """The bytes ``loaded``, for an ordinary stream to read on from: refused once the
+    caller closed ``source``, as :meth:`SmallMemberStream._serve` refuses them."""
+
+    def __init__(self, loaded: io.BytesIO, source: ArchiveSource) -> None:
+        super().__init__()
+        self._loaded = loaded
+        self._source = source
+
+    @override
+    def read(self, n: int = -1, /) -> bytes:
+        at = self._loaded.tell()
+        data = self._loaded.read(n)
+        if data and self._source.caller_closed:
+            self._loaded.seek(at)
+            raise closed_source_error()
+        return data
+
+    @override
+    def tell(self) -> int:
+        return self._loaded.tell()
+
+    @override
+    def seekable(self) -> bool:
+        return True
+
+    @override
+    def seek(self, offset: int, whence: int = io.SEEK_SET, /) -> int:
+        return self._loaded.seek(offset, whence)
+
+    @override
+    def close(self) -> None:
+        self._loaded.close()
+        super().close()
+
+
 def _stand_in(
     stream: ArchiveStreamImpl, reader: BaseArchiveReader, loaded: io.BytesIO
 ) -> None:
     """Give ``stream``, unopened, the checked bytes ``loaded`` to read on from."""
     stream._open_fn = None
-    stream._inner = loaded
+    source = reader._source
+    stream._inner = cast(
+        "BinaryIO", loaded if source is None else _KeptBytes(loaded, source)
+    )
     # The step counted the bytes toward the decode ratio itself.
     stream._ratio = None
     level = stream._level

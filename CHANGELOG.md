@@ -15,10 +15,8 @@ line. How to write the entry: see
 
 ### Performance
 
-- Opening and reading a small file (up to 64 KB) with `open()` takes about half the time:
-  39 µs instead of 94 in a ZIP, 54 instead of 90 in an uncompressed TAR. The file is
-  decompressed and checked in one step, so damage in it is reported before any of its
-  data is returned.
+- Opening and reading a small file (up to 64 KB) with `open()` takes about half the
+  time: 39 µs instead of 94 in a ZIP, 54 instead of 90 in an uncompressed TAR.
 - Reading files one by one from a small solid 7z archive takes a fifth of the time: 28 µs
   for each `read()` instead of 140. The reader keeps the last block it decompressed in
   memory when the block is at most 8 MB, and no longer reports
