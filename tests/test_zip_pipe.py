@@ -35,10 +35,16 @@ from archivey import (
     TruncatedError,
     UnsupportedFeatureError,
 )
-from archivey.config import DecoderLimits, FormatPolicy, ListingLimits
+from archivey.config import (
+    DecoderLimits,
+    FormatPolicy,
+    ListingLimits,
+    ProcessIsolation,
+)
 from archivey.cost import StreamCapability
 from archivey.exceptions import DiagnosticRaisedError, StreamNotSeekableError
-from archivey.internal.backends.zip.pipe_reader import _FROM_INDEX
+from archivey.internal.backends.zip import pipe_reader
+from archivey.internal.backends.zip.pipe_reader import _FROM_INDEX, ZipPipeReader
 from archivey.internal.bomb_tracker import AlwaysStopResourceLimitError
 from archivey.internal.windows_reparse import (
     FILE_ATTRIBUTE_REPARSE_POINT,
@@ -351,6 +357,9 @@ def test_the_loops_members_are_completed_when_it_ends() -> None:
     assert all(type(member) is ArchiveMember for member in kept)
 
 
+_AES = requires("cryptography")
+
+
 # --- Windows links --------------------------------------------------------------------
 
 _BUFFER = _reparse_buffer(IO_REPARSE_TAG_SYMLINK, "dir\\a.txt", "dir\\a.txt")
@@ -447,6 +456,12 @@ _PASSES = [_pass_whole, _pass_partly, _pass_unread, _pass_members]
 def test_windows_links_match_the_file_read(
     method: int, late: bool, run: Callable[[archivey.ArchiveReader], None]
 ) -> None:
+    if (
+        not late
+        and method in (zipfile.ZIP_BZIP2, zipfile.ZIP_LZMA)
+        and run is not _pass_whole
+    ):
+        pytest.skip("not decoded for this: test_a_slow_method_is_decoded_once")
     data = _windows_zip(method, late=late)
     with archivey.open_archive(io.BytesIO(data)) as archive:
         listed = _links(archive)
@@ -461,6 +476,80 @@ def test_windows_links_match_the_file_read(
     # The listed member itself, not the pass's own copy of it.
     assert link.link_target_member is by_name["dir/a.txt"]
     assert by_name["text"].type is by_name["a file"].type is MemberType.FILE
+
+
+@pytest.mark.parametrize("run", _PASSES)
+def test_a_slow_method_is_decoded_once(
+    run: Callable[[archivey.ArchiveReader], None], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The check for a Windows link opens no decoder of its own for these."""
+    opened: list[str] = []
+    real = ZipPipeReader._open_member
+
+    def counting(self: ZipPipeReader, member: ArchiveMember) -> Any:
+        opened.append(member.name)
+        return real(self, member)
+
+    monkeypatch.setattr(ZipPipeReader, "_open_member", counting)
+    data = _windows_zip(
+        zipfile.ZIP_BZIP2, members=[("text", b"text" * 99), ("link", _BUFFER)]
+    )
+    with _open_pipe(data) as archive:
+        run(archive)
+        _, link = archive.members_report().members
+    reads = run in (_pass_whole, _pass_partly)
+    assert opened == (["text", "link"] if reads else [])
+    assert link.link_target == ("dir/a.txt" if run is _pass_whole else None)
+
+
+@pytest.mark.parametrize("read", [False, True])
+@pytest.mark.parametrize(
+    "build",
+    [
+        pytest.param(
+            lambda: build_zipcrypto_zip(b"right", b"link", _BUFFER), id="zipcrypto"
+        ),
+        pytest.param(
+            lambda: build_aes_zip(
+                [(b"link", _BUFFER)], password=b"right", vendor_version=1
+            ),
+            id="ae1",
+            marks=_AES,
+        ),
+        pytest.param(
+            lambda: build_aes_zip(
+                [(b"link", _BUFFER)], password=b"right", vendor_version=2
+            ),
+            id="ae2",
+            marks=_AES,
+        ),
+    ],
+)
+def test_an_encrypted_windows_link_has_its_target_when_it_was_read(
+    build: Callable[[], bytes], read: bool
+) -> None:
+    data = bytearray(build())
+    entry = data.index(b"PK\x01\x02")
+    data[entry + 5] = 0  # made on DOS
+    data[entry + 38 : entry + 42] = struct.pack("<I", FILE_ATTRIBUTE_REPARSE_POINT)
+    with _open_pipe(bytes(data), password=b"right") as archive:
+        (_pass_whole if read else _pass_unread)(archive)
+        (link,) = archive.members_report().members
+    assert link.type is MemberType.SYMLINK
+    assert link.link_target == ("dir/a.txt" if read else None)
+
+
+@pytest.mark.parametrize("read", [False, True])
+def test_a_link_is_not_decoded_here_when_decoders_are_isolated(
+    read: bool, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(pipe_reader, "inflate_whole", None)
+    config = ArchiveyConfig(process_isolation=ProcessIsolation.NATIVE_DECODERS)
+    data = _windows_zip(members=[("link", _BUFFER)])
+    with _open_pipe(data, config=config) as archive:
+        (_pass_whole if read else _pass_unread)(archive)
+        (link,) = archive.members_report().members
+    assert link.link_target == ("dir/a.txt" if read else None)
 
 
 def test_a_real_windows_archive() -> None:
@@ -1136,7 +1225,6 @@ def test_bytes_after_the_members_are_held_up_to_the_listing_limits() -> None:
 
 # --- Passwords --------------------------------------------------------------------------
 
-_AES = requires("cryptography")
 _TEXT = b"secret text " * 40
 _ENCRYPTED = [
     pytest.param(

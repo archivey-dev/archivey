@@ -45,12 +45,14 @@ several passwords, the first that passes the member's quick check is used; and
 **A Windows link's target** is in the member's data, a reparse buffer, and only the
 index says that the member is such a link (maintainer, 2026-12-31). The buffer names its
 own kind and length in its first 8 bytes, which other data does not match by chance. So
-every member's data is looked at as it passes, whether or not the caller reads it, and
-only what can be such a buffer is kept (:class:`_LinkScan`,
-:meth:`ZipPipeReader._link_data`). The index then settles it. An encrypted member with
-its sizes in front is not looked at: that would decrypt it a second time, or ask for a
-password for a member the caller skips. A Unix symlink's target is plain text, which
-nothing in the data tells from a small file, so it is not kept.
+the data is looked at as it passes, only what can be such a buffer is kept
+(:class:`_LinkScan`, :meth:`ZipPipeReader._link_data`), and the index then settles it.
+No member is decoded twice for this, or decoded only for this when that is slow or could
+ask for a password. A stored or deflated member is looked at whether or not the caller
+reads it, as a deflated one shows its first 8 bytes at little cost. So is a compressed
+one with its sizes after the data, which is decoded to its end anyway. Any other, and an
+encrypted one, is looked at when the caller reads it. A Unix symlink's target is plain
+text, which nothing in the data tells from a small file, so it is not kept.
 """
 
 from __future__ import annotations
@@ -124,10 +126,8 @@ from archivey.internal.base_reader import (
 from archivey.internal.link_target_data import (
     MAX_LINK_TARGET_BYTES,
     apply_reparse_data,
-    read_bounded_link_data,
 )
 from archivey.internal.overrides import override
-from archivey.internal.streams.callers_source import from_source_callback
 from archivey.internal.streams.kept_errors import KeptError
 from archivey.internal.streams.streamtools import ReadOnlyIOStream
 from archivey.internal.windows_reparse import (
@@ -296,11 +296,13 @@ class _LinkScan:
     """Watches a member's content pass, and keeps it for as long as it can be the
     reparse buffer of a Windows link."""
 
-    __slots__ = ("_kept", "_ruled_out")
+    __slots__ = ("_kept", "_ruled_out", "at_end")
 
     def __init__(self) -> None:
         self._kept = bytearray()
         self._ruled_out = False
+        #: The decoder reached the end of the content without an error.
+        self.at_end = False
 
     def feed(self, piece: bytes) -> None:
         if self._ruled_out:
@@ -320,9 +322,14 @@ class _LinkScan:
         if self._ruled_out:
             return _NO_LINK_DATA
         kept = bytes(self._kept)
-        if len(kept) != header.file_size or zlib.crc32(kept) != header.crc:
+        if len(kept) != header.file_size:
             return None
-        return kept
+        if zlib.crc32(kept) == header.crc:
+            return kept
+        # WinZip AE-2 stores no CRC-32. Its decrypt stage checks the data at its end.
+        if header.method == _WINZIP_AES_METHOD and header.crc == 0 and self.at_end:
+            return kept
+        return None
 
 
 class _EntryData:
@@ -334,7 +341,12 @@ class _EntryData:
     """
 
     def __init__(
-        self, walk: LocalHeaderWalk, entry: LocalEntry, *, link_targets: bool
+        self,
+        walk: LocalHeaderWalk,
+        entry: LocalEntry,
+        *,
+        scan_links: bool,
+        inflates_here: bool,
     ) -> None:
         self.entry = entry
         self._source = walk.source
@@ -360,18 +372,29 @@ class _EntryData:
         plain = not (
             header.flags & _ZIP_MASK_ENCRYPTED or header.method == _WINZIP_AES_METHOD
         )
-        #: Looks for a Windows link's data in a member whose size comes after it: fed
-        #: here when the stored bytes are the content, and else by the decoder.
-        self.link_scan = _LinkScan() if link_targets and entry.deferred else None
+        fits = REPARSE_HEADER_BYTES < header.file_size <= _MAX_LINK_DATA
         self.scans_stored = plain and header.method == _METHOD_STORED
-        #: The stored bytes of a member whose sizes say it can be a Windows link.
+        #: The stored bytes of a member that can be a Windows link, when its first bytes
+        #: can be had from them at little cost (:meth:`ZipPipeReader._link_in_raw`).
         self.raw: bytearray | None = (
             bytearray()
-            if link_targets
+            if scan_links
             and plain
             and not entry.deferred
-            and REPARSE_HEADER_BYTES < header.file_size <= _MAX_LINK_DATA
+            and (
+                header.method == _METHOD_STORED
+                or (header.method == _METHOD_DEFLATE and inflates_here)
+            )
+            and fits
             and header.compressed_size <= header.file_size + DEFLATE_GROWTH
+            else None
+        )
+        #: Looks for a Windows link's data in any other member that can be one. Fed
+        #: here when the size comes after the data and the stored bytes are the content,
+        #: and else by the member's decoder.
+        self.link_scan = (
+            _LinkScan()
+            if scan_links and self.raw is None and (entry.deferred or fits)
             else None
         )
 
@@ -381,12 +404,6 @@ class _EntryData:
         self._ahead[:0] = self._start
         self._start.clear()
         return cast("BinaryIO", _EntryStream(self))
-
-    def replay(self) -> None:
-        """After :meth:`finish`: let :meth:`open` give the bytes in :attr:`raw` again."""
-        assert self.raw is not None
-        self._ahead = bytearray(self.raw)
-        self._start = bytearray()
 
     def settle_start(self) -> None:
         """No other stream will be opened: stop keeping what is read."""
@@ -588,6 +605,34 @@ class _LateCheck(ReadOnlyIOStream):
                 super().close()
 
 
+class _Scanned(ReadOnlyIOStream):
+    """The decoded data of a member with its sizes in front, shown to ``scan`` as the
+    caller reads it. Owns ``decoded``."""
+
+    def __init__(self, decoded: BinaryIO, scan: _LinkScan) -> None:
+        # Before anything that can raise, so close() can read it.
+        self._decoded = decoded
+        super().__init__()
+        self._scan = scan
+
+    @override
+    def read(self, n: int = -1, /) -> bytes:
+        self._checkClosed()
+        data = self._decoded.read(n)
+        self._scan.feed(data)
+        if n is None or n < 0 or (n and not data):
+            self._scan.at_end = True
+        return data
+
+    @override
+    def close(self) -> None:
+        if not self.closed:
+            try:
+                self._decoded.close()
+            finally:
+                super().close()
+
+
 class _Lent(ReadOnlyIOStream):
     """A member's :class:`_LateCheck` as the caller's stream reads it. Closing it leaves
     the decoder to the pass, which reads on to prove the end
@@ -668,11 +713,22 @@ class ZipPipeReader(ZipReader):
 
     @override
     def _iter_members(self) -> Iterator[ArchiveMember]:
+        decoders = self._member_decoder_config
+        inflates_here = (
+            # A caller that asked for rapidgzip by name gets it, or the error that says
+            # it is missing (DR-11): only the codec layer selects it.
+            decoders.use_rapidgzip is not AcceleratorMode.ON
+            # The codec layer decodes in a child process.
+            and not decoders.natives.isolated
+        )
         entry = self._first
         while entry is not None:
             member = self._local_member(entry, entry.index)
             data = self._current = _EntryData(
-                self._walker, entry, link_targets=self._config.read_link_targets
+                self._walker,
+                entry,
+                scan_links=self._config.read_link_targets,
+                inflates_here=inflates_here,
             )
             try:
                 yield member
@@ -770,7 +826,7 @@ class ZipPipeReader(ZipReader):
         if data.link_scan is not None:
             found = data.link_scan.result(header)
         elif data.raw is not None:
-            found = self._link_data_of_raw(member, data, data.raw)
+            found = self._link_in_raw(member, header, data.raw)
         elif (
             header.file_size
             and not header.flags & _ZIP_MASK_ENCRYPTED
@@ -788,46 +844,29 @@ class ZipPipeReader(ZipReader):
             )
         return found
 
-    def _link_data_of_raw(
-        self, member: ArchiveMember, data: _EntryData, raw: bytearray
+    def _link_in_raw(
+        self, member: ArchiveMember, header: LocalHeader, raw: bytearray
     ) -> bytes | None:
-        """:meth:`_link_data` from a member's stored bytes. Most are ruled out by the
-        first few, so a member nobody reads is not decoded for this."""
-        header = data.entry.header
-        decoders = self._member_decoder_config
+        """:meth:`_link_data` from the stored bytes of a stored or deflated member. The
+        first few rule most out, with no more of the member decoded."""
         try:
             self._check_member_method(member)
-            if header.method == _METHOD_STORED:
-                head = bytes(raw[:REPARSE_HEADER_BYTES])
-            elif (
-                header.method == _METHOD_DEFLATE
-                and decoders.use_rapidgzip is not AcceleratorMode.ON
-                and not decoders.natives.isolated
-            ):
-                head = zlib.decompressobj(RAW_DEFLATE_WBITS).decompress(
-                    raw, REPARSE_HEADER_BYTES
-                )
-            else:
-                data.replay()
-                # Reads one byte past the buffer, so its CRC-32 is checked.
-                with self._open_member_handle(member) as stream:
-                    return read_bounded_link_data(stream, is_reparse_point=True)
-        except zlib.error:
-            return None
-        except ArchiveyError as exc:
-            # The caller did not ask for this read, so its failure is not reported. A
-            # stop from the caller's own callback is.
-            if from_source_callback(exc):
-                raise
-            return None
+        except UnsupportedFeatureError:
+            return None  # the caller's config excludes the method
+        if header.method == _METHOD_STORED:
+            head = bytes(raw[:REPARSE_HEADER_BYTES])
+        else:
+            decoder = zlib.decompressobj(RAW_DEFLATE_WBITS)
+            try:
+                head = decoder.decompress(raw, REPARSE_HEADER_BYTES)
+            except zlib.error:
+                return None
         if header.file_size > REPARSE_HEADER_BYTES + reparse_payload_length(head):
             return _NO_LINK_DATA
         content = inflate_whole(bytes(raw), header.method, header.file_size)
-        return (
-            content
-            if content is not None and zlib.crc32(content) == header.crc
-            else None
-        )
+        if content is None or zlib.crc32(content) != header.crc:
+            return None
+        return content
 
     # -- the index ---------------------------------------------------------------------
 
@@ -1068,6 +1107,8 @@ class ZipPipeReader(ZipReader):
     def _ensure_link_target(self, member: ArchiveMember) -> None:
         loc = member._raw
         assert isinstance(loc, _ZipLocator)
+        # A link with nothing kept is marked as looked at too, which has no effect:
+        # nothing reads a member's data once the pass has gone past it.
         data = self._link_buffers.get(loc.header_offset)
         if data is not None:
             assert loc.reparse_fallback is not None
@@ -1213,7 +1254,20 @@ class ZipPipeReader(ZipReader):
         if self._is_late(loc):
             assert self._current is not None
             return _LateCheck(cast("BinaryIO", decoded), self._current)
+        if loc.method != _WINZIP_AES_METHOD:
+            return self._scanned(cast("BinaryIO", decoded))
+        # AES data is checked above this stream: :meth:`_verified_member_parts`.
         return decoded
+
+    def _scanned(self, decoded: BinaryIO) -> BinaryIO:
+        """``decoded``, looked at for a Windows link's data as the caller reads it, when
+        the member at hand needs that."""
+        data = self._current
+        if data is None or data.link_scan is None:
+            return decoded
+        # Its own, as a password that does not fit decodes to other bytes.
+        scan = data.link_scan = _LinkScan()
+        return cast("BinaryIO", _Scanned(decoded, scan))
 
     @override
     def _verified_member_parts(
@@ -1221,7 +1275,9 @@ class ZipPipeReader(ZipReader):
     ) -> MemberStreamParts:
         data = self._current
         if data is None or not data.entry.deferred:
-            return super()._verified_member_parts(decoded, member, **kwargs)
+            return super()._verified_member_parts(
+                self._scanned(decoded), member, **kwargs
+            )
         check = _LateCheck(decoded, data)
         return self._member_parts(
             cast("BinaryIO", _Lent(check) if data.unproven else check),
