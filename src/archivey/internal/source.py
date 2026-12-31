@@ -868,8 +868,14 @@ class ArchiveSource(ReadOnlyIOStream):
 
     @property
     def caller_closed(self) -> bool:
-        """Whether the caller closed the file object it passed in. A read served from
-        bytes kept in memory asks first, so that it is refused as any other."""
+        """Whether the caller closed the file object it passed in, or one of a volume
+        list. A read served from bytes kept in memory asks this, so that it is refused
+        as any other."""
+        if self._joined is not None:
+            return any(
+                getattr(item, "closed", False) is True
+                for item in self._joined.volume_items
+            )
         return getattr(self._caller_stream, "closed", False) is True
 
     def adopt_remote(self, ranges: tuple[RangeSource, ...]) -> None:

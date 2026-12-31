@@ -1866,3 +1866,56 @@ def test_seekable_after_the_close_answers(ordinary: bool) -> None:
             assert type(stream) is ArchiveStreamImpl
         stream.close()
         assert stream.seekable()
+
+
+@pytest.mark.parametrize("ordinary", [False, True])
+@pytest.mark.parametrize("how", ["open", "pass"])
+@pytest.mark.parametrize(
+    ("kind", "volumes"),
+    [(kind, 1) for kind in _KINDS] + [("zip", 2), ("7z", 2), ("7z solid", 2)],
+)
+def test_a_kept_file_is_refused_once_the_caller_closed_the_source(
+    kind: str, how: str, ordinary: bool, volumes: int
+) -> None:
+    """INV-16, as for a file that is too large to keep. The end of the file, which
+    needs no byte, is still the end."""
+    data = _archive(kind)
+    cut = len(data) // volumes
+    parts = [io.BytesIO(data[:cut]), io.BytesIO(data[cut:])][:volumes]
+    with open_archive(parts if volumes > 1 else parts[0]) as ar:
+        ar.members()
+        if how == "open":
+            stream = ar.open("a.txt")
+        else:
+            members = ar.stream_members()  # Held: dropped, it closes its streams.
+            stream = next(s for m, s in members if m.name == "a.txt")
+            assert stream is not None
+        assert type(stream) is SmallMemberStream
+        expected = _FILES["a.txt"]
+        assert stream.read(3) == expected[:3]
+        if ordinary:
+            stream._become_ordinary()
+            assert type(stream) is ArchiveStreamImpl
+            assert stream.read(1) == expected[3:4]
+        at = stream.tell()
+        parts[-1].close()
+        assert stream.read(0) == b""
+        for read in (lambda: stream.read(2), stream.read, stream.readline):
+            with pytest.raises(ArchiveyUsageError, match="'a.txt'.*has been closed"):
+                read()
+            assert stream.tell() == at
+        stream.close()
+
+
+@pytest.mark.parametrize("ordinary", [False, True])
+def test_the_end_of_a_kept_file_needs_no_source(ordinary: bool) -> None:
+    source = io.BytesIO(_archive("tar"))
+    with open_archive(source) as ar:
+        ar.members()
+        stream = ar.open("a.txt")
+        assert type(stream) is SmallMemberStream
+        if ordinary:
+            stream._become_ordinary()
+        assert stream.read() == _FILES["a.txt"]
+        source.close()
+        assert stream.read() == b""
