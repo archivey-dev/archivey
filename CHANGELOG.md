@@ -13,6 +13,11 @@ line. How to write the entry: see
 
 ## [Unreleased]
 
+### Changed
+
+- When the loop over a ZIP from `open_pipe()` ends, symlinks have their `link_target`
+  too, not only the `type`.
+
 ## [0.8.0] - 2026-12-31
 
 archivey can now write archives, read from a pipe with `open_pipe()`, and decompress on
