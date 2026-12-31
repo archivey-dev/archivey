@@ -2858,8 +2858,8 @@ class ZipReader(BaseArchiveReader):
 
     def _index_pass(self) -> None:
         """Walk the directory for its offsets and count (``_data_bounds``), and keep
-        what it read of a whole one, up to ``_MAX_KEPT_RECORDS``, for the listing that
-        most often follows (``_take_kept_read``).
+        what it read of a whole one, when ``_read_directory`` keeps it (``max_kept``
+        there), for the listing that most often follows (``_take_kept_read``).
 
         Called under ``_index_lock``.
         """

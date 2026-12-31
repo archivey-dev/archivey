@@ -416,7 +416,7 @@ def test_the_directory_is_read_once_unless_it_is_large(
 
 @pytest.mark.parametrize("counted", [False, True], ids=["list", "count"])
 @pytest.mark.parametrize("extra", [b"", _ZIP_COMMAND], ids=["bare", "zip command"])
-def test_the_walk_holds_no_more_than_the_metadata_limit(
+def test_the_walk_builds_members_only_while_both_names_fit(
     extra: bytes, counted: bool, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """A plain member holds its name twice. When the stored names fit in the limit and
