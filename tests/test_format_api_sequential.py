@@ -3155,9 +3155,12 @@ def test_data_is_not_read_again_after_its_check_failed(
             assert reader.read("last") == b"C" * 9
 
 
-def test_a_translated_error_that_is_no_failed_check_is_raised_from_the_librarys() -> (
-    None
-):
+@pytest.mark.parametrize("translated", [CorruptionError, StreamChecksumError])
+def test_another_translated_error_is_raised_from_the_librarys(
+    translated: type[archivey.ArchiveyError],
+) -> None:
+    """Whatever cause the plugin gave it."""
+
     class Data(_FailingData):
         error = _LibraryCheckError
 
@@ -3166,7 +3169,7 @@ def test_a_translated_error_that_is_no_failed_check_is_raised_from_the_librarys(
 
         def translate_exception(self, exc: Exception) -> archivey.ArchiveyError | None:
             if isinstance(exc, _LibraryCheckError):
-                error = CorruptionError("damaged")
+                error = translated("damaged")
                 error.__cause__ = OSError("the plugin's own cause")
                 return error
             return None
@@ -3175,9 +3178,9 @@ def test_a_translated_error_that_is_no_failed_check_is_raised_from_the_librarys(
         fmt = _variant(Reader, ContainerFormat("toys-decoded"))
         with (
             open_archive(io.BytesIO(build_decoded([])), format=fmt) as reader,
-            pytest.raises(CorruptionError) as failed,
+            pytest.raises(translated) as failed,
         ):
-            reader.members()
+            reader.read("damaged")
     assert isinstance(failed.value.__cause__, _LibraryCheckError)
 
 

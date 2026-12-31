@@ -66,7 +66,11 @@ def cause_of_translated(translated: BaseException, exc: BaseException) -> BaseEx
     or the failed check that the translator gave an ``EncryptionError`` as its cause,
     since :func:`is_failed_check` knows the error by it."""
     cause = translated.__cause__
-    return exc if cause is None or not is_failed_check(translated) else cause
+    if isinstance(translated, EncryptionError) and isinstance(
+        cause, StreamChecksumError
+    ):
+        return cause
+    return exc
 
 
 class EarlierRaise(Exception):
