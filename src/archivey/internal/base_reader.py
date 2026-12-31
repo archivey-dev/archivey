@@ -2116,6 +2116,9 @@ class BaseArchiveReader(ArchiveReader):
         one by one.
         """
         opener = self._open_member if open_member is None else open_member
+        # A listed size that a full read may correct is not the stream's: the opened
+        # codec answers instead.
+        size = None if member._size_unread else member.size
 
         def _open() -> BinaryIO | MemberStreamParts:
             self._check_member_method(member)
@@ -2123,7 +2126,7 @@ class BaseArchiveReader(ArchiveReader):
 
         if track_output:
             stream = self._wrap_member_stream(
-                member.name, _open, size=member.size, seekable=self._seek_declared()
+                member.name, _open, size=size, seekable=self._seek_declared()
             )
         else:
             # ``_wrap_member_stream`` with none of its options, built directly: one
@@ -2140,7 +2143,7 @@ class BaseArchiveReader(ArchiveReader):
                 ),
                 lazy=True,
                 seekable=self._seek_declared(),
-                size=member.size,
+                size=size,
                 collector=self._diagnostics_collector,
                 archive_name=self._archive_name,
                 member_name=member.name,

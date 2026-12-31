@@ -553,3 +553,27 @@ would have released the last byte. So it gives liblzma one xz block at a time
 (`_BlockwiseDecompressor`), which does not help in the cases above.
 
 **Evidence.** `tests/test_decode_prefix.py` covers the xz cases that work.
+
+## Converting a `.cue` disc over one of its track files can lose members (open)
+
+**Symptom.** `add_members()` and `archivey convert` stop at a member that can't be read
+when the new archive replaces a file the reader reads
+([`topics/writing.md`](topics/writing.md) §Guarantees). For a disc opened by its `.cue`
+sheet, or by a raw `.bin` that a sheet of the same name beside it names, archivey knows
+only the file it was given. If the new archive replaces another `.bin` of the disc, the
+member is left out with a warning and its data is gone.
+
+**What remains.** The ISO reader in `archivey-disk-images` opens the track files itself,
+and `ReaderContext` has no way for a reader to say which other files it reads. That
+needs a new public name.
+
+## Converting a ZIP over itself loses members that its index leaves out (open)
+
+**Symptom.** `add_members()` and `archivey convert` refuse to replace an archive whose
+reader reports that it may hold more than it lists. A ZIP with members that its central
+directory does not name, such as two ZIPs joined into one file, gets no such report. It
+is replaced with no notice, and those members are gone. With `--salvage` and another
+output name they are kept.
+
+**What remains.** Bytes before the first listed member are normal in a self-extracting
+ZIP, so a report needs to tell members there from a program.

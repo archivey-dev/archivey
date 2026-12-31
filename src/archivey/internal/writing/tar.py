@@ -110,7 +110,18 @@ class TarWriteBackend(WriteBackend):
 
     hard_links = True
     _position = 0
-    _padding = 0
+    #: How much of the member's data comes before its last block, and what of that block
+    #: is here already (:meth:`data`).
+    _before_last = 0
+    _last = b""
+    #: How many bytes a reader still takes for the data of the last header. There is
+    #: more than one answer while a write runs: an interrupt can end it before any byte
+    #: went out or after all did, and nothing tells which. :meth:`poison` is right for
+    #: every one of them. A member's data may be cut anywhere, since its last block is
+    #: still owed then. A header must go out whole or not at all, which a pipe promises
+    #: up to 4 KiB: a longer one (a name or link target of thousands of bytes) that is
+    #: cut inside can still read as the end of a complete archive.
+    _owed: tuple[int, ...] = (0,)
 
     def __init__(self, out: Sink, *, naive_as_utc: bool = False) -> None:
         super().__init__(out, naive_as_utc=naive_as_utc)
@@ -120,6 +131,12 @@ class TarWriteBackend(WriteBackend):
     def _put(self, data: bytes) -> None:
         self._out.write(data)
         self._position += len(data)
+
+    def _put_member(self, data: bytes, *, owed: int) -> None:
+        """``_put``, after which a reader waits for ``owed`` more bytes."""
+        self._owed = (*self._owed, owed)
+        self._put(data)
+        self._owed = (owed,)
 
     @override
     def refusal(self, member: ArchiveMember) -> str | None:
@@ -193,43 +210,63 @@ class TarWriteBackend(WriteBackend):
             # A tool that unpacks the link sets what its header says on the file itself.
             fields = self._file_of(member)
             member = member.replace(**dict(zip(_FILE_FIELDS, fields, strict=True)))
-        self._put(self._header(member, size))
+        header = self._header(member, size)
+        self._before_last = max(0, size - 1) // _BLOCK * _BLOCK
+        self._last = b""
+        self._put_member(header, owed=size + -size % _BLOCK)
         if member.type in (MemberType.FILE, MemberType.HARDLINK):
             self._files[_name_key(member.name)] = tuple(
                 getattr(member, field) for field in _FILE_FIELDS
             )
-        self._padding = -size % _BLOCK
 
     @override
     def data(self, chunk: bytes) -> None:
-        self._put(chunk)
+        """Write ``chunk`` but for what belongs to the member's last block.
+
+        ``end`` writes that block, padding included, in one piece. So the member can
+        become whole only in a write that a pipe takes whole or not at all."""
+        now = chunk[: self._before_last]
+        self._last += chunk[len(now) :]
+        if now:
+            self._before_last -= len(now)
+            self._put_member(now, owed=self._owed[-1] - len(now))
 
     @override
     def end(self) -> None:
-        self._put(b"\0" * self._padding)
+        if self._last:
+            self._put_member(self._last.ljust(_BLOCK, b"\0"), owed=0)
 
     @override
     def finish(self) -> None:
-        self._put(b"\0" * (2 * _BLOCK))
-        self._put(b"\0" * (-self._position % _RECORD))
+        # One write, so that an interrupt can't leave the end marker without its
+        # padding.
+        end = 2 * _BLOCK
+        self._put(b"\0" * (end + -(self._position + end) % _RECORD))
 
     @override
     def poison(self) -> None:
         # GNU tar and Python's tarfile read a TAR with no end marker as complete. They
-        # refuse one whose last header promises a byte that is not there.
-        self._put(
-            _block(
-                {
-                    (0, 100): INCOMPLETE_NAME.encode(),
-                    (100, 8): b"0000644\0",
-                    (108, 8): b"0000000\0",
-                    (116, 8): b"0000000\0",
-                    (124, 12): b"00000000001\0",
-                    (136, 12): b"00000000000\0",
-                    (156, 1): b"0",
-                }
-            )
+        # refuse one whose last header promises data that is not there. An invalid
+        # header won't do: ``tarfile`` ends the listing there without an error.
+        block = _block(
+            {
+                (0, 100): INCOMPLETE_NAME.encode(),
+                (100, 8): b"0000644\0",
+                (108, 8): b"0000000\0",
+                (116, 8): b"0000000\0",
+                (124, 12): b"%011o\0" % (1 << 20),
+                (136, 12): b"00000000000\0",
+                (156, 1): b"0",
+            }
         )
+        # A reader that still waits for data takes blocks for it, and is content once
+        # it has them all. So the number of blocks must be none of those it can be
+        # waiting for: with fewer the member is short, and with more the next one is
+        # read as a header. No block is needed when it surely waits for some.
+        blocks = 0
+        while blocks * _BLOCK in self._owed:
+            blocks += 1
+        self._put(block * blocks)
 
     def _header(self, member: ArchiveMember, size: int) -> bytes:
         records: dict[str, bytes] = {}

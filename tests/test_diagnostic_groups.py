@@ -40,8 +40,9 @@ def test_damage_codes_are_all_strict() -> None:
 
 
 def test_strict_codes_outside_damage_are_the_listed_exceptions() -> None:
-    # STRICT also refuses three name codes. None of them means the listing is
-    # incomplete or a member's data or fields are wrong.
+    # STRICT also refuses three name codes, and an archive with no members whose
+    # format only the file name gave. None of them means the listing is incomplete or
+    # a member's data or fields are wrong.
     outside = {
         code
         for code in ARCHIVE_INTEGRITY_CODES
@@ -51,6 +52,7 @@ def test_strict_codes_outside_damage_are_the_listed_exceptions() -> None:
         DiagnosticCode.MEMBER_NAME_NORMALIZED,
         DiagnosticCode.MEMBER_NAME_BIDI_CONTROL,
         DiagnosticCode.MEMBER_NAME_ZERO_WIDTH_CHARACTER,
+        DiagnosticCode.EXTENSION_FORMAT_UNCONFIRMED,
     }
 
 

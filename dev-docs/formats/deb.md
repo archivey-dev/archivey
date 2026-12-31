@@ -357,7 +357,9 @@ with the same target text, read from the hard link's own directory (`extraction.
 #### Damage
 
 - A cut package raises `TruncatedError` from the ar layer, or what the TAR reader or
-  the decompressor raises inside a tar.
+  the decompressor raises inside a tar. A cut that the TAR reader sees no error at
+  (between two members, or in the zeros after the last one) raises `TruncatedError`
+  once that tar's members are listed.
 - A wrong MD5 raises `CorruptionError` when a read reaches the member's end.
 - A malformed `md5sums` line gives no digest, and the file it names is reported as
   unchecked (Guarantees, Checksums). `dpkg --verify` is stricter: it stops on such a
