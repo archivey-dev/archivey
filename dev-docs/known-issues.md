@@ -9,6 +9,22 @@ mitigation imposes lives on the format handbook page ([`formats/`](formats/)), a
 behaviour lives in the handbook's sharp-edges tables and, when users hit it, in
 the user docs ([`docs/formats.md`](../docs/formats.md) for format behaviour).
 
+## `tell()` after an interrupt can count bytes that never came out (open)
+
+**Symptom.** A program catches a Ctrl-C that stopped a read of a member and reads on.
+When the interrupt landed on a line of a layer that had its bytes from the layer below
+and had not returned them, `tell()` counts those bytes, and the next read starts after
+them. The bytes returned are the ones at `tell()`, but a caller that joins what its
+reads returned has a hole. All formats, with and without threads. In a ZIP pass, about
+120 of the 280 lines that run under a read do this.
+
+**What archivey does.** `AheadStream` puts its own count back. No other layer does.
+
+**What remains.** The caller has to add up the bytes its reads returned and compare the
+sum with `tell()`. `ArchiveStreamImpl` has such a count (`_delivered`), but it adds a
+read's bytes before the `return`, where an interrupt can still land. So a fix there has
+to put the count back when the read raises, before it compares.
+
 ## MacPaw `unar` / XADMaster: RAR5 solid after an empty entry is silent-wrong (open)
 
 **Symptom.** On a RAR5 solid archive, `unar` fails on a member with data that comes after

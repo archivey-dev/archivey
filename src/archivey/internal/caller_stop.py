@@ -64,7 +64,7 @@ from collections.abc import Callable, Iterator
 from types import FrameType
 from typing import Any, ParamSpec, TypeVar, cast
 
-from archivey.exceptions import ArchiveyError
+from archivey.exceptions import ArchiveyError, ArchiveyUsageError
 from archivey.internal.callback_scope import dispatcher_frame, has_mark, set_mark
 from archivey.internal.overrides import override
 from archivey.internal.streams.callers_source import (
@@ -202,6 +202,17 @@ def lost_bytes_on_interrupt(exc: BaseException) -> bool:
     past the lost bytes, and a refusal here would hide the caller's stop.
     """
     return is_interrupt(exc) and not from_callers_source(exc)
+
+
+def refusal_after_interrupt(exc: BaseException) -> ArchiveyUsageError | None:
+    """What every later read of a forward-only walk raises once ``exc`` stopped a read
+    of it, or ``None`` if nothing was lost (:func:`lost_bytes_on_interrupt`)."""
+    if not lost_bytes_on_interrupt(exc):
+        return None
+    return ArchiveyUsageError(
+        "Cannot read on in this archive: an interrupt stopped a read part way, and "
+        "nobody knows how many bytes that read took. Open the archive again."
+    )
 
 
 def combined(
