@@ -517,6 +517,7 @@ class AheadStream(ReadOnlyIOStream):
             raise ValueError("I/O operation on closed file.")
         if self._stop is not None:
             self._stop.raise_again()
+        before = self._position
         try:
             if self._interrupted:
                 self._resume()
@@ -524,6 +525,8 @@ class AheadStream(ReadOnlyIOStream):
             self._position += len(data)
             return data
         except BaseException as exc:
+            # An interrupt can land after the count and before the return.
+            self._position = before
             if lost_bytes_on_interrupt(exc):
                 self._interrupted = True
             raise
@@ -595,10 +598,15 @@ class AheadStream(ReadOnlyIOStream):
         else:
             left = self._reached - self._skipped
             while left:
-                # Before the read, which an interrupt can stop.
+                # Counted before the read, which an interrupt can stop.
                 step = min(left, _STEP)
                 self._skipped += step
-                skipped = len(serial.read(step))
+                try:
+                    skipped = len(serial.read(step))
+                except BaseException as exc:
+                    if not lost_bytes_on_interrupt(exc):
+                        self._skipped -= step  # A read that raises took nothing.
+                    raise
                 self._skipped -= step - skipped
                 if not skipped:
                     break
