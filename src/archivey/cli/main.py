@@ -69,7 +69,12 @@ from archivey.cli.version_report import print_version_report
 from archivey.config import SalvageLimits
 from archivey.exceptions import ArchiveyError, ArchiveyUsageError, PluginError
 from archivey.terminal import display_path, quoted
-from archivey.types import ArchiveFormat, ContainerFormat, OverwritePolicy
+from archivey.types import (
+    ArchiveFormat,
+    ContainerFormat,
+    OverwritePolicy,
+    StreamFormat,
+)
 
 if TYPE_CHECKING:
     from _typeshed import SupportsWrite
@@ -1095,6 +1100,34 @@ def _readers(args: argparse.Namespace) -> list[tuple[str, str]]:
     return [*(args.readers_before or ()), *(after or ())]
 
 
+def _check_reader(name: str, package: str) -> None:
+    """Refuse, in the command line's words, what the library would explain with names
+    that a Python program uses."""
+    try:
+        FormatPolicy(replace={ContainerFormat.ZIP: package})
+    except ArchiveyUsageError:
+        raise CliError(
+            f"--reader: {quoted(package)} is not a package name", code=EXIT_USAGE
+        ) from None
+    if _known(FormatPolicy(replace={name: package})):
+        return
+    if _known(FormatPolicy(only=[StreamFormat(name.lower())])):
+        raise CliError(
+            f"--reader: {name} is a type of compressed file, not an archive format, "
+            "and its reader cannot be chosen",
+            code=EXIT_USAGE,
+        )
+
+
+def _known(policy: FormatPolicy) -> bool:
+    """Whether a format goes by each name in ``policy``."""
+    try:
+        policy.allows(ArchiveFormat.ZIP)  # Looks the names up.
+    except ArchiveyUsageError:
+        return False
+    return True
+
+
 def _reader_policy(readers: Sequence[tuple[str, str]]) -> FormatPolicy:
     """The policy for ``--reader``. A name no format goes by is refused here, before a
     file is opened; whether the package has the format is known when one is."""
@@ -1103,6 +1136,7 @@ def _reader_policy(readers: Sequence[tuple[str, str]]) -> FormatPolicy:
         # policy for each one gives the format's own key for every spelling of it.
         chosen: dict[ContainerFormat, type[IndexedFormatHandler] | str] = {}
         for name, package in readers:
+            _check_reader(name, package)
             chosen.update(FormatPolicy(replace={name: package}).replace)
         policy = FormatPolicy(replace=chosen)
         policy.allows(ArchiveFormat.ZIP)  # Looks the names up.
