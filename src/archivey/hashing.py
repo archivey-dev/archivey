@@ -26,6 +26,7 @@ from archivey.exceptions import (
 )
 from archivey.internal.arg_checks import check_count, check_instance
 from archivey.internal.base_reader import BaseArchiveReader
+from archivey.internal.link_target_data import MAX_LINK_TARGET_BYTES
 from archivey.internal.spool import SpoolBudget
 from archivey.reader import ForwardArchiveReader, MemberSelector
 from archivey.terminal import quoted
@@ -34,9 +35,6 @@ from archivey.types import ArchiveMember, MemberType
 __all__ = ["git_tree_hash"]
 
 _CHUNK = 1024 * 1024
-
-# The longest link target a reader gives, which is also about the longest Linux takes.
-_LONGEST_TARGET = 4096
 
 # The modes git records, as a tree object spells them.
 _FOLDER = b"40000"
@@ -300,7 +298,7 @@ def _symlink_entry(
         # target. (A Windows link's data is a buffer with the target inside.)
         if not data.size:
             return _no_target(member)
-        if data.size <= _LONGEST_TARGET:
+        if data.size <= MAX_LINK_TARGET_BYTES:
             return _Entry(_SYMLINK, data.blob)
     # Raised for a replaced copy too, as damage in a file's data is.
     raise _target_not_read(member)
