@@ -2027,7 +2027,9 @@ class ExtractionCoordinator:
             earlier in self._current.parked
             or (
                 not os.path.lexists(long_path(earlier))
-                # Not so once a member replaced a link before it on the way.
+                # ``target``'s way still runs through it. The parent of
+                # ``physical_path`` is resolved, so no link is on the way to
+                # ``earlier`` now, one of the archive's included.
                 and earlier in paths.physical_path(target).parents
             )
         ):
