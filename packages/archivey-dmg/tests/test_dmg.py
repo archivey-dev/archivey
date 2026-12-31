@@ -586,6 +586,31 @@ def test_a_prefix_too_short_for_a_partition_map_is_recorded() -> None:
     assert skip in caught.value.unavailable_tiers
 
 
+@pytest.mark.parametrize("block", [1024, 2048, 4096])
+def test_a_raw_apple_map_of_larger_blocks_is_read(block: int) -> None:
+    disk = _joined(d.write_apm([d.Partition(_hfs_volume())], block=block))
+    if block < 4096:  # no map entry is in detection's first 4 KiB
+        assert detect_format(io.BytesIO(disk)).format == DMG
+    with _open(disk, format="dmg") as reader:
+        assert reader.read("a.txt") == b"hi"
+        assert not _codes(reader)
+
+
+@pytest.mark.parametrize("encrypted", [False, pytest.param(True, marks=_NEEDS_CRYPTO)])
+def test_a_raw_disk_whose_primary_gpt_is_lost_is_read_from_its_backup(
+    encrypted: bool,
+) -> None:
+    disk = bytearray(_joined(d.write_gpt([d.Partition(_hfs_volume())])))
+    disk[d.SECTOR : d.SECTOR + 8] = bytes(8)
+    image, options = bytes(disk), {"format": "dmg"}
+    if encrypted:
+        image, options = d.encrypt_dmg(image), {"password": "secret"}
+    with _open(image, **options) as reader:
+        assert reader.read("a.txt") == b"hi"
+        (found,) = reader.diagnostics.retained
+        assert found.context.structure == "gpt_primary"
+
+
 def test_a_file_that_is_no_disk_still_lacks_a_koly_block() -> None:
     with pytest.raises(CorruptionError, match="no UDIF koly block"):
         _open(b"text " * 1000, format="dmg")

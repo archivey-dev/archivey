@@ -14,6 +14,7 @@ import sys
 import uuid
 import zlib
 from collections.abc import Callable
+from functools import partial
 from pathlib import Path
 
 import pytest
@@ -365,6 +366,17 @@ def test_a_mac_volume_or_disk_is_recognised_by_its_first_block() -> None:
         assert apple_disk(disk[:4096])
         # What detection sees of a compressed file's data: a pair no reader has.
         assert not apple_disk(disk[:512])
+
+
+@pytest.mark.parametrize("block", [1024, 2048])
+def test_a_mac_disk_of_larger_blocks_is_recognised(block: int) -> None:
+    """With 2048, only the map's entry for itself is in the first 4 KiB."""
+    disk = _mapped(partial(dmg_build.write_apm, block=block))
+    assert apple_disk(disk[:4096])
+    # A map that ends in the window and names no Mac partition is not claimed.
+    alone = bytearray(disk[:4096])
+    alone[block + 4 : block + 8] = (1).to_bytes(4, "big")
+    assert not apple_disk(bytes(alone))
 
 
 def test_a_disk_of_another_system_is_not_a_mac_s() -> None:

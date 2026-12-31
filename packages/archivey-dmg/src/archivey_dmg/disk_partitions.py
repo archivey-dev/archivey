@@ -36,7 +36,7 @@ from archivey.exceptions import (
     UnsupportedFeatureError,
 )
 from archivey.terminal import quoted
-from archivey_dmg.udif import SECTOR, UdifImage
+from archivey_dmg.udif import SECTOR, UdifImage, apm_block_size
 
 # At most this many ranges are probed, from any source (design §5).
 MAX_CANDIDATES = 128
@@ -288,9 +288,7 @@ def _apm(image: UdifImage, unusable: list[_Unusable]) -> list[Candidate] | None:
     head = image.read(0, SECTOR)
     if head[:2] != b"ER":
         return None
-    (block_size,) = struct.unpack_from(">H", head, 2)
-    if block_size not in (512, 1024, 2048, 4096):
-        block_size = SECTOR
+    block_size = apm_block_size(head)
     first = image.read(block_size, _APM_ENTRY.size)
     if len(first) < _APM_ENTRY.size or first[:2] != b"PM":
         return None

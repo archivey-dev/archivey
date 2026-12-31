@@ -619,8 +619,15 @@ HFS+ or APFS. It is a check of the first block and not a signature in the table,
 place in the order ([detection §2.5](../topics/detection.md#25-self-checking-headers)).
 An uncompressed UDIF image of a volume with no map starts as the volume does, and its
 trailer must win. A disc made for a Mac and a PC has an Apple map in front of its ISO
-9660 volume, and is read as the ISO. A disk whose map names no such partition, such as
-a Linux one, is not claimed, since nothing in it would be read.
+9660 volume, and is read as the ISO. A disk whose map names no such partition, such as a
+Linux one, is not claimed, since nothing in it would be read. The first 4 KiB sets two
+limits. An Apple map that goes on past them with no Mac partition named so far is
+claimed (a CD's 2048-byte blocks leave one entry in the window, and an old disk lists
+several drivers first), and the package then says what the disk holds. A map of
+4096-byte blocks, and a disk whose primary GPT is lost, are not recognised: with
+`format="dmg"` the package reads the first by its map and the second by the backup GPT
+in its last sector. An encrypted image needs no `format=` for either, since its own
+signature names it.
 
 `UdifImage` serves such a file as one raw run over the whole disk, in a table with no
 checksum. So every rule for volumes holds, and `verify_all()` has no checksum to compare

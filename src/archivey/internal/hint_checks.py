@@ -74,7 +74,8 @@ def apple_disk(prefix: bytes) -> bool:
     """A disk or volume of a Mac with no UDIF trailer, as ``hdiutil`` writes a
     read-write ``.dmg``: an HFS+, HFSX or APFS volume, or a GPT or an Apple partition
     map that names a partition as one. A disk whose map names no HFS+ or APFS partition
-    is not claimed, since the package reads nothing in it.
+    is not claimed, since the package reads nothing in it (:func:`_apple_map` has the
+    one exception).
 
     A check and not signatures, so that it comes last: an uncompressed UDIF image of a
     volume starts as the volume does and is known by its trailer, and a disc for both
@@ -106,13 +107,30 @@ def _apple_partition(prefix: bytes) -> bool:
         return any(
             prefix[at : at + 16] in _GPT_APPLE for at in range(first * 512, end, size)
         )
-    if prefix[:2] == b"ER":
-        for at in range(512, len(prefix) - 80, 512):
-            if prefix[at : at + 2] != b"PM":
-                return False
-            if prefix[at + 48 : at + 80].startswith((b"Apple_HFS", b"Apple_APFS")):
-                return True
-    return False
+    return prefix[:2] == b"ER" and _apple_map(prefix)
+
+
+def _apple_map(prefix: bytes) -> bool:
+    """Whether an Apple partition map names a Mac partition, or goes on past
+    ``prefix`` with none named so far: a CD's 2048-byte blocks leave one entry in the
+    window, and an old disk has several driver partitions first. The package then says
+    what the disk holds. With 4096-byte blocks no entry is in the window, and the two
+    bytes ``ER`` are too weak alone, so such a disk needs ``format=``."""
+    (block,) = struct.unpack_from(">H", prefix, 2) if len(prefix) >= 4 else (0,)
+    if block not in (512, 1024, 2048, 4096):
+        block = 512  # as the package reads it
+    count = 0
+    seen = 0
+    for at in range(block, len(prefix) - 79, block):
+        if prefix[at : at + 2] != b"PM":
+            return False
+        (count,) = struct.unpack_from(">I", prefix, at + 4)
+        if prefix[at + 48 : at + 80].startswith((b"Apple_HFS", b"Apple_APFS")):
+            return True
+        seen += 1
+        if seen >= count:
+            return False
+    return seen > 0
 
 
 # LHA, ARJ, CAB and SquashFS behind a self-extracting stub: validators of a scan hit

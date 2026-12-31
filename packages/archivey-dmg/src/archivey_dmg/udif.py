@@ -291,14 +291,33 @@ def starts_a_disk(source: ReaderSource) -> bool:
 
     Looser than archivey's ``hint_checks.apple_disk`` on purpose: ``format=`` or a
     decrypted image is already the caller's claim, and the partition layer then names
-    what it finds."""
-    head = source.read_at(0, 1028)
-    return (
+    what it finds. So a disk whose primary GPT is lost is known by the backup in its
+    last sector, which archivey does not look for."""
+    head = source.read_at(0, 4098)
+    if (
         head[1024:1028] in (b"H+\0\4", b"HX\0\5")
         or head[32:36] == b"NXSB"
         or head[512:520] == b"EFI PART"
-        or (head[:2] == b"ER" and head[512:514] == b"PM")
-    )
+    ):
+        return True
+    if head[:2] == b"ER":
+        block = apm_block_size(head)
+        return head[block : block + 2] == b"PM"
+    last = _size_of(source) // SECTOR - 1
+    return last > 0 and source.read_at(last * SECTOR, 8) == b"EFI PART"
+
+
+def apm_block_size(head: bytes) -> int:
+    """The block size an Apple partition map's driver descriptor declares."""
+    size = int.from_bytes(head[2:4], "big")
+    return size if size in (512, 1024, 2048, 4096) else SECTOR
+
+
+def _size_of(source: ReaderSource) -> int:
+    if source.size is not None:
+        return source.size
+    with source.view(0) as whole:
+        return whole.seek(0, io.SEEK_END)
 
 
 def _gf2_times(matrix: list[int], vector: int) -> int:
@@ -457,11 +476,7 @@ class UdifImage:
         self.listing_refused = False
         # Whether served zeros count against the budget (only inside ``budget()``).
         self._count_zeros = False
-        size = source.size
-        if size is None:
-            with source.view(0) as whole:
-                size = whole.seek(0, io.SEEK_END)
-        self.file_size = size
+        self.file_size = size = _size_of(source)
         # One packed value per run in each array, sorted by start sector.
         self._kind = array("I")
         self._start = array("Q")  # first sector on the disk
