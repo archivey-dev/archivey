@@ -694,7 +694,12 @@ class Bzip2BlockDecompressor:
             del rest[0]
         decomp = self._new_bz2()
         try:
-            self._drain(decomp, bytes(data + rest))
+            # Not held, so not checked against ``memory_cap``: the filler is not the
+            # source's.
+            piece = decomp.decompress(bytes(data + rest), _DRAIN_CALL)
+            while piece:
+                self._tell_output(len(piece))
+                piece = decomp.decompress(b"", _DRAIN_CALL)
         except OSError:
             return True
         finally:
