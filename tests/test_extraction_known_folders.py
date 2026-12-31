@@ -290,6 +290,13 @@ def _prepare(dest: Path, rng: random.Random, few_names: bool = False) -> None:
                 path.symlink_to(rng.choice(["a", "b", "m", "..", "."]))
 
 
+def _steady(text: str) -> str:
+    """``text`` with the random part of a temporary name left out. One can stay behind:
+    on Windows a member written over the link it was reached through removes the link,
+    and then no longer finds its own temporary file."""
+    return re.sub(r"archivey-tmp-[0-9a-f]+", "TMP", text)
+
+
 def _tree(dest: Path) -> dict[str, tuple[object, ...]]:
     found: dict[str, tuple[object, ...]] = {}
     for root, dirs, files in os.walk(dest):
@@ -302,12 +309,12 @@ def _tree(dest: Path) -> dict[str, tuple[object, ...]]:
             elif stat.S_ISREG(st.st_mode):
                 with open(path, "rb") as f:
                     facts += (f.read(), st.st_mtime if st.st_mtime < 1.5e9 else None)
-            found[os.path.relpath(path, dest)] = facts
+            found[_steady(os.path.relpath(path, dest))] = facts
     return found
 
 
 def _error(exc: BaseException | None) -> str:
-    return re.sub(r"archivey-tmp-[0-9a-f]+", "TMP", f"{type(exc).__name__}: {exc}")
+    return _steady(f"{type(exc).__name__}: {exc}")
 
 
 def _outcome(data: bytes, dest: Path, seed: int, few_names: bool) -> object:
