@@ -194,6 +194,20 @@ class MemberWriter:
         finally:
             self.output.abandon()
 
+    def give_up(self, exc: BaseException) -> None:
+        """End the writer for good because of ``exc``, whatever the caller catches."""
+        if not self.is_open:
+            return
+        # First, so that a call that is running now, which refuses the next one, is the
+        # last that does anything.
+        self._failure = exc
+        with contextlib.suppress(ArchiveyUsageError):
+            self._give_up(exc)
+
+    @_one_at_a_time
+    def _give_up(self, exc: BaseException) -> None:
+        self._fail(exc)
+
     # -- members -----------------------------------------------------------------------
 
     @_one_at_a_time
