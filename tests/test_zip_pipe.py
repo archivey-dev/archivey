@@ -16,7 +16,7 @@ import zipfile
 import zlib
 from collections.abc import Callable
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 
 import pytest
 
@@ -714,13 +714,41 @@ def test_unix_links_match_the_file_read(
     assert by_name["one line"].type is MemberType.FILE
 
 
+def _assert_not_kept(link: ArchiveMember) -> None:
+    (diagnostic,) = link.diagnostics
+    assert diagnostic.code is DiagnosticCode.SYMLINK_TARGET_UNAVAILABLE
+    assert diagnostic.context.reason == "target_not_kept"  # type: ignore[union-attr]  # the code's own context type
+
+
 def test_a_unix_link_with_a_line_break_or_nul_gets_no_target() -> None:
     """The documented limit. In a file read these are targets."""
     links = [("nl", b"a\nb"), ("nul", b"a\0b"), ("long nul", b"abcdefghijkl\0")]
-    with _open_pipe(_unix_zip(zipfile.ZIP_DEFLATED, links)) as archive:
+    data = _unix_zip(zipfile.ZIP_DEFLATED, links)
+    with _open_pipe(data) as archive:
         _pass_whole(archive)
-        targets = {m.name: m.link_target for m in archive.members_report().members}
-    assert set(targets.values()) == {None}
+        members = archive.members_report().members
+    found = [m for m in members if m.is_link]
+    assert len(found) == len(links)
+    for link in found:
+        assert link.link_target is None
+        assert not link.link_target_unrecorded
+        _assert_not_kept(link)
+    config = ArchiveyConfig(diagnostic_policy=DiagnosticPolicy.STRICT)
+    with (
+        _open_pipe(data, config=config) as archive,
+        pytest.raises(DiagnosticRaisedError),
+    ):
+        _pass_whole(archive)
+
+
+def test_a_unix_link_nobody_looked_at_is_not_reported() -> None:
+    links = [("link", b"a.txt"), ("other", b"not/a.txt")]
+    with _open_pipe(_unix_zip(zipfile.ZIP_BZIP2, links)) as archive:
+        _pass_unread(archive)
+        members = archive.members_report().members
+    assert [(m.link_target, m.diagnostics) for m in members if m.is_link] == [
+        (None, ())
+    ] * 2
 
 
 @pytest.mark.parametrize("read", [False, True])
@@ -773,13 +801,17 @@ def test_small_files_do_not_use_up_the_listing_limit(late: bool) -> None:
     with _open_pipe(out.getvalue(), config=config) as archive:
         kept = 0
         for _ in archive.stream_members():
-            held = [read.link_data or b"" for read in archive._read.values()]  # type: ignore[attr-defined]
+            held = [
+                read.link_data or b""
+                for read in cast("ZipPipeReader", archive)._read.values()
+            ]
             kept = max(kept, sum(map(len, held)))
         by_name = {m.name: m for m in archive.members_report().members}
         assert archive.members_report().error is None
     assert kept <= 20_000 // 4 + len(files)
     assert by_name["link"].link_target == "a.txt"
     assert by_name["long"].link_target is None
+    _assert_not_kept(by_name["long"])
 
 
 # --- What is unknown raises -----------------------------------------------------------

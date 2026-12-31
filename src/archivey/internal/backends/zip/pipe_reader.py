@@ -292,9 +292,13 @@ for _name in _FROM_INDEX:
 
 # The longest reparse buffer: its header holds the length of the rest in 16 bits.
 _MAX_LINK_DATA = REPARSE_HEADER_BYTES + 0xFFFF
-# Stands for data that is no link's: ``parse_reparse_data`` declines it, and it is no
-# text (:func:`_is_target_text`).
+# These stand for data that is not kept. ``parse_reparse_data`` declines both, and
+# neither is text (:func:`_is_target_text`).
+#: The data was seen, and is no link's or was dropped
+#: (:meth:`ZipPipeReader._keep_text`).
 _NO_LINK_DATA = b"\0"
+#: The data was not seen whole, but its size alone rules out a reparse buffer.
+_NO_BUFFER = b"\0\0"
 # The share of ``ListingLimits.max_metadata_bytes`` that text which may be a Unix link's
 # target takes, on top of that limit (:meth:`ZipPipeReader._keep_text`).
 _TEXT_SHARE = 4
@@ -407,10 +411,10 @@ class _EntryData:
             and header.compressed_size <= header.file_size + DEFLATE_GROWTH
             else None
         )
-        #: Looks for a link's data in any other member that can be one. Fed
-        #: here when the size comes after the data and the stored bytes are the content,
-        #: and else by the member's decoder. An encrypted member has one at any size: a file
-        #: read settles it only once the data decrypts, which takes the right password.
+        #: Looks for a link's data in any other member that can be one. Fed here when
+        #: the size comes after the data and the stored bytes are the content, and else
+        #: by the member's decoder. An encrypted member has one at any size: a file read
+        #: settles it only once the data decrypts, which takes the right password.
         self.link_scan = (
             _LinkScan()
             if scan_links and self.raw is None and (entry.deferred or fits or not plain)
@@ -541,7 +545,8 @@ class _ReadMember:
     may_wrap: bool
     encryption: HeaderEncryption
     #: What the member's data holds if the index says that it is a link: text, a
-    #: reparse buffer, shortened, or :data:`_NO_LINK_DATA`. ``None``: not known.
+    #: reparse buffer, shortened, :data:`_NO_LINK_DATA` or :data:`_NO_BUFFER`.
+    #: ``None``: not known.
     link_data: bytes | None
 
 
@@ -855,7 +860,7 @@ class ZipPipeReader(ZipReader):
             size = header.file_size
             other = size and not REPARSE_HEADER_BYTES < size <= _MAX_LINK_DATA
             encrypted = header.flags & _ZIP_MASK_ENCRYPTED
-            return _NO_LINK_DATA if other and not encrypted else None
+            return _NO_BUFFER if other and not encrypted else None
         if _is_target_text(found):
             return self._keep_text(found)
         found = shorten_reparse_data(found, MAX_LINK_TARGET_BYTES)
@@ -882,6 +887,7 @@ class ZipPipeReader(ZipReader):
             return text
         while self._text_bytes > limit // _TEXT_SHARE:
             longest = self._text_longest = self._text_longest // 2
+            # Counted apart: this member joins ``_read`` when its data is settled.
             self._text_bytes = len(text) if len(text) <= longest else 0
             for read in self._read.values():
                 kept = read.link_data
@@ -1155,8 +1161,9 @@ class ZipPipeReader(ZipReader):
     def _ensure_link_target(self, member: ArchiveMember) -> None:
         loc = member._raw
         assert isinstance(loc, _ZipLocator)
-        # A link with nothing kept is marked as looked at too, which has no effect:
-        # nothing reads a member's data once the pass has gone past it.
+        # A link whose data was not seen gets no report, like one under
+        # ``read_link_targets=False``: nobody looked. Its being marked as looked at has
+        # no effect: nothing reads a member's data once the pass has gone past it.
         data = self._link_buffers.get(loc.header_offset)
         if loc.reparse_fallback is None:
             if member.type is not MemberType.SYMLINK:
@@ -1165,6 +1172,19 @@ class ZipPipeReader(ZipReader):
                 self._reports.link_target_too_long(member)
             elif data is not None and _is_target_text(data):
                 member.link_target = data.decode("utf-8", errors="surrogateescape")
+            elif data is not None and data != _NO_BUFFER:
+                self._reports.link_target_unavailable(
+                    member,
+                    reason="target_not_kept",
+                    message=(
+                        f"The symlink target of {quoted(member.name)} was not kept while "
+                        "the ZIP was read from a pipe: it is not one line of text, or "
+                        "the text of small files passed its share of "
+                        f"ListingLimits.max_metadata_bytes. {_COPY_HINT}. Leaving "
+                        "link_target unset."
+                    ),
+                    target_in_archive=True,
+                )
         elif data is not None:
             apply_reparse_data(
                 self._reports, member, data, fallback_type=loc.reparse_fallback
