@@ -136,6 +136,13 @@ def test_a_format_archivey_does_not_read_is_named(call: Any, name: str) -> None:
     assert "no magic" not in message
 
 
+def test_a_fixed_vhd_is_named_by_its_footer() -> None:
+    """The disk comes first, and the cookie only in the last 512 bytes."""
+    data = bytes(1 << 20) + _UNREAD["VHD"].ljust(512, b"\0")
+    with pytest.raises(FormatDetectionError, match="a VHD disk image"):
+        open_archive(io.BytesIO(data))
+
+
 def test_two_bytes_alone_are_not_an_ext_image() -> None:
     head = bytearray(b"\xff" * 4096)
     head[1024 + 0x38 : 1024 + 0x3A] = b"\x53\xef"

@@ -23,6 +23,11 @@ class _Signature(NamedTuple):
 _SEVEN_ZIP = "7-Zip reads it"
 _UNAR = "The Unarchiver's unar reads it"
 
+# A dynamic VHD starts with a copy of its footer; a fixed one is the disk and then the
+# footer, so only its last block names it.
+VHD_FOOTER_SIZE = 512
+_VHD = _Signature(0, b"conectix", "a VHD disk image", _SEVEN_ZIP)
+
 # Checked against files made by wimlib, zpaq, lrzip and qemu-img, except ACE and
 # StuffIt, whose signatures are the ones in ``unar``'s parsers. ARC is missing: its
 # signature is one byte.
@@ -30,7 +35,7 @@ _SIGNATURES = (
     _Signature(0, b"MSWIM\0\0\0", "a WIM or ESD image", _SEVEN_ZIP),
     _Signature(0, b"WLPWM\0\0\0", "a pipable WIM image", "wimlib reads it"),
     _Signature(0, b"vhdxfile", "a VHDX disk image", _SEVEN_ZIP),
-    _Signature(0, b"conectix", "a VHD disk image", _SEVEN_ZIP),
+    _VHD,
     _Signature(0, b"KDMV", "a VMDK disk image", _SEVEN_ZIP),
     _Signature(0, b"QFI\xfb", "a QCOW2 disk image", _SEVEN_ZIP),
     _Signature(7, b"**ACE**", "an ACE archive", _UNAR),
@@ -52,13 +57,20 @@ def unread_format(head: bytes) -> str | None:
     """The clause that names the format of a file starting with ``head``, or ``None``."""
     for offset, magic, what, reader in _SIGNATURES:
         if head.startswith(magic, offset):
-            return f"this looks like {what}, which archivey does not read; {reader}"
+            return _clause(what, reader)
     if _is_ext(head):
-        return (
-            "this looks like an ext2, ext3 or ext4 disk image, which archivey does not "
-            f"read; {_SEVEN_ZIP}"
-        )
+        return _clause("an ext2, ext3 or ext4 disk image", _SEVEN_ZIP)
     return None
+
+
+def unread_format_by_tail(tail: bytes) -> str | None:
+    """:func:`unread_format` for a source whose last ``VHD_FOOTER_SIZE`` bytes are
+    ``tail``."""
+    return _clause(_VHD.what, _VHD.reader) if tail.startswith(_VHD.magic) else None
+
+
+def _clause(what: str, reader: str) -> str:
+    return f"this looks like {what}, which archivey does not read; {reader}"
 
 
 def _is_ext(head: bytes) -> bool:

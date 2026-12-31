@@ -88,6 +88,7 @@ from archivey_legacy_formats.lzh_decoder import (
     LzhStream,
     decompressor,
 )
+from archivey_legacy_formats.ratio_hint import RAISE_RATIO_HINT
 
 # ``typing.override`` (Python 3.12) where there is one. A format written outside
 # archivey carries the same lines, so the module imports no internal name for it.
@@ -983,7 +984,7 @@ class LhaReader(_Headers, IndexedReader[_Location]):
                 f"Decompression ratio {locator.size / locator.stored:.0f}:1 exceeds "
                 f"limit max_ratio={limits.max_ratio:.0f}:1 (from recorded sizes: "
                 f"{locator.size} bytes from {locator.stored} compressed, MacBinary "
-                "wrapper included)",
+                f"wrapper included){RAISE_RATIO_HINT}",
                 member_name=member.name,
             )
 
