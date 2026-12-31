@@ -5354,7 +5354,7 @@ def register_alternative(
     )
     return (
         f"{who} is not the default, because {owner or 'another plugin'} has that "
-        f"format: FormatPolicy(replace={{{container.value!r}: {provider!r}}}) reads "
+        f"format: FormatPolicy(replace={{{container!r}: {provider!r}}}) reads "
         "with it"
     )
 

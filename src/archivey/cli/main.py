@@ -1117,7 +1117,8 @@ def _reader_entry(name: str, package: str) -> FormatPolicy:
             break  # No well-formed name: the policy below says so.
         if compressed:
             return FormatPolicy(replace={StreamFormat(spelling): package})
-    return FormatPolicy(replace={name: package})
+    # Reads every spelling of an archive format's name, which a policy does not.
+    return FormatPolicy(replace={ArchiveFormat(name).container: package})
 
 
 def _known(policy: FormatPolicy) -> bool:

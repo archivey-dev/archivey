@@ -1632,20 +1632,22 @@ Use it when two packages read the same format and you want the one that isn't th
 read a format of archivey's own with a package:
 
 ```python
+DWARFS = ContainerFormat("dwarfs")
 config = ArchiveyConfig(
-    formats=FormatPolicy(replace={"dwarfs": "archivey-extra-formats-experimental"})
+    formats=FormatPolicy(replace={DWARFS: "archivey-extra-formats-experimental"})
 )
 ```
 
 On the command line it's `--reader dwarfs=archivey-extra-formats-experimental`.
 
-Any archive format can be a key, TAR included. For an archive format, the package has to read the
-format in one pass exactly when the default reader does: an indexed reader for TAR, or a one-pass
-reader for ZIP, is left out, and `list_providers()` says so. The file is still found by the default
-reader's signatures and probe. So if you also set `providers=`, list both the default package and
-the one you chose there, and if the chosen package reads a variant with another signature, pass
-`format=` as well. If the package isn't installed, or doesn't have the format, opening a file of
-that format raises `PackageNotInstalledError`, and never falls back to the default reader.
+The key is a `ContainerFormat`, not a plain string. Any archive format can be one, TAR included. For
+an archive format, the package has to read the format in one pass exactly when the default reader
+does: an indexed reader for TAR, or a one-pass reader for ZIP, is left out, and `list_providers()`
+says so. The file is still found by the default reader's signatures and probe. So if you also set
+`providers=`, list both the default package and the one you chose there, and if the chosen package
+reads a variant with another signature, pass `format=` as well. If the package isn't installed, or
+doesn't have the format, opening a file of that format raises `PackageNotInstalledError`, and never
+falls back to the default reader.
 
 For a type of compressed file, the key is a `StreamFormat`, and the package's codec decodes it:
 

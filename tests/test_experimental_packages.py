@@ -13,6 +13,7 @@ import zipfile
 import zlib
 from collections.abc import Iterator
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -128,7 +129,7 @@ def test_an_experimental_package_takes_no_format_from_another(site: Path) -> Non
     assert _provider(STABLE) == (ProviderStatus.LOADED, (ACE,), "")
     status, formats, problems = _provider(TRIAL)
     assert (status, formats) == (ProviderStatus.LOADED, ())
-    assert f"replace={{'ace': '{TRIAL}'}}" in problems
+    assert f"replace={{ContainerFormat('ace'): '{TRIAL}'}}" in problems
     # A package that could not be used would be pointed at when nothing reads a file.
     assert not {STABLE, TRIAL} & set(autoload.with_problems())
     assert [p.name for p in list_providers()] == sorted(
@@ -140,7 +141,7 @@ def test_an_experimental_package_alone_reads_its_format(site: Path) -> None:
     _package(site, TRIAL, EXPERIMENTAL)
     _load()
     assert _names(DATA) == [TRIAL]
-    assert _names(DATA, _config(replace={"ace": TRIAL})) == [TRIAL]
+    assert _names(DATA, _config(replace={ContainerFormat("ace"): TRIAL})) == [TRIAL]
 
 
 def test_an_experimental_package_leaves_a_signature_to_the_other(site: Path) -> None:
@@ -157,7 +158,7 @@ def test_the_package_that_is_no_default_may_be_a_stable_one(site: Path) -> None:
     _package(site, STABLE, ACE_MANIFEST)
     _load()
     assert _names(DATA) == ["archivey-aaa"]
-    assert _names(DATA, _config(replace={"ace": STABLE})) == [STABLE]
+    assert _names(DATA, _config(replace={ContainerFormat("ace"): STABLE})) == [STABLE]
 
 
 # -- the choice -----------------------------------------------------------------------
@@ -165,7 +166,7 @@ def test_the_package_that_is_no_default_may_be_a_stable_one(site: Path) -> None:
 
 def test_a_call_chooses_the_experimental_reader(site: Path) -> None:
     _both(site)
-    config = _config(replace={"ace": "Archivey_AAA.experimental"})
+    config = _config(replace={ContainerFormat("ace"): "Archivey_AAA.experimental"})
     assert _names(DATA, config) == [TRIAL]
     assert _names(DATA) == [STABLE]  # one call only
     assert format_availability("ace", config=config).support is FormatSupport.FULL
@@ -173,11 +174,14 @@ def test_a_call_chooses_the_experimental_reader(site: Path) -> None:
         assert reader.format == ACE
         assert [m.name for m in reader] == [TRIAL]
     # The package that reads it anyway may be named.
-    assert _names(DATA, _config(replace={"ace": STABLE})) == [STABLE]
+    assert _names(DATA, _config(replace={ContainerFormat("ace"): STABLE})) == [STABLE]
 
 
 def test_the_policy_with_a_package_is_a_value(site: Path) -> None:
-    one, other = (FormatPolicy(replace={k: TRIAL}) for k in ("ace", ACE.container))
+    one, other = (
+        FormatPolicy(replace={k: TRIAL})
+        for k in (ContainerFormat("ace"), ACE.container)
+    )
     assert one == other
     assert hash(one) == hash(other)
     assert dict(one.replace) == {ContainerFormat("ace"): TRIAL}
@@ -186,7 +190,7 @@ def test_the_policy_with_a_package_is_a_value(site: Path) -> None:
 def test_the_default_s_provider_has_to_be_allowed(site: Path) -> None:
     """Finding the file can run its code, and so can reading it with the chosen one."""
     _both(site)
-    chosen = {"ace": TRIAL}
+    chosen = {ContainerFormat("ace"): TRIAL}
     config = _config(replace=chosen, providers={"archivey", STABLE, TRIAL})
     assert _names(DATA, config) == [TRIAL]
     config = _config(replace=chosen, providers={"archivey", TRIAL})
@@ -199,20 +203,20 @@ def test_the_default_s_provider_has_to_be_allowed(site: Path) -> None:
 
 def test_a_package_that_cannot_read_the_format_says_why(site: Path) -> None:
     _both(site)
-    absent = _config(replace={"ace": "archivey-absent"})
+    absent = _config(replace={ContainerFormat("ace"): "archivey-absent"})
     with pytest.raises(PackageNotInstalledError, match="pip install archivey-absent"):
         open_archive(io.BytesIO(DATA), config=absent)
     answer = format_availability("ace", config=absent)
     assert answer.support is FormatSupport.NONE
     assert [m.name for m in answer.missing] == ["archivey-absent"]
     with pytest.raises(PackageNotInstalledError, match="has no format 'zip'"):
-        open_archive(_zip(), config=_config(replace={"zip": TRIAL}))
+        open_archive(_zip(), config=_config(replace={ContainerFormat.ZIP: TRIAL}))
     # Said at once for a pipe too, and not that the archive should be copied first.
     for opens in (open_archive, open_pipe):
         with pytest.raises(PackageNotInstalledError, match="archivey-absent"):
             opens(
                 NonSeekableBytesIO(_zip().getvalue()),
-                config=_config(replace={"zip": "archivey-absent"}),
+                config=_config(replace={ContainerFormat.ZIP: "archivey-absent"}),
             )
     # Nothing is wrong for a file of another format.
     assert _names(_zip().getvalue(), absent) == ["z"]
@@ -225,22 +229,25 @@ def test_a_library_the_chosen_reader_needs(site: Path) -> None:
     assert _names(DATA) == [STABLE]
     assert "no_such_module" in map(str, list_known_libraries())
     with pytest.raises(PackageNotInstalledError, match="no_such_module"):
-        open_archive(io.BytesIO(DATA), config=_config(replace={"ace": TRIAL}))
+        open_archive(
+            io.BytesIO(DATA), config=_config(replace={ContainerFormat("ace"): TRIAL})
+        )
 
 
 @pytest.mark.parametrize(
     ("replace", "match"),
     [
-        ({"ace": "no name!"}, "not a distribution name"),
-        ({"zip": TRIAL, "ZIP": TRIAL}, "twice"),
-        ({"directory": TRIAL}, "no format of a file"),
-        ({"iso": "archivey"}, "does not read"),
-        ({3: TRIAL}, "a key of replace="),
-        ({"ace": 3}, "with a handler class"),
-        ({"zip": 3}, "or the name of an installed package"),
+        ({ContainerFormat("ace"): "no name!"}, "not a distribution name"),
+        ({"zip": TRIAL}, "StreamFormat members as the keys"),
+        ({"gz": TRIAL}, "StreamFormat members as the keys"),
+        ({ContainerFormat.DIRECTORY: TRIAL}, "no format of a file"),
+        ({ContainerFormat("iso"): "archivey"}, "does not read"),
+        ({3: TRIAL}, "StreamFormat members as the keys"),
+        ({ContainerFormat("ace"): 3}, "with a handler class"),
+        ({ContainerFormat.ZIP: 3}, "or the name of an installed package"),
     ],
 )
-def test_what_replace_does_not_take(replace: dict[str, str], match: str) -> None:
+def test_what_replace_does_not_take(replace: Any, match: str) -> None:
     with pytest.raises(ArchiveyUsageError, match=match):
         FormatPolicy(replace=replace)
 
@@ -253,7 +260,7 @@ def test_a_name_no_container_has_is_refused_when_a_call_starts(
 ) -> None:
     _both(site)
     with pytest.raises(ArchiveyUsageError, match=match):
-        open_archive(_zip(), config=_config(replace={name: TRIAL}))
+        open_archive(_zip(), config=_config(replace={ContainerFormat(name): TRIAL}))
 
 
 # -- archivey's own formats ------------------------------------------------------------
@@ -281,8 +288,8 @@ def test_a_package_reads_archivey_s_own_format_when_named(site: Path) -> None:
     _load()
     data = _zip().getvalue()
     assert _names(data) == ["z"]
-    assert _names(data, _config(replace={"zip": TRIAL})) == [TRIAL]
-    assert _names(data, _config(replace={"zip": "archivey"})) == ["z"]
+    assert _names(data, _config(replace={ContainerFormat.ZIP: TRIAL})) == [TRIAL]
+    assert _names(data, _config(replace={ContainerFormat.ZIP: "archivey"})) == ["z"]
 
 
 TAR_READER = """
@@ -332,7 +339,7 @@ def test_a_package_reads_tar_when_named(site: Path, compressed: bool) -> None:
     _package(site, TRIAL, TAR_MANIFEST, TAR_READER)
     _load()
     data = gzip.compress(_tar()) if compressed else _tar()
-    config = _config(replace={"tar": TRIAL})
+    config = _config(replace={ContainerFormat.TAR: TRIAL})
     expected = {"one-by-the-package": b"one!!", "two-by-the-package": b"two!!"}
     assert _names(data) == ["one", "two"]
     with open_archive(io.BytesIO(data), config=config) as reader:
@@ -362,7 +369,7 @@ def test_a_package_reads_a_format_another_package_is_kept_for(site: Path) -> Non
     )
     _load()
     data = DATA
-    config = _config(replace={"iso": TRIAL})
+    config = _config(replace={ContainerFormat("iso"): TRIAL})
     with open_archive(io.BytesIO(data), config=config, format="iso") as reader:
         assert [m.name for m in reader] == [TRIAL]
     assert detect_format(io.BytesIO(_zip().getvalue())).format == ArchiveFormat.ZIP
@@ -378,7 +385,9 @@ def test_a_chosen_handler_that_is_not_what_its_manifest_says(site: Path) -> None
     )
     _load()
     with pytest.raises((PackageNotInstalledError, PluginError), match="password"):
-        open_archive(io.BytesIO(DATA), config=_config(replace={"ace": TRIAL}))
+        open_archive(
+            io.BytesIO(DATA), config=_config(replace={ContainerFormat("ace"): TRIAL})
+        )
 
 
 # -- packages loaded one by one, and the command line -----------------------------------
@@ -392,7 +401,7 @@ def test_packages_loaded_by_name_keep_their_order(
     monkeypatch.setenv(autoload.SWITCH, "0")
     monkeypatch.setattr(autoload._state, "listed", False)
     _load()
-    config = _config(replace={"ace": TRIAL})
+    config = _config(replace={ContainerFormat("ace"): TRIAL})
     load_provider(STABLE)
     with pytest.raises(PackageNotInstalledError, match="load_provider"):
         open_archive(io.BytesIO(DATA), config=config)

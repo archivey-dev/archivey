@@ -275,15 +275,13 @@ def _coerce_replacements(values: object) -> _Replacements:
         # imports the config, which builds a default policy as it loads.
         from archivey.internal.format_adapter import check_replacement
 
-        param = "a key of replace="
-        for key, plugin in values.items():
-            half: _FormatEntry = (
-                key
-                if isinstance(key, StreamFormat)
-                else coerce_name(key, ContainerFormat, call=_CALL, param=param)
-            )
-            if half in found:
-                raise _UsageValueError(f"{_CALL} got {half!r} twice in replace=.")
+        for half, plugin in values.items():
+            # Typed names only, as in ``only=`` and ``exclude=``.
+            if not isinstance(half, (ContainerFormat, StreamFormat)):
+                raise _UsageTypeError(
+                    f"{_CALL} takes ContainerFormat and StreamFormat members as the "
+                    f"keys of replace=, got {half!r} ({type(half).__name__})."
+                )
             if isinstance(plugin, str):
                 plugin = provider_name(plugin, call=_CALL, param="replace=")
             check_replacement(half, plugin)
@@ -430,14 +428,14 @@ class FormatPolicy:
 
     Experimental, with ``archivey.formats``: any release may change it.
 
-    A value is the name of an installed package, or a handler class. A key is a
-    ``ContainerFormat`` or its name as a string, or a ``StreamFormat`` for a compressed
-    file type.
+    A key is a ``ContainerFormat``, or a ``StreamFormat`` for a compressed file type,
+    not a plain string. A value is the name of an installed package, or a handler class.
 
     **A package** is named as in :attr:`providers`, and reads any container its manifest
     has, archivey's own (TAR included) or another package's::
 
-        FormatPolicy(replace={"dwarfs": "archivey-extra-formats-experimental"})
+        DWARFS = ContainerFormat("dwarfs")
+        FormatPolicy(replace={DWARFS: "archivey-extra-formats-experimental"})
 
     ``"archivey"`` is archivey's own reader. The package that reads the format anyway
     may be named, and changes nothing. A package that is not installed, or that does not
@@ -535,7 +533,6 @@ class FormatPolicy:
         ]
         | Mapping[ContainerFormat, type[IndexedFormatHandler] | str]
         | Mapping[StreamFormat, str]
-        | Mapping[str, type[IndexedFormatHandler] | str]
         | None = None,
         exclude_libraries: Iterable[OptionalLibrary | str] = (),
         only_libraries: Iterable[OptionalLibrary | str] | None = None,
