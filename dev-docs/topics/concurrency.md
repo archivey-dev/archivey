@@ -128,7 +128,8 @@ never wrong bytes:
   lock has no owner, and the answer of a function reaches the caller's frame after the
   point where a signal is checked. The stream or reader then refuses later calls as made
   from inside the first, a close of that stream waits for a call that is over, and the
-  archive is released when the reader is collected. Open the archive again to go on.
+  archive, with an `unrar` that still runs for it, is released when the reader is
+  collected. Open the archive again to go on.
 - **What a format's opener made before the interrupt.** The opener still owns it, and
   nothing else knows it. It is released when the reader closes.
 - **A second interrupt inside the handler of the first.** Every handler is code that an
