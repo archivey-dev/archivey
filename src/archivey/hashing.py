@@ -223,14 +223,8 @@ def _read_target(
     if member.type is not MemberType.FILE:
         return
     # The data of a member that Windows flagged as a link was a file's content, and the
-    # pass gave no stream for it.
-    if reader._streaming:
-        data[member.member_id] = ReadError(
-            "The member is flagged as a link but its data is a file's content, which a "
-            "streaming pass cannot go back for",
-            member_name=member.name,
-        )
-        return
+    # pass gave no stream for it. Only ZIP and 7z have such members, and their sources
+    # can seek in a streaming pass too (a ZIP from a pipe gives a stream instead).
     stream = reader._lazy_member_stream(member)
     try:
         data[member.member_id] = _read_data(reader, member, stream)
@@ -312,13 +306,9 @@ def _current_entries(
         elif member.type is MemberType.HARDLINK:
             entry = _hardlink_entry(reader, member, entries)
         elif entry is None:
-            assert found is not None
+            assert isinstance(found, _Data)
             executable = member.mode is not None and member.mode & 0o100
-            entry = (
-                found
-                if isinstance(found, ArchiveyError)
-                else _Entry(_EXECUTABLE if executable else _FILE, found.blob)
-            )
+            entry = _Entry(_EXECUTABLE if executable else _FILE, found.blob)
         entries[member.member_id] = entry
         if member.is_current:
             if isinstance(entry, ArchiveyError):

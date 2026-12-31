@@ -23,7 +23,6 @@ from archivey.exceptions import (
     ArchiveyUsageError,
     CorruptionError,
     LinkTargetNotFoundError,
-    ReadError,
     ResourceLimitError,
     UnsupportedFeatureError,
 )
@@ -32,7 +31,7 @@ from archivey.internal.windows_reparse import IO_REPARSE_TAG_SYMLINK
 from archivey.types import ArchiveMember
 from tests.conftest import run_7z
 from tests.test_sevenzip_surrogate_names import _surrogate_7z
-from tests.test_windows_reparse import _reparse_buffer
+from tests.test_windows_reparse import _reparse_buffer, _sevenzip_with_members
 
 requires_git = pytest.mark.skipif(shutil.which("git") is None, reason="needs git")
 
@@ -441,21 +440,32 @@ def test_a_zip_symlink_is_the_same_however_it_is_read(
         if expected is None:
             with pytest.raises(LinkTargetNotFoundError, match="Link target is unknown"):
                 git_tree_hash(reader)
-        elif way == "stream" and not read_link_targets and isinstance(expected, bytes):
-            with pytest.raises(ReadError, match="cannot go back for"):
-                git_tree_hash(reader)
         else:
             assert git_tree_hash(reader) == _hash(_tar(("link", expected), ("f", b"x")))
 
 
-def test_a_replaced_copy_whose_content_is_out_of_reach_does_not_count() -> None:
-    out = io.BytesIO(_link_zip(b"some content", windows=True))
-    with zipfile.ZipFile(out, "a") as zf, pytest.warns(UserWarning, match="Duplicate"):
-        zf.writestr("link", b"new")
-    out.seek(0)
-    config = ArchiveyConfig(read_link_targets=False)
-    with archivey.open_archive(out, streaming=True, config=config) as reader:
-        assert git_tree_hash(reader) == _hash(_tar(("link", b"new"), ("f", b"x")))
+@pytest.mark.parametrize("read_link_targets", [True, False])
+@pytest.mark.parametrize("streaming", [False, True])
+def test_a_solid_7z_member_flagged_as_a_link_is_what_its_data_is(
+    tmp_path: Path, streaming: bool, read_link_targets: bool
+) -> None:
+    archive = tmp_path / "odd.7z"
+    content = b"some content" * 5000
+    _sevenzip_with_members(
+        archive,
+        [
+            ("a", 0x20, b"before"),
+            ("file", 0x420, content),
+            ("link", 0x420, _REPARSE),
+            ("z", 0x20, b"after"),
+        ],
+    )
+    config = ArchiveyConfig(read_link_targets=read_link_targets)
+    expected = _tar(
+        ("a", b"before"), ("file", content), ("link", "@base"), ("z", b"after")
+    )
+    with archivey.open_archive(archive, streaming=streaming, config=config) as reader:
+        assert git_tree_hash(reader) == _hash(expected)
 
 
 def test_link_data_kept_from_a_pipe_counts_as_metadata() -> None:
