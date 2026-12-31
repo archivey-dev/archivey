@@ -824,15 +824,23 @@ def test_too_old_is_refused_with_its_version(
 def test_hung_probe_costs_one_timeout(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
-    marker = tmp_path / "probes"
-    _stand_in(tmp_path, f'echo x >> "{marker}"\nexec sleep 60\n')
+    _stand_in(tmp_path, "exec sleep 60\n")
     # The stand-in comes first; the rest of PATH is kept so it can find ``sleep``.
     monkeypatch.setenv("PATH", f"{tmp_path}{os.pathsep}{os.environ['PATH']}")
     monkeypatch.setattr(cli, "PROBE_TIMEOUT_SECONDS", 0.2)
+    # Counted here: on a slow machine the script is stopped before its first line runs.
+    probed: list[str] = []
+    real_probe = cli.CliToolFinder._probe
+
+    def counting_probe(self: cli.CliToolFinder, path: str) -> cli.Banner:
+        probed.append(path)
+        return real_probe(self, path)
+
+    monkeypatch.setattr(cli.CliToolFinder, "_probe", counting_probe)
     for _ in range(3):
         with pytest.raises(PackageNotInstalledError, match="0.2 seconds"):
             unar.find_unar(purpose="for a test")
-    assert marker.read_text().count("x") == 1
+    assert len(probed) == 1
 
 
 @_posix_only
