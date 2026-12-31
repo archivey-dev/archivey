@@ -224,7 +224,7 @@ def test_a_link_to_its_own_folder_that_a_member_replaces_leads_nowhere_after(
 def test_a_name_that_folds_to_an_earlier_one_is_left_to_settle() -> None:
     # A case-insensitive disk keeps both as one entry, so only the disk can answer.
     spellings = Spellings("out/", "out")
-    folder = KnownFolder("out", (1, 1), spellings.names_in("out/"), 4)
+    folder = KnownFolder("out", (1, 1), spellings.names_in("out/"), 3)
     assert spellings.settled_in(folder, "File")
     assert spellings.settled_in(folder, "File")
     assert not spellings.settled_in(folder, "file")
