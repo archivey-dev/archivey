@@ -1547,9 +1547,9 @@ def test_an_interrupt_on_any_line_under_a_pass_member_never_gives_a_wrong_answer
     each of these faults was left. Here every line of archivey that runs under two reads
     of a member (every third where a round is slow) is interrupted in turn. The next
     read then returns the bytes at ``tell()``, or raises ``ArchiveyUsageError``: no
-    other bytes, no verdict on sound data, and no other error type. A read that went on
-    is followed by the rest of the walk, which yields the last member or refuses the
-    same way."""
+    other bytes, no verdict on sound data, and no other error type. ``tell()`` is how
+    many bytes the reads gave the caller. A read that went on is followed by the rest
+    of the walk, which yields the last member or refuses the same way."""
     raw = _PASS_ARCHIVES[kind]()
     # A round that starts threads, or opens a 7z, takes several times as long.
     step = _ANYWHERE_STEP * (3 if threads > 1 or kind == "7z" else 1)
@@ -1564,10 +1564,11 @@ def test_an_interrupt_on_any_line_under_a_pass_member_never_gives_a_wrong_answer
             stream = next(s for member, s in walk if member.name == "b.bin")
             assert stream is not None
             interrupted = False
+            got = 0
             with _interrupt_anywhere(line) as (ran, where):
                 try:
-                    stream.read(9_000)
-                    stream.read(20)
+                    got += len(stream.read(9_000))
+                    got += len(stream.read(20))
                 except _Interrupt:
                     interrupted = True
             if ran[0] < line:
@@ -1577,6 +1578,8 @@ def test_an_interrupt_on_any_line_under_a_pass_member_never_gives_a_wrong_answer
             ahead += "decode_ahead.py" in where[0]
             try:
                 at = stream.tell()
+                if at != got:
+                    wrong.append(f"{where[0]}: tell()={at}, but {got} came out")
                 rest = stream.read()
             except ArchiveyUsageError:
                 refused += 1
@@ -1602,6 +1605,83 @@ def test_an_interrupt_on_any_line_under_a_pass_member_never_gives_a_wrong_answer
     # Lines above the walk's own read lose nothing, and must not start to refuse.
     assert read_on * step > 100, (read_on, refused)
     assert refused * step > 20, (read_on, refused)
+
+
+def _fill(stream: BinaryIO, n: int) -> bytes:
+    buffer = bytearray(n)
+    return bytes(buffer[: stream.readinto(buffer)])  # type: ignore[attr-defined]
+
+
+_TAKES: dict[str, Callable[[Any], bytes]] = {
+    "read": lambda stream: stream.read(3_000),
+    "readline": lambda stream: stream.readline(),
+    "readinto": lambda stream: _fill(stream, 3_000),
+}
+
+
+@_in_its_own_thread
+@pytest.mark.parametrize("then", ["read", "relative seek", "seek back"])
+@pytest.mark.parametrize("take", _TAKES)
+@pytest.mark.parametrize("member", [True, False], ids=["member", "open_stream"])
+def test_an_interrupted_read_of_a_seekable_stream_costs_no_bytes(
+    member: bool, take: str, then: str
+) -> None:
+    """Whatever line of archivey the interrupt lands on, ``tell()`` is how many bytes
+    came out, a relative seek counts from there, and every byte after can be read. The
+    few refusals are an interrupt in a call claim or in a digest's update."""
+    lines = (random.Random(n).randbytes(40).hex() for n in range(200))
+    data = "\n".join(lines).encode()
+    if member:
+        packed = io.BytesIO()
+        with zipfile.ZipFile(packed, "w", zipfile.ZIP_DEFLATED) as z:
+            z.writestr("m", data)
+        raw = packed.getvalue()
+    else:
+        raw = gzip.compress(data)
+    wrong: list[str] = []
+    rounds = refused = 0
+    for line in range(1, 100_000, 2 * _ANYWHERE_STEP):
+        with contextlib.ExitStack() as opened:
+            if member:
+                reader = opened.enter_context(
+                    open_archive(
+                        io.BytesIO(raw), seekable_members=True, config=_NO_ACCELERATOR
+                    )
+                )
+                stream = opened.enter_context(reader.open("m"))
+            else:
+                stream = opened.enter_context(
+                    open_stream(io.BytesIO(raw), seekable=True, config=_NO_ACCELERATOR)
+                )
+            out = stream.read(100)
+            with (
+                _interrupt_anywhere(line) as (ran, where),
+                contextlib.suppress(_Interrupt),
+            ):
+                out += _TAKES[take](stream)
+                out += _TAKES[take](stream)
+            if ran[0] < line:
+                break
+            rounds += 1
+            at = len(out)
+            try:
+                if stream.tell() != at:
+                    wrong.append(
+                        f"{where[0]}: tell()={stream.tell()}, but {at} came out"
+                    )
+                if then == "relative seek":
+                    assert stream.seek(5, io.SEEK_CUR) == at + 5, where[0]
+                    at += 5
+                elif then == "seek back":
+                    assert stream.seek(50) == 50
+                    at = 50
+                if stream.read() != data[at:]:
+                    wrong.append(f"{where[0]}: other bytes than those at {at}")
+            except ArchiveyUsageError:
+                refused += 1
+    assert not wrong, wrong
+    assert rounds > 30
+    assert refused < rounds / 10, (refused, rounds)
 
 
 @_in_its_own_thread

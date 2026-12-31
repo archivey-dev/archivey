@@ -194,7 +194,8 @@ or a skip of such a walk, in the walk or in any layer under it, makes every late
 of that walk raise `ArchiveyUsageError`. The walk does not ask the stream below where it
 stands: a layer that lost bytes between its read and its count answers with a position
 that looks right. An interrupt above the walk's read (in the member's own stream, in a
-check over it) loses nothing, and the next read goes on. The same holds for the ratio
+check over it) does not make the walk refuse: the member's own stream answers for the
+bytes that were on their way (below). The same holds for the ratio
 check over a member whose stream cannot say where it stands (a member of a pass over a
 pipe), when the interrupt landed on a line of the check itself. An interrupt raised
 inside that member stream's own read gave the check no bytes, so the stream below
@@ -211,6 +212,14 @@ they were counted or handed back, is the exception: that stream may stand past t
 count. The verifier then asks where it stands, and refuses as above if it moved or
 cannot say. While a seek's read-through or a conclusion's restore is owed, the stream
 below is known to be elsewhere and the retry seeks it first, so nothing is asked.
+
+**The member's own stream has the last word.** `ArchiveStreamImpl` counts the bytes its
+calls returned, and after an interrupt stopped a read, `tell()` and a relative seek go
+by that count. The layers below may have counted bytes that never came out. So the next
+read asks them where they stand, and when that is not the caller's position it seeks
+them back to it, on a handle of a pass too, if the stream below can seek. When it
+cannot, the read raises `ArchiveyUsageError`. A read with no interrupt before it pays
+for one test of a flag.
 
 The verifier's own checks hold through an interrupt too. A flag that says a check
 ran stands only once that check's verdict was returned, or raised and kept: an
