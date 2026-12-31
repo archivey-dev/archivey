@@ -990,7 +990,10 @@ def _copy_if_it_must_seek(
                 return resolved
             # Raises when the package that reads the format is missing.
             get_registry().reader_for_format(
-                found, replacement=replacement, excluded=config.formats._libraries_off
+                found,
+                replacement=replacement,
+                excluded=config.formats._libraries_off,
+                chosen_codec=config.formats._codec_for(found.stream),
             )
     copied = copy_to_temporary_file(
         slot.current,
@@ -1566,6 +1569,7 @@ def _backend_for_source(
         resolved_format,
         replacement=replacement,
         excluded=config.formats._libraries_off,
+        chosen_codec=config.formats._codec_for(resolved_format.stream),
     )
 
     # The capability half above emits these too, so either refusal half reports them.
@@ -2000,6 +2004,7 @@ def _open_stream_from_source(
             streaming=False,
             seekable=seekable and source_is_seekable,
         ),
+        chosen_codec=effective_config.formats._codec_for(stream_format),
         report_trailing_data=True,
     )
     # A path goes to the codec as a path: it opens its own handles and can use

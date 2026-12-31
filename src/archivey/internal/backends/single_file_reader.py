@@ -261,7 +261,8 @@ class SingleFileReader(BaseArchiveReader):
         # More than one only for a file cut into byte slices (``x.gz.part01`` …),
         # joined before this reader sees it.
         self._volume_count = source.volume_count
-        self._stream_codec = stream_codec_for_format(format.stream)
+        chosen = config.formats._codec_for(format.stream)
+        self._stream_codec = chosen or stream_codec_for_format(format.stream)
         self._codec = self._stream_codec.codec
         self._seekable = source.seekable()
 
@@ -281,6 +282,7 @@ class SingleFileReader(BaseArchiveReader):
                 seekable=seek_declared and self._seekable,
                 usage=self._usage,
             ),
+            chosen_codec=chosen,
             report_trailing_data=True,
             source_origin=source.payload_origin,
         )
@@ -302,6 +304,7 @@ class SingleFileReader(BaseArchiveReader):
                     usage=self._usage,
                 )
             ),
+            chosen_codec=chosen,
             source_origin=source.payload_origin,
         )
 
@@ -346,7 +349,9 @@ class SingleFileReader(BaseArchiveReader):
         state = self._salvage_mode
         if not state.enabled:
             return None
-        codec = segment_codec(self._codec)
+        # The search decodes with archivey's own codec, not one the caller chose.
+        chosen = self._codec_config.chosen_codec is not None
+        codec = None if chosen else segment_codec(self._codec)
         forward_only = self._streaming or not self._seekable
         if codec is None or forward_only:
             state.enabled = False

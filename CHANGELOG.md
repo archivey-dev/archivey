@@ -18,8 +18,9 @@ line. How to write the entry: see
 - Two installed packages can read the same format. A package whose manifest says
   `experimental = true` never becomes the default over another one, and a call chooses
   it with `FormatPolicy(replace={"dwarfs": "package-name"})` or
-  `--reader dwarfs=package-name`. A package can also read archivey's own archive formats
-  this way. The plugin interface version is 1.3.
+  `--reader dwarfs=package-name`. A package can also read archivey's own formats this
+  way. For a compressed file type, the key in Python is a `StreamFormat`:
+  `replace={StreamFormat.GZIP: "package-name"}`. The plugin interface version is 1.3.
 
 ## [0.8.0] - 2026-12-31
 

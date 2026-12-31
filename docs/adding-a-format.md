@@ -1639,13 +1639,26 @@ config = ArchiveyConfig(
 
 On the command line it's `--reader dwarfs=archivey-extra-formats-experimental`.
 
-Any archive format can be a key, TAR included, but not a type of compressed file such as `gz`. The
-package has to read the format in one pass exactly when the default reader does: an indexed reader
-for TAR, or a one-pass reader for ZIP, is left out, and `list_providers()` says so. The file is
-still found by the default reader's signatures and probe. So if you also set `providers=`, list the
-default package there, and if the chosen package reads a variant with another signature, pass
-`format=` as well. If the package isn't installed, or doesn't have the format, opening a file of
-that format raises `PackageNotInstalledError`, and never falls back to the default reader.
+Any archive format can be a key, TAR included. For an archive format, the package has to read the
+format in one pass exactly when the default reader does: an indexed reader for TAR, or a one-pass
+reader for ZIP, is left out, and `list_providers()` says so. The file is still found by the default
+reader's signatures and probe. So if you also set `providers=`, list the default package there, and
+if the chosen package reads a variant with another signature, pass `format=` as well. If the package
+isn't installed, or doesn't have the format, opening a file of that format raises
+`PackageNotInstalledError`, and never falls back to the default reader.
+
+For a type of compressed file, the key is a `StreamFormat`, and the package's codec decodes it:
+
+```python
+config = ArchiveyConfig(
+    formats=FormatPolicy(replace={StreamFormat.GZIP: "archivey-extra-formats-experimental"})
+)
+```
+
+On the command line that's `--reader gz=archivey-extra-formats-experimental`. The codec then decodes
+the compression around the whole file, so a `.gz` file and the gzip of a `.tar.gz`. A compressed
+member of an archive, such as a bzip2 member of a ZIP, is decoded as usual. In salvage mode, only
+archivey's own codecs look for more data after damage, so a file read by a chosen codec ends there.
 
 `list_providers()` and `archivey --version -v` say which packages have a format they aren't the
 default for.

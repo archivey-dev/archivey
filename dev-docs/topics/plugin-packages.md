@@ -113,7 +113,13 @@ names the library.
 A `[[format]]` whose name another reader has is kept beside it
 (`BackendRegistry.add_alternative`) without its signatures, extensions, probe and
 refinements, and has to be read in one pass exactly when the other is.
-`list_providers()` says how to choose it. A `[[codec]]` with a taken name is refused.
+`list_providers()` says how to choose it. A `[[codec]]` for a compressed file type that
+another codec decodes is kept the same way (`add_alternative_codec`). A call that names
+it decodes with it only the compression around the whole file
+(`StreamConfig.chosen_codec`), as `only=` and `exclude=` judge a `StreamFormat`: a
+member's compression is part of its archive's format. The salvage search for later
+segments decodes with archivey's own codecs, so it is off then. A `[[method]]` with a
+taken name is refused.
 
 A format may refine only an earlier one of the same manifest (`refines`). A check that
 raises counts as "no", with a warning in the log, and the file stays the wider format.

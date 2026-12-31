@@ -34,6 +34,7 @@ from archivey.types import (
 if TYPE_CHECKING:
     from archivey.formats import IndexedFormatHandler
     from archivey.internal.base_reader import ReadBackend
+    from archivey.internal.streams.codecs.base import StreamCodec
 
 __all__ = ["FormatPolicy"]
 
@@ -184,7 +185,7 @@ _PolicyProviders = frozenset
 
 
 def _check_named_plugins(
-    replace: Mapping[ContainerFormat, type[IndexedFormatHandler] | str],
+    replace: Mapping[ContainerFormat | StreamFormat, type[IndexedFormatHandler] | str],
     only: frozenset[_FormatEntry] | None,
     excluded: LibrariesOff,
 ) -> None:
@@ -230,23 +231,23 @@ def _check_named_plugins(
             )
 
 
-class _Replacements(Mapping[ContainerFormat, "type[IndexedFormatHandler] | str"]):
+class _Replacements(Mapping[_FormatEntry, "type[IndexedFormatHandler] | str"]):
     """A read-only, hashable mapping, so a policy and the config holding it stay
     hashable as every other config field is."""
 
     __slots__ = ("_items",)
 
     def __init__(
-        self, items: Mapping[ContainerFormat, type[IndexedFormatHandler] | str]
+        self, items: Mapping[_FormatEntry, type[IndexedFormatHandler] | str]
     ) -> None:
         self._items = dict(items)
 
     @override
-    def __getitem__(self, key: ContainerFormat) -> type[IndexedFormatHandler] | str:
+    def __getitem__(self, key: _FormatEntry) -> type[IndexedFormatHandler] | str:
         return self._items[key]
 
     @override
-    def __iter__(self) -> Iterator[ContainerFormat]:
+    def __iter__(self) -> Iterator[_FormatEntry]:
         return iter(self._items)
 
     @override
@@ -268,7 +269,7 @@ def _coerce_replacements(values: object) -> _Replacements:
             f"{_CALL} takes a mapping of ContainerFormat to an IndexedFormatHandler "
             f"subclass or a package name for replace=, got {values!r}."
         )
-    found: dict[ContainerFormat, type[IndexedFormatHandler] | str] = {}
+    found: dict[_FormatEntry, type[IndexedFormatHandler] | str] = {}
     if values:
         # Imported here, and only when there is something to check: the plugin adapter
         # imports the config, which builds a default policy as it loads.
@@ -276,13 +277,17 @@ def _coerce_replacements(values: object) -> _Replacements:
 
         param = "a key of replace="
         for key, plugin in values.items():
-            container = coerce_name(key, ContainerFormat, call=_CALL, param=param)
-            if container in found:
-                raise _UsageValueError(f"{_CALL} got {container!r} twice in replace=.")
+            half: _FormatEntry = (
+                key
+                if isinstance(key, StreamFormat)
+                else coerce_name(key, ContainerFormat, call=_CALL, param=param)
+            )
+            if half in found:
+                raise _UsageValueError(f"{_CALL} got {half!r} twice in replace=.")
             if isinstance(plugin, str):
                 plugin = provider_name(plugin, call=_CALL, param="replace=")
-            check_replacement(container, plugin)
-            found[container] = plugin
+            check_replacement(half, plugin)
+            found[half] = plugin
     return _Replacements(found)
 
 
@@ -418,13 +423,14 @@ class FormatPolicy:
     ``exclude`` do not do that: the code that identifies a format they refuse still
     runs. A ``replace=`` reader was named by the caller, so it runs whatever this says."""
 
-    replace: Mapping[ContainerFormat, type[IndexedFormatHandler] | str]
-    """Containers read by another reader than the usual one.
+    replace: Mapping[ContainerFormat | StreamFormat, type[IndexedFormatHandler] | str]
+    """Formats read by another reader than the usual one.
 
     Experimental, with ``archivey.formats``: any release may change it.
 
     A value is the name of an installed package, or a handler class. A key is a
-    ``ContainerFormat`` or its name as a string.
+    ``ContainerFormat`` or its name as a string, or a ``StreamFormat`` for a compressed
+    file type.
 
     **A package** is named as in :attr:`providers`, and reads any container its manifest
     has, archivey's own (TAR included) or another package's::
@@ -434,7 +440,12 @@ class FormatPolicy:
     ``"archivey"`` is archivey's own reader. The package that reads the format anyway
     may be named, and changes nothing. A package that is not installed, or that does not
     have the format, raises :class:`~archivey.PackageNotInstalledError` when a file of
-    the format is opened. A compressed file type, such as ``"gz"``, cannot be a key.
+    the format is opened.
+
+    A ``StreamFormat`` key takes a package only, whose codec decodes the compression
+    around the whole file: with ``{S.GZIP: package}`` a ``.gz`` file and the gzip of a
+    ``.tar.gz``. A compressed member of an archive is decoded as without it. In salvage
+    mode, damage ends such a file's data: only archivey's own codecs look for more.
 
     **A handler class** replaces a built-in reader. A key is then
     ``ContainerFormat.ZIP``, ``SEVEN_Z``, ``RAR``, ``ISO``, ``SQUASHFS``, ``CAB``,
@@ -516,7 +527,11 @@ class FormatPolicy:
         only: Iterable[ContainerFormat | StreamFormat] | None = None,
         exclude: Iterable[ContainerFormat | StreamFormat | CompressionAlgorithm] = (),
         providers: Iterable[str] | None = None,
-        replace: Mapping[ContainerFormat, type[IndexedFormatHandler] | str]
+        replace: Mapping[
+            ContainerFormat | StreamFormat, type[IndexedFormatHandler] | str
+        ]
+        | Mapping[ContainerFormat, type[IndexedFormatHandler] | str]
+        | Mapping[StreamFormat, str]
         | Mapping[str, type[IndexedFormatHandler] | str]
         | None = None,
         exclude_libraries: Iterable[OptionalLibrary | str] = (),
@@ -645,6 +660,7 @@ class FormatPolicy:
         plugin = self.replace.get(fmt.container)
         if plugin is None:
             return None
+        assert isinstance(fmt.container, ContainerFormat)
         # Imported here: both import the config, which builds a policy as it loads.
         if isinstance(plugin, str):
             from archivey.internal.registry import get_registry
@@ -653,6 +669,19 @@ class FormatPolicy:
         from archivey.internal.format_adapter import replacement_backend
 
         return replacement_backend(plugin) if plugin.format == fmt else None
+
+    def _codec_for(self, stream: StreamFormat) -> StreamCodec | None:
+        """What :attr:`replace` names to decode the compression ``stream`` around a
+        whole file, or ``None`` for the registered codec."""
+        package = self.replace.get(stream)
+        if package is None:
+            return None
+        assert isinstance(package, str)
+        # Imported here: the registry imports the config, which builds a policy as it
+        # loads.
+        from archivey.internal.registry import get_registry
+
+        return get_registry().alternative_codec(stream, package)
 
     def _check_names(self, call: str) -> None:
         """Refuse a name nothing goes by, when a call starts: a container, a stream, a

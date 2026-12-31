@@ -4930,6 +4930,7 @@ class BaseArchiveReader(ArchiveReader):
                 seekable=MemberStreams.SEEKABLE in member_streams,
                 usage=self._usage,
             ),
+            chosen_codec=self._config.formats._codec_for(self._format.stream),
             report_trailing_data=True,
             # Random access reads members after the listing has decoded past
             # them, so each read seeks back. Restart points let it resume near
