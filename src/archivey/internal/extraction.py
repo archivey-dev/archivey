@@ -704,10 +704,11 @@ class _RunState:
     created_dirs: set[Path] = field(default_factory=set)
     # Result index -> where its entry physically is, for each result whose ``path`` runs
     # through a symlink the caller had in the destination (``l/x`` through ``l -> d`` is
-    # ``d/x``). When a member replaces that link, the result is moved to this place when
-    # the pass has ended (``_repath_results_through_replaced_links``).
+    # ``d/x``). When a member replaces what the path ran through, the result is moved to
+    # this place when the pass has ended (``_repath_results_through_replaced_links``).
     aliased: dict[int, Path] = field(default_factory=dict)
-    replaced_callers_links: list[Path] = field(default_factory=list)
+    # Whether a symlink or a folder was replaced or removed (``_note_link_change``).
+    ways_changed: bool = False
     # A path that leads through the very link its member replaced -> where the member
     # is (``_past_replaced_link``).
     past_links: dict[Path, Path] = field(default_factory=dict)
@@ -1300,7 +1301,7 @@ class ExtractionCoordinator:
             # the ones of a completed run do.
             self._apply_directory_metadata()
 
-        if self._state.replaced_callers_links:
+        if self._state.aliased and self._state.ways_changed:
             self._repath_results_through_replaced_links()
         if unmatched_pending is not None:
             unmatched_pending.report_unmatched(
@@ -4098,6 +4099,7 @@ class ExtractionCoordinator:
 
     def _note_link_change(self, path: Path) -> None:
         """Report a symlink or directory at ``path`` replaced or removed this member."""
+        self._state.ways_changed = True
         self._state.paths.resolutions_changed()
         self._state.links.note_change(path)
 
@@ -4240,8 +4242,8 @@ class ExtractionCoordinator:
 
     def _repath_results_through_replaced_links(self) -> None:
         """Move each result whose ``path`` no longer leads to its entry, because a
-        member replaced a symlink of the caller's that it ran through
-        (``replaced_callers_links``), to where the entry is.
+        member replaced a symlink of the caller's that it ran through, or a folder
+        on that symlink's way, to where the entry is.
 
         The link was followed, so ``link/x`` was written into the directory it named,
         and it is still there. Once the link is replaced, ``link/x`` names nothing, or
@@ -4250,14 +4252,20 @@ class ExtractionCoordinator:
         finds the entry by the path its result has.
 
         The test is where the path leads now, not how it is spelled: with ``m -> l``
-        and ``l -> d``, replacing ``l`` strands ``m/x``, which does not name ``l``."""
+        and ``l -> d``, replacing ``l`` strands ``m/x``, which does not name ``l``, and
+        with ``a -> d/..`` replacing the folder ``d`` strands ``a/x``.
+        ``physical_path`` takes ``d/..`` for ``d``'s parent even then, so the path is
+        looked at too."""
         state = self._state
         for index, physical in state.aliased.items():
             result = state.results.recorded[index]
             if (
                 result.path is not None
                 and _wrote_at_path(result)
-                and self._state.paths.physical_path(result.path) != physical
+                and (
+                    self._state.paths.physical_path(result.path) != physical
+                    or not os.path.lexists(long_path(result.path))
+                )
             ):
                 requested = result.requested_path
                 self._state.results.replace(
@@ -4545,13 +4553,6 @@ class ExtractionCoordinator:
         self._current.old_entry_is_link = stat.S_ISLNK(existing)
         if moves_links:
             self._note_link_change(dest_path)
-        if (
-            self._state.aliased
-            and stat.S_ISLNK(existing)
-            and not self._state.paths.is_run_link_entry(dest_path, st)
-        ):
-            # A symlink of the caller's, which members were written through.
-            self._state.replaced_callers_links.append(dest_path)
         kept = atomic or (swaps and not parked)
         if not kept:
             with self._readonly_cleared(dest_path):

@@ -138,6 +138,24 @@ def test_members_of_a_directory_put_there_do_not_follow_it(tmp_path: Path) -> No
     assert (dest / "a" / "a" / "x").read_bytes() == b"x"
 
 
+def test_a_result_moves_when_a_folder_on_its_links_way_is_replaced(
+    tmp_path: Path,
+) -> None:
+    """``a -> d/..`` is still there after ``d`` replaced the folder ``d``, but leads
+    nowhere, so ``a/x`` is found at ``x`` only."""
+    dest = tmp_path / "out"
+    (dest / "d").mkdir(parents=True)
+    _link(dest / "a", "d/..")
+    first, second = _extract([("a/x", b"one"), ("d", b"two")], dest)
+    assert first.status is second.status is _EXTRACTED
+    assert second.path == dest / "d"
+    assert first.requested_path == dest / "a" / "x"
+    if os.name != "nt":  # Windows drops ``d/..`` by its text, and ``a/x`` still leads.
+        assert first.path == dest / "x"
+    assert first.path is not None
+    assert first.path.read_bytes() == b"one"
+
+
 def test_a_link_the_path_does_not_lead_through_keeps_the_path(tmp_path: Path) -> None:
     dest = tmp_path / "out"
     (dest / "real").mkdir(parents=True)
@@ -159,7 +177,9 @@ def test_a_file_reported_extracted_is_there(tmp_path: Path, block: int) -> None:
         for name in ["a", "b", "x", "a/b", "b/a"]:
             with suppress(OSError):
                 if rng.random() < 0.5:
-                    target = rng.choice([".", ".", "a", "b", "..", "a/b"])
+                    target = rng.choice(
+                        [".", ".", "a", "b", "..", "a/b", "a/..", "x/.."]
+                    )
                     (dest / name).symlink_to(target, target_is_directory=True)
                 elif rng.random() < 0.4:
                     (dest / name).mkdir()
