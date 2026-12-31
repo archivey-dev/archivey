@@ -287,7 +287,7 @@ def _cut_nul(field: bytes) -> bytes:
 
 
 # C ``isspace`` in the C locale, which is what GNU tar skips and stops at.
-_BLANKS = rb" \t\n\v\f\r"
+_BLANKS = b" \t\n\v\f\r"
 # An octal header field after its optional leading NUL: blanks, digits, then a NUL, a
 # blank or the end of the field. The bytes after that terminator are not read.
 _OCTAL_FIELD = re.compile(
@@ -337,6 +337,16 @@ def parse_number(field: bytes) -> int:
     return int(digits, 8) if digits else 0
 
 
+def records_no_time(block: bytes) -> bool:
+    """Whether the ``mtime`` field of ``block``, which :func:`parse_number` reads as 0,
+    is 0 only because no digit was read. Then there is no time, not the epoch, whatever
+    follows the byte that ended the number."""
+    field = block[_MTIME_FIELD]
+    if field[0] == 0x80:
+        return False
+    return not field[1 if field[0] == 0 else 0 :].lstrip(_BLANKS)[:1].isdigit()
+
+
 # Adler-32's low 16 bits are 1 plus the byte sum modulo 65521. A piece of 256 bytes
 # sums to at most 255 * 256 = 65280, below the modulus, so each piece's value is the
 # exact sum. It saves about 1 µs per header over ``sum()`` on CPython 3.11 and 3.12;
@@ -376,8 +386,7 @@ _FIELDS = (
     ("size", 124, 136),
     ("mtime", 136, 148),
 )
-# The ``mtime`` field. Its bytes are checked again when it reads as 0: with no octal
-# digit in it, only NULs and blanks, ``HeaderBlock.mtime`` is ``None``.
+# Read again by :func:`records_no_time` when it reads as 0.
 _MTIME_FIELD = slice(*_FIELDS[-1][1:])
 _NO_DIGIT = b"\x00" + _BLANKS
 # The five numeric fields in _FIELDS order, as raw bytes, in one C call. A test checks
@@ -449,7 +458,7 @@ def parse_header_block(
         mode, uid, gid, size, mtime = map(cached_number, split_numbers(block))
     except BadNumber:
         return RejectedBlock(offset, f"the {_field_named(block)} field is not a number")
-    if not mtime and not block[_MTIME_FIELD].strip(_NO_DIGIT):
+    if not mtime and records_no_time(block):
         mtime = None
     if size < 0:
         return RejectedBlock(offset, f"negative size {size}")

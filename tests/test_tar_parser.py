@@ -1939,12 +1939,20 @@ def test_each_bad_numeric_field_is_named(field: str, start: int, end: int) -> No
         (b"\x00" + b" " * 10 + b"\x00", None),
         (b"00000000000\x00", 0),
         (b"          0\x00", 0),
+        (b"\t" * 12, None),
+        # The number ends at the NUL or blank: what follows is not read.
+        (b" \x00t" + bytes(9), None),
+        (b" \x00\t" + bytes(9), None),
+        (b"\x00 \x00" + b"7" * 9, None),
+        (b"0\x00t" + bytes(9), 0),
+        (b"\x00\t0" + bytes(9), 0),
+        (b"\x80" + bytes(11), 0),
     ],
 )
 def test_a_mtime_field_with_no_digit_is_none(
     field: bytes, expected: int | None
 ) -> None:
-    """A field of NULs and blanks only means "no time"; an octal zero is the epoch."""
+    """A field no digit is read from means "no time"; an octal zero is the epoch."""
     parsed = parse_header_block(_block(patch=_field(136, 148, field)), 0)
     assert isinstance(parsed, HeaderBlock)
     assert parsed.mtime == expected
@@ -2122,6 +2130,12 @@ _AMBIGUOUS = {
     # tar-minefield F12: 0 to GNU tar, 512 to a reader that skips the blank.
     "digits after the blank that ends the size": (
         _block(patch=_field(124, 136, b"0000000 1000")),
+        "f",
+        ("field_tail", "size"),
+    ),
+    # A letter that also spells a C escape ("t", "n", "v", "f", "r") is a tail too.
+    "a letter after the NUL that ends the size": (
+        _block(patch=_field(124, 136, b"0000000\x00t\x00\x00\x00")),
         "f",
         ("field_tail", "size"),
     ),
