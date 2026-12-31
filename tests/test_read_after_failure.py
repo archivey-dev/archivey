@@ -1996,7 +1996,8 @@ def test_an_interrupt_at_the_end_of_a_source_seek_leaves_the_position() -> None:
                 out += stream.read()
             if ran[0] < line:
                 break
-            if not where or "internal/source.py" not in where[0]:
+            # Windows separates with a backslash.
+            if not where or "internal/source.py" not in where[0].replace("\\", "/"):
                 continue
             seen += 1
             assert out + stream.read() == data, where[0]
