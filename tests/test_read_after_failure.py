@@ -35,7 +35,9 @@ from archivey import (
     ArchiveReader,
     ArchiveyConfig,
     ArchiveyUsageError,
+    ForwardArchiveReader,
     open_archive,
+    open_pipe,
     open_stream,
 )
 from archivey.exceptions import (
@@ -413,7 +415,7 @@ def _one_content(kind: str, source: Any) -> Iterator[Any]:
         with open_stream(source) as stream:
             yield stream
         return
-    with open_archive(source, pipe=True) as reader:
+    with open_pipe(source) as reader:
         for _member, stream in reader.stream_members():
             yield stream
             return  # the rest of the pipe is not asked for
@@ -863,13 +865,18 @@ def _held_stream(
         yield stream
 
 
+def _open_pass(
+    raw: bytes, *, pipe: bool, config: ArchiveyConfig = _NO_ACCELERATOR
+) -> ForwardArchiveReader:
+    if pipe:
+        return open_pipe(cast("BinaryIO", _LayerPipe(raw)), config=config)
+    return open_archive(io.BytesIO(raw), streaming=True, config=config)
+
+
 @contextmanager
 def _member_of_pass(raw: bytes, *, pipe: bool) -> Iterator[BinaryIO]:
     """The stream of ``b.bin`` in a ``stream_members()`` pass over ``raw``."""
-    source: Any = _LayerPipe(raw) if pipe else io.BytesIO(raw)
-    with open_archive(
-        source, streaming=True, pipe=pipe, config=_NO_ACCELERATOR
-    ) as reader:
+    with _open_pass(raw, pipe=pipe) as reader:
         for member, stream in reader.stream_members():
             if member.name == "b.bin":
                 assert stream is not None
@@ -1557,10 +1564,7 @@ def test_an_interrupt_on_any_line_under_a_pass_member_never_gives_a_wrong_answer
     wrong: list[str] = []
     read_on = refused = ahead = 0
     for line in range(1, 100_000, step):
-        source: Any = _LayerPipe(raw) if pipe else io.BytesIO(raw)
-        with open_archive(
-            source, streaming=True, pipe=pipe, config=_pass_config(threads)
-        ) as reader:
+        with _open_pass(raw, pipe=pipe, config=_pass_config(threads)) as reader:
             walk = reader.stream_members()
             stream = next(s for member, s in walk if member.name == "b.bin")
             assert stream is not None
@@ -1621,6 +1625,7 @@ def _verify(stream: Any) -> bytes:
 _TAKES: dict[str, Callable[[Any], bytes]] = {
     "read": lambda stream: stream.read(3_000),
     "readline": lambda stream: stream.readline(),
+    "readlines": lambda stream: b"".join(stream.readlines(200)),
     "readinto": lambda stream: _fill(stream, 3_000),
     "verify": _verify,
 }
@@ -1800,12 +1805,7 @@ def test_an_interrupted_read_of_a_zip_from_a_pipe_is_no_damage(
     wrong: list[str] = []
     rounds = right = 0
     for line in range(1, 100_000, _ANYWHERE_STEP):
-        with open_archive(
-            cast("BinaryIO", _LayerPipe(raw)),
-            streaming=True,
-            pipe=True,
-            config=_NO_ACCELERATOR,
-        ) as reader:
+        with _open_pass(raw, pipe=True) as reader:
             walk = reader.stream_members()
             _, stream = next(walk)
             assert stream is not None
@@ -1833,6 +1833,102 @@ def test_an_interrupted_read_of_a_zip_from_a_pipe_is_no_damage(
                 wrong.append(f"{where[0]}: {type(e).__name__}: {e}")
     assert not wrong, wrong
     assert rounds > right > 0
+
+
+@_in_its_own_thread
+@pytest.mark.parametrize("tell_first", [False, True])
+@pytest.mark.parametrize("take", ["read", "readinto", "readline", "readlines"])
+@pytest.mark.parametrize("kind", ["zip", "tar"])
+def test_an_interrupted_whole_read_of_a_small_member_is_done_again(
+    kind: str, take: str, tell_first: bool
+) -> None:
+    """A pass reads a small member in one step. An interrupt that kept those bytes from
+    the caller leaves them to the next read, or that read refuses: never an end of the
+    data, and never other bytes."""
+    data = b"one\ntwo\nthree\n"
+    packed = io.BytesIO()
+    if kind == "zip":
+        with zipfile.ZipFile(packed, "w", zipfile.ZIP_DEFLATED) as z:
+            z.writestr("m", data)
+    else:
+        with tarfile.open(fileobj=packed, mode="w") as t:
+            info = tarfile.TarInfo("m")
+            info.size = len(data)
+            t.addfile(info, io.BytesIO(data))
+    wrong: list[str] = []
+    rounds = right = 0
+    for line in range(1, 100_000, _ANYWHERE_STEP):
+        # Not ``streaming=True``, which never reads in one step.
+        with open_archive(
+            io.BytesIO(packed.getvalue()), config=_NO_ACCELERATOR
+        ) as reader:
+            _, stream = next(walk := reader.stream_members())
+            assert stream is not None
+            out = b""
+            with (
+                _interrupt_anywhere(line) as (ran, where),
+                contextlib.suppress(_Interrupt),
+            ):
+                out = stream.read() if take == "read" else _TAKES[take](stream)
+            if ran[0] < line:
+                break
+            rounds += 1
+            try:
+                if tell_first and stream.tell() != len(out):
+                    wrong.append(f"{where[0]}: tell()={stream.tell()}")
+                rest = stream.read()
+                if stream.tell() != len(data):
+                    wrong.append(f"{where[0]}: tell()={stream.tell()} at the end")
+            except ArchiveyUsageError:
+                continue
+            finally:
+                walk.close()
+            if out + rest != data:
+                wrong.append(f"{where[0]}: {out!r}, then {rest!r}")
+            right += 1
+    assert not wrong, wrong
+    # ``readline`` makes it the ordinary stream, which refuses more often.
+    assert right > (0 if "line" in take else rounds / 2), (right, rounds)
+
+
+@_in_its_own_thread
+@pytest.mark.parametrize("take", ["read", "readline"])
+def test_an_interrupt_with_a_failed_check_waiting_leaves_the_position(
+    take: str,
+) -> None:
+    """``recover_partial_data="all"`` returns the bytes before a failed check and leaves
+    its error to the next read. An interrupt that kept those bytes from the caller
+    leaves ``tell()``, and a relative seek, where the call began."""
+    data = random.Random(3).randbytes(20_000).replace(b"\n", b"-")
+    raw = _broken_end(gzip.compress(data), -8)
+    config = ArchiveyConfig(use_rapidgzip="off", recover_partial_data="all")
+
+    def interrupted_at(line: int) -> tuple[int, str, bool]:
+        with (
+            open_archive(io.BytesIO(raw), seekable_members=True, config=config) as r,
+            r.open(r.members()[0]) as stream,
+        ):
+            assert stream.read(100) == data[:100]
+            with _interrupt_anywhere(line) as (ran, where):
+                try:
+                    _ = stream.read() if take == "read" else stream.readline()
+                except _Interrupt:
+                    pass
+                else:
+                    return ran[0], "", False
+            try:
+                assert stream.tell() == 100, where[0]
+            except ArchiveyUsageError:
+                return ran[0], where[0], False  # the interrupt kept the call claim
+            waiting = cast("Any", stream)._tell_after_verdict is not None
+            assert stream.seek(5, io.SEEK_CUR) == 105, where[0]
+            assert stream.read(50) == data[105:155], where[0]
+            return ran[0], where[0], waiting
+
+    # The check fails near the end of the call, so the lines before that are left out.
+    lines, _, _ = interrupted_at(sys.maxsize)
+    waiting = [interrupted_at(line)[2] for line in range(lines - 200, lines + 1)]
+    assert any(waiting)
 
 
 def test_an_interrupt_at_the_end_of_a_source_seek_leaves_the_position() -> None:
@@ -1955,15 +2051,16 @@ def test_a_callers_interrupt_from_its_callback_holds_under_a_pass_member(
             if calls == n:
                 raise stop
 
-        source: Any = _LayerPipe(raw) if pipe else io.BytesIO(raw)
+        how: Any = {
+            "config": _pass_config(threads),
+            "on_source_read": callback,
+            "source_read_step": 0,
+        }
         try:
-            reader = open_archive(
-                source,
-                streaming=True,
-                pipe=pipe,
-                config=_pass_config(threads),
-                on_source_read=callback,
-                source_read_step=0,
+            reader = (
+                open_pipe(cast("BinaryIO", _LayerPipe(raw)), **how)
+                if pipe
+                else open_archive(io.BytesIO(raw), streaming=True, **how)
             )
         except KeyboardInterrupt:
             continue

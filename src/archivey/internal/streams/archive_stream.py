@@ -1220,6 +1220,10 @@ class ArchiveStreamImpl(ArchiveStream):
         if lost_bytes_on_interrupt(e):
             self._unsettled = True
             self._delivered = before
+            if self._tell_after_verdict is not None:
+                # A verdict this call left for the next read, with bytes it was about
+                # to return.
+                self._tell_after_verdict = before
 
     def _settle(self) -> None:
         """Put the inner back at the caller's position after an interrupt, or raise
@@ -1403,6 +1407,17 @@ class ArchiveStreamImpl(ArchiveStream):
         before = self._delivered
         try:
             return self._counted("readline()", self._in_scope, self._readline, size)
+        except BaseException as e:
+            self._note_interrupt(e, before)
+            raise
+
+    @override
+    def readlines(self, hint: int | None = -1, /) -> list[bytes]:
+        # The base class's, which calls ``readline()`` for each line: an interrupt
+        # drops every line of the call, not only the one it stopped.
+        before = self._delivered
+        try:
+            return super().readlines(-1 if hint is None else hint)
         except BaseException as e:
             self._note_interrupt(e, before)
             raise

@@ -227,6 +227,13 @@ needs: a stream read from its start keeps its run, and `verified` at the end is 
 would be without the interrupt. A read with no interrupt before it pays for one test of
 a flag.
 
+The count goes back to where the caller's own call began, whatever the call did inside:
+`readlines()` drops the lines it had already taken, and a failed check that waits for the
+next read (`recover_partial_data="all"`) keeps its error but not the position after its
+bytes. A small member that a pass read in one step (`SmallMemberStream`) is read again.
+If that stream became the ordinary one in the same call, its bytes are gone and the next
+read refuses.
+
 The verifier's own checks hold through an interrupt too. A flag that says a check
 ran stands only once that check's verdict was returned, or raised and kept: an
 interrupt during the end-of-member check puts the flags back, and the next read runs
