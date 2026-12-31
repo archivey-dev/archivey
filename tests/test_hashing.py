@@ -506,6 +506,19 @@ def test_damage_in_a_symlink_target_is_reported_as_damage(way: str) -> None:
         git_tree_hash(reader)
 
 
+def test_a_backslash_in_a_windows_zip_separates_folders() -> None:
+    """``git archive`` marks its regular files as Windows ones too, so a literal
+    backslash in its ZIP cannot be told from a separator (docs/cli.md says so)."""
+    out = io.BytesIO()
+    with zipfile.ZipFile(out, "w") as zf:
+        info = zipfile.ZipInfo("x")
+        info.filename = "src\\a.txt"
+        info.create_system = 0
+        zf.writestr(info, b"x")
+    out.seek(0)
+    assert _hash(out) == _hash(_tar(("src/a.txt", b"x")))
+
+
 def test_strip_components_hides_no_file() -> None:
     inside = ("p/f", b"x")
     assert _hash(_tar(("p", None), inside), strip_components=1) == _hash(

@@ -201,6 +201,10 @@ match, the usual reasons are:
   (`export-subst`).
 - The archive was made on Windows, or by a tool that doesn't store which files are executable.
 - The project adds files to its releases, such as a generated `configure`.
+- The archive is a ZIP from `git archive`, and a file name has a backslash in it. Such a ZIP looks
+  like one made on Windows, where a backslash separates folders, so `back\slash` is read as
+  `back/slash`. The command prints "Member name normalized" for each such name. A TAR has no such
+  problem.
 
 A damaged archive, or one with something git can't hold, such as a device or a path with `..`, gives
 an error and no hash. Git's hash is SHA-1, for which two different files with the same hash can be

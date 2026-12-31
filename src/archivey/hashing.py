@@ -105,6 +105,12 @@ def git_tree_hash(
     several copies of a path, the current one counts (:attr:`ArchiveMember.is_current
     <archivey.ArchiveMember.is_current>`), as in extraction.
 
+    A backslash in a ZIP's file name separates folders if the ZIP says it was made on
+    Windows, and ``git archive`` writes most of its ZIP entries that way. So the hash
+    does not match for a repository with a backslash in a file name. The reader reports
+    each such name as ``MEMBER_NAME_NORMALIZED`` in
+    :attr:`~archivey.ForwardArchiveReader.diagnostics`.
+
     ``git archive`` applies the repository's ``export-ignore`` and ``export-subst``
     attributes, so its archive can differ from the commit it was made from.
 
