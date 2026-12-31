@@ -296,6 +296,11 @@ class _EntryData:
         self.decoded_size: int | None = None
         self._passed = 0
 
+    def stopped_by(self, exc: BaseException) -> None:
+        """Note that ``exc`` stopped a read of the data. After an interrupt neither the
+        data nor the walk reads on (:meth:`ForwardSource.stopped_by`)."""
+        self._source.stopped_by(exc)
+
     def open(self) -> BinaryIO:
         if self._start is None:
             raise ArchiveyUsageError("A ZIP member's data was opened twice in one pass")
@@ -309,6 +314,7 @@ class _EntryData:
 
     def read(self, n: int) -> bytes:
         """Up to ``n`` bytes, fewer only at the end of the data."""
+        self._source.check_count()
         while len(self._ahead) < n:
             piece = self._next(n - len(self._ahead))
             if not piece:
@@ -350,6 +356,7 @@ class _EntryData:
     def finish(self) -> LocalHeader:
         """Move past the rest of the data. Returns the member's header, with the CRC-32
         and sizes from its data descriptor when they come after the data."""
+        self._source.check_count()
         self._ahead.clear()
         self._start = None
         while self._next(_READ_CHUNK):
@@ -431,12 +438,16 @@ class _EntryStream(ReadOnlyIOStream):
     @override
     def read(self, n: int = -1, /) -> bytes:
         self._checkClosed()
-        if n is not None and n >= 0:
-            return self._data.read(n)
-        parts = []
-        while piece := self._data.read(_READ_CHUNK):
-            parts.append(piece)
-        return b"".join(parts)
+        try:
+            if n is not None and n >= 0:
+                return self._data.read(n)
+            parts = []
+            while piece := self._data.read(_READ_CHUNK):
+                parts.append(piece)
+            return b"".join(parts)
+        except BaseException as exc:
+            self._data.stopped_by(exc)
+            raise
 
 
 class _LateCheck(ReadOnlyIOStream):
@@ -462,16 +473,22 @@ class _LateCheck(ReadOnlyIOStream):
         if n is None:
             n = -1
         try:
-            data = self._decoded.read(n)
-        except Exception as exc:
-            self._data.failed = KeptError.of(exc)
+            try:
+                data = self._decoded.read(n)
+            except Exception as exc:
+                self._data.failed = KeptError.of(exc)
+                raise
+            self._crc = zlib.crc32(data, self._crc)
+            self.size += len(data)
+            if n < 0 or (n and not data):
+                self._data.unproven = False
+                self._check()
+            return data
+        except BaseException as exc:
+            # An interrupt between the decoder and the two counts here would make the
+            # check at the end report sound data as damaged.
+            self._data.stopped_by(exc)
             raise
-        self._crc = zlib.crc32(data, self._crc)
-        self.size += len(data)
-        if n < 0 or (n and not data):
-            self._data.unproven = False
-            self._check()
-        return data
 
     def _check(self) -> None:
         header = self._data.finish()
