@@ -2663,7 +2663,8 @@ _READ_FROM = "_archivey_read_from"
 
 def _note_translated(exc: Exception, translated: ArchiveyError | None) -> None:
     """Tell the data whose read raised ``exc`` what the plugin made of it. The note is
-    taken off, so an exception the caller keeps does not keep the data."""
+    taken off, so the caller finds no attribute of archivey's on the plugin's
+    exception, and no later translation of it sees the note again."""
     decoded = take_note(exc, _READ_FROM)
     if (
         isinstance(decoded, _Decoded)
