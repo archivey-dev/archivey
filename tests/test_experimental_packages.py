@@ -178,14 +178,17 @@ def test_the_policy_with_a_package_is_a_value(site: Path) -> None:
 
 
 def test_the_default_s_provider_has_to_be_allowed(site: Path) -> None:
-    """Finding the file can run its code. The chosen package was named by the caller."""
+    """Finding the file can run its code, and so can reading it with the chosen one."""
     _both(site)
     chosen = {"ace": TRIAL}
-    config = _config(replace=chosen, providers={"archivey", STABLE})
+    config = _config(replace=chosen, providers={"archivey", STABLE, TRIAL})
     assert _names(DATA, config) == [TRIAL]
     config = _config(replace=chosen, providers={"archivey", TRIAL})
     with pytest.raises(UnsupportedFeatureError, match=f"does not list '{STABLE}'"):
         open_archive(io.BytesIO(DATA), config=config, format="ace")
+    for allowed in ({"archivey"}, {"archivey", STABLE}):
+        with pytest.raises(ArchiveyUsageError, match=f"replace= names '{TRIAL}'"):
+            FormatPolicy(replace=chosen, providers=allowed)
 
 
 def test_a_package_that_cannot_read_the_format_says_why(site: Path) -> None:
@@ -198,6 +201,13 @@ def test_a_package_that_cannot_read_the_format_says_why(site: Path) -> None:
     assert [m.name for m in answer.missing] == ["archivey-absent"]
     with pytest.raises(PackageNotInstalledError, match="has no format 'zip'"):
         open_archive(_zip(), config=_config(replace={"zip": TRIAL}))
+    # Said at once for a pipe too, and not that the archive should be copied first.
+    for opens in (open_archive, open_pipe):
+        with pytest.raises(PackageNotInstalledError, match="archivey-absent"):
+            opens(
+                NonSeekableBytesIO(_zip().getvalue()),
+                config=_config(replace={"zip": "archivey-absent"}),
+            )
     # Nothing is wrong for a file of another format.
     assert _names(_zip().getvalue(), absent) == ["z"]
 

@@ -416,7 +416,9 @@ class FormatPolicy:
     ``ReaderContext.open_nested`` for its format. Opening one raises
     :class:`~archivey.UnsupportedFeatureError` that names this setting. ``only`` and
     ``exclude`` do not do that: the code that identifies a format they refuse still
-    runs. A ``replace=`` reader was named by the caller, so it runs whatever this says."""
+    runs. A handler class in ``replace=`` is the caller's own, so it runs whatever this
+    says; a policy whose ``replace=`` names a package that is not listed here is
+    refused."""
 
     replace: Mapping[ContainerFormat, type[IndexedFormatHandler] | str]
     """Containers read by another reader than the usual one.
@@ -574,6 +576,17 @@ class FormatPolicy:
                     f"{_CALL} got packages in both only_libraries= and "
                     f"exclude_libraries=: {names}."
                 )
+        barred = {
+            p
+            for p in replace_parsed.values()
+            if isinstance(p, str) and p not in (providers_parsed or {p})
+        }
+        if barred:
+            raise _UsageValueError(
+                f"{_CALL} replace= names {', '.join(map(repr, sorted(barred)))}, which "
+                "providers= does not list, so its code may not run. List it in "
+                "providers= too, or do not name it in replace=."
+            )
         libraries_off = PolicyLibraries(libraries, only_libs, providers_parsed)
         _check_named_plugins(replace_parsed, only_parsed, libraries_off)
         object.__setattr__(self, "replace", replace_parsed)

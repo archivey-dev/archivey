@@ -1380,9 +1380,10 @@ def _refuse_unopenable_format(
     """Refuse a format this open can never read, whatever the access mode.
 
     Covers, in order: a format ``config.formats`` turns off, what a replacement plugin
-    cannot read, a volume set for a format without volumes, a raw CD sector image, and
-    a recognised-only format. All of these come before the backend lookup, so
-    the caller is not told to install a package for an open that would fail anyway.
+    cannot read, a replacement package that is not there, a volume set for a format
+    without volumes, a raw CD sector image, and a recognised-only format. All of these
+    come before the lookup of the registered backend, so the caller is not told to
+    install its package for an open that would fail anyway.
     """
     resolved_format = decision.format
     archive_name = decision.resolved.archive_name
@@ -1409,6 +1410,14 @@ def _refuse_unopenable_format(
                 "bytes)",
                 resolved_format,
                 archive_name,
+            )
+        if replacement.READS_FOR is not None:
+            # A stand-in for a package that cannot read the format here. What it says
+            # about its source is not known, so this comes before any check of that.
+            get_registry().reader_for_format(
+                resolved_format,
+                replacement=replacement,
+                excluded=config.formats._libraries_off,
             )
 
     # ZIP is here for 7-Zip's ``-v`` byte slices, which rejoin into an ordinary ZIP,
