@@ -400,7 +400,11 @@ When no step matches, `FormatDetectionError` says so, and its `unavailable_tiers
 the steps that were skipped or cut short (§4), so a caller can tell whether a larger
 budget may help. A source with no bytes left at its current position gets a different
 message, saying it is empty or already at its end. The general message would tell the
-caller that some magic byte was wrong.
+caller that some magic byte was wrong. A file whose signature is one of a format that
+`docs/formats.md` lists as not read (WIM, ZPAQ, an ext4 image) gets that format's name
+and the tool that reads it (`internal/unread_formats.py`). The table is asked only after
+every step has failed, so it changes no answer, and a plugin that reads one of them
+wins. A fixed VHD is named by its last 512 bytes, read again there on a cheap seek only.
 
 ### 2.8 Special sources
 
