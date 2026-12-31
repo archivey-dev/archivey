@@ -327,6 +327,8 @@ class ArchiveWriter:
     _collector: DiagnosticCollector
     _scope: DiagnosticScope
     _writer: MemberWriter
+    #: The added readers whose archives the new one replaces.
+    _replaced: list[BaseArchiveReader]
 
     def __init__(self) -> None:
         raise _UsageTypeError("Call create_archive() to get an ArchiveWriter.")
@@ -352,6 +354,7 @@ class ArchiveWriter:
             on_diagnostic=on_diagnostic,
         )
         self._scope = self._collector.new_scope()
+        self._replaced = []
         self._writer = MemberWriter(
             backend,
             output,
@@ -763,26 +766,33 @@ class ArchiveWriter:
         cannot be read or that the format cannot hold always stops the call, so that
         its only copy stays. One that ``members`` or ``filter`` leaves out does not. A
         reader that salvages is refused there, because it can miss data. So is an
-        archive that seems cut short or holds data it does not list. After any
-        error of such a call the new archive cannot be finished.
+        archive that seems cut short or holds data it does not list. For a nested
+        archive, both hold for each archive around it too. After any error of such a
+        call the new archive cannot be finished.
         """
         call = "add_members()"
         if not isinstance(reader, ForwardArchiveReader):
             raise _UsageTypeError(
                 f"{call} takes an open archive, but got {describe_value(reader)}."
             )
-        if limits is not None:
-            check_extraction_limits(limits, call=call)
-        limits = limits or self._config.extraction_limits
-        go_on = _goes_on(on_problem, call)
         self._writer.check_open()
-        only_copy = self._replaces_source(reader)
+        replaced = self._replaced_readers(reader)
+        # Before anything else can fail, so that every error below ends the writer.
+        self._replaced += replaced
         try:
+            if limits is not None:
+                check_extraction_limits(limits, call=call)
             self._copy_members(
-                reader, members, call, filter, limits, go_on, only_copy=only_copy
+                reader,
+                members,
+                call,
+                filter,
+                limits or self._config.extraction_limits,
+                _goes_on(on_problem, call),
+                replaced=replaced,
             )
         except BaseException as exc:
-            if only_copy:
+            if replaced:
                 # Else a caller that catches this could still finish the archive, over
                 # members that it lacks.
                 self._writer.give_up(exc)
@@ -797,9 +807,9 @@ class ArchiveWriter:
         limits: ExtractionLimits,
         go_on: bool,
         *,
-        only_copy: bool,
+        replaced: list[BaseArchiveReader],
     ) -> None:
-        if only_copy and cast("BaseArchiveReader", reader)._salvage_mode.enabled:
+        if any(above._salvage_mode.enabled for above in replaced):
             raise _UsageValueError(
                 f"{call} cannot replace an archive that is being salvaged: what "
                 f"salvage does not find would be lost. Write the new archive under "
@@ -832,7 +842,7 @@ class ArchiveWriter:
             go_on,
             names_from_archive=True,
             limits=limits,
-            only_copy=only_copy,
+            only_copy=bool(replaced),
         )
         late: list[tuple[ArchiveMember, ArchiveMember]] = []
         with self._collector.inside(self._scope):
@@ -861,15 +871,7 @@ class ArchiveWriter:
                 transfer.put(
                     member, kept, functools.partial(_open_data, random, member, call)
                 )
-        if only_copy:
-            counts = reader.diagnostics.counts
-            unlisted = [code.value for code in _UNLISTED if counts.get(code)]
-            if unlisted:
-                raise UnsupportedFeatureError(
-                    f"The archive seems cut short or holds data that is not listed "
-                    f"({', '.join(unlisted)}). The new archive replaces it, so that "
-                    f"data would be lost. Write the new archive under another name."
-                )
+        self._check_nothing_unlisted()
 
     def _transfer(
         self,
@@ -893,18 +895,41 @@ class ArchiveWriter:
             only_copy=only_copy,
         )
 
-    def _replaces_source(self, reader: ForwardArchiveReader) -> bool:
-        """Whether the new archive replaces a file that ``reader`` reads: any volume of
-        a set, and the archive around a nested one."""
+    def _replaced_readers(
+        self, reader: ForwardArchiveReader
+    ) -> list[BaseArchiveReader]:
+        """The readers whose archives are lost when the new one replaces a file that
+        ``reader`` reads, any volume of a set included: ``reader`` and those around it,
+        up to the one that reads the file. Empty when it replaces none."""
+        readers: list[BaseArchiveReader] = []
+        lost = 0
         above = reader if isinstance(reader, BaseArchiveReader) else None
         while above is not None:
+            readers.append(above)
             source = above._source
             if source is not None and any(
                 map(self._writer.output.destination.replaces, source.files())
             ):
-                return True
+                lost = len(readers)
             above = above._nest_outer or above._nest_parent
-        return False
+        return readers[:lost]
+
+    def _check_nothing_unlisted(self) -> None:
+        """Refuse to replace an archive that a reader says can hold more than it
+        lists."""
+        found = {
+            code
+            for reader in self._replaced
+            # Not ``reader.diagnostics``, which a closed reader refuses.
+            for code in reader._diagnostics_collector.snapshot().counts
+        }
+        unlisted = [code.value for code in _UNLISTED if code in found]
+        if unlisted:
+            raise UnsupportedFeatureError(
+                f"The archive seems cut short or holds data that is not listed "
+                f"({', '.join(unlisted)}). The new archive replaces it, so that "
+                f"data would be lost. Write the new archive under another name."
+            )
 
     def _is_own_output(
         self, reader: ForwardArchiveReader, member: ArchiveMember
@@ -936,7 +961,17 @@ class ArchiveWriter:
         """Finish the archive. The file appears at its path only now.
 
         Raises :class:`~archivey.ArchiveyUsageError` when a member failed part-way: the
-        archive was given up then. A second call does nothing."""
+        archive was given up then. Raises :class:`~archivey.UnsupportedFeatureError`
+        when an archive that this one replaces turns out to hold data it does not list,
+        as in :meth:`add_members`. A second call does nothing."""
+        if self._writer.is_open:
+            try:
+                # Again: a reader around the one that was added can still have been in
+                # its own pass then.
+                self._check_nothing_unlisted()
+            except UnsupportedFeatureError as exc:
+                self._writer.give_up(exc)
+                raise
         self._writer.close()
 
     def abort(self) -> None:

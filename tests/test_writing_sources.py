@@ -1357,7 +1357,9 @@ def test_a_file_that_fsspec_decompresses_is_not_replaced(tmp_path: Path) -> None
     assert path.read_bytes() == before
 
 
-@pytest.mark.parametrize("problem", ["member", "listing", "salvage", "filter"])
+@pytest.mark.parametrize(
+    "problem", ["member", "listing", "salvage", "filter", "on_problem", "limits"]
+)
 @pytest.mark.parametrize("ending", ["close", "with"])
 def test_catching_the_error_does_not_finish_an_archive_over_its_source(
     ending: str, problem: str, tmp_path: Path
@@ -1377,12 +1379,17 @@ def test_catching_the_error_does_not_finish_an_archive_over_its_source(
     config = archivey.ArchiveyConfig(
         salvage=SalvageLimits() if problem == "salvage" else None
     )
+    options: dict[str, Any] = {
+        "filter": {"filter": broken},
+        "on_problem": {"on_problem": "bad"},
+        "limits": {"limits": "bad"},
+    }.get(problem, {})
     with archivey.open_archive(path, config=config) as reader:
         archive = create_archive(path, "zip", overwrite="replace")
         with pytest.raises(
             (archivey.ArchiveyError, ArchiveyUsageError, ZeroDivisionError)
         ):
-            archive.add_members(reader, filter=broken if problem == "filter" else None)
+            archive.add_members(reader, **options)
         with pytest.raises(ArchiveyUsageError, match="cannot be completed"):
             if ending == "with":
                 with archive:
@@ -1412,6 +1419,94 @@ def test_an_archive_that_may_hold_more_is_not_replaced(
     ):
         archive.add_members(reader, on_problem="continue")
     assert path.read_bytes() == before
+
+
+def _tar_of(files: dict[str, bytes]) -> bytes:
+    out = io.BytesIO()
+    with tarfile.open(fileobj=out, mode="w") as tar:
+        for name, data in files.items():
+            member = tarfile.TarInfo(name)
+            member.size = len(data)
+            tar.addfile(member, io.BytesIO(data))
+    return out.getvalue()
+
+
+@pytest.mark.parametrize("problem", ["joined", "salvage"])
+@pytest.mark.parametrize("around", ["the file", "the middle"])
+def test_an_archive_around_a_nested_one_that_may_hold_more_is_not_replaced(
+    around: str, problem: str, tmp_path: Path
+) -> None:
+    """Three archives in each other. Only the innermost is converted, over the file."""
+    path = tmp_path / "x.tar"
+    lost = _tar_of({"lost": b"lost"}) if problem == "joined" else b""
+    middle = _tar_of({"inner": _tar_of({"a": b"a"})})
+    before = _tar_of({"middle": middle + (lost if around == "the middle" else b"")})
+    before += lost if around == "the file" else b""
+    path.write_bytes(before)
+    plain = archivey.ArchiveyConfig()
+    salvage = (
+        archivey.ArchiveyConfig(salvage=SalvageLimits())
+        if problem == "salvage"
+        else plain
+    )
+    error = ArchiveyUsageError if problem == "salvage" else UnsupportedFeatureError
+    with (
+        archivey.open_archive(
+            path, config=salvage if around == "the file" else plain
+        ) as outer,
+        outer.open_nested(
+            "middle", config=salvage if around == "the middle" else plain
+        ) as middle_reader,
+        middle_reader.open_nested("inner", config=plain) as reader,
+        pytest.raises(error, match="would be lost"),
+        create_archive(path, "zip", overwrite="replace") as archive,
+    ):
+        archive.add_members(reader)
+    assert path.read_bytes() == before
+
+
+@pytest.mark.parametrize("ending", ["close", "with"])
+def test_an_archive_around_a_nested_one_that_reports_later_is_not_replaced(
+    ending: str, tmp_path: Path
+) -> None:
+    """The outer pass gets to the data after the end only once ``add_members()`` is
+    over."""
+    path = tmp_path / "x.tar"
+    before = _tar_of({"inner": _tar_of({"a": b"a"})}) + _tar_of({"lost": b"lost"})
+    path.write_bytes(before)
+    archive = create_archive(path, "zip", overwrite="replace")
+    with archivey.open_archive(path, streaming=True) as outer:
+        for _, stream in outer.stream_members():
+            assert stream is not None
+            with archivey.open_pipe(stream, parent=outer) as reader:
+                archive.add_members(reader)
+    with pytest.raises(UnsupportedFeatureError, match="would be lost"):
+        if ending == "with":
+            with archive:
+                pass
+        else:
+            archive.close()
+    with pytest.raises(ArchiveyUsageError, match="cannot be completed"):
+        archive.close()
+    assert path.read_bytes() == before
+    assert os.listdir(tmp_path) == ["x.tar"]
+
+
+@pytest.mark.skipif(os.name == "nt", reason="an open file cannot be replaced")
+def test_a_parent_that_reads_another_file_does_not_count(tmp_path: Path) -> None:
+    """``parent=`` only shares limits here: the parent's archive is not replaced."""
+    other = tmp_path / "other.tar"
+    other.write_bytes(_tar_of({"b": b"b"}) + _tar_of({"c": b"c"}))
+    path = tmp_path / "x.tar"
+    path.write_bytes(_tar_of({"a": b"a"}))
+    with archivey.open_archive(other) as parent:
+        assert len(parent.members()) == 1
+        with (
+            archivey.open_archive(path, parent=parent) as reader,
+            create_archive(path, "zip", overwrite="replace") as archive,
+        ):
+            archive.add_members(reader)
+    assert _read(path.read_bytes()) == {"a": (MemberType.FILE, b"a")}
 
 
 @pytest.mark.parametrize("fmt", FORMATS)
