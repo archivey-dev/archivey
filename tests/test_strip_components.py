@@ -202,6 +202,30 @@ def test_nothing_left_at_all_fails_and_makes_no_folder(
     assert _names(tmp_path) == ["p.tar.gz"]
 
 
+@pytest.mark.parametrize("dry_run", [[], ["--dry-run"]], ids=["real", "dry-run"])
+def test_nothing_left_at_all_still_ends_the_json_with_a_summary(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    dry_run: list[str],
+) -> None:
+    monkeypatch.chdir(tmp_path)
+    _zip(tmp_path / "p.zip", "file.txt")
+    argv = ["x", "p.zip", "--strip-components", "1", "--json", "-d", "out", *dry_run]
+    assert main(argv) == EXIT_FAIL
+    (record,) = [json.loads(line) for line in capsys.readouterr().out.splitlines()]
+    summary = record["summary"]
+    assert (summary["ok"], summary["dest"]) == (False, "out")
+    counts = ("extracted", "renamed", "skipped", "blocked", "failed")
+    assert [summary[key] for key in counts] == [0] * 5
+
+
+def test_a_count_far_past_the_depth_ends_at_once() -> None:
+    """The work is bounded by the path, not by the count: this one would never end."""
+    member = ArchiveMember(name="folder/file.txt", type=MemberType.FILE)
+    assert strip_components(10**18)(member) is None
+
+
 def test_a_dry_run_shows_the_new_places(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,

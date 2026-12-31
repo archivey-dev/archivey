@@ -428,6 +428,8 @@ def strip_components(n: int) -> MemberFilter:
         rest = member.name
         for _ in range(n):
             rest = rest.lstrip("/").partition("/")[2]
+            if not rest:
+                return None  # not once more for each folder of a large ``n``
         rest = rest.lstrip("/")
         return member.replace(name=rest) if rest else None
 

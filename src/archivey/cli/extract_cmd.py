@@ -360,6 +360,10 @@ def run_extract(
                         "extract",
                         file=err,
                     )
+                    if json_lines:
+                        print_summary(
+                            ok=False, dest=target, counts=ExtractCounts(0, 0, 0, 0, 0)
+                        )
                     return EXIT_FAIL
                 if stripped.left_out:
                     _report_left_out(stripped.left_out, strip, err=err)
