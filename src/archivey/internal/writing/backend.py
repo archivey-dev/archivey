@@ -55,6 +55,8 @@ class WriteBackend:
     member_method: CompressionAlgorithm | None = None
     #: Whether a hard link can point at an earlier member.
     hard_links = False
+    #: Whether an entry for the archive's root, a TAR's ``./``, can be stored.
+    root_entry = True
 
     def __init__(self, out: Sink, *, naive_as_utc: bool = False) -> None:
         self._out = out

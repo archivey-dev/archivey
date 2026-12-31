@@ -216,6 +216,7 @@ from archivey.internal.backends.zip.passwords import (
     _STRONG_ENCRYPTION_MSG,
     _UNCONFIRMED_PASSWORD_FAILURE,
     _ZIP_REJECTING_METHODS,
+    HeaderEncryption,
     _CandidateFailures,
     _is_candidate_integrity_failure,
     _is_encrypted_entry,
@@ -644,6 +645,17 @@ class _UnknownSize(NamedTuple):
                 f"Decompressed content ended after {length} bytes, which the stored "
                 f"size of {self.stored} modulo 2**32 and the compressed size rule out."
             )
+
+
+def size_may_wrap(entry: CentralEntry, *, zip64: bool) -> bool:
+    """Whether ``entry`` may hold the low 32 bits of a size past 4 GiB: one that macOS
+    Archive Utility writes, with a method it uses. ``zip64``: the archive has a ZIP64
+    end record, which that writer never writes."""
+    return (
+        entry.method in _ARCHIVE_UTILITY_METHODS
+        and not zip64
+        and written_by_archive_utility(entry)
+    )
 
 
 def _wrapped_size(entry: CentralEntry) -> tuple[int | None, _UnknownSize | None]:
@@ -1977,9 +1989,9 @@ class ZipReader(BaseArchiveReader):
                 raise
             return None
         header = local.header
-        local_strong = _uses_strong_encryption(header.flags, header.extra)
-        strong = _uses_strong_encryption(entry.flags, entry.extra)
-        if local_strong and strong:
+        local_encryption = HeaderEncryption.of(header)
+        encryption = HeaderEncryption.of(entry)
+        if local_encryption.strong and encryption.strong:
             return None
         differs: list[str] = []
         if header.name and header.name != entry.name:
@@ -2009,19 +2021,7 @@ class ZipReader(BaseArchiveReader):
                 or (header.file_size - entry.file_size) % OFFSET_WRAP
             ):
                 differs.append("sizes")
-        # What a read refuses as two encryptions (``_with_local_method``).
-        if local_strong != strong or encryption_differences(
-            header.flags,
-            header.method,
-            parse_winzip_aes_extra(header.extra)
-            if header.method == _WINZIP_AES_METHOD
-            else None,
-            entry.flags,
-            entry.method,
-            parse_winzip_aes_extra(entry.extra)
-            if entry.method == _WINZIP_AES_METHOD
-            else None,
-        ):
+        if local_encryption.differs_from(encryption):
             differs.append("encryption")
         if not differs:
             return None
@@ -3084,11 +3084,7 @@ class ZipReader(BaseArchiveReader):
         size: int | None = entry.file_size
         size_unknown: _UnknownSize | None = None
         size_wrapped = False
-        if (
-            entry.method in _ARCHIVE_UTILITY_METHODS
-            and not self._end.zip64
-            and written_by_archive_utility(entry)
-        ):
+        if size_may_wrap(entry, zip64=self._end.zip64):
             size, size_unknown = _wrapped_size(entry)
             if size_unknown is not None and not hashes:
                 # An unknown size is filled in only once a read's CRC-32 matches;

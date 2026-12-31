@@ -60,12 +60,12 @@ today, and no gate enforces them. Other documents call them the VISION bands.
 
 - **Reading and decompressing** large members (ZIP, TAR, gzip): at most **1.3×** the
   time of the standard library, and up to about **2×** where a safety or correctness
-  feature explains it, such as extraction with its path and symlink checks. ZIP and TAR
-  `read_all` measure above 2× here, but the corpus compresses about 250:1, so that gap
-  is cost per member rather than decompression, and the target's own case is barely
-  exercised. The nightly also reports ZIP extraction above 2× on its runner. The
-  measurement host below gives no reliable ratio for extraction, because the `zipfile`
-  time swings too much there.
+  feature explains it, such as extraction with its path and symlink checks. On the
+  0.8.0 release runner ZIP `read_all` measures 1.4×, TAR `read_all` 2.4× and ZIP
+  extraction 2.7×. Most files of that corpus are small, and what compresses in it
+  does so far more than real data, so the gap is mostly cost per member and the target's
+  own case is barely exercised. The measurement host below gives no reliable ratio for
+  extraction, because the `zipfile` time swings too much there.
 - **Opening and listing:** at most **2 to 3×** `zipfile` and `tarfile`, and about equal
   (1.25×) to `py7zr` and `rarfile`. TAR meets this. ZIP is well past 3×, and 7z and RAR
   are slower than their peers. The cost is per member: building `ArchiveMember` on ZIP
@@ -80,16 +80,63 @@ headers. So the gate on every pull request counts bytes decompressed and seeks, 
 fails an implementation that decodes a solid block twice, even when a small test corpus
 would hide it in the timings.
 
-## Release figures for 0.7.0, 0.6.2, 0.6.1, 0.6.0, 0.5.1, 0.5.0, 0.4.1, 0.4.0, 0.3.0 and 0.2.1
+## Release figures for 0.8.0, 0.7.0, 0.6.2, 0.6.1, 0.6.0, 0.5.1, 0.5.0, 0.4.1, 0.4.0, 0.3.0 and 0.2.1
 
-The figures quoted in the CHANGELOG entries for 0.7.0, 0.6.2, 0.6.1, 0.6.0, 0.5.1, 0.5.0,
-0.4.1, 0.4.0, 0.3.0 and 0.2.1. Each comes from a `benchmark-compare.yml` dispatch on a GitHub
-`ubuntu-24.04` runner (4 vCPUs, Python 3.11): the harness's
+The figures quoted in the CHANGELOG entries for 0.8.0, 0.7.0, 0.6.2, 0.6.1, 0.6.0,
+0.5.1, 0.5.0, 0.4.1, 0.4.0, 0.3.0 and 0.2.1. Each comes from a `benchmark-compare.yml`
+dispatch on a GitHub `ubuntu-24.04` runner (4 vCPUs, Python 3.11): the harness's
 `--mode full --scale realistic --warmup` for each tree, alternating three rounds per
 side. A cell is the fastest of the three rounds, for archivey and for its peer
 separately; ratio is archivey ÷ peer. The rows forcing an accelerator on are left out,
 because the default does not use one at this corpus size. The rows are the same cases as
 in [0.2.0 release figures](#020-release-figures-2026-10-21).
+
+### 0.8.0 against 0.7.0 (2026-12-30)
+
+Run 52658774792, PR 2521 at `5ef5c831` as the candidate (`main` with its last speed fix)
+and the `v0.7.0` tag with the same `benchmarks/` folder as the baseline, fastest of four
+runs each.
+
+The archives are new, so these times and ratios do not compare with the tables below.
+The ZIP and the TAR hold 400 files from 26 bytes to 2.4 MiB (median 8 KiB), 18 MiB in
+all, and 14 files of 256 KiB or more hold half of the bytes. The solid 7z holds 100
+files from 318 bytes to 3.2 MiB. Before, the ZIP, TAR and solid 7z held 64 files of 256
+KiB.
+
+| Case | archivey 0.7.0 | ratio 0.7.0 | archivey 0.8.0 | ratio 0.8.0 |
+| --- | ---: | ---: | ---: | ---: |
+| `gzip_read_all` | 34.5 ms | 1.06× | 35.0 ms | 1.08× |
+| `tar_read_all` | 32.9 ms | 2.68× | 28.0 ms | 2.35× |
+| `tarbz2_read_all_accel_off` | 193.4 ms | 1.30× | 198.1 ms | 1.34× |
+| `targz_read_all_accel_off` | 57.8 ms | 2.74× | 63.6 ms | 3.03× |
+| `zip_extract` | 131.9 ms | 3.50× | 102.0 ms | 2.70× |
+| `zip_read_all` | 43.7 ms | 2.83× | 21.2 ms | 1.39× |
+| `rar_many_open_list` | 26.3 ms | 2.36× | 26.3 ms | 2.36× |
+| `rar_nonsolid_open_list` | 7.7 ms | 2.69× | 7.5 ms | 2.63× |
+| `rar_open_list` | 1.3 ms | 12.05× | 1.1 ms | 10.17× |
+| `sevenzip_many_open_list` | 114.4 ms | 1.60× | 116.1 ms | 1.61× |
+| `sevenzip_nonsolid_open_list` | 17.2 ms | 1.53× | 17.3 ms | 1.53× |
+| `sevenzip_open_list` | 2.1 ms | 2.59× | 1.9 ms | 2.28× |
+| `tar_open_list` | 12.3 ms | 1.51× | 12.2 ms | 1.53× |
+| `zip_open_list` | 6.0 ms | 7.63× | 4.0 ms | 5.13× |
+
+No case is slower by more than the flag's 15%. Reading, listing and extracting a ZIP,
+reading a TAR and listing the small RAR take 15 to 52% less time, and listing the small
+7z takes 10% less. `targz_read_all_accel_off` takes 10% longer (5.8 ms), and every round
+is slower than every 0.7.0 round: archivey now keeps a restart point at the start of a
+file in a `.tar.gz`. A run of PR 2521's first version measured 6%. `gzip_read_all` took
+about two thirds of its usual time in 3 of 12 rounds over three runs, for a reason not
+known (21.8 ms once in this one), so the table gives the fastest of the usual rounds.
+Every other time in the table moved by 3% or less.
+
+The same restart points speed up reading out of order. This comes from run 52665690640,
+0.7.0 and 0.8.0 on one runner: a `.tar.gz` of 400 text files of mixed sizes, listed
+first, then every file read in shuffled order:
+
+| Case | archivey 0.7.0 | archivey 0.8.0 |
+| --- | ---: | ---: |
+| `targz_random_accel_off` | 1101 ms | 500 ms |
+| `targz_random_accel_on` | 343 ms | 348 ms |
 
 ### 0.7.0 against 0.6.2 (2026-12-26)
 
