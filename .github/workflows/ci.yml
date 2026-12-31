@@ -678,7 +678,10 @@ jobs:
     needs: scope
     if: ${{ !cancelled() && github.event_name != 'merge_group' && (github.event_name != 'pull_request' || (needs.scope.outputs.full != 'false' && github.event.pull_request.base.ref == 'main')) }}
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 30 # see `test`
+    # 45: this leg runs the extraction, link and CLI tests a second time (`case_ignoring_disk`).
+    # It took 21 to 29 minutes on the good runs of 2026-12-30, and on two slow runners that
+    # day a 30-minute limit cut it off, one of them at 97% of that last step.
+    timeout-minutes: 45
     env: *test-env
     strategy:
       fail-fast: false
@@ -1002,7 +1005,9 @@ jobs:
     needs: scope
     if: ${{ !cancelled() && (github.event_name != 'pull_request' || (needs.scope.outputs.full != 'false' && github.event.pull_request.base.ref == 'main')) }}
     runs-on: ${{ github.event_name == 'merge_group' && 'ubuntu-26.04' || 'ubuntu-latest' }}
-    timeout-minutes: 20
+    # 30, as in `test`: the extras leg took 12 to 19 minutes on the runs of 2026-12-30. On a
+    # slow runner that day a 20-minute limit cut it off after every test had passed.
+    timeout-minutes: 30
     strategy:
       fail-fast: false
       matrix:
