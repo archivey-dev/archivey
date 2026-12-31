@@ -1746,6 +1746,12 @@ def test_a_late_member_past_4_gib_that_ends_early(
             size = 2 * _4_GIB
             return SimpleNamespace(crc=1, file_size=6 if low_only else size)
 
+        def check_count(self) -> None:
+            pass
+
+        def stopped_by(self, exc: BaseException) -> None:
+            assert isinstance(exc, ArchiveyError)  # no interrupt
+
     check = _LateCheck(io.BytesIO(b"hello"), cast("Any", Data()))
     check.size = _4_GIB  # as if that much was read already
     with pytest.raises(error):
