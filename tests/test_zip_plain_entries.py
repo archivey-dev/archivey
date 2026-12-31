@@ -27,6 +27,7 @@ from archivey import (
 )
 from archivey.config import ListingLimits
 from archivey.internal.backends.zip import reader as zip_reader
+from archivey.internal.backends.zip.parser import CentralEntry
 from archivey.internal.base_reader import BaseArchiveReader
 from archivey.internal.listing_limits import member_metadata_bytes
 from archivey.internal.nesting import NestDraws
@@ -416,45 +417,58 @@ def test_the_directory_is_read_once_unless_it_is_large(
 
 @pytest.mark.parametrize("counted", [False, True], ids=["list", "count"])
 @pytest.mark.parametrize("extra", [b"", _ZIP_COMMAND], ids=["bare", "zip command"])
-def test_the_walk_builds_members_only_while_both_names_fit(
+def test_the_walk_holds_no_more_than_the_metadata_limit(
     extra: bytes, counted: bool, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """A plain member holds its name twice. When the stored names fit in the limit and
-    both do not, the count keeps no member and a listing's walk builds no more, and the
-    listing stops where it does without them."""
+    both do not, the walk builds only what fits beside the entries it holds for the
+    rest, and the listing stops where it does without built members."""
     count = 100
     data = _archive(*[(f"{i:060}", _set(extra=extra)) for i in range(count)])
     text = count * (60 + len(extra))
-    for limit in (text, text + 30 * count, text + 60 * count):
+    directory = text + count * 46
+    for limit, built in (
+        (text, 0),
+        (directory - 1, 0),
+        # Each member built takes 60 bytes and frees the 46 of its fixed header.
+        (directory + 50 * 14, 51),
+        (text + count * 60, count),
+    ):
         config = ArchiveyConfig(listing_limits=ListingLimits(max_metadata_bytes=limit))
-        built: list[ArchiveMember] = []
-        real = zip_reader._plain_member
+        held: list[list[ArchiveMember | CentralEntry]] = []
+        real = zip_reader.ZipReader._read_directory
 
-        def building(
-            *args: Any,
-            built: list[ArchiveMember] = built,
+        def reading(
+            self: zip_reader.ZipReader,
+            read: Any,
+            held: list[list[ArchiveMember | CentralEntry]] = held,
             real: Callable[..., Any] = real,
+            **kwargs: Any,
         ) -> Any:
-            member = real(*args)
-            if member is not None:
-                built.append(member)
-            return member
+            result = real(self, read, **kwargs)
+            held.append(list(read.records))
+            return result
 
         with monkeypatch.context() as m:
-            m.setattr(zip_reader, "_plain_member", building)
+            m.setattr(zip_reader.ZipReader, "_read_directory", reading)
             with open_archive(io.BytesIO(data), config=config) as ar:
-                assert isinstance(ar, zip_reader.ZipReader)
                 if counted:
                     assert ar.info.member_count == count
-                    assert (ar._kept_read is not None) == (limit == text + 60 * count)
                 fast = _listed(ar)
-        if not counted:
-            # One member more than fits is what shows that it does not.
-            assert sum(map(member_metadata_bytes, built[:-1])) <= limit
+        (records,) = held
+        assert len(records) == count
+        assert sum(isinstance(r, ArchiveMember) for r in records) == built
+        assert sum(map(_weight, records)) <= limit + 60
         with monkeypatch.context() as m:
             _without(m)
             with open_archive(io.BytesIO(data), config=config) as ar:
                 assert fast == _listed(ar)
+
+
+def _weight(record: ArchiveMember | CentralEntry) -> int:
+    if isinstance(record, ArchiveMember):
+        return member_metadata_bytes(record)
+    return len(record.name) + len(record.extra) + len(record.comment)
 
 
 def _listed(ar: Any) -> list[object]:

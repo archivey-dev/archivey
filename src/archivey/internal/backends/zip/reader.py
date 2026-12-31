@@ -1890,19 +1890,22 @@ class ZipReader(BaseArchiveReader):
         refuse. That is ``"max_members"`` at the first record past it, or the text held
         once it is over ``max_metadata_bytes``.
 
-        A member built by the walk holds its name twice, as text too. Once the text held
-        and those second names are over ``max_metadata_bytes``, the walk builds no more
-        members, and a listing builds the rest one by one, as it lists them.
+        A member built by the walk holds its name twice, as text too. The walk builds
+        members only while those second names fit in ``max_metadata_bytes`` beside the
+        text read and all the directory may still hold, so ``read`` never holds more
+        than that and one name. A listing builds the rest one by one, as it lists them.
 
-        With ``max_kept``, a directory of more records, of more text than
-        ``_MAX_KEPT_TEXT``, or whose second names do not fit, leaves only their
-        offsets."""
+        With ``max_kept``, a directory of more records, or of more text than
+        ``_MAX_KEPT_TEXT``, leaves only their offsets."""
         walk, records, offsets = read
         limits = self._config.listing_limits
         max_members = limits.max_members
         max_meta = limits.max_metadata_bytes
         held = 0
-        second_names = 0
+        # What is left for second names: the walk reads no byte past ``cd_size``.
+        room = None if max_meta is None else max_meta - self._end.cd_size
+        if room is not None and room < 0:
+            walk.plain = None
         for index, record in enumerate(walk.members_and_entries()):
             if max_members is not None and index >= max_members:
                 return "max_members"
@@ -1912,7 +1915,8 @@ class ZipReader(BaseArchiveReader):
                 offset = loc.header_offset
                 # A plain record's extra field is ``zip``'s own, with an owner, or none.
                 text = len(loc.name)
-                second_names += text
+                if room is not None:
+                    room -= text
                 if record.uid is not None:
                     text += _ZIP_COMMAND_EXTRA.size
             else:
@@ -1925,12 +1929,12 @@ class ZipReader(BaseArchiveReader):
             offsets.append(
                 offset if 0 <= offset <= MAX_DATA_OFFSET else _bound_offset(offset)
             )
-            full = max_meta is not None and held + second_names > max_meta
-            if full:
-                walk.plain = None
-            if max_kept is not None and (
-                full or index >= max_kept or held > _MAX_KEPT_TEXT
-            ):
+            if room is not None:
+                # A record's fixed header is no text.
+                room += CENTRAL_HEADER_SIZE
+                if room < 0:
+                    walk.plain = None
+            if max_kept is not None and (index >= max_kept or held > _MAX_KEPT_TEXT):
                 records.clear()
                 # The records after it are read for their offsets alone.
                 walk.plain = None

@@ -326,12 +326,13 @@ each member from its entry in offset order, freeing the entry as it goes. The te
 holds (names, extra fields and comments) is weighed against
 `ListingLimits.max_metadata_bytes` as it arrives: an extra field the listing does not
 keep still costs memory while it is held. A plain member the walk builds itself holds
-its name twice. Once the text held and those second names pass the limit, the walk
-builds no more members, and the index pass keeps nothing for the listing. The index pass
-stops at the same entry, so `member_count` is unknown after that stop whichever is read
-first, and the members before it keep the same bounds. When the walk stops early on a
-directory out of data order (a limit reached while the members are listed), a copy of a
-name the listing never kept supersedes none of the kept ones.
+its name twice. It builds members only while the second names fit in the limit beside
+the text read and the rest of the directory's declared size, so what it holds, for a
+listing or for the count, passes the limit by one name at most. The index pass stops at
+the same entry, so `member_count` is unknown after that stop whichever is read first,
+and the members before it keep the same bounds. When the walk stops early on a directory
+out of data order (a limit reached while the members are listed), a copy of a name the
+listing never kept supersedes none of the kept ones.
 
 The walk records each entry's local-header offset for the overlap guard (§4) and counts
 the entries for `member_count`. Every member open comes after that walk has ended: a
