@@ -20,6 +20,7 @@ from archivey.internal.backends.tar.parser import (
     BadNumber,
     TarSpan,
     cached_number,
+    records_no_time,
     split_numbers,
 )
 from archivey.internal.naming import may_need_normalizing
@@ -100,7 +101,7 @@ def plain_member(block: bytes, offset: int) -> ArchiveMember | None:
         return None
     if size > MAX_OFFSET or (size and not is_file):
         return None
-    if not mtime and not block[136:148].strip(b"\0 "):
+    if not mtime and records_no_time(block):
         return None
     modified = unix_to_datetime(mtime)
     if modified is None:

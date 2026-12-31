@@ -201,6 +201,14 @@ _ODD: dict[str, tuple[bytes, bool]] = {
     "no size": (_header(fields={124: bytes(12)}), False),
     "no time": (_header(fields={136: bytes(12)}), False),
     "blank time": (_header(fields={136: b" " * 12}), False),
+    "tab time": (_header(fields={136: b"\t" * 12}), False),
+    "blank time, then a letter": (_header(fields={136: b" \0t" + bytes(9)}), False),
+    "blank time, then a tab": (_header(fields={136: b" \0\t" + bytes(9)}), False),
+    "blank time, then a number": (_header(fields={136: b"\0 \0" + b"7" * 9}), False),
+    "base-256 time zero": (_header(fields={136: b"\x80" + bytes(11)}), True),
+    "time zero, then a letter": (_header(fields={136: b"0\0t" + bytes(9)}), True),
+    "size after a tab": (_header(fields={124: b"\t" + b"0" * 9 + b"5\0"}), False),
+    "size tail of one letter": (_header(fields={124: b"5\0t" + bytes(9)}), False),
     "time zero": (_header(fields={136: b"0" * 11}), True),
     "time out of range": (_header(fields={136: b"\x80\x7f" + b"\xff" * 10}), False),
     "mode not a number": (_header(fields={100: b"abc"}), False),
@@ -563,3 +571,37 @@ def test_a_pass_left_part_way_then_a_listing(compressed: bool, tmp_path: Path) -
             assert [m.name for m in ar.members()] == [name for name, _ in want]
             assert list(_passes(ar)) == want
             assert [(m.name, ar.read(m)) for m in reversed(ar.members())] == want[::-1]
+
+
+@pytest.mark.parametrize("cut", ["between members", "inside a header", "inside data"])
+def test_a_file_that_grows_after_the_open_lists_the_same(
+    cut: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A TAR that is still being written. The walk ends at the size the open saw, so
+    the short path reads no header past it either."""
+    data = b"".join(_plain(i) for i in range(400)) + _END
+    # p0 has no data; p1 has 300 bytes and p2 600.
+    at = {
+        "between members": 5 * 512 + 1024,
+        "inside a header": 700,
+        "inside data": 1100,
+    }
+    path = tmp_path / "x.tar"
+
+    def listing() -> tuple[object, ...]:
+        path.write_bytes(data[: at[cut]])
+        with open_archive(path) as ar:
+            with path.open("ab") as more:
+                more.write(data[at[cut] :])
+            report = ar.members_report()
+            return (
+                [_fields(m) for m in report.members],
+                (type(report.error).__name__, str(report.error)),
+                ar.diagnostics.counts,
+            )
+
+    fast = listing()
+    with monkeypatch.context() as m:
+        _without(m)
+        assert fast == listing()
+    assert len(fast[0]) < 10  # type: ignore[arg-type]
