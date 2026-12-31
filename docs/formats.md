@@ -839,7 +839,8 @@ Some formats behave differently from a pipe:
 - **TAR** reads up to 1 MiB past the end of the archive (4 MiB through gzip, bzip2, xz, zstd, LZ4,
   lzip or zlib) to check for trailing data, so the listing ends only when the sender closes the
   pipe.
-- **ZIP** members are complete only after the loop, and links have no `link_target` even then. A
+- **ZIP** members are complete only after the loop. A Windows symlink then has its `link_target`,
+  unless it's encrypted. A Unix symlink never gets one: its target is the data the loop gave you. A
   name written with backslashes becomes one with `/` at that point too. The index at the end must
   agree with what was read: one that leaves out, renames or contradicts a member raises
   `CorruptionError` at the end of the loop, where a file is read by its index. Of several passwords,
