@@ -2644,7 +2644,7 @@ def raise_translated(
     and until it runs the frames keep the stream and its decoder alive. This function
     and the stream's own boundaries delete their copy as the raise leaves them.
     """
-    translated = translated_error(e, translate, stamp, member_name)
+    translated = _translation(e, translate, stamp, member_name)
     try:
         if translated is None:
             raise e
@@ -2653,11 +2653,11 @@ def raise_translated(
         del e, translated
 
 
-def translated_error(
+def _translation(
     e: Exception,
     translate: ExceptionTranslator,
-    stamp: ErrorStamp = _noop_stamp,
-    member_name: str | None = None,
+    stamp: ErrorStamp,
+    member_name: str | None,
 ) -> Exception | None:
     """The stamped error ``raise_translated`` raises for ``e``, or None to raise ``e``
     itself (stamped when it is an ``ArchiveyError``)."""

@@ -1518,7 +1518,7 @@ class BaseArchiveReader(ArchiveReader):
             self._stamp_error_context(typed, member_name)
             raise exc
         if isinstance(exc, OverReadError):
-            # A stream broke the read contract (``archive_stream.translated_error``):
+            # A stream broke the read contract (``archive_stream._translation``):
             # raised as itself, never offered to the translator.
             raise exc
         closed = as_closed_source_error(exc, member_name)

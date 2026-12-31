@@ -3155,6 +3155,54 @@ def test_data_is_not_read_again_after_its_check_failed(
             assert reader.read("last") == b"C" * 9
 
 
+@pytest.mark.parametrize("read", ["caller", "drain", "link"])
+@pytest.mark.parametrize("streaming", [False, True])
+def test_the_translator_runs_once_and_without_the_readers_lock(
+    streaming: bool, read: str
+) -> None:
+    """For a failed check, as for any error (docs/adding-a-format.md, Threads)."""
+    locked: list[bool] = []
+    opened: list[Any] = []
+
+    class Reader(_FailingCheckReader):
+        link_target_in_data = read == "link"
+        failing = _RefusingData
+        data: ClassVar = {"first": b"A" * 9, "damaged": b"first", "last": b"C" * 9}
+
+        def walk(self, stream: ForwardStream) -> Iterator[MemberSpan]:
+            for span in super().walk(stream):
+                if read == "link" and span.member.name == "damaged":
+                    span.member.type = MemberType.SYMLINK
+                yield span
+
+        def translate_exception(self, exc: Exception) -> archivey.ArchiveyError | None:
+            lock = opened[0]._handle_lock
+            locked.append(lock is not None and lock.held_by_current_thread())
+            return StreamChecksumError(str(exc))
+
+    with registration_scope():
+        fmt = _variant(Reader, ContainerFormat("toys-decoded"))
+        with open_archive(
+            io.BytesIO(build_decoded([])),
+            format=fmt,
+            streaming=streaming,
+            concurrent_operations=not streaming,
+        ) as reader:
+            opened.append(reader)
+            seen = []
+            for member, stream in reader.stream_members():
+                seen.append(member.name)
+                if read == "caller" and member.name == "damaged":
+                    assert stream is not None
+                    with pytest.raises(StreamChecksumError) as failed:
+                        stream.read()
+                    cause = failed.value.__cause__
+                    assert isinstance(cause, _LibraryCheckError)
+                    assert not vars(cause)
+    assert seen == list(Reader.data)
+    assert locked == [False]
+
+
 @pytest.mark.parametrize("translated", [CorruptionError, StreamChecksumError])
 def test_another_translated_error_is_raised_from_the_librarys(
     translated: type[archivey.ArchiveyError],
