@@ -48,6 +48,7 @@ from archivey.internal.backends.sevenzip.aes import SevenZipKeyCache
 from archivey.internal.hashing.blake2sp import blake2sp as blake2sp_hash
 from tests.conftest import requires, requires_binary, requires_unrar_cli
 from tests.corruption_util import raises_corruption_not_truncation
+from tests.memory_util import collector_paused
 from tests.rar_util import _rar3_block
 
 _FIXTURES = Path(__file__).parent / "fixtures" / "rar"
@@ -348,12 +349,13 @@ def test_rar3_key_derivation_runs_no_python_function_per_round() -> None:
         nonlocal calls
         calls += event == "call"
 
-    before = sys.getprofile()
-    sys.setprofile(count)
-    try:
-        _rar3_key_iv("password".encode("utf-16le"), bytes(8))
-    finally:
-        sys.setprofile(before)
+    with collector_paused():
+        before = sys.getprofile()
+        sys.setprofile(count)
+        try:
+            _rar3_key_iv("password".encode("utf-16le"), bytes(8))
+        finally:
+            sys.setprofile(before)
     # 2**18 rounds. PyPy's hashlib is Python code, so each batch makes a few calls there.
     assert calls < 1000
 
