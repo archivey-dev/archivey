@@ -1097,9 +1097,7 @@ class ZipPipeReader(ZipReader):
         if not self._link_buffers:
             return
         # The names came from the local headers, and the members were the pass's own.
-        self._listed_by_name = {}
-        for member in self._listed:
-            self._index_member_name(member)
+        self._reindex_names()
         super()._finalize_links(error=error, child_scope=child_scope)
         self._link_buffers = {}
 
