@@ -30,13 +30,14 @@ from __future__ import annotations
 
 import threading
 from collections.abc import Callable
-from typing import BinaryIO, Self
+from typing import Any, BinaryIO, NoReturn, Self
 
 from archivey.internal.streams.streamtools.binaryio import (
     is_seekable,
     read_exact,
     source_byte_size,
 )
+from archivey.internal.streams.streamtools.locked import refuse_reentry
 from archivey.internal.streams.streamtools.slice import (
     _MAX_OFFSET,
     SharedView,
@@ -56,6 +57,10 @@ class SharedSource:
     ``wrap_handle`` (optional) is applied once to the underlying file handle it was
     handed. Production readers use it to install a seek counter when measurement is
     enabled, and identity otherwise.
+
+    A read of the handle may run a caller's callback, and that callback may read another
+    view. Such a read gets the error ``refuse_reentry`` raises: it would move the handle
+    under the read around it.
     """
 
     def __init__(
@@ -63,8 +68,13 @@ class SharedSource:
         source: BinaryIO,
         *,
         wrap_handle: Callable[[BinaryIO], BinaryIO] | None = None,
+        refuse_reentry: Callable[[], NoReturn] = refuse_reentry,
     ) -> None:
-        self._lock = threading.Lock()
+        # Re-entrant only so that it can say whether this thread holds it: a read asks
+        # first (``_check_free``). A lock class of our own could know its holder too,
+        # but an interrupt between its steps could leave it taken for good.
+        self._lock: Any = threading.RLock()  # typeshed lacks ``_is_owned``
+        self._refuse_reentry = refuse_reentry
         self._closed = False
 
         if not is_seekable(source):
@@ -115,6 +125,7 @@ class SharedSource:
             check_open=self._raise_if_closed,
             source_size=self._size,
             probe_source_size=False,
+            check_free=self._check_free,
         )
 
     def read_at(self, offset: int, n: int) -> bytes:
@@ -132,6 +143,7 @@ class SharedSource:
             n = max(0, min(n, self._size - offset))
         if n == 0 or offset > _MAX_OFFSET:
             return b""
+        self._check_free()
         with self._lock:
             self._raise_if_closed()
             if not _already_at(self._handle, offset):
@@ -147,6 +159,11 @@ class SharedSource:
 
     def __exit__(self, *args: object) -> None:
         self.close()
+
+    def _check_free(self) -> None:
+        # ``threading.Condition`` asks its lock the same way.
+        if self._lock._is_owned():
+            self._refuse_reentry()
 
     def _raise_if_closed(self) -> None:
         if self._closed:

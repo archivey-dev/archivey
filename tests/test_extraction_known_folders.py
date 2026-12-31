@@ -217,8 +217,9 @@ def test_a_link_to_its_own_folder_that_a_member_replaces_leads_nowhere_after(
     assert statuses["x"] is ExtractionStatus.EXTRACTED
     assert (dest / "x").read_bytes() == b"x"
     if overwrite == "replace":
-        assert statuses["a/x"] is ExtractionStatus.EXTRACTED
-        assert (dest / "a" / "x").read_bytes() == b"a/x"
+        # ``a`` is the file ``a/a`` now, so it is no folder for ``a/x``.
+        assert statuses["a/x"] is ExtractionStatus.FAILED
+        assert (dest / "a").read_bytes() == b"a/a"
 
 
 def test_a_name_that_folds_to_an_earlier_one_is_left_to_settle() -> None:

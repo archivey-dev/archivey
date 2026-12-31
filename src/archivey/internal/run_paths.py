@@ -27,6 +27,7 @@ Each such call also forgets the known folders, the ones a member was already let
 
 from __future__ import annotations
 
+import contextlib
 import os
 import stat
 from pathlib import Path
@@ -34,7 +35,7 @@ from pathlib import Path
 from archivey.internal.filters import collision_key, resolve_or_raise_on_loop
 from archivey.internal.link_watch import LinkWatch
 from archivey.internal.long_paths import long_path
-from archivey.internal.spellings import KnownFolder, Spellings
+from archivey.internal.spellings import KnownFolder, Spellings, entry_at
 from archivey.internal.windows_reparse import is_link
 from archivey.types import ExtractionPolicy
 
@@ -73,6 +74,9 @@ class RunPaths:
         # ``_resolved_parents`` (``resolutions_changed``). A run link made at a name
         # such a resolution looked up clears it alone (``record_run_symlink``).
         self._through_run_link: dict[str, bool] = {}
+        # Whether the run removed or replaced a symlink or a folder, so that a path it
+        # wrote through may lead elsewhere now (``resolutions_changed``).
+        self.ways_changed = False
         # ``physical_rel``'s resolved parents, as spelled -> relative to the root with
         # a trailing ``/`` (``""`` for the root itself).
         self._resolved_parents: dict[str, str] = {}
@@ -284,6 +288,36 @@ class RunPaths:
         self._key_last = (path, key)
         return key
 
+    def past_replaced_link(self, path: Path) -> Path:
+        """Where a member that replaces the entry at ``path`` ends up: ``path``, unless
+        that entry is a symlink of the caller's which ``path`` itself leads through.
+        With ``a -> .``, ``a/a`` is the link ``a``: once the member has replaced it,
+        ``a/a`` leads nowhere, and the member is at ``a``.
+
+        A later member under the replaced name is resolved against the disk as it is
+        then. It does not follow the member, as members of a folder that RENAME moved
+        do: after the directory ``a/a/``, ``a/a/x`` makes a folder ``a`` in it. Where
+        the filesystem gives no inode numbers the link is not recognized
+        (``entry_at``), and the answer is ``path``."""
+        physical = self.physical_path(path)
+        if physical is path:
+            return path
+        try:
+            if not is_link(physical, os.lstat(long_path(physical))):
+                return path
+        except (OSError, ValueError):
+            return path
+        is_replaced = entry_at(physical)
+        for folder in path.parents:
+            if folder == self.dest:
+                break
+            with contextlib.suppress(OSError):
+                if is_replaced(
+                    os.fspath(folder), os.lstat(long_path(folder))
+                ) or self._links.caller_link_reaches(folder, is_replaced):
+                    return physical
+        return path
+
     def physical_key(self, path: Path) -> str:
         """The key of the directory at ``path`` in the two maps of ``RunDirectories``:
         where it physically is, with case and Unicode normalization folded and a
@@ -314,6 +348,7 @@ class RunPaths:
         self._key_last = (None, "")
         self.spellings.known.clear()
         if not created:
+            self.ways_changed = True
             self.spellings.forget_folders()
             self._through_run_link.clear()
             self._links.forget_caller_walks()

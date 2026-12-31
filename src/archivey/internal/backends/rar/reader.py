@@ -123,6 +123,7 @@ from archivey.internal.backends.rar.headers import (
     _rar5_redirect_target,
     comment_metadata_bytes,
     header_metadata_bytes,
+    locale_mapped_escapes,
     mark_missing_next_volume,
     walked_members,
 )
@@ -193,6 +194,7 @@ from archivey.internal.base_reader import (
     BaseArchiveReader,
     pass_has_data,
 )
+from archivey.internal.caller_stop import refusal_after_interrupt
 from archivey.internal.config import (
     KeyDerivationBudget,
     check_decoder_memory,
@@ -3336,6 +3338,10 @@ class RarReader(BaseArchiveReader):
                     declared="RAR5 member name is declared UTF-8",
                     how="kept with surrogate escapes",
                 )
+        elif not info.filename.isascii() and locale_mapped_escapes(info):
+            # Not reported: RAR writes this form, and no declaration was broken.
+            member.name_encoding = "surrogateescape"
+            member._name_fallback_reported = True
         for issue in info.timestamp_issues:
             field = _timestamp_field_name(info, issue.field)
             self._reports.timestamp_invalid(member, index, replace(issue, field=field))
@@ -4159,7 +4165,7 @@ class RarReader(BaseArchiveReader):
             try:
                 tracked = self._track_decompressed(run)
                 with _close_on_error(tracked):
-                    block = SolidBlockReader(tracked)
+                    block = SolidBlockReader(tracked, refusal=refusal_after_interrupt)
             except BaseException:
                 try:
                     run.close()
@@ -4468,7 +4474,7 @@ class RarReader(BaseArchiveReader):
         with _close_on_error(owned):
             tracked = self._track_decompressed(owned)
         with _close_on_error(tracked):
-            return SolidBlockReader(tracked)
+            return SolidBlockReader(tracked, refusal=refusal_after_interrupt)
 
     def _solid_pass_runs(
         self, runs: list[_PassRun], password: str | None
@@ -4592,7 +4598,8 @@ class RarReader(BaseArchiveReader):
                     tracked = self._track_decompressed(owned)
                 with _close_on_error(tracked):
                     solid = SolidBlockReader(
-                        tracked if sources is None else sources.tee(tracked)
+                        tracked if sources is None else sources.tee(tracked),
+                        refusal=refusal_after_interrupt,
                     )
             return solid
 

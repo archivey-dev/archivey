@@ -1339,7 +1339,9 @@ class ArchiveMember:
     RAR5 declares UTF-8, so it gets ``MEMBER_NAME_ENCODING_MISMATCH`` instead, except
     for the forms RAR's own ``WideToUtf`` writes (a lone surrogate in three bytes,
     WinRAR's form for an NTFS name; a value above U+10FFFF in four bytes, which RAR for
-    Linux keeps), which get no report."""
+    Linux keeps), which get no report. Neither does a name whose bytes RAR for Unix
+    could not decode and stored as private-use characters: archivey puts the bytes back,
+    and one that is not UTF-8 is an escape."""
 
     # Private internal fields (not part of the public contract)
     _member_id: int | None = field(default=None, repr=False, compare=False)
@@ -1383,9 +1385,10 @@ class ArchiveMember:
     its own. Kept apart from ``diagnostics``, which a zero retention cap leaves empty.
     Not part of the public contract."""
     _size_unread: bool = field(default=False, repr=False, compare=False)
-    """Set while ``size`` is ``None`` and a full read of the member would fill it in.
+    """Set while a full read of the member would settle ``size``: it is ``None``, or it
+    may be too small (an LZMA Alone file's first header).
 
-    Cleared only when a read fills the size (or the archive's index gives it). Not
+    Cleared only when a read settles the size (or the archive's index gives it). Not
     when a ``streaming=True`` pass ends or fails, nor when the reader closes: they
     stop the read without counting the bytes. Not part of the public contract."""
     _link_target_absent: bool = field(default=False, repr=False, compare=False)
