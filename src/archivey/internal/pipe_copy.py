@@ -82,7 +82,7 @@ def copy_to_temporary_file(
         with path.open("xb") as out:
             budget.copy(cast("BinaryIO", source), out)
         return ArchiveSource.for_temporary_file(
-            path, name=source._name, directory=cast("BinaryIO", directory)
+            path, original=source, directory=cast("BinaryIO", directory)
         )
     except BaseException:
         directory.close()
