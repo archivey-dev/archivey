@@ -12,7 +12,7 @@ import subprocess
 import tarfile
 import zipfile
 from pathlib import Path
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, cast
 
 import pytest
 
@@ -1490,6 +1490,56 @@ def test_an_archive_around_a_nested_one_that_reports_later_is_not_replaced(
         archive.close()
     assert path.read_bytes() == before
     assert os.listdir(tmp_path) == ["x.tar"]
+
+
+@pytest.mark.parametrize("ending", ["close", "abort", "error"])
+def test_a_replaced_archive_is_checked_once_and_not_held(
+    ending: str, tmp_path: Path
+) -> None:
+    """However often its reader is added, and only until the writer is done."""
+    path = tmp_path / "x.tar"
+    path.write_bytes(_tar_of(dict.fromkeys("abc", b"")))
+    archive = create_archive(path, "zip", overwrite="replace")
+    with archivey.open_archive(path) as reader:
+        for name in "abc":
+            archive.add_members(reader, [name])
+        assert len(archive._replaced) == 1
+        if ending == "error":
+            with pytest.raises(ArchiveyUsageError):
+                archive.add_members(reader, on_problem=cast(Any, "bad"))
+    if ending == "close":
+        archive.close()
+        assert list(_read(path.read_bytes())) == ["a", "b", "c"]
+    elif ending == "abort":
+        archive.abort()
+    assert not archive._replaced
+
+
+def test_a_refused_close_does_not_drop_the_check(tmp_path: Path) -> None:
+    """A diagnostic comes from inside a call, where ``close()`` and ``abort()`` are
+    refused. The archive is still checked after it."""
+    path = tmp_path / "x.tar"
+    before = _tar_of({"../a": b"a"}) + _tar_of({"lost": b"lost"})
+    path.write_bytes(before)
+    refused = []
+
+    def on_diagnostic(_: object) -> None:
+        for end in (archive.close, archive.abort):
+            with pytest.raises(ArchiveyUsageError, match="busy"):
+                end()
+            refused.append(end)
+
+    archive = create_archive(
+        path, "zip", overwrite="replace", on_diagnostic=on_diagnostic
+    )
+    with (
+        archivey.open_archive(path) as reader,
+        pytest.raises(UnsupportedFeatureError, match="would be lost"),
+        archive,
+    ):
+        archive.add_members(reader)
+    assert refused
+    assert path.read_bytes() == before
 
 
 @pytest.mark.skipif(os.name == "nt", reason="an open file cannot be replaced")

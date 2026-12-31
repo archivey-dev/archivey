@@ -327,8 +327,9 @@ class ArchiveWriter:
     _collector: DiagnosticCollector
     _scope: DiagnosticScope
     _writer: MemberWriter
-    #: The added readers whose archives the new one replaces.
-    _replaced: list[BaseArchiveReader]
+    #: What the readers report whose archives the new one replaces: each once, until the
+    #: writer can finish nothing any more.
+    _replaced: set[DiagnosticCollector]
 
     def __init__(self) -> None:
         raise _UsageTypeError("Call create_archive() to get an ArchiveWriter.")
@@ -354,7 +355,7 @@ class ArchiveWriter:
             on_diagnostic=on_diagnostic,
         )
         self._scope = self._collector.new_scope()
-        self._replaced = []
+        self._replaced = set()
         self._writer = MemberWriter(
             backend,
             output,
@@ -778,7 +779,7 @@ class ArchiveWriter:
         self._writer.check_open()
         replaced = self._replaced_readers(reader)
         # Before anything else can fail, so that every error below ends the writer.
-        self._replaced += replaced
+        self._replaced.update(above._diagnostics_collector for above in replaced)
         try:
             if limits is not None:
                 check_extraction_limits(limits, call=call)
@@ -796,6 +797,7 @@ class ArchiveWriter:
                 # Else a caller that catches this could still finish the archive, over
                 # members that it lacks.
                 self._writer.give_up(exc)
+                self._forget_replaced()
             raise
 
     def _copy_members(
@@ -918,10 +920,7 @@ class ArchiveWriter:
         """Refuse to replace an archive that a reader says can hold more than it
         lists."""
         found = {
-            code
-            for reader in self._replaced
-            # Not ``reader.diagnostics``, which a closed reader refuses.
-            for code in reader._diagnostics_collector.snapshot().counts
+            code for collector in self._replaced for code in collector.snapshot().counts
         }
         unlisted = [code.value for code in _UNLISTED if code in found]
         if unlisted:
@@ -964,20 +963,28 @@ class ArchiveWriter:
         archive was given up then. Raises :class:`~archivey.UnsupportedFeatureError`
         when an archive that this one replaces has turned out by then to hold data it
         does not list, as in :meth:`add_members`. A second call does nothing."""
-        if self._writer.is_open:
-            try:
+        try:
+            if self._writer.is_open:
                 # Again: a reader around the one that was added can still have been in
                 # its own pass then.
                 self._check_nothing_unlisted()
-            except UnsupportedFeatureError as exc:
-                self._writer.give_up(exc)
-                raise
-        self._writer.close()
+            self._writer.close()
+        except UnsupportedFeatureError as exc:
+            self._writer.give_up(exc)
+            raise
+        finally:
+            self._forget_replaced()
 
     def abort(self) -> None:
         """Give the archive up. A path keeps what it had before; a stream is left with
         an archive that readers refuse. Does nothing after :meth:`close`."""
         self._writer.abort()
+        self._forget_replaced()
+
+    def _forget_replaced(self) -> None:
+        # A call that was refused, because another one runs, leaves the writer open.
+        if not self._writer.is_open:
+            self._replaced.clear()
 
     def __enter__(self) -> Self:
         return self
