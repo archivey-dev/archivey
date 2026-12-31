@@ -215,11 +215,14 @@ below is known to be elsewhere and the retry seeks it first, so nothing is asked
 
 **The member's own stream has the last word.** `ArchiveStreamImpl` counts the bytes its
 calls returned, and after an interrupt stopped a read, `tell()` and a relative seek go
-by that count. The layers below may have counted bytes that never came out. So the next
-read asks them where they stand, and when that is not the caller's position it seeks
-them back to it, on a handle of a pass too, if the stream below can seek. When it
-cannot, the read raises `ArchiveyUsageError`. A read with no interrupt before it pays
-for one test of a flag.
+by that count. The layers below may have counted bytes that never came out, or taken
+bytes that they did not count, so a position they report is no proof. If the stream
+below can seek, the next read, or a seek to any position, always seeks it, on a handle
+of a pass too. If it cannot, the read raises `ArchiveyUsageError` when the stream below
+stands elsewhere, and a layer that a forward-only walk reads through refuses for itself
+once an interrupt stopped a read of it (`SolidBlockReader`, the TAR walk, and
+`ForwardSource` under a ZIP from a pipe, whose next member would otherwise be looked for
+at the wrong offset). A read with no interrupt before it pays for one test of a flag.
 
 The verifier's own checks hold through an interrupt too. A flag that says a check
 ran stands only once that check's verdict was returned, or raised and kept: an

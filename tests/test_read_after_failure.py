@@ -1625,22 +1625,40 @@ _TAKES: dict[str, Callable[[Any], bytes]] = {
 }
 
 
+#: A forward-only stream does not seek for the caller, and gives no more bytes once
+#: ``verify()`` has started.
+_SEEKABLE_CASES = [
+    (kind, take, then)
+    for kind in ("zip", "tar.gz", "open_stream")
+    for take in _TAKES
+    for then in ("read", "relative seek", "seek back")
+] + [("tar.gz forward", take, "read") for take in _TAKES if take != "verify"]
+
+
 @_in_its_own_thread
-@pytest.mark.parametrize("then", ["read", "relative seek", "seek back"])
-@pytest.mark.parametrize("take", _TAKES)
-@pytest.mark.parametrize("member", [True, False], ids=["member", "open_stream"])
+@pytest.mark.parametrize(("kind", "take", "then"), _SEEKABLE_CASES)
 def test_an_interrupted_read_of_a_seekable_stream_costs_no_bytes(
-    member: bool, take: str, then: str
+    kind: str, take: str, then: str
 ) -> None:
     """Whatever line of archivey the interrupt lands on, ``tell()`` is how many bytes
     came out, a relative seek counts from there, and every byte after can be read. The
-    few refusals are an interrupt in a call claim or in a digest's update."""
-    lines = (random.Random(n).randbytes(40).hex() for n in range(200))
+    few refusals are an interrupt in a call claim or in a digest's update.
+
+    A TAR member lies over more layers that count, and the read in front of the
+    interrupt is long enough for them to have dropped what they held at the start."""
+    member = kind != "open_stream"
+    lines = (random.Random(n).randbytes(40).hex() for n in range(300))
     data = "\n".join(lines).encode()
-    if member:
-        packed = io.BytesIO()
+    packed = io.BytesIO()
+    if kind == "zip":
         with zipfile.ZipFile(packed, "w", zipfile.ZIP_DEFLATED) as z:
             z.writestr("m", data)
+        raw = packed.getvalue()
+    elif member:
+        with tarfile.open(fileobj=packed, mode="w:gz") as t:
+            info = tarfile.TarInfo("m")
+            info.size = len(data)
+            t.addfile(info, io.BytesIO(data))
         raw = packed.getvalue()
     else:
         raw = gzip.compress(data)
@@ -1651,7 +1669,9 @@ def test_an_interrupted_read_of_a_seekable_stream_costs_no_bytes(
             if member:
                 reader = opened.enter_context(
                     open_archive(
-                        io.BytesIO(raw), seekable_members=True, config=_NO_ACCELERATOR
+                        io.BytesIO(raw),
+                        seekable_members=kind != "tar.gz forward",
+                        config=_NO_ACCELERATOR,
                     )
                 )
                 stream = opened.enter_context(reader.open("m"))
@@ -1660,6 +1680,8 @@ def test_an_interrupted_read_of_a_seekable_stream_costs_no_bytes(
                     open_stream(io.BytesIO(raw), seekable=True, config=_NO_ACCELERATOR)
                 )
             out = stream.read(100)
+            if member and kind != "zip":
+                out += stream.read(20_000)
             with (
                 _interrupt_anywhere(line) as (ran, where),
                 contextlib.suppress(_Interrupt),
@@ -1688,6 +1710,98 @@ def test_an_interrupted_read_of_a_seekable_stream_costs_no_bytes(
     assert not wrong, wrong
     assert rounds > 30
     assert refused < rounds / 10, (refused, rounds)
+
+
+class _Unseekable(io.RawIOBase):
+    """Makes ``zipfile`` write each member's sizes after its data."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.data = io.BytesIO()
+
+    def writable(self) -> bool:
+        return True
+
+    def write(self, b: Any, /) -> int:
+        return self.data.write(b)
+
+
+@_in_its_own_thread
+@pytest.mark.parametrize("read_on", [True, False], ids=["read on", "next member"])
+@pytest.mark.parametrize("sizes_after", [False, True])
+@pytest.mark.parametrize("method", [zipfile.ZIP_STORED, zipfile.ZIP_DEFLATED])
+def test_an_interrupted_read_of_a_zip_from_a_pipe_is_no_damage(
+    method: int, sizes_after: bool, read_on: bool
+) -> None:
+    """After an interrupt on any line of a read, the member's rest and the next member
+    are right or refused with ``ArchiveyUsageError``, never reported as damaged."""
+    data = "\n".join(random.Random(n).randbytes(40).hex() for n in range(300)).encode()
+    packed = _Unseekable() if sizes_after else io.BytesIO()
+    with zipfile.ZipFile(packed, "w", method) as z:
+        z.writestr("m", data)
+        z.writestr("next", b"next")
+    raw = (packed.data if isinstance(packed, _Unseekable) else packed).getvalue()
+    wrong: list[str] = []
+    rounds = right = 0
+    for line in range(1, 100_000, _ANYWHERE_STEP):
+        with open_archive(
+            cast("BinaryIO", _LayerPipe(raw)),
+            streaming=True,
+            pipe=True,
+            config=_NO_ACCELERATOR,
+        ) as reader:
+            walk = reader.stream_members()
+            _, stream = next(walk)
+            assert stream is not None
+            out = stream.read(100)
+            out += stream.read(20_000)
+            with (
+                _interrupt_anywhere(line) as (ran, where),
+                contextlib.suppress(_Interrupt),
+            ):
+                out += stream.read(3_000)
+            if ran[0] < line:
+                break
+            rounds += 1
+            try:
+                if read_on and stream.read() != data[len(out) :]:
+                    wrong.append(f"{where[0]}: other bytes than those at {len(out)}")
+                member, stream = next(walk)
+                assert stream is not None
+                if (member.name, stream.read()) != ("next", b"next"):
+                    wrong.append(f"{where[0]}: another next member")
+                right += 1
+            except ArchiveyUsageError:
+                pass
+            except Exception as e:  # noqa: BLE001 - every other type is the fault
+                wrong.append(f"{where[0]}: {type(e).__name__}: {e}")
+    assert not wrong, wrong
+    assert rounds > right > 0
+
+
+def test_an_interrupt_at_the_end_of_a_source_seek_leaves_the_position() -> None:
+    """A seek that raised did not happen: an ``io.BufferedReader`` over the source keeps
+    its own position then, and would read on from the wrong place if the source moved."""
+    data = random.Random(7).randbytes(60_000)
+    packed = lzma.compress(data)
+    seen = 0
+    for line in range(1, 100_000):
+        with open_stream(
+            io.BytesIO(packed), seekable=True, config=_NO_ACCELERATOR
+        ) as stream:
+            out = stream.read(100)
+            with (
+                _interrupt_anywhere(line) as (ran, where),
+                contextlib.suppress(_Interrupt),
+            ):
+                out += stream.read()
+            if ran[0] < line:
+                break
+            if not where or "internal/source.py" not in where[0]:
+                continue
+            seen += 1
+            assert out + stream.read() == data, where[0]
+    assert seen > 10
 
 
 def test_an_interrupt_after_decode_to_goes_on_from_the_byte_it_reached() -> None:

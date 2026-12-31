@@ -1236,17 +1236,21 @@ class ArchiveStreamImpl(ArchiveStream):
         ):
             return  # The next read raises, or opens the inner, whatever is done here.
         at = self._delivered
-        try:
-            here: int | None = self._inner_tell(inner)
-        except Exception:  # noqa: BLE001 - it does not know where it stands
-            here = None
-        if here != at:
-            if not is_seekable(inner):
+        if not is_seekable(inner):
+            try:
+                here: int | None = self._inner_tell(inner)
+            except Exception:  # noqa: BLE001 - it does not know where it stands
+                here = None
+            if here != at:
                 raise ArchiveyUsageError(
                     "Cannot read on in this member stream: an interrupt stopped a read "
                     "part way, and the bytes that read took cannot be read again. Open "
                     "the archive again."
                 )
+        else:
+            # Whatever ``tell()`` says: a layer that the interrupt stopped before it
+            # counted what it took answers with the caller's position while the
+            # decoder stands past it.
             self._ahead = b""
             verifier = self._verifier
             data = self._data(inner)
@@ -1666,24 +1670,25 @@ class ArchiveStreamImpl(ArchiveStream):
         verifier_seeked = False
         try:
             before = inner.tell()
-            # A seek to where the caller stands changes nothing, so it leaves every
-            # flag as it is: the run from the start goes on (``StreamLevel``). The
-            # inner is not asked, so it takes no shortcut past a trailer. Passed on
-            # still: a ``SEEK_END``, whose target only the inner knows; any seek after
-            # a call raised (``_failed_since_seek``), since the inner restarts a spent
-            # decoder on a seek, in place too, so the next read decodes again; and any
-            # seek once a verdict is kept, which marks it rewound. The caller's
+            # A seek to where the caller stands changes nothing, so it leaves every flag
+            # as it is: the run from the start goes on (``StreamLevel``). The inner is
+            # not asked, so it takes no shortcut past a trailer. Passed on still: any
+            # seek after an interrupt, when the inner may stand elsewhere than it says
+            # (``_settle``); a ``SEEK_END``, whose target only the inner knows; any seek
+            # after a call raised (``_failed_since_seek``), since the inner restarts a
+            # spent decoder on a seek, in place too, so the next read decodes again; and
+            # any seek once a verdict is kept, which marks it rewound. The caller's
             # position is the verifier's while it holds a deferred seek
             # (``MemberVerifier.tell``).
             if (
                 whence != io.SEEK_END
                 and self._verdict is None
                 and not self._failed_since_seek
+                and not unsettled
             ):
                 here = before if verifier is None else verifier.tell(inner)
                 if offset == (here if whence == io.SEEK_SET else 0):
                     self._delivered = here
-                    self._unsettled = False
                     return here
             if verifier is not None:
                 # The verifier may defer a forward seek to the next read, which then
