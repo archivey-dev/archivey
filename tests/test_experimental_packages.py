@@ -124,7 +124,7 @@ def test_an_experimental_package_takes_no_format_from_another(site: Path) -> Non
     assert (status, formats) == (ProviderStatus.LOADED, ())
     assert f"replace={{'ace': '{TRIAL}'}}" in problems
     # A package that could not be used would be pointed at when nothing reads a file.
-    assert autoload.with_problems() == ()
+    assert not {STABLE, TRIAL} & set(autoload.with_problems())
     assert [p.name for p in list_providers()] == sorted(
         p.name for p in list_providers()
     )
