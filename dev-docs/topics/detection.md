@@ -400,7 +400,11 @@ When no step matches, `FormatDetectionError` says so, and its `unavailable_tiers
 the steps that were skipped or cut short (§4), so a caller can tell whether a larger
 budget may help. A source with no bytes left at its current position gets a different
 message, saying it is empty or already at its end. The general message would tell the
-caller that some magic byte was wrong.
+caller that some magic byte was wrong. A file whose signature is one of a format that
+`docs/formats.md` lists as not read (WIM, ZPAQ, an ext4 image) gets that format's name
+and the tool that reads it (`internal/unread_formats.py`). The table is asked only after
+every step has failed, so it changes no answer, and a plugin that reads one of them
+wins. A fixed VHD is named by its last 512 bytes, read again there on a cheap seek only.
 
 ### 2.8 Special sources
 
@@ -550,10 +554,10 @@ unique bytes read, far and scanned bytes, decode input and output, and passes.
 three reasons:
 
 - `NOT_ENABLED_BY_POLICY`: the budget turned it off (`probe_completion` under `FAST`,
-  or `header_check` with `max_prefix_bytes=0`), or `ArchiveyConfig.formats` turned off a
-  plugin format whose signal the step would have used (`near_magic`, `far_magic`,
-  `content_probe` or `extension`). The search is still complete for what the caller
-  asked.
+  or `header_check` and `content_probe` with `max_prefix_bytes=0`), or
+  `ArchiveyConfig.formats` turned off a plugin format whose signal the step would have
+  used (`near_magic`, `far_magic`, `content_probe` or `extension`). The search is still
+  complete for what the caller asked.
 - `CAPABILITY_UNAVAILABLE`: the step could not run here. The inner-TAR probe records it
   if the codec's backend is absent or its decoder cannot be built within the probe's
   reservation (an xz filter chain it cannot decode raw, a zstd window over 128 MiB, a
@@ -562,8 +566,9 @@ three reasons:
   gives `CAPABILITY_UNAVAILABLE` ahead of `BUDGET_EXHAUSTED`, since more budget would
   not help.
 - `BUDGET_EXHAUSTED`: it started or would have started, and the budget cut it short
-  (`header_check` with a `max_prefix_bytes` from 1 to 511, under its one block). The
-  search is incomplete.
+  (`header_check` with a `max_prefix_bytes` from 1 to 511, under its one block, and
+  `content_probe` with the same, unless those bytes are the whole source: a decoder
+  that is handed a few bytes finds nothing to refuse). The search is incomplete.
 
 A content probe whose package is absent, or turned off by `ArchiveyConfig.formats`,
 records nothing: it answers no. Otherwise almost every unrecognized file would carry a

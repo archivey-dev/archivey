@@ -15,7 +15,7 @@ still recognises an ARJ archive, behind a self-extracting stub too, and refuses 
 | | |
 | --- | --- |
 | Read | Yes. `archivey_legacy_formats/arj.py`, an `ArjHandler` (`IndexedFormatHandler`) and an `ArjReader` (`IndexedReader`), named by the package's `archivey-manifest.toml` |
-| Write | **Not shipped**, for any format ([writing design](../investigations/archive-writing-design.md)) |
+| Write | **Not shipped.** archivey writes ZIP, TAR and some single-file formats ([`topics/writing.md`](../topics/writing.md)) |
 | Source | A file or a stream that can seek, from its start or behind a self-extracting stub (§2.1). Not a pipe, for now: the listing seeks past each member's data to the next header |
 | Listing cost | Header by header, one read per header and a seek past the data |
 | Access cost | `DIRECT`: each member is its own stream |

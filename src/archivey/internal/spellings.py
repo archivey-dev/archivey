@@ -80,6 +80,26 @@ def is_entry_at(path: Path, landed: Path) -> bool:
         return True
 
 
+def entry_at(place: Path) -> Callable[[str, os.stat_result], bool]:
+    """Whether a name a walk looks at, with its ``lstat``, is the entry at ``place``
+    (``is_entry_at``). Only a name with that entry's ``(st_dev, st_ino)`` is asked
+    further; with none to compare (gone, or inode 0), nothing is."""
+    try:
+        st = os.lstat(long_path(place))
+    except OSError:
+        return lambda _name, _st: False
+    identity = (st.st_dev, st.st_ino)
+
+    def is_it(name: str, found: os.stat_result) -> bool:
+        return (
+            bool(found.st_ino)
+            and (found.st_dev, found.st_ino) == identity
+            and is_entry_at(Path(name), place)
+        )
+
+    return is_it
+
+
 def folder_joins(folder: Path, name: str, other: str) -> bool:
     """Whether ``folder``'s filesystem makes ``name`` and ``other`` one entry.
 
