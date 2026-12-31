@@ -342,7 +342,11 @@ class SmallMemberStream(ArchiveStreamImpl):
     @override
     def _note_interrupt(self, e: BaseException, before: int) -> None:
         """The bytes of the call did not reach the caller, so the next read serves them
-        again, also as the ordinary stream (``ArchiveStreamImpl._settle``)."""
+        again, also as the ordinary stream (``ArchiveStreamImpl._settle``).
+
+        Like ``ArchiveStreamImpl._note_interrupt``, it runs after the call claim was let
+        go, so another thread's call in these few lines can leave the count and the
+        position of ``_loaded`` apart. Accepted for the same reason."""
         with _BECOMING:
             if type(self) is not SmallMemberStream:
                 ArchiveStreamImpl._note_interrupt(self, e, before)
