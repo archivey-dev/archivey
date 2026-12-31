@@ -109,7 +109,7 @@ def git_tree_hash(
     Windows, and ``git archive`` writes most of its ZIP entries that way. So the hash
     does not match for a repository with a backslash in a file name. The reader reports
     each such name as ``MEMBER_NAME_NORMALIZED`` in
-    :attr:`~archivey.ForwardArchiveReader.diagnostics`.
+    ``reader.diagnostics``.
 
     ``git archive`` applies the repository's ``export-ignore`` and ``export-subst``
     attributes, so its archive can differ from the commit it was made from.
