@@ -639,6 +639,27 @@ def test_the_first_read_of_a_reparse_member_that_is_not_a_link_gives_its_data(
         assert opened.get("weird").type is MemberType.FILE
 
 
+def test_a_symlink_to_a_reparse_member_that_is_not_a_link_gives_its_data(
+    tmp_path: Path,
+) -> None:
+    archive = tmp_path / "odd_reparse.zip"
+    data = b"not a reparse buffer"
+    _zip_with_reparse_member(
+        archive,
+        name="weird",
+        attributes=0x20 | FILE_ATTRIBUTE_REPARSE_POINT,
+        data=data,
+    )
+    with zipfile.ZipFile(archive, "a") as zf:
+        info = zipfile.ZipInfo("link")
+        info.create_system = 3
+        info.external_attr = 0o120777 << 16
+        zf.writestr(info, "weird")
+    config = ArchiveyConfig(read_link_targets=False)
+    with open_archive(archive, config=config) as opened:
+        assert opened.read("link") == data
+
+
 def test_a_filter_sees_a_reparse_member_again_once_it_is_known_to_be_a_file(
     tmp_path: Path,
 ) -> None:

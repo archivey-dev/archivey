@@ -5853,9 +5853,9 @@ class BaseArchiveReader(ArchiveReader):
                 continue
             if current.link_target is None:
                 self._read_link_target_on_request(current)
-                if current.type is MemberType.FILE:
+                if not current.is_link:
                     # Flagged as a Windows link, but its data is a file's.
-                    break
+                    continue
             if current.link_target is None:
                 raise LinkTargetNotFoundError(
                     "Link target is unknown",
