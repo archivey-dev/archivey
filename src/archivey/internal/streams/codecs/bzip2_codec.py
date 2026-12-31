@@ -15,6 +15,7 @@ from archivey.config import INDEXED_BZIP2_AUTO_MIN_COMPRESSED_SIZE, ProcessIsola
 from archivey.exceptions import (
     ArchiveyError,
     CorruptionError,
+    DiagnosticRaisedError,
     PackageNotInstalledError,
     TruncatedError,
     exception_detail,
@@ -275,6 +276,10 @@ class _Bzip2EmptyStreamCheck(_EndCheckStream):
         self._armed = True
         # The accelerator is still the decoder, and has not reached the end yet.
         self._end_unchecked = True
+        # Where the trailing data starts, once reported, and the output position of a
+        # seek since then: a read on from there to the end asks the policy again.
+        self._trailing_at: int | None = None
+        self._rewound_to: int | None = None
         self._layout = _Bzip2Layout(single_stream=single_stream)
         # The decoder's compressed position when the layout was last checked.
         self._layout_checked_at: int | None = None
@@ -287,23 +292,48 @@ class _Bzip2EmptyStreamCheck(_EndCheckStream):
         takeover = self._takeover()
         before = takeover.position if takeover is not None else 0
         data = self._inner.read(size)
-        if takeover is not None:
-            try:
-                data = self._stop_at_layout_gap(takeover, before, data, size)
-            except ArchiveyError:
-                raise  # a verdict
-            except BaseException:
-                # No verdict (the source, memory, Ctrl-C): the bytes this read took
-                # are not returned, so the decoder goes back to where it was, and a
-                # retry reads them again (a sized read has no seek back above).
+        try:
+            return self._after_read(takeover, before, data, size)
+        except BaseException as exc:
+            # The bytes this read took are not returned. After a verdict on the data
+            # they stay lost. Otherwise (the source, memory, Ctrl-C, and the strict
+            # policy, which stops one read) the decoder goes back to where it was, and a
+            # retry reads them again. If the standard library took over in this read and
+            # its stream made the first report, this seek makes it ask the policy once
+            # more, so the retry can stop too; the one after it gets the bytes.
+            if takeover is not None and (
+                isinstance(exc, DiagnosticRaisedError)
+                or not isinstance(exc, ArchiveyError)
+            ):
                 try:
                     takeover.seek(before)
                 except Exception:  # noqa: BLE001, S110 - the read's error is raised
                     pass
-                raise
+            raise
+
+    def _after_read(
+        self,
+        takeover: _StdlibOnAcceleratorError | None,
+        before: int,
+        data: bytes,
+        size: int,
+    ) -> bytes:
+        """What a read of ``size`` returns, once the checks that ``data``, read from
+        output position ``before``, calls for have run."""
+        if takeover is not None:
+            data = self._stop_at_layout_gap(takeover, before, data, size)
         if not self._armed:
             if self._end_unchecked and (not data or size < 0) and self._check_end():
                 data += self._inner.read(size)
+            elif (
+                self._rewound_to is not None
+                # After a takeover the standard library judges the end of each pass.
+                and self._takeover() is not None
+                and (not data or size < 0)
+                and before + len(data) > self._rewound_to
+                and not self._dropping
+            ):
+                self._report_trailing(again=True)
             return data
         self._armed = False
         if data:
@@ -500,10 +530,16 @@ class _Bzip2EmptyStreamCheck(_EndCheckStream):
             takeover.switch_to_stdlib()
             return True
         if self._config.report_trailing_data:
-            report_trailing_data(
-                self._config.collector, "bzip2", self._config.source_origin + offset
-            )
+            self._trailing_at = self._config.source_origin + offset
+            self._report_trailing()
         return False
+
+    def _report_trailing(self, *, again: bool = False) -> None:
+        if self._trailing_at is not None:
+            self._rewound_to = None
+            report_trailing_data(
+                self._config.collector, "bzip2", self._trailing_at, again=again
+            )
 
     def _first_trailing_byte(self, end: int) -> tuple[int, bool] | None:
         """The offset of the first byte from ``end`` that is not part of a run of empty
@@ -572,6 +608,7 @@ class _Bzip2EmptyStreamCheck(_EndCheckStream):
         result = super().seek(offset, whence)
         if result != 0:
             self._armed = False
+        self._rewound_to = None if self._trailing_at is None else result
         if _seek_reached_end(offset, whence, result):
             # The seek reached the decoder's end, which can be short or wrong: settle
             # it before a position is handed out, as a read at the end would.

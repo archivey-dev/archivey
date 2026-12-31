@@ -92,7 +92,7 @@ from archivey.internal.streams.streamtools import (
     is_closed_file_error,
     is_seekable,
 )
-from archivey.internal.streams.streamtools.binaryio import decode_to
+from archivey.internal.streams.streamtools.binaryio import decode_to, drop_reads
 from archivey.internal.streams.verification import (
     VerificationProofs,
     ask_verification_proofs,
@@ -1981,6 +1981,10 @@ class VerifyingStream(ReadOnlyIOStream):
             finally:
                 super().close()
             raise
+
+    def drop_reads(self, change: int) -> None:
+        """Passed on to the inner stream (:func:`drop_reads`)."""
+        drop_reads(self._inner, change)
 
     @override
     def read(self, n: int | None = -1, /) -> bytes:
