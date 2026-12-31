@@ -65,6 +65,7 @@ from archivey.internal.open_site import OpenSite
 from archivey.internal.overrides import override
 from archivey.internal.password import _PasswordCandidates
 from archivey.internal.pe_resources import ProgramResources
+from archivey.internal.reader_state import refuse_reentered_read
 from archivey.internal.salvage import emit_salvage_unavailable
 from archivey.internal.source import ArchiveSource, seeks_to_end_are_cheap
 from archivey.internal.streams.archive_stream import MemberStreamParts
@@ -328,7 +329,11 @@ class SingleFileReader(BaseArchiveReader):
             # source normally hands the path to the codec (independent FDs) and shares
             # only under measurement, so the source's seeks are visible, and while
             # ``on_source_read`` reports its reads (``codec_path`` is then ``None``).
-            self._shared = SharedSource(source, wrap_handle=self._seek_handle_wrapper())
+            self._shared = SharedSource(
+                source,
+                wrap_handle=self._seek_handle_wrapper(),
+                refuse_reentry=refuse_reentered_read,
+            )
         if not self._seekable:
             # Non-seekable: validation probes a copy when detection's peek holds the
             # whole source, else waits for the first read (see _validate_at_open).
@@ -365,10 +370,17 @@ class SingleFileReader(BaseArchiveReader):
             # A path source shares one handle here, which the search and every segment
             # read; the default member keeps its own.
             assert self._source is not None  # always set in __init__
-            shared = SharedSource(self._source, wrap_handle=self._seek_handle_wrapper())
+            shared = SharedSource(
+                self._source,
+                wrap_handle=self._seek_handle_wrapper(),
+                refuse_reentry=refuse_reentered_read,
+            )
         elif self._trusted_source_size() is None:
             # One count of what every decode reads, the live ratio's denominator.
-            shared = SharedSource(self._wrap_compressed_input(shared.view(0)))
+            shared = SharedSource(
+                self._wrap_compressed_input(shared.view(0)),
+                refuse_reentry=refuse_reentered_read,
+            )
         return SegmentMembers(
             self,
             self._codec,
