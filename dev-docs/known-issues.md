@@ -521,6 +521,20 @@ it had 35 failures, 12 errors and no ENOMEM. On the runner, 800 dropped default-
 decoders hold 9 MB on CPython and 6.4 GB on PyPy; with 8 MiB of pressure each, the PyPy
 heap stays at 82 MB. The xdist worker count and `PYPY_GC_MAX` are not the cause.
 
+## Decoding threads can stay after a caught Ctrl-C (open)
+
+**Symptom.** With `decode_threads` above 1, a program that catches a Ctrl-C raised
+inside a read of a ZIP or 7z pass can keep that pass's threads, blocked, until it exits.
+They hold the reader, its source and up to 128 MB of decoded data. After such a ZIP
+pass, several `open()` calls at once (`concurrent_operations=True`) can report a sound
+archive as damaged. In a test that interrupts reads over and over, threads were left
+after 4 to 55 interrupts. The option is off by default.
+
+**What archivey does.** Nothing yet. A pass that no signal interrupts ends its threads.
+
+**What remains.** The fix changes how a pass ends, and comes with the next minor
+release.
+
 ## A damaged xz stream can lack the last good byte (open)
 
 **Symptom.** A read of a damaged stream gives the bytes before the damage, then raises.
