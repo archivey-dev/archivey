@@ -19,6 +19,7 @@ from __future__ import annotations
 import dataclasses
 import os
 import pathlib
+import warnings
 from collections.abc import Callable, Sequence
 from dataclasses import KW_ONLY, dataclass, field
 from enum import Enum
@@ -42,6 +43,7 @@ from archivey.internal.arg_checks import (
     check_limit_fields,
 )
 from archivey.internal.enum_args import coerce_enum
+from archivey.internal.warning_site import caller_stacklevel
 from archivey.terminal import quoted
 from archivey.types import ArchiveMember, OptionalLibrary
 
@@ -57,14 +59,14 @@ class AcceleratorMode(Enum):
     ``open_archive``, ``seekable=True`` on ``open_stream``), or for gzip, zlib and raw
     deflate on Linux and macOS a large sequential read (below), its package is installed,
     and the compressed input is known to be large enough to pay for it:
-    :data:`RAPIDGZIP_AUTO_MIN_COMPRESSED_SIZE` for gzip, zlib and raw deflate, and
-    :data:`INDEXED_BZIP2_AUTO_MIN_COMPRESSED_SIZE` for bzip2. An input of unknown size
+    16 MiB for gzip, zlib and raw deflate, and 1 MiB for bzip2. An input of unknown size
     counts as large enough. For gzip, zlib and raw deflate the decompressed size must
     also be known, so that a truncated stream cannot be read short without an error.
-    Also for gzip, zlib and raw deflate, on Linux and macOS, a read with no seeking asked
-    for uses it when the source can seek, the compressed input is known to be at least
-    :data:`RAPIDGZIP_AUTO_MIN_COMPRESSED_SIZE`, and the data compresses 3:1 or less, since
-    rapidgzip decodes in parallel. Otherwise the standard library decodes the stream."""
+    Also for gzip, zlib and raw deflate, on Linux and macOS, a read with no seeking
+    asked for uses it when the source can seek, the compressed input is known to be at
+    least 16 MiB, and the data compresses 3:1 or less, since rapidgzip decodes in
+    parallel.
+    Otherwise the standard library decodes the stream."""
     ON = "on"
     """Always use it. Raises :class:`~archivey.PackageNotInstalledError` when its
     package is not installed."""
@@ -149,10 +151,15 @@ class ProcessIsolation(Enum):
     NATIVE_DECODERS = "native_decoders"
     """Every native decoder runs in a child process: zlib, bz2, lzma, zstd, lz4, brotli,
     inflate64, pyppmd, libbzip3, rapidgzip, compress-utils and archivey-speedups,
-    including the trial decodes format detection runs. archivey's own decoders written
-    in Python stay in the caller's process: the ones it uses where archivey-speedups is
-    not installed, too old or turned off, or where no child process can be started, and
-    always 7z's BCJ2.
+    including the trial decodes format detection runs.
+
+    Deprecated: choosing it emits a ``DeprecationWarning``, and archivey 0.9.0 removes
+    it. Leave ``process_isolation`` at its default, ``KNOWN_CRASHES``. To keep a crash
+    in any decoder out of your process, read the archive in a process of your own.
+
+    archivey's own decoders written in Python stay in the caller's process: the ones it
+    uses where archivey-speedups is not installed, too old or turned off, or where no
+    child process can be started, and always 7z's BCJ2.
 
     Each open decoder has a process of its own, and processes are reused for later
     decoders. Measured on one Linux machine
@@ -1062,10 +1069,11 @@ class ArchiveyConfig:
 
     ``ArchiveyConfig.UNTRUSTED`` is for files you did not make, such as uploads. It
     opens only ``FormatPolicy.COMMON``, raises on damage (``DiagnosticPolicy.STRICT``),
-    runs every native decoder in a child process (``NATIVE_DECODERS``), and lowers the
-    limits: 10,000 members and 4 MiB of metadata per listing, 256 MiB of decoder memory
-    (enough for every 7-Zip preset), 2**24 key-derivation rounds, and 500 MiB and
-    10,000 entries per extraction. It turns rapidgzip off, so the result does not
+    runs every native decoder in a child process (from 0.9.0, only the ones
+    ``ProcessIsolation.KNOWN_CRASHES`` names), and lowers the limits: 10,000 members and
+    4 MiB of metadata per listing, 256 MiB of decoder memory (enough for every 7-Zip
+    preset), 2**24 key-derivation rounds, and 500 MiB and 10,000 entries per
+    extraction. It turns rapidgzip off, so the result does not
     depend on the machine. Every other field keeps its default. Adjust it with
     ``dataclasses.replace(ArchiveyConfig.UNTRUSTED, ...)``.
 
@@ -1087,9 +1095,8 @@ class ArchiveyConfig:
 
     It decodes those codecs in parallel, and seeks faster from its own index. Under
     ``AUTO`` it is used for bzip2 only when the compressed input is known to be at
-    least ``INDEXED_BZIP2_AUTO_MIN_COMPRESSED_SIZE`` bytes (or its size is unknown). For
-    the others it is used only when the compressed input is known to be at least
-    ``RAPIDGZIP_AUTO_MIN_COMPRESSED_SIZE`` bytes (or its size is unknown) and the
+    least 1 MiB (or its size is unknown). For the others it is used only when the
+    compressed input is known to be at least 16 MiB (or its size is unknown) and the
     decompressed size can be verified, so a truncated stream cannot be swallowed
     silently. With seeking asked for, that is enough. Without it, ``AUTO`` uses it only
     on Linux and macOS, when the size is known, the source can seek and the data
@@ -1352,6 +1359,13 @@ class ArchiveyConfig:
     # that a ``dataclasses.replace`` copy, a plugin reader's included, keeps it, and by
     # keyword only so that it takes no place among the public ones.
 
+    _isolation_warned: bool = field(default=False, repr=False, compare=False)
+    # Whether ``NATIVE_DECODERS`` has had its deprecation warning, or needs none because
+    # it comes from ``UNTRUSTED``. A ``dataclasses.replace`` copy keeps it, so neither a
+    # copy of the preset nor archivey's own copy for a call warns. A copy of the preset
+    # stays silent even when the caller names the member in ``replace``: nothing here
+    # tells a field passed to ``replace`` from one copied over.
+
     if TYPE_CHECKING:
         # The constructor's input types, wider than the fields for the enum fields and
         # ``detection_budget``: ``__post_init__`` converts a string spelling (or a
@@ -1414,6 +1428,7 @@ class ArchiveyConfig:
         _check_scalar_fields(self)
         _convert_enum_fields(self)
         _refuse_unusable_forced_accelerator(self)
+        _warn_deprecated_isolation(self)
 
 
 # The helpers below are the steps of ``ArchiveyConfig.__post_init__``. The ones that
@@ -1690,10 +1705,24 @@ def _coerce_program_path(call: str, value: object) -> str | None:
     return path
 
 
+def _warn_deprecated_isolation(config: ArchiveyConfig) -> None:
+    """Warn, once for a config and its copies, that ``NATIVE_DECODERS`` goes in 0.9."""
+    chosen = config.process_isolation is ProcessIsolation.NATIVE_DECODERS
+    if chosen and not config._isolation_warned:
+        warnings.warn(
+            "ProcessIsolation.NATIVE_DECODERS is deprecated: leave process_isolation= "
+            "at its default, ProcessIsolation.KNOWN_CRASHES. archivey 0.9.0 removes it.",
+            DeprecationWarning,
+            stacklevel=caller_stacklevel(),
+        )
+    object.__setattr__(config, "_isolation_warned", chosen)
+
+
 DEFAULT_ARCHIVEY_CONFIG = ArchiveyConfig()
 """The configuration used when a call is given no ``config=``: ``ArchiveyConfig()``."""
 
-ArchiveyConfig.UNTRUSTED = ArchiveyConfig(
+ArchiveyConfig.UNTRUSTED = dataclasses.replace(
+    ArchiveyConfig(),
     formats=FormatPolicy.COMMON,
     diagnostic_policy=DiagnosticPolicy.STRICT,
     process_isolation=ProcessIsolation.NATIVE_DECODERS,
@@ -1705,6 +1734,9 @@ ArchiveyConfig.UNTRUSTED = ArchiveyConfig(
         max_extracted_bytes=500 * 2**20, max_entries=10_000
     ),
     use_rapidgzip=AcceleratorMode.OFF,
+    # Not the caller's choice of the deprecated setting, so no warning. ``replace``
+    # takes this private field; the constructor type checkers see does not list it.
+    _isolation_warned=True,
 )
 
 
@@ -1737,11 +1769,11 @@ PasswordInput = str | bytes | Sequence[str | bytes] | PasswordProvider | None
 
 
 #: The public names of this module. The most used of them are also re-exported at
-#: the package root (see archivey.__all__).
+#: the package root (see archivey.__all__). The tuning thresholds, such as
+#: ``RAPIDGZIP_AUTO_MIN_COMPRESSED_SIZE``, and the ``…Str`` literal aliases are left out
+#: on purpose: they are not API and may change in any release.
 __all__ = [
     "DEFAULT_ARCHIVEY_CONFIG",
-    "INDEXED_BZIP2_AUTO_MIN_COMPRESSED_SIZE",
-    "RAPIDGZIP_AUTO_MIN_COMPRESSED_SIZE",
     "AcceleratorMode",
     "ArchiveyConfig",
     "DecoderLimits",

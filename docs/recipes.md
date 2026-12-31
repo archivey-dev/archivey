@@ -267,12 +267,14 @@ reaches the end raises if the data is damaged. No password is given, so an encry
   7-Zip preset) and the password-hashing work it can ask for (2^24 rounds). Lower them to what one
   upload may use on your server.
 - `extraction_limits` caps what one `extract_all` writes: 500 MiB and 10,000 entries.
-- `ProcessIsolation.NATIVE_DECODERS` runs every native decoder, such as zlib, bz2 and lzma, in a
-  child process, so a crash in one raises `CorruptionError` for that member instead of ending your
-  server. AES decryption and checksums still run in your process. Reading a large stream is about
-  1.05 to 6 times slower depending on the compression, and each member with its own decoder adds
-  about 1 ms (2 ms for PPMd), which is most of the cost for an archive of many small members
-  ([Decoders in a child process](security.md#decoders-in-a-child-process)).
+- `ProcessIsolation.NATIVE_DECODERS`, which archivey 0.9.0 removes, runs every native decoder, such
+  as zlib, bz2 and lzma, in a child process, so a crash in one raises `CorruptionError` for that
+  member instead of ending your server. AES decryption and checksums still run in your process.
+  Reading a large stream is about 1.05 to 6 times slower depending on the compression, and each
+  member with its own decoder adds about 1 ms (2 ms for PPMd), which is most of the cost for an
+  archive of many small members ([Decoders in a child
+  process](security.md#decoders-in-a-child-process)). From 0.9.0 the preset isolates only the
+  decoders that `ProcessIsolation.KNOWN_CRASHES`, the default, names.
 - `DiagnosticPolicy.STRICT` raises `DiagnosticRaisedError` when the archive itself is unusual, such
   as a name that displays as a different one, bytes after the end of the archive, or a TAR that ends
   without its end marker
@@ -650,7 +652,6 @@ PINNED = archivey.ArchiveyConfig(
     ),
     # The one RAR program to run. PATH isn't searched.
     format_options=[archivey.config.RarOptions(unrar_path="/usr/bin/unrar")],
-    process_isolation=archivey.config.ProcessIsolation.NATIVE_DECODERS,
 )
 ALLOWED = {"archivey", "cryptography", "backports.zstd", "compression.zstd", "unrar"}
 

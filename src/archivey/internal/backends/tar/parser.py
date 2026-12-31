@@ -2256,15 +2256,19 @@ class TarWalker:
             # The second pass: the bytes the look passes are searched as it passes
             # them, and a header among them answers that the member is not
             # confirmed, with the window still holding that header.
-            if (
-                keep is not None
-                and pos - keep > _FORWARD_HOLD
-                and self._scan_toward(window, keep, pos, stops, budget, layer)
-            ):
+            try:
+                if (
+                    keep is not None
+                    and pos - keep > _FORWARD_HOLD
+                    and self._scan_toward(window, keep, pos, stops, budget, layer)
+                ):
+                    return False
+                window.skip_to(pos, keep=_FORWARD_HOLD)
+            finally:
+                # Also when codec damage ended the look or the scan: record where the
+                # window stands, so the member's stream reads through the walk only
+                # when that is still the start of its data (_ForwardSlice.in_place).
                 self._stream_pos = window.tell()
-                return False
-            window.skip_to(pos, keep=_FORWARD_HOLD)
-            self._stream_pos = window.tell()
             look: bytes | _HoldExceeded = self._peek(pos, BLOCKSIZE)
         else:
             look = self._look_ahead(pos, BLOCKSIZE)
@@ -3663,7 +3667,8 @@ class _Window:
         if that comes first, keeping the last ``keep`` bytes before it, held ones
         included, and put the read position at their start. A codec with a restart
         point ahead is seeked there, keeping nothing; any other inner is read
-        through (see the class docstring)."""
+        through (see the class docstring). On an error, the read position stays
+        where it was, or moves up to the first held byte if that is later."""
         if offset <= self.end:
             return
         if self._jumps(offset):
@@ -3675,13 +3680,20 @@ class _Window:
         # it covers stay, so a skip just past them, or past the stream's end, gives
         # none back that the window already had.
         self._drop_before(keep)
-        while self.end < offset:
-            data = self._inner.read(min(offset - self.end, 1 << 20))
-            if not data:
-                self.eof_at = self.end
-                break
-            self._buf += data
-            self._drop_before(keep)
+        try:
+            while self.end < offset:
+                data = self._inner.read(min(offset - self.end, 1 << 20))
+                if not data:
+                    self.eof_at = self.end
+                    break
+                self._buf += data
+                self._drop_before(keep)
+        except BaseException:
+            # Codec damage, or any other error of the inner's read: the read position
+            # may be before the held bytes now, where a read would take the bytes held
+            # for the ones asked for.
+            self._pos = max(self._pos, self._start)
+            raise
         self._pos = self._start
 
     def _drop_before(self, keep: int) -> None:

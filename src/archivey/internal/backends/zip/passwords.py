@@ -2,7 +2,7 @@
 
 - Which scheme a member uses and whether its two headers agree on it
   (:func:`_is_encrypted_entry`, :func:`encryption_differences`,
-  :func:`_uses_strong_encryption`).
+  :func:`_uses_strong_encryption`, :class:`HeaderEncryption`).
 - The cheap key checks' inputs (:func:`_zipcrypto_check_byte`) and the CRC-32 a
   candidate is anchored on (:func:`_member_crc_anchor`).
 - The password ladder's plans and verdicts (:class:`_ZipCipher`,
@@ -11,7 +11,7 @@
   ZipCrypto password's failure as the ambiguity it is
   (:class:`_UnconfirmedZipCryptoStream`).
 
-``ZipReader`` (``zip.reader``) uses them.
+``ZipReader`` (``zip.reader``) and ``ZipPipeReader`` (``zip.pipe_reader``) use them.
 """
 
 from __future__ import annotations
@@ -19,7 +19,7 @@ from __future__ import annotations
 import io
 from collections.abc import Callable
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, BinaryIO, NoReturn
+from typing import TYPE_CHECKING, BinaryIO, NamedTuple, NoReturn
 
 from archivey.exceptions import (
     ArchiveyError,
@@ -31,7 +31,11 @@ from archivey.exceptions import (
     raw_message_of,
 )
 from archivey.internal import kernels
-from archivey.internal.backends.zip.aes import WinZipAesInfo, aes_record_differences
+from archivey.internal.backends.zip.aes import (
+    WinZipAesInfo,
+    aes_record_differences,
+    parse_winzip_aes_extra,
+)
 from archivey.internal.backends.zip.extras import (
     _ZIP_EXTRA_STRONG_ENCRYPTION,
     iter_extra_fields,
@@ -62,6 +66,7 @@ from archivey.types import ArchiveMember, HashAlgorithm
 if TYPE_CHECKING:
     from _typeshed import WriteableBuffer
 
+    from archivey.internal.backends.zip.parser import CentralEntry, LocalHeader
     from archivey.internal.backends.zip.reader import _ZipLocator
 
 
@@ -620,6 +625,43 @@ def _uses_strong_encryption(flags: int, extra: bytes) -> bool:
     return any(
         field.tag == _ZIP_EXTRA_STRONG_ENCRYPTION for field in iter_extra_fields(extra)
     )
+
+
+class HeaderEncryption(NamedTuple):
+    """What one header of a member, local or central, says of how its data is
+    encrypted."""
+
+    flags: int
+    method: int
+    aes: WinZipAesInfo | None
+    strong: bool
+
+    @classmethod
+    def of(cls, header: LocalHeader | CentralEntry) -> HeaderEncryption:
+        flags, method, extra = header.flags, header.method, header.extra
+        return cls(
+            flags,
+            method,
+            parse_winzip_aes_extra(extra) if method == _WINZIP_AES_METHOD else None,
+            _uses_strong_encryption(flags, extra),
+        )
+
+    def differs_from(self, central: HeaderEncryption) -> bool:
+        """Whether this local header and the ``central`` one describe two encryptions.
+
+        A member read from a file is refused for :func:`encryption_differences` alone,
+        and otherwise goes by the central header: with strong encryption in the local
+        one only, it reads."""
+        return self.strong != central.strong or bool(
+            encryption_differences(
+                self.flags,
+                self.method,
+                self.aes,
+                central.flags,
+                central.method,
+                central.aes,
+            )
+        )
 
 
 def _member_crc_anchor(member: ArchiveMember) -> int | None:

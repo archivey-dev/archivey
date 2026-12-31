@@ -9,8 +9,8 @@ import pytest
 
 from archivey import MemberType, open_archive
 from archivey.types import (
-    EXTRA_RAR_EXTRACT_VERSION,
     CompressionAlgorithm,
+    RarExtra,
 )
 from tests.conftest import requires, requires_unrar_cli
 from tests.sample_archives import CORPUS, CorpusEntry, corpus_archive_path
@@ -56,7 +56,7 @@ def _norm_ts(dt: datetime) -> datetime:
 def _assert_compression_matches(member, info) -> None:
     method = member.compression[0]
     compress_type = info.compress_type
-    assert member.extra[EXTRA_RAR_EXTRACT_VERSION] == info.extract_version
+    assert member.extra[RarExtra.EXTRACT_VERSION] == info.extract_version
     if compress_type == 0x30:
         assert method.algo is CompressionAlgorithm.STORED
         assert method.level is None
