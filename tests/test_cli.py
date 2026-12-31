@@ -1485,6 +1485,18 @@ def test_test_fails_a_tar_cut_between_members(
     assert lines[-1] == "1 OK, 0 failed, 1 sign of damage"
 
 
+def test_test_passes_an_empty_tar(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    archive = tmp_path / "empty.tar"
+    with tarfile.open(archive, "w"):
+        pass
+
+    assert main(["test", "--hide-progress", str(archive)]) == EXIT_OK
+    lines = capsys.readouterr().err.splitlines()
+    assert lines[-1] == "0 OK, 0 failed"
+
+
 def test_test_leaves_out_the_codes_the_policy_ignores(tmp_path: Path) -> None:
     """``run_test(config=)`` agrees with ``VerifyReport.ok``: an ignored code still shows
     in the reader's counts, and neither verdict fails for it."""

@@ -534,6 +534,50 @@ def test_an_ignored_sign_of_damage_leaves_the_report_ok(tmp_path: Path) -> None:
     assert report.ok
 
 
+def test_an_empty_tar_is_whole(tmp_path: Path) -> None:
+    # An empty TAR is only zeros, so no byte confirms the format that its name gives.
+    # That says how the format was found and nothing about damage. STRICT refuses it.
+    path = tmp_path / "empty.tar"
+    with tarfile.open(path, "w"):
+        pass
+    with open_archive(path) as reader:
+        report = reader.verify_all()
+        counts = dict(reader.diagnostics.counts)
+    assert report.damage == ()
+    assert report.ok
+    assert counts[DiagnosticCode.EXTENSION_FORMAT_UNCONFIRMED] == 1
+    strict = ArchiveyConfig(diagnostic_policy=DiagnosticPolicy.STRICT)
+    with (
+        pytest.raises(DiagnosticRaisedError, match="extension"),
+        open_archive(path, config=strict) as reader,
+    ):
+        reader.members()
+
+
+@pytest.mark.parametrize(
+    ("data", "code"),
+    [
+        pytest.param(
+            bytes(512), DiagnosticCode.ARCHIVE_EOF_MARKER_MISSING, id="one-block"
+        ),
+        pytest.param(
+            bytes(1024) + b"junk" * 128,
+            DiagnosticCode.ARCHIVE_TRAILING_DATA,
+            id="data-after-the-end",
+        ),
+    ],
+)
+def test_a_memberless_tar_with_a_sign_of_damage_is_not_whole(
+    tmp_path: Path, data: bytes, code: DiagnosticCode
+) -> None:
+    path = tmp_path / "a.tar"
+    path.write_bytes(data)
+    with open_archive(path) as reader:
+        report = reader.verify_all()
+    assert [sign.code for sign in report.damage] == [code]
+    assert not report.ok
+
+
 def test_a_sign_of_damage_counts_past_the_retention_budget(tmp_path: Path) -> None:
     config = ArchiveyConfig(max_retained_diagnostic_references=0)
     with open_archive(_tar(tmp_path, keep=512 * 33), config=config) as reader:

@@ -3,6 +3,7 @@ archives."""
 
 from __future__ import annotations
 
+import contextlib
 import io
 import os
 import random
@@ -11,7 +12,7 @@ import subprocess
 import tarfile
 import zipfile
 from pathlib import Path
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, cast
 
 import pytest
 
@@ -26,7 +27,7 @@ from archivey import (
     ResourceLimitError,
     UnsupportedFeatureError,
 )
-from archivey.config import ExtractionLimits
+from archivey.config import ExtractionLimits, SalvageLimits
 from archivey.diagnostics import DiagnosticCode, DiagnosticPolicy
 from archivey.exceptions import DiagnosticRaisedError, LinkTargetNotFoundError
 from archivey.internal.writing import disk
@@ -1082,3 +1083,596 @@ def test_a_wrong_name_for_a_path_is_a_usage_error(fmt: str, tree: Path) -> None:
         archive.add_path(tree / "a.txt", name="x/")
     archive.add_path(tree, name="x/")
     archive.close()
+
+
+def _damage(path: Path, name: str) -> None:
+    """Flip a byte of a stored ZIP member."""
+    with zipfile.ZipFile(path) as archive:
+        info = archive.getinfo(name)
+    data = bytearray(path.read_bytes())
+    data[info.header_offset + 30 + len(name) + 5] ^= 1
+    path.write_bytes(data)
+
+
+def _damaged_zip(path: Path) -> bytes:
+    with zipfile.ZipFile(path, "w") as archive:
+        for name in ("a", "b", "c"):
+            archive.writestr(name, name * 100)
+    _damage(path, "b")
+    return path.read_bytes()
+
+
+@pytest.mark.parametrize(
+    "opened", ["path", "relative", "file", "raw", "symlink", "fsspec", "fsspec-file"]
+)
+def test_a_member_left_out_does_not_replace_the_archive_it_is_in(
+    opened: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.chdir(tmp_path)
+    path = tmp_path / "x.zip"
+    before = _damaged_zip(path)
+    with contextlib.ExitStack() as stack:
+        source: Any = path
+        if opened == "relative":
+            source = "./x.zip"
+        elif opened == "symlink":
+            source = tmp_path / "link"
+            try:
+                source.symlink_to(path)
+            except OSError:
+                pytest.skip("no symlinks here")
+        elif opened.startswith("fsspec"):
+            source = pytest.importorskip("fsspec").open(str(path), "rb")
+            if opened == "fsspec-file":
+                source = stack.enter_context(source)
+        elif opened != "path":
+            source = stack.enter_context(
+                path.open("rb", buffering=0 if opened == "raw" else -1)
+            )
+        with (
+            pytest.raises(UnsupportedFeatureError, match="'b'.*would lose it"),
+            archivey.open_archive(source) as reader,
+            create_archive(path, overwrite="replace") as archive,
+        ):
+            archive.add_members(reader, on_problem="continue")
+    assert path.read_bytes() == before
+    assert not list(tmp_path.glob(".*"))
+
+
+@pytest.mark.skipif(os.name == "nt", reason="an open file cannot be replaced")
+def test_what_the_caller_leaves_out_can_be_replaced(tmp_path: Path) -> None:
+    path = tmp_path / "x.zip"
+    _damaged_zip(path)
+    with (
+        archivey.open_archive(path) as reader,
+        create_archive(path, overwrite="replace") as archive,
+    ):
+        archive.add_members(
+            reader, lambda member: member.name != "b", on_problem="continue"
+        )
+    assert list(_read(path.read_bytes())) == ["a", "c"]
+
+
+@posix
+def test_another_name_of_the_replaced_archive_keeps_its_members(tmp_path: Path) -> None:
+    path = tmp_path / "x.zip"
+    before = _damaged_zip(path)
+    os.link(path, tmp_path / "other.zip")
+    with (
+        archivey.open_archive(tmp_path / "other.zip") as reader,
+        create_archive(path, overwrite="replace") as archive,
+    ):
+        archive.add_members(reader, on_problem="continue")
+    assert list(_skipped(archive)) == ["b"]
+    assert (tmp_path / "other.zip").read_bytes() == before
+
+
+@pytest.mark.parametrize("on_problem", ["stop", "continue"])
+def test_a_member_the_format_cannot_hold_does_not_replace_its_archive(
+    on_problem: Any, tmp_path: Path
+) -> None:
+    path = tmp_path / "x"
+    with tarfile.open(path, "w") as tar:
+        pipe = tarfile.TarInfo("pipe")
+        pipe.type = tarfile.FIFOTYPE
+        tar.addfile(pipe)
+    before = path.read_bytes()
+    with (
+        pytest.raises(UnsupportedFeatureError, match="'pipe'.*would lose it"),
+        archivey.open_archive(path) as reader,
+        create_archive(path, "zip", overwrite="replace") as archive,
+    ):
+        archive.add_members(reader, on_problem=on_problem)
+    assert path.read_bytes() == before
+
+
+@pytest.mark.parametrize("copied", [False, True])
+@pytest.mark.parametrize("opened", ["path", "file", "fsspec"])
+def test_a_piped_member_left_out_does_not_replace_its_archive(
+    copied: bool, opened: str, tmp_path: Path
+) -> None:
+    path = tmp_path / ("x.zip" if copied else "x.tar")
+    if copied:
+        _damaged_zip(path)
+    else:
+        with tarfile.open(path, "w") as tar:
+            link = tarfile.TarInfo("b")
+            link.type, link.linkname = tarfile.LNKTYPE, "nothing"
+            tar.addfile(link)
+    before = path.read_bytes()
+    source: Any = path
+    if opened == "fsspec":
+        source = pytest.importorskip("fsspec").open(str(path), "rb")
+    with (
+        path.open("rb") as raw,
+        pytest.raises(UnsupportedFeatureError, match="'b'.*would lose it"),
+        archivey.open_pipe(
+            raw if opened == "file" else source, allow_temp_copy=copied
+        ) as reader,
+        create_archive(path, "zip", overwrite="replace") as archive,
+    ):
+        archive.add_members(reader, on_problem="continue")
+    assert path.read_bytes() == before
+
+
+@pytest.mark.parametrize("listed", ["", "paths", "fsspec"])
+def test_no_volume_is_replaced_while_a_member_of_the_set_is_left_out(
+    listed: str, tmp_path: Path
+) -> None:
+    whole = _damaged_zip(tmp_path / "whole.zip")
+    parts = [tmp_path / f"x.zip.{n:03}" for n in (1, 2, 3)]
+    third = len(whole) // 3 + 1
+    for index, part in enumerate(parts):
+        part.write_bytes(whole[index * third : (index + 1) * third])
+    source: Any = parts if listed else parts[0]
+    if listed == "fsspec":
+        fsspec = pytest.importorskip("fsspec")
+        source = [fsspec.open(str(part), "rb") for part in parts]
+    with (
+        pytest.raises(UnsupportedFeatureError, match="'b'.*would lose it"),
+        archivey.open_archive(source) as reader,
+        create_archive(parts[1], "zip", overwrite="replace") as archive,
+    ):
+        archive.add_members(reader, on_problem="continue")
+    assert b"".join(part.read_bytes() for part in parts) == whole
+
+
+@pytest.mark.parametrize("opened", ["path", "list"])
+def test_no_rar_volume_is_replaced_while_a_member_is_left_out(
+    opened: str, tmp_path: Path
+) -> None:
+    """The RAR reader finds the other volumes itself, when it is given the first."""
+    parts = [tmp_path / f"tinyvol_enc.part{n}.rar" for n in (1, 2)]
+    for part in parts:
+        shutil.copy(Path(__file__).parent / "fixtures/rar" / part.name, part)
+    before = [part.read_bytes() for part in parts]
+    with (
+        pytest.raises(UnsupportedFeatureError, match="payload.bin.*would lose it"),
+        archivey.open_archive(parts if opened == "list" else parts[0]) as reader,
+        create_archive(parts[1], "zip", overwrite="replace") as archive,
+    ):
+        archive.add_members(reader, on_problem="continue")
+    assert [part.read_bytes() for part in parts] == before
+
+
+def test_a_nested_member_left_out_does_not_replace_the_outer_archive(
+    tmp_path: Path,
+) -> None:
+    path = tmp_path / "outer.zip"
+    with zipfile.ZipFile(path, "w") as outer:
+        outer.writestr("inner.zip", _damaged_zip(tmp_path / "inner.zip"))
+    before = path.read_bytes()
+    with (
+        pytest.raises(UnsupportedFeatureError, match="'b'.*would lose it"),
+        archivey.open_archive(path) as outer_reader,
+        outer_reader.open_nested("inner.zip") as reader,
+        create_archive(path, overwrite="replace") as archive,
+    ):
+        archive.add_members(reader, on_problem="continue")
+    assert path.read_bytes() == before
+
+
+def test_a_salvaged_archive_is_not_replaced(tmp_path: Path) -> None:
+    path = tmp_path / "x.zip"
+    before = _damaged_zip(path)
+    config = archivey.ArchiveyConfig(salvage=SalvageLimits())
+    with archivey.open_archive(path, config=config) as reader:
+        with (
+            pytest.raises(ArchiveyUsageError, match="would be lost"),
+            create_archive(path, overwrite="replace") as archive,
+        ):
+            archive.add_members(reader, on_problem="continue")
+        with create_archive(tmp_path / "new.zip") as archive:
+            archive.add_members(reader, on_problem="continue")
+    assert path.read_bytes() == before
+
+
+def _tar_with_a_pipe(path: Path, *, ending: str = "") -> bytes:
+    """A file, then a member that a ZIP cannot hold."""
+    with tarfile.open(path, f"w:{ending}") as tar:
+        tar.addfile(tarfile.TarInfo("a"), io.BytesIO())
+        pipe = tarfile.TarInfo("pipe")
+        pipe.type = tarfile.FIFOTYPE
+        tar.addfile(pipe)
+    return path.read_bytes()
+
+
+@pytest.mark.parametrize("piped", [False, True])
+def test_a_script_before_the_archive_does_not_hide_which_file_it_is(
+    piped: bool, tmp_path: Path
+) -> None:
+    path = tmp_path / "install.sh"
+    before = b"#!/bin/sh\ntail -n +4 $0 | tar xz\nexit 0\n" + _tar_with_a_pipe(
+        path, ending="gz"
+    )
+    path.write_bytes(before)
+    opener: Any = archivey.open_pipe if piped else archivey.open_archive
+    with (
+        pytest.raises(UnsupportedFeatureError, match="'pipe'.*would lose it"),
+        opener(path) as reader,
+        create_archive(path, "zip", overwrite="replace") as archive,
+    ):
+        archive.add_members(reader, on_problem="continue")
+    assert path.read_bytes() == before
+
+
+def test_a_copied_pipe_with_no_name_is_still_its_file(tmp_path: Path) -> None:
+    path = tmp_path / "x.zip"
+    before = _damaged_zip(path)
+    raw = os.fdopen(os.open(path, os.O_RDONLY | getattr(os, "O_BINARY", 0)), "rb")
+    with archivey.open_pipe(raw, allow_temp_copy=True) as reader:
+        # The copy is all that is read from here on.
+        raw.close()
+        with (
+            pytest.raises(UnsupportedFeatureError, match="'b'.*would lose it"),
+            create_archive(path, overwrite="replace") as archive,
+        ):
+            archive.add_members(reader, on_problem="continue")
+    assert path.read_bytes() == before
+
+
+def test_a_copied_stream_is_not_the_file_that_its_name_says(tmp_path: Path) -> None:
+    path = tmp_path / "x.zip"
+    source: Any = io.BytesIO(_damaged_zip(path))
+    source.name = str(path)
+    with (
+        archivey.open_pipe(source, allow_temp_copy=True) as reader,
+        create_archive(path, overwrite="replace") as archive,
+    ):
+        archive.add_members(reader, on_problem="continue")
+    assert list(_skipped(archive)) == ["b"]
+    assert list(_read(path.read_bytes())) == ["a", "c"]
+
+
+def test_a_file_that_fsspec_decompresses_is_not_replaced(tmp_path: Path) -> None:
+    fsspec = pytest.importorskip("fsspec")
+    path = tmp_path / "x.tar.gz"
+    before = _tar_with_a_pipe(path, ending="gz")
+    with (
+        pytest.raises(UnsupportedFeatureError, match="'pipe'.*would lose it"),
+        archivey.open_archive(fsspec.open(str(path), "rb", compression="gzip")) as r,
+        create_archive(path, "zip", overwrite="replace") as archive,
+    ):
+        archive.add_members(r, on_problem="continue")
+    assert path.read_bytes() == before
+
+
+@pytest.mark.parametrize(
+    "problem", ["member", "listing", "salvage", "filter", "on_problem", "limits"]
+)
+@pytest.mark.parametrize("ending", ["close", "with"])
+def test_catching_the_error_does_not_finish_an_archive_over_its_source(
+    ending: str, problem: str, tmp_path: Path
+) -> None:
+    path = tmp_path / "x.tar"
+    before = _tar_with_a_pipe(path)
+    if problem == "listing":
+        # In the second header, which its checksum then refuses.
+        before = before[:600] + b"\1" + before[601:]
+        path.write_bytes(before)
+
+    def broken(member: archivey.ArchiveMember) -> archivey.ArchiveMember:
+        if member.name == "pipe":
+            raise ZeroDivisionError
+        return member
+
+    config = archivey.ArchiveyConfig(
+        salvage=SalvageLimits() if problem == "salvage" else None
+    )
+    options: dict[str, Any] = {
+        "filter": {"filter": broken},
+        "on_problem": {"on_problem": "bad"},
+        "limits": {"limits": "bad"},
+    }.get(problem, {})
+    with archivey.open_archive(path, config=config) as reader:
+        archive = create_archive(path, "zip", overwrite="replace")
+        with pytest.raises(
+            (archivey.ArchiveyError, ArchiveyUsageError, ZeroDivisionError)
+        ):
+            archive.add_members(reader, **options)
+        with pytest.raises(ArchiveyUsageError, match="cannot be completed"):
+            if ending == "with":
+                with archive:
+                    pass
+            else:
+                archive.close()
+    assert path.read_bytes() == before
+    assert os.listdir(tmp_path) == ["x.tar"]
+
+
+@pytest.mark.parametrize("piped", [False, True])
+@pytest.mark.parametrize("problem", ["joined", "no end marker"])
+def test_an_archive_that_may_hold_more_is_not_replaced(
+    problem: str, piped: bool, tmp_path: Path
+) -> None:
+    path = tmp_path / "x.tar"
+    with tarfile.open(path, "w") as tar:
+        tar.addfile(tarfile.TarInfo("a"), io.BytesIO())
+    whole = path.read_bytes()
+    before = whole + whole if problem == "joined" else whole[:512]
+    path.write_bytes(before)
+    opener: Any = archivey.open_pipe if piped else archivey.open_archive
+    with (
+        opener(path) as reader,
+        pytest.raises(UnsupportedFeatureError, match="would be lost"),
+        create_archive(path, "zip", overwrite="replace") as archive,
+    ):
+        archive.add_members(reader, on_problem="continue")
+    assert path.read_bytes() == before
+
+
+def _tar_of(files: dict[str, bytes]) -> bytes:
+    out = io.BytesIO()
+    with tarfile.open(fileobj=out, mode="w") as tar:
+        for name, data in files.items():
+            member = tarfile.TarInfo(name)
+            member.size = len(data)
+            tar.addfile(member, io.BytesIO(data))
+    return out.getvalue()
+
+
+@pytest.mark.parametrize("problem", ["joined", "salvage"])
+@pytest.mark.parametrize("around", ["the file", "the middle"])
+def test_an_archive_around_a_nested_one_that_may_hold_more_is_not_replaced(
+    around: str, problem: str, tmp_path: Path
+) -> None:
+    """Three archives in each other. Only the innermost is converted, over the file."""
+    path = tmp_path / "x.tar"
+    lost = _tar_of({"lost": b"lost"}) if problem == "joined" else b""
+    middle = _tar_of({"inner": _tar_of({"a": b"a"})})
+    before = _tar_of({"middle": middle + (lost if around == "the middle" else b"")})
+    before += lost if around == "the file" else b""
+    path.write_bytes(before)
+    plain = archivey.ArchiveyConfig()
+    salvage = (
+        archivey.ArchiveyConfig(salvage=SalvageLimits())
+        if problem == "salvage"
+        else plain
+    )
+    error = ArchiveyUsageError if problem == "salvage" else UnsupportedFeatureError
+    with (
+        archivey.open_archive(
+            path, config=salvage if around == "the file" else plain
+        ) as outer,
+        outer.open_nested(
+            "middle", config=salvage if around == "the middle" else plain
+        ) as middle_reader,
+        middle_reader.open_nested("inner", config=plain) as reader,
+        pytest.raises(error, match="would be lost"),
+        create_archive(path, "zip", overwrite="replace") as archive,
+    ):
+        archive.add_members(reader)
+    assert path.read_bytes() == before
+
+
+@pytest.mark.parametrize("ending", ["close", "with"])
+def test_an_archive_around_a_nested_one_that_reports_later_is_not_replaced(
+    ending: str, tmp_path: Path
+) -> None:
+    """The outer pass gets to the data after the end only once ``add_members()`` is
+    over."""
+    path = tmp_path / "x.tar"
+    before = _tar_of({"inner": _tar_of({"a": b"a"})}) + _tar_of({"lost": b"lost"})
+    path.write_bytes(before)
+    archive = create_archive(path, "zip", overwrite="replace")
+    with archivey.open_archive(path, streaming=True) as outer:
+        for _, stream in outer.stream_members():
+            assert stream is not None
+            with archivey.open_pipe(stream, parent=outer) as reader:
+                archive.add_members(reader)
+    with pytest.raises(UnsupportedFeatureError, match="would be lost"):
+        if ending == "with":
+            with archive:
+                pass
+        else:
+            archive.close()
+    with pytest.raises(ArchiveyUsageError, match="cannot be completed"):
+        archive.close()
+    assert path.read_bytes() == before
+    assert os.listdir(tmp_path) == ["x.tar"]
+
+
+@pytest.mark.parametrize("ending", ["close", "abort", "error"])
+def test_a_replaced_archive_is_checked_once_and_not_held(
+    ending: str, tmp_path: Path
+) -> None:
+    """However often its reader is added, and only until the writer is done."""
+    path = tmp_path / "x.tar"
+    path.write_bytes(_tar_of(dict.fromkeys("abc", b"")))
+    archive = create_archive(path, "zip", overwrite="replace")
+    with archivey.open_archive(path) as reader:
+        for name in "abc":
+            archive.add_members(reader, [name])
+        assert len(archive._replaced) == 1
+        if ending == "error":
+            with pytest.raises(ArchiveyUsageError):
+                archive.add_members(reader, on_problem=cast(Any, "bad"))
+    if ending == "close":
+        archive.close()
+        assert list(_read(path.read_bytes())) == ["a", "b", "c"]
+    elif ending == "abort":
+        archive.abort()
+    assert not archive._replaced
+
+
+def test_a_refused_close_does_not_drop_the_check(tmp_path: Path) -> None:
+    """A diagnostic comes from inside a call, where ``close()`` and ``abort()`` are
+    refused. The archive is still checked after it."""
+    path = tmp_path / "x.tar"
+    before = _tar_of({"../a": b"a"}) + _tar_of({"lost": b"lost"})
+    path.write_bytes(before)
+    refused = []
+
+    def on_diagnostic(_: object) -> None:
+        for end in (archive.close, archive.abort):
+            with pytest.raises(ArchiveyUsageError, match="busy"):
+                end()
+            refused.append(end)
+
+    archive = create_archive(
+        path, "zip", overwrite="replace", on_diagnostic=on_diagnostic
+    )
+    with (
+        archivey.open_archive(path) as reader,
+        pytest.raises(UnsupportedFeatureError, match="would be lost"),
+        archive,
+    ):
+        archive.add_members(reader)
+    assert refused
+    assert path.read_bytes() == before
+
+
+@pytest.mark.skipif(os.name == "nt", reason="an open file cannot be replaced")
+def test_a_parent_that_reads_another_file_does_not_count(tmp_path: Path) -> None:
+    """``parent=`` only shares limits here: the parent's archive is not replaced."""
+    other = tmp_path / "other.tar"
+    other.write_bytes(_tar_of({"b": b"b"}) + _tar_of({"c": b"c"}))
+    path = tmp_path / "x.tar"
+    path.write_bytes(_tar_of({"a": b"a"}))
+    with archivey.open_archive(other) as parent:
+        assert len(parent.members()) == 1
+        with (
+            archivey.open_archive(path, parent=parent) as reader,
+            create_archive(path, "zip", overwrite="replace") as archive,
+        ):
+            archive.add_members(reader)
+    assert _read(path.read_bytes()) == {"a": (MemberType.FILE, b"a")}
+
+
+@pytest.mark.parametrize("fmt", FORMATS)
+@pytest.mark.parametrize(
+    "first_kept",
+    [
+        pytest.param(
+            True,
+            marks=pytest.mark.skipif(
+                os.name == "nt", reason="an open file cannot be replaced"
+            ),
+        ),
+        False,
+    ],
+)
+def test_a_link_whose_name_is_taken_is_left_out_only_when_its_data_stays(
+    first_kept: bool, fmt: Any, tmp_path: Path
+) -> None:
+    path = tmp_path / "x"
+    with tarfile.open(path, "w") as tar:
+        for name, data in (("first", b"one"), ("alias", b""), ("alias", b"two")):
+            member = tarfile.TarInfo(name)
+            member.size = len(data)
+            if not data:
+                member.type, member.linkname = tarfile.LNKTYPE, "first"
+            tar.addfile(member, io.BytesIO(data))
+    before = path.read_bytes()
+
+    def convert() -> None:
+        with (
+            archivey.open_archive(path) as reader,
+            create_archive(path, fmt, overwrite="replace") as archive,
+        ):
+            archive.add_members(
+                reader,
+                lambda member: first_kept or member.name != "first",
+                on_problem="continue",
+            )
+
+    if first_kept:
+        convert()
+        assert _read(path.read_bytes())["first"] == (MemberType.FILE, b"one")
+    else:
+        with pytest.raises(UnsupportedFeatureError, match="'alias'.*would lose it"):
+            convert()
+        assert path.read_bytes() == before
+
+
+@pytest.mark.parametrize("root", ["./", ".", "/"])
+def test_the_root_entry_of_a_tar_is_not_put_in_a_zip(root: str, tmp_path: Path) -> None:
+    """``tar cf x.tar .`` stores one. As ``.`` in a ZIP it is a file, which
+    ``zipfile`` cannot extract."""
+    source = io.BytesIO()
+    with tarfile.open(fileobj=source, mode="w") as tar:
+        for name in (root, "./sub/"):
+            folder = tarfile.TarInfo(name)
+            folder.type, folder.mode = tarfile.DIRTYPE, 0o700
+            tar.addfile(folder)
+        tar.addfile(tarfile.TarInfo("./sub/a"), io.BytesIO())
+    with archivey.open_archive(io.BytesIO(source.getvalue())) as reader:
+        data, written = _build("zip", lambda a: a.add_members(reader))
+    assert not written.diagnostics.retained
+    with zipfile.ZipFile(io.BytesIO(data)) as archive:
+        assert archive.namelist() == ["sub/", "sub/a"]
+        archive.extractall(tmp_path)
+    assert (tmp_path / "sub/a").is_file()
+
+
+@pytest.mark.parametrize("fmt", FORMATS)
+@pytest.mark.parametrize(
+    ("root", "kind"),
+    [("./", tarfile.SYMTYPE), (".", tarfile.REGTYPE), ("./", tarfile.LNKTYPE)],
+)
+def test_a_file_or_link_named_as_the_root_is_reported(
+    root: str, kind: bytes, fmt: str
+) -> None:
+    source = io.BytesIO()
+    with tarfile.open(fileobj=source, mode="w") as tar:
+        tar.addfile(tarfile.TarInfo("a"), io.BytesIO())
+        member = tarfile.TarInfo(root)
+        member.type, member.linkname = kind, "" if kind == tarfile.REGTYPE else "a"
+        tar.addfile(member)
+    with archivey.open_archive(io.BytesIO(source.getvalue())) as reader:
+        data, written = _build(fmt, lambda a: a.add_members(reader))
+    assert _skipped(written) == {".": "its name names no file"}
+    assert list(_read(data)) == ["a"]
+
+
+def test_a_filter_that_names_a_folder_as_the_root_adds_nothing_to_a_zip(
+    tree: Path,
+) -> None:
+    def to_root(member: ArchiveMember) -> ArchiveMember | None:
+        return member.replace(name=".") if member.is_dir else None
+
+    with archivey.open_archive(tree) as reader:
+        data, _ = _build("zip", lambda a: a.add_members(reader, filter=to_root))
+        assert _read(data) == {}
+        data, _ = _build("tar", lambda a: a.add_members(reader, filter=to_root))
+    with tarfile.open(fileobj=io.BytesIO(data)) as tar:
+        assert set(tar.getnames()) == {"."}
+
+
+@pytest.mark.parametrize("fmt", ["zip", "tar"])
+def test_a_link_named_as_the_root_does_not_replace_its_archive(
+    fmt: Any, tmp_path: Path
+) -> None:
+    path = tmp_path / "x"
+    with tarfile.open(path, "w") as tar:
+        link = tarfile.TarInfo("./")
+        link.type, link.linkname = tarfile.SYMTYPE, "a"
+        tar.addfile(link)
+    before = path.read_bytes()
+    with (
+        pytest.raises(UnsupportedFeatureError, match="names no file.*would lose it"),
+        archivey.open_archive(path) as reader,
+        create_archive(path, fmt, overwrite="replace") as archive,
+    ):
+        archive.add_members(reader, on_problem="continue")
+    assert path.read_bytes() == before
