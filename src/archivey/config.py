@@ -870,6 +870,10 @@ class SpoolLimits:
     that needs to seek. ``unrar`` and ``unar`` then read a RAR from that copy, as from a
     path.
 
+    :func:`archivey.hashing.git_tree_hash` copies each file whose size the archive does
+    not say, one at a time. Each of these copies is held to the limit by itself, apart
+    from what the reader copies.
+
     Applied from the reader's open :attr:`ArchiveyConfig.spool_limits` for its lifetime.
     ``None`` on a field disables that guard. :attr:`UNLIMITED` disables it.
     """

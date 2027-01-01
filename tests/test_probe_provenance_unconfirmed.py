@@ -472,6 +472,49 @@ def test_extension_only_failure_sets_format_unconfirmed(tmp_path: Path) -> None:
     assert "file extension" in diag.message
 
 
+@pytest.mark.parametrize(
+    "damaged",
+    [
+        pytest.param(
+            gzip.compress(bytes(10240))[:-8] + b"\xff" * 8, id="wrong-checksum"
+        ),
+        pytest.param(gzip.compress(bytes(512) + b"x" * 1024), id="no-tar-inside"),
+    ],
+)
+def test_a_failure_below_a_confirmed_compressor_doubts_only_the_tar(
+    tmp_path: Path, damaged: bytes
+) -> None:
+    # The gzip signature is there, so only the TAR inside rests on the name.
+    path = tmp_path / "empty.tar.gz"
+    path.write_bytes(damaged)
+    diagnostics: list[Diagnostic] = []
+    with raises_corruption_not_truncation() as caught:
+        _open_and_read(path, diagnostics)
+    assert caught.value.format_unconfirmed is True
+    assert "the GZ data may not hold a TAR." in caught.value.message
+    assert "may not be TAR_GZ" not in caught.value.message
+    (diag,) = [
+        d for d in diagnostics if d.code is DiagnosticCode.EXTENSION_FORMAT_UNCONFIRMED
+    ]
+    assert diag.message.endswith("the GZ data may not hold a TAR")
+    assert diag.context.detected_format == "GZ"
+
+
+def test_a_failure_with_no_confirmed_compressor_doubts_the_whole_format(
+    tmp_path: Path,
+) -> None:
+    path = tmp_path / "zeros.tar.gz"
+    path.write_bytes(bytes(40_000))
+    diagnostics: list[Diagnostic] = []
+    with raises_corruption_not_truncation() as caught:
+        _open_and_read(path, diagnostics)
+    assert "the source may not be TAR_GZ." in caught.value.message
+    (diag,) = [
+        d for d in diagnostics if d.code is DiagnosticCode.EXTENSION_FORMAT_UNCONFIRMED
+    ]
+    assert diag.context.detected_format is None
+
+
 def test_strict_extension_only_failure_keeps_typed_error(tmp_path: Path) -> None:
     # EXTENSION_FORMAT_UNCONFIRMED is in the strict set, so STRICT resolves it to
     # RAISE: the emit must surface the typed error, not DiagnosticRaisedError.

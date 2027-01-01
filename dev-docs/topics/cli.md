@@ -18,6 +18,7 @@ files.
 | `3` means that `extract` ran to its end, wrote every member it may write, and refused at least one. A run that stopped early is never `3` | "The safe files are there" is worth telling apart from a failure |
 | With `--json`, stdout holds only JSON: one object per line for `list`, `hash`, `test` and `extract`, one for `info`. `test` and `extract` end with an object whose one key is `summary`. Every key is always there, `null` means unknown, and a key goes or changes its meaning only as a name of the Python API does | A script can rely on `.size` without asking first which format it has. One object per line is read without loading a million members |
 | `hash` prints a line only for a file it read to the end without an error, and one line for each path. `sha256sum -c` accepts the lines in a folder where `extract` wrote every file under its own name | A checksum of damaged data looks like any other. A second line for an older copy of a file would fail the check |
+| `hash --git-tree` prints the tree hash that git gives the selected files, or an error and no hash. It never leaves a file out in silence: not a damaged one, not one that git cannot hold, and not one outside the folders that `--strip-components` drops, where `tar` would skip it or merge two folders | An equal hash is read as "the archive holds what the tag holds" (maintainer, 2026-12-30, asked for the function and approved its names on a decision card in the project thread) |
 | With `--exact`, the `name` that `list --json` prints selects that member and no other name, and a folder, whose name ends in `/`, its contents, whatever `*`, `?`, `[` or `\` it holds. For the root `.` that a TAR can list, `./` brings the contents, since a file can be called `.` too. The exceptions are a name that is not valid text, which has `�` there and selects only a member whose stored name really has `�`, and a name with a NUL, which no process can take as an argument | `a[1].txt` as a pattern selects `a1.txt`: a script would read the wrong file. The plain listing escapes some characters, so its names are not for scripts. An archive can hold a file `d` and a folder `d/`, so `d` alone does not mean the folder |
 | When the reader of the output goes away, the command stops quietly with `141`, on Windows too, and also when it was only printing help or an error | A `test` cut off by `head` has not passed |
 | `4` to `127` are not used | They stay free for later meanings |
@@ -165,9 +166,14 @@ Errors of the transport (`OSError`, `aiohttp.ClientError`, a missing backend) ex
   damage.
 - **`test` counts each fault once.** A stream that ends right after a member failed does
   not add a second failure, and members it never reached are "not tested".
+- **`hash --git-tree` is `archivey.hashing.git_tree_hash()`.** The hash is not a SWHID
+  (`swh:1:dir:…`), although both ids are computed the same way: Software Heritage's own
+  tool counts an empty folder, which git drops. They are equal only for an archive with
+  no empty folder. Git's SHA-256 repositories are not covered.
 
 ## 6. Where the tests are
 
 `test_cli.py` and the `test_cli_*.py` files: `extract_smart_dest` for §2, `error_output`
 `json` and `hash` for §3, `urls` for §4, `uses_public_api` for §5.
+`test_hashing.py` compares `hash --git-tree` and `git_tree_hash()` with real git.
 `test_extraction_dry_run.py` compares `--dry-run` with the real run.
