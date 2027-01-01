@@ -899,6 +899,58 @@ def check_interrupts_beside_the_lock(
     assert interrupted > 5
 
 
+@pytest.mark.parametrize("at_work", [True, False])
+def test_an_interrupted_start_allows_no_thread_too_many(
+    at_work: bool, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A signal can come once the new thread runs, before or after it took its job. It
+    then counts until it ends, or decodes nothing."""
+    threads: list[threading.Thread] = []
+    active: set[int] = set()
+    late, finish = threading.Event(), threading.Event()
+
+    class Interrupted(threading.Thread):
+        def start(self) -> None:
+            threads.append(self)
+            super().start()
+            if self is threads[0]:
+                if at_work:
+                    _wait_until(lambda: len(active) == 1)
+                raise KeyboardInterrupt
+
+        def run(self) -> None:
+            if self is threads[0] and not at_work:
+                late.wait(30)
+            super().run()
+
+    def decode(reserve: Any) -> bytes:
+        active.add(threading.get_ident())
+        finish.wait(30)
+        active.discard(threading.get_ident())
+        return b"block"
+
+    monkeypatch.setattr(threading, "Thread", Interrupted)
+    jobs = BlockJobs(2)
+    try:
+        with pytest.raises(KeyboardInterrupt):
+            jobs.add(0, 0, 1, decode)
+        jobs.clear()
+        for key in (1, 2, 3):
+            jobs.add(key, key, key + 1, decode)
+        assert len(threads) == (2 if at_work else 3)
+        _wait_until(lambda: len(active) == 2)
+        if not at_work:
+            late.set()
+            _wait_until(lambda: not threads[0].is_alive() or len(active) > 2)
+        assert len(active) == 2
+    finally:
+        late.set()
+        finish.set()
+    assert [jobs.take(key) for key in (1, 2, 3)] == [b"block"] * 3
+    _wait_until(lambda: not _decoding())
+    assert not jobs._running
+
+
 @pytest.mark.skipif(not hasattr(os, "fork"), reason="needs os.fork")
 def test_a_forked_child_reads_on(taken: list[bool]) -> None:
     check_a_forked_child(_blob("one"), DATA)

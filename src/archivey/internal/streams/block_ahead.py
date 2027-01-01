@@ -75,6 +75,14 @@ class _Job(Generic[T]):
     out: T | None = None
 
 
+class _Turn:
+    """A thread's place among those at work. The reader makes it. Once the thread has
+    ``begun``, only the thread gives it back: an interrupt can stop the start of a
+    thread that runs all the same."""
+
+    begun = False
+
+
 _P = ParamSpec("_P")
 _R = TypeVar("_R")
 
@@ -140,7 +148,7 @@ class BlockJobs(Generic[T]):
         self._changed = threading.Condition()
         self._jobs: OrderedDict[Hashable, _Job[T]] = OrderedDict()
         self._waiting: deque[_Job[T]] = deque()
-        # One entry for each thread at work.
+        # The turn of each thread at work.
         self._running: set[object] = set()
         # The output of the block taken last, which the decoder gives out bit by bit.
         self._taken = 0
@@ -261,7 +269,7 @@ class BlockJobs(Generic[T]):
         self._start_thread()
 
     def _start_thread(self) -> None:
-        turn = object()
+        turn = _Turn()
         try:
             with self._changed:
                 if not self._waiting or len(self._running) >= self._threads:
@@ -271,9 +279,11 @@ class BlockJobs(Generic[T]):
                 target=self._work, args=(turn,), name="archivey-decode", daemon=True
             ).start()
         except BaseException as exc:
-            # An interrupt can come anywhere here, also once the thread runs.
+            # An interrupt can come anywhere here, also once the thread runs. One that
+            # has not begun finds its turn gone, and ends.
             with self._changed:
-                self._running.discard(turn)
+                if not turn.begun:
+                    self._running.discard(turn)
             # No more threads, or a platform without them.
             if not isinstance(exc, RuntimeError):
                 raise
@@ -342,14 +352,18 @@ class BlockJobs(Generic[T]):
 
     # The threads --------------------------------------------------------------------
 
-    def _work(self, turn: object) -> None:
+    def _work(self, turn: _Turn) -> None:
+        with self._changed:
+            if turn not in self._running:
+                return
+            turn.begun = True
         try:
             self._decode_waiting(turn)
         finally:
             with self._changed:
                 self._running.discard(turn)
 
-    def _decode_waiting(self, turn: object) -> None:
+    def _decode_waiting(self, turn: _Turn) -> None:
         while True:
             with self._changed:
                 if not self._waiting:
