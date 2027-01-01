@@ -5604,6 +5604,7 @@ def _register_hinted(
     if kept.CORE_PROBES:
         backend.CONTENT_PROBES = kept.CONTENT_PROBES
         backend.CORE_PROBES = True
+    backend.HEADER_CHECKS = kept.HEADER_CHECKS
     registry.register_hinted(backend)
     return [
         f"{who}: this archivey does not know its {each}, so it is not used"
@@ -5826,6 +5827,8 @@ def _backend_class(
         if entry.stub_validator is not None:
             attrs["SFX_HIT_VALIDATOR"] = staticmethod(_lazy(entry.stub_validator, load))
         attrs["SFX_PARSER_SCANS"] = entry.stub_parser_scans
+    if entry.header_check is not None:
+        attrs["HEADER_CHECKS"] = ((fmt, _lazy(entry.header_check, load)),)
     handler = entry.handler
     name = handler.rpartition(":")[2] if isinstance(handler, str) else handler.__name__
     return type(f"{name}Backend", (_PluginBackend,), attrs)
