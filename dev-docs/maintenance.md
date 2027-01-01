@@ -113,8 +113,9 @@ move the comparison; the job summary has the table.
 
 1. Compare the failing case against the merges between the two commits named in the
    summary. If nothing in that code path changed, rerun the job once: the two commits
-   alternate again on another runner. The failing run's commit becomes the new baseline.
-   Start it with `skip_drift` to measure `main` alone and make it the baseline.
+   alternate again on another runner. The failing run's commit becomes the next run's
+   baseline. To make a later `main` the baseline instead, start the workflow with
+   `skip_drift`, which measures `main` alone.
 2. If a merge did change it, decide whether the cost is worth what the merge bought.
    Most of the time it is; write one line in the next CHANGELOG entry.
 

@@ -1248,8 +1248,8 @@ jobs:
   # each one's time). A failure in the first part still runs the second (`!cancelled()`).
   #
   # 1. Benchmark gate = **structural only** (seek baselines + solid decode-once).
-  #    Wall-time ratios are noisy on shared runners; they run separately, non-blocking,
-  #    as a change-guarded scheduled job — see `.github/workflows/benchmark-wall.yml`.
+  #    Wall-time ratios are noisy on shared runners; they run separately, on a
+  #    dispatch (`.github/workflows/benchmark-wall.yml`).
   # 2. archivey's LZO decoders against liblzo2 through python-lzo, a test oracle only
   #    (GPL, no Linux wheels; archivey decodes LZO1X with compress-utils or in Python).
   #    python-lzo goes in after the benchmark, so the benchmark measures the

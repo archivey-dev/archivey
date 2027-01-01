@@ -39,6 +39,11 @@ name: PR dashboard
 # The review loop's closing comment and labels, and the `risk:` label, are made with
 # `GITHUB_TOKEN`, whose events start no workflow run. Those rows refresh when the
 # `Review loop` or `Risk label` run finishes, through `workflow_run`.
+#
+# The timer is for what no event announces: a resolved review thread, and a head that has
+# sat still for 30 minutes. An Opus round or a proof pass that the dashboard owes starts
+# on the first run after that, which is usually the end of CI, and else the timer, up to
+# two hours later.
 
 on:
   issue_comment:

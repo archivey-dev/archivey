@@ -56,11 +56,12 @@ again.
 **A conflict is announced on the pull request.** Nothing fails when a conflict stops CI
 and the review loop, so a watching agent would wait indefinitely for a result.
 [`conflict-notice.yml`](../.github/workflows/conflict-notice.yml) runs whenever `main`
-moves. For each conflicted pull request it posts one comment per head commit,
-which wakes the watching session, and takes the `review` label off with a comment saying
-so, unless the label went on in the last 50 minutes and its round may still be
-queued. Merge `main`, push, and add the label again if a round was waiting.
-`scripts/review/conflict_notice.py` holds the rules.
+moves, and on nothing else: a pull request that is opened with a conflict, or gets a new
+commit while it has one, hears of it at the next merge. For each conflicted pull request
+it posts one comment per head commit, which wakes the watching session, and takes the
+`review` label off with a comment saying so, unless the label went on in the last 50
+minutes and its round may still be queued. Merge `main`, push, and add the label again
+if a round was waiting. `scripts/review/conflict_notice.py` holds the rules.
 
 **The outcome shows as a label.** A finished round leaves one label saying how it
 ended, and takes off any other of the four:
@@ -461,8 +462,8 @@ one on; nobody puts one on by hand. Drafts, sweep hubs and design drafts (titles
 | --- | --- |
 | `next: maintainer` | a decision, a review requested from the maintainer, a second model's spent rounds, the loop's agent rounds of the current review phase (or 15 in all) spent with an Opus round owed (before its approval, or for the fixes of a proof pass or of a second model's findings), or a `merge: maintainer` pull request that is ready |
 | `next: fixes` | the implementer: a conflict with `main`, a review's findings with nothing pushed since it, or, on an approved head, threads left open or a title off the format (`CONTRIBUTING.md` §Pull request titles) |
-| `next: opus` | an Opus round: `review` is on, a round or a `working: opus` review is running, or the implementer adds `review` (no round yet, fixes pushed since the last one, or `ok:opus` taken off). When fixes came after the last round, the last commit is 30 minutes old (by commit date: a session still testing keeps its `working: fixes` marker on), nobody is on it and agent rounds are left, the dashboard adds `review` itself and runs the loop, once per head, unless a person took `review` off since that round |
-| `next: proof` | the proof pass of a deep pull request that gets its own cold read: `proof` is on, or the dashboard adds it and runs the pass once the last commit is 30 minutes old and nobody is on it, once per head, unless a person took `proof` off (the implementer may add it sooner) |
+| `next: opus` | an Opus round: `review` is on, a round or a `working: opus` review is running, or the implementer adds `review` (no round yet, fixes pushed since the last one, or `ok:opus` taken off). When fixes came after the last round, the last commit is 30 minutes old (by commit date: a session still testing keeps its `working: fixes` marker on), nobody is on it and agent rounds are left, the dashboard adds `review` itself and runs the loop, once per head, unless a person took `review` off since that round. It does this on its first run after those 30 minutes: often the end of CI, and at most two hours later |
+| `next: proof` | the proof pass of a deep pull request that gets its own cold read: `proof` is on, or the dashboard adds it and runs the pass once the last commit is 30 minutes old and nobody is on it, once per head, unless a person took `proof` off (the implementer may add it sooner). It can start up to two hours after those 30 minutes, as a round can |
 | `next: cold-review` | the first cold read: the dashboard puts `cold-review: codex` on in the same run, unless a person took a ready label off (then the implementer puts one on) |
 | `next: codex`, `next: antigravity` | that model's read: it is running (`working:` marker), or its ready label is on (for a recheck, the dashboard puts it on once Opus has approved the fixes and a conditional's fixes are pushed, or the description edited with no thread open; until then, `next: fixes`) |
 | `next: ci` | CI, pending or red, on an approved head; when the dashboard's CI cell says "no macOS run", the head ran only as a stacked pull request: if no run with the macOS jobs starts, push (merge `main` in) |

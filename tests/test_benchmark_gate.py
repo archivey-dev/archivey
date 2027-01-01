@@ -434,7 +434,7 @@ def test_realistic_files_have_a_spread_of_sizes() -> None:
 
 
 def test_wall_drift_checks_regressions_and_noise() -> None:
-    """Nightly drift gate: relative+abs dual threshold; seed/missing skipped."""
+    """Drift gate: relative+abs dual threshold; seed/missing skipped."""
     from benchmarks.harness import CaseResult, _wall_drift_checks
     from benchmarks.wall_baseline import overlapping_wall_ratio_count
 

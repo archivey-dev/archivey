@@ -21,15 +21,13 @@ Modes:
 - ``full``: also report wall-time ratios vs stdlib peers, and the per-member cost and
   throughput fitted by ``benchmarks/cost_model.py``. Absolute ratios are noisy
   on shared runners, so full mode is **not** a PR gate. The on-demand run
-  (``benchmark-wall.yml``) hard-fails on (1) the ~13× sanity ceiling, when the time
-  past it is at least 1 ms, and (2) a case slower than on the commit the last
-  measuring run timed, both commits run alternately on the same runner and compared
-  by ``benchmarks/compare_refs.py --fail-on-slower``. Quiet days re-publish the last
-  artifact (preserving ``measured_at`` and ``source_sha``); a full re-measure is
-  forced at least every ~30 days. VISION absolute bands stay informational prints.
-  ``--wall-drift-baseline`` compares this run's ratios with an earlier JSON from the
-  same host (the release checklist's comparison); ratios from two different runners
-  do not compare well, which is why that run no longer uses it.
+  (``benchmark-wall.yml``) hard-fails on (1) the ~13× sanity ceiling, when the time past
+  it is at least 1 ms, and (2) a case slower than on the commit the last measuring run
+  timed, both commits run alternately on the same runner and compared by
+  ``benchmarks/compare_refs.py --fail-on-slower``. VISION absolute bands stay
+  informational prints. ``--wall-drift-baseline`` compares this run's ratios with an
+  earlier JSON from the same host (the release checklist's comparison); ratios from two
+  different runners do not compare well, which is why that run no longer uses it.
 
 Comparing two revisions (read this before believing a wall-time delta):
 
@@ -1943,13 +1941,9 @@ def format_text_report(payload: dict[str, Any]) -> str:
                 f"past it is at least {WALL_RATIO_BUDGET_MIN_EXTRA_S * 1e3:.0f} ms."
             ),
             (
-                "- Nightly also fails when a case is slower than on the commit the "
+                "- The run also fails when a case is slower than on the commit the "
                 "last measuring run timed, pass or fail, both run on the same runner "
                 "(table below this report) — not on absolute VISION bands."
-            ),
-            (
-                "- Quiet nights re-publish the previous artifact (preserving "
-                "`measured_at`); a full re-measure is forced at least every ~30 days."
             ),
             "- Structural seek/bytes gates live on the PR path (`ci.yml`), not here.",
             "",
