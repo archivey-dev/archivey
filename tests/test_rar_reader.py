@@ -55,6 +55,7 @@ from archivey.internal.backends.rar.headers import (
     RAR_ID,
     RarArchive,
     RarMemberInfo,
+    RarParseOptions,
 )
 from archivey.internal.backends.rar.parser import parse_rar_archive, parse_rar_volumes
 from archivey.internal.backends.rar.rar3 import _decode_rar3_unicode_name
@@ -4661,29 +4662,29 @@ def test_rar_parser_max_members_at_parse() -> None:
         n = len(parse_rar_archive(fh).members)
     assert n > 2
     with path.open("rb") as fh:
-        assert len(parse_rar_archive(fh, max_members=n).members) == n
+        assert (
+            len(parse_rar_archive(fh, options=RarParseOptions(max_members=n)).members)
+            == n
+        )
     with path.open("rb") as fh, pytest.raises(ResourceLimitError, match="max_members"):
-        parse_rar_archive(fh, max_members=2)
+        parse_rar_archive(fh, options=RarParseOptions(max_members=2))
     with path.open("rb") as fh:
         # None is ListingLimits.UNLIMITED: no count bound.
-        assert len(parse_rar_archive(fh, max_members=None).members) == n
+        assert (
+            len(
+                parse_rar_archive(fh, options=RarParseOptions(max_members=None)).members
+            )
+            == n
+        )
 
 
 def test_rar_parser_omitted_max_members_matches_listing_limits_default() -> None:
     """Direct callers that omit max_members get ListingLimits()'s default, not None."""
     # Default is bound at def time; monkeypatching ListingLimits cannot exercise it.
-    from inspect import signature
-
     from archivey.internal.backends.rar.headers import _DEFAULT_MAX_MEMBERS
-    from archivey.internal.backends.rar.parser import parse_rar_volumes
 
     assert _DEFAULT_MAX_MEMBERS == ListingLimits().max_members
-    assert signature(parse_rar_archive).parameters["max_members"].default == (
-        _DEFAULT_MAX_MEMBERS
-    )
-    assert signature(parse_rar_volumes).parameters["max_members"].default == (
-        _DEFAULT_MAX_MEMBERS
-    )
+    assert RarParseOptions().max_members == _DEFAULT_MAX_MEMBERS
 
 
 @pytest.mark.parametrize(

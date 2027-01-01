@@ -119,6 +119,7 @@ from archivey.internal.backends.rar.headers import (
     RarEncryptionInfo,
     RarMemberInfo,
     RarOwner,
+    RarParseOptions,
     _Rar3Comment,
     _rar5_redirect_target,
     comment_metadata_bytes,
@@ -1832,6 +1833,15 @@ class RarReader(BaseArchiveReader):
             passwords or _PasswordCandidates(), kdf_budget, self._archive_name
         )
         self._watch_provider_of(passwords)
+        # What every parse of this archive takes, a retry with another password too.
+        self._parse_options = RarParseOptions(
+            max_members=self._config.listing_limits.max_members,
+            max_metadata_bytes=self._config.listing_limits.max_metadata_bytes,
+            kdf_cache=self._passwords.kdf_cache,
+            excluded=self._excluded,
+            name_fallback=self._names,
+            salvage=self._salvage_mode,
+        )
         # The members a mask on the original selects alone (_plain_unrar_masks).
         self._plain_masks: dict[int, str] | None = None
         # Whether reads may be fed rolling volumes (:meth:`_rolling_ok`).
@@ -2327,12 +2337,7 @@ class RarReader(BaseArchiveReader):
             return parse_rar_volumes(
                 handles,
                 password=password,
-                max_members=self._config.listing_limits.max_members,
-                max_metadata_bytes=self._config.listing_limits.max_metadata_bytes,
-                kdf_cache=self._passwords.kdf_cache,
-                excluded=self._excluded,
-                salvage=self._salvage_mode,
-                name_fallback=self._names,
+                options=self._parse_options,
                 volume_numbers=self._spool.numbers,
             )
         finally:
@@ -2355,12 +2360,7 @@ class RarReader(BaseArchiveReader):
             return parse_rar_volumes(
                 views,
                 password=password,
-                max_members=self._config.listing_limits.max_members,
-                max_metadata_bytes=self._config.listing_limits.max_metadata_bytes,
-                kdf_cache=self._passwords.kdf_cache,
-                excluded=self._excluded,
-                salvage=self._salvage_mode,
-                name_fallback=self._names,
+                options=self._parse_options,
             )
         finally:
             for view in views:
@@ -2368,8 +2368,6 @@ class RarReader(BaseArchiveReader):
 
     def _parse_lone_file(self, password: bytes | None) -> RarArchive:
         """Parse one archive file; a later volume alone is read as an incomplete set."""
-        max_members = self._config.listing_limits.max_members
-        max_metadata_bytes = self._config.listing_limits.max_metadata_bytes
         with self._spool.paths[0].open("rb") as file:
             handle: BinaryIO = (
                 file
@@ -2382,12 +2380,7 @@ class RarReader(BaseArchiveReader):
                 archive = parse_rar_archive(
                     handle,
                     password=password,
-                    max_members=max_members,
-                    max_metadata_bytes=max_metadata_bytes,
-                    kdf_cache=self._passwords.kdf_cache,
-                    excluded=self._excluded,
-                    salvage=salvage,
-                    name_fallback=self._names,
+                    options=self._parse_options,
                 )
             except UnsupportedFeatureError:
                 # "Need first volume": a later volume alone. Its name says
@@ -2404,12 +2397,7 @@ class RarReader(BaseArchiveReader):
                 return parse_rar_volumes(
                     [handle],
                     password=password,
-                    max_members=max_members,
-                    max_metadata_bytes=max_metadata_bytes,
-                    kdf_cache=self._passwords.kdf_cache,
-                    excluded=self._excluded,
-                    salvage=self._salvage_mode,
-                    name_fallback=self._names,
+                    options=self._parse_options,
                     volume_numbers=self._spool.numbers,
                 )
             return archive
@@ -2422,12 +2410,7 @@ class RarReader(BaseArchiveReader):
             archive = parse_rar_archive(
                 view,
                 password=password,
-                max_members=self._config.listing_limits.max_members,
-                max_metadata_bytes=self._config.listing_limits.max_metadata_bytes,
-                kdf_cache=self._passwords.kdf_cache,
-                excluded=self._excluded,
-                salvage=self._salvage_mode,
-                name_fallback=self._names,
+                options=self._parse_options,
             )
             if archive.is_volume and not archive.needs_next_volume:
                 if archive.main_lost:
