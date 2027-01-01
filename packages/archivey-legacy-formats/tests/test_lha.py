@@ -35,6 +35,7 @@ from archivey.cost import ListingCost
 from archivey.exceptions import StreamChecksumError
 from archivey.formats import ReaderContext
 from archivey.internal import hint_checks
+from archivey.internal.bomb_tracker import RAISE_RATIO_HINT
 from archivey.internal.sfx import PeekSource
 from archivey.types import (
     CompressionAlgorithm,
@@ -746,8 +747,9 @@ def test_the_dropped_fork_honours_the_reader_ratio_limit(os_id: bytes) -> None:
     config = archivey.ArchiveyConfig(decoder_limits=limits)
     with open_archive(io.BytesIO(raw), config=config) as reader:
         (member,) = reader.members()
-        with pytest.raises(archivey.ResourceLimitError, match="max_ratio"):
+        with pytest.raises(archivey.ResourceLimitError, match="max_ratio") as caught:
             reader.read(member)
+    assert RAISE_RATIO_HINT in str(caught.value)
 
 
 @pytest.mark.parametrize("method", ["-lh0-", "-lh5-"])

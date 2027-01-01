@@ -19,21 +19,24 @@ the pass:
 
 from __future__ import annotations
 
+import os
 import threading
+import weakref
 import zlib
 from collections import deque
 from collections.abc import Callable, Iterable, Iterator
 from dataclasses import dataclass, field
 from typing import Any, BinaryIO, Protocol
 
-from archivey.exceptions import CorruptionError
+from archivey.exceptions import ArchiveyUsageError, CorruptionError
+from archivey.internal.caller_stop import CallerStop, lost_bytes_on_interrupt
 from archivey.internal.overrides import override
 from archivey.internal.streams.callers_source import (
     from_callers_source,
     from_source_callback,
     from_source_read,
 )
-from archivey.internal.streams.kept_errors import is_failed_check
+from archivey.internal.streams.kept_errors import KeptError, is_failed_check
 from archivey.internal.streams.streamtools.base import ReadOnlyIOStream
 
 # The most decoded bytes held for units the pass has not read. The unit it reads now can
@@ -166,6 +169,13 @@ class DecodeAhead:
         self._closed = False
         self._broken = False  # A worker died, of a bug or of no memory.
         self._started = 0
+        _LIVE.add(self)
+
+    def after_fork(self) -> None:
+        """A forked child has none of the threads, and one of them may have held the
+        lock: go on as when a worker died."""
+        self._ready = threading.Condition()
+        self._broken = True
 
     # The pass's thread ------------------------------------------------------------
 
@@ -276,31 +286,37 @@ class DecodeAhead:
         for active in tuple(self._window):
             while self._hungry(active):
                 try:
-                    if active.source is None:
-                        active.source = active.unit.open_packed()
-                    data = active.source.read(min(_FEED, active.left))
-                except BaseException as exc:
-                    if isinstance(exc, Exception) and not from_source_callback(exc):
-                        # The decode without threads meets it again, and raises it.
-                        data = b""
-                    else:
-                        # The caller's own stop. The source may have moved.
-                        with self._ready:
-                            active.failed = True
-                        raise
-                active.left -= len(data)
-                with self._ready:
-                    if data or not active.left:
-                        if not active.left:
-                            active.fed = True
-                            data += active.unit.tail
-                        active.packed.append(data)
-                        active.packed_held += len(data)
-                    else:
+                    self._feed_once(active)
+                except BaseException:
+                    # A stop of the caller's, or an interrupt, which can land after the
+                    # source gave bytes and before they are counted here.
+                    with self._ready:
                         active.failed = True
-                    self._ready.notify_all()
+                    raise
                 if active is self._window[0] and (active.out or active.failed):
                     return  # The caller has bytes to take first.
+
+    def _feed_once(self, active: _Active) -> None:
+        try:
+            if active.source is None:
+                active.source = active.unit.open_packed()
+            data = active.source.read(min(_FEED, active.left))
+        except Exception as exc:
+            if from_source_callback(exc):
+                raise
+            # The decode without threads meets it again, and raises it.
+            data = b""
+        active.left -= len(data)
+        with self._ready:
+            if data or not active.left:
+                if not active.left:
+                    active.fed = True
+                    data += active.unit.tail
+                active.packed.append(data)
+                active.packed_held += len(data)
+            else:
+                active.failed = True
+            self._ready.notify_all()
 
     def _take(self, active: _Active, n: int) -> bytes:
         data = active.out[0]
@@ -430,10 +446,25 @@ class DecodeAhead:
             active.out.append(out)
             active.out_held += len(out)
             self._held += len(out)
+        # The feed can have failed during the step, and what comes next has a hole then.
+        failed = failed or active.failed
+        done = done and not failed
         # Last, since either ends the reads of the unit: its bytes are all there.
         active.done, active.failed = done, failed
         if failed or done:
             active.decompressor = None
+
+
+_LIVE: weakref.WeakSet[DecodeAhead] = weakref.WeakSet()
+
+
+def _after_fork() -> None:
+    for ahead in list(_LIVE):
+        ahead.after_fork()
+
+
+if hasattr(os, "register_at_fork"):
+    os.register_at_fork(after_in_child=_after_fork)
 
 
 class AheadStream(ReadOnlyIOStream):
@@ -441,14 +472,16 @@ class AheadStream(ReadOnlyIOStream):
 
     ``serial`` decodes the same bytes without threads. It is opened with the stream, so
     that everything an open checks or raises is done there, and it is read only once a
-    unit fails: from the position reached, to the end. Owned, and closed here.
+    unit fails or an interrupt stopped a read: from the position reached, to the end.
+    Owned, and closed here.
 
     ``read(n)`` is full-count, as ``ArchiveStream`` requires of its inner stream. A
     sized read that meets damage returns the bytes before it, and the next one raises,
     as it does without threads. At ``recover_partial_data=OFF`` the number of those
     bytes can differ, by less than one decoder call's output
-    (``dev-docs/topics/decode-ahead.md``, rule 1). A read that raises keeps the bytes it
-    had, for a retry.
+    (``dev-docs/topics/decode-ahead.md``, rule 1). Any other read that raises keeps the
+    bytes it had, for a retry, except for a stop of the caller's ``on_source_read``,
+    which every later read raises again.
     """
 
     def __init__(
@@ -462,14 +495,55 @@ class AheadStream(ReadOnlyIOStream):
         self._ahead = ahead
         self._keys = deque(keys)
         self._on_serial = False
-        self._position = 0  # Of the next byte not read from a unit or ``serial``.
-        self._skipped = 0  # Bytes read from ``serial`` to reach ``_position``.
+        self._position = 0  # Of the next byte that ``read`` returns.
+        self._reached = 0  # Of the next byte not read from a unit or ``serial``.
+        self._skipped = 0  # Bytes read from ``serial`` to reach ``_reached``.
         self._kept = b""
+        self._stop: KeptError | None = None
+        # An interrupt stopped a read, so only ``_position`` is sure.
+        self._interrupted = False
+
+    @override
+    def tell(self) -> int:
+        """Also right after an interrupt, so that a layer above can ask what the read
+        that it stopped had returned."""
+        if self.closed:
+            raise ValueError("I/O operation on closed file.")
+        return self._position
 
     @override
     def read(self, n: int = -1, /) -> bytes:
         if self.closed:
             raise ValueError("I/O operation on closed file.")
+        if self._stop is not None:
+            self._stop.raise_again()
+        before = self._position
+        try:
+            if self._interrupted:
+                self._resume()
+            data = self._read(n)
+            self._position += len(data)
+            return data
+        except BaseException as exc:
+            # An interrupt can land after the count and before the return.
+            self._position = before
+            if lost_bytes_on_interrupt(exc):
+                self._interrupted = True
+            raise
+
+    def _resume(self) -> None:
+        """Go on at ``_position`` without threads, after an interrupt."""
+        if not self._serial.seekable() and (self._on_serial or self._skipped):
+            raise ArchiveyUsageError(
+                "Cannot read on in this stream: an interrupt stopped a read part way, "
+                "and the bytes that read took cannot be read again. Open it again."
+            )
+        self._kept = b""
+        self._reached = self._position
+        self._go_serial()
+        self._interrupted = False
+
+    def _read(self, n: int) -> bytes:
         parts: list[bytes] = []
         left = n
         if self._kept:
@@ -483,7 +557,7 @@ class AheadStream(ReadOnlyIOStream):
                 if not data:
                     break
                 parts.append(data)
-                self._position += len(data)
+                self._reached += len(data)
                 left -= len(data) if n > 0 else 0
         except BaseException as exc:
             if not (
@@ -497,6 +571,8 @@ class AheadStream(ReadOnlyIOStream):
                 and not from_callers_source(exc)
             ):
                 self._kept = b"".join(parts) + self._kept
+                if isinstance(exc, CallerStop) or from_source_callback(exc):
+                    self._stop = KeptError.of(exc)
                 raise
             # ``serial`` raises it again on the next read.
         return parts[0] if len(parts) == 1 else b"".join(parts)
@@ -518,14 +594,22 @@ class AheadStream(ReadOnlyIOStream):
     def _go_serial(self) -> None:
         serial = self._serial
         if serial.seekable():
-            serial.seek(self._position)
+            serial.seek(self._reached)
         else:
-            left = self._position - self._skipped
+            left = self._reached - self._skipped
             while left:
-                skipped = len(serial.read(min(left, _STEP)))
+                # Counted before the read, which an interrupt can stop.
+                step = min(left, _STEP)
+                self._skipped += step
+                try:
+                    skipped = len(serial.read(step))
+                except BaseException as exc:
+                    if not lost_bytes_on_interrupt(exc):
+                        self._skipped -= step  # A read that raises took nothing.
+                    raise
+                self._skipped -= step - skipped
                 if not skipped:
                     break
-                self._skipped += skipped
                 left -= skipped
         self._on_serial = True
 

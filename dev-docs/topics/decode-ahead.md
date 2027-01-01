@@ -85,6 +85,18 @@ member or folder, so its checks (`max_decoder_memory`, the format policy) ran th
 and it raises what it always raised. No error is worded here. If a worker thread itself
 dies, the others stop and the rest of the pass goes on the same way, without threads.
 
+**After an interrupt** (Ctrl-C) in a read, `AheadStream` drops what it took from the
+units and goes on with the ordinary decoder, at the byte after the last one that a read
+returned. That works whenever the ordinary decoder can seek. When it cannot, it works
+only if that decoder has not been read yet, which is so at the first interrupt unless a
+unit failed before it. Otherwise the read raises `ArchiveyUsageError`. In a 7z pass the
+walk over the folder refuses first, solid or not ([member-streams.md](member-streams.md)
+§3).
+
+**After a fork** the child has none of the worker threads, and one of them may have held
+the lock. So an `os.register_at_fork` hook gives every `DecodeAhead` in the child a new
+lock and marks it as one whose worker died: the child goes on without threads.
+
 **Selected members.** `members=` says up front which members a pass yields, so the
 others are not units, and a 7z folder ends at the last one it needs. A collection of
 names is asked as it is. `stream_members()` asks a predicate about every member at its
@@ -198,6 +210,8 @@ In a pass with both kinds, such as a ZIP with deflated and bzip2 members, the th
 | 1, beside a member or folder that is not a unit | `test_a_member_that_is_not_ahead_leaves_the_ones_after_it`, `test_a_folder_that_is_not_ahead_opens_as_without_threads` |
 | 1, a damaged folder left out | `test_a_folder_the_pass_leaves_out_can_be_damaged` |
 | 1, when a worker dies | `test_a_worker_that_dies_makes_the_pass_go_serial`, `test_the_window_changes_only_under_the_lock` |
+| 1, after an interrupt | `test_an_interrupt_in_a_read_costs_no_bytes`, and `test_an_interrupt_on_any_line_under_a_pass_member_never_gives_a_wrong_answer` in `tests/test_read_after_failure.py` |
+| 1, in a forked child | `test_a_forked_child_reads_on_without_threads` |
 | 2 | `test_the_source_is_read_on_the_callers_thread` |
 | 3 | `test_decoded_bytes_held_stay_within_the_limit` |
 | 4 | `test_dictionaries_past_the_memory_limit_together_use_no_threads`, `test_the_memory_limit_lowers_the_thread_count`, `test_dictionaries_of_different_folders_stay_within_the_limit_together`, `test_a_large_dictionary_is_not_held_beside_the_threads_decoders`, `test_a_step_of_a_skipped_unit_counts_as_a_decoder` |

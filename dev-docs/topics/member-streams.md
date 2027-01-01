@@ -86,8 +86,9 @@ describes how it is done today and may change.
   and what was rejected.
 - **`readline()` and iteration read in steps of 8 KiB** and keep what comes past the
   line (`_ahead`). `read()`, `tell()` and `seek()` count from the last byte the caller
-  got. A failed check withholds the last step, as for a caller who reads in chunks, and
-  a line from a live pipe waits until its step is full.
+  got. Damage or a failed check withholds the last step, as for a caller who reads in
+  chunks: the steps before it come back as an unfinished line, and the next call raises.
+  A line from a live pipe waits until its step is full.
 - **A `read()` to the end of a member with a declared size loops in capped steps**, and
   does not pass `-1` down. The cap is what stops an over-long member from filling
   memory.
@@ -145,7 +146,9 @@ input.
 - **`recover_partial_data`** turns the extra work off (`OFF`), or extends it to bytes
   that failed a check (`ALL`). A compressed TAR's own stream always recovers, so members
   before the damage read whole at every level. A resource limit, a raised diagnostic and
-  an error from the caller's callback are raised at once at every level.
+  an error from the caller's callback are raised at once at every level. The bytes that
+  a read decoded past the ratio limit are gone, so every read raises the limit again
+  until a seek, also where later input would bring the ratio down again.
 
 ## 3. After an error or an interrupt
 
@@ -169,12 +172,13 @@ source checks the mark. Code below the source that finds a fault itself marks it
 error (`archiveys_own`): a remote object that changed, a volume that ended early.
 
 **On a source that can seek**, the next read goes on, except after an interrupt under a
-walk that only reads forward: the TAR walk with `streaming=True`, and the walk of a
+walk that only reads forward: the TAR walk with `streaming=True`, the walk of a pass
+over a 7z folder or over the members that one `unrar` run gives, and the walk of a
 format built on `ForwardStream` (CPIO, ar, plugin formats) on any source, a plain file
-without `streaming=True` included (see below). After an error of the
-source, the next feed first seeks to the first byte that the decoder was not given. A
-decoder that an interrupt stopped is never called again, because nobody knows what it
-had done: the next read decodes from the last seek point.
+without `streaming=True` included (see below). After an error of the source, the next
+feed first seeks to the first byte that the decoder was not given. A decoder that an
+interrupt stopped is never called again, because nobody knows what it had done: the next
+read decodes from the last seek point.
 
 **On a pipe**, a read that raised may have taken bytes with it, and they cannot be asked
 for again. So every later read that needs more of the pipe raises `ArchiveyUsageError`,
@@ -186,13 +190,15 @@ over a pipe drops what it had gathered.
 
 An interrupt counts as such a read when the layer it stopped cannot ask for the bytes
 again. A walk that only reads forward is such a layer, whatever its source: the TAR walk
-of a `stream_members()` pass or of a pipe, and the walk of a format built on
+of a `stream_members()` pass or of a pipe, the walk over a 7z folder or over the members
+that one `unrar` run gives (`SolidBlockReader`), and the walk of a format built on
 `ForwardStream` (CPIO, ar and the other plugin formats). An interrupt that stops a read
 or a skip of such a walk, in the walk or in any layer under it, makes every later read
 of that walk raise `ArchiveyUsageError`. The walk does not ask the stream below where it
 stands: a layer that lost bytes between its read and its count answers with a position
 that looks right. An interrupt above the walk's read (in the member's own stream, in a
-check over it) loses nothing, and the next read goes on. The same holds for the ratio
+check over it) does not make the walk refuse: the member's own stream answers for the
+bytes that were on their way (below). The same holds for the ratio
 check over a member whose stream cannot say where it stands (a member of a pass over a
 pipe), when the interrupt landed on a line of the check itself. An interrupt raised
 inside that member stream's own read gave the check no bytes, so the stream below
@@ -209,6 +215,27 @@ they were counted or handed back, is the exception: that stream may stand past t
 count. The verifier then asks where it stands, and refuses as above if it moved or
 cannot say. While a seek's read-through or a conclusion's restore is owed, the stream
 below is known to be elsewhere and the retry seeks it first, so nothing is asked.
+
+**The member's own stream has the last word.** `ArchiveStreamImpl` counts the bytes its
+calls returned, and after an interrupt stopped a read, `tell()` and a relative seek go
+by that count. The layers below may have counted bytes that never came out, or taken
+bytes that they did not count, so a position they report is no proof. If the stream
+below can seek, the next read, or a seek to any position, always seeks it, on a handle
+of a pass too. If it cannot, the read raises `ArchiveyUsageError` when the stream below
+stands elsewhere, and a layer that a forward-only walk reads through refuses for itself
+once an interrupt stopped a read of it (`SolidBlockReader`, the TAR walk, and
+`ForwardSource` under a ZIP from a pipe, whose next member would otherwise be looked for
+at the wrong offset). That seek goes back, or nowhere, so it skips no byte that a check
+needs: a stream read from its start keeps its run, and `verified` at the end is what it
+would be without the interrupt. A read with no interrupt before it pays for one test of
+a flag.
+
+The count goes back to where the caller's own call began, whatever the call did inside:
+`readlines()` drops the lines it had already taken, and a failed check that waits for
+the next read (`recover_partial_data="all"`) keeps its error but not the position after
+its bytes. A small member that a pass read in one step (`SmallMemberStream`) is read
+again. If that stream became the ordinary one in the same call, its bytes are gone and
+the next read refuses.
 
 The verifier's own checks hold through an interrupt too. A flag that says a check
 ran stands only once that check's verdict was returned, or raised and kept: an

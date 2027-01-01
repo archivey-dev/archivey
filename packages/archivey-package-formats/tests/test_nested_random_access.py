@@ -21,7 +21,7 @@ from archivey_package_formats.deb import DebReader
 from archivey_package_formats.makeself import MakeselfReader
 
 import archivey
-from archivey import CorruptionError, open_archive
+from archivey import CorruptionError, TruncatedError, open_archive
 from archivey.exceptions import ArchiveyUsageError
 from archivey.formats import ForwardStream, MemberSpan
 from tests.deb_samples import ar as _ar, deb as _deb, tar_of as _tar
@@ -598,3 +598,68 @@ def test_a_damaged_openssl_end_is_found_by_the_listing(kind: str) -> None:
         pytest.raises(CorruptionError, match="padding is damaged"),
     ):
         reader.members()
+
+
+@pytest.mark.parametrize(
+    "outer", ["base64", pytest.param("openssl", marks=_needs_crypto)]
+)
+@pytest.mark.parametrize("size", [512, 513, 514, 515, 528])
+def test_a_member_that_ends_at_the_cut_is_read_through_a_layer(
+    outer: str, size: int
+) -> None:
+    """As in the plain TAR cut there. Fails without ``_before_damage``."""
+    first = _RANDOM.randbytes(size)
+    tar = _tar([("first", first), ("second", b"2" * 512)])
+    end = tar.index(first) + size
+    if outer == "openssl":
+        stored = _encrypted(tar)
+        end += 16 + -end % 16  # the salt, and whole AES blocks
+    else:
+        stored = base64.b64encode(tar)
+        end = (end * 8 + 5) // 6  # the characters that hold the file
+    data = _layered(outer, stored, "")
+    source = data[: len(data) - len(stored) + end]
+    with open_archive(io.BytesIO(source), password="secret") as reader:
+        report = reader.members_report()
+        assert isinstance(report.error, TruncatedError)
+        assert [member.name for member in report.members] == ["first"]
+        assert reader.read(report.members[0]) == first
+
+
+@_needs_crypto
+@pytest.mark.parametrize("kind", ["base64", "openssl", "openssl over base64"])
+def test_a_cut_layer_gives_every_byte_that_is_there_whole(kind: str) -> None:
+    """Then it raises, on that read and on every later one."""
+    plain = _RANDOM.randbytes(100)
+    layer = _layer(kind, plain)
+    file = layer._raw.raw._raw if kind == "openssl over base64" else layer._raw
+    text = file.getvalue()
+    # From after the salt and the first block, which ``_layer`` reads itself.
+    for cut in range(44, len(text)):
+        layer = _layer(kind, plain)
+        if kind == "openssl over base64":
+            file = layer._raw.raw._raw
+            file.truncate(cut)
+            # Another, since ``_layer`` decoded all the text to read its start.
+            under = makeself._Base64Reader(file, 0)
+            under.raw_size = len(text)
+            layer._raw = io.BufferedReader(under, 64)
+        else:
+            layer._raw.truncate(cut)
+            layer.raw_size = len(text)
+        whole = cut
+        if "base64" in kind:
+            whole = len(text[:cut].translate(None, b"\n=")) * 6 // 8
+        if "openssl" in kind:
+            whole = whole // 16 * 16 - 16
+        got = b""
+        with pytest.raises(TruncatedError):
+            while part := layer.read(30):
+                got += part
+        want = plain[:whole]
+        # Longer than ``plain`` when only base64 text after the last block is cut: that
+        # block's padding goes out too.
+        assert got[: len(want)] == want
+        assert len(got) == whole, cut
+        with pytest.raises(TruncatedError):
+            layer.read(1)
