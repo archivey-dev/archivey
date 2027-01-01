@@ -1792,7 +1792,9 @@ class _Unseekable(io.RawIOBase):
 @_in_its_own_thread
 @pytest.mark.parametrize("read_on", [True, False], ids=["read on", "next member"])
 @pytest.mark.parametrize("sizes_after", [False, True])
-@pytest.mark.parametrize("method", [zipfile.ZIP_STORED, zipfile.ZIP_DEFLATED])
+@pytest.mark.parametrize(
+    "method", [zipfile.ZIP_STORED, zipfile.ZIP_DEFLATED, zipfile.ZIP_BZIP2]
+)
 def test_an_interrupted_read_of_a_zip_from_a_pipe_is_no_damage(
     method: int, sizes_after: bool, read_on: bool
 ) -> None:
@@ -1822,8 +1824,13 @@ def test_an_interrupted_read_of_a_zip_from_a_pipe_is_no_damage(
                 break
             rounds += 1
             try:
-                if read_on and stream.read() != data[len(out) :]:
-                    wrong.append(f"{where[0]}: other bytes than those at {len(out)}")
+                if read_on:
+                    # First a few, which a decoder can give with no more of the source.
+                    few = stream.read(50)
+                    if few != data[len(out) : len(out) + 50]:
+                        wrong.append(f"{where[0]}: other bytes at {len(out)}")
+                    elif stream.read() != data[len(out) + 50 :]:
+                        wrong.append(f"{where[0]}: other bytes past {len(out) + 50}")
                 member, stream = next(walk)
                 assert stream is not None
                 if (member.name, stream.read()) != ("next", b"next"):
