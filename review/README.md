@@ -2,24 +2,20 @@
 
 External deep reviews of the codebase: each is commissioned with a **brief** (the
 scoped prompt handed to a fresh model) and produces **findings** (SUMMARY + theme
-files + QUESTIONS). This directory has an OpenSpec-style lifecycle:
+files + QUESTIONS). Each review in flight has one directory here, with at least a
+`brief.md` that says what it covers. Findings land beside the brief as the review runs.
 
-- **Top level** — reviews **in flight**: one directory per review, containing at
-  least `brief.md`. Findings land beside the brief as the review runs.
-- **`archive/<YYYY-MM-DD>-<name>/`** — reviews that are **complete and fully
-  addressed** (every actionable finding fixed or consciously deferred with a
-  recorded decision). Date = completion. Nothing here is a live TODO.
+A review is finished when every actionable finding is fixed, or deferred on purpose. Then:
 
-When a review's findings are all resolved, move its directory into `archive/` with
-a completion-date prefix. Leaving only in-flight work at the top level keeps "what
-still needs attention" obvious at a glance — the same reason OpenSpec archives
-completed changes out of `changes/`.
+1. Write each decision that it led to on the handbook page of its topic.
+2. Delete its directory, and add a row to
+   [`records.md`](../dev-docs/history/records.md#later-additions) with the last commit
+   that has it.
 
-Which reviews are open is what sits at the top level (`ls review/`); each one's
-`brief.md` says what it covers. What a finished review found and decided is in its
-`archive/<date>-<name>/SUMMARY.md`. Read that before re-reviewing an archived area, so the
-budget is not spent re-litigating settled ground. Work a review leaves over is tracked
-internally, not in this directory.
+The reviews finished before 2027 are in git history too: `records.md` names the commit.
+Before you review an area again, read the `SUMMARY.md` of the finished review there, so
+the budget is not spent re-litigating settled ground. Work that a review leaves over is
+tracked internally, not in this directory.
 
 Two directories stay at the top level without being a review in flight:
 
@@ -53,7 +49,7 @@ Briefs reference this section instead of repeating it.
   boundary are translated to the `ArchiveyError` tree; unrecognized exceptions
   propagate raw (no catch-all); `ArchiveyUsageError` sits deliberately outside the
   tree.
-- **Deliverable shape** (mirror the archived reviews): a `SUMMARY.md` (headline +
+- **Deliverable shape** (as the finished reviews have it): a `SUMMARY.md` (headline +
   top-findings table with severity/where/status), theme files, a `QUESTIONS.md` for
   maintainer decisions, and a "**what is actually fine**" section. Findings traced
   from code (`file:line`), behaviour-focused (a fix-worthy finding names the
@@ -65,8 +61,8 @@ Briefs reference this section instead of repeating it.
 ## Provenance notes
 
 - The only artifacts from a completed review are what got committed here — there are
-  no chat transcripts to consult. Cite the archived `brief.md` / findings and the
-  OpenSpec `design.md` files under `openspec/changes/archive/`.
+  no chat transcripts to consult. Cite the `brief.md` / findings and the OpenSpec
+  `design.md` files by path and commit.
 - The security round's briefs recorded which earlier findings were already **closed**
   (#104 dedupe digests, #100 benchmark gate, #109 name safety, #82/#83 listing
   limits) and two conclusions a later refactor **overturned** (the "don't touch

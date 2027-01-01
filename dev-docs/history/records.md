@@ -35,6 +35,33 @@ the row links.
 The scripts that stayed are run by a workflow or by tests, or are still the way to
 measure something the handbook or the code quotes.
 
+## Design documents and reviews
+
+| Folder | What it holds |
+| --- | --- |
+| [`openspec/changes/archive/`](https://github.com/archivey-dev/archivey/tree/c8dfe5be0e608ae367366c9da9d2f88d1c734d3e/openspec/changes/archive) | The proposal, design and task list of each larger change up to December 2026: 274 folders, each named by its date and subject |
+| [`review/archive/`](https://github.com/archivey-dev/archivey/tree/c8dfe5be0e608ae367366c9da9d2f88d1c734d3e/review/archive) | The findings of 24 finished reviews; start at a review's `SUMMARY.md` |
+
+**How to follow a citation.** Comments, tests and handbook pages still cite these files by
+path, such as `openspec/changes/archive/2026-12-06-salvage-mode/design.md`. A path that
+starts with `openspec/changes/archive/` or `review/archive/` is a path at `c8dfe5be`:
+
+```bash
+git show c8dfe5be:openspec/changes/archive/2026-12-06-salvage-mode/design.md
+git grep -n "follow size" c8dfe5be -- openspec review   # search them all
+```
+
+They are background. A rule that holds today, and the reason for it, is on the handbook
+page of its format or topic ([`formats/`](../formats/README.md) lists them all). If the
+two differ, the handbook is right.
+
+Two scripts in those folders made test files that the tests still read, so they moved to
+`scripts/fixtures/` instead: `make-dmg-fixtures.sh` and `make_hostile_rar_fixtures.py`.
+
+## Later additions
+
+Work that finished after `c8dfe5be`, each with the last commit that has it. None yet.
+
 [dmg]: https://github.com/archivey-dev/archivey/blob/c8dfe5be0e608ae367366c9da9d2f88d1c734d3e/openspec/changes/archive/2026-11-27-dmg-reader/design.md
 [rar]: https://github.com/archivey-dev/archivey/blob/c8dfe5be0e608ae367366c9da9d2f88d1c734d3e/openspec/changes/archive/2026-11-27-rar-synthetic-archives/design.md
 [zip]: https://github.com/archivey-dev/archivey/blob/c8dfe5be0e608ae367366c9da9d2f88d1c734d3e/openspec/changes/archive/2026-07-11-zip-multipassword-disambiguation/design.md
