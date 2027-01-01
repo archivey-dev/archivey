@@ -1097,8 +1097,24 @@ class ArchiveReader(ForwardArchiveReader):
         is not where its end record says: there the local header is read to see which of
         two places it is in.
 
-        What the offset counts from, when it is ``None``, how ``member`` is looked up
-        and the errors are those of :meth:`data_span`. Experimental, as that is.
+        A member with no data of its own, such as a folder or a link, has an offset
+        too. The answer is ``None`` for a format other than ZIP and TAR, for a ZIP or an
+        uncompressed TAR read from several files, and for a compressed TAR opened with
+        ``salvage``.
+
+        The offset counts from where :meth:`data_span`'s does, and ``member`` is looked
+        up the same way. Experimental, as that is.
+
+        Raises:
+            CorruptionError: The directory of a ZIP puts the header outside the archive,
+                or the header had to be read and is missing or damaged.
+            ArchiveyUsageError: The member came from another reader, the reader is
+                closed or streaming, or a pass is running.
+            ResourceLimitError: The listing exceeds
+                :class:`~archivey.config.ListingLimits`.
+            DiagnosticRaisedError: A diagnostic that the config's
+                :class:`~archivey.DiagnosticPolicy` raises on.
+            KeyError: No member has that name.
         """
         ...
 
@@ -1145,7 +1161,9 @@ class ArchiveReader(ForwardArchiveReader):
                 runs into another member, as for :meth:`open`.
             TruncatedError: The member's data runs past the end of the archive.
             ArchiveyUsageError: The member came from another reader, the reader is
-                closed or streaming, or a pass is running.
+                closed or streaming, or a pass is running. For the last member of a
+                damaged compressed TAR, also when a member stream is open on a reader
+                without ``concurrent_operations``: that answer reads the archive.
             ResourceLimitError: The listing exceeds
                 :class:`~archivey.config.ListingLimits`.
             DiagnosticRaisedError: A diagnostic that the config's

@@ -378,6 +378,28 @@ def test_cut_tar(compressed: bool) -> None:
                     reader.data_span(members[-1])
 
 
+@pytest.mark.parametrize("concurrent", [False, True])
+def test_cut_compressed_tar_with_a_member_stream_open(concurrent: bool) -> None:
+    """Only the last member's answer reads the archive, so only it is an open more."""
+    data = make_tar()
+    with open_bytes(data) as reader:
+        span = reader.data_span("dir/c.txt")
+        assert span is not None
+    cut = gzip.compress(data[: span.offset + 10])
+    with open_bytes(cut, concurrent_operations=concurrent) as reader:
+        members = reader.members_report().members
+        assert members[-1].name == "dir/c.txt"
+        with reader.open(members[0]) as stream:
+            assert stream.read(5) == TEXT[:5]
+            assert reader.data_span(members[1]) is not None
+            assert reader.header_offset(members[-1]) is not None
+            with pytest.raises(TruncatedError if concurrent else ArchiveyUsageError):
+                reader.data_span(members[-1])
+            assert stream.read() == TEXT[5:]
+        with pytest.raises(TruncatedError):
+            reader.data_span(members[-1])
+
+
 def test_salvage_of_a_compressed_tar_gives_no_offsets() -> None:
     config = ArchiveyConfig(salvage=SalvageLimits())
     with open_bytes(gzip.compress(make_tar()), config=config) as reader:
