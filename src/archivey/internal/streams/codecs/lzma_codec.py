@@ -15,6 +15,7 @@ from __future__ import annotations
 import functools
 import lzma
 import os
+import sys
 from collections.abc import Callable
 from typing import TYPE_CHECKING, BinaryIO
 
@@ -528,7 +529,7 @@ class _AloneDecompressor:
         That byte is room for nothing but the marker: a stream that writes it has no
         marker at the declared size.
         """
-        room = self._size + 1 - written
+        room = min(self._size + 1 - written, sys.maxsize)
         return room if max_length < 0 else min(max_length, room)
 
     def _decompress_switched(self, data: bytes, max_length: int) -> bytes:
@@ -1007,7 +1008,7 @@ class _LzmaToSizeDecoder(BaseDecoder):
         else:
             data = self._pending
         self._pending = b""
-        limit = self._size - self._produced
+        limit = self._left()
         if max_length >= 0:
             limit = min(limit, max_length)
         if limit == 0:
@@ -1028,7 +1029,7 @@ class _LzmaToSizeDecoder(BaseDecoder):
         out = bytearray()
         if self._state == _RUN:
             if self._pending or not self._decomp.needs_input:
-                out += self._decode(self._pending, self._size - self._produced)
+                out += self._decode(self._pending, self._left())
                 self._pending = b""
             held, self._held = self._held, b""
             if self._state == _AT_SIZE:
@@ -1060,13 +1061,18 @@ class _LzmaToSizeDecoder(BaseDecoder):
             self._state = _DONE
         return DecodeOut(bytes(out))
 
+    def _left(self) -> int:
+        """How much of the declared size is still to come, or the most that liblzma's
+        output limit can hold: a header can declare more."""
+        return min(self._size - self._produced, sys.maxsize)
+
     def _feed_one_at_a_time(self, held: bytes) -> bytes:
         """Decode the held-back bytes singly, to see which one ends the output."""
         out = bytearray()
         for i in range(len(held)):
             if self._state != _RUN:
                 break
-            out += self._decode(held[i : i + 1], self._size - self._produced)
+            out += self._decode(held[i : i + 1], self._left())
             if self._state == _RUN:
                 continue
             rest = held[i + 1 :]

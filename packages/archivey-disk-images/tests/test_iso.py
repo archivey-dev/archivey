@@ -9,6 +9,7 @@ import contextlib
 import io
 import os
 import random
+import re
 import shutil
 import struct
 import subprocess
@@ -132,12 +133,15 @@ def test_rock_ridge_tf_with_both_times_fills_created_and_ctime(tmp_path: Path) -
     # Rock Ridge stores a creation time and an attribute-change time side by side, so
     # a member can carry both. pycdlib writes TF flags 0x0e (modify, access,
     # attributes); rewriting them to 0x0b (creation, modify, attributes) keeps the
-    # record length and turns the first stamp into a creation time, moved to 2020.
+    # record length and turns the first stamp into a creation time, moved to 2020. The
+    # byte after the flags is the year the test runs in, so any year matches.
     image = _build_iso(rock_ridge=True, joliet=True)
-    written = b"TF\x1a\x01\x0e\x7e"
-    assert written in image
+    image, records = re.subn(
+        rb"TF\x1a\x01\x0e.", b"TF\x1a\x01\x0b\x78", image, flags=re.DOTALL
+    )
+    assert records
     path = tmp_path / "rr-created.iso"
-    path.write_bytes(image.replace(written, b"TF\x1a\x01\x0b\x78"))
+    path.write_bytes(image)
     with open_archive(path) as ar:
         f = ar.get("file.txt")
     assert f.created is not None and f.ctime is not None

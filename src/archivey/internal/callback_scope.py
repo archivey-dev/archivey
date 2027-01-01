@@ -28,7 +28,18 @@ import threading
 from types import FrameType, TracebackType
 from typing import TypeVar
 
-_local = threading.local()
+
+class _ThreadState(threading.local):
+    """What this thread runs. ``depth`` is a class attribute as well, so that a thread
+    that never ran a callback answers 0 with one plain read."""
+
+    depth: int = 0
+
+
+running = _ThreadState()
+"""For the one hot path (every member-stream call), which reads ``running.depth``
+itself: :func:`callback_depth` costs twice as much."""
+_local = running
 
 _E = TypeVar("_E", bound=BaseException)
 
@@ -60,6 +71,17 @@ def set_mark(exc: BaseException, mark: str) -> None:
     """Mark ``exc`` with ``mark``, an attribute name, in its ``__dict__``, without
     calling any attribute hook of its type."""
     dict.__setitem__(_marks(exc), mark, True)
+
+
+def put_note(exc: BaseException, name: str, value: object) -> None:
+    """Leave ``value`` on ``exc`` for the code that catches it to take
+    (:func:`take_note`), as :func:`set_mark` leaves a mark."""
+    dict.__setitem__(_marks(exc), name, value)
+
+
+def take_note(exc: BaseException, name: str) -> object | None:
+    """What :func:`put_note` left on ``exc``, removed from it, or ``None``."""
+    return dict.pop(_marks(exc), name, None)
 
 
 def own_refusal(exc: _E, owner: object | None) -> _E:
@@ -104,7 +126,7 @@ def dispatcher_frame() -> FrameType | None:
 
 def callback_depth() -> int:
     """How many caller's callbacks this thread is running, nested."""
-    return getattr(_local, "depth", 0)
+    return _local.depth
 
 
 class caller_code:
@@ -137,7 +159,7 @@ class user_callback:
     __slots__ = ()
 
     def __enter__(self) -> None:
-        _local.depth = getattr(_local, "depth", 0) + 1
+        _local.depth += 1
         frames = getattr(_local, "frames", None)
         if frames is None:
             frames = _local.frames = []

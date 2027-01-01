@@ -112,6 +112,13 @@ class _MemberSlice(ReadOnlyIOStream):
     def read(self, n: int = -1, /) -> bytes:
         if self.closed:
             raise ValueError("I/O operation on closed file.")
+        try:
+            return self._read(n)
+        except BaseException as exc:
+            self._reader._stopped_by(exc)
+            raise
+
+    def _read(self, n: int) -> bytes:
         self._ensure_positioned()
         # close() clears _current without marking slices closed. Check that
         # before the superseded test, or eager read() claims a later open_member()
@@ -120,6 +127,7 @@ class _MemberSlice(ReadOnlyIOStream):
             raise ValueError("SolidBlockReader is closed")
         if self._reader._current is not self:
             raise ValueError("solid member superseded by a later open_member()")
+        self._reader._check_count()
         if self._remaining <= 0:
             return b""
         if n < 0 or n > self._remaining:
@@ -167,11 +175,24 @@ class SolidBlockReader:
     defence-in-depth for this primitive. A data pass closes each member stream before
     it moves on (``_iter_stream_members`` and ``_drive_pass_streams``), so no public
     path holds two live slices at once.
+
+    ``refusal`` is asked about each exception that stops a read or a skip. An interrupt
+    (Ctrl-C) can land after the block gave bytes and before they are counted, and then
+    ``_pos`` is wrong for good. The error it returns is raised by every later read and
+    open; ``None`` means that the count still holds.
     """
 
-    def __init__(self, block: BinaryIO, *, close_block: bool = True) -> None:
+    def __init__(
+        self,
+        block: BinaryIO,
+        *,
+        close_block: bool = True,
+        refusal: Callable[[BaseException], Exception | None] | None = None,
+    ) -> None:
         self._block = block
         self._close_block = close_block
+        self._refusal = refusal
+        self._refused: Exception | None = None
         self._pos = 0  # bytes consumed from the block so far
         self._current: _MemberSlice | None = None
         self._closed = False
@@ -181,6 +202,16 @@ class SolidBlockReader:
         self._seq += 1
         return self._seq
 
+    def _stopped_by(self, exc: BaseException) -> None:
+        """Note that ``exc`` stopped a read or a skip of the block."""
+        if self._refusal is not None and self._refused is None:
+            self._refused = self._refusal(exc)
+
+    def _check_count(self) -> None:
+        """Raise the ``refusal`` of an earlier read, if there was one."""
+        if self._refused is not None:
+            raise self._refused.with_traceback(None)
+
     def _check_can_open_at(self, offset: int) -> None:
         """Raise ``ValueError`` unless a member at ``offset`` can still be opened.
 
@@ -189,6 +220,7 @@ class SolidBlockReader:
         """
         if self._closed:
             raise ValueError("SolidBlockReader is closed")
+        self._check_count()
         if offset < self._pos:
             raise ValueError(
                 f"solid members must be opened in order: offset {offset} < "
@@ -217,7 +249,11 @@ class SolidBlockReader:
             self._check_can_open_at(offset)
             return _MemberSlice(self, offset, size, pending=True)
         slice_ = _MemberSlice(self, offset, size, pending=False)
-        self._advance_to(slice_)
+        try:
+            self._advance_to(slice_)
+        except BaseException as exc:
+            self._stopped_by(exc)
+            raise
         return slice_
 
     def skip_to(self, offset: int) -> int:
@@ -226,12 +262,16 @@ class SolidBlockReader:
         longer be read. Nothing happens when ``offset`` is not ahead of the position."""
         if self._closed:
             raise ValueError("SolidBlockReader is closed")
+        self._check_count()
         if offset > self._pos:
             self._current = None
             try:
                 skip_forward(self._block, offset - self._pos, on_chunk=self._credit)
             except EOFError:
                 pass
+            except BaseException as exc:
+                self._stopped_by(exc)
+                raise
         return self._pos
 
     def _credit(self, n: int) -> None:
