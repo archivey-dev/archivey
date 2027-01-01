@@ -42,9 +42,9 @@ class RepairPlan(NamedTuple):
     has_signs: bool
     damaged: int
     unchecked: int
-    #: Older copies of a name whose current copy is kept.
+    #: Older copies of a name that also has a current copy, kept or not.
     older: int
-    #: Whether some files that are kept may have wrong contents.
+    #: Whether some members that are kept may be wrong.
     keeps_unchecked: bool
 
     def keeps(self, member: ArchiveMember) -> bool:
@@ -66,7 +66,7 @@ class RepairPlan(NamedTuple):
         if self.damaged:
             parts.append(f"left out {self.damaged} damaged")
         if self.unchecked:
-            parts.append(f"left out {self.unchecked} that may have wrong contents")
+            parts.append(f"left out {self.unchecked} that may be wrong")
         if self.older:
             parts.append(
                 f"left out {self.older} older "
@@ -98,16 +98,30 @@ class _Reads:
             self.failed[member.member_id] = exc
 
 
+def holds_file(member: ArchiveMember) -> bool:
+    """Whether the new archive gets a file for ``member``. A hard link whose target was
+    not found has no data to write."""
+    return member.is_file or (
+        member.type is MemberType.HARDLINK and member.link_target_member is not None
+    )
+
+
 def plan_repair(
     reader: ArchiveReader,
     found: Container[int],
+    bad_headers: Container[int],
     *,
     selection: MemberSelection,
     most_bytes: int | None,
     keep_unchecked: bool,
     err: TextIO,
 ) -> RepairPlan:
-    """Read every selected member, and say what is left out and why."""
+    """Read every selected member, and say what is left out and why.
+
+    The reader's ``on_diagnostic`` fills ``found``, with what salvage found, and
+    ``bad_headers``, with the members whose header failed its checksum
+    (``MEMBER_HEADER_DAMAGED``), as the members are read.
+    """
     reads = _Reads(most_bytes)
     selected: set[int] = set()
     read: set[int] = set()
@@ -148,8 +162,10 @@ def plan_repair(
     if keep_unchecked:
         warn_unchecked(unchecked, err=err)
 
+    current = {member.name for member in listing if member.is_current}
     keep: list[ArchiveMember] = []
-    damaged = left_unchecked = 0
+    damaged = left_unchecked = left_unlocated = older = 0
+    may_be_wrong = False
     for member in listing:
         if member.member_id not in selected:
             continue
@@ -161,20 +177,47 @@ def plan_repair(
         if failure is not None:
             damaged += 1
             print(f"warning: left out {name}: {format_error_detail(failure)}", file=err)
-        elif data.member_id in doubted and not keep_unchecked:
-            left_unchecked += 1
-            if unchecked.located:
-                print(
-                    f"warning: left out {name}: it may have wrong contents, because "
-                    f"it is near or past the damage and no checksum confirms it",
-                    file=err,
-                )
-        else:
-            keep.append(member)
+            continue
+        if (
+            member.member_id in found
+            and not member.is_current
+            and member.name in current
+        ):
+            # Even when the current copy is left out: under its name, the old contents
+            # would look like the current ones.
+            older += 1
+            print(
+                f"warning: left out an older copy of {name}, which salvage found",
+                file=err,
+            )
+            continue
+        bad_header = member.member_id in bad_headers or data.member_id in bad_headers
+        if bad_header or data.member_id in doubted:
+            if keep_unchecked:
+                may_be_wrong = True
+            else:
+                left_unchecked += 1
+                if bad_header:
+                    print(
+                        f"warning: left out {name}: its header failed its checksum, "
+                        f"so its name or type may be wrong",
+                        file=err,
+                    )
+                elif unchecked.located:
+                    print(
+                        f"warning: left out {name}: it may have wrong contents, "
+                        f"because it is near or past the damage and no checksum "
+                        f"confirms it",
+                        file=err,
+                    )
+                else:
+                    left_unlocated += 1
+                continue
+        keep.append(member)
 
-    if left_unchecked and not unchecked.located:
+    if left_unlocated:
         members = (
-            "the one member" if left_unchecked == 1 else f"{left_unchecked} members"
+            "the one member" if left_unlocated == 1 else f"{left_unlocated} members"
         )
         print(
             f"warning: left out {members} that may have wrong contents: the checksum "
@@ -183,23 +226,15 @@ def plan_repair(
             file=err,
         )
 
-    current = {member.name for member in keep if member.is_current}
-    older = {
-        member.member_id
-        for member in keep
-        if member.member_id in found
-        and not member.is_current
-        and member.name in current
-    }
     has_signs = any(reader.diagnostics.counts.get(code) for code in DAMAGE_CODES)
     return RepairPlan(
-        keep=frozenset(member.member_id for member in keep) - older,
+        keep=frozenset(member.member_id for member in keep),
         nothing_left=bool(damaged or left_unchecked or error or has_signs)
-        and not any(m.is_file or m.type is MemberType.HARDLINK for m in keep),
+        and not any(holds_file(member) for member in keep),
         error=error,
         has_signs=has_signs,
         damaged=damaged,
         unchecked=left_unchecked,
-        older=len(older),
-        keeps_unchecked=keep_unchecked and bool(doubted),
+        older=older,
+        keeps_unchecked=may_be_wrong,
     )

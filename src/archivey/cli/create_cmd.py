@@ -9,6 +9,7 @@ import os
 import re
 import shutil
 import sys
+from collections import Counter
 from collections.abc import Callable, Generator
 from decimal import Decimal
 from typing import TYPE_CHECKING, Any, BinaryIO, NamedTuple, NoReturn, TextIO
@@ -20,7 +21,7 @@ from archivey.cli.filters import MemberSelection, compile_patterns
 from archivey.cli.format import escape_path, format_error_detail
 from archivey.cli.password import resolve_password
 from archivey.cli.progress import make_progress_callback
-from archivey.cli.repair import RepairPlan, plan_repair
+from archivey.cli.repair import RepairPlan, holds_file, plan_repair
 from archivey.config import ArchiveyConfig
 from archivey.diagnostics import Diagnostic, DiagnosticCode
 from archivey.exceptions import (
@@ -158,9 +159,11 @@ def _write(
     sink: BinaryIO | None,
     config: ArchiveyConfig | None,
     fill: Callable[[ArchiveWriter], None],
+    lost: Counter[str] | None = None,
 ) -> int:
     """Write one archive. Members left out for an error, or cut because the file grew,
-    make the exit code 1; the library's log lines have named them."""
+    make the exit code 1; the library's log lines have named them. ``lost`` counts every
+    member left out, by name."""
     # Imported here, so that no other verb pays for it.
     from archivey.writing import create_archive
 
@@ -168,6 +171,8 @@ def _write(
 
     def count(diagnostic: Diagnostic) -> None:
         nonlocal failed
+        if lost is not None and diagnostic.code is DiagnosticCode.MEMBER_NOT_WRITTEN:
+            lost[str(diagnostic.context.to_dict()["member_name"])] += 1
         # As in GNU tar, a file that grew makes the exit code 1 too.
         failed += diagnostic.code is DiagnosticCode.MEMBER_SOURCE_GREW or (
             diagnostic.code is DiagnosticCode.MEMBER_NOT_WRITTEN
@@ -372,6 +377,17 @@ def run_convert(
     if progress is not None:
         err = progress.guard(err)
     found, note_found = salvage_finds()
+    bad_headers: set[int] = set()
+
+    def note(diagnostic: Diagnostic) -> None:
+        note_found(diagnostic)
+        member_id = diagnostic.context.member_id
+        if (
+            diagnostic.code is DiagnosticCode.MEMBER_HEADER_DAMAGED
+            and member_id is not None
+        ):
+            bad_headers.add(member_id)
+
     with open_for_cli(
         archive,
         stdin=stdin,
@@ -380,7 +396,7 @@ def run_convert(
         config=config,
         err=err,
         progress=progress,
-        on_diagnostic=note_found,
+        on_diagnostic=note,
     ) as reader:
         nothing_selected = "no member matches the patterns"
         indexed = None
@@ -392,8 +408,10 @@ def run_convert(
             if selection.settled and selection.selects_nothing:
                 raise CliError(nothing_selected, code=EXIT_FAIL)
 
+        nothing_left = "no file is left to write, so no archive was written"
         plan: RepairPlan | None = None
         written = 0
+        lost: Counter[str] = Counter()
 
         def make_plan() -> RepairPlan:
             # --salvage is refused for what can be read only once.
@@ -402,6 +420,7 @@ def run_convert(
             made = plan_repair(
                 reader,
                 found,
+                bad_headers,
                 selection=selection,
                 most_bytes=most.max_extracted_bytes,
                 keep_unchecked=keep_unchecked,
@@ -410,7 +429,7 @@ def run_convert(
             if not selection.settled and selection.report(err=err):
                 raise CliError(nothing_selected, code=EXIT_FAIL)
             if made.nothing_left:
-                raise CliError("no file is left to write, so no archive was written")
+                raise CliError(nothing_left)
             return made
 
         if repairs and output == "-":
@@ -423,10 +442,12 @@ def run_convert(
             if repairs and plan is None:
                 plan = make_plan()
             chosen = 0
+            files: Counter[str] = Counter()
 
             def count(member: ArchiveMember) -> ArchiveMember:
                 nonlocal chosen
                 chosen += 1
+                files[member.name] += holds_file(member)
                 return member
 
             try:
@@ -453,10 +474,11 @@ def run_convert(
                 if ended is None or exc.member_name != ended.member_name:
                     _raise_for_damage(exc, output, options, reader)
             if plan is not None:
-                lost = writer.diagnostics.counts.get(
-                    DiagnosticCode.MEMBER_NOT_WRITTEN, 0
-                )
-                written = chosen - lost
+                written = chosen - lost.total()
+                if not plan.is_clean and not files - lost:
+                    # The writer refused the last ones, such as a file named ".".
+                    # Raised in the block, as below.
+                    raise CliError(nothing_left)
             elif not selection.settled and selection.report(err=err):
                 # Raised in the block, so no archive with nothing in it is left.
                 raise CliError(nothing_selected, code=EXIT_FAIL)
@@ -465,7 +487,7 @@ def run_convert(
             if reader.info.is_encrypted or any(m.is_encrypted for m in members):
                 print("note: the source is encrypted. The new archive is not", file=err)
 
-        code = _write(output, options, sink, config, fill)
+        code = _write(output, options, sink, config, fill, lost)
         if plan is None:
             return code
         name = "standard output" if output == "-" else escape_path(output)

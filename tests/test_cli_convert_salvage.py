@@ -307,6 +307,46 @@ def test_an_older_copy_in_a_zip_is_left_out(tmp_path: Path) -> None:
     _, err, files = _convert(source)
     assert files == {"a": b"new", "b": b"kept"}
     assert "left out 1 older copy of a file" in err
+    assert "left out an older copy of a, which salvage found" in err
+
+
+@pytest.mark.parametrize("options", [(), ("--keep-unchecked",)])
+def test_an_older_copy_never_stands_in_for_a_damaged_one(
+    options: tuple[str, ...], tmp_path: Path
+) -> None:
+    old = _zip({"a": b"old" * 100}, zipfile.ZIP_STORED)
+    old = old[: old.index(b"PK\x01\x02")]
+    new = _zip({"a": b"new" * 100, "b": b"kept"}, zipfile.ZIP_STORED)
+    source = tmp_path / "x.zip"
+    source.write_bytes(old + _flip(new, 100, 1))
+    code, err, files = _convert(source, *options)
+    assert code == EXIT_FAIL
+    assert files == {"b": b"kept"}
+    assert "left out a: " in err
+    assert "left out an older copy of a, which salvage found" in err
+
+
+def test_a_file_with_a_damaged_header_needs_the_flag(tmp_path: Path) -> None:
+    """Its name may be wrong. A hard link to it shares its data, and is left out too."""
+    out = io.BytesIO()
+    with tarfile.open(fileobj=out, mode="w", format=tarfile.USTAR_FORMAT) as tar:
+        for name in ("a.txt", "b.txt", "link"):
+            info = tarfile.TarInfo(name)
+            if name == "link":
+                info.type, info.linkname = tarfile.LNKTYPE, "a.txu"
+            else:
+                info.size = 500
+            tar.addfile(info, io.BytesIO(name.encode() * 100))
+    # The name becomes "a.txu", and the checksum stays.
+    source = tmp_path / "x.tar"
+    source.write_bytes(out.getvalue().replace(b"a.txt", b"a.txu", 1))
+    code, err, files = _convert(source)
+    assert (code, files) == (EXIT_FAIL, {"b.txt": b"b.txt" * 100})
+    assert "left out a.txu: its header failed its checksum" in err
+    assert "wrote 1 member, left out 2 that may be wrong" in err
+    code, err, files = _convert(source, "--keep-unchecked")
+    assert code == EXIT_FAIL
+    assert files is not None and set(files) == {"a.txu", "b.txt", "link"}
 
 
 def test_add_members_from_a_cut_zip_adds_all_and_then_raises(tmp_path: Path) -> None:
@@ -392,3 +432,26 @@ def test_a_tar_cut_inside_a_header_is_damaged(files: int, tmp_path: Path) -> Non
     else:
         assert written is None
         assert "no file is left to write" in err
+
+
+@pytest.mark.parametrize("name", ["link", "."])
+def test_no_archive_when_the_writer_would_refuse_the_last_file(
+    name: str, tmp_path: Path
+) -> None:
+    """A hard link whose file was lost has no data, and "." names no file."""
+    out = io.BytesIO()
+    with tarfile.open(fileobj=out, mode="w", format=tarfile.USTAR_FORMAT) as tar:
+        info = tarfile.TarInfo("lost")
+        info.size = 512
+        tar.addfile(info, io.BytesIO(b"x" * 512))
+        info = tarfile.TarInfo(name)
+        if name == "link":
+            info.type, info.linkname = tarfile.LNKTYPE, "lost"
+        else:
+            info.size = 512
+        tar.addfile(info, io.BytesIO(b"y" * 512))
+    source = tmp_path / "x.tar"
+    source.write_bytes(b"\xee" * 512 + out.getvalue()[512:])
+    code, err, files = _convert(source)
+    assert (code, files) == (EXIT_FAIL, None)
+    assert "no file is left to write" in err

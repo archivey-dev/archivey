@@ -83,8 +83,12 @@ part, so there the files in the parts that passed are confirmed
 `convert --salvage` uses the same rule to leave files out (`cli/repair.py`). The rule
 needs to know how the whole walk ended, and a member over 1 MiB that fails half written
 ends the writer, so the archive is read twice: once to choose, once to write. Hard links
-follow the file they point to, and an older copy of a name is left out when the current
-one is written. A plain TAR, and an LZ4 stream without a checksum, show no sign of
+follow the file they point to. An older copy of a name is left out even when the current
+one is damaged, because under that name its contents would pass for the current ones. A
+file with a damaged header (`MEMBER_HEADER_DAMAGED`) counts as one that may be wrong, as
+its name is checked by nothing. Folders and links with such a header are written: they
+have no data to read, so nothing reports them one by one, but the error at the end names
+the header. A plain TAR, and an LZ4 stream without a checksum, show no sign of
 damaged file data, so nothing is named there.
 
 ## 3. Decisions
