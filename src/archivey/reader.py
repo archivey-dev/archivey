@@ -1140,16 +1140,16 @@ class ArchiveReader(ForwardArchiveReader):
         Experimental: any release, a patch included, may change or remove this method.
 
         Raises:
-            KeyError: No member has that name. CorruptionError: The member's header is
-            missing or damaged, its data runs
-                into another member, or (:class:`~archivey.TruncatedError`) past the end
-                of the archive: what :meth:`open` or a read of the member raises.
+            CorruptionError: The member's header is missing or damaged, or its data
+                runs into another member, as for :meth:`open`.
+            TruncatedError: The member's data runs past the end of the archive.
             ArchiveyUsageError: The member came from another reader, the reader is
                 closed or streaming, or a pass is running.
             ResourceLimitError: The listing exceeds
-            :class:`~archivey.config.ListingLimits`. DiagnosticRaisedError: A diagnostic
-            that the
-                :class:`~archivey.DiagnosticPolicy` in the config raises on.
+                :class:`~archivey.config.ListingLimits`.
+            DiagnosticRaisedError: A diagnostic that the config's
+                :class:`~archivey.DiagnosticPolicy` raises on.
+            KeyError: No member has that name.
         """
         ...
 
