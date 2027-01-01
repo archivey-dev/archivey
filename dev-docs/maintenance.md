@@ -163,7 +163,7 @@ When a new major version of one of these breaks a test, pin below it with a comm
   it has a prerelease row, as it had for 3.15t), add
   the `Programming Language :: Python :: 3.X` classifier to the root `pyproject.toml`
   (the `archivey-cli` package has no per-version classifiers), and move the "max Python"
-  legs (macOS, Windows, core-only, coverage) to the new version.
+  legs (macOS, Windows, core-only, the everyday Linux leg) to the new version.
 - **A Python reaches end of life** (3.11 in October 2027): drop it in a minor release,
   not a patch release. Move the "min Python" legs and the `all-lowest` leg to the next
   version, raise `requires-python` in both `pyproject.toml` files, and update
