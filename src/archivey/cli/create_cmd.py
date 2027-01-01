@@ -38,7 +38,7 @@ from archivey.exceptions import (
 )
 from archivey.reader import ArchiveReader, ForwardArchiveReader
 from archivey.terminal import quoted
-from archivey.types import ArchiveFormat, ArchiveMember
+from archivey.types import ArchiveMember
 
 if TYPE_CHECKING:
     from archivey.writing import ArchiveWriter
@@ -241,7 +241,6 @@ def _write(
     config: ArchiveyConfig | None,
     fill: Callable[[ArchiveWriter], None],
     chosen: _Chosen | None = None,
-    format: ArchiveFormat | None = None,
 ) -> int:
     """Write one archive. Members left out for an error, or cut because the file grew,
     make the exit code 1; the library's log lines have named them. ``chosen`` is told
@@ -264,7 +263,7 @@ def _write(
     with _usage_errors():
         archive = create_archive(
             dest,
-            format or options.format,
+            options.format,
             compression=options.compression,
             level=_level(options.level),
             overwrite="replace" if options.overwrite == "replace" else "error",
@@ -433,6 +432,14 @@ def run_convert(
         )
     # Before the patterns are judged, whose answer depends on the archive.
     dest = _destination(output, options, sink)
+    if repairs and options.format is None and _is_special(output):
+        # The command opens these itself, and the library tells the format only from a
+        # path.
+        raise CliError(
+            f"{quoted(output)} is a named pipe or a device, so --salvage needs "
+            f"--format",
+            code=EXIT_USAGE,
+        )
     if repairs and _is_same_file(archive, output):
         # The library refuses this too, but only after the whole archive was read.
         raise CliError(
@@ -510,17 +517,9 @@ def run_convert(
                 raise CliError(nothing_left)
             return made
 
-        format = None
         if repairs and _is_special(output):
             # Opened here, because the library would write to it at once.
-            from archivey.writing import _ARCHIVE_SUFFIXES, _format_from_name
-
-            if options.format is None:
-                with _usage_errors():
-                    format = _format_from_name(
-                        output, _ARCHIVE_SUFFIXES, call="create_archive()"
-                    )
-            # Before the plan, which can find nothing to write: whoever reads a named
+            # And before the plan, which can find nothing to write: whoever reads a named
             # pipe waits until it was opened and closed.
             dest = opened.enter_context(open(output, "wb"))
         if repairs and (output == "-" or _is_special(output)):
@@ -586,7 +585,7 @@ def run_convert(
             if reader.info.is_encrypted or any(m.is_encrypted for m in members):
                 print("note: the source is encrypted. The new archive is not", file=err)
 
-        code = _write(dest, options, config, fill, chosen, format)
+        code = _write(dest, options, config, fill, chosen)
         if plan is None:
             return code
         name = "standard output" if output == "-" else escape_path(output)

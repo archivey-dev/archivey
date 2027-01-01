@@ -441,7 +441,8 @@ them. It leaves these out, with a warning for each:
 The last line says how many files were written and left out. The exit code is `1` when the archive
 was damaged, and `0` when nothing was wrong with it. When no file is left, no archive is written.
 With `--stop-on-error`, any problem stops the command and no archive is written. The new archive
-always needs another name than the damaged one.
+always needs another name than the damaged one. To write to a named pipe or a device, such as
+`/dev/stdout`, pass `--format`.
 
 A RAR archive can hold a recovery record, which archivey doesn't use. If you have RARLAB's tools,
 run `rar r damaged.rar` or WinRAR's repair first, and use `--salvage` on what that can't fix.

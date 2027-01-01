@@ -538,7 +538,7 @@ def test_a_named_pipe_stays_empty_too_when_no_file_goes_in(
     writes: bool, tmp_path: Path
 ) -> None:
     """The plan keeps "." and the writer refuses it. The reader of the pipe still sees
-    its end. The format comes from the name."""
+    its end."""
     out = io.BytesIO()
     with tarfile.open(fileobj=out, mode="w", format=tarfile.USTAR_FORMAT) as tar:
         info = tarfile.TarInfo(".")
@@ -552,7 +552,13 @@ def test_a_named_pipe_stays_empty_too_when_no_file_goes_in(
     source.write_bytes(out.getvalue()[: end + 1024 * writes])
     pipe = tmp_path / "out.tgz"
     os.mkfifo(pipe)
+    shown = io.StringIO()
+    assert main(["convert", str(source), str(pipe), "--salvage"], err=shown) == (
+        EXIT_USAGE
+    )
+    assert "needs --format" in shown.getvalue()
     argv = ["-m", "archivey", "convert", str(source), str(pipe), "--salvage"]
+    argv += ["--format", "tar.gz"]
     with subprocess.Popen([sys.executable, *argv], stderr=subprocess.PIPE) as process:
         data = pipe.read_bytes()
         _, err = process.communicate(timeout=60)
