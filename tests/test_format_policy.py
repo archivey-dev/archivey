@@ -497,9 +497,9 @@ def test_an_off_plugin_runs_no_probe_even_when_every_probe_is_asked_for(
 def test_a_barred_provider_does_not_shadow_an_allowed_one(
     clean_registry: None,
 ) -> None:
-    # Both claim the same magic; the first registered would win if it were a candidate.
+    # Both claim the file; the first registered would win if it were a candidate.
     first = _plugin_with("first", magic=(Magic(0, _MAGIC),), provider="one")
-    second = _plugin_with("second", magic=(Magic(0, _MAGIC),), provider="two")
+    second = _plugin_with("second", magic=(Magic(0, _MAGIC[:-1]),), provider="two")
     data = build_toya(_ENTRIES)
     assert detect_format(io.BytesIO(data)).format == first.format
     config = _config(providers={"archivey", "two"})
@@ -518,7 +518,7 @@ def test_a_plugin_format_the_policy_refuses_is_still_detected(
     """``only`` and ``exclude`` judge the answer, for a plugin's format as for a
     built-in one: the file is not read as the next plugin's format instead."""
     first = _plugin_with("first", magic=(Magic(0, _MAGIC),))
-    second = _plugin_with("second", magic=(Magic(0, _MAGIC),))
+    second = _plugin_with("second", magic=(Magic(0, _MAGIC[:-1]),))
     listed = second if setting == "only" else first
     config = _config(**{setting: {listed.format.container}})
     data = build_toya(_ENTRIES)
@@ -726,7 +726,7 @@ def test_format_naming_an_off_plugin_is_refused_by_name(
 
 
 def test_a_builtin_answer_does_not_depend_on_the_policy(clean_registry: None) -> None:
-    _plugin_with("ziplike", magic=(Magic(0, b"PK\x03\x04"),))
+    _plugin_with("ziplike", magic=(Magic(0, b"PK\x03\x04\x14"),))
     data = _zip_bytes()
     for kwargs in ({}, {"providers": {"archivey"}}, {"only": {C.TAR}}):
         info = detect_format(io.BytesIO(data), config=_config(**kwargs))

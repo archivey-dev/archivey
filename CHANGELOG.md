@@ -13,6 +13,24 @@ line. How to write the entry: see
 
 ## [Unreleased]
 
+### Changed
+
+- A compressed file whose method archivey doesn't support, such as a zstd file that
+  needs a dictionary, opens and can be listed. The `UnsupportedFeatureError` comes when
+  you read it, as for a member of a ZIP. Before, `open_archive()` raised it.
+
+### Plugins
+
+- `CodecHandler.member_name()` lets a compression format name the file inside, for
+  formats that don't add an extension: `SETUP.EX_` holds `SETUP.EXE`.
+- `ReaderContext.set_filetime()` sets a time from a Windows FILETIME, and `TimeField`
+  includes `"ctime"`. The plugin interface version is 1.3.
+- `register_format()` and `register_codec()` raise `ArchiveyUsageError` for a signature
+  that another format has. Before, the format registered first was the one found,
+  without a word. Installed packages were refused already.
+- `archivey.testing.FormatSample(cut_noticed=False)` is for a format that can't tell
+  that a file was cut.
+
 ## [0.8.1] - 2027-01-01
 
 A bug-fix release. Nothing in your code needs to change.

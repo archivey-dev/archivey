@@ -248,6 +248,18 @@ def _is_usable_stem(stem: str) -> bool:
     return stem.rstrip(". ") != ""
 
 
+def is_plain_file_name(name: str) -> bool:
+    """Whether ``name`` can be a single file's name as it stands: one path component,
+    for either separator, that :func:`_is_usable_stem` takes and that encodes."""
+    if any(char in name for char in "/\\\0") or not _is_usable_stem(name):
+        return False
+    try:
+        name.encode("utf-8", "surrogateescape")
+    except UnicodeEncodeError:
+        return False
+    return True
+
+
 # The one-word spellings of a compressed tar. Decompressing one gives a tar, so the
 # single-file name replaces the suffix with ``.tar``, as ``gzip -d`` and ``xz -d`` do
 # (the keys). The tar reader's extension table reads the codecs too (the values), so
@@ -261,6 +273,12 @@ COMPRESSED_TAR_SHORT_SUFFIXES: dict[str, StreamFormat] = {
     ".tlz": StreamFormat.LZIP,
     ".tzo": StreamFormat("lzo"),
 }
+
+
+def archive_file_name(archive_name: str | None) -> str | None:
+    """The file name in the archive source path, or ``None`` when it holds none."""
+    base = os.path.basename((archive_name or "").rstrip("/"))
+    return base if base and base not in {".", ".."} else None
 
 
 def infer_member_name_from_archive(
@@ -291,10 +309,8 @@ def infer_member_name_from_archive(
     depend on the policy: ``\"....gz\"`` presents ``\"....gz.uncompressed\"`` under
     every policy, even though ``TRUSTED`` would write ``\"...\"``.
     """
-    if archive_name is None:
-        return "data"
-    base = os.path.basename(archive_name.rstrip("/"))
-    if not base or base in {".", ".."}:
+    base = archive_file_name(archive_name)
+    if base is None:
         return "data"
 
     if strip_suffix_re is not None:

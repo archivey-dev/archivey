@@ -77,7 +77,7 @@ here.
 | Guarantee | Why |
 | --- | --- |
 | The source lists as exactly one member, a `FILE`, with `INDEXED` listing and `DIRECT` access. Salvage mode is the exception: it can list more parts of a damaged stream, and its listing has to decode, by [Segment rules](#segment-rules) | Callers handle a `.gz` and a `.zip` with the same code, and learn from the receipt that listing costs nothing here (DR-10) |
-| The member's name comes from the source's filename, never from a name stored in the stream. [Member name rules](#member-name-rules) has every case | It is the name the caller chose, it exists for every codec, and it is not bytes an attacker picked (§6) |
+| The member's name comes from the source's filename, never from a name stored in the stream. [Member name rules](#member-name-rules) has every case. A plugin codec alone can name its own files (`CodecHandler.member_name`), and then only with a plain file name | It is the name the caller chose, it exists for every codec, and it is not bytes an attacker picked (§6). Some formats do not add an extension, so archivey's rule cannot undo their names: `SETUP.EX_` holds `SETUP.EXE` |
 | `compression` is the one method the stream decodes with, by [Compression rules](#compression-rules). It is `()` for uuencode, base64 and a plugin codec with no method of its own. A file inside the file names only its own layer, and the members of a `.tar.gz` do not name the gzip around them | A caller can sort members by method without a special case for single files. `UNKNOWN` would be wrong for `()`: it means a method archivey cannot decode |
 | Each of these formats can be read forward from a pipe | Compressed files often arrive as a stream, and none of the formats needs its end first |
 
@@ -95,9 +95,9 @@ here.
 
 | Guarantee | Why |
 | --- | --- |
-| `open_archive` decodes one byte of a source that can seek, so a source whose first byte does not decode raises there, without a member's name in the error. A pipe is checked the same way when detection has already read all of it; otherwise the first read raises. Damage after the first byte is found by a read. A valid empty stream opens and reads as `b""`. A source too short to hold the format's header raises at open; base64 has no header, so a file of no bytes reads as empty | A file that is not what its name claims fails where the caller opened it, and an open costs no more than one decoded block (DR-15b, §2.2) |
+| `open_archive` decodes one byte of a source that can seek, so a source whose first byte does not decode raises there, without a member's name in the error. A pipe is checked the same way when detection has already read all of it; otherwise the first read raises. Damage after the first byte is found by a read. A valid empty stream opens and reads as `b""`. A source too short to hold the format's header raises at open; base64 has no header, so a file of no bytes reads as empty. `UnsupportedFeatureError` is the one error that waits for the read: the file is listed | A file that is not what its name claims fails where the caller opened it, and an open costs no more than one decoded block (DR-15b, §2.2) |
 | No accelerator process starts at open, but one that `ON` asks for and that cannot run raises there | A problem that is cheap to find must not wait for the first read, and an open that reads one byte must not pay for a process (DR-15b) |
-| A header the format's own tool refuses as unsupported raises `UnsupportedFeatureError` and is not decoded, also when it is a later member's: a gzip method other than 8 or a reserved gzip flag, an LZ4 frame of another version, a zstd frame that needs a dictionary, a `.Z` code width over 16 bits, and an lzip member of any version but 1. The message says that a damaged header reads the same. A header the tool calls damaged raises `CorruptionError` | A caller sorting files must tell "needs another tool" from "broken" (DR-4) |
+| A header the format's own tool refuses as unsupported raises `UnsupportedFeatureError` and is not decoded, also when it is a later member's: a gzip method other than 8 or a reserved gzip flag, an LZ4 frame of another version, a zstd frame that needs a dictionary, a `.Z` code width over 16 bits, and an lzip member of any version but 1. When it is the file's first header, the open and the listing work and the read raises. The message says that a damaged header reads the same. A header the tool calls damaged raises `CorruptionError` | A caller sorting files must tell "needs another tool" from "broken" (DR-4) |
 | A seek to or past an lzip member of another version raises as the read does, and such a file has no listed size or CRC-32 | A seek must not step over a member that a read refuses, or the caller would get later data as if the file were whole |
 
 **Bytes after the data**
@@ -121,6 +121,10 @@ promise. Extensions are compared without regard to case.
 3. Any other name gets `.uncompressed` at its end, and so does a name of which only dots
    and spaces would be left (`..gz`). The name does not depend on the extraction policy.
 4. A source with no name holds `data`.
+5. A plugin codec's `member_name()` comes before rules 1 to 4. A result that is not one
+   plain file name (a path separator, a NUL, nothing but dots and spaces, text that does
+   not encode) is not used, and rules 1 to 4 name the member: part of it may come from a
+   crafted header.
 
 ### Compression rules
 

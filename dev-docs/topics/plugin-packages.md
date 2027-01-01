@@ -73,8 +73,8 @@ not installed, wrong version, refused, not loaded (it names `load_provider()` an
 install command), or installed without this format.
 
 What the package's manifest has beyond the table (a signature, an extension) is left out
-and reported. `register_format()` with a name in the table is refused. With only the
-same signature it is accepted, and is asked after the table. A `[[method]]` that the
+and reported. `register_format()` with a name or a signature in the table is refused, as
+it is for any format archivey has. A `[[method]]` that the
 table does not keep for the distribution is refused, and the package's formats and
 codecs are kept.
 

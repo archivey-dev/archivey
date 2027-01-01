@@ -58,6 +58,7 @@ from archivey.internal.format_args import (
     plugin_spelling_clash,
 )
 from archivey.internal.kernels import CallSpeedups, KernelLease, speedups_of
+from archivey.internal.naming import is_plain_file_name
 from archivey.internal.native_codec import NativeTarget, module_installed
 from archivey.internal.overrides import override
 from archivey.internal.plugin_errors import codec_plugin_error, name_plugin_error
@@ -256,6 +257,10 @@ class PluginCodec(StreamCodec):
     @override
     def extract_metadata(self, ctx: MetadataContext, member: ArchiveMember) -> None:
         apply_stored_metadata(self.handler, ctx, member)
+
+    @override
+    def member_name(self, ctx: MetadataContext, source_name: str | None) -> str | None:
+        return handler_member_name(self.handler, ctx, source_name)
 
     @override
     def stream_index(
@@ -551,6 +556,41 @@ def _index_block_problem(block: object, last: tuple[int, int] | None) -> str | N
             "and each output_offset at or past it"
         )
     return None
+
+
+def handler_member_name(
+    handler: CodecHandler, ctx: MetadataContext, source_name: str | None
+) -> str | None:
+    """The name ``handler.member_name`` gives the member of a file called
+    ``source_name``, or ``None`` for archivey's own rule.
+
+    The hook may take part of the name from the file's header, which a crafted file
+    sets. So a name that is no plain file name, and an error that means a damaged
+    header (as in :func:`apply_stored_metadata`), give ``None`` and not an error."""
+    from archivey.formats import CodecHandler
+
+    if type(handler).member_name is CodecHandler.member_name:
+        return None
+    # Read outside the ``try``, as in ``apply_stored_metadata``.
+    head = ctx.peek_header(handler.metadata_head) if handler.metadata_head > 0 else b""
+    try:
+        name = handler.member_name(source_name, head)
+    except PluginError as exc:
+        _name_codec_error(exc, handler)
+        raise
+    except Exception as exc:
+        if isinstance(exc, ArchiveyError) or handler.translate_exception(exc):
+            return None
+        raise
+    if name is None:
+        return None
+    if not isinstance(name, str):
+        error = codec_plugin_error(
+            f"member_name() must return a str or None, not {type(name).__name__}"
+        )
+        _name_codec_error(error, handler)
+        raise error
+    return name if is_plain_file_name(name) else None
 
 
 def apply_stored_metadata(
@@ -1173,6 +1213,9 @@ def _check_handler(handler: type[CodecHandler]) -> StreamFormat:
             f"{name}: extension {taken!r} is already claimed by {owner.display_name}"
         )
     _check_declaration(handler)
+    get_registry().check_new_signatures(
+        name, tuple((m.offset, m.data) for m in handler.magic)
+    )
     return stream
 
 
@@ -1766,14 +1809,7 @@ def register_found_codec(
         raise ArchiveyUsageError(
             f"{who}: extension {taken!r} is already claimed by {owner.display_name}"
         )
-    signatures = {(s.offset, s.magic): s.format for s in registry.magic_entries()}
-    for offset, data in entry.magic:
-        owner = signatures.get((offset, data))
-        if owner is not None:
-            raise ArchiveyUsageError(
-                f"{who}: its signature 0x{data.hex()} at offset {offset} is "
-                f"{owner.display_name}'s"
-            )
+    registry.check_new_signatures(who, entry.magic)
     left_out = {
         ext: next(iter(taken.values()))
         for ext in entry.extensions

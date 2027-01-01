@@ -41,6 +41,7 @@ from archivey.exceptions import (
     ArchiveyError,
     CorruptionError,
     StreamNotSeekableError,
+    UnsupportedFeatureError,
 )
 from archivey.internal.backends.single_file_salvage import SegmentMembers
 from archivey.internal.base_reader import (
@@ -59,6 +60,7 @@ from archivey.internal.diagnostics_collector import (
 from archivey.internal.format_table import stream_methods
 from archivey.internal.naming import (
     COMPRESSED_TAR_SHORT_SUFFIXES,
+    archive_file_name,
     infer_member_name_from_archive,
 )
 from archivey.internal.open_site import OpenSite
@@ -401,6 +403,9 @@ class SingleFileReader(BaseArchiveReader):
         ``_open_member`` builds a fresh one. The error names no member, since nobody asked
         for one yet.
 
+        ``UnsupportedFeatureError`` is left to the read: the file is the claimed
+        codec's, and can be listed.
+
         A non-seekable source is probed only when detection's peek already holds all of
         it (``ArchiveSource.held_rest``): the probe then decodes a copy, and the pass
         the first ``open_member`` hands out reads nothing less. So a short damaged
@@ -425,6 +430,13 @@ class SingleFileReader(BaseArchiveReader):
                 return
         try:
             self._probe_first_byte(held)
+        except UnsupportedFeatureError as exc:
+            # The codec knows the file and cannot decode it. What the header says is
+            # still worth a listing, and the read raises the same error.
+            if from_source_callback(exc):
+                raise
+            if self._segments is not None:
+                self._segments.forget_watch()
         except CorruptionError as exc:
             segments = self._segments
             if segments is None or from_source_callback(exc):
@@ -478,7 +490,11 @@ class SingleFileReader(BaseArchiveReader):
         # Per-codec metadata extraction lives on the codec object (gzip FNAME/mtime, xz/lzip
         # decompressed size); the reader stays codec-agnostic and just supplies the
         # source-reading hooks the extractor may need (the base method is a no-op).
-        self._stream_codec.extract_metadata(self._metadata_context(), member)
+        context = self._metadata_context()
+        name = self._stream_codec.member_name(context, archive_file_name(archive_name))
+        if name is not None:
+            member.name = name
+        self._stream_codec.extract_metadata(context, member)
         # The data's own checks, which no listing field records: a codec that checks
         # every byte, or one whose frames may each carry a check.
         codec = self._stream_codec

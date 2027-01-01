@@ -452,11 +452,11 @@ def test_a_program_does_not_get_its_name_either(name: str) -> None:
 
 
 @pytest.mark.usefixtures("hint")
-def test_a_program_that_has_its_signature_does_not_change_what_a_file_is() -> None:
+def test_a_program_that_claims_its_files_does_not_change_what_a_file_is() -> None:
     class Handler(IndexedFormatHandler):
         format = ArchiveFormat("menagerie")
         extensions = (".men",)
-        magic = (Magic(0, ACE_MAGIC),)
+        magic = (Magic(0, ACE_MAGIC[:-1]),)
 
     register_format(Handler)
     assert detect_format(io.BytesIO(DATA)).format == ACE
