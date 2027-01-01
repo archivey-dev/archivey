@@ -11,7 +11,7 @@ from __future__ import annotations
 from collections.abc import Container
 from typing import NamedTuple, TextIO
 
-from archivey.cli.common import DAMAGE_CODES
+from archivey.cli.common import has_signs_of_damage
 from archivey.cli.errors import CliError
 from archivey.cli.filters import MemberSelection
 from archivey.cli.format import escape_member_name, format_error_detail
@@ -238,7 +238,7 @@ def plan_repair(
             file=err,
         )
 
-    has_signs = any(reader.diagnostics.counts.get(code) for code in DAMAGE_CODES)
+    has_signs = has_signs_of_damage(reader.diagnostics)
     return RepairPlan(
         keep=frozenset(member.member_id for member in keep),
         nothing_left=bool(damaged or left_unchecked or error or has_signs)

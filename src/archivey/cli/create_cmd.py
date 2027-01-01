@@ -12,9 +12,15 @@ import sys
 from collections import Counter
 from collections.abc import Callable, Generator
 from decimal import Decimal
-from typing import TYPE_CHECKING, Any, BinaryIO, NamedTuple, NoReturn, TextIO
+from typing import TYPE_CHECKING, Any, BinaryIO, NamedTuple, NoReturn, TextIO, cast
 
-from archivey.cli.common import open_for_cli, reject_empty_path, salvage_finds
+from archivey.cli.common import (
+    has_signs_of_damage,
+    open_for_cli,
+    reject_empty_path,
+    salvage_finds,
+    write_whole,
+)
 from archivey.cli.errors import CliError
 from archivey.cli.exit_codes import EXIT_FAIL, EXIT_OK, EXIT_USAGE
 from archivey.cli.filters import MemberSelection, compile_patterns
@@ -145,6 +151,40 @@ def _destination(output: str, options: OutputOptions, sink: BinaryIO | None) -> 
     if sink.isatty():
         raise CliError("not writing an archive to a terminal", code=EXIT_USAGE)
     return sink
+
+
+class _HeldOutput:
+    """Standard output for a repair, which gets nothing until a file is written.
+
+    The writer can refuse a file that the plan keeps, such as one named ".". When it
+    refuses them all, what was written of the new archive is thrown away. That is only
+    folders and links, so it fits in memory."""
+
+    def __init__(self, sink: BinaryIO, has_file: Callable[[], bool]) -> None:
+        self._sink = sink
+        self._has_file = has_file
+        self._held: bytearray | None = bytearray()
+
+    def write(self, data: bytes) -> int:
+        if self._held is not None:
+            self._held += data
+            # The writer writes nothing of a file that it refuses, so bytes that come
+            # while a file is chosen and not refused mean that it goes in.
+            if self._has_file():
+                held, self._held = bytes(self._held), None
+                write_whole(self._sink, held)
+        else:
+            write_whole(self._sink, data)
+        return len(data)
+
+    def flush(self) -> None:
+        self._sink.flush()
+
+    def fileno(self) -> int:
+        return self._sink.fileno()
+
+    def isatty(self) -> bool:
+        return self._sink.isatty()
 
 
 def _is_undone(output: str) -> bool:
@@ -411,6 +451,7 @@ def run_convert(
         nothing_left = "no file is left to write, so no archive was written"
         plan: RepairPlan | None = None
         written = 0
+        files: Counter[str] = Counter()
         lost: Counter[str] = Counter()
 
         def make_plan() -> RepairPlan:
@@ -436,13 +477,15 @@ def run_convert(
             # Before the output is begun, as above. At a path, a file that is in the way
             # is reported first.
             plan = make_plan()
+            assert sink is not None  # _destination() refused that.
+            if not plan.is_clean:
+                sink = cast(BinaryIO, _HeldOutput(sink, lambda: bool(files - lost)))
 
         def fill(writer: ArchiveWriter) -> None:
             nonlocal plan, written
             if repairs and plan is None:
                 plan = make_plan()
             chosen = 0
-            files: Counter[str] = Counter()
 
             def count(member: ArchiveMember) -> ArchiveMember:
                 nonlocal chosen
@@ -479,6 +522,15 @@ def run_convert(
                     # The writer refused the last ones, such as a file named ".".
                     # Raised in the block, as below.
                     raise CliError(nothing_left)
+            elif (
+                salvages
+                and options.stop_on_error
+                and has_signs_of_damage(reader.diagnostics)
+            ):
+                # Nothing failed to read, as in a TAR cut after its last file.
+                raise CliError(
+                    "the archive seems damaged or cut short, so no archive was written"
+                )
             elif not selection.settled and selection.report(err=err):
                 # Raised in the block, so no archive with nothing in it is left.
                 raise CliError(nothing_selected, code=EXIT_FAIL)

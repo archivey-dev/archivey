@@ -489,3 +489,56 @@ def test_no_archive_when_the_writer_would_refuse_the_last_file(
     code, err, files = _convert(source)
     assert (code, files) == (EXIT_FAIL, None)
     assert "no file is left to write" in err
+
+
+def _to_stdout(source: Path, format: str) -> tuple[int, bytes, str]:
+    argv = ["-m", "archivey", "convert", str(source), "-", "--salvage"]
+    done = subprocess.run(
+        [sys.executable, *argv, "--format", format],
+        capture_output=True,
+        check=False,
+        timeout=60,
+    )
+    return done.returncode, done.stdout, done.stderr.decode()
+
+
+@pytest.mark.parametrize("format", ["zip", "tar", "tar.gz"])
+def test_standard_output_stays_empty_when_the_writer_refuses_the_last_file(
+    format: str, tmp_path: Path
+) -> None:
+    out = io.BytesIO()
+    with tarfile.open(fileobj=out, mode="w", format=tarfile.USTAR_FORMAT) as tar:
+        info = tarfile.TarInfo("folder")
+        info.type = tarfile.DIRTYPE
+        tar.addfile(info)
+        info = tarfile.TarInfo(".")
+        info.size = 512
+        tar.addfile(info, io.BytesIO(b"y" * 512))
+        end = out.tell()
+        info = tarfile.TarInfo("good")
+        info.size = 512
+        tar.addfile(info, io.BytesIO(b"z" * 512))
+    source = tmp_path / "x.tar"
+    source.write_bytes(out.getvalue()[:end])
+    code, stdout, err = _to_stdout(source, format)
+    assert (code, stdout) == (EXIT_FAIL, b"")
+    assert "no file is left to write" in err
+    # With a file that goes in, the folder before it is not lost.
+    source.write_bytes(out.getvalue()[: end + 1024])
+    code, stdout, _ = _to_stdout(source, format)
+    assert code == EXIT_FAIL
+    with archivey.open_archive(io.BytesIO(stdout)) as reader:
+        assert [member.name for member in reader] == ["folder/", "good"]
+        assert reader.read("good") == b"z" * 512
+
+
+def test_stop_on_error_stops_for_a_tar_without_its_end(tmp_path: Path) -> None:
+    """Nothing fails to read there: only a warning says that the end is missing."""
+    data = _tar({"a": b"x" * 512}, "w")
+    source = tmp_path / "x.tar"
+    source.write_bytes(data[:1024])
+    code, err, files = _convert(source, "--stop-on-error")
+    assert (code, files) == (EXIT_FAIL, None)
+    assert "seems damaged or cut short" in err
+    source.write_bytes(data)
+    assert _convert(source, "--stop-on-error")[0] == EXIT_OK

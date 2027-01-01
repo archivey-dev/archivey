@@ -24,6 +24,7 @@ from archivey.diagnostics import (
     Diagnostic,
     DiagnosticCode,
     DiagnosticGroup,
+    DiagnosticSummary,
     OnDiagnostic,
 )
 from archivey.exceptions import StreamNotSeekableError
@@ -59,6 +60,12 @@ DAMAGE_CODES = tuple(
     and code not in UNVERIFIED_CODES
     and code is not DiagnosticCode.SYMLINK_TARGET_UNAVAILABLE
 )
+
+
+def has_signs_of_damage(diagnostics: DiagnosticSummary) -> bool:
+    """Whether a diagnostic says that the archive is damaged, though nothing failed."""
+    return any(diagnostics.counts.get(code) for code in DAMAGE_CODES)
+
 
 # The codes salvage marks a member it found with; the context names the member.
 _FOUND_CODES = frozenset(
