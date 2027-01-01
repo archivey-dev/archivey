@@ -208,10 +208,11 @@ into the middle of an xz stream, the rest of the file is decoded without threads
 the next seek.
 
 Both formats say how large a block's output is, so a block is decoded ahead only when
-two like it fit into the bound of rule 4, with their input counted twice. That leaves
-out the 192 MiB blocks of `xz -9` and the 64 MiB members of `plzip -9`. It takes the 24
-MiB blocks of `xz -6` when they compress to 20 MiB or less. Data that compresses less is
-stored for the most part, and gains little from threads.
+two like it fit in each part of the bound of rule 4: 16 MiB of input and 40 MiB of
+output for one block, with the default limits. That leaves out the 192 MiB blocks of
+`xz -9` and the 64 MiB members of `plzip -9`. It takes the 24 MiB blocks of `xz -6` when
+they compress to 16 MiB or less. Data that compresses less is stored for the most part,
+and gains little from threads.
 
 **When it is off.** Not for a source that cannot seek or has no known size, not under
 `NATIVE_DECODERS` or a `max_decoder_memory` under 64 MiB, not while a format is being
