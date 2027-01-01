@@ -62,12 +62,12 @@ class BlockJobs:
     dropped leaves no thread behind.
 
     ``max_bytes`` bounds what is held for them: their output, their own copy of their
-    input, and the input that others hold (``ahead``, ``found``, ``coming``). :meth:`add` leaves out
-    a block when that is over the bound already. The size of a block's output is not
-    known before it is decoded, so each is taken to be as large as the largest of the
-    last ones, and a job that would pass the bound all the same gives up, unless it is
-    the first. The reader needs that one next, so it may go on up to ``max_block``: what
-    the ordinary decoder holds of one block before it refuses it.
+    input, and the input that others hold (``ahead``, ``found``, ``coming``).
+    :meth:`add` leaves out a block when that is over the bound already. The size of a
+    block's output is not known before it is decoded, so each is taken to be as large as
+    the largest of the last ones, and a job that would pass the bound all the same gives
+    up, unless it is the first. The reader needs that one next, so it may go on up to
+    ``max_block``: what the ordinary decoder holds of one block before it refuses it.
     """
 
     # Input held for the jobs outside them: read and not fed yet, and in the finder. The

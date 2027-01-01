@@ -153,8 +153,8 @@ every seek point, checksum, warning and error is the ordinary decoder's.
    pass the bound, by what one block decodes to, up to `max_decoder_memory`. A block
    that does not fit is left to the ordinary decoder. A piece is read ahead only when it
    fits twice, for the finder's copy. Otherwise the stream reads what it feeds, and the
-   finder gives up a block whose input alone passes the bound. This bound is apart from the one
-   for members decoded ahead (§2).
+   finder gives up a block whose input alone passes the bound. This bound is apart from
+   the one for members decoded ahead (§2).
 5. Closing the stream never waits for a thread. A thread ends when no block waits, so a
    stream dropped without a close leaves none behind.
 
