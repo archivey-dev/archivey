@@ -87,11 +87,13 @@ class archivey.ArchiveReader(ForwardArchiveReader)
 property archivey.ArchiveReader.backends_used: tuple[BackendUse, ...]
 method archivey.ArchiveReader.close(self) -> None
 property archivey.ArchiveReader.cost: CostReceipt
+method archivey.ArchiveReader.data_layers(self, member: str | ArchiveMember) -> tuple[DataLayer, ...] | None
 property archivey.ArchiveReader.diagnostics: DiagnosticSummary
 method archivey.ArchiveReader.extract_all(self, dest: str | Path, *, members: MemberSelector = None, filter: MemberFilter | None = None, policy: ExtractionPolicy | ExtractionPolicyStr = ExtractionPolicy.STRICT, overwrite: OverwritePolicy | OverwritePolicyStr = OverwritePolicy.ERROR, on_problem: OnProblem | OnProblemStr | None = None, on_progress: Callable[[ExtractionProgress], None] | None = None, limits: ExtractionLimits | None = None, dry_run: bool = False) -> ExtractionReport
 property archivey.ArchiveReader.format: ArchiveFormat
 property archivey.ArchiveReader.format_info: FormatInfo | None
 method archivey.ArchiveReader.get(self, name: str, default: ArchiveMember | None = None) -> ArchiveMember | None
+method archivey.ArchiveReader.header_offset(self, member: str | ArchiveMember) -> int | None
 property archivey.ArchiveReader.info: ArchiveInfo
 method archivey.ArchiveReader.members(self) -> list[ArchiveMember]
 method archivey.ArchiveReader.members_report(self) -> MemberListReport
@@ -392,6 +394,17 @@ value archivey.types.CreateSystem.TANDEM = 17
 value archivey.types.CreateSystem.OS_400 = 18
 value archivey.types.CreateSystem.OS_X_DARWIN = 19
 value archivey.types.CreateSystem.UNKNOWN = 255
+class archivey.types.DataLayer()
+init archivey.types.DataLayer(runs: tuple[DataSpan, ...], methods: tuple[CompressionMethod, ...], size: int | None, is_encrypted: bool = False, needs_earlier: bool = False) -> None
+field archivey.types.DataLayer.is_encrypted: bool = False
+field archivey.types.DataLayer.methods: tuple[CompressionMethod, ...]
+field archivey.types.DataLayer.needs_earlier: bool = False
+field archivey.types.DataLayer.runs: tuple[DataSpan, ...]
+field archivey.types.DataLayer.size: int | None
+class archivey.types.DataSpan()
+init archivey.types.DataSpan(offset: int | None, size: int) -> None
+field archivey.types.DataSpan.offset: int | None
+field archivey.types.DataSpan.size: int
 constant archivey.types.EXTRA_ALTERNATE_RAW_NAME = 'alternate_raw_name'
 constant archivey.types.EXTRA_IS_FILE_COPY = 'is_file_copy'
 constant archivey.types.EXTRA_IS_JUNCTION = 'is_junction'
@@ -801,6 +814,7 @@ function archivey.paths.match_glob(*patterns: str, with_contents: bool = False) 
 function archivey.paths.match_tar_glob(*patterns: str) -> Callable[[ArchiveMember | str], bool]
 function archivey.paths.numbered_name(name: str, n: int, *, is_dir: bool) -> str
 function archivey.paths.sanitize_names(member: ArchiveMember) -> ArchiveMember
+function archivey.paths.strip_components(n: int) -> MemberFilter
 module archivey.formats
 constant archivey.formats.API_VERSION: tuple
 item archivey.formats.API_VERSION 1
@@ -1256,6 +1270,8 @@ method archivey.writing.ArchiveWriter.close(self) -> None
 property archivey.writing.ArchiveWriter.diagnostics: DiagnosticSummary
 function archivey.writing.create_archive(dest: str | PathLike[str] | BinaryIO, format: ArchiveFormat | str | None = None, *, compression: CompressionAlgorithm | str | None = None, level: int | Literal['fast', 'default', 'max'] = 'default', block_size: int | None = None, overwrite: Literal['error', 'replace'] = 'error', reproducible: bool = False, config: ArchiveyConfig | None = None, on_diagnostic: OnDiagnostic | None = None) -> ArchiveWriter
 function archivey.writing.create_stream(dest: str | PathLike[str] | BinaryIO, format: ArchiveFormat | StreamFormat | str | None = None, *, level: int | Literal['fast', 'default', 'max'] = 'default', block_size: int | None = None, overwrite: Literal['error', 'replace'] = 'error') -> BinaryIO
+module archivey.hashing
+function archivey.hashing.git_tree_hash(reader: ForwardArchiveReader, *, members: MemberSelector = None, strip_components: int = 0) -> str
 module archivey.speedups
 class archivey.speedups.BlockDecompress(Protocol)
 init archivey.speedups.BlockDecompress(*args, **kwargs)
@@ -1369,6 +1385,8 @@ cli-exit EXIT_POLICY = 3
 cli-exit EXIT_USAGE = 2
 cli-option (global) --help, -h [action=Help nargs=0]
 cli-option (global) --password [action=Store]
+cli-option (global) --password-file [action=Store]
+cli-option (global) --max-ratio [action=Store type=parse_max_ratio]
 cli-option (global) --verbose, -v [action=StoreTrue nargs=0 default=False]
 cli-option (global) --hide-progress [action=StoreTrue nargs=0 default=False]
 cli-option (global) --track-io [action=StoreTrue nargs=0 default=False]
@@ -1378,6 +1396,8 @@ cli-option (global) --version [action=StoreTrue nargs=0 default=False]
 cli-verb c
 cli-option c --help, -h [action=Help nargs=0]
 cli-option c --password [action=Store]
+cli-option c --password-file [action=Store]
+cli-option c --max-ratio [action=Store type=parse_max_ratio]
 cli-option c --verbose, -v [action=StoreTrue nargs=0]
 cli-option c --hide-progress [action=StoreTrue nargs=0]
 cli-option c --track-io [action=StoreTrue nargs=0]
@@ -1396,6 +1416,8 @@ cli-option c --stop-on-error [action=StoreTrue nargs=0 default=False]
 cli-verb cat
 cli-option cat --help, -h [action=Help nargs=0]
 cli-option cat --password [action=Store]
+cli-option cat --password-file [action=Store]
+cli-option cat --max-ratio [action=Store type=parse_max_ratio]
 cli-option cat --verbose, -v [action=StoreTrue nargs=0]
 cli-option cat --hide-progress [action=StoreTrue nargs=0]
 cli-option cat --track-io [action=StoreTrue nargs=0]
@@ -1409,6 +1431,8 @@ cli-option cat --exact [action=StoreTrue nargs=0 default=False]
 cli-verb convert
 cli-option convert --help, -h [action=Help nargs=0]
 cli-option convert --password [action=Store]
+cli-option convert --password-file [action=Store]
+cli-option convert --max-ratio [action=Store type=parse_max_ratio]
 cli-option convert --verbose, -v [action=StoreTrue nargs=0]
 cli-option convert --hide-progress [action=StoreTrue nargs=0]
 cli-option convert --track-io [action=StoreTrue nargs=0]
@@ -1430,6 +1454,8 @@ cli-option convert --stop-on-error [action=StoreTrue nargs=0 default=False]
 cli-verb create
 cli-option create --help, -h [action=Help nargs=0]
 cli-option create --password [action=Store]
+cli-option create --password-file [action=Store]
+cli-option create --max-ratio [action=Store type=parse_max_ratio]
 cli-option create --verbose, -v [action=StoreTrue nargs=0]
 cli-option create --hide-progress [action=StoreTrue nargs=0]
 cli-option create --track-io [action=StoreTrue nargs=0]
@@ -1448,6 +1474,8 @@ cli-option create --stop-on-error [action=StoreTrue nargs=0 default=False]
 cli-verb detect
 cli-option detect --help, -h [action=Help nargs=0]
 cli-option detect --password [action=Store]
+cli-option detect --password-file [action=Store]
+cli-option detect --max-ratio [action=Store type=parse_max_ratio]
 cli-option detect --verbose, -v [action=StoreTrue nargs=0]
 cli-option detect --hide-progress [action=StoreTrue nargs=0]
 cli-option detect --track-io [action=StoreTrue nargs=0]
@@ -1458,6 +1486,8 @@ cli-option detect --json [action=StoreTrue nargs=0 default=False]
 cli-verb extract
 cli-option extract --help, -h [action=Help nargs=0]
 cli-option extract --password [action=Store]
+cli-option extract --password-file [action=Store]
+cli-option extract --max-ratio [action=Store type=parse_max_ratio]
 cli-option extract --verbose, -v [action=StoreTrue nargs=0]
 cli-option extract --hide-progress [action=StoreTrue nargs=0]
 cli-option extract --track-io [action=StoreTrue nargs=0]
@@ -1468,6 +1498,7 @@ cli-option extract --dest, -d [action=Store]
 cli-option extract --policy [action=Store type=fold choices={standard, strict, trusted} default='strict']
 cli-option extract --overwrite [action=Store type=fold choices={error, rename, replace, skip} default='rename']
 cli-option extract --stop-on-error [action=StoreTrue nargs=0 default=False]
+cli-option extract --strip-components [action=Store type=_parse_strip default=0]
 cli-option extract --dry-run [action=StoreTrue nargs=0 default=False]
 cli-option extract --outer [action=StoreTrue nargs=0 default=False]
 cli-option extract --json [action=StoreTrue nargs=0 default=False]
@@ -1477,6 +1508,8 @@ cli-option extract --exact [action=StoreTrue nargs=0 default=False]
 cli-verb hash
 cli-option hash --help, -h [action=Help nargs=0]
 cli-option hash --password [action=Store]
+cli-option hash --password-file [action=Store]
+cli-option hash --max-ratio [action=Store type=parse_max_ratio]
 cli-option hash --verbose, -v [action=StoreTrue nargs=0]
 cli-option hash --hide-progress [action=StoreTrue nargs=0]
 cli-option hash --track-io [action=StoreTrue nargs=0]
@@ -1486,12 +1519,16 @@ cli-arg hash archive [action=Store]
 cli-option hash --algorithm, -a [action=Append type=lower choices={blake2b, crc32, md5, sha1, sha224, sha256, sha384, sha512}]
 cli-option hash --tag [action=StoreTrue nargs=0 default=False]
 cli-option hash --json [action=StoreTrue nargs=0 default=False]
+cli-option hash --git-tree [action=StoreTrue nargs=0 default=False]
+cli-option hash --strip-components [action=Store type=_parse_strip]
 cli-arg hash patterns [action=Store nargs='*']
 cli-option hash --exclude [action=Append default=[]]
 cli-option hash --exact [action=StoreTrue nargs=0 default=False]
 cli-verb i
 cli-option i --help, -h [action=Help nargs=0]
 cli-option i --password [action=Store]
+cli-option i --password-file [action=Store]
+cli-option i --max-ratio [action=Store type=parse_max_ratio]
 cli-option i --verbose, -v [action=StoreTrue nargs=0]
 cli-option i --hide-progress [action=StoreTrue nargs=0]
 cli-option i --track-io [action=StoreTrue nargs=0]
@@ -1502,6 +1539,8 @@ cli-option i --json [action=StoreTrue nargs=0 default=False]
 cli-verb info
 cli-option info --help, -h [action=Help nargs=0]
 cli-option info --password [action=Store]
+cli-option info --password-file [action=Store]
+cli-option info --max-ratio [action=Store type=parse_max_ratio]
 cli-option info --verbose, -v [action=StoreTrue nargs=0]
 cli-option info --hide-progress [action=StoreTrue nargs=0]
 cli-option info --track-io [action=StoreTrue nargs=0]
@@ -1512,6 +1551,8 @@ cli-option info --json [action=StoreTrue nargs=0 default=False]
 cli-verb l
 cli-option l --help, -h [action=Help nargs=0]
 cli-option l --password [action=Store]
+cli-option l --password-file [action=Store]
+cli-option l --max-ratio [action=Store type=parse_max_ratio]
 cli-option l --verbose, -v [action=StoreTrue nargs=0]
 cli-option l --hide-progress [action=StoreTrue nargs=0]
 cli-option l --track-io [action=StoreTrue nargs=0]
@@ -1528,6 +1569,8 @@ cli-option l --json [action=StoreTrue nargs=0 default=False]
 cli-verb list
 cli-option list --help, -h [action=Help nargs=0]
 cli-option list --password [action=Store]
+cli-option list --password-file [action=Store]
+cli-option list --max-ratio [action=Store type=parse_max_ratio]
 cli-option list --verbose, -v [action=StoreTrue nargs=0]
 cli-option list --hide-progress [action=StoreTrue nargs=0]
 cli-option list --track-io [action=StoreTrue nargs=0]
@@ -1544,6 +1587,8 @@ cli-option list --json [action=StoreTrue nargs=0 default=False]
 cli-verb t
 cli-option t --help, -h [action=Help nargs=0]
 cli-option t --password [action=Store]
+cli-option t --password-file [action=Store]
+cli-option t --max-ratio [action=Store type=parse_max_ratio]
 cli-option t --verbose, -v [action=StoreTrue nargs=0]
 cli-option t --hide-progress [action=StoreTrue nargs=0]
 cli-option t --track-io [action=StoreTrue nargs=0]
@@ -1558,6 +1603,8 @@ cli-option t --exact [action=StoreTrue nargs=0 default=False]
 cli-verb test
 cli-option test --help, -h [action=Help nargs=0]
 cli-option test --password [action=Store]
+cli-option test --password-file [action=Store]
+cli-option test --max-ratio [action=Store type=parse_max_ratio]
 cli-option test --verbose, -v [action=StoreTrue nargs=0]
 cli-option test --hide-progress [action=StoreTrue nargs=0]
 cli-option test --track-io [action=StoreTrue nargs=0]
@@ -1572,6 +1619,8 @@ cli-option test --exact [action=StoreTrue nargs=0 default=False]
 cli-verb x
 cli-option x --help, -h [action=Help nargs=0]
 cli-option x --password [action=Store]
+cli-option x --password-file [action=Store]
+cli-option x --max-ratio [action=Store type=parse_max_ratio]
 cli-option x --verbose, -v [action=StoreTrue nargs=0]
 cli-option x --hide-progress [action=StoreTrue nargs=0]
 cli-option x --track-io [action=StoreTrue nargs=0]
@@ -1582,6 +1631,7 @@ cli-option x --dest, -d [action=Store]
 cli-option x --policy [action=Store type=fold choices={standard, strict, trusted} default='strict']
 cli-option x --overwrite [action=Store type=fold choices={error, rename, replace, skip} default='rename']
 cli-option x --stop-on-error [action=StoreTrue nargs=0 default=False]
+cli-option x --strip-components [action=Store type=_parse_strip default=0]
 cli-option x --dry-run [action=StoreTrue nargs=0 default=False]
 cli-option x --outer [action=StoreTrue nargs=0 default=False]
 cli-option x --json [action=StoreTrue nargs=0 default=False]

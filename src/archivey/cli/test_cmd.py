@@ -41,7 +41,7 @@ from archivey.cli.member_reads import (
     read_member,
     same_fault,
 )
-from archivey.cli.password import resolve_password
+from archivey.cli.password import CliPassword, resolve_password
 from archivey.cli.progress import ProgressCallback, make_progress_callback
 from archivey.config import ArchiveyConfig, PasswordInput
 from archivey.exceptions import (
@@ -71,7 +71,7 @@ def run_test(
     exclude: list[str],
     exact: bool = False,
     verbose: bool,
-    password: str | None,
+    password: CliPassword,
     track_io: bool,
     config: ArchiveyConfig | None = None,
     hide_progress: bool = False,

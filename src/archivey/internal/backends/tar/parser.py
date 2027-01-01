@@ -1198,6 +1198,9 @@ class TarEntry:
 
     header: HeaderBlock
     header_offset: int  # where the first header of the member's chain starts
+    # Where the first header that describes this member alone starts: header_offset
+    # without the global headers in front.
+    own_offset: int
     data_offset: int
     stored_size: int
     size: int
@@ -1252,6 +1255,9 @@ class TarEntry:
             self.size,
             self.sparse,
             self.damaged_header,
+            None
+            if self.own_offset == self.data_offset - BLOCKSIZE
+            else self.own_offset,
         )
 
     @property
@@ -1273,6 +1279,15 @@ class TarSpan:
     size: int
     sparse: SparseMap | None
     damaged_header: int | None = None
+    #: Where the member's first own header starts, when that is not the block in front
+    #: of its data (a long name, its own PAX header, an old GNU sparse map); ``None``
+    #: when it is. A global PAX header is no member's.
+    first_header: int | None = None
+
+    @property
+    def header_offset(self) -> int:
+        first = self.first_header
+        return self.data_offset - BLOCKSIZE if first is None else first
 
 
 def _field_tails(block: bytes, entry: TarEntry) -> list[tuple[Ambiguity, bytes]]:
@@ -1518,6 +1533,7 @@ class _Chain:
         "long_name",
         "note",
         "own",
+        "own_start",
         "pending",
         "sparse_numbytes",
         "sparse_offsets",
@@ -1540,6 +1556,8 @@ class _Chain:
         # is one: the chain must then end in a member header. A global header
         # describes no member, so it starts no chain.
         self.extended_at: int | None = None
+        # Where the first such header starts.
+        self.own_start: int | None = None
         # The header shapes found so far (TarEntry.ambiguities), in order, repeats
         # included.
         self.ambiguities: list[tuple[Ambiguity, bytes]] = []
@@ -2897,6 +2915,8 @@ class TarWalker:
         typeflag = parsed.typeflag
         if typeflag != PAX_GLOBAL_TYPE:
             chain.extended_at = offset
+            if chain.own_start is None:
+                chain.own_start = offset
         elif chain.extended_at is not None:
             chain.ambiguities.append((Ambiguity.GLOBAL_IN_CHAIN, b"g"))
         # The size frames the header's own data, so a reader that takes a tail in it
@@ -3265,6 +3285,7 @@ class TarWalker:
         return TarEntry(
             header=header,
             header_offset=chain.start,
+            own_offset=offset if chain.own_start is None else chain.own_start,
             data_offset=data_offset,
             stored_size=stored_size,
             size=size,
