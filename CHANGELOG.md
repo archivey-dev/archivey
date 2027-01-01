@@ -19,6 +19,10 @@ line. How to write the entry: see
   uncompressed TAR file and how they are compressed, and `reader.header_offset(member)`
   where its header starts. With them another tool can read, map or copy those bytes
   itself. Both are experimental.
+- `archivey.writing`, `archivey create` and `archivey convert` write 7z too, with LZMA2
+  or stored. `block_size=` says how much is compressed together. A 7z needs a path, or a
+  stream that can seek. See [Creating
+  archives](docs/writing.md#formats-and-compression).
 - `archivey.hashing.git_tree_hash(reader)` and `archivey hash --git-tree` compute the
   tree hash that git gives an archive's files, so you can check that a release archive
   holds what its tag holds. The module `archivey.hashing` is experimental.
