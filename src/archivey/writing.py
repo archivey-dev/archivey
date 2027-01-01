@@ -25,7 +25,7 @@ import functools
 import io
 import os
 import warnings
-from collections.abc import Iterator, Mapping
+from collections.abc import Iterable, Iterator, Mapping
 from datetime import datetime
 from os import PathLike
 from types import TracebackType
@@ -40,6 +40,7 @@ from archivey.diagnostics import (
 )
 from archivey.exceptions import (
     ArchiveyUsageError,
+    CorruptionError,
     UnsupportedFeatureError,
     _UsageTypeError,
     _UsageValueError,
@@ -770,6 +771,12 @@ class ArchiveWriter:
         archive that seems cut short or holds data it does not list. For a nested
         archive, both hold for each archive around it too. After any error of such a
         call the new archive cannot be finished.
+
+        On a damaged archive that ``reader`` salvages, ``on_problem="continue"`` adds
+        every member that salvage finds, and then raises the damage. Catch that error
+        inside the ``with`` block to finish the new archive. Members can have wrong
+        contents then with no error of their own, so read the archive once first and
+        choose: the Writing page has the recipe.
         """
         call = "add_members()"
         if not isinstance(reader, ForwardArchiveReader):
@@ -834,7 +841,10 @@ class ArchiveWriter:
         ):
             # Some formats keep a link's target in its data, which only the full
             # listing reads. A TAR has it in the pass, and listing it reads it all.
-            listed = random.members()
+            listed = random.members_report()
+            if not random._salvage_mode.enabled:
+                # Salvage goes on past this error, and the pass raises it at its end.
+                listed.raise_for_failure()
             if members is None and filter is None:
                 # Nothing chooses among them, so the total is known before any work.
                 check_total(listed, limits)
@@ -847,8 +857,13 @@ class ArchiveWriter:
             only_copy=bool(replaced),
         )
         late: list[tuple[ArchiveMember, ArchiveMember]] = []
+        damage: list[CorruptionError] = []
+        source: Iterable[tuple[ArchiveMember, ArchiveStream | None]]
+        source = reader.stream_members(members)
+        if random is not None and random._salvage_mode.enabled and go_on:
+            source = _until_damage(source, damage)
         with self._collector.inside(self._scope):
-            for member, stream in reader.stream_members(members):
+            for member, stream in source:
                 if self._is_own_output(reader, member):
                     self._report_own_output(member)
                     continue
@@ -873,6 +888,8 @@ class ArchiveWriter:
                 transfer.put(
                     member, kept, functools.partial(_open_data, random, member, call)
                 )
+        if damage:
+            raise damage[0]
         self._check_nothing_unlisted()
 
     def _transfer(
@@ -1027,6 +1044,18 @@ class _StreamPieces:
 
     def close(self) -> None:
         self._stream.close()
+
+
+def _until_damage(
+    source: Iterable[tuple[ArchiveMember, ArchiveStream | None]],
+    damage: list[CorruptionError],
+) -> Iterator[tuple[ArchiveMember, ArchiveStream | None]]:
+    """``source``, with the error that ends a salvaging pass put in ``damage``: the
+    hard links that became copies are still to be written."""
+    try:
+        yield from source
+    except CorruptionError as exc:
+        damage.append(exc)
 
 
 def _stream_data(

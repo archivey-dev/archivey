@@ -227,7 +227,8 @@ archive that archivey can read into a new one, and takes the same patterns as `e
   such as a damaged member over 1 MB, no file is written either way. In a ZIP, and
   wherever each file is compressed on its own, `--exclude` that file to convert the rest. That
   doesn't help with a `.tar.gz` or another archive compressed as a whole, or with one that is cut
-  short: the damage stops the files after it too.
+  short: the damage stops the files after it too. `--salvage` writes what is left of those
+  ([Making a new archive from a damaged one](#making-a-new-archive-from-a-damaged-one)).
 - A file that grows after it was listed, as a log does, goes into an archive with the size it had
   when it was listed, with a warning, and the exit code is `1`, as with GNU `tar`. A single
   compressed file, such as `log.gz`, gets everything up to the end.
@@ -417,6 +418,29 @@ wrong contents and no error, because the only checksum is at the end of the arch
 all that fails, nothing says where the damage is, so one warning covers every file. In rare cases, a
 file that gets no warning is wrong too, because the damage showed only later. A plain `.tar` has no
 checksum for its files, so damage inside one never shows, with any tool.
+
+### Making a new archive from a damaged one
+
+```bash
+archivey convert damaged.tar.gz repaired.zip --salvage
+```
+
+This writes every file that can be read whole into a new archive, and the damaged one stays as it
+is. The command reads the archive twice: once to find out which files are whole, and once to write
+them. It leaves these out, with a warning for each:
+
+- a file whose data is damaged or cut. `extract --salvage` keeps the part that can be read
+- a file that may have wrong contents, as above. `--keep-unchecked` writes these too. When only the
+  checksum at the end fails, which is common after damage as small as one bit, that is every file,
+  so you get a new archive only with `--keep-unchecked`
+
+If a file was found more than once, such as an older version that a ZIP still holds, only the
+current one is written.
+
+The last line says how many files were written and left out. The exit code is `1` when the archive
+was damaged, and `0` when nothing was wrong with it. When no file is left, no archive is written.
+With `--stop-on-error`, any problem stops the command and no archive is written. The new archive
+always needs another name than the damaged one.
 
 A RAR archive can hold a recovery record, which archivey doesn't use. If you have RARLAB's tools,
 run `rar r damaged.rar` or WinRAR's repair first, and use `--salvage` on what that can't fix.

@@ -22,6 +22,10 @@ line. How to write the entry: see
 - `archivey extract --salvage` warns about each file that may have wrong contents, such
   as those past the damage in a `.tar.gz`, where nothing else shows it
   ([Reading a damaged archive](docs/cli.md#reading-a-damaged-archive)).
+- `archivey convert --salvage` writes every file of a damaged archive that can be read
+  whole into a new archive, and names the ones it leaves out. Before, most damage
+  stopped it ([Making a new archive from a damaged
+  one](docs/cli.md#making-a-new-archive-from-a-damaged-one)).
 
 ## [0.8.0] - 2026-12-31
 

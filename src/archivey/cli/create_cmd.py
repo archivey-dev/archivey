@@ -11,15 +11,16 @@ import shutil
 import sys
 from collections.abc import Callable, Generator
 from decimal import Decimal
-from typing import TYPE_CHECKING, Any, BinaryIO, NamedTuple, TextIO
+from typing import TYPE_CHECKING, Any, BinaryIO, NamedTuple, NoReturn, TextIO
 
-from archivey.cli.common import open_for_cli, reject_empty_path
+from archivey.cli.common import open_for_cli, reject_empty_path, salvage_finds
 from archivey.cli.errors import CliError
 from archivey.cli.exit_codes import EXIT_FAIL, EXIT_OK, EXIT_USAGE
 from archivey.cli.filters import MemberSelection, compile_patterns
-from archivey.cli.format import format_error_detail
+from archivey.cli.format import escape_path, format_error_detail
 from archivey.cli.password import resolve_password
 from archivey.cli.progress import make_progress_callback
+from archivey.cli.repair import RepairPlan, plan_repair
 from archivey.config import ArchiveyConfig
 from archivey.diagnostics import Diagnostic, DiagnosticCode
 from archivey.exceptions import (
@@ -28,6 +29,7 @@ from archivey.exceptions import (
     ResourceLimitError,
     TruncatedError,
 )
+from archivey.reader import ArchiveReader, ForwardArchiveReader
 from archivey.terminal import quoted
 from archivey.types import ArchiveMember
 
@@ -189,6 +191,14 @@ def _write(
     return EXIT_FAIL if failed else EXIT_OK
 
 
+def _is_same_file(one: str, other: str) -> bool:
+    try:
+        return os.path.samefile(one, other)
+    except (OSError, ValueError):
+        # One does not exist, or is a URL.
+        return False
+
+
 def _is_single_stream(output: str, options: OutputOptions) -> bool:
     if options.format is not None:
         return options.format.lower() in _STREAM_ENDINGS
@@ -275,6 +285,37 @@ def _compress(
     return EXIT_OK
 
 
+def _raise_for_damage(
+    exc: CorruptionError,
+    output: str,
+    options: OutputOptions,
+    reader: ForwardArchiveReader,
+) -> NoReturn:
+    """Raise ``exc``, which ended the new archive, with what the user can do."""
+    if (
+        options.stop_on_error
+        or exc.member_name is None
+        # The damage is in what all members share, so --exclude would only meet it
+        # later.
+        or isinstance(exc, TruncatedError)
+        or reader.info.is_solid
+    ):
+        raise exc
+    # Smaller members are left out. This one was already half written.
+    result = (
+        "No archive was written"
+        if _is_undone(output)
+        else "Throw away what was written, which is only part of an archive"
+    )
+    raise CliError(
+        f"{format_error_detail(exc)}. "
+        f"The damage showed only after part of that member was written, so "
+        f"it could not be left out. {result}. Pass --exclude to leave the "
+        f"member out.",
+        code=EXIT_FAIL,
+    ) from exc
+
+
 def run_convert(
     *,
     archive: str,
@@ -286,14 +327,23 @@ def run_convert(
     password: str | None,
     exact: bool = False,
     max_size: MaxSize | None = None,
+    keep_unchecked: bool = False,
     stdin: BinaryIO | None = None,
     track_io: bool = False,
     hide_progress: bool = False,
     config: ArchiveyConfig | None = None,
     err: TextIO | None = None,
 ) -> int:
-    """Write the members of ``archive`` into a new archive of another format."""
+    """Write the members of ``archive`` into a new archive of another format.
+
+    With ``--salvage`` it repairs: it writes every member that can be read whole, and
+    names the others. ``keep_unchecked`` also writes those that may have wrong contents.
+    """
     _check_format(options, streams=False)
+    salvages = config is not None and config.salvage is not None
+    if keep_unchecked and not salvages:
+        raise CliError("--keep-unchecked goes with --salvage", code=EXIT_USAGE)
+    repairs = salvages and not options.stop_on_error
     if _is_single_stream(output, options):
         raise CliError(
             "the output would be a compressed file, which holds one file and no "
@@ -302,6 +352,14 @@ def run_convert(
         )
     # Before the patterns are judged, whose answer depends on the archive.
     _destination(output, options, sink)
+    if repairs and _is_same_file(archive, output):
+        # The library refuses this too, but only after the whole archive was read.
+        raise CliError(
+            "the command cannot replace an archive that is being salvaged: what "
+            "salvage does not find would be lost. Write the new archive under another "
+            "name.",
+            code=EXIT_USAGE,
+        )
     err = err if err is not None else sys.stderr
     selection = MemberSelection(patterns, exclude, exact=exact)
     limits = None
@@ -313,6 +371,7 @@ def run_convert(
     progress = make_progress_callback(hide_progress=hide_progress, stream=err)
     if progress is not None:
         err = progress.guard(err)
+    found, note_found = salvage_finds()
     with open_for_cli(
         archive,
         stdin=stdin,
@@ -321,6 +380,7 @@ def run_convert(
         config=config,
         err=err,
         progress=progress,
+        on_diagnostic=note_found,
     ) as reader:
         nothing_selected = "no member matches the patterns"
         indexed = None
@@ -332,11 +392,48 @@ def run_convert(
             if selection.settled and selection.selects_nothing:
                 raise CliError(nothing_selected, code=EXIT_FAIL)
 
+        plan: RepairPlan | None = None
+        written = 0
+
+        def make_plan() -> RepairPlan:
+            # --salvage is refused for what can be read only once.
+            assert isinstance(reader, ArchiveReader)
+            most = limits or (config or ArchiveyConfig()).extraction_limits
+            made = plan_repair(
+                reader,
+                found,
+                selection=selection,
+                most_bytes=most.max_extracted_bytes,
+                keep_unchecked=keep_unchecked,
+                err=err,
+            )
+            if not selection.settled and selection.report(err=err):
+                raise CliError(nothing_selected, code=EXIT_FAIL)
+            if made.nothing_left:
+                raise CliError("no file is left to write, so no archive was written")
+            return made
+
+        if repairs and output == "-":
+            # Before the output is begun, as above. At a path, a file that is in the way
+            # is reported first.
+            plan = make_plan()
+
         def fill(writer: ArchiveWriter) -> None:
+            nonlocal plan, written
+            if repairs and plan is None:
+                plan = make_plan()
+            chosen = 0
+
+            def count(member: ArchiveMember) -> ArchiveMember:
+                nonlocal chosen
+                chosen += 1
+                return member
+
             try:
                 writer.add_members(
                     reader,
-                    selection.predicate,
+                    selection.predicate if plan is None else plan.keeps,
+                    filter=None if plan is None else count,
                     limits=limits,
                     on_problem="stop" if options.stop_on_error else "continue",
                 )
@@ -351,29 +448,16 @@ def run_convert(
                     f"{text}. Pass --max-size to allow more.", code=EXIT_FAIL
                 ) from exc
             except CorruptionError as exc:
-                if (
-                    options.stop_on_error
-                    or exc.member_name is None
-                    # The damage is in what all members share, so --exclude would only
-                    # meet it later.
-                    or isinstance(exc, TruncatedError)
-                    or reader.info.is_solid
-                ):
-                    raise
-                # Smaller members are left out. This one was already half written.
-                result = (
-                    "No archive was written"
-                    if _is_undone(output)
-                    else "Throw away what was written, which is only part of an archive"
+                # What ended the first pass ends this one too, after all its members.
+                ended = None if plan is None else plan.error
+                if ended is None or exc.member_name != ended.member_name:
+                    _raise_for_damage(exc, output, options, reader)
+            if plan is not None:
+                lost = writer.diagnostics.counts.get(
+                    DiagnosticCode.MEMBER_NOT_WRITTEN, 0
                 )
-                raise CliError(
-                    f"{format_error_detail(exc)}. "
-                    f"The damage showed only after part of that member was written, so "
-                    f"it could not be left out. {result}. Pass --exclude to leave the "
-                    f"member out.",
-                    code=EXIT_FAIL,
-                ) from exc
-            if not selection.settled and selection.report(err=err):
+                written = chosen - lost
+            elif not selection.settled and selection.report(err=err):
                 # Raised in the block, so no archive with nothing in it is left.
                 raise CliError(nothing_selected, code=EXIT_FAIL)
             listing = reader.members_report_if_available()
@@ -381,4 +465,9 @@ def run_convert(
             if reader.info.is_encrypted or any(m.is_encrypted for m in members):
                 print("note: the source is encrypted. The new archive is not", file=err)
 
-        return _write(output, options, sink, config, fill)
+        code = _write(output, options, sink, config, fill)
+        if plan is None:
+            return code
+        name = "standard output" if output == "-" else escape_path(output)
+        print(f"{name}: {plan.summary(written)}", file=err)
+        return code if plan.is_clean else EXIT_FAIL

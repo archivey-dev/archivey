@@ -1,0 +1,190 @@
+"""``convert --salvage``: which members of a damaged archive go into the new one.
+
+The archive is read twice. The first pass, here, reads every selected member and writes
+nothing. Only after it is it known which members can be read whole, and which of those
+may be wrong: that depends on how the whole walk ended
+(:func:`~archivey.cli.unchecked.unchecked_members`). The second pass writes the rest.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Container
+from typing import NamedTuple, TextIO
+
+from archivey.cli.errors import CliError
+from archivey.cli.filters import MemberSelection
+from archivey.cli.format import escape_member_name, format_error_detail
+from archivey.cli.unchecked import unchecked_members, warn_unchecked
+from archivey.exceptions import (
+    ArchiveyError,
+    CorruptionError,
+    DiagnosticRaisedError,
+    ResourceLimitError,
+)
+from archivey.reader import ArchiveReader, ArchiveStream
+from archivey.types import ArchiveMember, MemberType
+
+_PIECE = 1 << 20
+
+
+class RepairPlan(NamedTuple):
+    """What the first pass found."""
+
+    keep: frozenset[int]
+    #: Whether members were selected, or nothing could be listed, and none with data is
+    #: left: a new archive of folders alone would look like a repaired one.
+    nothing_left: bool
+    #: The damage that ended the walk over the archive.
+    error: CorruptionError | None
+    damaged: int
+    unchecked: int
+    #: Older copies of a name whose current copy is kept.
+    older: int
+    #: Whether some files that are kept may have wrong contents.
+    keeps_unchecked: bool
+
+    def keeps(self, member: ArchiveMember) -> bool:
+        return member.member_id in self.keep
+
+    @property
+    def is_clean(self) -> bool:
+        return not (
+            self.error or self.damaged or self.unchecked or self.keeps_unchecked
+        )
+
+    def summary(self, written: int) -> str:
+        """What the new archive holds, for the command's last line."""
+        parts = [f"wrote {written} {'member' if written == 1 else 'members'}"]
+        if self.damaged:
+            parts.append(f"left out {self.damaged} damaged")
+        if self.unchecked:
+            parts.append(f"left out {self.unchecked} that may have wrong contents")
+        if self.older:
+            parts.append(
+                f"left out {self.older} older "
+                f"{'copy' if self.older == 1 else 'copies'} of a file"
+            )
+        return ", ".join(parts)
+
+
+class _Reads:
+    """Reads members to their end, and keeps what failed."""
+
+    def __init__(self, most: int | None) -> None:
+        self._most = most
+        self._bytes = 0
+        self.failed: dict[int, ArchiveyError] = {}
+
+    def read(self, member: ArchiveMember, stream: ArchiveStream) -> None:
+        try:
+            while piece := stream.read(_PIECE):
+                self._bytes += len(piece)
+                if self._most is not None and self._bytes > self._most:
+                    raise CliError(
+                        f"The members hold more than {self._most} bytes together. "
+                        f"Pass --max-size to allow more."
+                    )
+        except (DiagnosticRaisedError, ResourceLimitError):
+            raise
+        except ArchiveyError as exc:
+            self.failed[member.member_id] = exc
+
+
+def plan_repair(
+    reader: ArchiveReader,
+    found: Container[int],
+    *,
+    selection: MemberSelection,
+    most_bytes: int | None,
+    keep_unchecked: bool,
+    err: TextIO,
+) -> RepairPlan:
+    """Read every selected member, and say what is left out and why."""
+    reads = _Reads(most_bytes)
+    selected: set[int] = set()
+    read: set[int] = set()
+    links: list[ArchiveMember] = []
+    error: CorruptionError | None = None
+    try:
+        for member, stream in reader.stream_members(selection.predicate):
+            selected.add(member.member_id)
+            if stream is not None:
+                read.add(member.member_id)
+                reads.read(member, stream)
+            elif member.type is MemberType.HARDLINK:
+                links.append(member)
+    except CorruptionError as exc:
+        error = exc
+    for link in links:
+        target = link.link_target_member
+        # The patterns left the target out, so the link's copy of its data is the one
+        # that is written.
+        if target is not None and target.member_id not in read:
+            read.add(target.member_id)
+            try:
+                with reader.open(link) as stream:
+                    reads.read(target, stream)
+            except ArchiveyError as exc:
+                reads.failed[target.member_id] = exc
+
+    listing = reader.members_report()
+    unchecked = unchecked_members(reader, found, failed=bool(reads.failed))
+    doubted = {member.member_id for member in unchecked.members}
+    if error is not None:
+        print(f"archivey: {format_error_detail(error)}", file=err)
+    if keep_unchecked:
+        warn_unchecked(unchecked, err=err)
+
+    keep: list[ArchiveMember] = []
+    damaged = left_unchecked = 0
+    for member in listing:
+        if member.member_id not in selected:
+            continue
+        data = member
+        if member.type is MemberType.HARDLINK and member.link_target_member is not None:
+            data = member.link_target_member
+        name = escape_member_name(member.name)
+        failure = reads.failed.get(member.member_id) or reads.failed.get(data.member_id)
+        if failure is not None:
+            damaged += 1
+            print(f"warning: left out {name}: {format_error_detail(failure)}", file=err)
+        elif data.member_id in doubted and not keep_unchecked:
+            left_unchecked += 1
+            if unchecked.located:
+                print(
+                    f"warning: left out {name}: it may have wrong contents, because "
+                    f"it is near or past the damage and no checksum confirms it",
+                    file=err,
+                )
+        else:
+            keep.append(member)
+
+    if left_unchecked and not unchecked.located:
+        members = (
+            "the one member" if left_unchecked == 1 else f"{left_unchecked} members"
+        )
+        print(
+            f"warning: left out {members} that may have wrong contents: the checksum "
+            f"over all of them failed, and it doesn't say where the damage is. Pass "
+            f"--keep-unchecked to write them.",
+            file=err,
+        )
+
+    current = {member.name for member in keep if member.is_current}
+    older = {
+        member.member_id
+        for member in keep
+        if member.member_id in found
+        and not member.is_current
+        and member.name in current
+    }
+    return RepairPlan(
+        keep=frozenset(member.member_id for member in keep) - older,
+        nothing_left=not any(member.is_file for member in keep)
+        and bool(damaged or left_unchecked or (error is not None and not keep)),
+        error=error,
+        damaged=damaged,
+        unchecked=left_unchecked,
+        older=len(older),
+        keeps_unchecked=keep_unchecked and bool(doubted),
+    )
