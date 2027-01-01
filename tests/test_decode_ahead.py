@@ -54,7 +54,12 @@ from tests import sevenzip_salvage_util
 from tests.conftest import requires
 from tests.memory_util import wait_for_finalizer
 from tests.sevenzip_salvage_util import _DICT, write_7z
-from tests.test_read_after_failure import _in_its_own_thread, _Interrupt, _interrupt_in
+from tests.test_read_after_failure import (
+    _in_its_own_thread,
+    _Interrupt,
+    _interrupt_in,
+    _landed_on,
+)
 from tests.test_windows_reparse import (
     FILE_ATTRIBUTE_REPARSE_POINT,
     _sevenzip_with_members,
@@ -278,6 +283,45 @@ def test_an_interrupted_pass_leaves_the_next_ones_threads_alone(
             del next_stream
             cast("Any", following).close()
             assert cast("Any", reader)._ahead is None
+
+
+@_in_its_own_thread
+@pytest.mark.parametrize("module", ["base", "format", "threads"])
+@pytest.mark.parametrize("build", [_zip, _folders_7z])
+def test_an_interrupt_on_any_line_as_a_pass_closes_leaves_no_thread(
+    build: Callable[[], bytes], module: str
+) -> None:
+    """One interrupt, anywhere in the close of a pass whose threads run. They are gone
+    once the next pass begins, or once the reader is closed."""
+    data = build()
+    backend = zip_reader if build is _zip else sevenzip_reader
+    where = {"base": base_reader, "format": backend, "threads": decode_ahead}[module]
+    for line in itertools.count(1):
+        with open_archive(io.BytesIO(data), config=_THREADED) as reader:
+            members = cast("Any", reader.stream_members())
+            _, stream = next(members)
+            assert stream is not None
+            assert stream.read(1000)
+            assert _threads()
+            own, landed = cast("Any", reader)._ahead, ""
+            with _interrupt_in(where, line) as ran:
+                try:
+                    members.close()
+                except _Interrupt as e:
+                    landed = _landed_on(e, where)
+            if ran[0] < line:
+                break
+            if landed == "try:":  # Nothing runs there that could raise.
+                own.stop()
+            elif line % 2:
+                # Starts no thread: nothing is read. An interrupt as the pass gives its
+                # token back leaves the next one refused.
+                following = reader.stream_members()
+                with contextlib.suppress(ArchiveyUsageError):
+                    next(following)
+                _wait_until(lambda: not _threads())
+        _wait_until(lambda: not _threads())
+    assert line > 3
 
 
 @pytest.mark.parametrize("build", [_zip, _solid_7z, _folders_7z])

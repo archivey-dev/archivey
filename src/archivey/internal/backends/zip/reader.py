@@ -4493,10 +4493,11 @@ class ZipReader(BaseArchiveReader):
         try:
             yield from super()._iter_with_data(copies)
         finally:
+            # Forgotten last: whatever an interrupt leaves here is stopped later.
+            ahead.close()
             # Not a later pass's: this can run once that one has begun.
             if self._ahead is ahead:
                 self._ahead = None
-            ahead.close()
 
     @override
     def _decode_ahead_threads(self) -> int:

@@ -1685,6 +1685,7 @@ class BaseArchiveReader(ArchiveReader):
         try:
             try:
                 try:
+                    self._stop_ahead(self._ahead)  # Left by an interrupt.
                     # A walk stopped part-way: close it before the backend, so its
                     # ``finally`` blocks run now, on an open archive, and not when a
                     # collector gets to the generator (on PyPy, not on one collect).
@@ -1901,6 +1902,16 @@ class BaseArchiveReader(ArchiveReader):
     def _pass_listing(self) -> Sequence[ArchiveMember]:
         """The members a random-access data pass will yield, listed now."""
         return self._materialize_members().report.members
+
+    def _stop_ahead(self, ahead: DecodeAhead | None) -> None:
+        """End the threads of ``ahead``, if they are still there, and forget it. What a
+        pass still reads from it goes on without threads."""
+        if ahead is None:
+            return
+        ahead.stop()
+        # Last, so that an interrupt leaves it here for the next pass or the teardown.
+        if self._ahead is ahead:
+            self._ahead = None
 
     def _ask_ahead(
         self, selector: Callable[[ArchiveMember], bool]
@@ -6450,27 +6461,25 @@ class BaseArchiveReader(ArchiveReader):
             # of every call: now, or on the way out of a call of it on another thread
             # (``ArchiveStreamImpl._close_or_hand_off``).
             nonlocal current
-            stream, current = current, None
-            if stream is None or stream._calls is None:
+            ahead = self._ahead
+            try:
+                stream, current = current, None
+                if stream is not None and stream._calls is not None:
+                    stream._close_or_hand_off(then=cleanup)
+                    return
                 try:
                     if stream is not None:
                         stream._close_owned()
                 finally:
                     cleanup()
-                return
-            try:
-                stream._close_or_hand_off(then=cleanup)
             finally:
-                if self._ahead is not None:
-                    # The cleanup waits for a call of the stream, and an interrupted one
-                    # may never end. Threads that wait would then keep the reader and
-                    # its source for good, where it is released when collected.
-                    try:
-                        self._ahead.stop()
-                    finally:
-                        # Before the pass is released: an ``open()`` after it takes no
-                        # member from here, which one pass's thread alone may read.
-                        self._ahead = None
+                # An interrupt may have cut the cleanup short. Or it waits for a call of
+                # the stream, and an interrupted one may never end. Threads that wait
+                # would then keep the reader and its source for good, where it is
+                # released when collected. Before the pass is released: an ``open()``
+                # after it takes no member from here, which one pass's thread alone may
+                # read.
+                self._stop_ahead(ahead)
 
         try:
             if self._streaming:
@@ -6484,6 +6493,7 @@ class BaseArchiveReader(ArchiveReader):
                 if asked is not None:
                     checkpoint()  # The predicate may have closed the reader.
                     selector, copies = asked, replace(copies, wanted=asked)
+            self._stop_ahead(self._ahead)  # An interrupt can have left the last pass's.
             source = self._iter_with_data(copies)
             source_closer = _closer_of(source)
             self._state.set_pass_closer(token, wind_down)
