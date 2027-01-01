@@ -52,8 +52,7 @@ class DiskReader(DirectoryReader):
             dataclasses.replace(config, listing_limits=ListingLimits.UNLIMITED),
             collector=collector,
         )
-        # Windows gives owner 0 for every file, which would be root elsewhere.
-        self._owners = owners and os.name != "nt"
+        self._owners = owners
         #: Folders the walk must not enter, by the name it gave them.
         self.left_out: set[str] = set()
         self.on_unreadable: Callable[[str, OSError], None] | None = None
