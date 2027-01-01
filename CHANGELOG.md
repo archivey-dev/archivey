@@ -13,6 +13,12 @@ line. How to write the entry: see
 
 ## [Unreleased]
 
+### Security
+
+- `archivey[bzip3]` needs `bzip3` 0.1.11 or later. With 0.1.10, a crafted `.bz3` file
+  could declare more data than it holds, and archivey returned uninitialized memory as
+  the rest of the file with no error. If you installed `bzip3` yourself, upgrade it.
+
 ### Added
 
 - `reader.data_layers(member)` says where a member's stored bytes are in a ZIP or an
