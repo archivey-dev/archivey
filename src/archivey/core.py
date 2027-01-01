@@ -281,7 +281,11 @@ def _format_provenance(
         probe_only = (
             detected.detected_by == "content_probe" and not detected.corroborated
         )
-        return FormatProvenance(chosen_by=chosen_by, probe_only=probe_only)
+        return FormatProvenance(
+            chosen_by=chosen_by,
+            probe_only=probe_only,
+            compressor_confirmed=detected._compressor_confirmed,
+        )
     if requested_format is None or is_directory:
         return FormatProvenance(chosen_by="directory")
     return FormatProvenance(chosen_by="argument", source=source_path)
