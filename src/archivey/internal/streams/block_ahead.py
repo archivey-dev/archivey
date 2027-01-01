@@ -133,7 +133,9 @@ class BlockJobs:
         after this call."""
         job = _Job(decode, end, packed)
         with self._changed:
-            if self._input_held() + packed + self._held > self._max_bytes:
+            # What was coming is in the other counts once its blocks get here.
+            held = self._input_held() - self.coming + self._held
+            if held + packed > self._max_bytes:
                 return
             self._jobs[key] = job
             self._waiting.append(job)
@@ -327,6 +329,7 @@ class InputAhead:
         if piece:
             self._pieces.append(piece)
             self._hold(len(piece))
+            self.finder.jobs.coming = len(piece)  # the finder's copy
             self.finder.feed(piece)
         else:
             self.ended = True

@@ -433,6 +433,17 @@ def test_a_job_counts_the_input_it_keeps() -> None:
     assert all(counted == held for counted, held in kept)
 
 
+def test_a_block_is_not_refused_for_the_room_its_own_input_took() -> None:
+    """The input that was coming is in the other counts when the finder gives the block
+    in it to a thread."""
+    jobs = BlockJobs(2, 200)
+    assert jobs.expect_input(60)
+    jobs.ahead = jobs.found = 60
+    jobs.add("block", 1, 60, lambda reserve: b"1")
+    assert jobs.end_of("block") == 1
+    assert jobs.take("block") == b"1"
+
+
 @pytest.mark.parametrize("cap", [1 << 15, 100_000, 200_000, 400_000])
 @pytest.mark.parametrize("small", [True, False])
 def test_the_input_read_ahead_stays_within_a_small_bound(
