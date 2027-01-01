@@ -19,6 +19,9 @@ line. How to write the entry: see
   or stored. `block_size=` says how much is compressed together. A 7z needs a path, or a
   stream that can seek. See [Creating
   archives](docs/writing.md#formats-and-compression).
+- `archivey.hashing.git_tree_hash(reader)` and `archivey hash --git-tree` compute the
+  tree hash that git gives an archive's files, so you can check that a release archive
+  holds what its tag holds. The module `archivey.hashing` is experimental.
 
 ## [0.8.1] - 2027-01-01
 
