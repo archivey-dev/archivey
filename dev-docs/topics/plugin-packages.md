@@ -139,7 +139,36 @@ that module's listed file, which may be inside a zip file on `sys.path`, and run
 without importing the package. A module that the distribution does not list is refused
 before any decode. A `native` that names a library's module is imported by name.
 
-## 5. Where the tests are
+## 5. Decisions
+
+All are the maintainer's, from November and December 2026.
+
+- **Installed packages are found without a call** (2026-11-24). This replaced an earlier
+  rule that a program registers each one. Rejected: importing archivey's own packages
+  by a fixed name, a way in that others would not have.
+- **The manifest is a data file.** Rejected: an entry point that is a Python object,
+  because reading it runs the package.
+- **Detect first, judge after.** A policy on formats refuses what was found. Only
+  `providers=` keeps code from running, and with it a format from being looked for.
+  Rejected: leaving a barred format out of detection, which would make one file two
+  things under two policies.
+- **A weak signature gets a small check in core, not a refusal.** This is why binary
+  CPIO and the stub of an ARJ file are recognised without their package. Rejected:
+  refusing on two matching bytes, which hits good files, and listing these formats as
+  exceptions.
+- **A format registered at run time has no provider name unless the program gives one.**
+  A policy with `providers=` then leaves it out. Rejected: one fixed name for all of
+  them, since a package that registers by itself would be allowed along with the
+  program's own.
+- **`FormatPolicy.COMMON` is a written list** and does not follow what archivey ships. A
+  format added later must not open on an upload server by itself. Build on it with
+  `dataclasses.replace()`, which also keeps its `providers`.
+- **DMG has a package of its own; CAB is with the package formats; `.Z` is with the old
+  archive formats**, because ZIP's Shrink method uses its decoder.
+- **The format packages live in this repository and each needs one minor version of
+  archivey.** A change to the interface and its users is then one pull request.
+
+## 6. Where the tests are
 
 `test_format_table.py`, `test_registry.py`, `test_plugin_manifest.py`,
 `test_packaged_codecs.py`, `test_plugin_discovery.py`, `test_plugin_autoload.py`,
