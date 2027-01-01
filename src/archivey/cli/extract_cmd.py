@@ -370,11 +370,9 @@ def run_extract(
             hoist = HoistResult(target)
             if plan.may_hoist and dry_run:
                 # The hoist moves what the extraction wrote; a dry run wrote nothing.
-                hoist = predict_hoist(target, report, overwrite=overwrite_enum, err=err)
+                hoist = predict_hoist(target, report, err=err)
             elif plan.may_hoist:
-                hoist = maybe_hoist_single_root(
-                    target, overwrite=overwrite_enum, err=err
-                )
+                hoist = maybe_hoist_single_root(target, err=err)
             counts = report_extraction(
                 report,
                 target=target,

@@ -1336,13 +1336,6 @@ class ExtractionReport:
     _dry_run_links: tuple[tuple[str, str], ...] | None = field(
         default=None, repr=False, compare=False
     )
-    # Every entry of the same scratch tree, as (path under ``dest`` with ``/``
-    # separators, is a directory and not a symlink), recorded with ``_dry_run_links``
-    # and ``None`` when it is. Private, for the same prediction: the CLI checks the
-    # hoist's merge against them as its hoist checks a real tree.
-    _dry_run_entries: tuple[tuple[str, bool], ...] | None = field(
-        default=None, repr=False, compare=False
-    )
     # How close the reader came to each reader-lifetime limit, taken when the call
     # ended. Private, for the backup-scan script and ``archivey extract --dry-run``:
     # ``extract_all()`` (the function) closes its reader, so the report is where a

@@ -6747,7 +6747,6 @@ class BaseArchiveReader(ArchiveReader):
             diagnostics=scope.summary(),
             _dry_run_top_level=coordinator.dry_run_top_level,
             _dry_run_links=coordinator.dry_run_links,
-            _dry_run_entries=coordinator.dry_run_entries,
             _resource_usage=self._resource_usage(),
         )
         if on_problem is OnProblem.FINISH:

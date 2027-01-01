@@ -11,7 +11,7 @@ from __future__ import annotations
 
 import os
 import re
-from collections.abc import Callable, Container
+from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -119,13 +119,25 @@ def _enclosing_dir(archive: Path | UrlName, *, format: ArchiveFormat) -> Path:
     return free_name(dest, is_dir=True)
 
 
-def free_name(dest: Path, *, is_dir: bool, taken: Container[Path] = ()) -> Path:
-    """First ``name (N)`` free on disk and not in ``taken``, spelled as extraction
-    spells its renames."""
+def same_entry(a: Path, b: Path) -> bool:
+    """Whether ``a`` and ``b`` name the same entry on disk, which the spelling cannot
+    tell on a case-insensitive filesystem (``FILE`` and ``file``). False when either
+    cannot be stat'ed, as when nothing is at it."""
+    try:
+        return os.path.samestat(os.lstat(a), os.lstat(b))
+    except OSError:
+        return False
+
+
+def free_name(dest: Path, *, is_dir: bool, reuse: Path | None = None) -> Path:
+    """First free ``name (N)``, spelled as extraction spells its renames. The entry
+    ``reuse`` counts as free: the caller moves it out of the way first."""
     n = 1
     while True:
         candidate = dest.parent / numbered_name(dest.name, n, is_dir=is_dir)
-        if candidate not in taken and not os.path.lexists(candidate):
+        if not os.path.lexists(candidate) or (
+            reuse is not None and same_entry(candidate, reuse)
+        ):
             return candidate
         n += 1
 
@@ -208,8 +220,8 @@ def resolve_smart_dest(
     ):
         # The single root's name is taken in the cwd, or extraction may write it under
         # another spelling that is. Extracting straight into the cwd would apply
-        # ``--overwrite`` to the operator's entries there; the hoist never replaces or
-        # deletes one, and judges from what is on disk, so extract into a new wrapper
+        # ``--overwrite`` to the operator's entries there; the hoist gives the root a
+        # free name, and judges from what is on disk, so extract into a new wrapper
         # and hoist.
         #
         # A rooted name (``C:/a``, ``\\host\share\a``) loses its root when a policy
