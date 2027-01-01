@@ -1279,8 +1279,9 @@ class TarSpan:
     size: int
     sparse: SparseMap | None
     damaged_header: int | None = None
-    #: Where the member's first header starts, when that is not the block in front of
-    #: its data (extended headers, an old GNU sparse map); ``None`` when it is.
+    #: Where the member's first own header starts, when that is not the block in front
+    #: of its data (a long name, its own PAX header, an old GNU sparse map); ``None``
+    #: when it is. A global PAX header is no member's.
     first_header: int | None = None
 
     @property

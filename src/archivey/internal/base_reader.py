@@ -3565,8 +3565,10 @@ class BaseArchiveReader(ArchiveReader):
     def _ensure_walked(self) -> None:
         """Drain the walk under the first-touch election, without resolving links.
 
-        For the consumers that need the whole list but not its link targets: the peek
-        and a backend's own random-access data pass. Under ``CONCURRENT`` a caller that
+        For the consumers that need the whole list but not its link targets: the peek,
+        a backend's own random-access data pass, and ``header_offset()`` and
+        ``data_layers()`` (:meth:`_locate`), which must not read another member's data
+        or ask for its password. Under ``CONCURRENT`` a caller that
         overlaps another thread's walk or materialization waits for it; without it the
         overlap raises, as materialization does. The election is handed back unpublished
         afterwards, so ``members()`` can still resolve links and publish.
