@@ -43,6 +43,7 @@ from archivey.internal.excluded_libraries import (
     bars_provider,
     is_excluded_module,
 )
+from archivey.internal.filters import is_extractable_file_name
 from archivey.internal.format_adapter import (
     check_requires,
     load_probe,
@@ -58,7 +59,6 @@ from archivey.internal.format_args import (
     plugin_spelling_clash,
 )
 from archivey.internal.kernels import CallSpeedups, KernelLease, speedups_of
-from archivey.internal.naming import is_plain_file_name
 from archivey.internal.native_codec import NativeTarget, module_installed
 from archivey.internal.overrides import override
 from archivey.internal.plugin_errors import codec_plugin_error, name_plugin_error
@@ -565,7 +565,7 @@ def handler_member_name(
     ``source_name``, or ``None`` for archivey's own rule.
 
     The hook may take part of the name from the file's header, which a crafted file
-    sets. So a name that is no plain file name, and an error that means a damaged
+    sets. So a name that an extraction could refuse, and an error that means a damaged
     header (as in :func:`apply_stored_metadata`), give ``None`` and not an error."""
     from archivey.formats import CodecHandler
 
@@ -590,7 +590,7 @@ def handler_member_name(
         )
         _name_codec_error(error, handler)
         raise error
-    return name if is_plain_file_name(name) else None
+    return name if is_extractable_file_name(name) else None
 
 
 def apply_stored_metadata(

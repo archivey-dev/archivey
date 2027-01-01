@@ -171,3 +171,13 @@ def test_a_zero_filetime_is_no_time_and_one_past_year_9999_is_reported() -> None
     ((code, _, details, _),) = reports
     assert code is DiagnosticCode.MEMBER_TIMESTAMP_INVALID
     assert (details.source, details.value_repr) == ("wim", str(2**64 - 1))
+
+
+def test_a_negative_filetime_is_reported_and_left_unset() -> None:
+    context, reports = _context()
+    member = _member()
+    context.set_filetime(member, "modified", -1, source="wim")
+    assert member.modified is None
+    ((code, _, details, _),) = reports
+    assert code is DiagnosticCode.MEMBER_TIMESTAMP_INVALID
+    assert details.value_repr == "-1"

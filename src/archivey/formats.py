@@ -295,8 +295,9 @@ class StoredMetadata:
     archivey puts it on the member; a field left ``None`` changes nothing.
 
     The member's ``name`` stays the one archivey gives every single file, from the
-    source's own name, so a stored name cannot place the file elsewhere
-    (:meth:`CodecHandler.member_name` can change it).
+    source's own name, so a stored name cannot place the file elsewhere. A plugin's
+    :meth:`CodecHandler.member_name` can rename the member, but only to one plain file
+    name.
     """
 
     name: bytes | None = None
@@ -2431,12 +2432,16 @@ class ReaderContext:
         self, member: ArchiveMember, field: TimeField, ticks: int, *, source: str
     ) -> None:
         """Set ``member``'s ``field`` from a Windows FILETIME: the 100 ns ticks since
-        1601, in UTC, as a 64-bit number. The result is in UTC, to the microsecond.
+        1601, in UTC, as an unsigned 64-bit number. The result is in UTC, to the
+        microsecond.
 
         Zero means no time and leaves the field unset. A time past what a ``datetime``
-        holds leaves it unset too and is reported as ``MEMBER_TIMESTAMP_INVALID``, as
-        :meth:`set_unix_time` reports.
+        holds, or a negative number, leaves it unset too and is reported as
+        ``MEMBER_TIMESTAMP_INVALID``, as :meth:`set_unix_time` reports.
         """
+        if ticks < 0:
+            self._report_bad_time(member, field, source, repr(ticks))
+            return
         value, issue = filetime_to_datetime(
             ticks, member.name, field=field, source=source
         )
@@ -3688,10 +3693,12 @@ class CodecHandler(ABC):
         rule: the name without the format's extension, else with ``.uncompressed`` after
         it.
 
-        The name must be a file name alone. One with ``/``, ``\\`` or a NUL in it, or of
-        nothing but dots and spaces, is not used, and archivey's own rule names the
-        member: a crafted header is no error. An exception is treated as
-        :meth:`stored_metadata`'s is. A result that is neither a ``str`` nor ``None``
+        The name must be a file name alone, and one that an extraction writes under
+        every policy. One with a separator, ``:`` or a control character in it, of
+        nothing but dots and spaces, over 255 bytes, or that Windows reserves (``CON``)
+        is not used, and archivey's own rule names the member: a crafted header is no
+        error. An exception is treated as :meth:`stored_metadata`'s is. A result that is
+        neither a ``str`` nor ``None``
         raises ``PluginError``."""
         del source_name, head
         return None

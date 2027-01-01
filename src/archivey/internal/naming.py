@@ -248,18 +248,6 @@ def _is_usable_stem(stem: str) -> bool:
     return stem.rstrip(". ") != ""
 
 
-def is_plain_file_name(name: str) -> bool:
-    """Whether ``name`` can be a single file's name as it stands: one path component,
-    for either separator, that :func:`_is_usable_stem` takes and that encodes."""
-    if any(char in name for char in "/\\\0") or not _is_usable_stem(name):
-        return False
-    try:
-        name.encode("utf-8", "surrogateescape")
-    except UnicodeEncodeError:
-        return False
-    return True
-
-
 # The one-word spellings of a compressed tar. Decompressing one gives a tar, so the
 # single-file name replaces the suffix with ``.tar``, as ``gzip -d`` and ``xz -d`` do
 # (the keys). The tar reader's extension table reads the codecs too (the values), so
