@@ -309,6 +309,7 @@ from archivey.types import (
     BackendUse,
     CompressionAlgorithm,
     ContainerFormat,
+    DataLayer,
     ExtractionPolicy,
     ExtractionPolicyStr,
     ExtractionProgress,
@@ -2049,11 +2050,11 @@ class BaseArchiveReader(ArchiveReader):
         """Emit what a read of ``member``'s data reports before its bytes, such as a
         header that failed its checksum (``MEMBER_HEADER_DAMAGED``).
 
-        :meth:`open` calls it before the member opens, and a data pass on the
-        member's first read (:meth:`_reporting_stream`), never the listing: under a
-        policy that raises, the read of that member is refused and the listing and
-        every other member stay as they are. Called only when
-        :meth:`_reports_member_read` says so.
+        :meth:`open` calls it before the member opens, :meth:`data_layers` before
+        it returns any, and a data pass on the member's first read
+        (:meth:`_reporting_stream`), never the listing: under a policy that raises, the
+        read of that member is refused and the listing and every other member stay as
+        they are. Called only when :meth:`_reports_member_read` says so.
         """
 
     def _reporting_stream(
@@ -2763,10 +2764,18 @@ class BaseArchiveReader(ArchiveReader):
             return
 
         if provenance.chosen_by == "extension":
-            # Detection fell through to the filename because magic, the content probes
-            # and far magic all declined — the same answer detect_format gives when it
-            # refuses the bytes. No rescan is needed to know the format is unconfirmed.
-            self._emit_listed_empty_unconfirmed("extension", None)
+            # The filename named the container because nothing in the bytes did: no
+            # magic, far magic or content probe matched one, on the source or inside
+            # its compressor. No rescan is needed to know the format is unconfirmed.
+            # Of a compressed container the bytes do confirm the compressor: the
+            # listing just decoded it.
+            stream = self._format.stream
+            self._emit_listed_empty_unconfirmed(
+                "extension",
+                None
+                if stream == StreamFormat.UNCOMPRESSED
+                else ArchiveFormat(ContainerFormat.RAW_STREAM, stream).display_name,
+            )
             return
 
         if provenance.chosen_by != "argument" or provenance.source is None:
@@ -2807,8 +2816,9 @@ class BaseArchiveReader(ArchiveReader):
         """Report an empty listing under a format the bytes never confirmed: one the
         caller's ``format=`` (``"argument"``) or the file extension chose.
         ``detected_format`` is what content detection names instead, or ``None`` when it
-        refuses the bytes or cannot read them. An extension pick passes ``None`` without
-        running detection again: detection had already declined the bytes."""
+        refuses the bytes or cannot read them. An extension pick passes ``None``, or the
+        compressor alone for a compressed container, without running detection again:
+        detection had already declined the rest of the bytes."""
         format_name = self._format.display_name
         detected_text = detected_format or "nothing (detection refuses these bytes)"
         self._diagnostics_collector.emit(
@@ -3564,8 +3574,10 @@ class BaseArchiveReader(ArchiveReader):
     def _ensure_walked(self) -> None:
         """Drain the walk under the first-touch election, without resolving links.
 
-        For the consumers that need the whole list but not its link targets: the peek
-        and a backend's own random-access data pass. Under ``CONCURRENT`` a caller that
+        For the consumers that need the whole list but not its link targets: the peek,
+        a backend's own random-access data pass, and ``header_offset()`` and
+        ``data_layers()`` (:meth:`_locate`), which must not read another member's data
+        or ask for its password. Under ``CONCURRENT`` a caller that
         overlaps another thread's walk or materialization waits for it; without it the
         overlap raises, as materialization does. The election is handed back unpublished
         afterwards, so ``members()`` can still resolve links and publish.
@@ -5261,6 +5273,93 @@ class BaseArchiveReader(ArchiveReader):
         """
         return self._open_public(member, hold_kept=True)
 
+    def _asked_member(self, member: str | ArchiveMember, op: str) -> ArchiveMember:
+        """The member a caller of ``op`` named, or the one it passed, once the archive
+        is listed."""
+        if isinstance(member, str):
+            found = self._last_by_exact_name(member)
+            if found is None:
+                self._raise_listing_error()
+                raise KeyError(f"Member {member!r} not found")
+            self._judge_found_by_name(found)
+            return found
+        # Checked before the identity comparison below, which reads a private
+        # attribute: otherwise `open(0)` would fail with an AttributeError
+        # naming `_archive_id`, a private field crossing the public boundary
+        # in place of an answer. `in` raises TypeError here (a spec'd escape
+        # for the operator protocol); this is an ordinary argument, so it
+        # takes the usage error.
+        if not isinstance(member, ArchiveMember):
+            raise _UsageTypeError(
+                f"reader.{op} takes a member name (str) or an ArchiveMember "
+                f"yielded by this reader, but got {describe_value(member)}."
+            )
+        # A member object must have been yielded by THIS reader (same identity rule
+        # as `member in reader`). Without this check, a member from another archive
+        # resolves against the wrong offsets/paths and can silently return the wrong
+        # data (e.g. the directory backend would read whatever sits at the same
+        # relative path under this reader's root).
+        if member._archive_id != self._archive_id:
+            raise _UsageValueError(
+                f"Member {quoted(member.name)} does not belong to this reader; pass a "
+                f"member yielded by this reader, or look it up by name with "
+                f"reader.get(name)."
+            )
+        return member
+
+    @override
+    def header_offset(self, member: str | ArchiveMember) -> int | None:
+        """Where the member's header starts in the archive."""
+        return self._locate(member, "header_offset", self._member_header_offset)
+
+    @override
+    def data_layers(self, member: str | ArchiveMember) -> tuple[DataLayer, ...] | None:
+        """How to get from the archive file to the member's data."""
+        return self._locate(member, "data_layers", self._reported_data_layers)
+
+    def _locate(
+        self,
+        member: str | ArchiveMember,
+        name: str,
+        find: Callable[[ArchiveMember], _T],
+    ) -> _T:
+        """``find`` for the listed member ``member`` stands for, as the public call
+        ``name``."""
+        op = f"{name}()"
+        self._require_random_access(op)
+        token = self._state.acquire_worker(name)
+        try:
+            # The walk alone, not the links: resolving them can read another member's
+            # data, and ask for its password.
+            self._ensure_walked()
+            own = self._level_member(self._asked_member(member, op))
+            with self._translated_errors(own.name):
+                return find(own)
+        finally:
+            self._state.release_worker(token)
+
+    def _reported_data_layers(
+        self, member: ArchiveMember
+    ) -> tuple[DataLayer, ...] | None:
+        """:meth:`_member_data_layers`, which reports what a read of the member reports
+        first: a policy that refuses the read then refuses its bytes here too."""
+        layers = self._member_data_layers(member)
+        if layers and self._reports_member_read(member):
+            self._report_member_read(member)
+        return layers
+
+    def _member_header_offset(self, member: ArchiveMember) -> int | None:
+        """:meth:`header_offset` of a listed member. ``None`` in a reader that does not
+        say where its members are."""
+        return None
+
+    def _member_data_layers(
+        self, member: ArchiveMember
+    ) -> tuple[DataLayer, ...] | None:
+        """:meth:`data_layers` of a listed member. ``None`` in a reader that does not
+        say where its members are."""
+        return None
+
     def _open_public(
         self,
         member: str | ArchiveMember,
@@ -5277,36 +5376,7 @@ class BaseArchiveReader(ArchiveReader):
         token = self._state.acquire_worker("open")
         try:
             self._materialize_members()
-            if isinstance(member, str):
-                found = self._last_by_exact_name(member)
-                if found is None:
-                    self._raise_listing_error()
-                    raise KeyError(f"Member {member!r} not found")
-                self._judge_found_by_name(found)
-                member = found
-            else:
-                # Checked before the identity comparison below, which reads a private
-                # attribute: otherwise `open(0)` would fail with an AttributeError
-                # naming `_archive_id`, a private field crossing the public boundary
-                # in place of an answer. `in` raises TypeError here (a spec'd escape
-                # for the operator protocol); this is an ordinary argument, so it
-                # takes the usage error.
-                if not isinstance(member, ArchiveMember):
-                    raise _UsageTypeError(
-                        f"reader.open() takes a member name (str) or an ArchiveMember "
-                        f"yielded by this reader, but got {describe_value(member)}."
-                    )
-                # A member object must have been yielded by THIS reader (same identity rule
-                # as `member in reader`). Without this check, a member from another archive
-                # resolves against the wrong offsets/paths and can silently return the wrong
-                # data (e.g. the directory backend would read whatever sits at the same
-                # relative path under this reader's root).
-                if member._archive_id != self._archive_id:
-                    raise _UsageValueError(
-                        f"Member {quoted(member.name)} does not belong to this reader; open a "
-                        f"member yielded by this reader, or look it up by name with "
-                        f"reader.get(name)."
-                    )
+            member = self._asked_member(member, op)
             # A ``replace()`` copy opens as the member it stands for
             # (``_open_with_link_follow``): its read reports and errors name that one.
             own = self._level_member(member)
@@ -5855,6 +5925,9 @@ class BaseArchiveReader(ArchiveReader):
                 continue
             if current.link_target is None:
                 self._read_link_target_on_request(current)
+                if not current.is_link:
+                    # Flagged as a Windows link, but its data is a file's.
+                    continue
             if current.link_target is None:
                 raise LinkTargetNotFoundError(
                     "Link target is unknown",

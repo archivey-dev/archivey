@@ -18,7 +18,7 @@ from archivey.cli.errors import CliError
 from archivey.cli.exit_codes import EXIT_FAIL, EXIT_OK, EXIT_USAGE
 from archivey.cli.filters import MemberSelection, compile_patterns
 from archivey.cli.format import format_error_detail
-from archivey.cli.password import resolve_password
+from archivey.cli.password import CliPassword, resolve_password
 from archivey.cli.progress import make_progress_callback
 from archivey.config import ArchiveyConfig
 from archivey.diagnostics import Diagnostic, DiagnosticCode
@@ -283,7 +283,7 @@ def run_convert(
     exclude: list[str],
     options: OutputOptions,
     sink: BinaryIO | None,
-    password: str | None,
+    password: CliPassword,
     exact: bool = False,
     max_size: MaxSize | None = None,
     stdin: BinaryIO | None = None,
