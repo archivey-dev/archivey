@@ -84,13 +84,14 @@ class LazyOptional:
         if self._too_old is None:
             old = ""
             if self._minimum is not None:
-                from importlib.metadata import PackageNotFoundError, version
+                from importlib.metadata import PackageNotFoundError, distribution
 
                 try:
-                    # ``None`` or ``KeyError``, by Python version, for metadata that
-                    # names no version.
-                    installed = version(self.name) or ""
-                except (PackageNotFoundError, KeyError):
+                    # Not ``version()``, which warns or raises ``KeyError``, by Python
+                    # version, for metadata that names no version.
+                    metadata = distribution(self.name).metadata
+                    (installed, *_) = metadata.get_all("Version") or ("",)
+                except PackageNotFoundError:
                     installed = ""
                 release = re.match(
                     r"([0-9]+(?:\.[0-9]+)*)([-_.]?(?:a|b|c|rc|pre|dev))?",
