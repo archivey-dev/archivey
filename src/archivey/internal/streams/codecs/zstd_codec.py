@@ -252,6 +252,10 @@ class ZstdCodec(StreamCodec):
     def translate(self, exc: Exception) -> ArchiveyError | None:
         zstd = deps.zstd.loaded()
         if zstd is not None and isinstance(exc, zstd.ZstdError):
+            if "Allocation error" in str(exc):
+                # The other decoders raise this type themselves when memory runs out.
+                # It is not translated: the file may be sound.
+                raise MemoryError(str(exc)) from exc
             if "Dictionary mismatch" in str(exc):
                 # The frame names a dictionary (its Dictionary_ID), and archivey has no
                 # way to be given one. zstd reports the same "Dictionary mismatch".

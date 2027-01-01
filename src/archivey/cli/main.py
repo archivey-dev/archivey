@@ -223,13 +223,18 @@ class _ArchiveyArgumentParser(argparse.ArgumentParser):
     ) -> None:
         # argparse drops an OSError from writing help or usage, so a reader that
         # closed the pipe would see exit 0 or 2 for output it never got. Let a
-        # broken pipe reach main(), which exits 141 for it.
+        # broken pipe reach main(), which exits 141 for it. Any other error on the way
+        # to stdout goes there too (a full disk), and exits 1. A usage error whose text
+        # stderr refuses at once still exits 2. A buffered stderr keeps the text, so
+        # the final flush in main() fails on it and exits 1.
         if message:
             try:
                 (file or sys.stderr).write(message)
             except OSError as exc:
                 if _is_dead_pipe(exc):
                     raise _as_broken_pipe(exc) from exc
+                if file is not None and file is not sys.stderr:
+                    raise
             except AttributeError:
                 pass
 

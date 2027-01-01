@@ -345,7 +345,8 @@ archivey test a.zip --json | jq -e 'select(.summary) | .summary.ok'
   `link_target_unavailable`. `path` is where the file is now, or `null` if it wasn't written, and
   `error` says why a member was blocked or failed. With `--dry-run`, `path` is where it would go.
 - **`test`** adds `status`, one of `ok`, `failed`, `not_tested` and `no_data`, which is a folder or
-  a link with nothing to read, and `error`.
+  a link with nothing to read, and `error`. In a DMG, the checksum that covers a whole partition is
+  checked last. If it fails, each member of that partition gets a second object, with `failed`.
 - **`summary`** has `ok`, which is `true` when the exit code is `0`, the counts, the warnings about
   the archive in `diagnostics`, and in `error` what stopped the command before the end, or `null`.
   For `extract`, `dest` is the folder the files went into. If the files couldn't be moved out of the

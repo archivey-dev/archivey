@@ -127,7 +127,7 @@ class DiagnosticScope:
     (a scoped stream call inside another).
     """
 
-    __slots__ = ("_collector", "_counts", "_total", "owner")
+    __slots__ = ("_collector", "_counts", "_total", "callback_depth", "owner")
 
     def __init__(self, collector: DiagnosticCollector) -> None:
         self._collector = collector
@@ -136,6 +136,9 @@ class DiagnosticScope:
         # report scope included). Finding one on a thread's stack means the thread is
         # inside a call of that stream (``ReaderState.in_member_stream_call``).
         self.owner: object | None = None
+        # How many callbacks the thread was running when the stream's call entered the
+        # scope (``ReaderState.refuse_callback_read``).
+        self.callback_depth = 0
         self._total = 0
         # A plain dict, not a Counter: every member stream builds a scope, and a
         # Counter costs over ten times as much to build.

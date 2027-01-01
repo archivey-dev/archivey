@@ -2,7 +2,8 @@
 
 ``main`` calls :func:`run_test`. It reads every selected member's data in one pass,
 which checks each stored digest as the bytes go by, then verifies the symlinks whose
-stored target the pass could not read (:func:`_link_needs_verification`). The summary
+stored target the pass could not read (:func:`_link_needs_verification`), and runs the
+checks that no member's read reaches (:func:`_run_unread_checks`). The summary
 counts members that passed, failed, were not tested, and were read without a digest
 to check them against, and the signs of damage that failed no check, such as a TAR's
 missing end marker; any but the first makes the exit code 1.
@@ -203,8 +204,23 @@ def run_test(
             verbose=verbose,
             err=err,
         )
-        failed = result.failed + links_failed
-        ok = result.ok + len(unverified) - links_failed
+        # Taken before the checks below read members again, which would count what those
+        # reads report twice.
+        diagnostics = reader.diagnostics
+        checks_failed = unchecked = 0
+        # A digest reported as unchecked also leaves members below what they can reach,
+        # and it fails the run already.
+        reported = any(diagnostics.counts.get(code) for code in _UNVERIFIED_CODES)
+        if not (result.ended_early or reported):
+            checks_failed, unchecked = _run_unread_checks(
+                reader,
+                result,
+                announce=on_progress is not None,
+                record=record,
+                err=err,
+            )
+        failed = result.failed + links_failed + checks_failed
+        ok = len(result.passed) + len(unverified) - links_failed - checks_failed
 
         # Without a complete index, the pass that just ran offered every member to the
         # patterns. Only the generator raising ends that pass early and leaves later
@@ -217,18 +233,18 @@ def run_test(
         ):
             return EXIT_FAIL
 
-        # Read before the reader closes; each such diagnostic was already logged with
-        # its reason, so the summary only counts them. ``counts`` includes the codes the
-        # policy ignores, which are left out here as ``VerifyReport.ok`` leaves them
-        # out.
-        diagnostics = reader.diagnostics
+        # Each such diagnostic was already logged with its reason, so the summary only
+        # counts them. ``counts`` includes the codes the policy ignores, which are left
+        # out here as ``VerifyReport.ok`` leaves them out.
         ignored = (config or ArchiveyConfig()).diagnostic_policy.ignore
         counts = {
             code: count
             for code, count in diagnostics.counts.items()
             if code not in ignored
         }
-        not_verified = sum(counts.get(code, 0) for code in _UNVERIFIED_CODES)
+        not_verified = unchecked + sum(
+            counts.get(code, 0) for code in _UNVERIFIED_CODES
+        )
         damage_signs = sum(counts.get(code, 0) for code in _DAMAGE_CODES)
         if result.untested_dirs and members_total is None:
             # No index counted them in advance: count the skipped directories here,
@@ -272,7 +288,8 @@ def run_test(
 class _PassResult:
     """What the pass over the members' data found."""
 
-    ok: int = 0
+    # The members that read to their end without an error.
+    passed: list[ArchiveMember] = field(default_factory=list)
     failed: int = 0
     # Directories holding data archivey cannot decode: skipped, not failed.
     untested_dirs: int = 0
@@ -420,9 +437,58 @@ def _test_member(
     # Counted after the member's last progress event and its -v line, the writes in
     # the ``try``: an OSError from either fails the member, and a member is counted
     # only once, OK or failed.
-    result.ok += 1
+    result.passed.append(member)
     record(member, "ok", None)
     return None
+
+
+def _run_unread_checks(
+    reader: ForwardArchiveReader,
+    result: _PassResult,
+    *,
+    announce: bool,
+    record: _Record,
+    err: TextIO,
+) -> tuple[int, int]:
+    """Run the checks that no member's read reaches, such as a DMG partition's
+    checksum; return how many members that passed fail one, and how many have one that
+    could not run.
+
+    Only ``verify_all()`` runs them. A member that one covers is still below its
+    ``verifiable`` level after a clean read. No other is, unless a diagnostic reported
+    its digest as unchecked, and then the caller skips this call. So for any other
+    archive nothing is read again. One failed check can cover every member: it gets one
+    ``FAIL`` line, and each member another record. ``announce`` prints a line first: the
+    progress bar has ended, and this can take as long as the pass did.
+    """
+    unproven = {id(m) for m in result.passed if m.verified < m.verifiable}
+    if not unproven:
+        return 0, 0
+    if announce:
+        print("checking the checksums that cover more than one file...", file=err)
+    try:
+        failures = reader.verify_all().failures
+    except ArchiveyUsageError:
+        # A forward-only reader has had its one pass.
+        return 0, len(unproven)
+    except BrokenPipeError:
+        raise
+    except fault_types() as exc:
+        # The checks did not finish, so nothing proves these members.
+        failures = tuple((m, exc) for m in result.passed if id(m) in unproven)
+    covered: dict[int, tuple[BaseException, int]] = {}
+    failed = 0
+    for member, exc in failures:
+        if id(member) not in unproven:
+            continue
+        failed += 1
+        record(member, "failed", error_record(exc))
+        _, count = covered.get(id(exc), (exc, 0))
+        covered[id(exc)] = (exc, count + 1)
+    for exc, count in covered.values():
+        members = "1 member" if count == 1 else f"{count} members"
+        print(f"FAIL {members}: {format_error_detail(exc)}", file=err)
+    return failed, 0
 
 
 def _verify_links(

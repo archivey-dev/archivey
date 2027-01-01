@@ -42,6 +42,7 @@ from archivey.internal.streams.streamtools import DelegatingStream
 from archivey.internal.streams.streamtools.binaryio import (
     ask_cheap_size,
     decode_to,
+    dropping_reads,
     hold_output,
     read_blocking,
     read_held_to_end,
@@ -560,9 +561,13 @@ class _RatioCheck:
         # An interrupt stopped a read and the decoder could not say where it stood
         # (``_after_interrupt``). A seek that the decoder serves places it again.
         self._position_lost = False
-        # The limit a seek went over. Until the next seek every read raises it again:
-        # the decoder may stand past its data, where a read would find another error.
+        # The limit a read or a seek went over. Until the next seek every read raises it
+        # again: the bytes of the refused read are gone, so a read that went on would
+        # skip them, and after a seek the decoder may stand past its data.
         self._refused: KeptError | None = None
+        # Where the caller stands after a refused read, whose bytes ``_pos`` is past.
+        # Set only while ``_refused`` is.
+        self._caller_at: int | None = None
         # The decoded length when known, so a read to the end inside the room stays
         # one read; a subclass sets it.
         self._size: int | None = None
@@ -602,7 +607,11 @@ class _RatioCheck:
             return
         # Recorded once judged: an offset refused stays unjudged, so a later read that
         # reaches it again (a new member stream over the shared decode) raises too.
-        self._judge(position)
+        try:
+            self._judge(position)
+        except ResourceLimitError as e:
+            self._refused = KeptError.of(e)
+            raise
         self._decoded = position
 
     def _raise_held(self) -> None:
@@ -618,9 +627,20 @@ class _RatioCheck:
             err, self._held = self._held, None
             raise err
 
+    def _after_failed_read(self, start: int, e: BaseException) -> None:
+        """Say where the caller stands after a read from ``start`` raised ``e``."""
+        if not isinstance(e, Exception):
+            self._after_interrupt(e)
+        elif self._refused is not None and self._caller_at is None:
+            # Set already when ``read`` came here through ``_read_unread``: the nested
+            # ``read`` set it, and ``_read_unread`` moved it back over the kept bytes.
+            # This ``start`` is past them.
+            self._caller_at = start
+
     def read(self, n: int = -1, /) -> bytes:
+        self._raise_held()
+        start = self._pos
         try:
-            self._raise_held()
             if self._unread:
                 return self._read_unread(n)
             # The bound is at least a step, so a read of at most a step needs no
@@ -635,8 +655,7 @@ class _RatioCheck:
                 return self._read_steps(n)
             return self._read_to_end()
         except BaseException as e:
-            if not isinstance(e, Exception):
-                self._after_interrupt(e)
+            self._after_failed_read(start, e)
             raise
 
     def _read_to_end(self) -> bytes:
@@ -761,6 +780,8 @@ class _RatioCheck:
                 # which every later read raises again: the kept bytes no longer
                 # sit right before the position, so they go too.
                 self._unread = b""
+                if self._caller_at is not None:
+                    self._caller_at -= len(unread)
             raise
         return unread + more
 
@@ -771,13 +792,16 @@ class _RatioCheck:
         # raises again on the next read, and a limit the seek went over is kept here
         # (``_refused``).
         self._held = None
-        self._refused = None
+        refused, caller_at = self._refused, self._caller_at
         before, unread = self._pos, self._unread
-        if unread and whence == io.SEEK_CUR:
-            # The decoder is past the kept bytes, the caller is not.
-            offset, whence = max(0, before - len(unread) + offset), io.SEEK_SET
+        if whence == io.SEEK_CUR and (unread or caller_at is not None):
+            # The decoder is past the kept or refused bytes, the caller is not.
+            offset, whence = max(0, self.tell() + offset), io.SEEK_SET
+        self._refused = None
+        self._caller_at = None
         try:
-            position = self._seek_steps(offset, whence)
+            with dropping_reads(self._inner):
+                position = self._seek_steps(offset, whence)
         except BaseException as e:
             if isinstance(e, ResourceLimitError):
                 self._refused = KeptError.of(e)
@@ -789,6 +813,10 @@ class _RatioCheck:
                 self._pos = self._inner.tell()
             if self._pos != before:
                 self._unread = b""
+            else:
+                # It moved nothing, so the bytes a refused read took are still missing.
+                self._refused = self._refused or refused
+                self._caller_at = caller_at
             raise
         self._unread = b""
         self._position_lost = False  # the decoder placed itself
@@ -859,11 +887,20 @@ class _RatioCheck:
         if not self._inner.seekable():
             # Refused before the drain, not after decoding it all.
             raise io.UnsupportedOperation("seek")
-        # Called under a finite limit only.
-        while self._move_to(
-            self._pos + int(max(self._room(), self._limit() - self._pos))
-        ):
-            pass
+        # The caller gets none of these bytes, so a decoder that learns only at the end
+        # that its data ended earlier moves back there (:func:`read_held_to_end`).
+        held = False
+        try:
+            held = hold_output(self._inner, True)
+            # Called under a finite limit only.
+            while self._move_to(
+                self._pos + int(max(self._room(), self._limit() - self._pos))
+            ):
+                pass
+        finally:
+            hold_output(self._inner, False)
+        if held:
+            self._pos = self._inner.tell()
         return self._pos
 
     def _limit(self) -> float:
@@ -871,6 +908,8 @@ class _RatioCheck:
         return 0
 
     def tell(self, /) -> int:
+        if self._caller_at is not None:
+            return self._caller_at
         return self._pos - len(self._unread)
 
     def read_ahead(self, need: int, n: int, /) -> bytes:
@@ -880,16 +919,15 @@ class _RatioCheck:
         if self._unread:
             # The kept bytes first; ``read(need)`` waits for no more than ``need``.
             return self._read_unread(min(max(need, len(self._unread)), n))
+        start = self._pos
         try:
             data = cast("_ReadsAhead", self._inner).read_ahead(need, n)
             if data:
                 self._pos += len(data)
+                self._check(self._pos)
         except BaseException as e:
-            if not isinstance(e, Exception):
-                self._after_interrupt(e)
+            self._after_failed_read(start, e)
             raise
-        if data:
-            self._check(self._pos)
         return data
 
 

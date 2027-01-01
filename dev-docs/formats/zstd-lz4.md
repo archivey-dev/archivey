@@ -14,7 +14,7 @@ behaviour and links the row.
 | | |
 | --- | --- |
 | Read | zstd and LZ4 frames as one-member archives and inside `.tar.zst` / `.tar.lz4`, and the legacy LZ4 stream (`lz4 -l`) the same way; zstd as a ZIP method; LZ4 as a 7z coder |
-| Write | **Not shipped** |
+| Write | zstd with `archivey.writing.create_stream()`, experimental ([`topics/writing.md`](../topics/writing.md)). LZ4: **not shipped** |
 | Backends | zstd: the standard library's `compression.zstd` on Python 3.14 and later, `backports.zstd` from `[recommended]` before it. LZ4: `lz4.frame` from `[recommended]`, and `lz4.block` from the same package for the legacy stream |
 | Seeking | zstd, on declared seek demand or restart points: from the frame before the target that a read has passed; on declared seek demand only, the seekable format's seek table gives every frame and the size without decoding (§2.3). LZ4, on declared seek demand or restart points: from the frame before the target, or in a legacy stream from the block before it, that a read has passed; inside a frame, from that frame's start (§2.3) |
 | Size | `None`, even when the frame header declares it |
@@ -188,7 +188,9 @@ Nothing here is specific to these formats ([`single-file.md`](single-file.md) §
 
 ### 2.5 Write
 
-Not shipped.
+`create_stream()` writes zstd, and `create_archive()` a `.tar.zst`. Nothing writes LZ4.
+`archivey.writing` is experimental. What it promises and how it works:
+[`topics/writing.md`](../topics/writing.md).
 
 ## 3. In the wild
 
@@ -266,7 +268,7 @@ Specific to these formats; the shared items are [`single-file.md`](single-file.m
   tell": detection reports a bare `.zst`, records `inner_tar` as
   `CAPABILITY_UNAVAILABLE`, and the open applies the caller's limit. The alternative was to
   keep libzstd's 2 GiB ceiling and let its own allocation refusal ("Allocation error", a
-  `CorruptionError` to the probe) be the "can't tell" under memory pressure; that keeps
+  `MemoryError`) be the "can't tell" under memory pressure; that keeps
   `--long=28` and up detected where memory allows. The cap was chosen because a 2 GiB
   reservation per `detect_format` is a cost in itself (threat model O11) and `--long`
   frames are rare beside the 8 MiB window of `zstd -19`.
