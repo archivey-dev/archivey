@@ -240,7 +240,8 @@ def test_lazy_optional_looks_up_without_importing(
 @pytest.mark.parametrize(
     ("installed", "used"),
     [("1.3.1", False), ("1.3", False), ("1.3.3", True), ("1.3.3.post1", True)]
-    + [("1.10.0", True), ("2.0.0", True), ("unknown", True), (None, True)],
+    + [("1.3.3rc1", False), ("1.3.3.dev0", False), ("1.3.4a1", True)]
+    + [("1.10.0", True), ("2.0.0", True), ("unknown", True), ("", True), (None, True)],
 )
 def test_lazy_optional_reads_an_older_release_as_absent(
     installed: str | None,
@@ -248,14 +249,16 @@ def test_lazy_optional_reads_an_older_release_as_absent(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """A package without metadata (a frozen application) is used as it is."""
+    """A package without metadata (a frozen application), or whose metadata names no
+    version, is used as it is."""
     name = "archivey_old_optional_stub"
     (tmp_path / f"{name}.py").write_text("")
     if installed is not None:
         info = tmp_path / f"{name}-{installed}.dist-info"
         info.mkdir()
         (info / "METADATA").write_text(
-            f"Metadata-Version: 2.1\nName: {name}\nVersion: {installed}\n"
+            f"Metadata-Version: 2.1\nName: {name}\n"
+            + (f"Version: {installed}\n" if installed else "")
         )
     monkeypatch.syspath_prepend(str(tmp_path))
     monkeypatch.delitem(sys.modules, name, raising=False)

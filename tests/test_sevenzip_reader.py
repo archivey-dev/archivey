@@ -2820,6 +2820,7 @@ def _overstate_ppmd_unpack_size(path: Path, unpack_size: int) -> int:
 
 @requires_binary("7z")
 @requires("pyppmd")
+@pytest.mark.usefixtures("ppmd_through_pyppmd")
 @pytest.mark.parametrize("unpack_size", [56, 1 << 40], ids=["plus-1", "1TiB"])
 def test_ppmd_folder_overstating_unpack_size_is_truncated(
     tmp_path: Path, unpack_size: int
@@ -2863,6 +2864,7 @@ _AES_PPMD_WRONG_KEY_7Z = (
 
 @requires("pyppmd")
 @requires("cryptography")
+@pytest.mark.usefixtures("ppmd_through_pyppmd")
 def test_aes_ppmd_wrong_key_moves_on_to_the_next_password(tmp_path: Path) -> None:
     """A wrong key whose garbage stops PPMd short is a wrong key, not a crash.
 

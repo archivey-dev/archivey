@@ -403,9 +403,6 @@ class DecoderChild:
         self._interrupted = False
         # Never raise this instance: raise ``_unraised(self._death)`` (see there).
         self._death: Exception | None = None
-        # True between the two replies to ``OPEN``: the library is imported and the
-        # decoder is being built (see ``_death_error``).
-        self._building = False
         # What was sent since ``OPEN``, while the child is a reused one (see the class
         # docstring); ``None`` in a fresh child. Each entry: the request, and the CRC-32
         # of the output it got.
@@ -449,7 +446,6 @@ class DecoderChild:
 
     def _open(self) -> None:
         """Send ``OPEN`` and take its two replies (after the import, after the build)."""
-        self._building = False
         tag, state, output = self._exchange(OPEN, 0, (self._open_message,))
         if tag != OK:
             exc = rebuild_error(output, self._known, native=self._native_errors)
@@ -460,11 +456,9 @@ class DecoderChild:
                 "cannot start the decoder process: cannot import the "
                 f"{self._codec} library: {exc}"
             )
-        self._building = True
         tag, state, output = self._receive_raw()
         if tag != OK:
             raise rebuild_error(output, self._known, native=self._native_errors)
-        self._building = False
         self._state = state
 
     # -- requests -------------------------------------------------------------------
@@ -639,8 +633,8 @@ class DecoderChild:
     def _death_error(self, returncode: int | None) -> Exception:
         """The error for a child that ended during a request (``returncode``): a crash
         is a verdict on the data, any other end is not. A death while the decoder is
-        built (``_building``) is reported the same way: the constructor's arguments come
-        from the archive."""
+        built is reported the same way: the constructor's arguments come from the
+        archive."""
         if is_crash(returncode):
             return CorruptionError(
                 f"the {self.describe} crashed while decoding this data "

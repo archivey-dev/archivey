@@ -3342,7 +3342,7 @@ class CodecCall:
 
         The decoder decodes one xz stream; bytes fed after its end are in its
         ``unused_data``. It runs under this call's :attr:`limits`, refusing a
-        dictionary over ``max_decoder_memory`` before it allocates it, and under the
+        dictionary over ``max_decoder_memory`` before it allocates it, and the
         dictionary each stream declares is counted in the caller's resource usage, as
         for a ``.xz`` file. It refuses a block that runs a filter the caller's
         ``FormatPolicy`` excludes, and reports a check liblzma cannot compute as

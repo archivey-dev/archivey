@@ -78,21 +78,29 @@ class LazyOptional:
 
     def too_old(self) -> str:
         """The installed version when it is older than ``minimum``, else ``""``. Does
-        not import the package. A version that cannot be found or read does not count
-        as old: a frozen application carries the package without its metadata."""
+        not import the package. A prerelease of ``minimum`` (``1.3.3rc1``) is older
+        than it. A version that cannot be found or read does not count as old: a frozen
+        application carries the package without its metadata."""
         if self._too_old is None:
             old = ""
             if self._minimum is not None:
                 from importlib.metadata import PackageNotFoundError, version
 
                 try:
-                    installed = version(self.name)
-                except PackageNotFoundError:
+                    # ``None`` or ``KeyError``, by Python version, for metadata that
+                    # names no version.
+                    installed = version(self.name) or ""
+                except (PackageNotFoundError, KeyError):
                     installed = ""
-                release = re.match(r"[0-9]+(?:\.[0-9]+)*", installed)
+                release = re.match(
+                    r"([0-9]+(?:\.[0-9]+)*)([-_.]?(?:a|b|c|rc|pre|dev))?",
+                    installed.lower(),
+                )
                 if release is not None:
-                    numbers = tuple(map(int, release.group().split(".")))
-                    if numbers < self._minimum:
+                    numbers = tuple(map(int, release[1].split(".")))
+                    if numbers < self._minimum or (
+                        numbers == self._minimum and release[2]
+                    ):
                         old = installed
             self._too_old = old
         return self._too_old
