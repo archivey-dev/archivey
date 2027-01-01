@@ -39,9 +39,17 @@ def test_open_archive_returns_an_archive_reader(tmp_path) -> None:
         assert isinstance(ar, archivey.ArchiveReader)
 
 
-# The four methods a streaming reader refuses at run time, which the narrower
+# The methods a streaming reader refuses at run time, which the narrower
 # ``ForwardArchiveReader`` type leaves out so a type checker refuses them too.
-_RANDOM_ACCESS_METHODS = {"members", "get", "open", "open_nested", "read"}
+_RANDOM_ACCESS_METHODS = {
+    "members",
+    "get",
+    "open",
+    "open_nested",
+    "read",
+    "header_offset",
+    "data_layers",
+}
 
 
 def test_forward_reader_type_leaves_out_exactly_the_random_access_methods() -> None:
