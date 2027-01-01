@@ -133,7 +133,8 @@ class SalvagedArchive:
         for one listed from an end header the default open could not use, and
         ``MEMBER_NAME_UNKNOWN`` for a content member (:meth:`_report_content`).
         The default raised at open and listed nothing, so every member here is added
-        and flagged."""
+        and flagged. A content member is also settled here: its ``size``,
+        ``create_system`` and ``verifiable``."""
         if self.content is not None:
             self._report_content(self.content, members, archive_name, collector)
             return
@@ -325,9 +326,12 @@ class SalvageOpen:
         self._found.limit_reached = self._state.limit_reached
 
     def run(self) -> SalvagedArchive:
-        """Look for the archive, and return what was found. Raises the error of a
-        header that names more than ``max_members`` members, and may be the real one,
-        when no other header loaded."""
+        """Look for the archive, and return what was found.
+
+        Raises the error of a header that names more than ``max_members`` members, and
+        may be the real one, when no other header loaded; and the
+        ``UnsupportedFeatureError`` of a header that a CRC-32 confirmed.
+        """
         found = self._found
         if len(self._signature) == SIGNATURE_HEADER_SIZE:
             self._search()

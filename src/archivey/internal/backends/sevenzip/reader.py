@@ -1398,9 +1398,10 @@ class SevenZipReader(BaseArchiveReader):
         """Read the archive the default open refused with ``error``, in salvage mode
         (:class:`SalvageOpen`).
 
-        The open succeeds also when salvage finds nothing, and the pass ends in
-        ``error`` (``_iter_members``), whose message then says what salvage did. Only a
-        source with no signature in which salvage finds nothing is refused at open.
+        Whether salvage finds an archive or not, the open succeeds and the pass ends in
+        ``error`` (``_iter_members``), whose message then says what salvage did. Two
+        cases are refused at open: a source with no signature in which salvage finds
+        nothing, and a header whose own error :meth:`SalvageOpen.run` raises.
         """
         view = self._view(0)
         try:
@@ -1444,13 +1445,16 @@ class SevenZipReader(BaseArchiveReader):
         )
 
     def _report_salvaged_members(self) -> None:
+        """Set each content member's ``read_size``, which is in this module's own
+        ``_MemberRaw``, and have :meth:`SalvagedArchive.report_members` do the rest."""
         salvaged = self._salvaged
         if salvaged is None:
             return
-        for member, stream in zip(self._members, salvaged.content or ()):
-            raw = member._raw
-            assert isinstance(raw, _MemberRaw)
-            member._raw = replace(raw, read_size=stream.read_size)
+        if salvaged.content is not None:
+            for member, stream in zip(self._members, salvaged.content, strict=True):
+                raw = member._raw
+                assert isinstance(raw, _MemberRaw)
+                member._raw = replace(raw, read_size=stream.read_size)
         salvaged.report_members(
             self._members, self._archive_name, self._diagnostics_collector
         )
