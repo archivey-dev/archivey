@@ -3905,6 +3905,40 @@ def test_hoist_restore_never_replaces_a_renamed_root(
     assert not any((tmp_path / "foo (1) (1)").iterdir())
 
 
+@pytest.mark.parametrize("taken", [False, True])
+def test_a_root_that_cannot_go_back_is_named_where_it_landed(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    taken: bool,
+) -> None:
+    """``bundle/`` cannot be removed, nor the root put back into it: every line names
+    the root, not the empty folder."""
+    monkeypatch.chdir(tmp_path)
+    archive = _tar(tmp_path / "bundle.tar", {"proj/a.txt": b"a"})
+    if taken:
+        (tmp_path / "proj").mkdir()
+    real_rename = Path.rename
+
+    def rename(self: Path, target: str | os.PathLike[str]) -> Path:
+        if Path(target).parent.name == "bundle":
+            raise PermissionError("restore refused")
+        return real_rename(self, target)
+
+    def rmdir(self: Path) -> None:
+        raise PermissionError("refused")
+
+    monkeypatch.setattr(Path, "rename", rename)
+    monkeypatch.setattr(Path, "rmdir", rmdir)
+    assert main(["x", str(archive)]) == EXIT_FAIL
+    err = capsys.readouterr().err
+    root = "proj (1)" if taken else "proj"
+    assert _report_lines(err, "files are in ") == [f"files are in {root}/"]
+    [summary] = _summary_lines(err)
+    assert summary.endswith(f"{int(taken)} renamed, 0 skipped → {root}/")
+    assert (tmp_path / root / "a.txt").read_bytes() == b"a"
+
+
 def test_hoist_escapes_the_wrapper_when_the_move_fails(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:

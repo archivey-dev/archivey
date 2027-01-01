@@ -347,6 +347,8 @@ def maybe_hoist_single_root(wrapper: Path, *, err: TextIO) -> HoistResult:
         print(f"kept in {escape_path(wrapper)}/: {reason}", file=err)
         return HoistResult(wrapper)
     landing = _landing(wrapper, child.name, is_dir=is_dir)
+    # The label comes from the root's stored name, possibly numbered, so it is escaped.
+    label = f"{escape_path(landing)}{'/' if is_dir else ''}"
     side = wrapper  # the wrapper, under the name it has during the move
     left_in = wrapper  # and under the one it has after a move that failed
     landed = False
@@ -378,19 +380,26 @@ def maybe_hoist_single_root(wrapper: Path, *, err: TextIO) -> HoistResult:
         if landed:
             # It could not go back either, so it stays where it landed and the folder
             # left behind is empty.
-            print(
-                f"files are in {escape_path(landing)}{'/' if is_dir else ''}", file=err
-            )
+            renamed = _report_rename(wrapper, child.name, landing, err)
+            print(f"files are in {label}", file=err)
             return HoistResult(
-                landing, ok=False, error=exc, moves=Moves(child.name, landing.name)
+                landing,
+                dest_label=label,
+                ok=False,
+                error=exc,
+                renamed=renamed,
+                moves=Moves(child.name, landing.name),
             )
-        print(f"files left in {escape_path(left_in)}/", file=err)
+        left = f"{escape_path(left_in)}/"
+        print(f"files left in {left}", file=err)
         return HoistResult(
-            left_in, ok=False, error=exc, moves=Moves(child.name, None, left_in.name)
+            left_in,
+            dest_label=left,
+            ok=False,
+            error=exc,
+            moves=Moves(child.name, None, left_in.name),
         )
     renamed = _report_rename(wrapper, child.name, landing, err)
-    # The label comes from the root's stored name, possibly numbered, so it is escaped.
-    label = f"{escape_path(landing)}{'/' if is_dir else ''}"
     if child.name == wrapper.name:
         # src.tar → src/ containing src/: the wrapper is gone, the name unchanged.
         print(f"removed wrapper; content at {label}", file=err)
