@@ -93,7 +93,10 @@ class BlockJobs:
         self._jobs: OrderedDict[Hashable, _Job] = OrderedDict()
         self._waiting: deque[_Job] = deque()
         self._running = 0
+        # The output of the jobs, and of the block taken last (``_taken``), which the
+        # decoder gives out bit by bit.
         self._held = 0
+        self._taken = 0
         self._recent: deque[int] = deque(maxlen=4)
         # Doubles with each block taken, so a read that stops early wastes little.
         self._window = 2
@@ -103,9 +106,13 @@ class BlockJobs:
         """Whether no further block should be read now."""
         with self._changed:
             expected = max(self._recent, default=0)
-            held = expected + sum(
-                job.held if job.done else max(job.held, expected)
-                for job in self._jobs.values()
+            held = (
+                self._taken
+                + expected
+                + sum(
+                    job.held if job.done else max(job.held, expected)
+                    for job in self._jobs.values()
+                )
             )
             return len(self._jobs) >= self._window or held > self._max_output
 
@@ -135,13 +142,18 @@ class BlockJobs:
                 self._running -= 1
 
     def end_of(self, key: Hashable) -> int | None:
-        """Where the block ``key`` ends, or ``None`` when it has no job."""
+        """Where the block ``key`` ends, or ``None`` when it has no job. The decoder asks
+        at the start of a block, so it has given out the one it took before."""
+        with self._changed:
+            self._held -= self._taken
+            self._taken = 0
         job = self._jobs.get(key)
         return None if job is None else job.end
 
     def take(self, key: Hashable) -> bytes | bytearray | None:
         """The block's output once it is decoded, or ``None`` when its job gave none.
-        The blocks before it are dropped."""
+        The blocks before it are dropped. What it gave is still counted, until
+        :meth:`end_of` is asked about the next block."""
         while self._jobs:
             first, job = next(iter(self._jobs.items()))
             if first == key:
@@ -153,6 +165,8 @@ class BlockJobs:
             while job.started and not job.done:
                 self._changed.wait()
             out = job.out
+            self._taken += job.held
+            job.held = 0
         self._drop(key)
         if out is not None:
             self._recent.append(len(out))

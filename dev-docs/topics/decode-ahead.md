@@ -154,7 +154,8 @@ every seek point, checksum, warning and error is the ordinary decoder's.
      more, so half as much again is kept free for that.
    - **Output, the rest.** `BlockJobs` alone counts it. A job asks for room before each
      step of its decoder. Only the first job, whose block the reader needs next, may
-     pass this, up to `max_decoder_memory`.
+     pass this, up to `max_decoder_memory`. A block that the decoder took counts until
+     the decoder comes to the next one.
 
    With a `max_decoder_memory` under 64 MiB there are no threads. This bound is apart
    from the one for members decoded ahead (§2). Not counted is what a thread's decoder
@@ -193,7 +194,7 @@ In a pass with both kinds, such as a ZIP with deflated and bzip2 members, the th
 | --- | --- |
 | §3, all | `tests/test_block_ahead.py` |
 | §3, 4, the input | `test_the_input_held_stays_within_its_limit`, `test_a_job_holds_no_copy_of_its_input`, `test_input_that_no_job_will_take_is_let_go` |
-| §3, 4, the output | `test_the_output_of_the_jobs_stays_within_its_own_limit` |
+| §3, 4, the output | `test_the_output_of_the_jobs_stays_within_its_own_limit`, `test_a_block_taken_counts_until_the_decoder_comes_to_the_next` |
 | §3, 4, both together | `test_all_that_is_held_stays_within_the_bound` |
 | 1 | `test_a_pass_gives_the_same_bytes`, `test_damage_gives_the_same_errors` and `test_a_pass_that_skips_members_gives_the_same_bytes` in `tests/test_decode_ahead.py` |
 | 1, an error of the source | `test_an_error_of_the_source_that_lasts_is_raised_as_without_threads`, `test_an_error_of_the_source_that_passes_costs_no_bytes`, `test_a_unit_whose_source_raises_goes_serial`, `test_an_error_past_the_selected_members_does_not_reach_the_caller` |

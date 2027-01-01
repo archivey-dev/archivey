@@ -432,7 +432,39 @@ def test_the_output_of_the_jobs_stays_within_its_own_limit() -> None:
         "first": [True, True, False],
         "second": [False, True, True, False],
     }
+    assert jobs.end_of("third") is None
     assert jobs._held == 0
+
+
+def test_a_block_taken_counts_until_the_decoder_comes_to_the_next() -> None:
+    """Of 800 bytes, 500 are for the output. The decoder has 300 of a block that it
+    took, so a job that is not the first may have 200 more, and 500 after that."""
+    jobs = BlockJobs(2, 800)
+    ask, asked = threading.Event(), threading.Event()
+    again = threading.Event()
+    allowed: list[bool] = []
+
+    def second(reserve: Any) -> bytes:
+        assert ask.wait(10)
+        allowed.extend([reserve(200), reserve(201)])
+        asked.set()
+        assert again.wait(10)
+        allowed.extend([reserve(500), reserve(501)])
+        return b""
+
+    jobs.add(0, 0, 1, lambda reserve: bytes(300) if reserve(300) else None)
+    assert jobs.end_of(0) == 1
+    assert jobs.take(0) == bytes(300)
+    # It waits for its turn behind a block that is not taken.
+    jobs.add(1, 1, 2, lambda reserve: None)
+    jobs.add(2, 2, 3, second)
+    ask.set()
+    assert asked.wait(10)
+    assert jobs.end_of(1) == 2
+    again.set()
+    _wait_until(lambda: len(allowed) == 4)
+    assert allowed == [True, False, True, False]
+    jobs.clear()
 
 
 @pytest.mark.parametrize("size", [7, 1000, 65_536])
