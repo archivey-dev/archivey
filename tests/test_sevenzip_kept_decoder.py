@@ -20,7 +20,11 @@ from archivey import (
     open_archive,
 )
 from archivey.config import DecoderLimits, ListingLimits
-from archivey.exceptions import CorruptionError, DiagnosticRaisedError
+from archivey.exceptions import (
+    ArchiveyUsageError,
+    CorruptionError,
+    DiagnosticRaisedError,
+)
 from archivey.internal.backends.sevenzip.reader import SevenZipReader
 from archivey.internal.diagnostic_contexts import SolidReopenContext
 from archivey.internal.solid_opens import SolidRun, _SolidDecoded
@@ -191,6 +195,32 @@ def test_a_read_that_raises_closes_its_decoder() -> None:
         stream.close()
         assert lent._kept_folder is None
         assert inner.closed
+        assert reader.read(_NAMES[2]) == _data(_NAMES[2])
+
+
+def test_a_read_after_an_interrupt_lost_bytes_is_refused() -> None:
+    """Reading on would give bytes from further on in the folder, and then blame the
+    archive for a CRC that does not match."""
+    with open_archive(io.BytesIO(_archive())) as reader:
+        stream = reader.open(_NAMES[1])
+        assert stream.read(10) == _data(_NAMES[1])[:10]
+        folder = _solid_reader(stream)
+        inner = folder._block
+
+        interrupts = [KeyboardInterrupt()]
+
+        def read(n: int = -1) -> bytes:
+            data = inner.read(n)
+            if interrupts:
+                raise interrupts.pop()
+            return data
+
+        folder._block = _Reads(inner, read)  # type: ignore[assignment]
+        with pytest.raises(KeyboardInterrupt):
+            stream.read(100)
+        with pytest.raises(ArchiveyUsageError, match="interrupt"):
+            stream.read()
+        stream.close()
         assert reader.read(_NAMES[2]) == _data(_NAMES[2])
 
 

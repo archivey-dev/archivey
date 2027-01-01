@@ -133,7 +133,7 @@ class _MemberSlice(ReadOnlyIOStream):
         if self._reader._current is not self:
             raise ValueError("solid member superseded by a later open_member()")
         self._reader._check_count()
-        if self._remaining <= 0:
+        if n == 0 or self._remaining <= 0:
             return b""
         if n < 0 or n > self._remaining:
             n = self._remaining

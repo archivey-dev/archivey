@@ -420,6 +420,8 @@ def test_an_open_that_raises_does_not_call_on_close() -> None:
 def test_a_block_is_spent_once_a_read_meets_its_end_or_raises() -> None:
     solid = SolidBlockReader(io.BytesIO(b"0123"))
     member = solid.open_member(0, 6)
+    assert member.read(0) == b""
+    assert not solid.spent
     assert member.read(6) == b"0123"
     assert not solid.spent  # a short read is not the end yet
     assert member.read(6) == b""
