@@ -5318,7 +5318,9 @@ class BaseArchiveReader(ArchiveReader):
         self._require_random_access(op)
         token = self._state.acquire_worker(name)
         try:
-            self._materialize_members()
+            # The walk alone, not the links: resolving them can read another member's
+            # data, and ask for its password.
+            self._ensure_walked()
             own = self._level_member(self._asked_member(member, op))
             with self._translated_errors(own.name):
                 return find(own)

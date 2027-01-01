@@ -1091,7 +1091,8 @@ class ArchiveReader(ForwardArchiveReader):
         For a ZIP this is the local header, in front of the data, where the directory
         puts it. :meth:`data_layers` checks that a header is there, and this does not.
         For a TAR it is the first block that belongs to the member, a long name or PAX
-        header in front of it included, as ``tarfile.TarInfo.offset`` is.
+        header in front of it included, as ``tarfile.TarInfo.offset`` is. A global PAX
+        header belongs to no member.
 
         It reads nothing once the members are listed, except in a ZIP whose directory
         is not where its end record says: there the local header is read to see which of
@@ -1155,7 +1156,8 @@ class ArchiveReader(ForwardArchiveReader):
         reports a member with a damaged header, as :meth:`open` does too, and reads
         nothing once the members are listed, with one exception: in a damaged TAR whose
         source does not know its size, such as a decompressing file object, it reads the
-        end of the last member's data to check that it is there.
+        end of a member's data to check that it is there, when listing did not get past
+        it. Only the last member is such a one, unless salvage found others.
 
         ``member`` is a name or a member, as for :meth:`open`. A link is not followed.
 
@@ -1165,6 +1167,8 @@ class ArchiveReader(ForwardArchiveReader):
             CorruptionError: The member's header is missing or damaged, or its data
                 runs into another member, as for :meth:`open`.
             TruncatedError: The member's data runs past the end of the archive.
+            UnsupportedFeatureError: The member of a ZIP holds a patch to another file
+                (compressed patched data), not its own data.
             ArchiveyUsageError: The member came from another reader, the reader is
                 closed or streaming, or a pass is running. Also, in the one case above
                 where a TAR is read, when a member stream is open on a reader without

@@ -17,6 +17,7 @@ import pytest
 
 import archivey
 from archivey import (
+    ArchiveFormat,
     ArchiveReader,
     ArchiveyConfig,
     ArchiveyUsageError,
@@ -24,6 +25,7 @@ from archivey import (
     DiagnosticCode,
     DiagnosticPolicy,
     TruncatedError,
+    UnsupportedFeatureError,
 )
 from archivey.config import SalvageLimits
 from archivey.exceptions import DiagnosticRaisedError
@@ -34,6 +36,9 @@ from archivey.types import (
     DataLayer,
     DataSpan,
 )
+from tests.test_audit_zip import _patched_data_zip
+from tests.test_tar_salvage import _reached_liar
+from tests.zip_aes_fixture import build_aes_zip
 
 TEXT = b"some text that deflates well, " * 200
 NOISE = random.Random(7).randbytes(5000)
@@ -594,3 +599,126 @@ def test_hot_path_keeps_no_header_offset_for_a_plain_member() -> None:
     with open_bytes(make_tar()) as reader:
         firsts = [m._raw.first_header is None for m in reader.members()]  # type: ignore[union-attr]
     assert firsts == [True, True, True, True, False]
+
+
+def test_tar_offset_after_a_global_pax_header() -> None:
+    """A global header is no member's own: ``tarfile`` starts the member after it. A
+    member's own PAX header is the member's, also when a global one is before it."""
+    out = io.BytesIO()
+    with tarfile.open(
+        fileobj=out, mode="w", format=tarfile.PAX_FORMAT, pax_headers={"comment": "x"}
+    ) as tf:
+        for name in ("a", "n" * 150):
+            tf.addfile(tarfile.TarInfo(name))
+    first = out.getvalue()
+    # The global header is before the member with a header of its own, too.
+    second = io.BytesIO()
+    with tarfile.open(
+        fileobj=second,
+        mode="w",
+        format=tarfile.PAX_FORMAT,
+        pax_headers={"comment": "x"},
+    ) as tf:
+        tf.addfile(tarfile.TarInfo("n" * 150))
+    for data in (first, second.getvalue()):
+        with tarfile.open(fileobj=io.BytesIO(data)) as tf, open_bytes(data) as reader:
+            infos = tf.getmembers()
+            assert infos[0].offset == 1024
+            assert [reader.header_offset(m) for m in reader] == [
+                info.offset for info in infos
+            ]
+
+
+@pytest.mark.parametrize("decoded", [False, True])
+def test_tar_member_salvage_found_that_runs_past_the_end(decoded: bool) -> None:
+    """A member that is not the last one listed can claim data past the end, where
+    salvage goes on inside it."""
+    data = _reached_liar(8 << 20)
+    source = _decompressing(data) if decoded else io.BytesIO(data)
+    config = ArchiveyConfig(salvage=SalvageLimits())
+    with archivey.open_archive(source, config=config) as reader:
+        members = {m.name: m for m in reader.members_report().members}
+        assert list(members)[-1] != "liar"
+        with pytest.raises(TruncatedError):
+            reader.read(members["liar"])
+        with pytest.raises(TruncatedError):
+            reader.data_layers(members["liar"])
+        for name in ("m0", "t0", "t2"):
+            span = run_of(reader, members[name])
+            assert span is not None
+            assert data[span.offset : span.offset + span.size] == reader.read(
+                members[name]
+            )
+
+
+def test_zip_patched_data_is_refused_as_open_refuses_it() -> None:
+    data = _patched_data_zip(TEXT)
+    with open_bytes(data) as reader:
+        (member,) = reader.members()
+        with pytest.raises(UnsupportedFeatureError, match="patched"):
+            reader.open(member)
+        with pytest.raises(UnsupportedFeatureError, match="patched"):
+            reader.data_layers(member)
+        assert reader.header_offset(member) == 0
+
+
+def test_positions_need_no_password_for_another_members_link_target() -> None:
+    """Listing resolves links, and a symlink's target can be encrypted data. Where
+    another member sits does not depend on it."""
+    asked: list[object] = []
+
+    def provider(request: object) -> None:
+        asked.append(request)
+
+    path = Path(__file__).parent / "fixtures/sevenzip/encrypted_link.zip"
+    with archivey.open_archive(path, password=provider) as reader:
+        assert reader.data_layers("a.txt")
+        assert reader.header_offset("a.txt") is not None
+        assert reader.data_layers("b_link")
+        assert asked == []
+        with pytest.raises(KeyError):
+            reader.data_layers("missing")
+        # The listing is still finished as it always is.
+        reader.members()
+        assert asked
+
+
+def test_zip_folder_of_unknown_size_is_not_said_to_be_empty() -> None:
+    out = _Unseekable()
+    with zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED) as zf:
+        zf.writestr("folder/", b"some bytes")
+    data = out.getvalue()
+    cut = data[: data.index(b"PK\x07\x08")]
+    with open_bytes(cut, config=ArchiveyConfig(salvage=SalvageLimits())) as reader:
+        (member,) = reader.members_report().members
+        with pytest.raises((CorruptionError, TruncatedError)):
+            reader.data_layers(member)
+        assert reader.header_offset(member) == 0
+
+
+@pytest.mark.parametrize("stub", [b"", b"#!/bin/sh\nexit\n"])
+def test_zip_cut_inside_a_members_data_still_says_where_its_header_is(
+    stub: bytes,
+) -> None:
+    out = io.BytesIO()
+    with zipfile.ZipFile(out, "w") as zf:
+        zf.writestr("whole", b"abcdef")
+        zf.writestr("x", b"abcdef")
+        start = zf.getinfo("x").header_offset
+    data = stub + out.getvalue()[: start + 30 + 1 + 3]
+    with open_bytes(data, format=ArchiveFormat.ZIP) as reader:
+        whole, cut = reader.members_report().members
+        assert reader.header_offset(whole) == len(stub)
+        assert reader.header_offset(cut) == len(stub) + start
+        with pytest.raises(TruncatedError):
+            reader.data_layers(cut)
+
+
+def test_zip_aes_folder_has_the_method_of_its_data() -> None:
+    data = build_aes_zip([(b"empty-dir/", b"")], password=b"pw")
+    with open_bytes(data) as reader:
+        layers = reader.data_layers("empty-dir/")
+        assert layers is not None
+        (layer,) = layers
+        assert layer.methods == method(CompressionAlgorithm.DEFLATE)
+        assert layer.is_encrypted

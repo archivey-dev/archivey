@@ -5229,6 +5229,10 @@ class ZipReader(BaseArchiveReader):
         found = self._found
         if found is not None and loc.index >= found.first_index:
             return self._at(offset)
+        if self._walk_stopped_at(loc) is not None:
+            # The walk read this header, then could not get past the data. The members
+            # end before it, so the bound below would refuse it.
+            return self._at(offset)
         if self._end.base == 0:
             self._refuse_offset_outside(loc, self._data_bounds())
             return self._at(offset)
@@ -5246,11 +5250,13 @@ class ZipReader(BaseArchiveReader):
     ) -> tuple[DataLayer, ...] | None:
         loc = member._raw
         assert isinstance(loc, _ZipLocator), "ZIP member is missing its locator"
+        # First: a size that is not known can be listed as 0.
+        self._refuse_unknown_end(loc, member)
         if member.type in _NO_DATA_TYPES and loc.compressed_size <= 0:
             return ()
         if self._volume_count > 1:
             return None
-        self._refuse_unknown_end(loc, member)
+        self._refuse_patched_data(loc, member)
         loc = self._with_local_method(loc, member, header_only=True)
         found = self._found
         if (
@@ -5264,29 +5270,40 @@ class ZipReader(BaseArchiveReader):
             )
         start, length = self._local_data_region(loc, member)
         # The local header's method, which can differ from the listed one. Two headers
-        # that disagree on AES were refused above, so the listed method stands for it.
-        methods = (
-            _ZIP_COMPRESSION_TUPLES.get(loc.method, _UNKNOWN_COMPRESSION)
-            if loc.aes is None
-            else member.compression
+        # that disagree on AES were refused above, so the directory's AES record, which
+        # names the method under the encryption, stands for both.
+        methods = _ZIP_COMPRESSION_TUPLES.get(
+            loc.method if loc.aes is None else loc.aes.actual_method,
+            _UNKNOWN_COMPRESSION,
         )
         run = DataSpan(self._at(start), length)
         return (DataLayer((run,), methods, member.size, member.is_encrypted),)
 
+    def _walk_stopped_at(self, loc: _ZipLocator) -> _WalkedMembers | None:
+        """The walk over the local headers that read ``loc``'s header and could not get
+        past its data, or ``None``."""
+        past = self._past_damage_found
+        if past is not None and loc.index == past.cut:
+            return past.walked
+        walked = self._salvage
+        if walked is not None and loc.index == walked.cut:
+            return walked
+        return None
+
     def _refuse_unknown_end(self, loc: _ZipLocator, member: ArchiveMember) -> None:
         """Refuse a member whose data has no known end: one a walk over the local
         headers could not get past, or one salvage found without its sizes."""
-        past = self._past_damage_found
-        if past is not None and loc.index == past.cut:
-            # The walk past a damaged directory could not get past this member's
-            # data. The end record follows it, so the file is not cut: a local header
-            # that runs past the end is corruption (``corrupt``).
-            raise self._walked_error(past.walked, member.name, corrupt=True)
-        walked = self._salvage
-        if walked is not None and loc.index == walked.cut:
-            # The walk could not get past this member's data: a read fails where the
-            # walk did.
-            raise self._walked_error(walked, member.name)
+        stopped = self._walk_stopped_at(loc)
+        if stopped is not None:
+            # A read fails where the walk did. Past a damaged directory the end record
+            # follows the member, so the file is not cut: a local header that runs past
+            # the end is corruption (``corrupt``).
+            past = self._past_damage_found
+            raise self._walked_error(
+                stopped,
+                member.name,
+                corrupt=past is not None and stopped is past.walked,
+            )
         found = self._found
         if (
             found is not None
@@ -5296,6 +5313,18 @@ class ZipReader(BaseArchiveReader):
             raise CorruptionError(
                 "The ZIP member's sizes are in a data descriptor that was not found, "
                 "so where its data ends is not known",
+                archive_name=self._archive_name,
+                member_name=member.name,
+                source_format=ArchiveFormat.ZIP,
+            )
+
+    def _refuse_patched_data(self, loc: _ZipLocator, member: ArchiveMember) -> None:
+        if loc.flags & _ZIP_MASK_COMPRESSED_PATCHED_DATA:
+            # The body is a patch against another file, not this member's content.
+            # Decoding it as the content would return the patch bytes, and a stored CRC
+            # that covers those bytes would not catch it. No guessed output: refuse.
+            raise UnsupportedFeatureError(
+                "ZIP compressed patched data (general-purpose bit 5) is not supported",
                 archive_name=self._archive_name,
                 member_name=member.name,
                 source_format=ArchiveFormat.ZIP,
@@ -5315,16 +5344,7 @@ class ZipReader(BaseArchiveReader):
                 member_name=member.name,
                 source_format=ArchiveFormat.ZIP,
             )
-        if loc.flags & _ZIP_MASK_COMPRESSED_PATCHED_DATA:
-            # The body is a patch against another file, not this member's content.
-            # Decoding it as the content would return the patch bytes, and a stored CRC
-            # that covers those bytes would not catch it. No guessed output: refuse.
-            raise UnsupportedFeatureError(
-                "ZIP compressed patched data (general-purpose bit 5) is not supported",
-                archive_name=self._archive_name,
-                member_name=member.name,
-                source_format=ArchiveFormat.ZIP,
-            )
+        self._refuse_patched_data(loc, member)
         loc = self._with_local_method(loc, member)
         # Every member reads as raw payload -> decrypt stage (if encrypted) -> codec
         # layer -> fused CRC/size verify; a small unencrypted stored or deflated member

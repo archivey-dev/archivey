@@ -3613,6 +3613,12 @@ class TarReader(BaseArchiveReader):
         assert isinstance(span, TarSpan), "TAR member is missing its span"
         return span.header_offset
 
+    def _last_data_offset(self) -> int:
+        """Where the last listed member's data starts: the walk read up to there."""
+        span = self._listed[-1]._raw
+        assert isinstance(span, TarSpan), "TAR member is missing its span"
+        return span.data_offset
+
     @override
     def _member_data_layers(
         self, member: ArchiveMember
@@ -3633,12 +3639,13 @@ class TarReader(BaseArchiveReader):
         elif (
             span.stored_size
             and self._walk_error is not None
-            and member is self._listed[-1]
+            and end > self._last_data_offset()
         ):
-            # Only the last member of a listing that damage ended can be cut: the walk
-            # went past the data of every other. A source with no known size (a
-            # decompressing file object) cannot say so, so its last byte is read, as an
-            # open of its own: a default reader has no lock on the handle.
+            # Data that ends before the last listed member's header was read is in the
+            # source. Any other can be cut: the last member's, where damage ended the
+            # listing, and that of one salvage went on inside of. A source with no known
+            # size (a decompressing file object) cannot say so, so the last byte is
+            # read, as an open of its own: a default reader has no lock on the handle.
             reservation = self._state.reserve_live_stream()
             try:
                 self._independent_data(span, span.stored_size - 1).read(1)
