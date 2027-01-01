@@ -34,7 +34,6 @@ from archivey import (
     FormatPolicy,
     detect_format,
 )
-from archivey.config import ProcessIsolation
 from archivey.detection import DetectionConfidence
 from archivey.detection_cost import (
     BALANCED_BUDGET,
@@ -346,11 +345,8 @@ def test_link_cap_residual_is_still_claimed() -> None:
 @requires("brotli")
 @pytest.mark.parametrize("settings", [(300, 5, 16), (900, 1, 22)])
 @pytest.mark.parametrize("max_chunk", [7, 65536])
-@pytest.mark.parametrize(
-    "isolation", [ProcessIsolation.KNOWN_CRASHES, ProcessIsolation.NATIVE_DECODERS]
-)
 def test_pipe_chain_decode_reaches_damage_after_a_valid_compressed_header(
-    settings: tuple[int, int, int], max_chunk: int, isolation: ProcessIsolation
+    settings: tuple[int, int, int], max_chunk: int
 ) -> None:
     stream = _uncompressed_first_stream(*settings)
     compressed_at = _passes_the_earlier_checks(stream)
@@ -361,7 +357,6 @@ def test_pipe_chain_decode_reaches_damage_after_a_valid_compressed_header(
     config = ArchiveyConfig(
         always_probe_content=True,
         detection_budget="thorough",
-        process_isolation=isolation,
     )
     with io.BytesIO(damaged) as source, pytest.raises(FormatDetectionError):
         detect_format(source, config=config)

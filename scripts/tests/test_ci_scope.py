@@ -629,7 +629,7 @@ def test_the_newest_releases_legs_run_on_the_daily_run_and_a_dispatch_only() -> 
     runs = [s for s in steps if s.get("name", "").startswith("Run ")]
     runs = [s for s in runs if "core-only" not in s["name"]]
     runs = [s for s in runs if s["if"] != "matrix.case_ignoring_disk"]
-    assert len(runs) == 4, [s["name"] for s in runs]
+    assert len(runs) == 3, [s["name"] for s in runs]
     assert all(s["if"] == "startsWith(matrix.install, 'all')" for s in runs)
     # It runs releases nobody reviewed yet, so it saves no cache other jobs restore
     # and gets a read-only token.

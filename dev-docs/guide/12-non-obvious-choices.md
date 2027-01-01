@@ -150,11 +150,10 @@ stable code a caller can test, count, ignore or raise on per call with `Diagnost
 
 ## Speed and processes
 
-**Why does every PPMd member decode in a child process, even a 1 KB one?**
-pyppmd can crash the interpreter, and the call order that avoided it was safe only by
-measurement. Children are reused, so each PPMd decoder costs about 1.4 to 2 ms more than
-in-process, and a crash ends the child, not the caller
-(ADR [0022](../decisions/0022-ppmd-always-in-a-child-process.md)).
+**Why is a pyppmd older than 1.3.3 treated as not installed?** It can crash the
+interpreter on damaged data, and archivey decodes with pyppmd in the caller's process. A
+dependency floor alone does not help: an installed older version stays when pyppmd came
+in by itself (ADR [0023](../decisions/0023-pyppmd-in-process-from-1-3-3.md)).
 
 **Why does rapidgzip only kick in from 16 MiB under `AUTO`?**
 It runs in a child process that costs about 45 ms to start and saves about 3.4 ms per MB

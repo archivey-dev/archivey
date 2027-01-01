@@ -98,7 +98,6 @@ def _bcj2(*streams: BinaryIO, **kwargs: object) -> Bcj2DecoderStream:
     return Bcj2DecoderStream(
         *streams,
         excluded=frozenset(),
-        isolated=False,
         **kwargs,  # type: ignore[arg-type]
     )
 

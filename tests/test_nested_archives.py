@@ -65,7 +65,6 @@ from archivey.types import StreamFormat
 from tests.conftest import (
     ARCHIVEY_TEST_CACHE,
     has_binary,
-    importorskip,
 )
 from tests.sample_archives import (
     GENERATOR_VERSION,
@@ -629,45 +628,6 @@ def test_gzip_isize_peek_through_a_deflated_member_needs_declared_seeking(
         assert member.tell() == 0
     assert config.gzip_isize_backstop is seekable
     assert config.gzip_isize == (len(payload) if seekable else None)
-
-
-@pytest.mark.usefixtures("ppmd_through_pyppmd")
-def test_ppmd_child_decodes_a_7z_nested_in_a_ppmd_7z(tmp_path: Path) -> None:
-    """Both 7z levels decode PPMd in a child process: the inner child's input comes
-    from the outer child's output, through this process."""
-    py7zr = pytest.importorskip("py7zr")
-    importorskip("pyppmd")
-    from py7zr.properties import FILTER_PPMD
-
-    def ppmd_7z(name: str, data: bytes) -> bytes:
-        buf = io.BytesIO()
-        with py7zr.SevenZipFile(
-            buf, "w", filters=[{"id": FILTER_PPMD, "order": 6, "mem": 24}]
-        ) as zf:
-            zf.writestr(data, name)
-        return buf.getvalue()
-
-    # Each member's pack is well past the 1024-byte limit, so each level decodes in
-    # a child, however much of the pack one read happens to carry.
-    payload = b"the quick brown fox " * 5000 + random.Random(3).randbytes(1_000_000)
-    path = tmp_path / "outer.zip"
-    path.write_bytes(
-        _zip_of({"o.7z": ppmd_7z("inner.7z", ppmd_7z("text.txt", payload))})
-    )
-    config = _config("off", decoder_limits=DecoderLimits(max_ppmd_held_input=1024))
-
-    def go() -> None:
-        with (
-            archivey.open_archive(path, seekable_members=True, config=config) as r1,
-            r1.open("o.7z") as s1,
-            archivey.open_archive(s1, seekable_members=True, config=config) as r2,
-            r2.open("inner.7z") as s2,
-            archivey.open_archive(s2, config=config) as r3,
-        ):
-            assert r3.read("text.txt") == payload
-
-    peak = _peak_children(go)
-    assert peak in (None, 2)
 
 
 @pytest.mark.parametrize("mode", ["off", "on"])

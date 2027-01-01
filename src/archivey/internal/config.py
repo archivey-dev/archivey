@@ -132,8 +132,9 @@ class StreamConfig:
     directly (detection, tests) is still decoding a file someone else wrote."""
 
     process_isolation: ProcessIsolation = ProcessIsolation.KNOWN_CRASHES
-    """The caller's :class:`~archivey.config.ProcessIsolation`: a codec builds its
-    native decoder through :attr:`natives`, which that setting selects."""
+    """The caller's :class:`~archivey.config.ProcessIsolation`: what a
+    codec that may decode in a child process (rapidgzip, a package codec's
+    ``CodecCall.native``) reads."""
 
     collector: DiagnosticCollector | None = field(default=None, compare=False)
     """The reader's (or ``open_stream``'s) diagnostic collector, so a codec stream that
@@ -201,19 +202,13 @@ class StreamConfig:
     from the file's first byte as every other message's does. It is 0 for any other
     source. It changes no decode, so equality leaves it out."""
 
-    child_stream: object | None = field(default=None, compare=False)
-    """Under ``NATIVE_DECODERS``, an object that stands for the one stream this config
-    decodes (``open_codec_stream`` sets it), so the decoder children of a file of many
-    tiny units count them as one decoder (``decoder_child.MAX_DECODERS_PER_CHILD``)."""
-
     @property
     def natives(self) -> Natives:
-        """The native decoders ``process_isolation`` selects: in a child process
-        under ``NATIVE_DECODERS``, else in this one."""
+        """What builds the native decoders."""
         # Imported here: the codecs package imports this module.
-        from archivey.internal.streams.codecs.isolated import natives_for
+        from archivey.internal.streams.codecs.isolated import IN_PROCESS
 
-        return natives_for(self.process_isolation, self.child_stream)
+        return IN_PROCESS
 
     @property
     def records_restart_points(self) -> bool:

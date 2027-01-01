@@ -414,13 +414,8 @@ def test_an_excluded_package_is_not_used() -> None:
 
 
 @needs_bzip3
-@pytest.mark.parametrize(
-    "isolation",
-    [ProcessIsolation.KNOWN_CRASHES, ProcessIsolation.NATIVE_DECODERS],
-    ids=lambda i: i.name,
-)
 def test_no_child_process_is_resource_unavailable(
-    monkeypatch: pytest.MonkeyPatch, isolation: ProcessIsolation
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """bzip3 decodes only in a child unless NONE, so NONE is the advice."""
     from archivey.internal import native_codec
@@ -432,7 +427,7 @@ def test_no_child_process_is_resource_unavailable(
     )
     raw = (FIXTURES / "tiny.txt.bz3").read_bytes()
     with pytest.raises(ResourceUnavailableError, match=r"ProcessIsolation\.NONE"):
-        _read(io.BytesIO(raw), config=_config(isolation))
+        _read(io.BytesIO(raw))
     assert _read(io.BytesIO(raw), config=_config(ProcessIsolation.NONE)) == b"hi\n"
 
 

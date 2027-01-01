@@ -619,11 +619,6 @@ class BaseDecoder:
         ``ZlibDecoder`` does; one that adds a duty here must check those overrides."""
         release_decoder_children(self)
 
-    def spoil_child(self) -> None:
-        """The member failed a check above the decoder (a digest mismatch): a decoder
-        whose child process must then not serve another member ends it at close. A
-        no-op here; overridden by PPMd."""
-
     def keep_output_before_errors(self) -> None:
         """The source cannot be read again (a pipe): a decoder that can snapshot its
         state cheaply hands back every byte it decodes before an error, and raises the
@@ -3401,9 +3396,9 @@ def release_decoder_children(holder: object, depth: int = 3) -> None:
     A decoder keeps its native object in an attribute, sometimes inside a small helper
     of its own (the xz and lzip state, the clamped Alone header, the lz4 picker), so
     this looks through the attributes of codec-layer helpers a few levels down for a
-    child proxy (``holds_decoder_child``, codecs/isolated.py). An archive reader can
-    sit in a reference cycle, and without this its decoders' child processes would
-    stay leased until the cycle collector ran. It also ends the in-process liblzma
+    child stand-in (``holds_decoder_child``, ``native_codec.ChildNative``). An archive
+    reader can sit in a reference cycle, and without this its decoders' child processes
+    would stay leased until the cycle collector ran. It also ends the in-process liblzma
     decoders it finds, and lets go of the ``bz2`` ones, which nothing can end, by
     setting the attribute that holds them to ``None``. Both matter on PyPy only
     (``native_memory``). So ``holder`` must not decode after this.
@@ -3421,43 +3416,3 @@ def release_decoder_children(holder: object, depth: int = 3) -> None:
             and not isinstance(value, io.IOBase)
         ):
             release_decoder_children(value, depth - 1)
-
-
-def retire_decoder_children(stream: object) -> None:
-    """Tell every decoder under ``stream`` that its member failed a check (see
-    :meth:`BaseDecoder.spoil_child`), looking through the wrappers' ``_inner``, a
-    slice's ``_stream`` (a solid member's is its folder), a buffered reader's ``raw``
-    and the inputs a stream names in ``decoder_layers_below`` (a BCJ2 folder has four):
-    a 7z coder chain stacks one decoder on another, and a solid folder's decoder serves
-    all its members. The whole tree is walked, however many coders the archive
-    declares; ``seen`` stops a cycle."""
-    pending: list[object] = [stream]
-    seen: set[int] = set()
-    while pending:
-        current = pending.pop()
-        if id(current) in seen:
-            continue
-        seen.add(id(current))
-        if isinstance(current, DecompressorStream):
-            spoil = getattr(current._decoder, "spoil_child", None)
-            if spoil is not None:
-                spoil()
-        pending.extend(_layers_below(current))
-
-
-def _layers_below(stream: object) -> list[object]:
-    """The streams directly under ``stream`` that :func:`retire_decoder_children` walks."""
-    named = getattr(stream, "decoder_layers_below", None)
-    if named is not None:
-        return list(named())
-    if isinstance(stream, io.BufferedReader):
-        # A filter coder reads the coder below it through one (``ensure_bufferedio``).
-        try:
-            return [stream.raw]
-        except ValueError:  # detached
-            return []
-    for name in ("_inner", "_stream"):
-        below = getattr(stream, name, None)
-        if below is not None:
-            return [below]
-    return []

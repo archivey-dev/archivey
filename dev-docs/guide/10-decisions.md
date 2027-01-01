@@ -76,12 +76,11 @@ run the library in a child process
 - **PPMd** (pyppmd) could segfault when asked to decode again after a corrupt stream
   ended early. The first fix (PR 481) kept small members in the process under a careful
   call order and sent members over 16 MiB to a child. On 2026-10-20 that was reversed:
-  every PPMd member now decodes in a child, because the safe call order held only by
-  measurement, not by a rule anyone could check
-  (ADR [0022](../decisions/0022-ppmd-always-in-a-child-process.md)). What made that
-  affordable is that children are reused from a pool: each PPMd decoder costs about 1.4 to
-  2 ms more than in-process (the `ProcessIsolation.KNOWN_CRASHES` docstring), not a
-  process start per member.
+  every PPMd member decoded in a child, because the safe call order held only by
+  measurement, not by a rule anyone could check (ADR
+  [0022](../decisions/0022-ppmd-always-in-a-child-process.md)). Since 0.9.0 it is back
+  in the process: pyppmd 1.3.3 has the fixes, and archivey does not use an older one
+  (ADR [0023](../decisions/0023-pyppmd-in-process-from-1-3-3.md)).
 - **rapidgzip** called `std::terminate` on a truncated gzip, so it moved to a child
   process (PR 493); see [page 11](11-bugs-and-lessons.md#rapidgzip-killed-the-process-then-lost-bytes)
   for what came after.

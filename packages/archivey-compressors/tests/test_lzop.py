@@ -36,7 +36,7 @@ from archivey import (
     open_pipe,
     open_stream,
 )
-from archivey.config import DecoderLimits, ProcessIsolation
+from archivey.config import DecoderLimits
 from archivey.formats import CodecCall, register_format
 from archivey.internal import native_codec
 from archivey.internal.codec_adapter import _native_target
@@ -44,7 +44,6 @@ from archivey.internal.format_adapter import registration_scope
 from archivey.internal.kernels import CallSpeedups
 from archivey.internal.resource_usage import ResourceUsageRecorder
 from archivey.internal.streams.codecs import deps
-from archivey.internal.streams.codecs.decoder_child import POOL
 from archivey.types import BackendUse, CompressionAlgorithm, OptionalLibrary
 from tests.lzop_build import make_lzop
 from tests.memory_util import traced_peak
@@ -62,16 +61,14 @@ TAR_LZOP = ArchiveFormat(ContainerFormat.TAR, StreamFormat("lzo"))
 def _block_decoder(
     excluded: frozenset[OptionalLibrary] = frozenset(),
     *,
-    isolated: bool = False,
     usage: ResourceUsageRecorder | None = None,
 ) -> Callable[[bytes, int], bytes]:
-    """The LZO1X block decoder raw LZO1X and lzop use, for a call under ``excluded``
-    and, with ``isolated``, ``NATIVE_DECODERS``, noting to ``usage``. What it takes is
-    given back after the test (:func:`_give_back`)."""
+    """The LZO1X block decoder raw LZO1X and lzop use, for a call under ``excluded``,
+    noting to ``usage``. What it takes is given back after the test
+    (:func:`_give_back`)."""
     policy = CallSpeedups(
         excluded,
         usage=usage,
-        isolation="NATIVE_DECODERS" if isolated else "KNOWN_CRASHES",
         native=_native_target(lzo_codec.Lzo1xHandler),
         label="lzo",
     )
@@ -84,7 +81,7 @@ _LEASED: list[CallSpeedups] = []
 
 @pytest.fixture(autouse=True)
 def _give_back() -> Iterator[None]:
-    """Give back the decoder children the test's :func:`_block_decoder` calls took, as
+    """Give back what the test's :func:`_block_decoder` calls took, as
     a stream does when it closes."""
     yield
     while _LEASED:
@@ -241,38 +238,26 @@ def test_a_host_output_cap_below_a_block_is_not_corruption(
     assert used
 
 
-def test_compress_utils_runs_in_a_child_under_native_decoders(
+def test_compress_utils_is_recorded_when_it_can_decode(
     no_speedups: None,
 ) -> None:
-    pytest.importorskip("compress_utils")
-    config = ArchiveyConfig(process_isolation=ProcessIsolation.NATIVE_DECODERS)
-    POOL.close_idle()
-    with open_stream(_DATA / "text.txt.lzo", config=config) as stream:
-        assert stream.read() == _TEXT
-    assert POOL.idle_count() == 1
-
-
-def test_compress_utils_in_a_child_is_recorded_when_it_can_decode(
-    no_speedups: None,
-) -> None:
-    """Under NATIVE_DECODERS the child's object says whether its build has LZO1X
+    """The native object says whether its build has LZO1X
     (``libraries_used``), and compress-utils is recorded on that answer."""
     pytest.importorskip("compress_utils")
     usage = ResourceUsageRecorder()
-    decode = _block_decoder(isolated=True, usage=usage)
+    decode = _block_decoder(usage=usage)
     assert decode(_BLOCK, 6) == b"hello\n"
     assert usage.backends() == (
         BackendUse("library", OptionalLibrary.COMPRESS_UTILS.value, "lzo"),
     )
 
 
-def test_a_damaged_block_in_a_child_is_corruption(no_speedups: None) -> None:
+def test_a_block_compress_utils_refuses_is_corruption(no_speedups: None) -> None:
     pytest.importorskip("compress_utils")
-    config = ArchiveyConfig(process_isolation=ProcessIsolation.NATIVE_DECODERS)
     data = bytearray((_DATA / "text-9-crc32.txt.lzo").read_bytes())
     data[_blocks_start(bytes(data)) + 40] ^= 0x55
     with (
-        open_stream(io.BytesIO(bytes(data)), config=config) as stream,
+        open_stream(io.BytesIO(bytes(data))) as stream,
         pytest.raises(CorruptionError),
     ):
         stream.read()
@@ -308,80 +293,11 @@ def test_only_an_end_marker_of_length_3_ends_a_block(
                 stream.read()
 
 
-_NO_COMPRESS_UTILS = pytest.mark.skipif(
-    importlib.util.find_spec("compress_utils") is not None,
-    reason="a child must not find a real compress-utils",
-)
 _BLOCK = b"\x17hello\n\x11\x00\x00"
 
 
-@_NO_COMPRESS_UTILS
-def test_a_compress_utils_that_does_not_import_falls_back_under_native_decoders(
-    monkeypatch: pytest.MonkeyPatch, no_speedups: None
-) -> None:
-    """Found by this process but not importable in the child: under NATIVE_DECODERS
-    the package is only looked up here, so the child's import failed and the read
-    raised ResourceUnavailableError instead of using the Python decoder."""
-    monkeypatch.setattr(native_codec, "module_installed", lambda name: True)
-    config = ArchiveyConfig(process_isolation=ProcessIsolation.NATIVE_DECODERS)
-    with open_stream(_DATA / "text.txt.lzo", config=config) as stream:
-        assert stream.read() == _TEXT
-
-
-@_NO_COMPRESS_UTILS
-def test_a_child_import_failure_leaves_this_process_its_compress_utils(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, no_speedups: None
-) -> None:
-    """A child is a fresh interpreter: it does not see what this process added to
-    ``sys.path``. Its failure turned the package off for in-process reads too."""
-    (tmp_path / "compress_utils.py").write_text(
-        "class CompressError(Exception):\n    pass\n\n"
-        "def is_available(algorithm):\n    return True\n\n"
-        "def decompress(data, algorithm, expected_size=None):\n"
-        "    return b'FAKE-COMPRESS-UTILS'\n"
-    )
-    monkeypatch.syspath_prepend(str(tmp_path))
-    monkeypatch.delitem(sys.modules, "compress_utils", raising=False)
-    monkeypatch.setattr(native_codec, "module_installed", lambda name: True)
-    monkeypatch.setattr(native_codec, "_FAILED", {})
-    POOL.close_idle()
-    isolated = _block_decoder(isolated=True)
-    assert isolated(_BLOCK, 6) == b"hello\n"
-    assert _block_decoder()(_BLOCK, 6) == b"FAKE-COMPRESS-UTILS"
-    sys.modules.pop("compress_utils", None)
-
-
-@_NO_COMPRESS_UTILS
-def test_a_child_import_that_raises_os_error_falls_back(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, no_speedups: None
-) -> None:
-    """A broken shared library can raise something other than ImportError. In this
-    process any exception from the import counts as absent; in a child only an
-    ImportError did, and the read raised ResourceUnavailableError."""
-    (tmp_path / "compress_utils.py").write_text(
-        "raise OSError('libstdc++.so.6: cannot open shared object file')\n"
-    )
-    monkeypatch.setenv("PYTHONPATH", str(tmp_path))
-    monkeypatch.setattr(native_codec, "module_installed", lambda name: True)
-    monkeypatch.setattr(native_codec, "_FAILED", {})
-    POOL.close_idle()  # children inherit the environment when they start
-    try:
-        usage = ResourceUsageRecorder()
-        isolated = _block_decoder(isolated=True, usage=usage)
-        assert isolated(_BLOCK, 6) == b"hello\n"
-        # The Python decoder read the block, so compress-utils is not recorded.
-        assert usage.backends() == ()
-    finally:
-        monkeypatch.undo()
-        POOL.close_idle()
-
-
-@pytest.mark.parametrize(
-    "isolation", [ProcessIsolation.NONE, ProcessIsolation.NATIVE_DECODERS]
-)
 @pytest.mark.parametrize("error", ["ImportError", "OSError"])
 def test_an_lzop_compress_utils_that_raises_at_import_falls_back(
-    isolation: ProcessIsolation,
     error: str,
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
@@ -395,25 +311,17 @@ def test_an_lzop_compress_utils_that_raises_at_import_falls_back(
     (tmp_path / "compress_utils.py").write_text(
         f"raise {error}('libstdc++.so.6: cannot open shared object file')\n"
     )
-    POOL.close_idle()  # children inherit the environment when they start
-    try:
-        monkeypatch.setenv("PYTHONPATH", str(tmp_path))
-        monkeypatch.syspath_prepend(str(tmp_path))
-        monkeypatch.delitem(sys.modules, "compress_utils", raising=False)
-        # The parent caches find_spec per process.
-        monkeypatch.setattr(native_codec, "module_installed", lambda name: True)
-        monkeypatch.setattr(native_codec, "_FAILED", {})
-        config = ArchiveyConfig(process_isolation=isolation)
-        with caplog.at_level(logging.WARNING, logger="archivey.streams"):
-            for _ in range(2):  # the second open is not offered compress-utils
-                with open_stream(_DATA / "text.txt.lzo", config=config) as stream:
-                    assert stream.read() == _TEXT
-        # Warned here, in both places, once.
-        assert caplog.text.count("libstdc++") == 1
-        assert [name for name, _ in native_codec._FAILED] == ["compress_utils"]
-    finally:
-        monkeypatch.undo()
-        POOL.close_idle()
+    monkeypatch.syspath_prepend(str(tmp_path))
+    monkeypatch.delitem(sys.modules, "compress_utils", raising=False)
+    # find_spec's answer is cached per process.
+    monkeypatch.setattr(native_codec, "module_installed", lambda name: True)
+    monkeypatch.setattr(native_codec, "_FAILED", {})
+    with caplog.at_level(logging.WARNING, logger="archivey.streams"):
+        for _ in range(2):  # the second open is not offered compress-utils
+            with open_stream(_DATA / "text.txt.lzo") as stream:
+                assert stream.read() == _TEXT
+    assert caplog.text.count("libstdc++") == 1
+    assert [name for name, _ in native_codec._FAILED] == ["compress_utils"]
 
 
 # compress-utils builds each algorithm as a CMake option. A build without one says so
@@ -439,9 +347,7 @@ def decompress(data, algorithm, expected_size=None):
 def use_compress_utils_without_lzo_or_snappy(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Make this process and the decoder children find a compress-utils built without
-    LZO1X and Snappy. Children inherit ``PYTHONPATH`` when they start, so the caller
-    closes the idle ones before and after."""
+    """Make this process find a compress-utils built without LZO1X and Snappy."""
     path = tmp_path / "compress_utils.py"
     path.write_text(_COMPRESS_UTILS_WITHOUT_LZO_OR_SNAPPY)
     spec = importlib.util.spec_from_file_location("compress_utils", path)
@@ -450,39 +356,23 @@ def use_compress_utils_without_lzo_or_snappy(
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     monkeypatch.setitem(sys.modules, "compress_utils", module)
-    monkeypatch.setenv("PYTHONPATH", str(tmp_path))
     lazy = deps.LazyOptional(OptionalLibrary.COMPRESS_UTILS, present=True)
     monkeypatch.setattr(deps, "compress_utils", lazy)
     monkeypatch.setitem(deps.snappy_libraries, OptionalLibrary.COMPRESS_UTILS, lazy)
 
 
-@pytest.mark.parametrize(
-    "isolation", [ProcessIsolation.NONE, ProcessIsolation.NATIVE_DECODERS]
-)
 def test_a_compress_utils_built_without_lzo_is_not_used(
-    isolation: ProcessIsolation,
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-    no_speedups: None,
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, no_speedups: None
 ) -> None:
     """compress-utils was used whenever it imported, and a build without LZO1X
     refused every valid block as damaged. The Python decoder reads instead, and the
     usage record does not name compress-utils."""
-    POOL.close_idle()
-    try:
-        use_compress_utils_without_lzo_or_snappy(tmp_path, monkeypatch)
-        usage = ResourceUsageRecorder()
-        decode = _block_decoder(
-            isolated=isolation is ProcessIsolation.NATIVE_DECODERS, usage=usage
-        )
-        assert decode(_BLOCK, 6) == b"hello\n"
-        assert usage.backends() == ()
-        config = ArchiveyConfig(process_isolation=isolation)
-        with open_stream(_DATA / "text.txt.lzo", config=config) as stream:
-            assert stream.read() == _TEXT
-    finally:
-        monkeypatch.undo()
-        POOL.close_idle()
+    use_compress_utils_without_lzo_or_snappy(tmp_path, monkeypatch)
+    usage = ResourceUsageRecorder()
+    assert _block_decoder(usage=usage)(_BLOCK, 6) == b"hello\n"
+    assert usage.backends() == ()
+    with open_stream(_DATA / "text.txt.lzo") as stream:
+        assert stream.read() == _TEXT
 
 
 def _expanding_lzop(size: int) -> bytes:

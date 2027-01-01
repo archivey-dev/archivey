@@ -87,14 +87,14 @@ AppleDecode = Callable[[bytes, int], bytes]
 """``decode(data, max_length)``: one whole ADC run, LZFSE stream or raw LZVN block, to
 at most ``max_length`` bytes."""
 
-# The names a Rust panic's type has, in this process and from a decoder child.
-_PANICS = frozenset({"PanicException", "ChildPanic"})
+# The name a Rust panic's type has.
+_PANICS = frozenset({"PanicException"})
 
 
 def apple_decoder(context: ReaderContext, codec: AppleCodec) -> AppleDecode:
     """The ADC, LZFSE or raw LZVN decoder for ``context``'s reader: archivey-speedups'
-    kernel when ``context.speedup`` gives it (installed, allowed by the policy, in a
-    decoder child under ``NATIVE_DECODERS``), else the Python decoder. Both give the
+    kernel when ``context.speedup`` gives it (installed, allowed by the policy),
+    else the Python decoder. Both give the
     same bytes and the same errors. Ask ``context.check_compression_allowed`` first."""
     kernel = context.speedup(codec)
     if kernel is not None:

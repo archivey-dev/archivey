@@ -1634,10 +1634,10 @@ not move.
 | A member's input ends with its stream: LZMA without an end marker and PPMd with junk or a declared size short of their data, DEFLATE and bzip2 with junk or a second stream, accelerators off and on, are `CorruptionError`; one zero byte after marker-less LZMA reads; a Zstd member reads every frame |
 | Bytes after an Implode member's data are refused, except one more zero literal, wherever the input is split |
 | AE-1/AE-2, wrong password, tampered ciphertext |
-| Bytes after the codec's end inside a member (zero, zeros, junk) raise for DEFLATE, Deflate64, BZip2, PPMd (in process and in a child) and Zstd, also under the accelerators (for DEFLATE on a seek to the end too); `7z t` fails on the same members |
+| Bytes after the codec's end inside a member (zero, zeros, junk) raise for DEFLATE, Deflate64, BZip2, PPMd and Zstd, also under the accelerators (for DEFLATE on a seek to the end too); `7z t` fails on the same members |
 | A Zstd member's second frame reads as content and a skippable frame as nothing, and a seekable-format table gives its seek points; the shared framed decoder refuses a second stream where the codec is one stream |
 | Bytes after the stream inside a ZipCrypto member (the `EncryptionError` of an unconfirmed password, caused by the `CorruptionError`) or a WinZip AES member raise |
-| A PPMd member with no end mark is `CorruptionError`, in process and in a child; an end mark already decoded at the size is checked |
+| A PPMd member with no end mark is `CorruptionError`; an end mark already decoded at the size is checked |
 | A second bzip2 stream in a member is `DataAfterEndError`, whatever the size and CRC cover, where `zipfile` ends the member at the first |
 | Tampered HMAC raises on a full read (STORED and DEFLATE); partial read then `close()` is quiet |
 | AES decrypt stream `close()` still releases the source after a partial read; a source `OSError` still marks the wrapper closed |

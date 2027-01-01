@@ -2,10 +2,10 @@
 
 A native decoder can take the whole process down on hostile input, and no ``try`` can
 catch that. ``ArchiveyConfig.process_isolation`` decides which decoders run in a child
-process instead: pyppmd and rapidgzip by default, every native decoder under
-``NATIVE_DECODERS``, archivey-speedups' decoding kernels included. The child runs this
-file as a script (``python -P decoder_worker.py``), owns one decoder object at a time,
-and answers one request at a time; the parent keeps all the decoding logic.
+process instead: rapidgzip, and a package codec's native object whose handler asks for
+it (libbzip3). The child runs this file as a script (``python -P decoder_worker.py``),
+owns one decoder object at a time, and answers one request at a time; the parent keeps
+all the decoding logic.
 
 rapidgzip's child runs this file too (``python -P decoder_worker.py rapidgzip
 [bzip2]``), which loads ``rapidgzip_worker.py`` by path and hands it this module, so
@@ -25,11 +25,10 @@ size), all little-endian, then the payload.
 
 Parent to child:
 
-- ``OPEN``: payload ``marshal.dumps((codec, args, kwargs))``. The child replies once
+- ``OPEN``: payload ``marshal.dumps((target, args, kwargs))``, with the decoder's class
+  as ``"module:Name"`` (:func:`_load_native`). The child replies once
   after importing the codec's library and once after building the decoder with
-  ``args`` and ``kwargs``. pyppmd's constructor allocates the model the archive
-  declares, and a child that dies or raises between the two replies failed
-  allocating (pyppmd before 1.3.2 aborted there rather than raise).
+  ``args`` and ``kwargs``.
 - ``CALL``: argument the size of a ``marshal.dumps((method, args, kwargs, has_data))``
   header at the start of the payload; the rest of the payload is the input, passed as
   the first argument when ``has_data``.
@@ -42,8 +41,6 @@ Child to parent, one per request (two per ``OPEN``):
   then the output bytes. The state holds ``eof``, ``needs_input``, a ``result`` that is
   not bytes, and the lengths (not the bytes) of ``unused_data`` and ``unconsumed_tail``:
   both are the end of input the parent sent, so the parent rebuilds them from its copy.
-  For archivey-speedups it also holds a ``report`` of the kernel's attributes
-  (:class:`_Codecs`).
 - ``ERR``: payload ``ERROR_SEPARATOR``-joined module, qualified type name, errno (or
   empty) and message, UTF-8. See :func:`error_payload`.
 
@@ -69,8 +66,6 @@ if TYPE_CHECKING:
     from collections.abc import Callable
     from typing import IO, Any
 
-# The payload size is 64 bits: a held PPMd member goes to the child in one request,
-# and ``max_ppmd_held_input=None`` puts no bound on it.
 FRAME = struct.Struct("<BqQ")
 # The range of FRAME's integer argument, its signed 64-bit ``q``.
 ARG_MIN, ARG_MAX = -(1 << 63), (1 << 63) - 1
@@ -186,176 +181,29 @@ def prepare_child() -> None:
     signal.signal(signal.SIGINT, signal.SIG_IGN)
 
 
-# Codec loaders: each imports its library and returns the constructor ``OPEN`` calls.
-# The imports stay inside the functions so a child imports only its own codec. The
-# optional libraries go through ``import_module``: several have no type stubs.
+class NativePanic(Exception):
+    """A Rust panic in a native object. PyO3 raises ``PanicException``, a
+    ``BaseException`` that ``_serve`` would not report, so :func:`_guarded_call` raises
+    this instead, and the parent raises it as corruption
+    (``native_codec._NativePanic``)."""
 
 
-def _load_zlib() -> Callable[..., Any]:
-    import zlib
-
-    return zlib.decompressobj
-
-
-def _load_bz2() -> Callable[..., Any]:
-    import bz2
-
-    return bz2.BZ2Decompressor
-
-
-def _load_lzma() -> Callable[..., Any]:
-    import lzma
-
-    return lzma.LZMADecompressor
-
-
-def _load_zstd() -> Callable[..., Any]:
-    try:
-        zstd = importlib.import_module("compression.zstd")  # 3.14+
-    except ImportError:
-        zstd = importlib.import_module("backports.zstd")
-    return zstd.ZstdDecompressor
-
-
-def _load_inflate64() -> Callable[..., Any]:
-    return importlib.import_module("inflate64").Inflater
-
-
-def _load_ppmd7() -> Callable[..., Any]:
-    return importlib.import_module("pyppmd").Ppmd7Decoder
-
-
-def _load_ppmd8() -> Callable[..., Any]:
-    return importlib.import_module("pyppmd").Ppmd8Decoder
-
-
-class KernelPanic(Exception):
-    """A Rust panic in an archivey-speedups kernel. PyO3 raises ``PanicException``, a
-    ``BaseException`` that ``_serve`` would not report, so :class:`_Codecs` raises this
-    instead, and the parent rebuilds it as a panic (``kernels.child.ChildPanic``)."""
-
-
-def _kernel_call(function: Callable[..., Any], args: Any, kwargs: Any) -> Any:
+def _guarded_call(function: Callable[..., Any], args: Any, kwargs: Any) -> Any:
     try:
         return function(*args, **kwargs)
     except Exception:
         raise
     except BaseException as exc:
         if type(exc).__name__ == "PanicException":
-            raise KernelPanic(str(exc)) from None
+            raise NativePanic(str(exc)) from None
         raise
 
 
-class _Codecs:
-    """archivey-speedups' decoding kernels, one kernel object at a time.
-
-    ``build`` makes the object from its dotted name in the package (such as
-    ``"lzw.Decompressor"`` or ``"lzx.Decompressor"``); every other ``CALL``
-    runs that object's method of the same name. :meth:`report` goes with each reply
-    (``_state``): the attributes the parent's wrappers read after each call, so that
-    reading one costs no round trip.
-    """
-
-    # The kernel attributes reported with each reply, where the kernel has them.
-    REPORTED = (
-        "truncation",
-        "header_params",
-        "nine_bit_widens",
-        "clear_offsets",
-        "output_size",
-        "total_in",
-        "total_out",
-    )
-
-    def __init__(self, module: Any) -> None:
-        self._module = module
-        self._kernel: Any = None
-
-    def kernels(self) -> dict[str, int]:
-        """The package's ``KERNELS`` table."""
-        return dict(self._module.KERNELS)
-
-    def build(self, name: str, args: list[Any], kwargs: dict[str, Any]) -> None:
-        self._kernel = None
-        target = self._module
-        for part in name.split("."):
-            target = getattr(target, part)
-        self._kernel = _kernel_call(target, args, kwargs)
-
-    def lzo1x(self, block: bytes, out_size: int | None, max_size: int | None) -> bytes:
-        """One LZO1X block: the package's ``lzo1x.decompress``."""
-        return self._one_shot("lzo1x", block, out_size, max_size)
-
-    def adc(self, data: bytes, out_size: int | None, max_size: int | None) -> bytes:
-        """One ADC run: the package's ``adc.decompress``."""
-        return self._one_shot("adc", data, out_size, max_size)
-
-    def lzfse(self, data: bytes, out_size: int | None, max_size: int | None) -> bytes:
-        """One LZFSE stream: the package's ``lzfse.decompress``."""
-        return self._one_shot("lzfse", data, out_size, max_size)
-
-    def lzvn(self, data: bytes, out_size: int | None, max_size: int | None) -> bytes:
-        """Raw LZVN: the package's ``lzvn.decompress``."""
-        return self._one_shot("lzvn", data, out_size, max_size)
-
-    def snappy(self, block: bytes, out_size: int | None, max_size: int | None) -> bytes:
-        """One raw Snappy block: the package's ``snappy.decompress``."""
-        return self._one_shot("snappy", block, out_size, max_size)
-
-    def _one_shot(
-        self, kernel: str, data: bytes, out_size: int | None, max_size: int | None
-    ) -> bytes:
-        """``kernel.decompress(data, ...)``, given ``out_size`` or ``max_size``."""
-        decompress = getattr(self._module, kernel).decompress
-        sizes = {"out_size": out_size, "max_size": max_size}
-        given = {name: size for name, size in sizes.items() if size is not None}
-        return _kernel_call(decompress, (data,), given)
-
-    def report(self) -> dict[str, object]:
-        report: dict[str, object] = {}
-        for name in self.REPORTED:
-            value = getattr(self._kernel, name, _MISSING)
-            if value is not _MISSING:
-                report[name] = value
-        return report
-
-    def __getattr__(self, name: str) -> Any:
-        if name.startswith("_"):
-            raise AttributeError(name)
-        value = getattr(self._kernel, name)
-        if not callable(value):
-            return value
-        return lambda *args, **kwargs: _kernel_call(value, args, kwargs)
-
-
-_MISSING = object()
-
-
-def _load_archivey_speedups() -> Callable[..., Any]:
-    module = importlib.import_module("archivey_speedups")
-    return lambda: _Codecs(module)
-
-
-LOADERS: dict[str, Callable[[], Callable[..., Any]]] = {
-    "zlib": _load_zlib,
-    "bz2": _load_bz2,
-    "lzma": _load_lzma,
-    "zstd": _load_zstd,
-    "inflate64": _load_inflate64,
-    "ppmd7": _load_ppmd7,
-    "ppmd8": _load_ppmd8,
-    "archivey_speedups": _load_archivey_speedups,
-}
-
-# The prefix of a codec name that is a package codec's native object
-# (``CodecHandler.native``): ``"native:bz3.backends:BZ3Decompressor"``.
-NATIVE_PREFIX = "native:"
-
-
 def _load_native(target: str) -> Callable[..., Any]:
-    """The object ``"module:Name"`` names (``Name`` may be dotted), imported here:
-    a package codec's native decoder class, or a worker class of its package. With
-    ``|<file>`` after it, the module is run from that file: one of an installed
+    """The object ``"module:Name"`` (``"bz3.backends:BZ3Decompressor"``) names
+    (``Name`` may be dotted), imported here: a package codec's native decoder class, or
+    a worker class of its package. With ``|<file>`` after it, the module is run from
+    that file: one of an installed
     plugin's own, which the parent checked."""
     target, _, path = target.partition("|")
     module_name, _, name = target.partition(":")
@@ -424,10 +272,6 @@ def _methods(decoder: object) -> list[str]:
     )
 
 
-# Codecs whose decoder's ``unused_data`` is not part of the state, because reading it
-# changes it: pyppmd builds that value once, on its first read after ``eof``, and keeps
-# it, so read at an early ``eof`` it would go stale. The parent asks with ``GET``.
-_ASK_FOR_UNUSED = frozenset({"ppmd7", "ppmd8"})
 # What an ``OK`` reply's state reports, by kind: boolean attributes and input suffixes
 # (sent as their length; see the module docstring).
 _FLAGS = ("eof", "needs_input")
@@ -435,7 +279,7 @@ _SUFFIXES = ("unused_data", "unconsumed_tail")
 
 
 def _state(
-    codec: str, decoder: object, result: object, data: bytes | None = None
+    decoder: object, result: object, data: bytes | None = None
 ) -> dict[str, object]:
     """The state dict of an ``OK`` reply: what the parent's proxy needs to answer
     ``eof`` and the rest without a round trip, plus a ``result`` that is not bytes.
@@ -447,7 +291,6 @@ def _state(
     parent rebuilds a length only as its old copy grown by the end of the input,
     and a package may replace the value instead (lz4.frame after ``reset()``). It
     is empty until a stream ends and short after, so the bytes cost little."""
-    native = codec.startswith(NATIVE_PREFIX)
     state: dict[str, object] = {}
     for name in _FLAGS:
         value = getattr(decoder, name, None)
@@ -455,29 +298,23 @@ def _state(
         # member) reads ``False`` before a frame ends and the int 1 after it.
         if isinstance(value, int):
             state[name] = bool(value)
-    if codec not in _ASK_FOR_UNUSED:
-        for name in _SUFFIXES:
-            value = getattr(decoder, name, False)
-            if isinstance(value, bytes):
-                state[name] = (
-                    value
-                    if native
-                    and (
-                        name == "unused_data"
-                        or (value and not (data and data.endswith(value)))
-                    )
-                    else len(value)
-                )
-            elif value is None:  # lz4.frame keeps None until it has some
-                state[name] = None
+    for name in _SUFFIXES:
+        value = getattr(decoder, name, False)
+        if isinstance(value, bytes):
+            state[name] = (
+                value
+                if name == "unused_data"
+                or (value and not (data and data.endswith(value)))
+                else len(value)
+            )
+        elif value is None:  # lz4.frame keeps None until it has some
+            state[name] = None
     if result is not None and not isinstance(result, bytes):
         state["result"] = result
-    elif result is None and native:
+    elif result is None and decoder is not None:
         # A package object's method that returns ``None``: its stand-in returns
         # ``None`` too, not the empty output a reply without a result reads as.
         state["result_none"] = True
-    if isinstance(decoder, _Codecs):
-        state["report"] = decoder.report()
     return state
 
 
@@ -490,12 +327,11 @@ def _send(out: IO[bytes], tag: int, arg: int = 0, payload: bytes = b"") -> None:
 
 def _reply(
     out: IO[bytes],
-    codec: str,
     decoder: object,
     result: object = None,
     data: bytes | None = None,
 ) -> None:
-    state = marshal.dumps(_state(codec, decoder, result, data))
+    state = marshal.dumps(_state(decoder, result, data))
     output = result if isinstance(result, bytes) else b""
     out.write(FRAME.pack(OK, len(state), len(state) + len(output)))
     out.write(state)
@@ -507,7 +343,6 @@ def _reply(
 def _serve(stdin: IO[bytes], stdout: IO[bytes]) -> None:
     """Answer the parent's requests until it closes stdin (protocol in the module
     docstring). Every exception goes back to the parent as an ``ERR`` reply."""
-    codec = ""
     decoder: object = None
     while True:
         header = read_exact_or_none(stdin, FRAME.size)
@@ -520,43 +355,26 @@ def _serve(stdin: IO[bytes], stdout: IO[bytes]) -> None:
         try:
             if tag == OPEN:
                 decoder = None
-                codec, args, kwargs = marshal.loads(payload)
-                if codec.startswith(NATIVE_PREFIX):
-                    build = _load_native(codec[len(NATIVE_PREFIX) :])
-                else:
-                    build = LOADERS[codec]()
-                _reply(stdout, codec, None)
-                # A package's object is guarded as a kernel is: a Rust panic comes
-                # back as ``KernelPanic``, which the parent raises as corruption.
-                decoder = (
-                    _kernel_call(build, args, kwargs)
-                    if codec.startswith(NATIVE_PREFIX)
-                    else build(*args, **kwargs)
-                )
-                # A package codec's object: its public methods, so the parent's
-                # stand-in has exactly those (``native_codec.ChildNative``).
-                _reply(
-                    stdout,
-                    codec,
-                    decoder,
-                    _methods(decoder) if codec.startswith(NATIVE_PREFIX) else None,
-                )
+                target, args, kwargs = marshal.loads(payload)
+                build = _load_native(target)
+                _reply(stdout, None)
+                decoder = _guarded_call(build, args, kwargs)
+                # Its public methods, so the parent's stand-in has exactly those
+                # (``native_codec.ChildNative``).
+                _reply(stdout, decoder, _methods(decoder))
             elif tag == CALL:
                 method, args, kwargs, has_data = marshal.loads(payload[:arg])
                 function = getattr(decoder, method)
                 data = payload[arg:] if has_data else None
                 if data is not None:
                     args = (data, *args)
-                if codec.startswith(NATIVE_PREFIX):
-                    result = _kernel_call(function, args, kwargs)
-                else:
-                    result = function(*args, **kwargs)
-                _reply(stdout, codec, decoder, result, data)
+                result = _guarded_call(function, args, kwargs)
+                _reply(stdout, decoder, result, data)
             elif tag == GET:
                 value = getattr(decoder, payload.decode("ascii"), b"")
-                _reply(stdout, codec, decoder, bytes(value or b""))
+                _reply(stdout, decoder, bytes(value or b""))
             elif tag == CLOSE:
-                codec, decoder = "", None
+                decoder = None
             else:
                 raise ValueError(f"bad tag {tag}")
         except Exception as exc:  # noqa: BLE001 - reported to the parent, which raises

@@ -27,8 +27,9 @@ import archivey
 from archivey.exceptions import ResourceLimitError
 from archivey.internal.config import AcceleratorMode, StreamConfig
 from archivey.internal.streams import codecs
-from archivey.internal.streams.codecs import deps
+from archivey.internal.streams.codecs import Codec, deps
 from archivey.internal.streams.codecs.deps import LazyOptional
+from archivey.internal.streams.codecs.registry import stream_codec
 from archivey.types import OptionalLibrary
 from tests.conftest import has_package, importorskip, requires_for
 
@@ -215,79 +216,6 @@ def test_the_same_read_imports_the_packages_that_are_on() -> None:
     assert (imported, read) == ("import: []", "read: ['cryptography']")
 
 
-_DECODE_PROBE = textwrap.dedent(
-    """
-    import io, struct, sys
-    from archivey.config import ProcessIsolation
-    from archivey.internal.config import StreamConfig
-    from archivey.internal.registry import get_registry
-    from archivey.internal.streams.codecs import Codec, CodecParams, open_codec_stream
-
-    get_registry()  # The packages' codecs are declared on the registry's first use.
-
-    def read(codec, data, params, isolation):
-        config = StreamConfig(process_isolation=isolation)
-        with open_codec_stream(codec, io.BytesIO(data), params=params, config=config) as s:
-            return s.read()
-
-    native = ProcessIsolation.NATIVE_DECODERS
-    payload = b"isolated " * 100
-    # Encoded beforehand by the test.
-    brotli_data, deflate64_data, ppmd_data = {brotli!r}, {deflate64!r}, {ppmd!r}
-    assert read(Codec.DEFLATE64, deflate64_data, CodecParams(), native) == payload
-    if brotli_data:
-        assert read(Codec.BROTLI, brotli_data, CodecParams(), native) == payload
-    if ppmd_data:
-        params = CodecParams(
-            properties=struct.pack("<BL", 6, 16 << 20),
-            unpack_size=len(payload),
-            pack_size=len(ppmd_data),
-        )
-        assert read(Codec.PPMD, ppmd_data, params, native) == payload
-        # The default decodes every PPMd member in a child too.
-        assert read(Codec.PPMD, ppmd_data, params, ProcessIsolation.KNOWN_CRASHES) == payload
-    print("imported=" + ",".join(m for m in {names!r} if m in sys.modules))
-    """
-)
-
-
-def test_isolated_decoders_are_not_imported_by_the_caller() -> None:
-    """Under ``NATIVE_DECODERS`` brotli, inflate64 and pyppmd decode in a child and the
-    caller never imports them; nor pyppmd by default (every PPMd member decodes in a
-    child)."""
-    inflate64 = importorskip("inflate64")
-
-    payload = b"isolated " * 100
-    deflater = inflate64.Deflater()
-    deflate64_data = deflater.deflate(payload) + deflater.flush()
-    brotli_data = b""
-    if has_package("brotli"):
-        import brotli
-
-        brotli_data = brotli.compress(payload)
-    ppmd_data = b""
-    if has_package("pyppmd"):
-        import pyppmd
-
-        encoder = pyppmd.Ppmd7Encoder(6, 16 << 20)
-        ppmd_data = encoder.encode(payload) + encoder.flush()
-    probe = _DECODE_PROBE.format(
-        brotli=brotli_data,
-        deflate64=deflate64_data,
-        ppmd=ppmd_data,
-        names=_GIL_REENABLING,
-    )
-    proc = subprocess.run(
-        [sys.executable, "-W", "ignore", "-c", probe],
-        capture_output=True,
-        text=True,
-        timeout=120,
-        check=False,
-    )
-    assert proc.returncode == 0, proc.stderr
-    assert proc.stdout.strip() == "imported=", proc.stdout
-
-
 def test_lazy_optional_looks_up_without_importing(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -307,6 +235,50 @@ def test_lazy_optional_looks_up_without_importing(
     module = present.load()
     assert module is not None and module is sys.modules[name]
     assert present.loaded() is module
+
+
+@pytest.mark.parametrize(
+    ("installed", "used"),
+    [("1.3.1", False), ("1.3", False), ("1.3.3", True), ("1.3.3.post1", True)]
+    + [("1.10.0", True), ("2.0.0", True), ("unknown", True), (None, True)],
+)
+def test_lazy_optional_reads_an_older_release_as_absent(
+    installed: str | None,
+    used: bool,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A package without metadata (a frozen application) is used as it is."""
+    name = "archivey_old_optional_stub"
+    (tmp_path / f"{name}.py").write_text("")
+    if installed is not None:
+        info = tmp_path / f"{name}-{installed}.dist-info"
+        info.mkdir()
+        (info / "METADATA").write_text(
+            f"Metadata-Version: 2.1\nName: {name}\nVersion: {installed}\n"
+        )
+    monkeypatch.syspath_prepend(str(tmp_path))
+    monkeypatch.delitem(sys.modules, name, raising=False)
+    lazy = codecs.deps.LazyOptional(name, minimum=(1, 3, 3))
+    assert lazy.available() is used
+    assert lazy.too_old() == ("" if used else installed)
+    assert (lazy.load() is not None) is used
+
+
+def test_an_old_pyppmd_is_refused_with_its_version(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """It can crash the process, so PPMd data is refused and says what to upgrade."""
+    old = codecs.deps.LazyOptional("pyppmd", minimum=codecs.deps.PYPPMD_MINIMUM)
+    monkeypatch.setattr(old, "_too_old", "1.3.1")
+    monkeypatch.setattr(codecs.deps, "pyppmd", old)
+    excluded = frozenset({OptionalLibrary.ARCHIVEY_SPEEDUPS})
+    codec = stream_codec(Codec.PPMD)
+    assert not codec.available(excluded)
+    missing = codec.requirement_under(excluded)
+    assert missing is not None
+    assert "pyppmd 1.3.1" in missing.reason
+    assert "pip install 'pyppmd>=1.3.3'" in missing.reason
 
 
 @pytest.fixture

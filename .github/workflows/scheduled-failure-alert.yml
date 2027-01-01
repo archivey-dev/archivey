@@ -26,7 +26,6 @@ on:
       - Accelerator fuzz soak
       - Accelerator crash search
       - rapidgzip resume stress
-      - PPMd native stress
       - fsspec consumers
       - Benchmark wall-time
       - Review tally

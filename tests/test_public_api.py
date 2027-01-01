@@ -273,7 +273,7 @@ def check() -> None:
         detection_budget="fast",
     )
     rar = RarOptions(decompressor="unrar")
-    ArchiveyConfig(process_isolation="native-decoders")
+    ArchiveyConfig(process_isolation="known-crashes")
     ArchiveyConfig(use_rapidgzip=AcceleratorMode.ON)
     assert_type(config.use_rapidgzip, AcceleratorMode)
     assert_type(config.process_isolation, ProcessIsolation)

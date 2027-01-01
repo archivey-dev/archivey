@@ -2,8 +2,8 @@
 """Deterministic valgrind gate for archivey's PPMd decoder.
 
 Runs archivey's ``PpmdDecoder`` on truncated PPMd7 input under valgrind's memcheck
-and fails on any memcheck error. It runs in the non-required ``PPMd native stress``
-workflow (Linux). See ``dev-docs/known-issues.md``.
+and fails on any memcheck error. Run it by hand on Linux when pyppmd or the decoder
+changes. See ``dev-docs/known-issues.md``.
 
 Scenarios
 ---------

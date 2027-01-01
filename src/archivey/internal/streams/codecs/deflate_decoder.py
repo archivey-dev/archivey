@@ -340,11 +340,9 @@ class ZlibDecoder(_PlacedSnapshots, _KeepsOutputBeforeErrors):
 
     @override
     def close(self) -> None:
-        # An in-process ``zlib`` object holds no decoder process and needs no ending,
-        # so the attribute walk of ``BaseDecoder.close`` would find nothing (its
-        # docstring allows the skip); ZIP closes one decoder per member.
-        if self._natives.isolated:
-            super().close()
+        """Nothing to do: a ``zlib`` object needs no ending, so the attribute walk of
+        ``BaseDecoder.close`` would find nothing (its docstring allows the skip); ZIP
+        closes one decoder per member."""
 
     def feed(self, chunk: bytes, max_length: int = -1) -> DecodeOut:
         self._raise_pending()

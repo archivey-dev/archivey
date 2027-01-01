@@ -353,8 +353,7 @@ def test_brotli_does_not_reject_random_input() -> None:
     """Measured: about one random input in twenty decodes a full prefix. Non-rejecting.
 
     PPMd is non-rejecting too (2 of 200 in the design's measurement). Its random-input
-    runs live in ``tests/test_ppmd_crash_isolation.py``, inside a child interpreter:
-    unguarded pyppmd 1.3.x segfaults on some of it (``dev-docs/known-issues.md``).
+    runs live in ``tests/test_ppmd_hostile_input.py``.
     """
     if not is_codec_available(Codec.BROTLI):
         pytest.skip("brotli backend not installed")

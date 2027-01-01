@@ -522,27 +522,14 @@ jobs:
           --ignore=tests/test_ppmd_raw_streams.py
           -q -n auto ${{ matrix.coverage && '--cov-report=term-missing' || '--no-cov' }}
 
-      - name: Run accelerator stream tests
+      - name: Run accelerator and PPMd stream tests
         if: startsWith(matrix.install, 'all')
         env:
           PYTHONFAULTHANDLER: "1"
-        # One fresh subprocess per accelerator module (coverage off, breadcrumbs).
-        # PPMd raw streams are intentionally not in this batch — see next step.
+        # One fresh subprocess per module (coverage off, breadcrumbs).
         run: >
           uv run --python ${{ matrix.python-version }} --no-sync
           python scripts/ci/ci_run_native_modules.py
-
-      - name: Run PPMd raw stream tests
-        if: startsWith(matrix.install, 'all')
-        env:
-          PYTHONFAULTHANDLER: "1"
-        # Soft-pass parent-process exit-after-green: the known pyppmd issue can
-        # still trip the parent at exit (see known-issues.md).
-        run: >
-          uv run --python ${{ matrix.python-version }} --no-sync
-          python scripts/ci/ci_run_native_modules.py
-          --modules tests/test_ppmd_raw_streams.py
-          --allow-exit-after-green
 
       - name: Run property-safety tests
         if: startsWith(matrix.install, 'all')
@@ -1167,7 +1154,7 @@ jobs:
           uv run --python ${{ matrix.python }} --no-sync
           --with pytest --with pytest-timeout --with pytest-xdist
           pytest tests/ -q -n auto --timeout=300 -o addopts= --tb=no -p no:warnings
-          -m 'not ppmd_native_stress' --junitxml=pypy-core.xml -o junit_family=xunit1
+          --junitxml=pypy-core.xml -o junit_family=xunit1
       - name: Failures (core-only), one line each
         if: ${{ !cancelled() && matrix.suite == 'core-only' }}
         run: python3 scripts/ci/junit_failure_lines.py pypy-core.xml
@@ -1207,7 +1194,7 @@ jobs:
         run: >
           uv run --python ${{ matrix.python }} --no-sync
           pytest tests/ packages/archivey-package-formats/tests packages/archivey-legacy-formats/tests packages/archivey-disk-images/tests packages/archivey-compressors/tests packages/archivey-dmg/tests -q -n auto --timeout=300 -o addopts= --tb=no -p no:warnings
-          -m 'not ppmd_native_stress' --junitxml=pypy-extras.xml -o junit_family=xunit1
+          --junitxml=pypy-extras.xml -o junit_family=xunit1
       - name: Failures (with what installed), one line each
         if: ${{ !cancelled() && matrix.suite == 'extras' }}
         run: python3 scripts/ci/junit_failure_lines.py pypy-extras.xml

@@ -1,5 +1,5 @@
-"""Time a whole ``.lzo`` read through archivey: the Python decoder, compress-utils in
-this process, and compress-utils in a child (``NATIVE_DECODERS``).
+"""Time a whole ``.lzo`` read through archivey: the Python decoder and
+compress-utils.
 
 Needs python-lzo to write the file (the tests' lzop writer compresses with it).
 Usage, from anywhere: python pipeline.py
@@ -16,7 +16,6 @@ ROOT = Path(__file__).resolve().parents[3]
 sys.path.insert(0, str(ROOT))
 
 from archivey import ArchiveyConfig, FormatPolicy, open_stream  # noqa: E402
-from archivey.config import ProcessIsolation  # noqa: E402
 from tests.lzop_build import make_lzop  # noqa: E402
 
 SOURCE = b"".join(
@@ -28,10 +27,7 @@ CONFIGS = {
     "Python decoder": ArchiveyConfig(
         formats=FormatPolicy(exclude_libraries={"compress_utils"})
     ),
-    "compress-utils, in-process": ArchiveyConfig(),
-    "compress-utils, NATIVE_DECODERS": ArchiveyConfig(
-        process_isolation=ProcessIsolation.NATIVE_DECODERS
-    ),
+    "compress-utils": ArchiveyConfig(),
 }
 
 

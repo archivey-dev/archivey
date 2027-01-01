@@ -56,11 +56,10 @@ class Bcj2DecoderStream(ReadOnlyIOStream):
         *,
         unpack_size: int,
         excluded: LibrariesOff,
-        isolated: bool,
         owns_inputs: Sequence[bool] = (True, True, True, True),
     ) -> None:
         super().__init__()
-        self._make = kernels.bcj2(excluded, isolated=isolated).Decompressor
+        self._make = kernels.bcj2(excluded).Decompressor
         self._owned = [
             stream
             for stream, owned in zip((main, call, jump, rc), owns_inputs, strict=True)
@@ -73,11 +72,6 @@ class Bcj2DecoderStream(ReadOnlyIOStream):
         # is not. The next read or seek that needs them starts over.
         self._rewind_due = False
         self._start_decoding()
-
-    def decoder_layers_below(self) -> tuple[BinaryIO, ...]:
-        """The four input streams, for ``retire_decoder_children``: each may be a
-        decoder of its own."""
-        return self._inputs
 
     def _start_decoding(self) -> None:
         """Start a decoder at the start of the output."""

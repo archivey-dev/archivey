@@ -317,13 +317,13 @@ for the missing bytes, as cabextract 1.11 does, and 3 bytes short is refused. It
 is in [CAB measurements](../investigations/cab-measurements.md).
 
 The reader asks `ReaderContext.speedup("lzx")` for archivey-speedups' Rust port of this
-decoder, which it gets when that is installed and allowed (in the decoder child under
-`NATIVE_DECODERS`). Otherwise it uses `lzx_decoder.Decompressor`, the Python twin with
-the same API, which runs `LzxDecoder` in push mode. Both take input pushed to them and
-keep their place when it runs out inside a frame, so `_FolderStream._lzx_frame` gives
-the decoder the next block only when it has used all it was given, where the pull
-decoder would ask for it. A block whose checksum fails raises from the same frame with
-either. The tests compare the two on clean, cut and damaged cabinets.
+decoder, which it gets when that is installed and allowed. Otherwise it uses
+`lzx_decoder.Decompressor`, the Python twin with the same API, which runs `LzxDecoder`
+in push mode. Both take input pushed to them and keep their place when it runs out
+inside a frame, so `_FolderStream._lzx_frame` gives the decoder the next block only when
+it has used all it was given, where the pull decoder would ask for it. A block whose
+checksum fails raises from the same frame with either. The tests compare the two on
+clean, cut and damaged cabinets.
 
 ### 2.4 Extract
 

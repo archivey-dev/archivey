@@ -10,8 +10,8 @@ package module, so the two branch filters share one. A call site builds its deco
 through the switch and does not know which one it got: both give the same bytes and
 raise the same errors, so the package changes speed only. PPMd and Brotli are the
 exceptions: they have no Python twin, and pyppmd or `brotli` decodes them where the
-kernel cannot run (§2.6, §2.7). This page covers the switch, the two sides, what happens
-under `NATIVE_DECODERS`, and the rules for changing a kernel. The guide's [streams and
+kernel cannot run (§2.5, §2.6). This page covers the switch, the two sides, and the
+rules for changing a kernel. The guide's [streams and
 codecs](../guide/06-streams-and-codecs.md) page sets the codec layer in context.
 
 The code is in `src/archivey/internal/kernels/` (archivey's side) and
@@ -28,8 +28,6 @@ page links them rather than repeating them:
   [`squashfs.md`](../formats/squashfs.md) (LZO blocks), [`lha.md`](../formats/lha.md)
   (CRC-16), [`zip.md`](../formats/zip.md) (ZipCrypto) and [`dmg.md`](../formats/dmg.md)
   (LZFSE and LZVN).
-- The decoder child that runs the kernels under `NATIVE_DECODERS` is
-  [`process-isolation.md`](process-isolation.md)'s.
 - The package's own README (`packages/archivey-speedups/README.md`) has the table of
   kernels, their package names and their twins, and the developer commands.
 
@@ -40,11 +38,10 @@ page links them rather than repeating them:
   `speedup()` alone. The rest have a switch each: `kernels.crc16_arc`,
   `kernels.zipcrypto`, `kernels.filters` (ARM64 and RISC-V, two kernels), `kernels.lzw`,
   `kernels.ppmd`, `kernels.brotli` and `kernels.bcj2`. Each takes the call's excluded
-  libraries (and, for a decoding kernel, whether the call is isolated). Most return a
-  namespace with the package module's names: `kernels.bcj2(...).Decompressor`, and so
-  on. `kernels.crc16_arc`, `kernels.lzw` and `kernels.ppmd` return the package's
-  function or class, or `None` (§2.1), and `kernels.brotli` only says whether the kernel
-  can run (§2.7).
+  libraries. Most return a namespace with the package module's names:
+  `kernels.bcj2(...).Decompressor`, and so on. `kernels.crc16_arc`, `kernels.lzw` and
+  `kernels.ppmd` return the package's function or class, or `None` (§2.1), and
+  `kernels.brotli` only says whether the kernel can run (§2.6).
 - **Same bytes, same errors.** The package raises its own `CorruptDataError`,
   `TruncatedDataError` and `UnsupportedDataError`. archivey's wrappers raise them as
   `CorruptionError`, `TruncatedError` and `UnsupportedFeatureError` with the same
@@ -54,13 +51,12 @@ page links them rather than repeating them:
 - **One switch for the caller.** `OptionalLibrary.ARCHIVEY_SPEEDUPS` in the call's
   `FormatPolicy` (`exclude_libraries` or `only_libraries`) turns the package off. No
   environment variable does.
-- **Isolation.** Under `KNOWN_CRASHES` (the default) and `NONE` the kernels run in the
-  caller's process. Under `NATIVE_DECODERS` every decoding kernel but BCJ2's runs in the
-  decoder child. BCJ2 decodes as its twin there, and CRC-16, CRC-32C and ZipCrypto stay
-  in the caller's process under every setting (§2.4).
+- **In the caller's process.** The kernels run there under every `process_isolation`
+  setting: they are Rust, whose checked accesses leave a panic as the worst case, not a
+  crash (§2.3).
 - **A Rust panic is `CorruptionError`.** The panic is its cause, and the kernel object
   that panicked refuses every later call (§2.3). A Snappy block is the exception: Python
-  decodes it again (§2.8).
+  decodes it again (§2.7).
 - **What you might expect and will not find:**
   - A kernel for every decoder archivey has. The ones in the package's README have one;
     the rest are Python or another library only.
@@ -70,7 +66,7 @@ page links them rather than repeating them:
     (`python/archivey_speedups/`) have the whole API.
   - A way to tell, from outside, which side decoded a member. Nothing in the result
     changes. LZO, PPMd, Brotli and Snappy are the kernels whose backend a reader records
-    (§2.1, §2.6 to §2.8).
+    (§2.1, §2.5 to §2.7).
   - Rust parsers. The package holds decoding kernels only; archive parsing stays in
     Python.
 
@@ -96,7 +92,7 @@ the Python twins. The rules come from the change's own spec
 | Every buffer type is accepted. One that is not `bytes` is copied first, so a `bytearray` that another thread changes during the call is read as it was at one moment. Changing any other shared buffer (`mmap`, `array`) during a call is for the caller to prevent | Decoding goes on without the GIL. Only `bytearray` has a lock that the copy can hold, as with the standard library |
 | An object is for one thread at a time. A call made while another call on the same object runs raises `RuntimeError`, and the running call is not affected | The state stays whole, and the mistake is seen at once |
 | `getstate()` and `from_state()` save and restore the LZW, LZX, BCJ2, filter and ZipCrypto objects. Fed again from `total_in`, the new object gives the bytes that follow `total_out`. A state from another kernel or revision, or a damaged one, is refused, and an LZW, LZX or BCJ2 decoder that holds a decode error has none to give (`ValueError`). BCJ2 has no `copy()`, and takes its four streams again | It is what a seek point inside a compressed stream needs. Two copies of a BCJ2 decoder would share their input streams |
-| `KERNELS` gives each kernel a revision, raised by every change in its output, its errors or its saved state. Changed arguments or error classes get a new key, and before 1.0 no key is removed and no revision goes down | archivey and the package are upgraded apart, and each has to know what the other does (§2.5) |
+| `KERNELS` gives each kernel a revision, raised by every change in its output, its errors or its saved state. Changed arguments or error classes get a new key, and before 1.0 no key is removed and no revision goes down | archivey and the package are upgraded apart, and each has to know what the other does (§2.4) |
 | The version is in `Cargo.toml` alone, and a `speedups-vX.Y.Z` tag that does not match it stops the release. Every wheel passes the package's tests on its own platform before the upload | A wheel cannot be replaced once it is on PyPI |
 
 ## 1. Shape
@@ -107,7 +103,7 @@ the Python twins. The rules come from the change's own spec
   every kernel is a line-by-line port of archivey's Python decoder, down to its error
   messages, and the Python decoder stays the reference. The consequences run through the
   rest of the page: the twins need the same API (§2.2), a kernel too old to match its
-  twin is skipped (§2.5), and a fix is made on both sides at once (§3).
+  twin is skipped (§2.4), and a fix is made on both sides at once (§3).
 - **One API, so call sites have one code path.** Each twin has the package module's
   names, arguments and attributes, so a call site builds what the switch returns and
   uses it the same way whichever it is. The switch is the only code that knows the
@@ -124,14 +120,14 @@ the Python twins. The rules come from the change's own spec
 - **archivey imports the package, never the reverse.** The package's tests import
   archivey (for the twins), but the package itself has no Python dependency. Its
   releases are separate (`speedups-vX.Y.Z` tags), so archivey has to cope with an older
-  or newer package (§2.5).
+  or newer package (§2.4).
 
 ## 2. The machinery
 
 ### 2.1 The switch (`kernels/__init__.py`)
 
 One function per package module. Each asks `_select` whether the kernel may be used for
-this call (§2.5). When it may, the function returns the package's classes and
+this call (§2.4). When it may, the function returns the package's classes and
 functions wrapped by `kernels/rust.py` (§2.3); otherwise it returns the twin's from
 `kernels/python/` (§2.2). The protocols at the top of the module (`LzxDecompressor`,
 `BranchDecoder` and the rest) are the API both sides meet, for the type checker.
@@ -158,9 +154,9 @@ The call sites:
 | `lzx` | `archivey_package_formats/cab.py` (its folder stream's frame loop), through `ReaderContext.speedup` |
 | `lzh` | `archivey_legacy_formats/lha.py` and `arj.py`, through `ReaderContext.speedup` (driven by `lzh_decoder.LzhReads`) |
 | `zip_legacy` | `archivey_legacy_formats/zip_methods.py` (Shrink, Reduce, Implode and DCL Implode members), through `CodecCall.speedup` |
-| `ppmd` | `streams/codecs/ppmd_codec.py` (§2.6) |
-| `brotli` | `archivey_compressors/brotli_codec.py`, through `CodecCall.speedup`, and `streams/codecs/codec_hints.py` for whether it can run (§2.7) |
-| `snappy`, `crc32c` | `archivey_compressors/snappy_framed.py`, through `CodecCall.speedup` (§2.8) |
+| `ppmd` | `streams/codecs/ppmd_codec.py` (§2.5) |
+| `brotli` | `archivey_compressors/brotli_codec.py`, through `CodecCall.speedup`, and `streams/codecs/codec_hints.py` for whether it can run (§2.6) |
+| `snappy`, `crc32c` | `archivey_compressors/snappy_framed.py`, through `CodecCall.speedup` (§2.7) |
 | `bcj2` | `streams/codecs/bcj2_filter.py` |
 | `adc`, `lzfse`, `lzvn` | `archivey_dmg/udif.py` (DMG runs) and `archivey_dmg/hfsplus.py` (HFS+ compressed files), through `ReaderContext.speedup` (`udif.apple_decoder`), falling back to `adc_decoder` and `lzfse_decoder` |
 
@@ -212,40 +208,13 @@ where the release pays off) and copies other buffers first. BCJ2 holds the GIL, 
 it reads its four input streams by calling their `read()` methods. The module declares
 `gil_used = false`, so it does not turn the GIL back on in a free-threaded build.
 
-### 2.4 Under `NATIVE_DECODERS` (`kernels/child.py`)
-
-`NATIVE_DECODERS` promises that no native decoder runs in the caller's process, and
-the Rust kernels are native. So under it, a decoding kernel runs in archivey's generic
-decoder child, as zlib and lzma do ([`process-isolation.md`](process-isolation.md)
-§2.2). `child.open_kernels` returns a stand-in for the `archivey_speedups` module whose
-objects each live in a child, and the wrappers in `rust.py` use it as they use the real
-module. So the bytes, the errors and the panic handling are the same as in-process: a
-panic in the child comes back as `ChildPanic`, which `is_panic` counts as a panic.
-
-- **No child, no package.** When no child can start, or the child cannot import the
-  package, the call site gets the Python twin in the caller's process. A Python decoder
-  is not native, so the promise holds, and the read gives the same bytes as without the
-  package. The failure is remembered for the rest of the process, so a CAB with many
-  folders does not try a child per folder.
-- **BCJ2 decodes as its twin.** The child protocol carries one input stream, and BCJ2
-  reads four. Until the protocol carries four, the switch gives the twin under
-  `isolated`.
-- **CRC-16, CRC-32C and ZipCrypto stay in the caller's process** under every setting, as
-  checksums and AES decryption do. They take no part in decoding a compressed stream.
-- **LZO takes a child for each block.** LZO1X is a one-shot call, so each SquashFS or
-  `.lzo` block takes a child from the pool, decodes, and gives it back.
-- **LZO without a child** goes on down its own order: compress-utils (which raises
-  `ResourceUnavailableError` when it cannot be isolated either), then Python (design
-  D5).
-
-### 2.5 Which kernels are used (`kernels/_select.py`)
+### 2.4 Which kernels are used (`kernels/_select.py`)
 
 A kernel is used when all of these hold:
 
 - the call's `FormatPolicy` leaves `OptionalLibrary.ARCHIVEY_SPEEDUPS` on;
 - the package is installed and imports (`streams/codecs/deps.py` loads it once);
-- `archivey_speedups.KERNELS[name]` is at least `MIN_REVISIONS[name]`;
-- under `NATIVE_DECODERS`, for a decoding kernel, a child can run it (§2.4).
+- `archivey_speedups.KERNELS[name]` is at least `MIN_REVISIONS[name]`.
 
 `KERNELS` maps each kernel to a revision, raised whenever the kernel's observable
 behaviour changes: its output, an error's kind or message, or where it raises. archivey
@@ -255,17 +224,17 @@ newer one is a fixed kernel: it gives what the next archivey's twin gives, which
 the point of "or newer" over an exact pin. A change to a signature, an attribute name or
 an error class is not a new revision; it is a new `KERNELS` key (design D4).
 
-### 2.6 PPMd: no twin, pyppmd instead (`streams/codecs/ppmd_codec.py`)
+### 2.5 PPMd: no twin, pyppmd instead (`streams/codecs/ppmd_codec.py`)
 
 A PPMd decoder in Python would be slow and a second port to keep, and pyppmd is there
 already. So `kernels.ppmd` returns the kernel or `None`, and `PpmdCodec.open` decodes
-with pyppmd then, in its child process ([`process-isolation.md`](process-isolation.md)
-§2.4). Either package is enough to read PPMd (`PpmdCodec.available`), and
-`backends_used` names the one that decoded.
+with pyppmd then ([`process-isolation.md`](process-isolation.md) §2.4). Either package
+is enough to read PPMd (`PpmdCodec.available`), and `backends_used` names the one that
+decoded.
 
-The kernel runs in the caller's process under `KNOWN_CRASHES`, where pyppmd does not. It
-is `ppmd-rust`, a port of 7-Zip's decoder whose every model access is an indexed read or
-write, so damaged data can at worst panic, which is `CorruptionError` (§2.3).
+The kernel is `ppmd-rust`, a port of 7-Zip's decoder whose every model access is an
+indexed read or write, so damaged data can at worst panic, which is `CorruptionError`
+(§2.3).
 
 The two give the same bytes. On damaged data the kernel follows 7-Zip where pyppmd
 cannot:
@@ -276,15 +245,13 @@ cannot:
 | PPMd7 whose declared size cuts a few symbols | Reads clean when they need no more input | Input after the end, unless the range code is zero |
 | Damage inside PPMd8's end mark | Reads clean | `CorruptionError`: no end mark |
 
-A model the system refuses to allocate is `ResourceUnavailableError` with both. So is
-every PPMd member under `NATIVE_DECODERS` when no child can start, pyppmd installed or
-not: the error advises `KNOWN_CRASHES`, under which the kernel decodes in this process.
+A model the system refuses to allocate is `ResourceUnavailableError` with both.
 
 `packages/archivey-speedups/vendor/ppmd-rust` holds the crate with one patch, so that a
 tiny member declaring a large model does not write all of it (`ARCHIVEY.md` there).
 `tests/test_kernels.py` compares the kernel with pyppmd.
 
-### 2.7 Brotli: no twin, the `brotli` package instead (`archivey_compressors/brotli_codec.py`)
+### 2.6 Brotli: no twin, the `brotli` package instead (`archivey_compressors/brotli_codec.py`)
 
 Brotli's codec is a handler on the public interface, so it asks with
 `call.speedup("brotli")` and decodes with the `brotli` package when the answer is
@@ -299,7 +266,7 @@ a pipe are reported as trailing data, where the package's error cannot be told f
 damage ([`../formats/brotli.md`](../formats/brotli.md) §2.3).
 `tests/test_kernels.py` compares the two.
 
-### 2.8 Snappy: after the native packages (`archivey_compressors/snappy_framed.py`)
+### 2.7 Snappy: after the native packages (`archivey_compressors/snappy_framed.py`)
 
 A Snappy chunk has two jobs, its raw block and its CRC-32C, and each picks its own
 backend: a native package (compress-utils; google-crc32c or crc32c), else the
@@ -310,10 +277,7 @@ the processor's instruction where it has one, as google-crc32c does. That takes 
 `unsafe` call for each of x86-64 and ARM64, in `src/crc32c_cpu.rs`, outside the kernel
 modules, which forbid it.
 What the kernels are for is an install that lacks a package, where the Python CRC runs
-at 20 MB/s. Under `NATIVE_DECODERS` the kernels are faster, 288 against 185 MB/s; the
-kernel's CRC stays in the caller's process, while google-crc32c runs in the decoder
-child. The order is still the same under every isolation setting, so that one install
-uses the same decoders in all of them.
+at 20 MB/s.
 
 The twins are `decode_raw_python` and `crc32c_python`, in `snappy_framed.py`. A block
 the kernel refuses is decoded again in Python, which decides, as for a block a native
@@ -333,8 +297,7 @@ with the twin directly, messages included.
   bindings in `src/lib.rs`, the stubs, a twin under `kernels/python/` with the call
   sites' subset of the API, a switch function and protocol in `kernels/__init__.py`, a
   wrapper in `kernels/rust.py`, its `KERNELS` and `MIN_REVISIONS` entries, parity tests,
-  a benchmark row, and the twin's files in `speedups-publish.yml`'s path filter. If it
-  decodes a compressed stream, it also needs the decoder child to carry it (§2.4).
+  a benchmark row, and the twin's files in `speedups-publish.yml`'s path filter.
 - **The kernel modules forbid `unsafe` code** (`#![forbid(unsafe_code)]` in
   `src/kernels/mod.rs`). The PyO3 bindings are in `src/lib.rs`.
 
@@ -343,7 +306,6 @@ with the twin directly, messages included.
 | Symptom | Where it lives |
 | --- | --- |
 | `CorruptionError` whose cause is a `PanicException`. | **archivey.** A missed check in a kernel. The object refuses every later call. Fix it in Rust, and add the input to the parity tests. |
-| Under `NATIVE_DECODERS`, a 7z with BCJ2 decodes no faster with the package. | **archivey.** BCJ2 decodes as its twin there (§2.4). |
 
 ## 5. Decisions
 
@@ -363,15 +325,11 @@ with the twin directly, messages included.
   library or patch the switch (design D5).
 - **LZO tries compress-utils between the package and Python,** because ours is tested
   against the Python twin message for message (design question 11).
-- **Under `NATIVE_DECODERS`, no child means the twin,** not `ResourceUnavailableError`:
-  the twin keeps the promise and gives the same bytes (design D5).
+- **No kernel runs in a child process** (maintainer, 2026-12-30). Rejected: a stand-in
+  for each kernel in the decoder child under `ProcessIsolation.NATIVE_DECODERS`, which
+  0.9.0 removed: a second code path for decoders that cannot corrupt memory.
 
-## 6. Open questions
-
-- **BCJ2 in the decoder child.** It needs the child protocol to carry four input
-  streams. Until then, `NATIVE_DECODERS` gets the Python speed for BCJ2.
-
-## 7. Verify
+## 6. Verify
 
 With the package built into the environment:
 
@@ -388,10 +346,9 @@ skip. `speedups-publish.yml` runs the package's tests on every wheel it builds: 
 platforms for a pull request that touches the package, and Linux x86_64 only for one that
 touches just a twin or a decoder a twin wraps.
 
-## 8. References
+## 7. References
 
 - The archived openspec change `rust-codecs-package`: `design.md` (D1 to D8, the
   questions) and `tasks.md`.
 - `packages/archivey-speedups/README.md` and `CHANGELOG.md`.
-- [`process-isolation.md`](process-isolation.md) §2.2, the decoder child.
 - [`design-rules.md`](../design-rules.md#dr-5-same-input-same-outcome), DR-5.

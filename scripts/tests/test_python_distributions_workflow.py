@@ -94,9 +94,6 @@ def test_each_leg_runs_the_suite_on_the_chosen_interpreter() -> None:
         for module in _SPLIT_OUT:
             assert f"--ignore={module}" in main, (name, module)
         assert any("ci_run_native_modules.py" in run for run in runs), name
-        assert any(
-            "test_ppmd_raw_streams.py --allow-exit-after-green" in run for run in runs
-        ), name
         assert any("pytest tests/test_property_safety.py" in run for run in runs), name
     hosted = "\n".join(step.get("run", "") for step in jobs["hosted"]["steps"])
     assert 'test "$want" = "$got"' in hosted

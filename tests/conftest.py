@@ -604,7 +604,7 @@ def ppmd_through_pyppmd(monkeypatch: pytest.MonkeyPatch) -> None:
     where archivey-speedups, which is tried first, is installed."""
     from archivey.internal import kernels
 
-    monkeypatch.setattr(kernels, "ppmd", lambda excluded, *, isolated: None)
+    monkeypatch.setattr(kernels, "ppmd", lambda excluded: None)
     _hide_speedup_from_listings(monkeypatch, "ppmd")
 
 
@@ -614,14 +614,14 @@ def brotli_through_its_package(monkeypatch: pytest.MonkeyPatch) -> None:
     turned off) also where archivey-speedups, which is tried first, is installed."""
     from archivey.internal import kernels
 
-    find = kernels.decoding_kernels
+    find = kernels.kernels
 
     def without_brotli(
-        name: str, excluded: frozenset[OptionalLibrary], *, isolated: bool
+        name: str, excluded: frozenset[OptionalLibrary]
     ) -> object | None:
-        return None if name == "brotli" else find(name, excluded, isolated=isolated)
+        return None if name == "brotli" else find(name, excluded)
 
-    monkeypatch.setattr(kernels, "decoding_kernels", without_brotli)
+    monkeypatch.setattr(kernels, "kernels", without_brotli)
     _hide_speedup_from_listings(monkeypatch, "brotli")
 
 

@@ -150,15 +150,12 @@ _HEADER_CHECK_FIRST = 32
 _HEADER_CHECK_MAX = 40 << 10
 # The bound on the work of trials that fail (proof pass P1, DR-9): the bytes their
 # header checks read, the input they are fed, and a share for each decoder built
-# (``_DECODER_WORK`` in process, ``_ISOLATED_DECODER_WORK`` in a child process under
-# ``process_isolation``, whose round trips cost about 60 ms a decoder) stay within
-# ``_TRIAL_WORK_PER_BYTE`` times the bytes the finder examined or a structure step
-# passed over with a failed trial, plus ``_TRIAL_WORK_ALLOWANCE`` (a damaged real block
-# fed whole, before the finder walks its bytes). A trial that passes starts a segment:
-# its input is a real block, which no later search reads again, and its output counts
-# through ``draw``.
+# (``_DECODER_WORK``) stay within ``_TRIAL_WORK_PER_BYTE`` times the bytes the finder
+# examined or a structure step passed over with a failed trial, plus
+# ``_TRIAL_WORK_ALLOWANCE`` (a damaged real block fed whole, before the finder walks its
+# bytes). A trial that passes starts a segment: its input is a real block, which no
+# later search reads again, and its output counts through ``draw``.
 _DECODER_WORK = 4 << 10
-_ISOLATED_DECODER_WORK = 64 << 10
 _TRIAL_WORK_PER_BYTE = 4
 _TRIAL_WORK_ALLOWANCE = 1 << 20
 _TRIAL_WORK_CAUSE = (
@@ -624,7 +621,7 @@ def segment_stream(
 def decoder_work(config: StreamConfig) -> int:
     """What building one trial decoder counts toward the bound on failed trials'
     work."""
-    return _ISOLATED_DECODER_WORK if config.natives.isolated else _DECODER_WORK
+    return _DECODER_WORK
 
 
 class _Bzip2Segments:

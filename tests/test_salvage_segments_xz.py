@@ -31,7 +31,7 @@ from archivey import (
     FormatPolicy,
     open_archive,
 )
-from archivey.config import ProcessIsolation, SalvageLimits
+from archivey.config import SalvageLimits
 from archivey.exceptions import (
     ArchiveyError,
     CorruptionError,
@@ -590,12 +590,7 @@ def test_a_segment_at_a_stream_header_starts_there() -> None:
     assert segment.decoded_start == len(DATA)
 
 
-@pytest.mark.parametrize(
-    "isolation", [ProcessIsolation.NONE, ProcessIsolation.NATIVE_DECODERS]
-)
-def test_a_segment_counts_from_its_first_byte_and_seeks_inside_itself(
-    isolation: ProcessIsolation,
-) -> None:
+def test_a_segment_counts_from_its_first_byte_and_seeks_inside_itself() -> None:
     blob, starts = _xz()
     damaged = _no_index(_flipped(blob, starts[2][0] + 3000))
     state, _ = _state()
@@ -604,7 +599,7 @@ def test_a_segment_counts_from_its_first_byte_and_seeks_inside_itself(
     )
     assert segment is not None
     want = DATA[starts[3][1] :]
-    config = _config(process_isolation=isolation, restart_points=True)
+    config = _config(restart_points=True)
     with open_segment(XZ_SEGMENTS, io.BytesIO(damaged), segment, config) as seg:
         data, error = _read_to_error(seg)
         # The damaged index ends the segment's stream after its last block.

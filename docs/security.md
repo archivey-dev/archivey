@@ -30,24 +30,18 @@ to be malicious. It doesn't count on them to handle every input: when one fails,
 ## Where the guarantees stop
 
 - **A crash in native code can take your process with it.** Decoders written in C, such as the
-  standard library's zlib, bz2 and lzma, run inside your process. Archivey runs the decoders known
-  to crash in a child process: rapidgzip, pyppmd for every member compressed with PPMd, a method
-  some 7z and ZIP archives use, and libbzip3 for every `.bz3` file. A crash nobody has found yet in
-  another decoder would still abort yours, unless you [run every decoder in a child
-  process](#decoders-in-a-child-process).
+  standard library's zlib, bz2 and lzma, run inside your process. Archivey runs rapidgzip, which is
+  known to crash on some damaged data, in a child process, and libbzip3 (every `.bz3` file) too, as
+  a precaution. A crash nobody has found yet in another decoder would still abort your process,
+  unless you read the archive in [a process of its own](#decoders-in-a-child-process).
 
-    ??? note "Why every PPMd member?"
-        pyppmd, the PPMd decoder, had a known issue that could crash it on damaged or crafted data.
-        pyppmd 1.3.2 fixes it, and `archivey[recommended]` requires 1.3.3 where it installs it.
-        Until the fix has been tested against archivey's crash cases, archivey still decodes every
-        PPMd member in a child process, where a crash becomes a `CorruptionError` for that member.
-        Archivey reuses the processes, so each PPMd member costs about 1.4 to 2 ms more than
-        decoding in your process. A solid PPMd folder is decoded as one, so it pays that once, plus
-        about 0.1 to 0.35 ms for each 4 KiB member read from it.
-
-        With [archivey-speedups](install.md#faster-decoders-archivey-speedups) installed, archivey
-        decodes PPMd with its own Rust decoder instead, in your process and without that cost. Every
-        access to the decoder's memory is checked, so damaged data ends in an error, not a crash.
+    ??? note "What about pyppmd?"
+        pyppmd, which decodes PPMd, a method some 7z and ZIP archives use, could crash on damaged or
+        crafted data before version 1.3.3. Archivey checks the installed version and doesn't use an
+        older one: reading a PPMd member then raises `PackageNotInstalledError`, which says what to
+        upgrade. With [archivey-speedups](install.md#faster-decoders-archivey-speedups) installed,
+        archivey decodes PPMd with its own Rust decoder instead. Every access to that decoder's
+        memory is checked, so damaged data ends in an error, not a crash.
 
 - **Running out of memory raises `MemoryError`, not an `ArchiveyError`,** so it's never mistaken for
   a damaged archive. PPMd is the exception: an archive declares how much memory each PPMd member's
@@ -218,36 +212,16 @@ to be malicious. It doesn't count on them to handle every input: when one fails,
 `ArchiveyConfig(process_isolation=...)` says which decoders run in a child process, where a crash
 costs only the member being read:
 
-- **`ProcessIsolation.KNOWN_CRASHES`**, the default, isolates the decoders that have crashed on
-  some input: rapidgzip and pyppmd (not used when
-  [archivey-speedups](install.md#faster-decoders-archivey-speedups) decodes PPMd), and libbzip3
-  (`.bz3`), which fixed several memory-safety bugs in 2023. The decoders it leaves in your process
-  cost nothing extra; each PPMd member, or each solid PPMd folder, costs about 1.4 to 2 ms more, and
-  each 4 KiB member read from a solid PPMd folder about 0.1 to 0.35 ms, with the copying of larger
-  members on top ([why every PPMd member](#where-the-guarantees-stop)). Where no child process can
-  start, such as in a frozen application, a PPMd member raises `ResourceUnavailableError`, and
-  rapidgzip gives way to the standard library's decoder with one warning; a `.bz3` file raises
-  `ResourceUnavailableError` too.
-- **`ProcessIsolation.NATIVE_DECODERS`** is deprecated: choosing it emits a `DeprecationWarning`,
-  and archivey 0.9.0 removes it. `ArchiveyConfig.UNTRUSTED` still uses it in 0.8, without a warning,
-  and will use `KNOWN_CRASHES` from 0.9.0. If a crash in any decoder must not end your program, read
-  the archive in a process of your own. The setting also isolates zlib, bz2, lzma, zstd, lz4,
-  brotli, inflate64 (Deflate64), compress-utils (LZO and Snappy), and Snappy's google-crc32c and
-  crc32c, detection's trial decodes included. Without these packages, archivey decodes LZO and
-  Snappy in Python, in your process. Reads take longer. Measured on one Linux machine, a single
-  stream took about 1.05 to 1.5 times as long for bzip2, 1.1 to 1.6 times for xz, 1.4 to 2 times
-  for gzip and deflate, and 2 to 6 times for zstd, mostly copying data
-  between processes. Each member with a decoder of its own also costs about 0.6 to 1 ms (1.4 to
-  2 ms for PPMd), which is most of the cost for an archive of many small members; a solid 7z
-  folder is one decoder, plus about 0.1 to 0.3 ms for each 4 KiB member read from it, with the
-  copying of larger members on top. Each process
-  holds about 9 MB while it waits to be reused. Where no child process can start, reading raises
-  `ResourceUnavailableError`; nothing is decoded in your process instead.
-  [`scripts/investigations/bench_process_isolation.py`](https://github.com/archivey-dev/archivey/blob/main/scripts/investigations/bench_process_isolation.py)
-  in the repository measures these costs on your machine.
+- **`ProcessIsolation.KNOWN_CRASHES`**, the default, isolates rapidgzip, which has crashed on some
+  input, and libbzip3 (`.bz3`), which fixed several memory-safety bugs in 2023. Every other decoder
+  runs in your process and costs nothing extra. Where no child process can start, such as in a
+  frozen application, rapidgzip gives way to the standard library's decoder with one warning, and a
+  `.bz3` file raises `ResourceUnavailableError`.
 - **`ProcessIsolation.NONE`** decodes everything in your process. It's for trusted files, tests,
-  and places that can't start processes. A damaged or crafted PPMd member can crash your process
-  when pyppmd decodes it, and so can a crafted `.bz3` file; rapidgzip isn't used.
+  and places that can't start processes. A crafted `.bz3` file can crash your process, and rapidgzip
+  isn't used.
+
+If a crash in any decoder must not end your program, read the archive in a process of your own.
 
 A [plugin's](adding-a-format.md#a-native-decoder-library) native decoder follows this setting only
 if the plugin tells archivey about it. archivey can't see one that a plugin calls by itself, and
@@ -261,7 +235,7 @@ the time-limit recipe [above](#where-the-guarantees-stop).
 ??? note "Why are processes reused, and what if a member damages one?"
     Starting a process costs 12 to 18 ms, which on an archive of thousands of small members
     would be minutes, so a process that finished a member cleanly decodes the next one. One that
-    reported an error, or a PPMd member that didn't end cleanly, isn't reused. A crash in a reused process
+    reported an error isn't reused. A crash in a reused process
     isn't blamed on the member being read, since an earlier member may have caused it: that member
     is decoded again in a new process, and only a crash there counts. A process decodes at most 64
     members before it's replaced.
@@ -342,12 +316,6 @@ in the repository measures what each limit costs in time and memory on your mach
   `DETECTION_DECODER_LIMITED`, and the read refuses the same decoder.
 - **`decoder_limits.max_key_derivation_rounds`**, default 2^25, caps the password-hashing work per
   open archive. It costs 0.2-0.7 µs per round, 7-25 s at the default.
-- **`decoder_limits.max_ppmd_held_input`**, default 16 MiB, caps the largest PPMd member
-  that's held and handed to the decoder whole. A larger one is fed in pieces, which
-  `process_isolation` keeps in a child process. It costs up to twice the limit in memory
-  while a PPMd member decodes, 32 MiB at the default. With archivey-speedups installed nothing is
-  held, so the limit isn't used. It is a setting that [any release may
-  change](versioning.md#what-counts-as-the-public-api).
 - **`spool_limits.max_bytes`**, default 1 GiB, caps the temporary disk space for RAR archives, and
   separately the copy that `open_pipe(allow_temp_copy=True)` makes of an archive. `unrar` and `unar`
   need the archive as a file. Each `unrar` read of a member of an archive that is not solid copies
@@ -435,10 +403,8 @@ not how long it runs: without archivey-speedups, a 7z member's BCJ2 filter and
 ZipCrypto still decode in Python. With or without it, a time bound needs a worker you can stop.
 
 `ArchiveyConfig.UNTRUSTED` starts from that policy and adds the rest of the settings for
-uploads: `DiagnosticPolicy.STRICT`, every native decoder in a child process (until 0.9.0, see
-[above](#decoders-in-a-child-process)), lower listing,
-decoder and extraction limits, and rapidgzip off. The
-[upload recipes](recipes.md#list-hash-and-test-an-upload) start from it and say what each
+uploads: `DiagnosticPolicy.STRICT`, lower listing, decoder and extraction limits, and rapidgzip off.
+The [upload recipes](recipes.md#list-hash-and-test-an-upload) start from it and say what each
 setting does.
 
 If you know which formats you accept, a [`FormatPolicy`](opening.md#configuration) with an
@@ -493,11 +459,10 @@ unrar and WinRAR, py7zr, rarfile, Apache Commons Compress, the Rust `zip` crate,
 Each test builds the archive the advisory describes and checks that archivey refuses it, keeps it
 inside the destination, ends it with a typed error rather than a hang, or reads it as the format
 defines without allocating more than the archive's size pays for. The decompression libraries
-archivey calls have published bugs too: in brotli, zlib, CPython's decompressors and pyppmd. Those
-bugs are the libraries' to fix, so the tests for them check archivey's side: how much output one
-call may produce, that a decoder that failed is not called again, which decoders run in a child
-process, and that archivey's own CRC-32 combining ends for any length. Each test names the advisory
-it replays:
+archivey calls have published bugs too: in brotli, zlib and CPython's decompressors. Those bugs are
+the libraries' to fix, so the tests for them check archivey's side: how much output one call may
+produce, that a decoder that failed is not called again, and that archivey's own CRC-32 combining
+ends for any length. Each test names the advisory it replays:
 
 - [`tests/test_cve_regressions.py`](https://github.com/archivey-dev/archivey/blob/main/tests/test_cve_regressions.py)
 - [`tests/test_cve_regressions_7z_rar.py`](https://github.com/archivey-dev/archivey/blob/main/tests/test_cve_regressions_7z_rar.py)

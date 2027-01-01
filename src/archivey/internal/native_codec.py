@@ -36,7 +36,7 @@ from archivey.internal.streams.codecs.decoder_child import (
     decoder_child_unavailable_reason,
     isolation_error,
 )
-from archivey.internal.streams.codecs.decoder_worker import NATIVE_PREFIX, _load_native
+from archivey.internal.streams.codecs.decoder_worker import _load_native
 
 if TYPE_CHECKING:
     from archivey.formats import CodecCall
@@ -49,8 +49,6 @@ _FLAGS = frozenset({"eof", "needs_input"})
 def isolates(isolation: str, floor: str) -> bool:
     """Whether a native object with ``floor`` (``CodecHandler.native_isolation``)
     runs in a child under the setting named ``isolation``."""
-    if isolation == "NATIVE_DECODERS":
-        return True
     return isolation == "KNOWN_CRASHES" and floor == "known_crashes"
 
 
@@ -147,8 +145,6 @@ def build_native(
     if isolates(speedups.isolation, native.floor):
         built: Any = _child_native(
             native.child_path,
-            speedups.isolation,
-            native.floor,
             errors,
             args,
             kwargs,
@@ -306,7 +302,7 @@ def _find_without_importing(name: str) -> bool:
 
 class _NativePanic(CorruptionError):
     """A Rust panic in a package codec's native object, here or in a child (where
-    the worker reports it as ``KernelPanic``)."""
+    the worker reports it as ``NativePanic``)."""
 
     def __init__(self, message: str) -> None:
         super().__init__(f"native decoder panicked: {message}")
@@ -362,8 +358,6 @@ def _reraise_guarded(
 
 def _child_native(
     path: str,
-    setting: str,
-    floor: str,
     errors: frozenset[str],
     args: tuple[Any, ...],
     kwargs: dict[str, Any],
@@ -374,49 +368,36 @@ def _child_native(
     """The object in a decoder child. When no child can start: ``None`` for an
     ``optional`` speed-up, which then cannot run (the handler decodes in Python, as
     when ``call.speedup()`` gives ``None``), else ``ResourceUnavailableError``."""
-    codec = NATIVE_PREFIX + path
-    unless_none = floor == "known_crashes"
     reason = decoder_child_unavailable_reason(path)
     if reason is not None:
         if optional:
-            _no_child(codec, reason)
+            _no_child(path, reason)
             return None
-        raise isolation_error(reason, setting, isolated_unless_none=unless_none)
-    child_class = _FloorChild if unless_none else DecoderChild
+        raise isolation_error(reason)
     try:
-        child = child_class(
-            codec,
+        child = DecoderChild(
+            path,
             args,
             kwargs,
-            known={("*", "KernelPanic"): _NativePanic},
-            setting=setting,
+            known={("*", "NativePanic"): _NativePanic},
             native_errors=errors,
             stream=stream,
         )
     except DecoderChildStartError as exc:
         if optional:
-            _no_child(codec, exc)
+            _no_child(path, exc)
             return None
-        raise isolation_error(
-            str(exc), setting, isolated_unless_none=unless_none
-        ) from exc
+        raise isolation_error(str(exc)) from exc
     return ChildNative(child)
 
 
-def _no_child(codec: str, reason: object) -> None:
-    """Log why an optional speed-up falls back to Python, as core's kernels do."""
+def _no_child(path: str, reason: object) -> None:
+    """Log why an optional speed-up falls back to Python."""
     logs.streams.debug(
-        "%s cannot run in a decoder process (%s), so the handler decodes in Python",
-        codec,
+        "%r cannot run in a decoder process (%s), so the handler decodes in Python",
+        path,
         reason,
     )
-
-
-class _FloorChild(DecoderChild):
-    """A child for an object whose floor is ``known_crashes``: only
-    ``ProcessIsolation.NONE`` runs it in this process, which the advice names."""
-
-    isolated_unless_none = True
 
 
 class ChildNative:
@@ -491,10 +472,6 @@ class ChildNative:
             return out if result is None else result
 
         return method
-
-    def spoil(self) -> None:
-        """End the child at :meth:`close` instead of reusing it."""
-        self._child.spoil()
 
     def close(self) -> None:
         """Run the object's own ``close``, if it has one and has not panicked, then

@@ -36,7 +36,6 @@ from typing import BinaryIO
 import pytest
 
 from archivey import ArchiveFormat, ArchiveyConfig, open_stream
-from archivey.config import ProcessIsolation
 from archivey.diagnostics import DiagnosticCode
 from archivey.exceptions import ArchiveyError
 from archivey.types import ContainerFormat
@@ -296,29 +295,6 @@ def test_a_compressed_file_reads_the_same_from_short_feeds(
     for name, data in _cases(compressed, second).items():
         try:
             _assert_same_from_every_piece_size(data, fmt, read_size)
-        except AssertionError as exc:
-            raise AssertionError(f"{key} {name}: {exc}") from None
-
-
-@pytest.mark.parametrize(("key", "compress", "fmt", "joins"), _params(tar=False))
-def test_a_decoder_in_a_child_process_reads_the_same_from_short_feeds(
-    key: str,
-    compress: Callable[[bytes], bytes],
-    fmt: ArchiveFormat,
-    joins: bool,
-) -> None:
-    """Each feed is a message to the child; a short one is not the end there either.
-
-    One-byte feeds would make a round trip per byte, so this reads 7-byte pieces.
-    """
-    config = ArchiveyConfig(process_isolation=ProcessIsolation.NATIVE_DECODERS)
-    compressed = compress(_PAYLOAD)
-    second = compress(_PAYLOAD[:3000]) if joins else None
-    for name, data in _cases(compressed, second).items():
-        try:
-            _assert_same_from_every_piece_size(
-                data, fmt, None, config=config, pieces=[7, 4096]
-            )
         except AssertionError as exc:
             raise AssertionError(f"{key} {name}: {exc}") from None
 

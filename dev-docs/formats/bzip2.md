@@ -323,8 +323,7 @@ bzip2-specific only; the shared items are [`single-file.md`](single-file.md) §4
   Detection's probe holds no block (§2.1).
 - **Many tiny blocks cost calls, not bytes.** The block decoder makes at least two `bz2`
   calls a block (the feed up to the marker, which returns the block, and one empty drain
-  call), so a stream of one-byte blocks costs about 4 s a MB under
-  `ProcessIsolation.NATIVE_DECODERS`, where each call is a round trip to the child. It
+  call), so a stream of 30 000 one-byte blocks (671 KB) takes 0.15 s. It
   is linear and no limit bounds it (threat-model "No CPU or wall-clock bound"). Dropping
   the empty drain call when a call returns less than asked and `needs_input` is true was
   rejected: `bz2` can say both with output still held. Fed level-1 streams in steps of 1

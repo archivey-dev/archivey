@@ -547,8 +547,6 @@ NOT_RELEASE_GATES = {
     "pr-dashboard.yml": "rewrites the PR dashboard issue; it tests nothing",
     "dmg-macos.yml": "it checks the DMG test writer and reader against Apple's tools; "
     "a new check, so it starts outside the gates until its runs have been green",
-    "ppmd-native-stress.yml": "it finds pyppmd's known native crashes, which archivey "
-    "contains in a child process; a red run must not hold a release",
     "review-tally.yml": "counts review findings into a job summary; it tests nothing",
 }
 

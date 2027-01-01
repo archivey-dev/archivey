@@ -6,26 +6,15 @@ archivey-speedups, archivey's optional Rust package, has fast versions of some d
 A plugin asks for one by name with :meth:`archivey.formats.ReaderContext.speedup` or
 :meth:`archivey.formats.CodecCall.speedup`. The call returns the speedup when it can
 run: the package is installed, recent enough, and allowed by the caller's library
-policy, and, for a decoder under ``ProcessIsolation.NATIVE_DECODERS``, a decoder child
-can run it. ``"crc16_arc"`` and ``"crc32c"`` are checksums, and checksums run in this
-process under every isolation setting. Otherwise it returns ``None``, and the plugin
-uses a Python decoder of its own with the same interface::
+policy. Otherwise it returns ``None``, and the plugin uses a Python decoder of its own
+with the same interface::
 
     make = context.speedup("lzw") or my_lzw.Decompressor
 
-Under ``NATIVE_DECODERS``, the first ``speedup()`` call in a process may start a
-decoder child, to learn what the package can run. Making a decoder then takes a decoder
-child of its own. A block decoder takes one at its first block, and another when it
-needs one: after a refused block, in a second thread at the same time, or after
-``fork``. Each of these calls raises ``ResourceUnavailableError`` if no child can start.
-
 A speedup gives the same bytes and raises the same errors as a correct Python decoder
 of the same interface: the choice changes speed only. A speedup's own fault (a Rust
-panic) raises ``CorruptionError``. archivey gives back the decoder child of every
-object it handed out when the reader closes (for ``ReaderContext.speedup``) or when
-the member stream closes (for ``CodecCall.speedup``). A reader that makes an LZW or
-LZX decompressor per member closes each one when the member is done, so it does not
-hold a decoder child per member until it closes.
+panic) raises ``CorruptionError``. A speedup runs in this process under every
+``process_isolation`` setting.
 """
 
 from __future__ import annotations
@@ -142,10 +131,8 @@ class BrotliDecompressor(Protocol):
     ) -> bytes: ...
 
     def close(self) -> None:
-        """Give back the decoder child this object runs in, if any; in this process it
-        does nothing. Close it when the member it decodes is done: archivey closes what
-        is still open when the reader or the stream closes. Closing twice is
-        harmless; a closed object in a decoder child raises ``ArchiveyUsageError``."""
+        """Say that the member is done. Closing twice is harmless, and a closed object
+        is not used again."""
         ...
 
     @property
@@ -185,11 +172,8 @@ class LzhDecompressor(Protocol):
     def flush(self, max_length: int = -1) -> bytes: ...
 
     def close(self) -> None:
-        """Give back the decoder child this object runs in, if any; in this process it
-        does nothing. Close it when the member it decodes is done: archivey closes what
-        is still open when the reader or the stream closes. Closing twice is
-        harmless. In a decoder child, ``decompress`` and ``flush`` on a closed object
-        raise ``ArchiveyUsageError``; its properties keep their values from before."""
+        """Say that the member is done. Closing twice is harmless, and a closed object
+        is not used again."""
         ...
 
     @property
@@ -229,11 +213,8 @@ class LzwDecompressor(Protocol):
     def flush(self, max_length: int = -1) -> bytes: ...
 
     def close(self) -> None:
-        """Give back the decoder child this object runs in, if any; in this process it
-        does nothing. Close it when the member it decodes is done: archivey closes what
-        is still open when the reader or the stream closes. Closing twice is
-        harmless. In a decoder child, ``decompress`` and ``flush`` on a closed object
-        raise ``ArchiveyUsageError``; its properties keep their values from before."""
+        """Say that the member is done. Closing twice is harmless, and a closed object
+        is not used again."""
         ...
 
     @property
@@ -306,11 +287,8 @@ class LzxDecompressor(Protocol):
     def flush(self, max_length: int = -1) -> bytes: ...
 
     def close(self) -> None:
-        """Give back the decoder child this object runs in, if any; in this process it
-        does nothing. Close it when the member it decodes is done: archivey closes what
-        is still open when the reader or the stream closes. Closing twice is
-        harmless. In a decoder child, ``decompress`` and ``flush`` on a closed object
-        raise ``ArchiveyUsageError``; its properties keep their values from before."""
+        """Say that the member is done. Closing twice is harmless, and a closed object
+        is not used again."""
         ...
 
     @property
@@ -354,10 +332,8 @@ class ZipLegacyDecompressor(Protocol):
     def end_input(self) -> None: ...
 
     def close(self) -> None:
-        """Give back the decoder child this object runs in, if any; in this process it
-        does nothing. Close it when the member it decodes is done: archivey closes what
-        is still open when the reader or the stream closes. Closing twice is
-        harmless; a closed object in a decoder child raises ``ArchiveyUsageError``."""
+        """Say that the member is done. Closing twice is harmless, and a closed object
+        is not used again."""
         ...
 
     @property

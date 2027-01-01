@@ -18,7 +18,7 @@ from pathlib import Path
 import pytest
 
 from archivey import open_archive
-from archivey.config import AcceleratorMode, ArchiveyConfig, DecoderLimits
+from archivey.config import AcceleratorMode, ArchiveyConfig
 from archivey.exceptions import (
     CorruptionError,
     EncryptionError,
@@ -660,27 +660,6 @@ def test_zip_input_after_the_stream_is_corrupt_under_the_accelerator(
                 ar.read(member)
 
 
-@requires_binary("7z")
-@requires("pyppmd")
-@pytest.mark.parametrize("tail", _TAILS)
-def test_zip_ppmd_input_after_the_end_mark_is_corrupt_in_a_child_process(
-    tmp_path: Path, tail: bytes
-) -> None:
-    # A member past max_ppmd_held_input decodes in a child process, which
-    # reports the decoder's unused input the same way.
-    archive = _7z_zip(tmp_path, "PPMd", _PAYLOAD)
-    config = ArchiveyConfig(decoder_limits=DecoderLimits(max_ppmd_held_input=16))
-    for suffix, raises in ((b"", False), (tail, True)):
-        data = _with_tail(archive, 98, suffix)
-        with open_archive(io.BytesIO(data), config=config) as ar:
-            (member,) = ar.members()
-            if not raises:
-                assert ar.read(member) == _PAYLOAD
-                continue
-            with pytest.raises(CorruptionError, match="left after its end"):
-                ar.read(member)
-
-
 def _raw_deflate(data: bytes) -> bytes:
     body = zlib.compressobj(9, zlib.DEFLATED, -15)
     return body.compress(data) + body.flush()
@@ -743,11 +722,8 @@ def test_zip_winzip_aes_member_with_input_after_its_stream_is_corrupt(
 
 
 @requires("pyppmd")
-@pytest.mark.parametrize("in_child", [False, True], ids=["in-process", "child"])
 @pytest.mark.parametrize("chunk", [None, 7], ids=["whole", "chunked"])
-def test_zip_ppmd_member_without_an_end_mark_is_corrupt(
-    in_child: bool, chunk: int | None
-) -> None:
+def test_zip_ppmd_member_without_an_end_mark_is_corrupt(chunk: int | None) -> None:
     # A ZIP PPMd8 member carries an end mark; without one its input cannot be told
     # from a declared size cut short of the stream, and 7-Zip 23.01 fails it ("Data
     # Error"). Read in 7-byte chunks, this payload's end-mark probe leaves pyppmd
@@ -757,10 +733,7 @@ def test_zip_ppmd_member_without_an_end_mark_is_corrupt(
     enc = pyppmd.Ppmd8Encoder(6, 16 << 20, 0)
     body = _zip_ppmd_header(0) + enc.encode(_PAYLOAD) + enc.flush(False)
     data = _build_minimal_zip(b"p.bin", body, _PAYLOAD, 98)
-    limits = DecoderLimits(max_ppmd_held_input=16 if in_child else 1 << 20)
-    with open_archive(
-        io.BytesIO(data), config=ArchiveyConfig(decoder_limits=limits)
-    ) as ar:
+    with open_archive(io.BytesIO(data)) as ar:
         (member,) = ar.members()
         with pytest.raises(CorruptionError, match="no end mark"):
             if chunk is None:

@@ -62,7 +62,7 @@ from archivey.internal.backends.sevenzip.salvage import RefusedHeaders
 from archivey.internal.config import check_decoder_memory
 from archivey.internal.resource_usage import ResourceUsageRecorder
 from archivey.internal.salvage import HeaderSearch
-from archivey.internal.streams.codecs.isolated import IN_PROCESS, Natives
+from archivey.internal.streams.codecs.isolated import IN_PROCESS
 from archivey.internal.streams.decompressor_stream import release_decoder
 
 ReadAt = Callable[[int, int], bytes]
@@ -148,8 +148,6 @@ class DecoderCap:
 
     limits: DecoderLimits = field(default_factory=DecoderLimits)
     usage: ResourceUsageRecorder | None = None
-    natives: Natives = IN_PROCESS
-    """Where the trial decodes run (``ArchiveyConfig.process_isolation``)."""
 
     def dictionary(self, output: int) -> int:
         """The dictionary for a trial decode of at most ``output`` bytes."""
@@ -709,7 +707,7 @@ def _lzma2_decoder(size: int, cap: DecoderCap) -> Decompressor:
     it with :func:`release_decoder` when done: on PyPy a dropped decoder keeps its
     native buffers, or its child process, until a major collection, and a search builds
     one per candidate."""
-    return cap.natives.lzma_decompressor(
+    return IN_PROCESS.lzma_decompressor(
         lzma.FORMAT_RAW,
         filters=[{"id": lzma.FILTER_LZMA2, "dict_size": cap.dictionary(size)}],
     )
@@ -718,7 +716,7 @@ def _lzma2_decoder(size: int, cap: DecoderCap) -> Decompressor:
 def _lzma1_decoder(size: int, cap: DecoderCap) -> Decompressor:
     """A raw LZMA1 decoder with 7-Zip's properties; the caller ends it, as for
     :func:`_lzma2_decoder`."""
-    return cap.natives.lzma_decompressor(
+    return IN_PROCESS.lzma_decompressor(
         lzma.FORMAT_RAW,
         filters=[
             {

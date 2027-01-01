@@ -3,10 +3,10 @@
 archivey decodes with CPython's ``zlib``, ``bz2`` and ``lzma`` and, when installed,
 with brotli, zstd, lz4, inflate64, pyppmd and rapidgzip. A memory-safety bug in one of
 those libraries is not archivey's to fix, but archivey decides how it calls them: how
-much output one call may produce, whether a decoder that failed is called again, and
-which decoders run in a child process. Each test names the advisory whose condition it
-checks, so a failure points at the published write-up. The inputs are generated here
-and hold no attack data: they check archivey's side of the contract, not the library.
+much output one call may produce and whether a decoder that failed is called again. Each
+test names the advisory whose condition it checks, so a failure points at the published
+write-up. The inputs are generated here and hold no attack data: they check archivey's
+side of the contract, not the library.
 """
 
 from __future__ import annotations
@@ -23,15 +23,8 @@ from typing import Any
 import pytest
 
 from archivey import ArchiveFormat, open_archive
-from archivey.config import ArchiveyConfig, ProcessIsolation
-from archivey.internal.config import DEFAULT_STREAM_CONFIG
+from archivey.config import ArchiveyConfig
 from archivey.internal.hashing import crc32_combine
-from archivey.internal.streams.codecs import (
-    Codec,
-    CodecParams,
-    open_codec_stream,
-    ppmd_decoder,
-)
 from archivey.internal.streams.codecs.isolated import Natives
 from tests import moved_formats
 from tests.conftest import requires, requires_zstd, zstd_backend
@@ -250,46 +243,6 @@ def test_cve_2026_6100_no_decoder_reuse_after_memory_error(
             with r.open(member) as stream:
                 assert stream.read() == _PAYLOAD
     assert not _FailsOnce.armed
-
-
-# --- pyppmd: the decoder runs in a child process --------------------------------------
-#
-# pyppmd has a known issue on some corrupt input (see test_ppmd_crash_isolation.py).
-# archivey's answer is ProcessIsolation.KNOWN_CRASHES,
-# the default, which decodes every PPMd member in a child process: a crash or a wild
-# read there costs that member, not the caller. This test decodes under the stream
-# configuration built from the default ArchiveyConfig, so it fails if either the
-# default or the step that carries it to the codecs changes.
-
-
-@requires("pyppmd")
-@pytest.mark.usefixtures("ppmd_through_pyppmd")
-def test_ppmd_decodes_in_a_child_by_default(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    from tests.test_ppmd_raw_streams import _MEM, _ORDER, _encode_ppmd7
-
-    assert ArchiveyConfig().process_isolation is ProcessIsolation.KNOWN_CRASHES
-    started: list[object] = []
-    open_child = ppmd_decoder.open_ppmd_child
-
-    def spy(**kwargs: Any) -> Any:
-        started.append(kwargs)
-        return open_child(**kwargs)
-
-    monkeypatch.setattr(ppmd_decoder, "open_ppmd_child", spy)
-    plain = b"archivey " * 1000
-    packed = _encode_ppmd7(plain)
-    params = CodecParams(
-        properties=struct.pack("<BL", _ORDER, _MEM),
-        unpack_size=len(plain),
-        pack_size=len(packed),
-    )
-    with open_codec_stream(
-        Codec.PPMD, io.BytesIO(packed), params=params, config=DEFAULT_STREAM_CONFIG
-    ) as stream:
-        assert stream.read() == plain
-    assert started, "the default configuration decoded PPMd in this process"
 
 
 # --- CRC combining ends for any length ------------------------------------------------

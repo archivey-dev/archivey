@@ -139,8 +139,8 @@ class _MemberSlice(ReadOnlyIOStream):
     @property
     def _stream(self) -> BinaryIO:
         """The decoded block this member is a range of (shared with its other
-        members), under the name a slice gives its source: what a check on this
-        member's bytes reports back to (``retire_decoder_children``)."""
+        members), under the name a slice gives its source: how a check over the whole
+        7z folder is found from a member's stream (``_folder_checks_under``)."""
         return self._reader._block
 
     @override

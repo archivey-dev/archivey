@@ -19,7 +19,6 @@ from collections.abc import Callable, Collection
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, BinaryIO
 
-from archivey.config import ProcessIsolation
 from archivey.exceptions import ArchiveyError
 from archivey.internal.config import (
     DEFAULT_STREAM_CONFIG,
@@ -492,8 +491,6 @@ def _decoder_config(
         size = source_byte_size(source)
         if size is not None:
             changes["compressed_input_size"] = size
-    if config.process_isolation is ProcessIsolation.NATIVE_DECODERS:
-        changes["child_stream"] = object()
     if changes:
         config = copy_with(config, **changes)
     # Fill before resolve_codec so the translator and rewind_warning agree with open.

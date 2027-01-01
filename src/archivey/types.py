@@ -379,7 +379,7 @@ class OptionalLibrary(OpenName):
     installed."""
     ARCHIVEY_SPEEDUPS: ClassVar[OptionalLibrary] = core_name("archivey_speedups")
     """``archivey-speedups``: archivey's own Rust decoders, faster and safer than the
-    ones it runs otherwise: PPMd in 7z and ZIP (else pyppmd, in a child process), Brotli
+    ones it runs otherwise: PPMd in 7z and ZIP (else pyppmd), Brotli
     (else brotli), and, in place of Python decoders, CAB's LZX, Unix ``compress``
     (``.Z``), LZO, 7z's BCJ2, ARM64 and RISC-V filters, traditional ZIP encryption, the
     CRC-16 of LHA archives, and the LZFSE and LZVN of DMG images. The results are

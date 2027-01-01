@@ -190,7 +190,6 @@ from archivey.internal.streams.archive_stream import (
     MemberStreamParts,
 )
 from archivey.internal.streams.callers_source import from_source_callback
-from archivey.internal.streams.codecs.isolated import natives_for_trials
 from archivey.internal.streams.codecs.lzma2_restarts import (
     MIN_RESTART_DISTANCE,
     Lzma2Restarts,
@@ -203,7 +202,6 @@ from archivey.internal.streams.decode_ahead import (
     AheadUnit,
     DecodeAhead,
 )
-from archivey.internal.streams.decompressor_stream import retire_decoder_children
 from archivey.internal.streams.kept_errors import without_frames
 from archivey.internal.streams.resume import ask_seek_resume_offset
 from archivey.internal.streams.streamtools import (
@@ -1127,10 +1125,6 @@ class _HeadThenRestStream(ReadOnlyIOStream):
         self._head = self._head[n:]
         return data
 
-    def decoder_layers_below(self) -> tuple[BinaryIO]:
-        """``rest``, for ``retire_decoder_children``."""
-        return (self._rest,)
-
     @override
     def close(self) -> None:
         if self.closed:
@@ -1690,23 +1684,19 @@ class SevenZipReader(BaseArchiveReader):
         max_header = MAX_NEXT_HEADER_SIZE
         if max_metadata is not None:
             max_header = min(max_header, max_metadata)
-        natives = natives_for_trials(self._config.process_isolation)
-        cap = DecoderCap(self._config.decoder_limits, self._usage, natives)
+        cap = DecoderCap(self._config.decoder_limits, self._usage)
         max_members = self._config.listing_limits.max_members
-        try:
-            walk = walk_packed_area(
-                read_at,
-                end,
-                search=search,
-                claim=claim,
-                cap=cap,
-                max_members=max_members,
-                refused=refused,
-                max_header=max_header,
-                lost_start=self._signature_error is not None and header_start is None,
-            )
-        finally:
-            natives.end_trials()
+        walk = walk_packed_area(
+            read_at,
+            end,
+            search=search,
+            claim=claim,
+            cap=cap,
+            max_members=max_members,
+            refused=refused,
+            max_header=max_header,
+            lost_start=self._signature_error is not None and header_start is None,
+        )
         outcome.limit_reached = state.limit_reached
         if walk.work_cut is not None:
             outcome.work_cut = (origin + walk.work_cut[0], origin + walk.work_cut[1])
@@ -3340,12 +3330,7 @@ class SevenZipReader(BaseArchiveReader):
             # runner keeps that one ``REJECTED``.
             if input_ran_out():
                 return PasswordConfirmVerdict.INCONCLUSIVE
-            # A child that decoded with a rejected key is not reused.
-            retire_decoder_children(stream)
             raise wrong_password_error("Wrong password or corrupt 7z folder") from exc
-        else:
-            if verdict is PasswordConfirmVerdict.REJECTED:
-                retire_decoder_children(stream)
         finally:
             stream.close()
         if verdict is PasswordConfirmVerdict.REJECTED:
@@ -3574,11 +3559,7 @@ class SevenZipReader(BaseArchiveReader):
 
     @override
     def _small_members_supported(self) -> bool:
-        return (
-            self._salvaged is None
-            and self._source is not None
-            and not self._stream_config.natives.isolated
-        )
+        return self._salvaged is None and self._source is not None
 
     def _is_one_step_folder(self, folder_index: int) -> bool:
         """Whether the folder may be decoded by :meth:`_small_member_data`: one file with

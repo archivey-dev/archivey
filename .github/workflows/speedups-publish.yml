@@ -92,7 +92,7 @@ on:
       - tests/test_sevenzip_arm64.py
       - tests/test_sevenzip_bcj2.py
       - tests/test_sevenzip_riscv.py
-      - tests/test_ppmd_crash_isolation.py
+      - tests/test_ppmd_hostile_input.py
       - tests/test_ppmd_raw_streams.py
       - tests/test_zip_native_codecs.py
       - packages/archivey-compressors/tests/test_brotli_chain_decode.py
@@ -372,7 +372,7 @@ jobs:
           packages/archivey-legacy-formats/tests tests/test_sevenzip_arm64.py tests/test_sevenzip_bcj2.py
           tests/test_sevenzip_riscv.py packages/archivey-dmg/tests/test_lzfse_decoder.py
           packages/archivey-compressors/tests/test_lzo.py packages/archivey-compressors/tests/test_lzop.py
-          tests/test_ppmd_crash_isolation.py tests/test_ppmd_raw_streams.py
+          tests/test_ppmd_hostile_input.py tests/test_ppmd_raw_streams.py
           tests/test_zip_native_codecs.py
           packages/archivey-compressors/tests/test_brotli_chain_decode.py packages/archivey-compressors/tests/test_brotli_framing_gate.py
           tests/test_stream_trailing_data.py packages/archivey-compressors/tests/test_snappy_framed.py

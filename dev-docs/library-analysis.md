@@ -386,7 +386,7 @@ first because it is tested against that decoder message for message
 
 The raw blocks of `.sz` files. Their CRC-32C is `google-crc32c` or `crc32c`, else the
 kernel, else Python. The native packages come first here because they are faster than
-the kernels ([`topics/codec-kernels.md`](topics/codec-kernels.md) §2.8).
+the kernels ([`topics/codec-kernels.md`](topics/codec-kernels.md) §2.7).
 
 ### Deflate64 — `inflate64`
 
@@ -397,7 +397,7 @@ Python implementation (same author as `pyppmd`/`py7zr`); no real alternative. `[
 
 archivey-speedups' kernel wraps `ppmd-rust` 1.6.0 (CC0-1.0 or MIT-0, a port of 7-Zip's
 decoder, also used by the `zip` and `sevenz-rust2` crates). It is used when the package
-is installed ([`topics/codec-kernels.md`](topics/codec-kernels.md) §2.6).
+is installed ([`topics/codec-kernels.md`](topics/codec-kernels.md) §2.5).
 
 PPMd variant H (7z) via `pyppmd`. The only maintained Python PPMd binding. `[recommended]` extra,
 where archivey-speedups has no wheel. (Concrete construction lands with the native 7z reader in

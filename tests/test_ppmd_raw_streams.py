@@ -1,12 +1,10 @@
 """Raw PPMd stream coverage — no 7z/ZIP container.
 
 These tests exercise ``pyppmd`` and archivey's PPMd codec/stream adapters directly so
-Windows/Linux native aborts can be chased on the *minimal* surface (see
-``dev-docs/known-issues.md`` and ``scripts/investigations/ppmd_native_stress.py``).
+a fault in the library can be chased on the *minimal* surface (see
+``dev-docs/known-issues.md``).
 
 Notes:
-- In-process PPMd7 create/destroy loops are skipped on Windows (have aborted CI);
-  that axis lives in the stress job.
 - PPMd7 streams require ``unpack_size`` (7z always passes the folder size): the format
   has no end mark, and the exact remaining size (py7zr-style) is the safe contract.
   Unsized PPMd8 is allowed (end-marked) and never passes ``-1`` (bounded
@@ -327,7 +325,7 @@ def test_archivey_ppmd8_via_open_codec_stream() -> None:
 
 
 def test_archivey_ppmd8_repeated_construct_destroy() -> None:
-    """PPMd8 create/destroy cycles (end-marked; safer than PPMd7 on Windows)."""
+    """PPMd8 create/destroy cycles."""
     for _ in range(25):
         packed = _encode_ppmd8(_CONTENT)
         with open_codec_stream(
@@ -338,15 +336,9 @@ def test_archivey_ppmd8_repeated_construct_destroy() -> None:
             assert stream.read() == _CONTENT
 
 
-@pytest.mark.skipif(
-    sys.platform == "win32",
-    reason=(
-        "In-process PPMd7 create/destroy has aborted Windows CI with "
-        "STATUS_HEAP_CORRUPTION / access violation; covered by PPMd native stress"
-    ),
-)
 def test_archivey_ppmd7_repeated_construct_destroy() -> None:
-    """Create/destroy many PPMd7 streams in one process (Linux/macOS only)."""
+    """Create/destroy many PPMd7 streams in one process: pyppmd before 1.3.2 could
+    corrupt the heap here on Windows."""
     for _ in range(25):
         packed = _encode_ppmd7(_CONTENT)
         with PpmdDecompressorStream(
@@ -388,7 +380,6 @@ def _ppmd7_with_fake(fake: _FakeDecomp, *, produced: int) -> PpmdDecoder:
         order=_ORDER, mem_size=_MEM, variant=7, unpack_size=100, pack_size=50
     )
     dec._decomp = fake  # type: ignore[assignment]  # test double for the native decoder
-    dec._held = None  # fed straight through, as a member past the hold limit would be
     dec._produced = produced
     return dec
 
@@ -482,28 +473,23 @@ def test_decompressor_stream_seek_recreate_closes_old_decoder() -> None:
 # must fail cleanly (archivey exception or bounded output) and never abort the
 # process.
 #
-# Unfinished-decoder teardown can abort at pytest GC / interpreter exit
-# ("exit-after-green"). These cases therefore run in a **fresh subprocess** so a
-# child abort cannot take down the parent session.
+# These cases run in a **fresh subprocess**, so that a regression fails one test
+# instead of ending the session, and so that an abort as the interpreter ends (as
+# pyppmd before 1.3.3 could, over a decoder left unfinished) is caught.
 # ---------------------------------------------------------------------------
 
 
 def _run_ppmd_child(script: str, *, timeout: float = 60.0) -> None:
     """Run ``script`` in a fresh interpreter; require a successful test body.
 
-    The child must print a line ``ok`` when the archivey assertion holds. Exit 0
-    is required when possible. A **teardown** native abort *after* ``ok`` is the
-    residual upstream issue — subprocess isolation keeps that out of the parent
-    session, but cannot force a clean child exit. Those are
-    accepted here so required CI is not flaky-red on a documented residual.
-    Mid-script crashes (no ``ok``, or non-zero before success) still fail the
-    test.
+    The child must print a line ``ok`` when the archivey assertion holds, and exit
+    with 0: archivey decodes PPMd in the caller's process, so an abort as the
+    interpreter ends would be the caller's too.
 
     The script decodes PPMd with pyppmd, whether or not archivey-speedups is installed.
     """
     script = (
-        "from archivey.internal import kernels\n"
-        "kernels.ppmd = lambda excluded, *, isolated: None\n"
+        "from archivey.internal import kernels\nkernels.ppmd = lambda excluded: None\n"
     ) + script
     env = dict(os.environ)
     env.setdefault("PYTHONFAULTHANDLER", "1")
@@ -523,16 +509,7 @@ def _run_ppmd_child(script: str, *, timeout: float = 60.0) -> None:
     )
     stdout = proc.stdout or ""
     body_ok = any(line.strip() == "ok" for line in stdout.splitlines())
-    if proc.returncode == 0:
-        assert body_ok, (
-            f"child exited 0 but did not print ok\nstdout:\n{stdout}\n"
-            f"stderr:\n{proc.stderr}"
-        )
-        return
-    # Non-zero after a green body: residual teardown abort in the child.
-    if body_ok:
-        return
-    raise AssertionError(
+    assert proc.returncode == 0 and body_ok, (
         f"child rc={proc.returncode}\nstdout:\n{stdout}\nstderr:\n{proc.stderr}"
     )
 
@@ -742,7 +719,7 @@ def test_ppmd_decoder_never_passes_unbounded_max_length(
         unpack_size=len(_CONTENT) if sized else None,
         pack_size=len(packed) if sized else None,
     )
-    dec._open_native(in_child=False)
+    dec._open_native()
     spy = _MaxLengthSpy(dec._decomp)
     dec._decomp = spy
     out = dec.feed(packed).data
@@ -852,14 +829,13 @@ def test_archivey_ppmd7_overstated_unpack_size_raises_truncated_error(
     feeds a member of several stream chunks to pyppmd one chunk at a time.
     """
     if feed == "whole":
-        payload, mem, max_input = "_K6_PAYLOAD", "_MEM", "None"
+        payload, mem = "_K6_PAYLOAD", "_MEM"
     else:
-        payload, mem, max_input = "_PIECES_PAYLOAD", "_PIECES_MEM", "0"
+        payload, mem = "_PIECES_PAYLOAD", "_PIECES_MEM"
     _run_ppmd_child(
         textwrap.dedent(
             f"""\
             import io
-            from archivey.config import ProcessIsolation
             from archivey.exceptions import TruncatedError
             from archivey.internal.streams.codecs.ppmd_decoder import PpmdDecompressorStream
             from tests.test_ppmd_raw_streams import (
@@ -876,10 +852,8 @@ def test_archivey_ppmd7_overstated_unpack_size_raises_truncated_error(
                 variant=7,
                 unpack_size=len(payload) + {overstate},
                 pack_size=len(packed),
-                max_held_input={max_input},
-                isolation=ProcessIsolation.NONE,
             )
-            stream._decoder._open_native(in_child=False)
+            stream._decoder._open_native()
             spy = _DecodeCallSpy(stream._decoder._decomp)
             stream._decoder._decomp = spy
             reads = {reads!r}
@@ -915,7 +889,6 @@ def test_archivey_ppmd7_overstated_unpack_size_raises_truncated_error(
 
 _PIECES_SCRIPT = """\
 import io
-from archivey.config import ProcessIsolation
 from archivey.internal.streams.codecs.ppmd_decoder import PpmdDecompressorStream
 from tests.test_ppmd_raw_streams import (
     _ORDER, _PIECES_MEM, _PIECES_PAYLOAD, _encode_ppmd7,
@@ -929,9 +902,7 @@ with PpmdDecompressorStream(
     variant=7,
     unpack_size=len(_PIECES_PAYLOAD),
     pack_size=len(packed),
-    max_held_input=0,
     refuse_input_after_end=True,
-    isolation=ProcessIsolation.{isolation},
 ) as stream:
     got = bytearray()
     while chunk := stream.read({read_size}):
@@ -942,19 +913,14 @@ print("ok")
 
 
 @pytest.mark.parametrize("read_size", [-1, 65536], ids=["readall", "64KiB-reads"])
-@pytest.mark.parametrize("isolation", ["NONE", "KNOWN_CRASHES"])
-def test_archivey_ppmd7_fed_in_pieces_decodes_in_full(
-    read_size: int, isolation: str
-) -> None:
+def test_archivey_ppmd7_fed_in_pieces_decodes_in_full(read_size: int) -> None:
     """A valid member fed to pyppmd one stream chunk at a time decodes in full.
 
-    ``max_held_input=0`` makes the decoder feed pyppmd in pieces, as it does
-    for a member over ``DecoderLimits.max_ppmd_held_input``. pyppmd used to
-    return short at ``eof`` on the last piece, which read as a spent payload: the
-    member raised ``TruncatedError`` 30 KiB short. ``refuse_input_after_end`` runs the
-    7z end check on top. ``NONE`` runs pyppmd in this test's own child interpreter.
+    pyppmd 1.3.1 returned short at ``eof`` on the last piece, which read as a spent
+    payload: the member raised ``TruncatedError`` 30 KiB short.
+    ``refuse_input_after_end`` runs the 7z end check on top.
     """
-    script = _PIECES_SCRIPT.format(isolation=isolation, read_size=read_size)
+    script = _PIECES_SCRIPT.format(read_size=read_size)
     _run_ppmd_child(script)
 
 
@@ -974,7 +940,6 @@ def test_archivey_ppmd7_fed_a_byte_at_a_time_decodes_in_full(
         textwrap.dedent(
             f"""\
             import random
-            from archivey.config import ProcessIsolation
             from archivey.exceptions import TruncatedError
             from archivey.internal.streams.codecs.ppmd_decoder import PpmdDecoder
             from tests.test_ppmd_raw_streams import (
@@ -989,10 +954,8 @@ def test_archivey_ppmd7_fed_a_byte_at_a_time_decodes_in_full(
                 variant=7,
                 unpack_size=len(payload) + {overstate},
                 pack_size=len(packed),
-                max_held_input=0,
-                isolation=ProcessIsolation.NONE,
             )
-            decoder._open_native(in_child=False)
+            decoder._open_native()
             spy = _DecodeCallSpy(decoder._decomp)
             decoder._decomp = spy
             got = bytearray()
@@ -1036,7 +999,6 @@ def test_archivey_ppmd7_truncated_in_pieces_gets_no_made_up_input() -> None:
         textwrap.dedent(
             """\
             import io
-            from archivey.config import ProcessIsolation
             from archivey.exceptions import TruncatedError
             from archivey.internal.streams.codecs.ppmd_decoder import PpmdDecompressorStream
             from tests.test_ppmd_raw_streams import (
@@ -1052,10 +1014,8 @@ def test_archivey_ppmd7_truncated_in_pieces_gets_no_made_up_input() -> None:
                 variant=7,
                 unpack_size=len(_PIECES_PAYLOAD),
                 pack_size=len(packed),
-                max_held_input=0,
-                isolation=ProcessIsolation.NONE,
             )
-            stream._decoder._open_native(in_child=False)
+            stream._decoder._open_native()
             spy = _DecodeCallSpy(stream._decoder._decomp)
             stream._decoder._decomp = spy
             got = bytearray()
@@ -1103,7 +1063,6 @@ def _ppmd8_at_size(fake: _FakePpmd8) -> PpmdDecoder:
         refuse_input_after_end=True,
     )
     dec._decomp = fake  # type: ignore[assignment]  # test double for the native decoder
-    dec._held = None
     dec._produced = 100
     dec._fed_compressed = 50
     return dec
@@ -1176,7 +1135,6 @@ def _withholding_decoder(
     unpack_size: int,
     pack_size: int,
 ) -> PpmdDecoder:
-    from archivey.config import ProcessIsolation
 
     dec = PpmdDecoder(
         order=_ORDER,
@@ -1185,7 +1143,6 @@ def _withholding_decoder(
         unpack_size=unpack_size,
         pack_size=pack_size,
         refuse_input_after_end=True,
-        isolation=ProcessIsolation.NONE,
     )
     dec._decomp = fake  # type: ignore[assignment]  # test double for the native decoder
     return dec
@@ -1201,7 +1158,6 @@ def test_ppmd7_hands_the_last_pack_byte_over_when_asked(pieces: bool, end: str) 
     fake = _FakePpmd7NoEndMark(payload, stream_len=len(_STREAM))
     dec = _withholding_decoder(fake, unpack_size=len(payload), pack_size=len(_STREAM))
     if pieces:
-        dec._held = None  # fed in pieces, as a member past the hold limit is
         out = dec.feed(_STREAM[:8], max_length=100).data
         out += dec.feed(_STREAM[8:], max_length=100).data
         fed = [_STREAM[:8], _STREAM[8:-1]]
@@ -1275,7 +1231,6 @@ def test_ppmd7_output_after_the_withheld_byte_drains_in_bounded_chunks() -> None
     """The withheld last byte can unlock more output than one flush should return:
     flush asks for one bounded chunk, the stream drains the rest through
     ``feed(b"")``, and the next flush ends the member clean."""
-    from archivey.config import ProcessIsolation
 
     chunk = _PPMD_FLUSH_DRAIN_CHUNK
     payload_size = chunk + 5
@@ -1286,7 +1241,6 @@ def test_ppmd7_output_after_the_withheld_byte_drains_in_bounded_chunks() -> None
         variant=7,
         unpack_size=payload_size,
         pack_size=len(_STREAM),
-        isolation=ProcessIsolation.NONE,
     )
     dec._decomp = fake  # type: ignore[assignment]  # test double for the native decoder
     assert dec.feed(_STREAM, max_length=-1).data == b""

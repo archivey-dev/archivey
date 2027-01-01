@@ -118,9 +118,8 @@ to its end. The window then doubles with each.
 
 **When it is off.** Reading ahead reads several places in turn, so not on a source whose
 seeks cost (a remote file, a member of another archive). Not on a source of unknown size
-either: the bytes read so far are the ratio guard's denominator there. Not under
-`NATIVE_DECODERS`, whose decoders run in a child process, and not for a ZIP opened with
-`seekable_members=True` or `use_rapidgzip` on.
+either: the bytes read so far are the ratio guard's denominator there. And not for a ZIP
+opened with `seekable_members=True` or `use_rapidgzip` on.
 
 ## 3. Verify
 

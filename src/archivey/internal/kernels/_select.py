@@ -1,8 +1,8 @@
 """Which archivey-speedups kernels a call may use, and the guards around them.
 
 :mod:`archivey.internal.kernels` asks here for a kernel by its name in
-``archivey_speedups.KERNELS`` and gets the module (or its stand-in in a decoder child),
-or ``None`` to use the Python twin. Design: openspec change ``rust-codecs-package``, D4
+``archivey_speedups.KERNELS`` and gets the module, or
+``None`` to use the Python twin. Design: openspec change ``rust-codecs-package``, D4
 (revisions) and D5 (installing and turning it off).
 
 A kernel is used when all of these hold:
@@ -12,14 +12,10 @@ A kernel is used when all of these hold:
 - the package is installed and imports;
 - its ``KERNELS`` revision for that kernel is at least :data:`MIN_REVISIONS`' (an older
   one may differ from this archivey's Python twin, so it is skipped, logged once at
-  DEBUG);
-- under ``ProcessIsolation.NATIVE_DECODERS``, which promises that no native decoder
-  runs in this process, a decoding kernel (ARM64, RISC-V, LZW, LZO1X, LZX, LZH, PPMd,
-  Brotli, ZIP legacy, ADC, LZFSE, LZVN, Snappy) runs in the decoder child
-  (:mod:`archivey.internal.kernels.child`), and the Python twin decodes when no child
-  can run it. BCJ2 is not run there yet, so its Python twin decodes it. CRC-16/ARC,
-  CRC-32C and ZipCrypto run in this process under every setting, as checksums and AES
-  do.
+  DEBUG).
+
+The kernels run in this process under every ``ProcessIsolation``: they are Rust, whose
+memory access is checked.
 
 A missed check in a kernel panics, and PyO3 raises ``pyo3_runtime.PanicException``, a
 ``BaseException`` that passes ``except Exception``. :func:`panic_to_corruption` turns it
@@ -39,8 +35,6 @@ from archivey.exceptions import (
 )
 from archivey.internal import logs
 from archivey.internal.excluded_libraries import LibrariesOff
-from archivey.internal.kernels import child
-from archivey.internal.kernels.child import ChildCodecs, ChildPanic
 from archivey.internal.streams.codecs import deps
 from archivey.internal.streams.kept_errors import unraised
 from archivey.types import OptionalLibrary
@@ -75,11 +69,6 @@ errors match its Python twin. A kernel not named here is not used."""
 _too_old_logged: set[str] = set()
 
 
-Kernels = ModuleType | ChildCodecs
-"""The ``archivey_speedups`` module, or its stand-in whose kernels run in a decoder
-child."""
-
-
 def kernels(name: str, excluded: LibrariesOff) -> ModuleType | None:
     """The ``archivey_speedups`` module when its ``name`` kernel is to be used in this
     process for a call whose policy turns off ``excluded``, else ``None``."""
@@ -87,23 +76,6 @@ def kernels(name: str, excluded: LibrariesOff) -> ModuleType | None:
         return None
     module = deps.archivey_speedups.load()
     if module is None or not _current(name, getattr(module, "KERNELS", None)):
-        return None
-    return module
-
-
-def decoding_kernels(
-    name: str, excluded: LibrariesOff, *, isolated: bool
-) -> Kernels | None:
-    """:func:`kernels` for a decoding kernel. ``isolated``: the call's
-    ``process_isolation`` is ``NATIVE_DECODERS``, and the module's stand-in that runs
-    each kernel in a decoder child is returned instead
-    (:func:`child.open_kernels`)."""
-    if not isolated:
-        return kernels(name, excluded)
-    if OptionalLibrary.ARCHIVEY_SPEEDUPS in excluded:
-        return None
-    module = child.open_kernels(excluded)
-    if module is None or not _current(name, module.KERNELS):
         return None
     return module
 
@@ -128,9 +100,7 @@ def _current(name: str, table: Mapping[str, object] | None) -> bool:
 
 
 def is_panic(exc: BaseException) -> bool:
-    """Whether ``exc`` is a Rust panic raised by PyO3, here or in a decoder child."""
-    if isinstance(exc, ChildPanic):
-        return True
+    """Whether ``exc`` is a Rust panic raised by PyO3."""
     kind = type(exc)
     return kind.__name__ == "PanicException" and kind.__module__ == "pyo3_runtime"
 
@@ -207,7 +177,7 @@ class codec_errors:
 
     __slots__ = ("_kernel", "_module")
 
-    def __init__(self, module: Kernels, kernel: str) -> None:
+    def __init__(self, module: ModuleType, kernel: str) -> None:
         self._module = module
         self._kernel = kernel
 

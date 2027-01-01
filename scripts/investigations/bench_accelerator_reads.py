@@ -1,8 +1,7 @@
 """Measure full and random reads through the rapidgzip child, against the stdlib.
 
-``bench_process_isolation.py`` covers ``process_isolation`` with the accelerators off;
-this script covers ``use_rapidgzip`` (gzip and bzip2), which always decode in a
-child process (``rapidgzip_child.py``). The investigation page
+It covers ``use_rapidgzip`` (gzip and bzip2), which always decode in a child process
+(``rapidgzip_child.py``). The investigation page
 ``dev-docs/investigations/process-isolation-overhead.md`` quotes its output.
 
 Three parts:

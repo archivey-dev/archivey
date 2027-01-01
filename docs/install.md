@@ -60,9 +60,7 @@ with `pip install archivey-speedups`.
 - In place of Python decoders: LZX in CAB files, BCJ2 and the ARM64 and RISC-V filters in 7z, Unix
   compress (`.Z`), LZO, the compressed methods of LHA and ARJ and LHA's CRC-16, the old ZIP methods
   Shrink, Reduce, Implode and DCL Implode, ZipCrypto, and LZFSE, LZVN and ADC in macOS disk images.
-- In place of pyppmd: PPMd in 7z and ZIP. pyppmd is C code that has crashed on damaged files, so
-  archivey runs it in a child process. The Rust decoder doesn't need one, which about halves the
-  time for an archive of many small PPMd members, and it reads PPMd without pyppmd installed.
+- In place of pyppmd: PPMd in 7z and ZIP. Archivey then reads PPMd without pyppmd installed.
 - In place of the `brotli` package: Brotli files, and Brotli in 7z. The Rust decoder can tell where
   the Brotli data ends, so a file with other bytes after it also reads from a pipe, and
   `archivey-compressors` then reads Brotli without `brotli` installed.
@@ -81,7 +79,7 @@ These packages do the same jobs, and archivey still uses them when they are inst
 
 | Package | It decodes | When archivey uses it |
 | --- | --- | --- |
-| `pyppmd` | PPMd in 7z and ZIP | Without archivey-speedups |
+| `pyppmd` | PPMd in 7z and ZIP (1.3.3 or newer) | Without archivey-speedups |
 | `brotli` | Brotli files, and Brotli in 7z | Without archivey-speedups |
 | `compress-utils` | LZO, and Snappy | For LZO, without archivey-speedups. For Snappy, always, because it's faster |
 | `google-crc32c` | The checksums of Snappy files | Always, because it's faster |

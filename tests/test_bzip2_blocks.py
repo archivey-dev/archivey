@@ -215,17 +215,12 @@ def _read_all(stream: Any, size: int) -> tuple[bytes, BaseException | None]:
 
 @pytest.mark.parametrize("pipe", [False, True])
 @pytest.mark.parametrize("size", [61, 4096, 1 << 20])
-@pytest.mark.parametrize(
-    "isolation", [ProcessIsolation.NONE, ProcessIsolation.NATIVE_DECODERS]
-)
-def test_a_damaged_block_gives_none_of_its_bytes(
-    pipe: bool, size: int, isolation: ProcessIsolation
-) -> None:
+def test_a_damaged_block_gives_none_of_its_bytes(pipe: bool, size: int) -> None:
     """Every byte of the blocks before the damage, none of the damaged block, then the
     error, whatever the read size or source."""
     blob, good = _damaged()
     source = NonSeekableBytesIO(blob) if pipe else io.BytesIO(blob)
-    config = _config(process_isolation=isolation)
+    config = _config()
     with open_codec_stream(Codec.BZIP2, source, config=config) as stream:
         got, error = _read_all(stream, size)
     assert isinstance(error, CorruptionError)
@@ -234,12 +229,9 @@ def test_a_damaged_block_gives_none_of_its_bytes(
 
 @pytest.mark.parametrize("pipe", [False, True])
 @pytest.mark.parametrize("size", [61, 1 << 20])
-@pytest.mark.parametrize(
-    "isolation", [ProcessIsolation.NONE, ProcessIsolation.NATIVE_DECODERS]
-)
 @pytest.mark.parametrize("block", [1, 4, 6])
 def test_a_damaged_block_header_keeps_the_block_before_it(
-    pipe: bool, size: int, isolation: ProcessIsolation, block: int
+    pipe: bool, size: int, block: int
 ) -> None:
     """A block whose magic is damaged: ``bz2`` checks the block before it and refuses
     the header in one call. That block's bytes still come out, then the error."""
@@ -248,7 +240,7 @@ def test_a_damaged_block_header_keeps_the_block_before_it(
     bit = find_markers(bytes(blob), 0, 8 * len(blob))[block][0]
     blob[bit // 8 + 2] ^= 0x10
     source = NonSeekableBytesIO(bytes(blob)) if pipe else io.BytesIO(bytes(blob))
-    config = _config(process_isolation=isolation)
+    config = _config()
     with open_codec_stream(Codec.BZIP2, source, config=config) as stream:
         got, error = _read_all(stream, size)
     assert isinstance(error, CorruptionError)

@@ -679,7 +679,6 @@ def _fuzz_bcj2(body: bytes) -> None:
         *(io.BytesIO(part) for part in parts),
         unpack_size=unpack,
         excluded=NO_EXCLUSIONS,
-        isolated=False,
     )
     try:
         decoder.read(min(4096, unpack))

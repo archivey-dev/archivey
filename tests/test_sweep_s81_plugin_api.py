@@ -17,7 +17,7 @@ from pathlib import Path
 import pytest
 
 import archivey
-from archivey.config import ArchiveyConfig, ProcessIsolation
+from archivey.config import ArchiveyConfig
 from archivey.diagnostics import DiagnosticPolicy
 from archivey.exceptions import (
     CorruptionError,
@@ -135,9 +135,8 @@ def _read_through_native_child(
     try:
         with registration_scope():
             register_codec(_Handler)
-            cfg = ArchiveyConfig(process_isolation=ProcessIsolation.NATIVE_DECODERS)
             with archivey.open_stream(
-                io.BytesIO(b"BADF1234"), format=StreamFormat("s81badframe"), config=cfg
+                io.BytesIO(b"BADF1234"), format=StreamFormat("s81badframe")
             ) as stream:
                 return stream.read()
     finally:

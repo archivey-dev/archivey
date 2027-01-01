@@ -85,7 +85,6 @@ judge arbitrary bytes will sometimes say yes:
 
 from __future__ import annotations
 
-import functools
 from collections.abc import Callable, Mapping, Sequence
 from contextlib import closing
 from dataclasses import dataclass, replace
@@ -810,7 +809,7 @@ class _InnerCandidates:
                     sig.format,
                     self.refinements,
                     lambda end, start=0, /: head[start:end],
-                    functools.partial(inflate_block, isolation),
+                    inflate_block,
                     name=name,
                     named=named,
                 )
@@ -2508,7 +2507,7 @@ def _magic_hit(detection: _DetectionPass, magic_fmt: ArchiveFormat) -> FormatInf
             magic_fmt,
             refinements,
             lambda end, start=0, /: view(end, start),
-            functools.partial(inflate_block, workspace.isolation),
+            inflate_block,
             name=detection.name,
             named=None if named is None else named[0],
         )

@@ -29,7 +29,7 @@ from typing import Any, BinaryIO
 import pytest
 
 from archivey import ArchiveMember, ArchiveyConfig, open_archive
-from archivey.config import AcceleratorMode, DecoderLimits, ProcessIsolation
+from archivey.config import AcceleratorMode, DecoderLimits
 from archivey.exceptions import ArchiveyError, ArchiveyUsageError, CorruptionError
 from archivey.internal import base_reader
 from archivey.internal.backends.sevenzip import reader as sevenzip_reader
@@ -725,12 +725,9 @@ def test_leaving_a_pass_early_stops_the_threads(archive: bytes) -> None:
     [
         ArchiveyConfig(),
         ArchiveyConfig(decode_threads=1),
-        ArchiveyConfig(
-            decode_threads=4, process_isolation=ProcessIsolation.NATIVE_DECODERS
-        ),
     ],
 )
-def test_no_threads_when_not_asked_for_or_decoders_run_in_a_child(
+def test_no_threads_when_not_asked_for(
     archive: bytes, ahead_reads: list[object], config: ArchiveyConfig
 ) -> None:
     assert {name: data for name, data, _ in _pass(archive, config)} == _FILES

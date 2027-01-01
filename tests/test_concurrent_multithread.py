@@ -21,12 +21,9 @@ import pytest
 
 from archivey import (
     ArchiveMember,
-    ArchiveyConfig,
     DiagnosticCode,
     open_archive,
-    open_stream,
 )
-from archivey.config import AcceleratorMode, ProcessIsolation
 from archivey.exceptions import ArchiveyUsageError
 from archivey.types import MemberStreams
 from tests.conftest import requires
@@ -788,35 +785,6 @@ def test_shared_listing_runs_its_callbacks_on_the_building_thread(
     assert len(callers) == count
     assert len(set(callers)) == 1
     assert set(callers) <= idents
-
-
-def test_child_process_decode_reports_on_the_calling_thread() -> None:
-    """With decoding in a child process, a stream's report reaches ``on_diagnostic`` on
-    the thread that read it."""
-    blob = gzip.compress(bytes(range(256)) * 40_000, compresslevel=1)
-    callers: list[tuple[int, DiagnosticCode]] = []
-    config = ArchiveyConfig(
-        # The child only decodes; the rewind report is raised in this process, so this
-        # checks that the child's thread and pipe never reach the caller's callback.
-        process_isolation=ProcessIsolation.NATIVE_DECODERS,
-        use_rapidgzip=AcceleratorMode.OFF,
-    )
-
-    def work() -> int:
-        with open_stream(
-            io.BytesIO(blob),
-            seekable=True,
-            config=config,
-            on_diagnostic=lambda d: callers.append((threading.get_ident(), d.code)),
-        ) as stream:
-            stream.read()
-            stream.seek(0)  # discards everything decoded: a rewind report
-            stream.read(10)
-        return threading.get_ident()
-
-    with ThreadPoolExecutor(max_workers=1) as pool:
-        worker = pool.submit(work).result()
-    assert callers == [(worker, DiagnosticCode.STREAM_REWIND_REDECOMPRESSES)]
 
 
 def test_collected_stream_reports_on_the_thread_that_frees_it() -> None:
