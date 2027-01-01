@@ -54,6 +54,12 @@ def test_each_line_is_tried(
     assert main(["--password-file=pw", verb, str(ENCRYPTED)]) == EXIT_OK
 
 
+def test_a_git_tree_hash_takes_the_file_too(tmp_path: Path) -> None:
+    (tmp_path / "pw").write_text("wrong\nSECRET\n")
+    argv = ["hash", "--git-tree", str(ENCRYPTED), "--password-file"]
+    assert main([*argv, str(tmp_path / "pw")]) == EXIT_OK
+
+
 def test_convert_takes_the_file_too(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

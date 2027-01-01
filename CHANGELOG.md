@@ -15,6 +15,9 @@ line. How to write the entry: see
 
 ### Added
 
+- `archivey.hashing.git_tree_hash(reader)` and `archivey hash --git-tree` compute the
+  tree hash that git gives an archive's files, so you can check that a release archive
+  holds what its tag holds. The module `archivey.hashing` is experimental.
 - `extract_all(dest, filter=strip_components(1))` drops the first folder of each path,
   as `tar --strip-components` does. `strip_components` is in `archivey.paths`, and the
   command has `archivey extract --strip-components N`.
