@@ -218,7 +218,7 @@ class FormatDetectionError(OpenError):
 
 
 class StreamNotSeekableError(OpenError):
-    """Source is non-seekable but this format/backend needs seek."""
+    """The stream cannot seek, and reading or writing this format needs it."""
 
 
 class ReadError(ArchiveyError):

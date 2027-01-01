@@ -39,7 +39,7 @@ if TYPE_CHECKING:
     from collections.abc import Callable
 
 posix = pytest.mark.skipif(os.name == "nt", reason="needs POSIX files")
-FORMATS = ["tar", "zip"]
+FORMATS = ["tar", "zip", "7z"]
 
 
 def _build(
@@ -247,7 +247,7 @@ def test_filter(tree: Path) -> None:
     assert "p/sub/c" not in seen  # A folder left out is not even entered.
 
 
-@pytest.mark.parametrize("fmt", ["tar", "tar.gz", "zip"])
+@pytest.mark.parametrize("fmt", ["tar", "tar.gz", "zip", "7z"])
 @pytest.mark.parametrize("exists", [False, True])
 def test_the_archive_does_not_pack_itself(tree: Path, fmt: str, exists: bool) -> None:
     path = tree / f"out.{fmt}"
@@ -296,7 +296,7 @@ def test_a_named_file_is_not_replaced_by_its_own_archive(
 
 
 @posix
-@pytest.mark.parametrize("fmt", ["tar", "zip"])
+@pytest.mark.parametrize("fmt", FORMATS)
 @pytest.mark.parametrize("from_reader", [False, True])
 def test_the_archive_does_not_pack_its_second_name(
     tree: Path, fmt: str, from_reader: bool
@@ -462,14 +462,14 @@ def test_owners_can_be_left_out(fmt: str, tree: Path) -> None:
             assert {m.uid for m in members} == {uid}
             assert any(m.uname for m in members) == owners
         else:
-            assert {m.uid is not None for m in members} == {owners}
-            # A ZIP that is not given a user name has none to lose.
+            assert {m.uid is not None for m in members} == {owners and fmt == "zip"}
+            # An archive that is not given a user name has none to lose.
             assert owners or not any(
                 "uname" in str(d.context) for d in archive.diagnostics.retained
             )
 
 
-@pytest.mark.parametrize("fmt", ["tar.gz", "zip"])
+@pytest.mark.parametrize("fmt", ["tar.gz", "zip", "7z"])
 def test_reproducible_across_trees(fmt: str, tree: Path, tmp_path: Path) -> None:
     other = tmp_path / "other"
     shutil.copytree(tree, other, copy_function=shutil.copyfile)
@@ -810,7 +810,7 @@ def test_a_hard_link_whose_first_name_is_taken_by_a_folder(
     assert _contents(data)[3] == ("c", MemberType.HARDLINK, "b", b"data")
 
 
-@pytest.mark.parametrize("fmt", ["tar", "zip"])
+@pytest.mark.parametrize("fmt", FORMATS)
 def test_a_copied_hard_link_does_not_take_a_name_back(fmt: str, tmp_path: Path) -> None:
     def no_f(member: ArchiveMember) -> ArchiveMember | None:
         return None if member.name == "f" else member
@@ -921,12 +921,14 @@ def test_an_ordinary_folder_loses_nothing(fmt: str, tmp_path: Path) -> None:
         archive.add_path(folder)
 
     data, archive = _build(fmt, fill)
-    assert not archive.diagnostics.counts
+    # A 7z has no place for an owner, which Windows doesn't give. It says so once.
+    lost = fmt == "7z" and os.name != "nt"
+    assert sum(archive.diagnostics.counts.values()) == lost
     with archivey.open_archive(io.BytesIO(data)) as reader:
         for member in reader.members():
             assert member.accessed is None
-            # Where files have a creation time, a ZIP holds it in the field that readers
-            # take for ``ctime`` in an archive with Unix permissions.
+            # Where files have a creation time, ZIP and 7z hold it in the field that
+            # readers take for ``ctime`` in an archive with Unix permissions.
             if fmt == "tar" or not hasattr(folder.stat(), "st_birthtime"):
                 assert member.ctime is None
     # Reading a file does not change the next archive.
@@ -1020,7 +1022,7 @@ def test_a_name_that_climbs_on_windows_is_reported(name: str, tmp_path: Path) ->
     with tarfile.open(path, "w") as tar:
         tar.addfile(tarfile.TarInfo(name))
         tar.addfile(tarfile.TarInfo("a\\b"))  # an ordinary name on Linux
-    for fmt in FORMATS:
+    for fmt in ("tar", "zip"):
         _, archive = _convert(path, fmt)
         (report,) = archive.diagnostics.retained
         assert report.code is DiagnosticCode.MEMBER_NAME_UNSAFE
@@ -1659,7 +1661,7 @@ def test_a_filter_that_names_a_folder_as_the_root_adds_nothing_to_a_zip(
         assert set(tar.getnames()) == {"."}
 
 
-@pytest.mark.parametrize("fmt", ["zip", "tar"])
+@pytest.mark.parametrize("fmt", FORMATS)
 def test_a_link_named_as_the_root_does_not_replace_its_archive(
     fmt: Any, tmp_path: Path
 ) -> None:

@@ -68,7 +68,7 @@ line](https://archivey-dev.github.io/archivey/cli/) lists everything it can do.
   [fsspec](https://filesystem-spec.readthedocs.io/) store without a full download.
   Listing a ZIP or 7z, or reading a member of a ZIP, fetches little more than the bytes
   it needs.
-- **Creates archives.** It packs files into ZIP and TAR archives and [converts other
+- **Creates archives.** It packs files into ZIP, 7z and TAR archives and [converts other
   archives into them](https://archivey-dev.github.io/archivey/writing/). This is
   experimental, and it can't change an existing archive.
 - **Works from scripts in any language.** The command line can print JSON.

@@ -208,9 +208,10 @@ archivey convert old.7z new.zip
 ```
 
 `create` (or `c`) packs files and folders, each under the path you typed. The format comes from the
-name: `.zip`, `.tar`, `.tar.gz`, `.tar.bz2`, `.tar.xz` or `.tar.zst`, or `--format`. A `.gz`,
-`.bz2`, `.xz` or `.zst` name without `.tar` compresses one file. `convert` writes the members of an
-archive that archivey can read into a new one, and takes the same patterns as `extract`.
+name: `.zip`, `.7z`, `.tar`, `.tar.gz`, `.tar.bz2`, `.tar.xz` or `.tar.zst`, or `--format`. A
+`.gz`, `.bz2`, `.xz` or `.zst` name without `.tar` compresses one file. `convert`
+writes the members of an archive that archivey can read into a new one, and takes the same patterns
+as `extract`.
 
 - The new file appears only once it's complete. If one is already there, the command stops, unless
   you pass `--overwrite replace`. `create` then refuses to pack that same file, since its contents
@@ -233,7 +234,8 @@ archive that archivey can read into a new one, and takes the same patterns as `e
   compressed file, such as `log.gz`, gets everything up to the end.
 - `convert` stops once the members hold more than 2 GiB together. `--max-size 50G` raises that, and
   `--max-size none` removes it. Archivey's other limits still apply.
-- `--level` is `fast`, `default`, `max` or a number, and `--compression` picks a ZIP's method.
+- `--level` is `fast`, `default`, `max` or a number, and `--compression` picks the method of a
+  ZIP or a 7z.
 - A TAR stores who owns each file, your login name included. `create --no-owners` leaves that out.
 - `--reproducible` gives the same bytes for the same files on another machine. A different version
   of the compression library can still change them.

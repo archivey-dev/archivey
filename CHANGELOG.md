@@ -13,6 +13,13 @@ line. How to write the entry: see
 
 ## [Unreleased]
 
+### Added
+
+- `archivey.writing`, `archivey create` and `archivey convert` write 7z too, with LZMA2
+  or stored. `block_size=` says how much is compressed together. A 7z needs a path, or a
+  stream that can seek. See [Creating
+  archives](docs/writing.md#formats-and-compression).
+
 ## [0.8.0] - 2026-12-31
 
 archivey can now write archives, read from a pipe with `open_pipe()`, and decompress on
