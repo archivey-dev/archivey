@@ -60,8 +60,8 @@ with `forward_only_reader`.
 
 ## 2. Files that may be wrong
 
-`cli/unchecked.py` picks them after the pass, from public fields. A file counts when its
-read ended (`verified` is `LENGTH`) and a checksum covers it that did not pass
+`cli/unchecked.py` picks them after the pass, from public fields and diagnostics. A file
+counts when its read ended (`verified` is `LENGTH`) and a checksum covers it that did not pass
 (`verifiable` is `CHECKSUM`), or when the archive is compressed as a whole. The second
 part is for a file past the damage that no checksum covers any more, and for zstd and
 LZ4 written without one. Which of those are named depends on how the walk ended:
@@ -70,12 +70,18 @@ LZ4 written without one. Which of those are named depends on how the walk ended:
 | --- | --- |
 | It is only cut short | None: the bytes up to the cut are right |
 | It met damage | Those from the first member the search found on, and the member right before it, which can hold the damage. With no member found, the last member. That one is not named when it is a folder, or a file that was not read |
+| It met bytes where a header belongs that are none, and the stream decoded there | Also the file right before each such place, even at `CHECKSUM`: a whole gzip member, or zstd or LZ4 frame, can be missing, doubled or out of place, and each one passes |
+| It met damage after a member whose header is odd (`MEMBER_HEADER_AMBIGUOUS` or `MEMBER_HEADER_DAMAGED`) | Also that member, the one before it, and those after it: a TAR header's checksum is a plain sum, so a damaged header can parse. Not when the first member's header is odd too, because then the tool writes them so |
+| It ended at an end marker with more data after it (`ARCHIVE_TRAILING_DATA`) | All, and the last file even at `CHECKSUM`: damage can decode to zeros, and the checksum at the end was not reached. Two TARs compressed as one look the same, so their files are named too |
 | It reached the end, and the checksum failed there | All: the damage can be anywhere |
 
 Measured with a 437 kB archive of 58 source files: with 64 bytes damaged, 300 `.tar.gz`
 files had no wrong file without a warning, and 1 of 150 `.tar.zst` files had some (18).
 With one bit flipped, 2 of 400 `.tar.gz` files did (7 in all). The damage there showed
 only in a later header, and nothing tells those files from the right ones around them.
+Of 266 archives with a whole part missing, doubled or swapped, 1 had a wrong file without
+a warning among the 207 that showed damage. In 59 what was left was a valid TAR, which
+nothing reports; 17 of those had a wrong file.
 bzip2 and xz check each block, and a BGZF file or a zstd file of several frames each
 part, so there the files in the parts that passed are confirmed
 (`topics/verification.md` §2.5) and are not named.

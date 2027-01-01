@@ -28,6 +28,7 @@ from archivey.cli.format import escape_path, format_error_detail
 from archivey.cli.password import CliPassword, resolve_password
 from archivey.cli.progress import make_progress_callback
 from archivey.cli.repair import RepairPlan, holds_file, plan_repair
+from archivey.cli.unchecked import DamageNotes
 from archivey.config import ArchiveyConfig
 from archivey.diagnostics import Diagnostic, DiagnosticCode
 from archivey.exceptions import (
@@ -461,9 +462,11 @@ def run_convert(
         err = progress.guard(err)
     found, note_found = salvage_finds()
     bad_headers: set[int] = set()
+    damage = DamageNotes()
 
     def note(diagnostic: Diagnostic) -> None:
         note_found(diagnostic)
+        damage.note(diagnostic)
         member_id = diagnostic.context.member_id
         if (
             diagnostic.code is DiagnosticCode.MEMBER_HEADER_DAMAGED
@@ -506,6 +509,7 @@ def run_convert(
                 reader,
                 found,
                 bad_headers,
+                damage,
                 selection=selection,
                 most_bytes=most.max_extracted_bytes,
                 keep_unchecked=keep_unchecked,

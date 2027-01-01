@@ -68,7 +68,7 @@ def has_signs_of_damage(diagnostics: DiagnosticSummary) -> bool:
 
 
 # The codes salvage marks a member it found with; the context names the member.
-_FOUND_CODES = frozenset(
+FOUND_CODES = frozenset(
     {
         DiagnosticCode.MEMBER_FOUND_BY_SCAN,
         DiagnosticCode.MEMBER_NAME_UNKNOWN,
@@ -88,7 +88,7 @@ def salvage_finds() -> tuple[dict[int, SalvageFind], OnDiagnostic]:
 
     def note_found(diagnostic: Diagnostic) -> None:
         context = diagnostic.context
-        if diagnostic.code in _FOUND_CODES and context.member_id is not None:
+        if diagnostic.code in FOUND_CODES and context.member_id is not None:
             found.setdefault(
                 context.member_id,
                 SalvageFind(

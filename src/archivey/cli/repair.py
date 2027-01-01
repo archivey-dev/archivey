@@ -15,7 +15,7 @@ from archivey.cli.common import has_signs_of_damage
 from archivey.cli.errors import CliError
 from archivey.cli.filters import MemberSelection
 from archivey.cli.format import escape_member_name, format_error_detail
-from archivey.cli.unchecked import unchecked_members, warn_unchecked
+from archivey.cli.unchecked import DamageNotes, unchecked_members, warn_unchecked
 from archivey.exceptions import (
     ArchiveyError,
     CorruptionError,
@@ -110,6 +110,7 @@ def plan_repair(
     reader: ArchiveReader,
     found: Container[int],
     bad_headers: Container[int],
+    notes: DamageNotes,
     *,
     selection: MemberSelection,
     most_bytes: int | None,
@@ -118,9 +119,9 @@ def plan_repair(
 ) -> RepairPlan:
     """Read every selected member, and say what is left out and why.
 
-    The reader's ``on_diagnostic`` fills ``found``, with what salvage found, and
+    The reader's ``on_diagnostic`` fills ``found``, with what salvage found,
     ``bad_headers``, with the members whose header failed its checksum
-    (``MEMBER_HEADER_DAMAGED``), as the members are read.
+    (``MEMBER_HEADER_DAMAGED``), and ``notes``, as the members are read.
     """
     reads = _Reads(most_bytes)
     selected: set[int] = set()
@@ -154,6 +155,7 @@ def plan_repair(
     unchecked = unchecked_members(
         reader,
         found,
+        notes,
         failed=any(isinstance(e, CorruptionError) for e in reads.failed.values()),
     )
     doubted = {member.member_id for member in unchecked.members}
@@ -204,8 +206,7 @@ def plan_repair(
                 elif unchecked.located:
                     print(
                         f"warning: left out {name}: it may have wrong contents, "
-                        f"because it is near or past the damage and no checksum "
-                        f"confirms it",
+                        f"because it is near or past the damage",
                         file=err,
                     )
                 else:
@@ -232,8 +233,8 @@ def plan_repair(
             "the one member" if left_unlocated == 1 else f"{left_unlocated} members"
         )
         print(
-            f"warning: left out {members} that may have wrong contents: the checksum "
-            f"over all of them failed, and it doesn't say where the damage is. Pass "
+            f"warning: left out {members} that may have wrong contents: no checksum "
+            f"confirms them, and nothing says where the damage is. Pass "
             f"--keep-unchecked to write them.",
             file=err,
         )

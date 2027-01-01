@@ -130,6 +130,78 @@ def test_a_damaged_large_file_is_left_out(tmp_path: Path) -> None:
     assert "wrote 2 members, left out 1 damaged" in err
 
 
+def _parts(data: bytes, step: int = 20_000) -> list[bytes]:
+    """``data`` as gzip members with a checksum each, as ``bgzip`` writes them."""
+    return [gzip.compress(data[i : i + step]) for i in range(0, len(data), step)]
+
+
+@pytest.mark.parametrize("how", ["missing", "doubled", "swapped"])
+def test_the_file_at_a_part_out_of_place_is_left_out(how: str, tmp_path: Path) -> None:
+    """Every part passes its checksum, so the file before the gap counts as checked."""
+    parts = _parts(_tar(TEXTS, "w"))
+    if how == "missing":
+        del parts[3]
+    elif how == "doubled":
+        parts.insert(3, parts[3])
+    else:
+        parts[3], parts[4] = parts[4], parts[3]
+    source = tmp_path / "x.tar.gz"
+    source.write_bytes(b"".join(parts))
+    code, err, files = _convert(source, "--keep-unchecked")
+    assert code == EXIT_FAIL
+    assert files is not None
+    wrong = {name for name, data in files.items() if TEXTS[name] != data}
+    assert wrong
+    for name in wrong:
+        assert f"warning: may have wrong contents: {name}\n" in err
+    code, err, files = _convert(source)
+    assert code == EXIT_FAIL
+    assert files is not None
+    assert files.items() <= TEXTS.items()
+    # Only the files at the seams are left out. Two swapped parts make three.
+    assert err.count("warning: left out") == (3 if how == "swapped" else 1)
+
+
+def _as_damage(damaged: bytes, original: bytes) -> bytes:
+    """A ``.tar.gz`` of ``original`` whose damage makes it decode to ``damaged``."""
+    return gzip.compress(damaged)[:-8] + gzip.compress(original)[-8:]
+
+
+def test_damage_that_looks_like_the_end_marker(tmp_path: Path) -> None:
+    """The walk ends there with no error, and the checksum at the end is not reached."""
+    original = _tar(TEXTS, "w")
+    at = original.index(b"dir/file05.txt")
+    damaged = bytearray(original)
+    damaged[at - 2000 : at + 1024] = bytes(3024)
+    source = tmp_path / "x.tar.gz"
+    source.write_bytes(_as_damage(bytes(damaged), original))
+    code, err, files = _convert(source)
+    assert (code, files) == (EXIT_FAIL, None)
+    assert "left out 5 members that may have wrong contents" in err
+
+
+def test_a_damaged_header_that_still_parses(tmp_path: Path) -> None:
+    """A TAR header's checksum is a plain sum, which a shift by one keeps. The damage is
+    then before the last member that was read."""
+    original = _tar({**TEXTS, "dir/file06.txt": b""}, "w")
+    at = original.index(b"dir/file06.txt")
+    damaged = bytearray(original)
+    damaged[at - 1000 : at - 600] = bytes(400)
+    # Swapped bytes keep the sum: another name, and a byte after the end of the size.
+    damaged[at : at + 1], damaged[at + 1 : at + 2] = b"i", b"d"
+    damaged[at + 135], damaged[at + 134] = damaged[at + 134], damaged[at + 135]
+    damaged[at + 512 : at + 1024] = b"\xa5" * 512
+    source = tmp_path / "x.tar.gz"
+    source.write_bytes(_as_damage(bytes(damaged), original))
+    code, err, files = _convert(source)
+    assert code == EXIT_FAIL
+    assert files is not None
+    assert files.items() <= TEXTS.items()
+    assert files.keys() == {f"dir/file{i:02}.txt" for i in range(5)}
+    assert "left out dir/file05.txt" in err
+    assert "left out idr/file06.txt" in err
+
+
 def _with_bad_end(files: dict[str, bytes]) -> bytes:
     """A ``.tar.gz`` whose only damage is in the checksum at its end."""
     return _flip(data := _tar(files, "w:gz"), len(data) - 8, 1)

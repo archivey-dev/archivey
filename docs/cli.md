@@ -472,11 +472,14 @@ much comes back depends on the tool that wrote the file:
 | `.lz4` | `lz4`, at the next block | `lz4 -BD` |
 
 In a `.tar.gz`, or any TAR or CPIO compressed as a whole, a file past the damage can come out with
-wrong contents and no error, because the only checksum is at the end of the archive.
-`extract --salvage` still writes these files, and prints a warning for each. When that checksum is
-all that fails, nothing says where the damage is, so one warning covers every file. In rare cases, a
-file that gets no warning is wrong too, because the damage showed only later. A plain `.tar` has no
-checksum for its files, so damage inside one never shows, with any tool.
+wrong contents and no error, because the only checksum is at the end of the archive. `extract
+--salvage` still writes these files, and prints a warning for each. When that checksum is all that
+fails, or the damage looks like the end of the TAR, nothing says where the damage is, so one
+warning covers every file. In rare cases, a file that gets no warning is wrong too, because the
+damage showed only later. In an archive of several parts, such as one from `bgzip`, a whole part
+can also be missing or out of place. The file before the gap then gets a warning, unless what is
+left is still a valid TAR. A plain `.tar` has no checksum for its files, so damage inside one never
+shows, with any tool.
 
 ### Making a new archive from a damaged one
 
