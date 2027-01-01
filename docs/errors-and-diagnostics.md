@@ -339,7 +339,8 @@ thread. A `.tar.gz`, `.tar.zst` or `.tar.lz4` made of several parts that each ha
 its data lies in has passed its check, without waiting for the end of the archive. That needs a
 decompressor that says which blocks passed. The accelerator for gzip and bzip2 doesn't, so when it
 decompresses the archive, no file reaches `CHECKSUM` before the end of the archive, as above. Under
-`AUTO`, it can be used for a file on disk of 1 MiB or more, and `use_rapidgzip` turns it on or off.
+`AUTO`, it can be used for a `.tar.bz2` file on disk of 1 MiB or more, or a `.tar.gz` of 16 MiB or
+more, and `use_rapidgzip` turns it on or off.
 If a later block is damaged, the files in the earlier blocks keep `CHECKSUM`, except, in a
 `.tar.xz`, the files that end in the block right before the damage: an xz block counts as checked
 only once the decompressor is past its end. `verify_all()` still returns the files that kept
