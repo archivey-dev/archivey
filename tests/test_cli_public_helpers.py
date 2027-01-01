@@ -100,6 +100,7 @@ def test_paths_is_public_and_not_re_exported() -> None:
         "match_tar_glob",
         "numbered_name",
         "sanitize_names",
+        "strip_components",
     ]
     assert "numbered_name" not in archivey.__all__
     assert not hasattr(archivey, "numbered_name")

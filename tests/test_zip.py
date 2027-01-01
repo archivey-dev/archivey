@@ -59,7 +59,7 @@ from tests.conftest import requires, requires_binary
 from tests.corruption_util import raises_corruption_not_truncation
 from tests.streams_util import NonSeekableBytesIO
 from tests.zip_aes_fixture import build_aes_zip
-from tests.zipcrypto import build_zipcrypto_zip, zip_with_truncated_zipcrypto_header
+from tests.zipcrypto import build_zipcrypto_zip
 
 # ---------------------------------------------------------------------------
 # Fixtures
@@ -401,21 +401,27 @@ def test_truncated_zipcrypto_header_is_typed_error(
 
     Found by the Atheris zip target (nightly 2026-09-01, run 33505689273), when
     stdlib's ``ZipExtFile`` still decrypted ZipCrypto and indexed ``[11]`` of
-    whatever ``read(12)`` returned. Listing still succeeds; opening the encrypted
-    member must raise ``TruncatedError``, not a raw ``IndexError`` and not
-    ``CorruptionError``. A single password reads the header in the decrypt stage;
-    two or more take the STORED confirm path through ``_read_zipcrypto_header``.
+    whatever ``read(12)`` returned. Its archive now stops at the overlap guard, so the
+    source here loses its end after the listing. Opening the encrypted member must
+    raise ``TruncatedError``, not a raw ``IndexError`` and not ``CorruptionError``. A
+    single password reads the header in the decrypt stage; two or more take the STORED
+    confirm path through ``_read_zipcrypto_header``.
     """
-    blob = zip_with_truncated_zipcrypto_header(b"secret", b"x.txt", b"hello")
-    with open_archive(
-        io.BytesIO(blob), format=ArchiveFormat.ZIP, password=password
-    ) as ar:
-        encrypted = [m for m in ar if m.is_encrypted]
-        assert encrypted, (
-            "fixture must list the ZipCrypto member so the crash is on open"
+    source = io.BytesIO(
+        build_zipcrypto_zip(
+            b"secret", b"x.txt", b"hello", compression=zipfile.ZIP_STORED
         )
+    )
+    with open_archive(source, format=ArchiveFormat.ZIP, password=password) as ar:
+        (member,) = ar.members()
+        assert member.is_encrypted
+        layers = ar.data_layers(member)
+        assert layers is not None
+        start = layers[0].runs[0].offset
+        assert start is not None
+        source.truncate(start + 5)
         with pytest.raises(TruncatedError, match="Truncated ZipCrypto header"):
-            ar.open(encrypted[0])
+            ar.open(member)
 
 
 def _with_declared_compress_size(blob: bytes, size: int) -> bytes:

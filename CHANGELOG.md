@@ -15,14 +15,33 @@ line. How to write the entry: see
 
 ### Added
 
+- `reader.data_layers(member)` says where a member's stored bytes are in a ZIP or an
+  uncompressed TAR file and how they are compressed, and `reader.header_offset(member)`
+  where its header starts. With them another tool can read, map or copy those bytes
+  itself. Both are experimental.
+- `archivey.hashing.git_tree_hash(reader)` and `archivey hash --git-tree` compute the
+  tree hash that git gives an archive's files, so you can check that a release archive
+  holds what its tag holds. The module `archivey.hashing` is experimental.
 - An AppImage opens as the SquashFS image inside it. A SquashFS image is found behind a
   program, a script or other bytes, as a ZIP or 7z is.
 - A Mac disk or volume with no DMG wrapper opens as a DMG does: a read-write `.dmg`
   (`hdiutil` UDRW), encrypted or not, and a copy of a disk or of an HFS+ or APFS
   partition.
-- `archivey.hashing.git_tree_hash(reader)` and `archivey hash --git-tree` compute the
-  tree hash that git gives an archive's files, so you can check that a release archive
-  holds what its tag holds. The module `archivey.hashing` is experimental.
+- `extract_all(dest, filter=strip_components(1))` drops the first folder of each path,
+  as `tar --strip-components` does. `strip_components` is in `archivey.paths`, and the
+  command has `archivey extract --strip-components N`.
+- `--password-file PATH`, on every command that reads an archive, takes the password
+  from a file, where it is not visible in the process list. With several lines, each is
+  tried.
+- `--max-ratio N`, on the same commands, raises the limit on how far data may expand, or
+  removes it with `none`. A file of zeros, such as a blank disk image, needs that.
+
+### Changed
+
+- In a `.tar.gz`, `.tar.zst` or `.tar.lz4` made of several parts with a checksum each
+  (as `bgzip` and `pzstd` write), `member.verified` is `CHECKSUM` as soon as the parts
+  that hold the file have passed, not only at the end of the archive. Files before
+  damage stay confirmed.
 
 ## [0.8.1] - 2027-01-01
 
