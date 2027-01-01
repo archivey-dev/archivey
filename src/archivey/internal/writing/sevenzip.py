@@ -202,7 +202,8 @@ class SevenZipWriteBackend(WriteBackend):
         self._owner_reported = False
         out.write(_UNFINISHED)
         # Now and not at the end: some streams, a GzipFile among them, say that they can
-        # seek and then refuse to go back. That shows only once there is output.
+        # seek and then refuse to go back, and others append all the same. That shows
+        # only once there is output.
         patch(_UNFINISHED)
 
     @override
@@ -377,8 +378,7 @@ class SevenZipWriteBackend(WriteBackend):
         tail = b""
         if self._entries:
             index = self._index()
-            _, size = _dictionary(len(index))
-            encoder = Lzma2Encoder(6, size)
+            encoder = Lzma2Encoder(6, len(index))
             packed = encoder.compress(index) + encoder.finish()
             self._out.write(packed)
             block = _Block(

@@ -28,7 +28,7 @@ from archivey import (
 from archivey.diagnostics import DiagnosticCode, DiagnosticPolicy
 from archivey.exceptions import DiagnosticRaisedError, StreamNotSeekableError
 from archivey.internal.backends.sevenzip.parser import _Cursor
-from archivey.internal.writing import sevenzip
+from archivey.internal.writing import destination, sevenzip
 from archivey.internal.writing.destination import PathDestination, StreamDestination
 from archivey.types import EXTRA_SPECIAL_FILE_TYPE, TarExtra
 from archivey.writing import ArchiveWriter, create_archive
@@ -410,7 +410,9 @@ def test_a_stream_keeps_what_was_before_the_archive() -> None:
         assert reader.read("a") == b"x"
 
 
-def test_a_stream_that_cannot_go_back_is_refused(tmp_path: Path) -> None:
+def test_a_stream_that_cannot_go_back_is_refused(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     class Pipe(io.RawIOBase):
         written = b""
 
@@ -441,6 +443,17 @@ def test_a_stream_that_cannot_go_back_is_refused(tmp_path: Path) -> None:
         ):
             create_archive(stream, "7z")
     assert path.read_bytes() == b"old"
+
+    # Windows has no fcntl, and a stream around another one shows no flags: what the
+    # output does tells.
+    monkeypatch.setattr(destination, "fcntl", None)
+    for buffering in (-1, 0):
+        fd = os.open(path, os.O_WRONLY | os.O_APPEND)
+        with (
+            os.fdopen(fd, "wb", buffering) as stream,
+            pytest.raises(StreamNotSeekableError, match="appends"),
+        ):
+            create_archive(stream, "7z")  # ty: ignore[invalid-argument-type]
 
     # It says that it can seek. Better now than after the last member.
     with (

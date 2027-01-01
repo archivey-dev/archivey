@@ -108,7 +108,8 @@ def _write_all(stream: BinaryIO, data: bytes) -> None:
 
 
 def _appends(stream: BinaryIO) -> bool:
-    """Whether every write goes to the end of a file, wherever the stream was sought."""
+    """Whether every write goes to the end of a file, wherever the stream was sought.
+    Not every stream shows it, so ``patch`` looks at where its write went too."""
     if "a" in str(getattr(stream, "mode", "")):
         return True
     if fcntl is None:
@@ -175,6 +176,13 @@ class StreamDestination(Destination):
                 "start of the archive. Write it to a path, or choose ZIP or TAR."
             ) from error
         _write_all(self._stream, data)
+        self._flush()  # Only then does a buffered stream say where the write went.
+        if self._stream.tell() != self._start + len(data):
+            raise StreamNotSeekableError(
+                "This stream appends whatever is written to the end of its file, so "
+                "the start of the archive cannot be filled in. Write it to a path, or "
+                "choose ZIP or TAR."
+            )
         self._stream.seek(end)
 
     @override
