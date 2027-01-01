@@ -22,6 +22,7 @@ from typing import BinaryIO
 
 from archivey.config import ArchiveyConfig, RarDecompressor
 from archivey.internal.backends.rar.unrar import unrar_needs_staged_name
+from archivey.internal.reader_state import refuse_reentered_read
 from archivey.internal.resource_usage import ResourceUsageRecorder
 from archivey.internal.source import ArchiveSource
 from archivey.internal.spool import SpoolBudget
@@ -213,11 +214,14 @@ class RarSpool:
                 # That join is the one source-level object a backend still opens and
                 # closes itself, because the boundary hands RAR volume 1's path.
                 self.paths = siblings
+                source.note_volumes(siblings)
                 self._archive_path = siblings[0]
                 self.numbers = _gapped_volume_numbers(siblings)
                 concat = ConcatenatedFile(siblings)
                 self._owned_concat = concat
-                return SharedSource(concat, wrap_handle=wrap), len(siblings)
+                return SharedSource(
+                    concat, wrap_handle=wrap, refuse_reentry=refuse_reentered_read
+                ), len(siblings)
             self.paths = [path]
             self._archive_path = path
             number = rar_volume_number(path.name)
@@ -225,7 +229,9 @@ class RarSpool:
                 # Possibly a later volume with none of its set beside it; only the
                 # parse can tell (``RarReader._parse_archive``).
                 self.lone_number = number
-            return SharedSource(source, wrap_handle=wrap), None
+            return SharedSource(
+                source, wrap_handle=wrap, refuse_reentry=refuse_reentered_read
+            ), None
 
         joined = source.joined
         # A RAR file cut into byte slices (``x.rar.part1`` …) is one RAR file once
@@ -238,15 +244,21 @@ class RarSpool:
                 # parse (:meth:`choose_unrar_paths`).
                 self.paths = paths
                 self._archive_path = paths[0]
-                return SharedSource(source, wrap_handle=wrap), len(paths)
+                return SharedSource(
+                    source, wrap_handle=wrap, refuse_reentry=refuse_reentered_read
+                ), len(paths)
             # Stream volumes: parse from the originals; copy for unrar only when
             # a member actually needs one (:meth:`ensure_archive_path`).
             items = joined.volume_items
             self.stream_items = items
-            return SharedSource(source, wrap_handle=wrap), len(items)
+            return SharedSource(
+                source, wrap_handle=wrap, refuse_reentry=refuse_reentered_read
+            ), len(items)
 
         # Single non-path stream — materialize later when unrar is needed.
-        return SharedSource(source, wrap_handle=wrap), None
+        return SharedSource(
+            source, wrap_handle=wrap, refuse_reentry=refuse_reentered_read
+        ), None
 
     def _shared_source(self) -> SharedSource:
         assert self.shared is not None

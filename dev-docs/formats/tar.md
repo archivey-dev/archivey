@@ -12,7 +12,7 @@ keep the status; this page states the behaviour and links the row.
 | | |
 | --- | --- |
 | Read | Yes, with archivey's own header parser and walker (`internal/backends/tar/parser.py`), in random access and with `streaming=True`. It reads the source for a plain tar and archivey's own decompressor for a compressed one |
-| Write | **Not shipped**, for any format ([writing design](../investigations/archive-writing-design.md)) |
+| Write | `archivey.writing.create_archive()`, experimental: plain or with gzip, bzip2, xz or zstd ([`topics/writing.md`](../topics/writing.md)) |
 | Source | Seekable for random access. Any source, a pipe included, with `open_pipe()` |
 | Listing cost | `REQUIRES_SCANNING` for a plain tar, `REQUIRES_DECOMPRESSION` for a compressed one |
 | Access cost | `DIRECT` for a plain tar. `SOLID` for a compressed one, with `is_solid=True` and `solid_block_count=1` |
@@ -68,7 +68,7 @@ default listing, except the one on salvage mode.
 | A header shape that no known writer makes, and that other readers read differently, is read as GNU tar reads it and reported with `MEMBER_HEADER_AMBIGUOUS`, which `STRICT` refuses ([Ambiguous header shapes](#ambiguous-header-shapes)) | It can hide a member from a scanner that uses another reader (DR-3) |
 | Names, link names and owner names read as UTF-8 when their bytes are UTF-8, whatever the machine's locale is ([Name rules](#name-rules)). `raw_name` is the stored bytes of whatever supplied the name, and is never `None` | An old TAR header does not say which encoding it uses. A listing must not depend on the machine (DR-5) |
 | `modified` is the PAX `mtime` with its fraction, else the header's, in UTC. `accessed`, `ctime` and `created` come only from the PAX records `atime`, `ctime` and `LIBARCHIVE.creationtime`, and are `None` without them. `ctime` never fills `created` | The header has one time. `ctime` is when the file's metadata changed, not when the file was made |
-| A header `mtime` of only NULs and blanks gives `modified=None` with no report. A time that is no number, or that `datetime` cannot hold, gives `None` and `MEMBER_TIMESTAMP_INVALID`. A PAX time is a number only as GNU tar reads one: digits, a sign `-` before them, a fraction after them | The first records no time, and 1970 would be a guess (DR-1). The second had one |
+| A header `mtime` in which no digit is read, such as only NULs and blanks, gives `modified=None` with no report. A time that is no number, or that `datetime` cannot hold, gives `None` and `MEMBER_TIMESTAMP_INVALID`. A PAX time is a number only as GNU tar reads one: digits, a sign `-` before them, a fraction after them | The first records no time, and 1970 would be a guess (DR-1). The second had one |
 | `mode` is the header's lower 12 bits. `uid`, `gid`, `uname` and `gname` come from the PAX record, else the header. A PAX `uid` or `gid` that is no number or is over 2³² - 1 is ignored, and the header's is kept | The higher bits repeat the type. GNU tar keeps the header's id too |
 | A hard link's target is normalized as a member name: `./b` lists as `b`, and `./` alone as `.`. A final `/` stays. A symlink's target stays as stored | The first names a member, which lists as `b`. The second is text for the file system |
 | `extra["tar.type"]` is the stored typeflag byte. `extra["tar.pax_headers"]` holds the PAX records in force for the member, the global ones included. Changing it raises `TypeError`; `json.dumps` takes it, and a copy or a pickle gives a plain `dict` | Callers read keywords that archivey does not. Members share one copy, since a copy for each cost the global records again for every 512-byte header |
@@ -189,7 +189,12 @@ when the content probes do not. Before this check, a v7 tar with no `.tar` name 
 The magic cannot tell one more thing. A **zero-filled file** named `.tar` opens as an
 empty archive by extension, while `detect_format()` on the same bytes refuses it,
 because an empty tar has no header to carry the magic
-([`docs/formats.md`](../../docs/formats.md)).
+([`docs/formats.md`](../../docs/formats.md)). A **compressed empty tar** follows the
+same rule (ADR 0015): when the name says compressed TAR (`.tar.gz`, `.tgz`) and the
+first decompressed block is 512 zeros, it is `TAR_GZ` by `extension`, as `GUESS`, and
+lists empty with `EXTENSION_FORMAT_UNCONFIRMED`. With no such name it stays `GZ`.
+conda-forge publishes them: a package with only metadata holds an empty `pkg-*.tar.zst`
+of 1,024 zeros (`robotframework-robocop-with-all` 9.6.0, seen 2026-12-30).
 
 TAR takes no part in the prefixed-archive scan. `open_read` calls `reject_start_offset`,
 so a tar behind a stub is not found or opened.
@@ -597,7 +602,7 @@ pass.
 | `name` | The name the walker resolved: a PAX `GNU.sparse.name` or `path` record, else a GNU long name, else the header's `name` (with `prefix` joined under the ustar magic only). Decoded as below and normalized with `backslash_is_separator=False`, since a backslash is a legal POSIX filename character. `./` prefixes go and a directory gets a trailing `/`, with `MEMBER_NAME_NORMALIZED` for other changes (`//`, a `/./` inside the name, a trailing `/` on a link). A leading `./` alone is not reported (maintainer ruling 2026-10-31): `tar czf a.tar.gz .` writes it on every member, and every reader strips it |
 | `link_target` | The link name (a PAX `linkpath`, else a GNU long link name, else the header's `linkname`), decoded as below, for symlinks and hardlinks; the walker drops a link name on any other type before keeping it. A symlink's target stays as stored. A hardlink's target names a member, so it is normalized as a member name at registration (`normalize_hardlink_target`; maintainer ruling 2026-11-11): a tar made from `./d` stores `./d/b` and lists it as `d/b`, the `name` of the member it links to. A final `/` stays, so the target names only a directory, and a root-only target (`./`, `/`) lists as `.` and names no member. `link_target_member` is the resolved one |
 | `size` | The logical size for a file, which for a sparse member is the size its sparse records declare, not the bytes stored. A symlink: the length in bytes of its `link_target` in UTF-8. 0 for a directory without data, a hard link, a device and every other type ([Data fields](../topics/member-model.md#data-fields)). `compressed_size` is never set, and `compression` is `STORED` for a file and for a directory with data, and empty for the rest |
-| `modified` | As the Guarantees say. The PAX record is parsed once, with its fraction. `HeaderBlock.mtime` is `None` for a field of NULs and blanks, which GNU tar 1.35 and `tarfile` read as 0 when it is all NULs (maintainer ruling 2026-10-30; §6). An octal zero stays the epoch |
+| `modified` | As the Guarantees say. The PAX record is parsed once, with its fraction. `HeaderBlock.mtime` is `None` when no digit is read before the byte that ends the number (`records_no_time`), as in a field of NULs and blanks, which GNU tar 1.35 and `tarfile` read as 0 when it is all NULs (maintainer ruling 2026-10-30; §6). An octal zero stays the epoch |
 | `accessed`, `created`, `ctime` | PAX records only. A number is `-?digits(.digits*)?`, as in GNU tar 1.35. Python's wider float syntax (`+1000`, `1e3`, `1_000`, blanks, `.5`, `inf`) is not one. The report quotes the first 40 characters of the value |
 | `created` | libarchive writes `LIBARCHIVE.creationtime` when the source OS has a birth time. No other TAR writer is known to store one, so `created` is `None` for most archives |
 | `mode`, `uid`, `gid`, `uname`, `gname` | As the Guarantees say. 2³² - 1 is the end of `uid_t` and `gid_t` on every platform GNU tar ships on. GNU tar also reports an id past it ("out of range", exit 2); archivey says nothing. `mode` is masked before `stat.S_IMODE`, so a negative or wider-than-32-bit base-256 mode cannot fail the listing |
@@ -733,13 +738,17 @@ with every case's result under each policy.
   it) it is any byte after the first NUL, the NUL padding aside, a blank included,
   since a blank is a byte of a name. They are ignored, as GNU tar ignores them. Two
   times in the last 24 bytes of `prefix` are not a tail (`_STAR_TIMES`): star stores the
-  access and change times there, and so does node-tar, which packs npm's packages. A
-  size field of `000000 1000` is 0 to GNU tar and 512 to a reader that skips the blank,
-  which then reads the next header as data (tar-minefield F12, N14); in an extended
-  header that reader also reads other records or another long name. The walk checks
-  the member fields inline for every member and calls `_field_tails` only when that
-  check trips. A member field that an extended header overrode (a PAX `size`, an `L`,
-  `K` or PAX name) is not reported.
+  access and change times there, and so does node-tar, which packs npm's packages. Nor
+  is the end of `././@LongLink` behind a name of up to 11 bytes in a GNU header
+  (`_LONG_LINK_NAME`), at its own place in the field and with nothing after it: rattler,
+  which builds conda packages, fills the name field with that text and writes the real
+  name and a NUL over its start (`bin/yt\0ngLink`; conda-forge's memray, yt and upv,
+  2026-12-30). A size field of `000000 1000` is 0 to GNU tar and 512 to a reader that
+  skips the blank, which then reads the next header as data (tar-minefield F12, N14); in
+  an extended header that reader also reads other records or another long name. The walk
+  checks the member fields inline for every member and calls `_field_tails` only when
+  that check trips. A member field that an extended header overrode (a PAX `size`, an
+  `L`, `K` or PAX name) is not reported.
 - `size_on_no_data` (field `size`): a `5`, `1` or `2` header with a size of its own,
   when the block after it is a header, member or extended, which the walk reads next
   (no PAX `size`, and for a link, `link_data` is `None`). A reader that skips the size
@@ -1023,7 +1032,11 @@ orphan second pass.
 
 ### 2.5 Write
 
-Not shipped, for any format. Tests build fixtures with stdlib `tarfile` and, where the
+`create_archive()` writes a TAR, plain or compressed with gzip, bzip2, xz or zstd.
+`archivey.writing` is experimental. What it promises and how it works:
+[`topics/writing.md`](../topics/writing.md).
+
+Tests build fixtures with stdlib `tarfile` and, where the
 shape matters, with GNU `tar` (§8).
 
 ## 3. In the wild
@@ -1201,7 +1214,7 @@ ours.
 | `extract_all` on `.tar.gz`/`.bz2`/`.xz` decodes once; limits still bind |
 | Truncation inside member data raises during iteration |
 | Trailing data reported, bounded, no error on an undecodable tail; zeros pass |
-| Zero-filled files are empty tars; detection refuses them |
+| Zero-filled files are empty tars; detection refuses them, and a compressed one is a TAR by its name alone |
 | A PAX header's size does not drive an allocation (O15); a chain of extended headers draws on one budget, charged before each read |
 | The parser reads each header encoding and refuses each damaged one; the walk ends cleanly on an extended header before the end marker and with `TruncatedError` on one at the end of the stream |
 | On well-formed archives written by `tarfile` and GNU tar, the walker lists the same members and bytes as `tarfile`. Where it follows GNU tar on purpose (no `prefix` outside the ustar magic, a GNU dumpdir as a directory, a PAX `uid` that is not a number ignored), the two differ |

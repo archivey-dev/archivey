@@ -14,7 +14,7 @@ behaviour and links the row.
 | | |
 | --- | --- |
 | Read | gzip and zlib as one-member archives; raw DEFLATE as a ZIP or 7z coder, and inside `.tar.gz` |
-| Write | **Not shipped** |
+| Write | gzip with `archivey.writing.create_stream()`, experimental ([`topics/writing.md`](../topics/writing.md)). A `.zz` file: **not shipped** |
 | Backends | The standard library's `zlib` under `DecompressorStream`, always available. `rapidgzip` from `[seekable]`, used when `use_rapidgzip` selects it (§2.3) |
 | Seeking | Without `rapidgzip`, a backward seek decodes again from the start, or, on declared seek demand or restart points, from the nearest point a forward read has passed: a member start, or a zlib snapshot taken about every MiB inside a member (none under PyPy, §2.3); every member of a BGZF (`bgzip`) file is walked without decoding (§2.3). With `rapidgzip`, from the nearest point of the index it builds while decoding |
 | Size | `None`, for both. gzip's ISIZE is the last member's size mod 2³²; zlib has no size field |
@@ -552,7 +552,9 @@ Nothing here is gzip-specific ([`single-file.md`](single-file.md) §2.4).
 
 ### 2.5 Write
 
-Not shipped.
+`create_stream()` writes gzip, and `create_archive()` a `.tar.gz`. Nothing writes a zlib
+file. `archivey.writing` is experimental. What it promises and how it works:
+[`topics/writing.md`](../topics/writing.md).
 
 ## 3. In the wild
 

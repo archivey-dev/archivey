@@ -170,6 +170,7 @@ Three things about this path are worth knowing before you debug it:
 | Format detection or a magic number | `internal/detection.py`, handbook [`topics/detection.md`](topics/detection.md); UDIF `koly` trailer: declared in `internal/format_table.py`, parsed in `archivey_dmg/udif.py`, handbook [`formats/dmg.md`](formats/dmg.md); prefixed/SFX payloads: `internal/sfx.py` + `<fmt>_detect.py` validators, handbook [`topics/prefixed-archives.md`](topics/prefixed-archives.md) |
 | Adding a backend | a module in `backends/` + its entry in `internal/format_table.py` (`CORE_FORMATS`); `internal/registry.py`; one written on `archivey.formats`: handbook [`topics/plugin-interface.md`](topics/plugin-interface.md) |
 | Writing archives | `writing.py` (public) + `internal/writing/`; handbook [`topics/writing.md`](topics/writing.md) |
+| The git tree hash of an archive | `hashing.py` (public); `archivey hash --git-tree` in `cli/hash_cmd.py`; rules in [`topics/cli.md`](topics/cli.md) |
 | The CLI | `cli/main.py` dispatches; one module per subcommand; `extract` also has `smart_dest.py` (where to write), `hoist.py` (lifting a sole root out of the wrapper) and `extract_report.py` (its output) |
 | Terminal-safe output of hostile text | `terminal.py`; threat-model O9 |
 | Hypothesis inputs that break name handling (Unicode digits, lookalikes, bidi, case folds, surrogates, risky components) | `tests/risky_text.py`; used by `tests/test_property_safety.py` |
@@ -211,7 +212,7 @@ often they turn out to be the right place:
 | Has this already been reviewed? | The `SUMMARY.md` of each review under `review/archive/` |
 | Has this *file* been swept? | The `SWEPT` markers on [#315](https://github.com/archivey-dev/archivey/pull/315) (closed 2026-10-02) record the first pass — one per file read end to end, findings or not. `scripts/review/sweep_coverage.py` counts them; [`review/sweep/`](../review/sweep/README.md) is the brief shape. The formal sweep is planned for after the release |
 | Was this deliberately deferred? | The format page's §6 Decisions and §7 Open questions for the reasoning. The work itself is tracked internally, not in the repo; ideas are in `dev-docs/IDEAS.md` |
-| What is open right now? | The open OpenSpec changes under `openspec/changes/` and their `tasks.md`; open pull requests. Everything else is tracked internally |
+| What is open right now? | Open pull requests, and the OpenSpec changes under `openspec/changes/` with their `tasks.md`, if there are any (finished ones are in `archive/`). Everything else is tracked internally |
 | Was this discussed but not settled? | `dev-docs/discussions/` |
 | What does the user-facing story say? | `docs/` (published guide only) |
 

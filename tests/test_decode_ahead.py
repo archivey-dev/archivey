@@ -9,11 +9,14 @@ import gc
 import io
 import itertools
 import lzma
+import os
 import random
+import signal
 import stat
 import sys
 import threading
 import time
+import warnings
 import zipfile
 import zlib
 from collections import deque
@@ -31,6 +34,7 @@ from archivey.exceptions import ArchiveyError, ArchiveyUsageError, CorruptionErr
 from archivey.internal import base_reader
 from archivey.internal.backends.sevenzip import reader as sevenzip_reader
 from archivey.internal.backends.zip import reader as zip_reader
+from archivey.internal.caller_stop import CallerStop
 from archivey.internal.streams import decode_ahead
 from archivey.internal.streams.callers_source import (
     mark_source_callback,
@@ -47,8 +51,8 @@ from archivey.internal.streams.decode_ahead import (
 )
 from tests import sevenzip_salvage_util
 from tests.conftest import requires
-from tests.memory_util import wait_for_finalizer
 from tests.sevenzip_salvage_util import _DICT, write_7z
+from tests.test_read_after_failure import _in_its_own_thread, _Interrupt, _interrupt_in
 from tests.test_windows_reparse import (
     FILE_ATTRIBUTE_REPARSE_POINT,
     _sevenzip_with_members,
@@ -617,6 +621,95 @@ def test_a_callback_s_damage_error_stops_the_read_at_once(archive: bytes) -> Non
                 fails = True
 
 
+class _Interrupts:
+    def __init__(self, inner: Any) -> None:
+        self._inner = inner
+
+    def read(self, n: int = -1) -> bytes:
+        self._inner.read(n)
+        raise KeyboardInterrupt
+
+
+def test_an_interrupt_in_a_read_costs_no_bytes(
+    archive: bytes, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An interrupt after a read took bytes from its unit, before it returned them. The
+    caller reads on from ``tell()``, or the walk over a 7z folder says that it cannot.
+    """
+    take = DecodeAhead._take
+    armed = False
+
+    def interrupted(self: DecodeAhead, *args: Any) -> bytes:
+        nonlocal armed
+        data = take(self, *args)
+        if armed:
+            armed = False
+            raise KeyboardInterrupt
+        return data
+
+    monkeypatch.setattr(DecodeAhead, "_take", interrupted)
+    config = ArchiveyConfig(decode_threads=3, use_rapidgzip="off")
+    with open_archive(io.BytesIO(archive), config=config) as reader:
+        for member, stream in reader.stream_members():
+            if member.name != "m2":
+                continue
+            assert stream is not None
+            data = _FILES["m2"]
+            assert stream.read(1000) == data[:1000]
+            armed = True
+            with pytest.raises(KeyboardInterrupt):
+                stream.read(300_000)
+            assert not armed
+            if archive[:2] != b"PK":
+                with pytest.raises(ArchiveyUsageError):
+                    stream.read()
+                break
+            at = stream.tell()
+            assert stream.read(1000) == data[at : at + 1000]
+            # A second one, now in the ordinary decoder.
+            engine = stream
+            while not isinstance(engine, AheadStream):
+                engine = engine._inner
+            serial = engine._serial
+            with monkeypatch.context() as patch:
+                patch.setattr(engine, "_serial", _Interrupts(serial))
+                with pytest.raises(KeyboardInterrupt):
+                    stream.read(1000)
+            at = stream.tell()
+            assert stream.read() == data[at:]
+            break
+
+
+@pytest.mark.skipif(not hasattr(os, "fork"), reason="needs os.fork")
+def test_a_forked_child_reads_on_without_threads(archive: bytes) -> None:
+    config = ArchiveyConfig(decode_threads=3, use_rapidgzip="off")
+    with open_archive(io.BytesIO(archive), config=config) as reader:
+        walk = reader.stream_members()
+        member, stream = next(walk)
+        assert stream is not None
+        head = stream.read(100_000)
+
+        def rest() -> dict[str, bytes]:
+            left = {member.name: head + stream.read()}
+            return left | {m.name: s.read() for m, s in walk if s is not None}
+
+        expected = {name: data for name, data in _FILES.items() if data}
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore", DeprecationWarning)  # A fork with threads.
+            pid = os.fork()
+        if pid == 0:  # pragma: no cover - runs in the forked process
+            code = 1
+            try:
+                signal.alarm(20)  # Ends a child that hangs.
+                got = rest()
+                code = 0 if {n: d for n, d in got.items() if d} == expected else 2
+            finally:
+                os._exit(code)
+        _, status = os.waitpid(pid, 0)
+        assert status == 0
+        assert {n: d for n, d in rest().items() if d} == expected
+
+
 def test_leaving_a_pass_early_stops_the_threads(archive: bytes) -> None:
     with open_archive(io.BytesIO(archive), config=_THREADED) as reader:
         for _, stream in reader.stream_members():
@@ -735,11 +828,21 @@ class _Decoders:
 
     def within(self, limit: int) -> bool:
         """Whether they add up to ``limit`` at most, not counting one that nothing
-        refers to any more: PyPy finalizes it at a later collection."""
-        if sys.implementation.name == "pypy" and self.total() > limit:
-            gc.collect()
-            wait_for_finalizer(lambda: self.total() <= limit, timeout=1)
-        return self.total() <= limit
+        refers to any more: PyPy finalizes it at a later collection.
+
+        One count decides. The threads go on meanwhile, so a second count can include a
+        decoder made since, beside one that waits for its collection."""
+        if self.total() <= limit:
+            return True
+        if sys.implementation.name == "pypy":
+            deadline = time.monotonic() + 10
+            while time.monotonic() < deadline:
+                # Again each time: the threads drop more decoders after a collection.
+                gc.collect()
+                if self.total() <= limit:
+                    return True
+                time.sleep(0.001)  # Another thread may be running the finalizers.
+        return False
 
 
 @pytest.mark.skipif(
@@ -1089,6 +1192,47 @@ def test_a_unit_whose_source_raises_goes_serial(key: int) -> None:
     ahead.close()
 
 
+def test_an_interrupt_in_the_feed_of_a_unit_at_work_leaves_no_hole(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The unit after the one read loses a piece of its input while a thread is in a
+    step on it. The step's result must not make it whole again."""
+    first, data = _content("a", 300_000), _content("x", 4_000_000)
+    stored = zlib.compressobj(0, zlib.DEFLATED, -15)  # Decodes past a hole in it.
+    packed = stored.compress(data) + stored.flush()
+    entered, release = threading.Event(), threading.Event()
+
+    class Waits(InflateAhead):
+        def decompress(self, data: bytes, max_length: int = -1) -> bytes:
+            entered.set()
+            assert release.wait(10)
+            return super().decompress(data, max_length)
+
+    second = replace(_unit(1, data, packed=packed), new_decompressor=Waits)
+
+    class Stops(io.BytesIO):
+        """The interrupt comes once the bytes left the source."""
+
+        def read(self, n: int | None = -1, /) -> bytes:
+            piece = super().read(n)
+            if self.tell() > decode_ahead._FEED and not release.is_set():
+                assert entered.wait(10)
+                raise KeyboardInterrupt
+            return piece
+
+    second = replace(second, open_packed=lambda: Stops(packed))
+    ahead = DecodeAhead([_unit(0, first), second], 2)
+    with pytest.raises(KeyboardInterrupt):
+        AheadStream(ahead, [0], _Forward(first)).read()
+    unit = ahead._window[-1]
+    assert unit.unit is second
+    release.set()
+    _wait_until(lambda: not unit.busy)
+    assert unit.failed
+    assert AheadStream(ahead, [1], _Forward(data)).read() == data
+    ahead.close()
+
+
 class _Forward(io.BytesIO):
     def seekable(self) -> bool:
         return False
@@ -1113,6 +1257,62 @@ def test_a_read_that_raises_keeps_the_bytes_before_it() -> None:
     ahead.close()
 
 
+@pytest.mark.parametrize("passed", [0, 1])
+def test_an_error_on_the_way_to_the_position_costs_no_bytes(
+    passed: int, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The ordinary decoder cannot seek, so it reads up to where the unit failed. A read
+    there that raises, the first or the second, took nothing."""
+    monkeypatch.setattr(decode_ahead, "_STEP", 100_000)
+    data = _content("x", 300_000)
+    left = [passed]
+
+    class RaisesOnce(_Forward):
+        def read(self, n: int | None = -1, /) -> bytes:
+            left[0] -= 1
+            if left[0] == -1:
+                raise OSError("stalled")
+            return super().read(n)
+
+    ahead = DecodeAhead([_unit(0, data), _unit(1, data, packed=b"\xff" * 50)], 2)
+    stream = AheadStream(ahead, [0, 1], RaisesOnce(data * 2))
+    assert stream.read(len(data)) == data
+    with pytest.raises(OSError, match="stalled"):
+        stream.read(10)
+    assert stream.tell() == len(data)
+    assert stream.read() == data
+    stream.close()
+    ahead.close()
+
+
+@_in_its_own_thread
+@pytest.mark.parametrize("serial", [io.BytesIO, _Forward])
+def test_an_interrupt_on_any_line_of_a_read_leaves_the_position(
+    serial: type[io.BytesIO],
+) -> None:
+    """``tell()`` counts what the reads returned, and the next read goes on from there,
+    wherever the interrupt lands: also between the count and the return."""
+    data = _content("x", 20_000)
+    for line in range(1, 10_000):
+        ahead = DecodeAhead([_unit(0, data)], 2)
+        stream = AheadStream(ahead, [0], serial(data))
+        got = [stream.read(1000)]
+        with (
+            _interrupt_in(decode_ahead, line) as ran,
+            contextlib.suppress(_Interrupt),
+        ):
+            got.append(stream.read(2000))
+            got.append(stream.read(3000))
+        at = stream.tell()
+        assert at == sum(map(len, got)), line
+        assert b"".join(got) + stream.read() == data, line
+        stream.close()
+        ahead.close()
+        if ran[0] < line:
+            break
+    assert line > 40
+
+
 @pytest.mark.parametrize("mark", [mark_source_callback, mark_source_read])
 def test_a_marked_error_of_the_caller_is_not_taken_for_damage(
     mark: Callable[[BaseException], None],
@@ -1129,10 +1329,19 @@ def test_a_marked_error_of_the_caller_is_not_taken_for_damage(
 
     ahead = DecodeAhead([_unit(0, data)], 2)
     stream = AheadStream(ahead, [0, 1], Raises(data))
-    for _ in range(2):
-        with pytest.raises(CorruptionError, match="the caller's own"):
-            stream.read(400_000)
-    assert stream.read(len(data)) == data
+    with pytest.raises(CorruptionError) as raised:
+        stream.read(400_000)
+    assert raised.value is error
+    # A stop holds for good. After any other error the bytes before it are still there.
+    stops = mark is mark_source_callback
+    with pytest.raises(CallerStop if stops else CorruptionError) as again:
+        stream.read(400_000)
+    assert getattr(again.value, "error", again.value) is error
+    if stops:
+        with pytest.raises(CallerStop):
+            stream.read(1)
+    else:
+        assert stream.read(len(data)) == data
     stream.close()
     ahead.close()
 

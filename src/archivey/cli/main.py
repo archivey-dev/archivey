@@ -59,7 +59,7 @@ from archivey.cli.format import (
     format_error_detail,
     probe_content_hint,
 )
-from archivey.cli.hash_cmd import ALGORITHMS, run_hash
+from archivey.cli.hash_cmd import ALGORITHMS, run_git_tree, run_hash
 from archivey.cli.info_cmd import run_info
 from archivey.cli.list_cmd import run_list
 from archivey.cli.logging_config import cli_logging
@@ -100,6 +100,8 @@ examples:
   (cd extracted && sha256sum -c ../SUMS)
   archivey hash a.zip -a sha1           the lines sha1sum prints
   archivey hash folder/ | sort          a folder, to compare with an archive of it
+  archivey hash a.tar.gz --git-tree --strip-components 1
+                                        what git rev-parse 'v1.0^{tree}' prints
 """
 
 _EXTRACT_EPILOG = """\
@@ -218,13 +220,18 @@ class _ArchiveyArgumentParser(argparse.ArgumentParser):
     ) -> None:
         # argparse drops an OSError from writing help or usage, so a reader that
         # closed the pipe would see exit 0 or 2 for output it never got. Let a
-        # broken pipe reach main(), which exits 141 for it.
+        # broken pipe reach main(), which exits 141 for it. Any other error on the way
+        # to stdout goes there too (a full disk), and exits 1. A usage error whose text
+        # stderr refuses at once still exits 2. A buffered stderr keeps the text, so
+        # the final flush in main() fails on it and exits 1.
         if message:
             try:
                 (file or sys.stderr).write(message)
             except OSError as exc:
                 if _is_dead_pipe(exc):
                     raise _as_broken_pipe(exc) from exc
+                if file is not None and file is not sys.stderr:
+                    raise
             except AttributeError:
                 pass
 
@@ -500,6 +507,25 @@ def _run_cat(args: argparse.Namespace, common: _Common) -> int:
 
 
 def _run_hash(args: argparse.Namespace, common: _Common) -> int:
+    if args.git_tree:
+        for given, option in (
+            (args.algorithm, "--algorithm"),
+            (args.tag, "--tag"),
+            (args.json, "--json"),
+        ):
+            if given:
+                raise CliError(
+                    f"--git-tree prints one hash for the whole archive, so {option} "
+                    "does not go with it",
+                    code=EXIT_USAGE,
+                )
+        return run_git_tree(
+            **common,
+            **_selection(args),
+            strip_components=args.strip_components or 0,
+        )
+    if args.strip_components is not None:
+        raise CliError("--strip-components needs --git-tree", code=EXIT_USAGE)
     out = common["out"]
     # On a terminal the names are escaped text; a file or a pipe gets exact bytes.
     buffer = None if out.isatty() else getattr(out, "buffer", None)
@@ -786,6 +812,12 @@ def _add_cat_verb(
     _add_filter_args(p_cat)
 
 
+def _folder_count(text: str) -> int:
+    if not (text.isascii() and text.isdigit()):
+        raise argparse.ArgumentTypeError(f"{text!r} is not a number of folders")
+    return int(text)
+
+
 def _add_hash_verb(
     sub: argparse._SubParsersAction[_ArchiveyArgumentParser],
     common_sub: _ArchiveyArgumentParser,
@@ -825,6 +857,23 @@ def _add_hash_verb(
         help=(
             "print one JSON object per file, one per line: that of list --json, with "
             "the checksums under 'computed' and a damaged file's 'error'"
+        ),
+    )
+    p_hash.add_argument(
+        "--git-tree",
+        action="store_true",
+        help=(
+            "print one hash for all the files together: the tree hash git gives a "
+            "commit that holds them"
+        ),
+    )
+    p_hash.add_argument(
+        "--strip-components",
+        type=_folder_count,
+        metavar="N",
+        help=(
+            "with --git-tree, leave the first N folders out of every path; a release "
+            "archive usually needs 1"
         ),
     )
     _add_filter_args(p_hash)

@@ -23,7 +23,7 @@ import threading
 import zlib
 from collections.abc import Callable, Iterator
 from pathlib import Path
-from typing import BinaryIO, ClassVar, cast
+from typing import Any, BinaryIO, ClassVar, cast
 
 import pytest
 
@@ -44,12 +44,13 @@ from archivey import (
     detect_format,
     format_availability,
     open_archive,
+    open_pipe,
 )
 from archivey.config import DecoderLimits, SpoolLimits
 from archivey.cost import AccessCost, ListingCost, StreamCapability
 from archivey.detection import DetectionConfidence
 from archivey.diagnostics import Diagnostic, DiagnosticCode
-from archivey.exceptions import PluginError, StreamChecksumError
+from archivey.exceptions import EncryptionError, PluginError, StreamChecksumError
 from archivey.formats import (
     ForwardStream,
     Magic,
@@ -2694,9 +2695,211 @@ def test_decoded_data_longer_than_its_size_unread(
     path = _write(tmp_path, build_decoded(_DECODED_ENTRIES, sizes={3: 1000}))
     with (
         open_archive(path, format=fmt) as reader,
-        pytest.raises(CorruptionError, match="longer than its listed size"),
+        pytest.raises(CorruptionError, match="longer than its declared size"),
     ):
         reader.members()
+
+
+def _entry_with_data_handler(
+    fields: dict[str, Any], data: bytes, *, same_objects: bool = False
+) -> type[ToysHandler]:
+    """A handler whose archives hold ``a.txt``, an ``entry`` with ``fields`` that comes
+    with ``data`` decoded, and ``after.txt``. With ``same_objects`` every walk yields
+    the same ``ArchiveMember`` objects."""
+
+    class Reader(SequentialReader):
+        def __init__(self) -> None:
+            self._built: list[ArchiveMember] = []
+
+        def walk(self, stream: ForwardStream) -> Iterator[MemberSpan]:
+            if not (same_objects and self._built):
+                self._built = [
+                    ArchiveMember(type=MemberType.FILE, name="a.txt", size=5),
+                    ArchiveMember(**{"name": "entry", **fields}),
+                    ArchiveMember(type=MemberType.FILE, name="after.txt", size=4),
+                ]
+            for member, payload in zip(self._built, (b"hello", data, b"more")):
+                yield MemberSpan(member, data=io.BytesIO(payload))
+
+    class Handler(ToysHandler):
+        def open_sequential(self, context: ReaderContext) -> Reader:
+            return Reader()
+
+    return Handler
+
+
+@pytest.mark.parametrize(
+    ("streaming", "same_objects"),
+    [(False, False), (False, True), (True, False)],
+    ids=["random", "random-same-objects", "streaming"],
+)
+@pytest.mark.parametrize(
+    ("fields", "data", "listed_size"),
+    [
+        (
+            {"type": MemberType.HARDLINK, "link_target": "a.txt", "size": 5},
+            b"hello",
+            0,
+        ),
+        ({"type": MemberType.HARDLINK, "link_target": "a.txt"}, b"hello", 0),
+        ({"type": MemberType.DIRECTORY}, b"hello", 0),
+        ({"type": MemberType.OTHER}, b"hello", 0),
+        # The target stored with its ending NUL.
+        ({"type": MemberType.SYMLINK, "link_target": "a.txt"}, b"a.txt\0", 5),
+    ],
+    ids=["hardlink", "hardlink-no-size", "directory", "other", "symlink"],
+)
+def test_decoded_data_the_listed_size_does_not_describe_is_read_past(
+    fields: dict[str, Any],
+    data: bytes,
+    listed_size: int,
+    streaming: bool,
+    same_objects: bool,
+) -> None:
+    """Archivey lists some members with a size of its own (0 for a hard link). The
+    decoded data a reader hands over with one is held to the size the reader gave, so
+    every walk moves past it to the members after it."""
+    handler = _entry_with_data_handler(fields, data, same_objects=same_objects)
+    with registration_scope():
+        register_format(handler)
+        source = io.BytesIO(build_toys([]))
+        with open_archive(source, format=TOYS, streaming=streaming) as reader:
+            listed = [
+                (m.name.rstrip("/"), m.size, s.read() if s is not None else None)
+                for m, s in reader.stream_members()
+            ]
+            if not streaming:
+                # A read after the listing walks again, past the same data.
+                assert reader.read("after.txt") == b"more"
+    assert listed == [
+        ("a.txt", 5, b"hello"),
+        ("entry", listed_size, None),
+        ("after.txt", 4, b"more"),
+    ]
+
+
+def test_a_listing_walked_again_reads_past_decoded_data_with_the_same_objects() -> None:
+    """A listing that a limit stopped starts a new walk, which gets the members the
+    first one listed with a size of archivey's own."""
+    handler = _entry_with_data_handler(
+        {"type": MemberType.HARDLINK, "link_target": "a.txt", "size": 5},
+        b"hello",
+        same_objects=True,
+    )
+    config = ArchiveyConfig(listing_limits=archivey.config.ListingLimits(max_members=2))
+    with registration_scope():
+        register_format(handler)
+        source = io.BytesIO(build_toys([]))
+        with open_archive(source, format=TOYS, config=config) as reader:
+            for _ in range(2):
+                with pytest.raises(ResourceLimitError):
+                    reader.members()
+
+
+@pytest.mark.parametrize("decoded_data", [False, True], ids=["stored", "decoded"])
+def test_a_member_yielded_twice_keeps_the_record_of_its_first_place(
+    decoded_data: bool,
+) -> None:
+    """The second place is refused as a plugin bug. The member that the caller already
+    holds still points at its own data, not at the refused entry's."""
+    shared = ArchiveMember(type=MemberType.FILE, name="a.txt", size=3)
+
+    class Reader(SequentialReader):
+        def walk(self, stream: ForwardStream) -> Iterator[MemberSpan]:
+            for payload in (b"one", b"two"):
+                if decoded_data:
+                    yield MemberSpan(shared, data=io.BytesIO(payload))
+                else:
+                    yield MemberSpan(shared, 3)
+
+    class Handler(ToysHandler):
+        def open_sequential(self, context: ReaderContext) -> Reader:
+            return Reader()
+
+    with registration_scope():
+        register_format(Handler)
+        with open_archive(io.BytesIO(b"onetwo"), format=TOYS) as reader:
+            members = reader.stream_members()
+            held, _ = next(members)
+            record = held._raw
+            assert record is not None
+            with pytest.raises(PluginError, match="object twice"):
+                next(members)
+            assert held._raw is record
+
+
+def test_a_member_yielded_twice_keeps_its_size() -> None:
+    """The refused second place, with stored bytes, does not give its length to the
+    member that the caller already holds."""
+    shared = ArchiveMember(type=MemberType.FILE, name="a.txt")
+
+    class Reader(SequentialReader):
+        def walk(self, stream: ForwardStream) -> Iterator[MemberSpan]:
+            yield MemberSpan(shared, data=io.BytesIO(b"one"))
+            yield MemberSpan(shared, 6)
+
+    class Handler(ToysHandler):
+        def open_sequential(self, context: ReaderContext) -> Reader:
+            return Reader()
+
+    with registration_scope():
+        register_format(Handler)
+        with open_archive(io.BytesIO(b"onetwo"), format=TOYS) as reader:
+            members = reader.stream_members()
+            held, _ = next(members)
+            with pytest.raises(PluginError, match="object twice"):
+                next(members)
+            assert held.size is None
+
+
+def test_a_listing_interrupted_at_a_member_with_data_walks_again() -> None:
+    """The caller's callback is interrupted while the member is being listed, after it
+    got its listed size. The next listing gets the same object and reads past its data."""
+    handler = _entry_with_data_handler(
+        {
+            "name": "x//entry",
+            "type": MemberType.HARDLINK,
+            "link_target": "a.txt",
+            "size": 5,
+        },
+        b"hello",
+        same_objects=True,
+    )
+    interrupts = [KeyboardInterrupt()]
+
+    def on_diagnostic(diagnostic: Diagnostic) -> None:
+        if diagnostic.code is DiagnosticCode.MEMBER_NAME_NORMALIZED and interrupts:
+            raise interrupts.pop()
+
+    with registration_scope():
+        register_format(handler)
+        source = io.BytesIO(build_toys([]))
+        with open_archive(source, format=TOYS, on_diagnostic=on_diagnostic) as reader:
+            with pytest.raises(KeyboardInterrupt):
+                reader.members()
+            listed = [(m.name, m.size) for m in reader.members()]
+            assert reader.read("after.txt") == b"more"
+    assert listed == [("a.txt", 5), ("x/entry", 0), ("after.txt", 4)]
+
+
+@pytest.mark.parametrize("streaming", [False, True], ids=["random", "streaming"])
+@pytest.mark.parametrize("kind", [MemberType.HARDLINK, MemberType.OTHER])
+def test_decoded_data_longer_than_the_size_given_for_a_link_or_device(
+    kind: MemberType, streaming: bool
+) -> None:
+    """A size the reader gave is enforced for a member that is not a file too."""
+    handler = _entry_with_data_handler(
+        {"type": kind, "link_target": "a.txt", "size": 5}, b"hello!"
+    )
+    with registration_scope():
+        register_format(handler)
+        source = io.BytesIO(build_toys([]))
+        with (
+            open_archive(source, format=TOYS, streaming=streaming) as reader,
+            pytest.raises(CorruptionError, match="declared size of 5 bytes"),
+        ):
+            for _ in reader.stream_members():
+                pass
 
 
 @pytest.mark.parametrize("pipe", [False, True], ids=["file", "pipe"])
@@ -2744,6 +2947,355 @@ def test_decoded_checked_data_counts_as_checksum(
     with open_archive(path, format=fmt) as reader, reader.open("b.bin") as stream:
         stream.read()
         assert stream.verified is archivey.types.Verification.CHECKSUM
+
+
+class _FailingData(io.BytesIO):
+    """Decoded data whose library's own check fails: every byte, then ``error`` from
+    each read at the end."""
+
+    error: type[Exception] = StreamChecksumError
+
+    def read(self, size: int | None = -1, /) -> bytes:
+        data = super().read(size)
+        if data and size is not None and size >= 0:
+            return data
+        if self.error is EncryptionError:
+            raise EncryptionError("wrong password?") from StreamChecksumError("bad MAC")
+        raise self.error("the library's own check failed")
+
+
+class _FailingCheckReader(SequentialReader):
+    """Three members of decoded data; the second fails its library's own check."""
+
+    checked = True
+    failing: type[io.BytesIO] = _FailingData
+    data: ClassVar = {"first": b"A" * 5000, "damaged": b"B" * 5000, "last": b"C" * 9}
+
+    def __init__(self, context: ReaderContext) -> None:
+        pass
+
+    def walk(self, stream: ForwardStream) -> Iterator[MemberSpan]:
+        for name, data in self.data.items():
+            member = ArchiveMember(type=MemberType.FILE, name=name, size=len(data))
+            kind = self.failing if name == "damaged" else io.BytesIO
+            yield MemberSpan(member, data=kind(data), checked=self.checked)
+
+
+@pytest.mark.parametrize("error", [StreamChecksumError, EncryptionError])
+@pytest.mark.parametrize("read", [None, 100, -1], ids=["unread", "part", "whole"])
+@pytest.mark.parametrize("pipe", [False, True], ids=["file", "pipe"])
+def test_a_member_that_fails_its_own_check_does_not_end_a_pass(
+    pipe: bool, read: int | None, error: type[Exception]
+) -> None:
+    """The library is past the member's data when it raises, as it is where archivey
+    compares a digest, so the members after it are still read."""
+
+    class Data(_FailingData):
+        pass
+
+    class Reader(_FailingCheckReader):
+        failing = Data
+
+    Data.error = error
+    data = build_decoded([])
+    with registration_scope():
+        fmt = _variant(Reader, ContainerFormat("toys-decoded"))
+        source = NonSeekableBytesIO(data) if pipe else io.BytesIO(data)
+        opened = (
+            open_pipe(source, format=fmt) if pipe else open_archive(source, format=fmt)
+        )
+        with opened as reader:
+            seen = []
+            for member, stream in reader.stream_members():
+                assert stream is not None
+                seen.append(member.name)
+                if member.name == "damaged" and read != -1:
+                    if read is not None:
+                        assert stream.read(read) == b"B" * read
+                    assert member.verified is not archivey.types.Verification.CHECKSUM
+                elif member.name == "damaged":
+                    with pytest.raises(error):
+                        stream.read()
+                else:
+                    assert stream.read() == Reader.data[member.name]
+    assert seen == list(Reader.data)
+
+
+@pytest.mark.parametrize("withheld", [False, True])
+def test_a_member_that_fails_its_own_check_leaves_the_others_readable(
+    withheld: bool,
+) -> None:
+    """Also when the library raises in place of the last bytes (``withheld``)."""
+
+    class Data(_FailingData):
+        def read(self, size: int | None = -1, /) -> bytes:
+            data = super().read(size)
+            if withheld and self.tell() == 5000:
+                raise StreamChecksumError("the library's own check failed")
+            return data
+
+    class Reader(_FailingCheckReader):
+        failing = Data
+
+    data = build_decoded([])
+    with registration_scope():
+        fmt = _variant(Reader, ContainerFormat("toys-decoded"))
+        with open_archive(io.BytesIO(data), format=fmt) as reader:
+            assert [m.name for m in reader.members()] == ["first", "damaged", "last"]
+            for name in ("last", "first"):
+                assert reader.read(name) == _FailingCheckReader.data[name]
+            with pytest.raises(StreamChecksumError):
+                reader.read("damaged")
+        with open_archive(io.BytesIO(data), format=fmt) as reader:
+            report = reader.verify_all()
+        assert [member.name for member, _ in report.failures] == ["damaged"]
+        assert report.structure_error is None
+
+
+class _LibraryCheckError(Exception):
+    """What a wrapped library raises, for the plugin to translate."""
+
+
+def test_a_failed_check_that_the_plugin_translates_leaves_the_others_readable() -> None:
+    class Data(_FailingData):
+        error = _LibraryCheckError
+
+    class Reader(_FailingCheckReader):
+        failing = Data
+
+        def translate_exception(self, exc: Exception) -> archivey.ArchiveyError | None:
+            if isinstance(exc, _LibraryCheckError):
+                return StreamChecksumError(str(exc))
+            return None
+
+    data = build_decoded([])
+    with registration_scope():
+        fmt = _variant(Reader, ContainerFormat("toys-decoded"))
+        with open_archive(io.BytesIO(data), format=fmt) as reader:
+            assert [m.name for m in reader.members()] == ["first", "damaged", "last"]
+            for name in ("last", "first"):
+                assert reader.read(name) == Reader.data[name]
+            with pytest.raises(StreamChecksumError):
+                reader.read("damaged")
+        with open_archive(io.BytesIO(data), format=fmt) as reader:
+            seen = [member.name for member, _ in reader.stream_members()]
+        assert seen == ["first", "damaged", "last"]
+
+
+class _RefusingData(_FailingData):
+    """Raises its check's failure once, and refuses every later read, as a library that
+    ends its decoder on an error does. ``withheld`` raises it in place of the data."""
+
+    error = _LibraryCheckError
+    withheld = False
+    failed = False
+
+    def read(self, size: int | None = -1, /) -> bytes:
+        if self.failed:
+            raise ValueError("the decoder has ended")
+        try:
+            data = super().read(size)
+            if self.withheld:
+                raise self.error("the library's own check failed")
+        except Exception:
+            self.failed = True
+            raise
+        return data
+
+
+@pytest.mark.parametrize("translated", [StreamChecksumError, EncryptionError])
+@pytest.mark.parametrize("withheld", [False, True])
+@pytest.mark.parametrize("read", ["pass", "listing", "link"])
+def test_data_is_not_read_again_after_its_check_failed(
+    read: str, withheld: bool, translated: type[archivey.ArchiveyError]
+) -> None:
+    """Whoever read it: the caller, the walk, or the walk for a link's target. An
+    ``EncryptionError`` the plugin gave the failed check as its cause keeps it."""
+
+    class Data(_RefusingData):
+        pass
+
+    Data.withheld = withheld
+
+    class Reader(_FailingCheckReader):
+        link_target_in_data = read == "link"
+        failing = Data
+        data: ClassVar = {"first": b"A" * 9, "damaged": b"first", "last": b"C" * 9}
+
+        def walk(self, stream: ForwardStream) -> Iterator[MemberSpan]:
+            for span in super().walk(stream):
+                if read == "link" and span.member.name == "damaged":
+                    span.member.type = MemberType.SYMLINK
+                yield span
+
+        def translate_exception(self, exc: Exception) -> archivey.ArchiveyError | None:
+            if isinstance(exc, _LibraryCheckError):
+                error = translated("the check failed")
+                if translated is EncryptionError:
+                    error.__cause__ = StreamChecksumError("bad MAC")
+                return error
+            return CorruptionError(str(exc)) if isinstance(exc, ValueError) else None
+
+    with registration_scope():
+        fmt = _variant(Reader, ContainerFormat("toys-decoded"))
+        with open_archive(io.BytesIO(build_decoded([])), format=fmt) as reader:
+            seen = []
+            for member, stream in reader.stream_members() if read != "listing" else ():
+                seen.append(member.name)
+                if member.name == "damaged" and read == "pass":
+                    assert stream is not None
+                    with pytest.raises(translated) as failed:
+                        stream.read()
+                    if translated is EncryptionError:
+                        assert isinstance(failed.value.__cause__, StreamChecksumError)
+                    with pytest.raises(translated):
+                        stream.read()
+            assert seen in ([], list(Reader.data))
+            assert [m.name for m in reader.members()] == list(Reader.data)
+            assert reader.read("last") == b"C" * 9
+
+
+@pytest.mark.parametrize("read", ["caller", "drain", "link"])
+@pytest.mark.parametrize("streaming", [False, True])
+def test_the_translator_runs_once_and_without_the_readers_lock(
+    streaming: bool, read: str
+) -> None:
+    """For a failed check, as for any error (docs/adding-a-format.md, Threads)."""
+    locked: list[bool] = []
+    opened: list[Any] = []
+
+    class Reader(_FailingCheckReader):
+        link_target_in_data = read == "link"
+        failing = _RefusingData
+        data: ClassVar = {"first": b"A" * 9, "damaged": b"first", "last": b"C" * 9}
+
+        def walk(self, stream: ForwardStream) -> Iterator[MemberSpan]:
+            for span in super().walk(stream):
+                if read == "link" and span.member.name == "damaged":
+                    span.member.type = MemberType.SYMLINK
+                yield span
+
+        def translate_exception(self, exc: Exception) -> archivey.ArchiveyError | None:
+            lock = opened[0]._handle_lock
+            locked.append(lock is not None and lock.held_by_current_thread())
+            return StreamChecksumError(str(exc))
+
+    with registration_scope():
+        fmt = _variant(Reader, ContainerFormat("toys-decoded"))
+        with open_archive(
+            io.BytesIO(build_decoded([])),
+            format=fmt,
+            streaming=streaming,
+            concurrent_operations=not streaming,
+        ) as reader:
+            opened.append(reader)
+            seen = []
+            for member, stream in reader.stream_members():
+                seen.append(member.name)
+                if read == "caller" and member.name == "damaged":
+                    assert stream is not None
+                    with pytest.raises(StreamChecksumError) as failed:
+                        stream.read()
+                    cause = failed.value.__cause__
+                    assert isinstance(cause, _LibraryCheckError)
+                    assert not vars(cause)
+    assert seen == list(Reader.data)
+    assert locked == [False]
+
+
+@pytest.mark.parametrize("translated", [CorruptionError, StreamChecksumError])
+def test_another_translated_error_is_raised_from_the_librarys(
+    translated: type[archivey.ArchiveyError],
+) -> None:
+    """Whatever cause the plugin gave it."""
+
+    class Data(_FailingData):
+        error = _LibraryCheckError
+
+    class Reader(_FailingCheckReader):
+        failing = Data
+
+        def translate_exception(self, exc: Exception) -> archivey.ArchiveyError | None:
+            if isinstance(exc, _LibraryCheckError):
+                error = translated("damaged")
+                error.__cause__ = OSError("the plugin's own cause")
+                return error
+            return None
+
+    with registration_scope():
+        fmt = _variant(Reader, ContainerFormat("toys-decoded"))
+        with (
+            open_archive(io.BytesIO(build_decoded([])), format=fmt) as reader,
+            pytest.raises(translated) as failed,
+        ):
+            reader.read("damaged")
+    assert isinstance(failed.value.__cause__, _LibraryCheckError)
+
+
+@pytest.mark.parametrize(
+    ("error", "reason"),
+    [
+        (StreamChecksumError, "target_data_damaged"),
+        (EncryptionError, "password_or_damage"),
+    ],
+)
+def test_a_link_target_that_fails_its_own_check_is_reported(
+    error: type[Exception], reason: str
+) -> None:
+    """As one that fails a digest is, and the walk goes on."""
+
+    class Data(_FailingData):
+        pass
+
+    class Reader(_FailingCheckReader):
+        link_target_in_data = True
+
+        def walk(self, stream: ForwardStream) -> Iterator[MemberSpan]:
+            for span in super().walk(stream):
+                if span.member.name == "damaged":
+                    span.member.type = MemberType.SYMLINK
+                yield span
+
+        failing = Data
+        data: ClassVar = {"first": b"A" * 9, "damaged": b"first", "last": b"C" * 9}
+
+    Data.error = error
+    with registration_scope():
+        fmt = _variant(Reader, ContainerFormat("toys-decoded"))
+        with open_archive(io.BytesIO(build_decoded([])), format=fmt) as reader:
+            members = reader.members()
+            assert [m.name for m in members] == ["first", "damaged", "last"]
+            assert members[1].link_target is None
+            (report,) = reader.diagnostics.retained
+            assert report.code is DiagnosticCode.SYMLINK_TARGET_UNAVAILABLE
+            assert report.context.reason == reason  # ty: ignore[unresolved-attribute]
+            assert reader.read("last") == b"C" * 9
+
+
+@pytest.mark.parametrize("why", ["other-error", "not-declared", "too-long"])
+def test_data_that_fails_another_way_still_ends_the_walk(why: str) -> None:
+    """Only a declared check's failure says that the library is past the data."""
+
+    class Data(_FailingData):
+        error = CorruptionError if why == "other-error" else StreamChecksumError
+
+        def read(self, size: int | None = -1, /) -> bytes:
+            if why == "too-long" and self.tell() == 0:
+                super().read(1)
+                return b"B" * 5001
+            return super().read(size)
+
+    class Reader(_FailingCheckReader):
+        checked = why != "not-declared"
+        failing = Data
+
+    with registration_scope():
+        fmt = _variant(Reader, ContainerFormat("toys-decoded"))
+        with (
+            open_archive(io.BytesIO(build_decoded([])), format=fmt) as reader,
+            pytest.raises(CorruptionError),
+        ):
+            reader.members()
 
 
 @pytest.mark.parametrize("streaming", [False, True])

@@ -85,4 +85,4 @@ whether it was filed.
 | Page | What it is |
 | --- | --- |
 | [Salvage design](salvage-design.md) | The design for reading damaged archives, with where each step went, and the [prototypes](salvage-prototypes/README.md) behind its numbers |
-| [Archive writing](archive-writing-design.md) | The deferred design for writing archives; nothing in it is implemented |
+| [Archive writing](archive-writing-design.md) | An early design for writing archives, kept for its history. Writing was built to another one: [`topics/writing.md`](../topics/writing.md) |

@@ -18,7 +18,7 @@ other format.
 
 **The index is checked, not merged.** The members have been handed out by the time it is
 read. When it names another member than the local headers did, leaves one out, lists
-one twice or contradicts a name, CRC-32 or size, the pass ends with
+one twice or contradicts a name, CRC-32, size or encryption, the pass ends with
 ``CorruptionError``, and the listing keeps the fields unknown. The seekable reader
 reads such archives by the index and reports the difference.
 
@@ -97,10 +97,19 @@ from archivey.internal.backends.zip.parser import (
     read_end_record,
     spanned_parts_missing,
 )
-from archivey.internal.backends.zip.reader import ZipReader, _ZipLocator
+from archivey.internal.backends.zip.passwords import HeaderEncryption
+from archivey.internal.backends.zip.reader import (
+    ZipReader,
+    _ZipLocator,
+    size_may_wrap,
+)
 from archivey.internal.base_reader import (
     DEFAULT_FILE_COPY_PASS,
     _apply_last_entry_wins_is_current,
+)
+from archivey.internal.listing_limits import (
+    archive_comment_bytes,
+    member_metadata_bytes,
 )
 from archivey.internal.overrides import override
 from archivey.internal.streams.kept_errors import KeptError
@@ -287,6 +296,16 @@ class _EntryData:
         self.decoded_size: int | None = None
         self._passed = 0
 
+    def stopped_by(self, exc: BaseException) -> None:
+        """Note that ``exc`` stopped a read of the data. After an interrupt neither the
+        data nor the walk reads on (:meth:`ForwardSource.stopped_by`)."""
+        self._source.stopped_by(exc)
+
+    def check_count(self) -> None:
+        """Raise the refusal of an earlier read that an interrupt stopped, if any: a
+        decoder can still hold bytes, and give them with no read of the source."""
+        self._source.check_count()
+
     def open(self) -> BinaryIO:
         if self._start is None:
             raise ArchiveyUsageError("A ZIP member's data was opened twice in one pass")
@@ -300,6 +319,7 @@ class _EntryData:
 
     def read(self, n: int) -> bytes:
         """Up to ``n`` bytes, fewer only at the end of the data."""
+        self._source.check_count()
         while len(self._ahead) < n:
             piece = self._next(n - len(self._ahead))
             if not piece:
@@ -341,6 +361,7 @@ class _EntryData:
     def finish(self) -> LocalHeader:
         """Move past the rest of the data. Returns the member's header, with the CRC-32
         and sizes from its data descriptor when they come after the data."""
+        self._source.check_count()
         self._ahead.clear()
         self._start = None
         while self._next(_READ_CHUNK):
@@ -375,6 +396,18 @@ class _EntryData:
             )
         )
 
+    @property
+    def may_wrap(self) -> bool:
+        """After :meth:`finish`: its ``file_size`` was measured and its descriptor has
+        4-byte sizes, so the index may hold the low 32 bits (:func:`_sizes_agree` says
+        for which writer)."""
+        descriptor = None if self._scan is None else self._scan.descriptor
+        return (
+            descriptor is not None
+            and descriptor.length < _WIDE_DESCRIPTOR
+            and not self.low_size_only
+        )
+
 
 @dataclasses.dataclass(slots=True)
 class _ReadMember:
@@ -391,6 +424,13 @@ class _ReadMember:
     file_size: int
     #: ``file_size`` is the size modulo 2**32.
     low_size_only: bool
+    #: The index may hold ``file_size`` modulo 2**32 (:func:`_sizes_agree`).
+    may_wrap: bool
+    encryption: HeaderEncryption
+    #: How long the stored data was, which the descriptor may state wrongly.
+    stored_size: int
+    #: What the member was charged to ``max_metadata_bytes`` as it was listed.
+    charged: int
 
 
 class _EntryStream(ReadOnlyIOStream):
@@ -403,12 +443,16 @@ class _EntryStream(ReadOnlyIOStream):
     @override
     def read(self, n: int = -1, /) -> bytes:
         self._checkClosed()
-        if n is not None and n >= 0:
-            return self._data.read(n)
-        parts = []
-        while piece := self._data.read(_READ_CHUNK):
-            parts.append(piece)
-        return b"".join(parts)
+        try:
+            if n is not None and n >= 0:
+                return self._data.read(n)
+            parts = []
+            while piece := self._data.read(_READ_CHUNK):
+                parts.append(piece)
+            return b"".join(parts)
+        except BaseException as exc:
+            self._data.stopped_by(exc)
+            raise
 
 
 class _LateCheck(ReadOnlyIOStream):
@@ -424,26 +468,33 @@ class _LateCheck(ReadOnlyIOStream):
         self._crc = 0
         #: The decoded bytes read so far.
         self.size = 0
-        self._failed: CorruptionError | None = None
+        self._failed: KeptError | None = None
 
     @override
     def read(self, n: int = -1, /) -> bytes:
         self._checkClosed()
         if self._failed is not None:
-            raise CorruptionError(str(self._failed))
+            self._failed.raise_again()
+        self._data.check_count()
         if n is None:
             n = -1
         try:
-            data = self._decoded.read(n)
-        except Exception as exc:
-            self._data.failed = KeptError.of(exc)
+            try:
+                data = self._decoded.read(n)
+            except Exception as exc:
+                self._data.failed = KeptError.of(exc)
+                raise
+            self._crc = zlib.crc32(data, self._crc)
+            self.size += len(data)
+            if n < 0 or (n and not data):
+                self._data.unproven = False
+                self._check()
+            return data
+        except BaseException as exc:
+            # An interrupt between the decoder and the two counts here would make the
+            # check at the end report sound data as damaged.
+            self._data.stopped_by(exc)
             raise
-        self._crc = zlib.crc32(data, self._crc)
-        self.size += len(data)
-        if n < 0 or (n and not data):
-            self._data.unproven = False
-            self._check()
-        return data
 
     def _check(self) -> None:
         header = self._data.finish()
@@ -451,11 +502,25 @@ class _LateCheck(ReadOnlyIOStream):
         if header.crc == self._crc and header.file_size == size:
             self._data.decoded_size = self.size
             return
-        self._failed = CorruptionError(
-            f"ZIP member's data has CRC-32 {self._crc:08x} and {self.size} bytes, and "
-            f"the data descriptor after it says {header.crc:08x} and {header.file_size}"
-        )
-        raise self._failed
+        error: ArchiveyError
+        if self.size < header.file_size and (
+            # A 4-byte descriptor has the size modulo 2**32, which says nothing of data
+            # past 4 GiB.
+            self.size <= _U32_MAX or not self._data.low_size_only
+        ):
+            # As from a file.
+            error = TruncatedError(
+                f"Decompressed content ended after {self.size} of {header.file_size} "
+                "expected bytes."
+            )
+        else:
+            error = CorruptionError(
+                f"ZIP member's data has CRC-32 {self._crc:08x} and {self.size} bytes, "
+                f"and the data descriptor after it says {header.crc:08x} and "
+                f"{header.file_size}"
+            )
+        self._failed = KeptError.of(error)
+        raise error
 
     @override
     def close(self) -> None:
@@ -481,11 +546,23 @@ class _Lent(ReadOnlyIOStream):
         return self._decoder.read(n)
 
 
-def _sizes_agree(listed: int, read: int) -> bool:
-    """Whether the index may give a member of ``read`` bytes the size ``listed``: that
-    size, or its low 32 bits, which macOS writes past 4 GiB. Never one more than was
-    read."""
-    return listed in (read, read & _U32_MAX)
+def _sizes_agree(entry: CentralEntry, read: _ReadMember, *, zip64: bool) -> bool:
+    """Whether the index's ``entry`` gives the uncompressed size ``read`` has.
+
+    A size a header or a descriptor merely states must be the same number. macOS
+    Archive Utility writes the low 32 bits of a size past 4 GiB in the index as well as
+    in the descriptor, and the seekable reader works out the real size for the entries
+    of that writer alone (:func:`size_may_wrap`). So the low bits are enough for those,
+    when the pass measured the data."""
+    if entry.file_size == read.file_size:
+        return True
+    if read.low_size_only:
+        return entry.file_size & _U32_MAX == read.file_size
+    return (
+        read.may_wrap
+        and entry.file_size == read.file_size & _U32_MAX
+        and size_may_wrap(entry, zip64=zip64)
+    )
 
 
 # --- The reader -----------------------------------------------------------------------------
@@ -559,6 +636,10 @@ class ZipPipeReader(ZipReader):
                 header.compressed_size,
                 header.file_size,
                 data.low_size_only,
+                data.may_wrap,
+                HeaderEncryption.of(header),
+                data.stored_size()[0] if entry.deferred else header.compressed_size,
+                member_metadata_bytes(member),
             )
             if entry.deferred:
                 self._set_deferred_fields(
@@ -642,6 +723,10 @@ class ZipPipeReader(ZipReader):
         except SpannedPartsError as exc:
             raise spanned_parts_missing(exc) from None
         self._refuse_declared_count_over_limit()
+        # The walk's start asked for it before the end record was there.
+        self._listing_tracker.account_retained_bytes(
+            archive_comment_bytes(self._archive_comment())
+        )
         self._report_zip64_damage()
         self._report_other_end_record()
         self._report_end_record_conflicts(self._read_at)
@@ -670,8 +755,19 @@ class ZipPipeReader(ZipReader):
                 f"The ZIP's index leaves out {quoted(left_out.name)}, which was read from the "
                 f"archive before the index arrived. {_COPY_HINT}, by its index"
             )
+        # Charged in full before any member changes, so an index over the limit leaves
+        # them all as the caller had them, as one that contradicts a member does.
+        completed = []
         for member, entry in placed.values():
-            self._complete(member, entry, self._read[entry.header_offset])
+            read = self._read[entry.header_offset]
+            fresh = self._to_member(entry, member.member_id)
+            # The member keeps what the index says, and not what its local header did.
+            self._listing_tracker.account_retained_bytes(
+                member_metadata_bytes(fresh) - read.charged
+            )
+            completed.append((member, fresh, read))
+        for member, fresh, read in completed:
+            self._complete(member, fresh, read)
         # The index's order decides which copy of a name is current; the listing keeps
         # the order of the data.
         _apply_last_entry_wins_is_current([member for member, _ in placed.values()])
@@ -688,12 +784,22 @@ class ZipPipeReader(ZipReader):
 
     def _hold_tail(self) -> None:
         """Read everything after the members into memory, up to the most an index within
-        the listing limits takes, with room for the end records and their comment."""
+        the listing limits takes, with room for the end records and their comment. With
+        no
+        limit on the members, an index of the members that were read."""
         limits = self._config.listing_limits
-        most = None
-        if limits.max_members is not None and limits.max_metadata_bytes is not None:
+        most, within = None, ""
+        if limits.max_metadata_bytes is not None:
+            entries = limits.max_members
+            if entries is None:
+                entries = len(self._read)
+                within = (
+                    f"for the {entries} members that were read, within ListingLimits."
+                )
+            else:
+                within = f"within ListingLimits.max_members={entries} and "
             most = (
-                limits.max_members * CENTRAL_HEADER_SIZE
+                entries * CENTRAL_HEADER_SIZE
                 + limits.max_metadata_bytes
                 + 4 * EOCD_SEARCH_WINDOW
             )
@@ -705,8 +811,7 @@ class ZipPipeReader(ZipReader):
             if most is not None and len(tail) > most:
                 raise ResourceLimitError(
                     f"More than {most} bytes follow the ZIP's last member, which is more "
-                    "than an index within ListingLimits.max_members="
-                    f"{limits.max_members} and max_metadata_bytes="
+                    f"than an index {within}max_metadata_bytes="
                     f"{limits.max_metadata_bytes} takes"
                 )
 
@@ -762,21 +867,20 @@ class ZipPipeReader(ZipReader):
                 ("name", local.name == entry.name and member.raw_name == name),
                 ("method", local.method == entry.method),
                 (
+                    "encryption",
+                    not local.encryption.differs_from(HeaderEncryption.of(entry)),
+                ),
+                (
                     "CRC-32",
                     local.crc == entry.crc
                     or _local_crc_stands_in(entry, local.flags, local.crc),
                 ),
-                (
-                    "size",
-                    _sizes_agree(entry.file_size, local.file_size)
-                    or (
-                        local.low_size_only
-                        and entry.file_size & _U32_MAX == local.file_size
-                    ),
-                ),
+                ("size", _sizes_agree(entry, local, zip64=self._end.zip64)),
+                # The walk has put back what a wrapped one lost
+                # (``CentralDirectoryWalk``).
                 (
                     "compressed size",
-                    _sizes_agree(entry.compressed_size, local.compressed_size),
+                    entry.compressed_size == local.compressed_size == local.stored_size,
                 ),
             )
             if not same
@@ -799,12 +903,11 @@ class ZipPipeReader(ZipReader):
         )
 
     def _complete(
-        self, member: ArchiveMember, entry: CentralEntry, read: _ReadMember
+        self, member: ArchiveMember, fresh: ArchiveMember, read: _ReadMember
     ) -> None:
-        """Give the listed ``member`` everything the seekable reader takes from ``entry``.
-        In place: the listing holds it, and the caller may."""
+        """Give the listed ``member`` everything of ``fresh``, which the seekable reader
+        makes from its index entry. In place: the listing holds it, and the caller may."""
         member.__class__ = ArchiveMember
-        fresh = self._to_member(entry, member.member_id)
         for f in dataclasses.fields(ArchiveMember):
             if f.name[0] != "_":
                 setattr(member, f.name, getattr(fresh, f.name))

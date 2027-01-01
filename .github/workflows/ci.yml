@@ -678,7 +678,10 @@ jobs:
     needs: scope
     if: ${{ !cancelled() && github.event_name != 'merge_group' && (github.event_name != 'pull_request' || (needs.scope.outputs.full != 'false' && github.event.pull_request.base.ref == 'main')) }}
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 30 # see `test`
+    # 45: this leg runs the extraction, link and CLI tests a second time (`case_ignoring_disk`).
+    # It took 21 to 29 minutes on the good runs of 2026-12-30, and on two slow runners that
+    # day a 30-minute limit cut it off, one of them at 97% of that last step.
+    timeout-minutes: 45
     env: *test-env
     strategy:
       fail-fast: false
@@ -700,7 +703,10 @@ jobs:
     # On 2026-12-23 its first five queue runs on Intel took 30 to 38
     # minutes, and the three longest had stopped at a failed test with steps left to run.
     # On Apple silicon the same leg took 11 to 19 minutes.
-    timeout-minutes: 60
+    # 80 since 2026-12-31: over the last four days it took 33 to 51 minutes, and two of
+    # 81 runs were stopped at the old limit of 60. A stopped run drops its group from
+    # the queue, and the groups behind it start again.
+    timeout-minutes: 80
     env:
       UV_PYTHON: ${{ matrix.python-version }}
       # One test may take 120 seconds on the Intel macOS runner, not the 60 in
@@ -1111,7 +1117,9 @@ jobs:
     # limit). Extras is the longer leg: 1.5x to 2.3x core-only on the finished runs of
     # 2026-11-13 to 11-18, so up to about 45 minutes on that slow runner. Size this
     # limit from the slowest leg on a slow runner, not from a typical run.
-    timeout-minutes: 60
+    # 80 since 2026-12-31: in the 79 queue runs from 2026-12-28 to 12-31 where extras
+    # passed, it took 30 to 58 of its 60 minutes (median 41); none was stopped.
+    timeout-minutes: 80
     env:
       UV_PYTHON: ${{ matrix.python }}
       # PyPy starts a major collection when the heap reaches this factor times what the

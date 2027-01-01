@@ -272,6 +272,7 @@ from archivey.internal.streams.counting import (
 from archivey.internal.streams.decompressor_stream import StreamChecksumError
 from archivey.internal.streams.kept_errors import (
     KeptError,
+    cause_of_translated,
     copy_to_raise,
     drop_frames,
     without_frames,
@@ -1532,7 +1533,7 @@ class BaseArchiveReader(ArchiveReader):
             raise exc
         if stamp_encryption or not isinstance(translated, EncryptionError):
             self._stamp_error_context(translated, member_name)
-        raise translated from exc
+        raise translated from cause_of_translated(translated, exc)
 
     def _translated_errors(
         self,
@@ -2113,6 +2114,9 @@ class BaseArchiveReader(ArchiveReader):
         one by one.
         """
         opener = self._open_member if open_member is None else open_member
+        # A listed size that a full read may correct is not the stream's: the opened
+        # codec answers instead.
+        size = None if member._size_unread else member.size
 
         def _open() -> BinaryIO | MemberStreamParts:
             self._check_member_method(member)
@@ -2120,7 +2124,7 @@ class BaseArchiveReader(ArchiveReader):
 
         if track_output:
             stream = self._wrap_member_stream(
-                member.name, _open, size=member.size, seekable=self._seek_declared()
+                member.name, _open, size=size, seekable=self._seek_declared()
             )
         else:
             # ``_wrap_member_stream`` with none of its options, built directly: one
@@ -2137,7 +2141,7 @@ class BaseArchiveReader(ArchiveReader):
                 ),
                 lazy=True,
                 seekable=self._seek_declared(),
-                size=member.size,
+                size=size,
                 collector=self._diagnostics_collector,
                 archive_name=self._archive_name,
                 member_name=member.name,
@@ -2759,10 +2763,18 @@ class BaseArchiveReader(ArchiveReader):
             return
 
         if provenance.chosen_by == "extension":
-            # Detection fell through to the filename because magic, the content probes
-            # and far magic all declined — the same answer detect_format gives when it
-            # refuses the bytes. No rescan is needed to know the format is unconfirmed.
-            self._emit_listed_empty_unconfirmed("extension", None)
+            # The filename named the container because nothing in the bytes did: no
+            # magic, far magic or content probe matched one, on the source or inside
+            # its compressor. No rescan is needed to know the format is unconfirmed.
+            # Of a compressed container the bytes do confirm the compressor: the
+            # listing just decoded it.
+            stream = self._format.stream
+            self._emit_listed_empty_unconfirmed(
+                "extension",
+                None
+                if stream == StreamFormat.UNCOMPRESSED
+                else ArchiveFormat(ContainerFormat.RAW_STREAM, stream).display_name,
+            )
             return
 
         if provenance.chosen_by != "argument" or provenance.source is None:
@@ -2803,8 +2815,9 @@ class BaseArchiveReader(ArchiveReader):
         """Report an empty listing under a format the bytes never confirmed: one the
         caller's ``format=`` (``"argument"``) or the file extension chose.
         ``detected_format`` is what content detection names instead, or ``None`` when it
-        refuses the bytes or cannot read them. An extension pick passes ``None`` without
-        running detection again: detection had already declined the bytes."""
+        refuses the bytes or cannot read them. An extension pick passes ``None``, or the
+        compressor alone for a compressed container, without running detection again:
+        detection had already declined the rest of the bytes."""
         format_name = self._format.display_name
         detected_text = detected_format or "nothing (detection refuses these bytes)"
         self._diagnostics_collector.emit(
@@ -5429,6 +5442,7 @@ class BaseArchiveReader(ArchiveReader):
         self._require_random_access(call)
         # Before the member opens: a refused call opens nothing (INV-14).
         nested_format = _check_open_arguments(
+            function="open_nested",
             format=format,
             streaming=streaming,
             pipe=False,
@@ -5850,6 +5864,9 @@ class BaseArchiveReader(ArchiveReader):
                 continue
             if current.link_target is None:
                 self._read_link_target_on_request(current)
+                if not current.is_link:
+                    # Flagged as a Windows link, but its data is a file's.
+                    continue
             if current.link_target is None:
                 raise LinkTargetNotFoundError(
                     "Link target is unknown",

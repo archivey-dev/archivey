@@ -164,10 +164,12 @@ runs the probes of the containers read inside a stream (binary CPIO, a sequentia
 plugin), not an indexed format's. A hit reports the combination (`TAR_GZ`, and so on) as
 `PROBABLE` / `content_probe`. A probe's weak match (`GUESS`) the name does not raise is
 no hit: the source stays the compressor, which surely opens, rather than a guessed
-container that may not. No inner container's probe answers `GUESS` today; revisit this
-rule when one does, ours or a third party's. It reads at most 1 MiB of compressed input
-and draws on the same decode allowance as the content probes (§4.1). A trailer hit is
-not a compressor, so it is not offered.
+container that may not. A name that says compressed TAR, over a first decoded block of
+zeros, gives that format as `GUESS` / `extension`: it is what an empty tar is, and what
+the same bytes uncompressed get from step 8 (ADR 0015). No inner container's probe
+answers `GUESS` today; revisit this rule when one does, ours or a third party's. It
+reads at most 1 MiB of compressed input and draws on the same decode allowance as the
+content probes (§4.1). A trailer hit is not a compressor, so it is not offered.
 
 The tables that drive steps 1, 2, 4, 5 and 6 come from the backends and the codec
 descriptors as data: `MAGIC`, `TRAILER`, `EXTENSIONS`, `SFX_MAGIC`, `SFX_HIT_VALIDATOR`,
@@ -389,17 +391,23 @@ refuses a file, so the bytes did not confirm the choice. Two things follow from 
 - A read that fails on an extension-only format sets `format_unconfirmed=True`, names the
   extension in its message, and emits `EXTENSION_FORMAT_UNCONFIRMED`. Without the stamp, a
   zero-filled `backup.gz` would fail as an ordinary corrupt gzip, which tells the caller the
-  wrong thing about the file.
+  wrong thing about the file. In an empty `.tar.gz` the content does show the gzip, so a
+  failure there doubts only the TAR inside.
 - A listing that completes with zero members also emits `EXTENSION_FORMAT_UNCONFIRMED`. 32
   KiB of zeros named `z.tar` opens as an empty TAR, and without that diagnostic nothing
   would say that the bytes never confirmed it. The open is not refused, because an empty tar
-  is byte-for-byte the same file.
+  is byte-for-byte the same file. For the same reason the code is in
+  `DiagnosticGroup.DETECTION` and not `DAMAGE`, so `verify_all().ok` stays `True`.
 
 When no step matches, `FormatDetectionError` says so, and its `unavailable_tiers` lists
 the steps that were skipped or cut short (§4), so a caller can tell whether a larger
 budget may help. A source with no bytes left at its current position gets a different
 message, saying it is empty or already at its end. The general message would tell the
-caller that some magic byte was wrong.
+caller that some magic byte was wrong. A file whose signature is one of a format that
+`docs/formats.md` lists as not read (WIM, ZPAQ, an ext4 image) gets that format's name
+and the tool that reads it (`internal/unread_formats.py`). The table is asked only after
+every step has failed, so it changes no answer, and a plugin that reads one of them
+wins. A fixed VHD is named by its last 512 bytes, read again there on a cheap seek only.
 
 ### 2.8 Special sources
 
@@ -549,10 +557,10 @@ unique bytes read, far and scanned bytes, decode input and output, and passes.
 three reasons:
 
 - `NOT_ENABLED_BY_POLICY`: the budget turned it off (`probe_completion` under `FAST`,
-  or `header_check` with `max_prefix_bytes=0`), or `ArchiveyConfig.formats` turned off a
-  plugin format whose signal the step would have used (`near_magic`, `far_magic`,
-  `content_probe` or `extension`). The search is still complete for what the caller
-  asked.
+  or `header_check` and `content_probe` with `max_prefix_bytes=0`), or
+  `ArchiveyConfig.formats` turned off a plugin format whose signal the step would have
+  used (`near_magic`, `far_magic`, `content_probe` or `extension`). The search is still
+  complete for what the caller asked.
 - `CAPABILITY_UNAVAILABLE`: the step could not run here. The inner-TAR probe records it
   if the codec's backend is absent or its decoder cannot be built within the probe's
   reservation (an xz filter chain it cannot decode raw, a zstd window over 128 MiB, a
@@ -561,8 +569,9 @@ three reasons:
   gives `CAPABILITY_UNAVAILABLE` ahead of `BUDGET_EXHAUSTED`, since more budget would
   not help.
 - `BUDGET_EXHAUSTED`: it started or would have started, and the budget cut it short
-  (`header_check` with a `max_prefix_bytes` from 1 to 511, under its one block). The
-  search is incomplete.
+  (`header_check` with a `max_prefix_bytes` from 1 to 511, under its one block, and
+  `content_probe` with the same, unless those bytes are the whole source: a decoder
+  that is handed a few bytes finds nothing to refuse). The search is incomplete.
 
 A content probe whose package is absent, or turned off by `ArchiveyConfig.formats`,
 records nothing: it answers no. Otherwise almost every unrecognized file would carry a

@@ -21,7 +21,7 @@ from pathlib import Path
 
 import pytest
 
-from archivey import open_archive
+from archivey import open_archive, open_pipe
 from archivey.exceptions import TruncatedError
 from tests.conftest import requires, requires_for
 from tests.streams_util import NonSeekableBytesIO, make_unix_compress
@@ -308,3 +308,80 @@ def test_gzip_isize_not_read_from_a_pipe() -> None:
     with open_archive(source, pipe=True) as reader:
         member = next(iter(reader))
         assert "gzip.isize" not in member.extra
+
+
+def _alone_with_its_size(data: bytes) -> bytes:
+    """LZMA Alone as the LZMA SDK writes it, with the size in the header."""
+    stream = bytearray(lzma.compress(data, format=lzma.FORMAT_ALONE))
+    stream[5:13] = len(data).to_bytes(8, "little")
+    return bytes(stream)
+
+
+def test_a_read_corrects_the_size_of_an_lzma_alone_file_of_two_streams() -> None:
+    data = _alone_with_its_size(b"first" * 100) + _alone_with_its_size(b"second" * 100)
+    with open_archive(io.BytesIO(data), format="lzma") as reader:
+        (member,) = reader.members()
+        assert member.size == 500  # The first header knows no more.
+        with reader.open(member) as stream:
+            stream.read(500)
+            assert member.size == 500
+            assert len(stream.read()) == 600
+        assert member.size == 1100
+        assert reader.read(member) == b"first" * 100 + b"second" * 100
+        assert member.size == 1100
+
+
+@pytest.mark.parametrize("pipe", [False, True], ids=["file", "pipe"])
+def test_a_pass_stream_gives_the_size_of_an_lzma_alone_file_of_two_streams(
+    pipe: bool,
+) -> None:
+    """``stream.size`` never gives the first header's size as the whole one."""
+    data = _alone_with_its_size(b"first") + _alone_with_its_size(b"second")
+    source = NonSeekableBytesIO(data) if pipe else io.BytesIO(data)
+    opener = open_pipe if pipe else open_archive
+    with opener(source, format="lzma") as reader:
+        for member, stream in reader.stream_members():
+            assert stream is not None
+            assert member.size == 5
+            assert stream.size is None
+            assert stream.read(5) == b"first"
+            assert stream.size is None
+            assert stream.read() == b"second"
+            assert (member.size, stream.size) == (11, 11)
+
+
+def test_a_member_opened_again_knows_the_corrected_lzma_alone_size() -> None:
+    data = _alone_with_its_size(b"first") + _alone_with_its_size(b"second")
+    with open_archive(io.BytesIO(data), format="lzma") as reader:
+        (member,) = reader.members()
+        with reader.open(member) as stream:
+            assert stream.size is None
+            stream.read()
+            assert stream.size == 11
+        with reader.open(member) as stream:
+            assert stream.size == 11
+            assert stream.read() == b"firstsecond"
+        for _, again in reader.stream_members():
+            assert again is not None
+            assert again.size == 11
+
+
+def test_a_read_past_a_forward_seek_corrects_an_lzma_alone_size() -> None:
+    """The seek decodes what it skips, so the read still sees every byte."""
+    data = _alone_with_its_size(b"first" * 2) + _alone_with_its_size(b"s" * 100_000)
+    with open_archive(io.BytesIO(data), format="lzma", seekable_members=True) as reader:
+        (member,) = reader.members()
+        assert member.size == 10
+        with reader.open(member) as stream:
+            stream.read(5)
+            stream.seek(50_000)
+            stream.read()
+        assert member.size == 100_010
+
+
+@pytest.mark.parametrize("streams", [1, 2])
+def test_an_empty_xz_file_lists_its_size(streams: int) -> None:
+    with open_archive(io.BytesIO(lzma.compress(b"") * streams), format="xz") as reader:
+        (member,) = reader.members()
+        assert member.size == 0
+        assert reader.read(member) == b""

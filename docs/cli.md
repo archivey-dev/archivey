@@ -176,6 +176,41 @@ then name the algorithm, as `SHA256 (beach.jpg) = 2a21fe…`, and `--tag` asks f
 missing. To see the checksums the archive itself stores, without reading the data, use
 `archivey list --digests`.
 
+### The hash git gives the files
+
+`archivey hash --git-tree` prints one hash for the whole archive: the tree hash git gives a commit
+with the same files. If the two are equal, the release archive holds exactly what the tag holds:
+
+```bash
+archivey hash --git-tree --strip-components 1 project-1.0.tar.gz
+git rev-parse 'v1.0^{tree}'
+```
+
+`--strip-components 1` leaves out the folder that release archives usually put everything in. Unlike
+in `tar`, a file outside that folder is an error, because leaving it out would hide it. The patterns
+and `--exclude` work as usual, so `archivey hash --git-tree . --exclude .git` hashes a working
+folder.
+
+The hash covers what git records: paths, contents, symlinks, and whether a file is executable.
+Dates, owners and empty folders don't count. When the hashes differ for an archive you expected to
+match, the usual reasons are:
+
+- The repository has submodules. Archives made by GitHub or `git archive` have an empty folder in
+  their place.
+- `.gitattributes` leaves files out of archives (`export-ignore`) or fills in values
+  (`export-subst`).
+- The archive was made on Windows, or by a tool that doesn't store which files are executable.
+- The project adds files to its releases, such as a generated `configure`.
+- The archive is a ZIP from `git archive`, and a file name has a backslash in it. Such a ZIP looks
+  like one made on Windows, where a backslash separates folders, so `back\slash` is read as
+  `back/slash`. The command prints "Member name normalized" for each such name. A TAR has no such
+  problem.
+
+A damaged archive, or one with something git can't hold, such as a device or a path with `..`, gives
+an error and no hash. Git's hash is SHA-1, for which two different files with the same hash can be
+made on purpose, so don't rely on it for an archive someone may have built to deceive you. From
+Python, call [`git_tree_hash()`](api.md#hashing-an-archive).
+
 ## Writing members to stdout
 
 `archivey cat` writes the selected members to stdout, one after another in archive order, as
@@ -215,6 +250,11 @@ archive that archivey can read into a new one, and takes the same patterns as `e
 - The new file appears only once it's complete. If one is already there, the command stops, unless
   you pass `--overwrite replace`. `create` then refuses to pack that same file, since its contents
   would be lost. If `*` brought it in, leave it out with `--exclude`.
+- `convert` can write over the archive it reads, with `--overwrite replace`. Then it leaves nothing
+  out by itself: a member that can't be read, or that the new format can't hold, stops it, and the
+  archive stays as it was. `--exclude` that member, or give the new archive another name. An
+  archive that seems cut short, or that holds data it does not list, such as two TARs joined, always
+  needs another name, and so does `--salvage`.
 - `--exclude` works as it does [below](#choosing-members). `create` warns about one that matches
   nothing.
 - A file that can't be read is left out with a warning, and the exit code is `1`. With
@@ -329,7 +369,8 @@ archivey test a.zip --json | jq -e 'select(.summary) | .summary.ok'
   `link_target_unavailable`. `path` is where the file is now, or `null` if it wasn't written, and
   `error` says why a member was blocked or failed. With `--dry-run`, `path` is where it would go.
 - **`test`** adds `status`, one of `ok`, `failed`, `not_tested` and `no_data`, which is a folder or
-  a link with nothing to read, and `error`.
+  a link with nothing to read, and `error`. In a DMG, the checksum that covers a whole partition is
+  checked last. If it fails, each member of that partition gets a second object, with `failed`.
 - **`summary`** has `ok`, which is `true` when the exit code is `0`, the counts, the warnings about
   the archive in `diagnostics`, and in `error` what stopped the command before the end, or `null`.
   For `extract`, `dest` is the folder the files went into. If the files couldn't be moved out of the
