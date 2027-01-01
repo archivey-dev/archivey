@@ -434,6 +434,13 @@ def _pass_whole(archive: archivey.ArchiveReader) -> None:
         pass
 
 
+def _pass_whole_or_fail(archive: archivey.ArchiveReader) -> None:
+    for _, stream in archive.stream_members():
+        if stream is not None:
+            with contextlib.suppress(CorruptionError):
+                stream.read()
+
+
 def _pass_partly(archive: archivey.ArchiveReader) -> None:
     for _, stream in archive.stream_members():
         if stream is not None:
@@ -620,6 +627,39 @@ def test_a_damaged_windows_link_has_no_target(read: bool) -> None:
 
 
 _SPOILT = [("whole", _BUFFER), ("link", _BUFFER)]
+
+
+@pytest.mark.parametrize("run", [_pass_whole_or_fail, _pass_unread])
+@pytest.mark.parametrize("late", [False, True], ids=["sized", "late"])
+@pytest.mark.parametrize("size", [5, 8])
+def test_short_damaged_data_does_not_make_a_windows_link_a_file(
+    size: int, late: bool, run: Callable[[archivey.ArchiveReader], None]
+) -> None:
+    """As in a file read: what failed its check says nothing of the member's type."""
+    data = _windows_zip(
+        zipfile.ZIP_STORED, late=late, members=[("short", b"abcdefgh"[:size])]
+    )
+    data = data.replace(b"abcde", b"abcXe")
+    with archivey.open_archive(io.BytesIO(data)) as archive:
+        (listed,) = archive.members()
+    with _open_pipe(data) as archive:
+        run(archive)
+        (short,) = archive.members_report().members
+    for member in (listed, short):
+        assert (member.type, member.link_target) == (MemberType.SYMLINK, None)
+    assert not short.diagnostics
+
+
+@pytest.mark.parametrize("size", [5, 5000])
+def test_a_strong_encrypted_unix_link_is_reported_as_from_a_file(size: int) -> None:
+    data = bytearray(_unix_zip(zipfile.ZIP_STORED, [("link", b"x" * size)]))
+    data[data.index(b"link") - 24] |= 0x41  # the flags of its two headers
+    data[data.rindex(b"link") - 38] |= 0x41
+    with archivey.open_archive(io.BytesIO(data)) as archive:
+        listed = _links(archive)
+    with _open_pipe(bytes(data)) as archive:
+        _pass_unread(archive)
+        assert _links(archive) == listed
 
 
 @pytest.mark.parametrize("read", [False, True])

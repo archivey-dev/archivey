@@ -945,9 +945,13 @@ class ZipPipeReader(ZipReader):
         elif data.raw is not None:
             found = self._link_in_raw(member, header, data.raw)
         if found is None:
-            # Not seen whole, or damaged. The size alone rules out a reparse buffer.
+            # Not seen whole, or damaged. The size alone rules out a reparse buffer, but
+            # as in a file read, not for short data that was seen and failed its check.
             size = header.file_size
-            other = size and not REPARSE_HEADER_BYTES < size <= _MAX_LINK_DATA
+            seen = data.raw is not None if scan is None else scan.at_end
+            other = size > _MAX_LINK_DATA or (
+                0 < size <= REPARSE_HEADER_BYTES and not seen
+            )
             encrypted = header.flags & _ZIP_MASK_ENCRYPTED
             return _NO_BUFFER if other and not encrypted else None
         if _is_target_text(found):
@@ -1316,6 +1320,9 @@ class ZipPipeReader(ZipReader):
     def _ensure_link_target(self, member: ArchiveMember) -> None:
         loc = member._raw
         assert isinstance(loc, _ZipLocator)
+        if loc.strong_encryption:
+            super()._ensure_link_target(member)  # reports it, and reads nothing
+            return
         # A link whose data was not seen gets no report, like one under
         # ``read_link_targets=False``: nobody looked. Its being marked as looked at has
         # no effect: nothing reads a member's data once the pass has gone past it.
