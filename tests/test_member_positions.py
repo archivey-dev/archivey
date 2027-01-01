@@ -21,9 +21,12 @@ from archivey import (
     ArchiveyConfig,
     ArchiveyUsageError,
     CorruptionError,
+    DiagnosticCode,
+    DiagnosticPolicy,
     TruncatedError,
 )
 from archivey.config import SalvageLimits
+from archivey.exceptions import DiagnosticRaisedError
 from archivey.types import CompressionAlgorithm, DataSpan
 
 TEXT = b"some text that deflates well, " * 200
@@ -399,6 +402,28 @@ def test_cut_compressed_tar_with_a_member_stream_open(concurrent: bool) -> None:
             assert stream.read() == TEXT[5:]
         with pytest.raises(TruncatedError):
             reader.data_span(members[-1])
+
+
+def test_tar_span_reports_a_damaged_header_as_open_does() -> None:
+    data = bytearray(make_tar())
+    with open_bytes(bytes(data)) as reader:
+        offset = reader.header_offset("b.bin")
+        span = reader.data_span("b.bin")
+    assert offset is not None
+    data[offset + 150] ^= 1  # a digit of the header's checksum
+    code = DiagnosticCode.MEMBER_HEADER_DAMAGED
+    with open_bytes(bytes(data)) as reader:
+        member = {m.name: m for m in reader.members_report().members}["b.bin"]
+        assert reader.header_offset(member) == offset
+        assert reader.diagnostics.counts.get(code, 0) == 0
+        assert reader.data_span(member) == span
+        assert reader.diagnostics.counts[code] == 1
+    strict = ArchiveyConfig(diagnostic_policy=DiagnosticPolicy.STRICT)
+    with open_bytes(bytes(data), config=strict) as reader:
+        member = {m.name: m for m in reader.members_report().members}["b.bin"]
+        for call in (reader.open, reader.data_span):
+            with pytest.raises(DiagnosticRaisedError, match="failed its checksum"):
+                call(member)
 
 
 def test_salvage_of_a_compressed_tar_gives_no_offsets() -> None:

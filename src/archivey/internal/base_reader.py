@@ -5304,7 +5304,7 @@ class BaseArchiveReader(ArchiveReader):
     @override
     def data_span(self, member: str | ArchiveMember) -> DataSpan | None:
         """Where the member's stored bytes are in the archive."""
-        return self._locate(member, "data_span", self._member_data_span)
+        return self._locate(member, "data_span", self._reported_data_span)
 
     def _locate(
         self,
@@ -5324,6 +5324,14 @@ class BaseArchiveReader(ArchiveReader):
                 return find(own)
         finally:
             self._state.release_worker(token)
+
+    def _reported_data_span(self, member: ArchiveMember) -> DataSpan | None:
+        """:meth:`_member_data_span`, which reports what a read of the member reports
+        first: a policy that refuses the read then refuses its bytes here too."""
+        span = self._member_data_span(member)
+        if span is not None and self._reports_member_read(member):
+            self._report_member_read(member)
+        return span
 
     def _member_header_offset(self, member: ArchiveMember) -> int | None:
         """:meth:`header_offset` of a listed member. ``None`` in a reader that does not

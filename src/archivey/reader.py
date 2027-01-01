@@ -1148,7 +1148,8 @@ class ArchiveReader(ForwardArchiveReader):
 
         It decodes nothing. In a ZIP, each call reads the member's local header and
         checks it as :meth:`open` does, reporting the same diagnostics. In a TAR it
-        reads nothing once the members are listed, except when a compressed TAR is
+        reports a member with a damaged header, as :meth:`open` does too, and reads
+        nothing once the members are listed, except when a compressed TAR is
         damaged: for the last member found, it decodes to the end of the data to check
         that it is there.
 
