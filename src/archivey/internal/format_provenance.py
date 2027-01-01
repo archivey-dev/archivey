@@ -2,9 +2,11 @@
 
 An empty listing is only interesting when the format was **not confirmed by the
 archive's bytes** — an explicit ``format=`` that skipped detection, or an extension
-fallback that ran precisely because every content signal declined. Whether that was the
-case is known at open; whether the listing is empty is not known until it completes. This
-record carries the first fact forward to the place that learns the second
+fallback that ran precisely because every content signal declined, or every one that
+could name the container inside a compressed stream
+(:attr:`FormatProvenance.compressor_confirmed`). Whether that was the case is known at
+open; whether the listing is empty is not known until it completes. This record carries
+the first fact forward to the place that learns the second
 (``BaseArchiveReader._publish_materialized``).
 
 It also carries whether a content-probe match was the *sole* evidence (no matching
@@ -58,7 +60,8 @@ class FormatProvenance:
 
     ``"extension"`` means detection fell through to the filename because every one of
     those steps declined, which is the same answer ``detect_format`` gives when it
-    refuses a file outright.
+    refuses a file outright. In a compressed container, the steps may have matched the
+    compressor and declined only what is inside: see ``compressor_confirmed``.
     """
 
     source: Path | None = None
@@ -195,7 +198,8 @@ def stamp_error_context(
     The mark applies to a ``CorruptionError`` or ``ResourceLimitError`` when
     ``provenance`` says the format rested on a content probe with nothing corroborating
     it (``PROBE_FORMAT_UNCONFIRMED``), or on the filename alone, because every content
-    signal declined (``EXTENSION_FORMAT_UNCONFIRMED``): the message says so,
+    signal declined, at least for the container inside a confirmed compressor
+    (``EXTENSION_FORMAT_UNCONFIRMED``): the message says so,
     ``format_unconfirmed`` is set, and the diagnostic is emitted through ``collector``.
     ``claim_diagnostic`` returns whether this call may emit it; a reader passes one so
     the diagnostic is one per reader however many errors it stamps. Without it, every

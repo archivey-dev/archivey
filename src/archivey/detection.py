@@ -146,7 +146,9 @@ class FormatInfo:
     # With ``detected_by="extension"`` on a compressed container: the content did show
     # the compressor, and only the container inside rests on the name (an empty
     # ``.tar.gz``). The reader words a later failure by it.
-    _compressor_confirmed: bool = field(default=False, compare=False, repr=False)
+    _compressor_confirmed: bool = field(
+        default=False, compare=False, repr=False, kw_only=True
+    )
 
     @property
     def provider(self) -> str | None:
