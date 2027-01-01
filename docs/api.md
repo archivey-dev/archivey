@@ -293,6 +293,14 @@ and compressed files. It is experimental: any release may change or remove it (s
 ::: archivey.writing.create_stream
 ::: archivey.writing.ArchiveWriter
 
+## Hashing an archive
+
+`archivey.hashing` computes the id git gives an archive's files. It is experimental: any release may
+change or remove it (see [Versioning](versioning.md)). `archivey hash --git-tree` is [the same on
+the command line](cli.md#the-hash-git-gives-the-files).
+
+::: archivey.hashing.git_tree_hash
+
 ## Display and naming helpers
 
 These live in the `archivey.terminal` and `archivey.paths` modules and are not

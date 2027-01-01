@@ -48,6 +48,7 @@ A few things you can see aren't part of the API either, and can change in any re
 - The experimental writing module, `archivey.writing`, and the diagnostic codes that only it
   reports, such as `MEMBER_METADATA_DROPPED`, with their contexts. Any release may change or remove
   them.
+- The experimental module `archivey.hashing`. Any release may change or remove it.
 - The experimental verification level: `Verification`, `ArchiveMember.verified`,
   `ArchiveMember.verifiable`, `ArchiveStream.verified`, `ArchiveStream.verifiable`,
   `ArchiveStream.verify()` and `verify_all()` on readers. Any release may change or remove
