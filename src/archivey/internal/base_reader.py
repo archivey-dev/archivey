@@ -116,6 +116,7 @@ if TYPE_CHECKING:
     from archivey.internal.config import StreamConfig
     from archivey.internal.password import _PasswordCandidates
     from archivey.internal.registry import ContentProbe
+    from archivey.internal.streams.decode_ahead import DecodeAhead
     from archivey.internal.streams.streamtools import HandleLock
     from archivey.types import OnSourceRead
 
@@ -1031,6 +1032,8 @@ class BaseArchiveReader(ArchiveReader):
     _LINK_TARGETS_IN_DATA: bool = False
     #: Whether the reader's passes use :meth:`_decode_ahead_threads`.
     _DECODES_AHEAD: bool = False
+    # What decodes ahead of the pass that runs, if anything does (``_iter_with_data``).
+    _ahead: DecodeAhead | None = None
     # How deep inside other archives this reader reads (``ReaderContext.open_nested``):
     # 0 for the archive the caller opened. Above 0, the outer listing checks the names.
     _nested_depth: int = 0
@@ -6453,7 +6456,19 @@ class BaseArchiveReader(ArchiveReader):
                 finally:
                     cleanup()
                 return
-            stream._close_or_hand_off(then=cleanup)
+            try:
+                stream._close_or_hand_off(then=cleanup)
+            finally:
+                if self._ahead is not None:
+                    # The cleanup waits for a call of the stream, and an interrupted one
+                    # may never end. Threads that wait would then keep the reader and
+                    # its source for good, where it is released when collected.
+                    try:
+                        self._ahead.stop()
+                    finally:
+                        # Before the pass is released: an ``open()`` after it takes no
+                        # member from here, which one pass's thread alone may read.
+                        self._ahead = None
 
         try:
             if self._streaming:

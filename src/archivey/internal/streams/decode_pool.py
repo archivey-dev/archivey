@@ -32,7 +32,8 @@ class DecodePool:
 
     def restart(self) -> None:
         """No thread is at work: a forked child has none of its parent's."""
-        # Taken only to add. A garbage collection can run ``leave`` or ``Share.hold``
+        # Taken only to add a thread, and only by decoding threads, where no signal
+        # handler runs. A garbage collection can run ``leave`` or ``Share.hold``
         # for a dropped reader at any point, under this lock too. So what they do is
         # one step of a set or a dict, and takes no lock.
         self._adding = threading.Lock()
@@ -75,12 +76,17 @@ class Share:
         return sum(held.values()) + size <= self._pool.max_bytes
 
     def try_hold(self, size: int) -> bool:
-        """:meth:`hold` ``size`` bytes, if they fit."""
-        with self._pool._adding:
-            if not self.fits(size):
-                return False
-            self.hold(size)
+        """:meth:`hold` ``size`` bytes, if they fit.
+
+        Two readers that ask at once may both be refused, and never both let past the
+        limit: each counts its bytes before it looks. With a lock instead, an interrupt
+        (Ctrl-C) here could leave it held, and stop every decoding thread for good."""
+        before = self._pool._held.get(self._key, 0)
+        self.hold(size)
+        if self.fits(size):
             return True
+        self.hold(before)
+        return False
 
     def __del__(self) -> None:
         self._pool._held.pop(self._key, None)

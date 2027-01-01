@@ -1174,7 +1174,7 @@ class _FoldersAhead:
         self._room = room
         self._entered = -1  # The folder the pass is in.
         self._segments: dict[int, list[AheadUnit] | None] = {}
-        self._ahead = DecodeAhead(self._units(), threads)
+        self.decode_ahead = DecodeAhead(self._units(), threads)
 
     def _folder(self, index: int) -> list[AheadUnit] | None:
         if index not in self._segments:
@@ -1202,7 +1202,7 @@ class _FoldersAhead:
         """The pass is about to open the folder's decoders."""
         self._entered = index
         if self._decodes_alone(index):
-            self._ahead.drain()
+            self.decode_ahead.drain()
 
     def enter_in_one_step(self, index: int) -> bool:
         """Whether the pass may read the folder in one step, which it is then about to
@@ -1253,14 +1253,14 @@ class _FoldersAhead:
     def over(self, index: int, serial: BinaryIO) -> BinaryIO:
         """``serial``, the folder's decode without threads, read ahead."""
         keys = [unit.key for unit in self._folder(index) or ()]
-        return AheadStream(self._ahead, keys, serial)
+        return AheadStream(self.decode_ahead, keys, serial)
 
     def reads(self, index: int) -> bool:
         """Whether the folder is decoded ahead."""
         return self._folder(index) is not None
 
     def close(self) -> None:
-        self._ahead.close()
+        self.decode_ahead.close()
 
 
 class SevenZipReader(BaseArchiveReader):
@@ -2146,6 +2146,7 @@ class SevenZipReader(BaseArchiveReader):
     ) -> Iterator[tuple[ArchiveMember, ArchiveStreamImpl | None]]:
         current_folder: int | None = None
         ahead = self._pass_ahead(copies)
+        self._ahead = None if ahead is None else ahead.decode_ahead
         folder = self._lazy_folder(ahead)
 
         def _enter_folder(folder_index: int) -> None:
@@ -2213,6 +2214,9 @@ class SevenZipReader(BaseArchiveReader):
             # walked, each bounded by the target cap, released as each link resolves
             # (or when the reader closes).
             if ahead is not None:
+                # Not a later pass's: this can run once that one has begun.
+                if self._ahead is ahead.decode_ahead:
+                    self._ahead = None
                 ahead.close()
             folder.close()
 
