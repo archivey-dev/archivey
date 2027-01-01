@@ -38,7 +38,7 @@ from archivey.exceptions import (
 )
 from archivey.reader import ArchiveReader, ForwardArchiveReader
 from archivey.terminal import quoted
-from archivey.types import ArchiveMember
+from archivey.types import ArchiveFormat, ArchiveMember
 
 if TYPE_CHECKING:
     from archivey.writing import ArchiveWriter
@@ -161,8 +161,8 @@ class _Chosen:
         self._refused: Counter[str] = Counter()
         #: The members in the new archive.
         self.members = 0
-        #: The files in it. Counted as they come, because each write to a held standard
-        #: output asks, and an archive can hold any number of members.
+        #: The files in it. Counted as they come, because each write to a held output
+        #: asks, and an archive can hold any number of members.
         self.stored_files = 0
 
     def add(self, name: str, *, is_file: bool) -> None:
@@ -178,7 +178,8 @@ class _Chosen:
 
 
 class _HeldOutput:
-    """Standard output for a repair, which gets nothing until a file is written.
+    """Standard output, a named pipe or a device for a repair: nothing goes there until
+    a file is written.
 
     The writer can refuse a file that the plan keeps, such as one named ".". When it
     refuses them all, what was written of the new archive is thrown away. That is only
@@ -217,6 +218,16 @@ def _is_undone(output: str) -> bool:
     return output != "-" and (os.path.isfile(output) or not os.path.exists(output))
 
 
+def _is_special(output: str) -> bool:
+    """Whether ``output`` is a named pipe or a device, such as ``/dev/stdout``."""
+    return (
+        output != "-"
+        and os.path.exists(output)
+        and not os.path.isfile(output)
+        and not os.path.isdir(output)
+    )
+
+
 def _what_is_left(output: str) -> str:
     """What to tell the user of the new archive, when damage ended it."""
     if _is_undone(output):
@@ -225,12 +236,12 @@ def _what_is_left(output: str) -> str:
 
 
 def _write(
-    output: str,
+    dest: str | BinaryIO,
     options: OutputOptions,
-    sink: BinaryIO | None,
     config: ArchiveyConfig | None,
     fill: Callable[[ArchiveWriter], None],
     chosen: _Chosen | None = None,
+    format: ArchiveFormat | None = None,
 ) -> int:
     """Write one archive. Members left out for an error, or cut because the file grew,
     make the exit code 1; the library's log lines have named them. ``chosen`` is told
@@ -250,11 +261,10 @@ def _write(
             and bool(diagnostic.context.to_dict()["failed"])
         )
 
-    dest = _destination(output, options, sink)
     with _usage_errors():
         archive = create_archive(
             dest,
-            options.format,
+            format or options.format,
             compression=options.compression,
             level=_level(options.level),
             overwrite="replace" if options.overwrite == "replace" else "error",
@@ -323,7 +333,7 @@ def run_create(
             if text not in matched:
                 print(f"warning: --exclude matched nothing: {text!r}", file=err)
 
-    return _write(archive, options, sink, config, fill)
+    return _write(_destination(archive, options, sink), options, config, fill)
 
 
 def _compress(
@@ -422,7 +432,7 @@ def run_convert(
             code=EXIT_USAGE,
         )
     # Before the patterns are judged, whose answer depends on the archive.
-    _destination(output, options, sink)
+    dest = _destination(output, options, sink)
     if repairs and _is_same_file(archive, output):
         # The library refuses this too, but only after the whole archive was read.
         raise CliError(
@@ -454,16 +464,19 @@ def run_convert(
         ):
             bad_headers.add(member_id)
 
-    with open_for_cli(
-        archive,
-        stdin=stdin,
-        password=resolve_password(password),
-        track_io=track_io,
-        config=config,
-        err=err,
-        progress=progress,
-        on_diagnostic=note,
-    ) as reader:
+    with (
+        open_for_cli(
+            archive,
+            stdin=stdin,
+            password=resolve_password(password),
+            track_io=track_io,
+            config=config,
+            err=err,
+            progress=progress,
+            on_diagnostic=note,
+        ) as reader,
+        contextlib.ExitStack() as opened,
+    ):
         nothing_selected = "no member matches the patterns"
         indexed = None
         if selection.predicate is not None:
@@ -497,14 +510,26 @@ def run_convert(
                 raise CliError(nothing_left)
             return made
 
-        if repairs and output == "-":
+        format = None
+        if repairs and _is_special(output):
+            # Opened here, because the library would write to it at once.
+            from archivey.writing import _ARCHIVE_SUFFIXES, _format_from_name
+
+            if options.format is None:
+                with _usage_errors():
+                    format = _format_from_name(
+                        output, _ARCHIVE_SUFFIXES, call="create_archive()"
+                    )
+            # Before the plan, which can find nothing to write: whoever reads a named
+            # pipe waits until it was opened and closed.
+            dest = opened.enter_context(open(output, "wb"))
+        if repairs and (output == "-" or _is_special(output)):
             # Before the output is begun, as above. At a path, a file that is in the way
             # is reported first.
             plan = make_plan()
-            assert sink is not None  # _destination() refused that.
             if not plan.is_clean:
-                sink = cast(
-                    BinaryIO, _HeldOutput(sink, lambda: chosen.stored_files > 0)
+                dest = cast(
+                    BinaryIO, _HeldOutput(dest, lambda: chosen.stored_files > 0)
                 )
 
         def fill(writer: ArchiveWriter) -> None:
@@ -561,7 +586,7 @@ def run_convert(
             if reader.info.is_encrypted or any(m.is_encrypted for m in members):
                 print("note: the source is encrypted. The new archive is not", file=err)
 
-        code = _write(output, options, sink, config, fill, chosen)
+        code = _write(dest, options, config, fill, chosen, format)
         if plan is None:
             return code
         name = "standard output" if output == "-" else escape_path(output)

@@ -532,6 +532,39 @@ def test_standard_output_stays_empty_when_the_writer_refuses_the_last_file(
         assert reader.read("good") == b"z" * 512
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="os.mkfifo is Unix-only")
+@pytest.mark.parametrize("writes", [False, True])
+def test_a_named_pipe_stays_empty_too_when_no_file_goes_in(
+    writes: bool, tmp_path: Path
+) -> None:
+    """The plan keeps "." and the writer refuses it. The reader of the pipe still sees
+    its end. The format comes from the name."""
+    out = io.BytesIO()
+    with tarfile.open(fileobj=out, mode="w", format=tarfile.USTAR_FORMAT) as tar:
+        info = tarfile.TarInfo(".")
+        info.size = 512
+        tar.addfile(info, io.BytesIO(b"y" * 512))
+        end = out.tell()
+        info = tarfile.TarInfo("good")
+        info.size = 512
+        tar.addfile(info, io.BytesIO(b"z" * 512))
+    source = tmp_path / "x.tar"
+    source.write_bytes(out.getvalue()[: end + 1024 * writes])
+    pipe = tmp_path / "out.tgz"
+    os.mkfifo(pipe)
+    argv = ["-m", "archivey", "convert", str(source), str(pipe), "--salvage"]
+    with subprocess.Popen([sys.executable, *argv], stderr=subprocess.PIPE) as process:
+        data = pipe.read_bytes()
+        _, err = process.communicate(timeout=60)
+    assert process.returncode == EXIT_FAIL
+    if writes:
+        with archivey.open_archive(io.BytesIO(data)) as reader:
+            assert reader.read("good") == b"z" * 512
+    else:
+        assert data == b""
+        assert b"no file is left to write" in err
+
+
 def test_stop_on_error_stops_for_a_tar_without_its_end(tmp_path: Path) -> None:
     """Nothing fails to read there: only a warning says that the end is missing."""
     data = _tar({"a": b"x" * 512}, "w")
