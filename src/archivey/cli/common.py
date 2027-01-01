@@ -48,9 +48,10 @@ UNVERIFIED_CODES = (
 )
 
 # Codes saying the archive is damaged or possibly incomplete, though no member failed.
-# ``VerifyReport.ok`` is false for them too. Two are judged elsewhere: an unchecked
-# digest above, and a link without a target by ``test_cmd._link_needs_verification``,
-# which fails it unless the archive never recorded one.
+# ``VerifyReport.ok`` is false for them too. Two kinds are left out, because
+# ``archivey test`` judges them itself: an unchecked digest (above) is not verified, and
+# a link without a target goes to ``test_cmd._link_needs_verification``, which fails it
+# unless the archive never recorded one. ``convert --salvage`` counts neither as damage.
 DAMAGE_CODES = tuple(
     code
     for code in DiagnosticCode
