@@ -15,7 +15,8 @@ git worktree add ../archivey-records c8dfe5be
 ## Investigation scripts
 
 What each of these found is on a page in
-[`dev-docs/investigations/`](../investigations/README.md), which stays.
+[`dev-docs/investigations/`](../investigations/README.md), or in the archived design that
+the row links.
 
 | Under `scripts/investigations/` | What it was for |
 | --- | --- |
@@ -25,10 +26,15 @@ What each of these found is on a page in
 | `lzfse_package/` | [The `lzfse` package](../investigations/lzfse-package.md) |
 | `libarchive_accelerator/` | [libarchive as an accelerator](../investigations/libarchive-accelerator.md) |
 | `dual_accelerator_repro.py`, `macos_accelerator_debug.py` | [The rapidgzip crashes on macOS](../investigations/rapidgzip-upstream-report.md) |
-| `dmg_corpus.py` | The DMG reader compared with 7-Zip on downloaded disk images |
-| `exploration/brotli_block_chain_survey.py`, `exploration/probe_residual_census.py` | [Brotli block shapes](../investigations/brotli-uncompressed-block-runs.md) and [what the content probes still claim wrongly](../investigations/brotli-content-probe-results.md) |
-| `exploration/rar_synthetic_probe.py` | Whether `unrar` reads a small RAR built around one member |
-| `exploration/zipcrypto_*.py` | How fast codecs refuse data decrypted with a wrong ZipCrypto password |
+| `dmg_corpus.py` | The DMG reader compared with 7-Zip on downloaded disk images ([design][dmg]) |
+| `exploration/brotli_block_chain_survey.py` | [Brotli block shapes](../investigations/brotli-uncompressed-block-runs.md) |
+| `exploration/rar_synthetic_probe.py` | Whether `unrar` reads a small RAR built around one member ([design][rar]) |
+| `exploration/zipcrypto_codec_rejection.py` | How fast codecs refuse data decrypted with a wrong ZipCrypto password ([design][zip]) |
+| `exploration/zipcrypto_compressibility_probe.py` | The limit for a test that guessed whether stored data was decrypted correctly; the test was dropped ([design][zip]) |
 
 The scripts that stayed are run by a workflow or by tests, or are still the way to
 measure something the handbook or the code quotes.
+
+[dmg]: https://github.com/archivey-dev/archivey/blob/c8dfe5be0e608ae367366c9da9d2f88d1c734d3e/openspec/changes/archive/2026-11-27-dmg-reader/design.md
+[rar]: https://github.com/archivey-dev/archivey/blob/c8dfe5be0e608ae367366c9da9d2f88d1c734d3e/openspec/changes/archive/2026-11-27-rar-synthetic-archives/design.md
+[zip]: https://github.com/archivey-dev/archivey/blob/c8dfe5be0e608ae367366c9da9d2f88d1c734d3e/openspec/changes/archive/2026-07-11-zip-multipassword-disambiguation/design.md

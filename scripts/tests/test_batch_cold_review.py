@@ -804,3 +804,10 @@ def test_next_says_why_a_labelled_pull_request_was_skipped(monkeypatch, capsys):
     captured = capsys.readouterr()
     assert captured.out == ""
     assert captured.err == "#7: no proof pass yet · Fix a thing\n#9: draft · Draft\n"
+
+
+def test_a_diff_with_bytes_that_are_not_utf8_is_read(tmp_path: Path) -> None:
+    batch.git("init", "-q", cwd=tmp_path)
+    (tmp_path / "short.dat").write_bytes(b"\x1f\x9d\x90 no NUL byte\n")
+    batch.git("add", "-A", cwd=tmp_path)
+    assert "no NUL byte" in batch.git("diff", "--cached", cwd=tmp_path)
