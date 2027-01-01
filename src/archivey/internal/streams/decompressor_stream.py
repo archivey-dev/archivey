@@ -2035,10 +2035,7 @@ class DecompressorStream(ReadOnlyIOStream):
         the window in which an error drops the index rather than sticking
         (``_fresh_index_point``, :meth:`_drop_index_at_failed_point`).
         """
-        # Offsets counted from an index point are the index's, not proved.
-        if out.checked and not self._decode_from_index:
-            for start, end in out.checked:
-                self.checked_spans.add(start, end)
+        self._note_checked(out)
         if out.data:
             self._fresh_index_point = None
             if not self._decode_from_index and getattr(
@@ -2060,6 +2057,13 @@ class DecompressorStream(ReadOnlyIOStream):
                 self._spent = KeptError.of(exc)
                 raise
         return out.data
+
+    def _note_checked(self, out: DecodeOut) -> None:
+        """Add the ranges that ``out`` says passed a check (``checked_spans``)."""
+        # Offsets counted from an index point are the index's, not proved.
+        if out.checked and not self._decode_from_index:
+            for start, end in out.checked:
+                self.checked_spans.add(start, end)
 
     def _publish_size(self, size: int) -> None:
         """Record the size a decode reached the end with (the index's, if it resumed at
@@ -2470,8 +2474,12 @@ class DecompressorStream(ReadOnlyIOStream):
             if not chunk:
                 return None
             self._compressed_read += len(chunk)
-            return decoder.feed(chunk, max_length).data
-        return decoder.feed(b"", max_length).data
+            out = decoder.feed(chunk, max_length)
+        else:
+            out = decoder.feed(b"", max_length)
+        # The call that raised lost the checks that passed before the error in it.
+        self._note_checked(out)
+        return out.data
 
     def _drop_index_at_failed_point(self, exc: Exception) -> bool:
         """Drop the index when the decoder fails at an index point before any output.
