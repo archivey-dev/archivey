@@ -271,7 +271,6 @@ from archivey.internal.streams.decode_pool import POOL, Share
 POOL.enter("turn", 1)
 share = Share(POOL)
 share.hold(POOL.max_bytes)
-POOL._adding.acquire()  # as another thread can have it at the fork
 pid = os.fork()
 if not pid:
     os._exit(0 if POOL.enter("child", 1) and Share(POOL).try_hold(1) else 1)

@@ -631,6 +631,70 @@ def test_an_interrupt_on_any_line_costs_no_bytes_and_no_thread(
     _wait_until(lambda: not POOL._running)
 
 
+@pytest.mark.parametrize("after", ["enter", "exit"])
+@pytest.mark.parametrize(("blob", "kind"), _IN_THREADS)
+def test_an_interrupt_beside_the_lock_leaves_no_thread_waiting(
+    blob: Callable[[str], bytes],
+    kind: str,
+    after: str,
+    taken: list[bool],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A signal can stop ``Condition`` with its lock taken: before ``with`` knows of it,
+    or before the release. The reader takes it again without a wait, so only the threads
+    show it: they never end."""
+    reader = threading.current_thread()
+    uses = stop_at = interrupted = 0
+
+    class Interrupted(threading.Condition):
+        def _use(self) -> None:
+            nonlocal uses
+            if threading.current_thread() is reader:
+                uses += 1
+                if uses == stop_at:
+                    raise KeyboardInterrupt
+
+        def __enter__(self) -> bool:
+            entered = super().__enter__()
+            if after == "enter":
+                self._use()
+            return entered
+
+        def __exit__(self, *args: object) -> None:
+            if after == "exit":
+                self._use()
+            super().__exit__(*args)
+
+    make = BlockJobs.__init__
+
+    def init(self: BlockJobs[Any], *args: Any, **kwargs: Any) -> None:
+        make(self, *args, **kwargs)
+        self._changed = Interrupted()
+
+    monkeypatch.setattr(BlockJobs, "__init__", init)
+    raw = blob(kind)
+    data = _outcome(raw, 1)[0]
+    try:
+        for nth in range(1, 1000):
+            with _open(raw, 3) as stream:
+                uses, stop_at = 0, nth
+                try:
+                    while stream.read(20_000):
+                        pass
+                    stop_at = 0  # The close takes the lock too.
+                    break
+                except KeyboardInterrupt:
+                    at = stream.tell()
+                stop_at = 0
+                assert stream.read() == data[at:], nth
+            interrupted += 1
+            _wait_until(lambda: not POOL._running)
+    finally:
+        POOL._running.clear()  # A failure here must not fail the tests after it.
+    assert interrupted > 5
+    assert any(taken)
+
+
 @pytest.mark.skipif(not hasattr(os, "fork"), reason="needs os.fork")
 @pytest.mark.parametrize(("blob", "kind"), _IN_THREADS)
 def test_a_forked_child_reads_on(

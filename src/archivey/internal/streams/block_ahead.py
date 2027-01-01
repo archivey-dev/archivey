@@ -18,13 +18,23 @@ and raises what it always raised.
 
 from __future__ import annotations
 
+import functools
 import threading
 from collections import OrderedDict, deque
 from collections.abc import Callable, Hashable
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, Any, Generic, Protocol, TypeVar
+from typing import (
+    TYPE_CHECKING,
+    Any,
+    Concatenate,
+    Generic,
+    ParamSpec,
+    Protocol,
+    TypeVar,
+)
 
 from archivey.config import ProcessIsolation
+from archivey.internal.caller_stop import release_left_held
 from archivey.internal.streams.decode_pool import (
     MAX_AHEAD_BYTES,
     POOL,
@@ -72,6 +82,27 @@ class _Job(Generic[T]):
         if self.done:
             return self.held
         return max(self.held, guess if self.size is None else self.size)
+
+
+_P = ParamSpec("_P")
+_R = TypeVar("_R")
+
+
+def _on_the_reader(
+    call: Callable[Concatenate[BlockJobs[Any], _P], _R],
+) -> Callable[Concatenate[BlockJobs[Any], _P], _R]:
+    """Around each method of :class:`BlockJobs` that the reader calls and that takes the
+    lock: an interrupt in it must not leave the lock held, or the threads wait for good."""
+
+    @functools.wraps(call)
+    def whole(self: BlockJobs[Any], *args: _P.args, **kwargs: _P.kwargs) -> _R:
+        try:
+            return call(self, *args, **kwargs)
+        except BaseException:
+            release_left_held(self._changed)
+            raise
+
+    return whole
 
 
 class BlockJobs(Generic[T]):
@@ -131,6 +162,7 @@ class BlockJobs(Generic[T]):
         restart_after_fork(self)
 
     @property
+    @_on_the_reader
     def full(self) -> bool:
         """Whether no further block should be read now."""
         with self._changed:
@@ -170,6 +202,7 @@ class BlockJobs(Generic[T]):
             or self.max_bytes + others + memory + max(own, memory) <= limit
         )
 
+    @_on_the_reader
     def decoder_takes(self, memory: int | None) -> None:
         """The ordinary decoder is about to hold ``memory``, such as a dictionary, in
         place of what it held; ``None`` when that is not known. The last of the blocks
@@ -197,6 +230,7 @@ class BlockJobs(Generic[T]):
             while self._memory and self._memory > room:
                 self._changed.wait()
 
+    @_on_the_reader
     def add(
         self,
         key: Hashable,
@@ -250,6 +284,7 @@ class BlockJobs(Generic[T]):
         job = self._jobs.get(key)
         return None if job is None else job.end
 
+    @_on_the_reader
     def take(self, key: Hashable) -> T | None:
         """What the block's job gave once it is decoded, or ``None`` when it gave none.
         The blocks before it are dropped."""
@@ -271,6 +306,7 @@ class BlockJobs(Generic[T]):
             self._window = 2 * self._threads
         return out
 
+    @_on_the_reader
     def clear(self) -> None:
         """Drop every block. A thread in one ends at its next step."""
         self._drop_all()

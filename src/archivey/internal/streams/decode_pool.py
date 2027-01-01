@@ -12,7 +12,6 @@ thread, as it does with ``decode_threads=1``.
 from __future__ import annotations
 
 import os
-import threading
 import weakref
 from typing import Protocol
 
@@ -32,11 +31,11 @@ class DecodePool:
 
     def restart(self) -> None:
         """No thread is at work: a forked child has none of its parent's."""
-        # Taken only to add a thread, and only by decoding threads, where no signal
-        # handler runs. A garbage collection can run ``leave`` or ``Share.hold``
-        # for a dropped reader at any point, under this lock too. So what they do is
-        # one step of a set or a dict, and takes no lock.
-        self._adding = threading.Lock()
+        # No lock. A garbage collection can run ``leave`` or ``Share.hold`` for a dropped
+        # reader at any point, and an interrupt (Ctrl-C) on a reader's thread could leave
+        # a lock held, which would stop every decoding thread for good. So each step is
+        # one step of a set or a dict, and who takes something counts it before looking
+        # whether it fits: two at once may both be refused, and never both let past.
         self._running: set[object] = set()
         self._held: dict[object, int] = {}
 
@@ -44,11 +43,11 @@ class DecodePool:
         """Whether the thread that holds ``turn`` may decode now: only while fewer than
         ``limit`` do. ``limit`` is ``None`` for what a reader waits for, whose own
         thread is idle."""
-        with self._adding:
-            if limit is not None and len(self._running) >= limit:
-                return False
-            self._running.add(turn)
-            return True
+        self._running.add(turn)
+        if limit is not None and len(self._running) > limit:
+            self._running.discard(turn)
+            return False
+        return True
 
     def leave(self, turn: object) -> None:
         """The thread is done, or was never let in."""
@@ -76,11 +75,7 @@ class Share:
         return sum(held.values()) + size <= self._pool.max_bytes
 
     def try_hold(self, size: int) -> bool:
-        """:meth:`hold` ``size`` bytes, if they fit.
-
-        Two readers that ask at once may both be refused, and never both let past the
-        limit: each counts its bytes before it looks. With a lock instead, an interrupt
-        (Ctrl-C) here could leave it held, and stop every decoding thread for good."""
+        """:meth:`hold` ``size`` bytes, if they fit."""
         before = self._pool._held.get(self._key, 0)
         self.hold(size)
         if self.fits(size):

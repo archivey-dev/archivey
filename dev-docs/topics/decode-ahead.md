@@ -173,7 +173,9 @@ every seek point, checksum, warning and error is the ordinary decoder's.
    threads to leave them. A block that does not fit is left to the ordinary decoder.
    The 128 MiB are shared with the members decoded ahead (§4).
 5. Closing the stream never waits for a thread. A thread ends when no block waits, so a
-   stream dropped without a close leaves none behind.
+   stream dropped without a close leaves none behind. An interrupt in a read must not
+   leave the lock of `BlockJobs` held, or its threads would wait for good: every method
+   the reader calls releases it when it raises.
 
 `InputAhead` holds what the stream read ahead and shows each piece to the codec's
 `BlockFinder`, which gives `BlockJobs` the blocks it finds. The window is one block for
@@ -232,6 +234,9 @@ thread for each CPU by default, separate limits would multiply. So both ask one
    in any case, and a block without a thread is the ordinary decoder's.
 4. A reader that is dropped without a close gives back what it held. A forked child
    starts with an empty pool, since it has none of its parent's threads.
+5. The pool has no lock. An interrupt could leave one held, which would stop the threads
+   of every reader for good. A reader counts what it takes before it looks whether that
+   fits, so two that ask at once may both be refused, and never both let past a limit.
 
 The pool favours nobody. A stream that has the threads keeps them while it has blocks to
 decode, and others read serially meanwhile. That costs no throughput, because every core
@@ -253,7 +258,7 @@ is busy.
 | 3 | `test_decoded_bytes_held_stay_within_the_limit` |
 | 4 | `test_dictionaries_past_the_memory_limit_together_use_no_threads`, `test_the_memory_limit_lowers_the_thread_count`, `test_dictionaries_of_different_folders_stay_within_the_limit_together`, `test_a_large_dictionary_is_not_held_beside_the_threads_decoders`, `test_a_step_of_a_skipped_unit_counts_as_a_decoder` |
 | 5 | `test_leaving_a_pass_early_stops_the_threads` |
-| 5, after an interrupt | `test_an_interrupt_beside_the_lock_leaves_no_thread_waiting`, `test_a_call_claim_that_an_interrupt_kept_leaves_no_thread` |
+| 5, after an interrupt | `test_an_interrupt_beside_the_lock_leaves_no_thread_waiting`, `test_a_call_claim_that_an_interrupt_kept_leaves_no_thread`; for blocks, the test of the first name in `tests/test_block_ahead_lzma.py` |
 | §4 | `tests/test_decode_pool.py` |
 | 7 | `test_a_function_selector_is_asked_once_for_each_member_in_order`, `test_a_function_selector_sees_a_link_as_the_pass_yields_it` |
 | 8 | `test_auto_is_one_thread_for_each_cpu` |
