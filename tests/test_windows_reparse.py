@@ -10,6 +10,7 @@ ones the format would allow.
 
 from __future__ import annotations
 
+import lzma
 import os
 import stat
 import struct
@@ -616,6 +617,50 @@ def test_extraction_writes_a_reparse_member_that_is_not_a_link_as_a_file(
         assert (dest / "weird").read_bytes() == b"not a reparse buffer"
 
 
+@pytest.mark.parametrize("fmt", ["zip", "7z"])
+def test_the_first_read_of_a_reparse_member_that_is_not_a_link_gives_its_data(
+    tmp_path: Path, fmt: str
+) -> None:
+    """The read that asks for the target finds a file, so there is no link to follow.
+
+    It raised ``LinkTargetNotFoundError``, and only a second read gave the data.
+    """
+    archive = tmp_path / f"odd_reparse.{fmt}"
+    attributes = 0x20 | FILE_ATTRIBUTE_REPARSE_POINT
+    data = b"not a reparse buffer"
+    if fmt == "zip":
+        _zip_with_reparse_member(
+            archive, name="weird", attributes=attributes, data=data
+        )
+    else:
+        _sevenzip_with_members(archive, [("weird", attributes, data)])
+    config = ArchiveyConfig(read_link_targets=False)
+    with open_archive(archive, config=config) as opened:
+        assert opened.read("weird") == data
+        assert opened.get("weird").type is MemberType.FILE
+
+
+def test_a_symlink_to_a_reparse_member_that_is_not_a_link_gives_its_data(
+    tmp_path: Path,
+) -> None:
+    archive = tmp_path / "odd_reparse.zip"
+    data = b"not a reparse buffer"
+    _zip_with_reparse_member(
+        archive,
+        name="weird",
+        attributes=0x20 | FILE_ATTRIBUTE_REPARSE_POINT,
+        data=data,
+    )
+    with zipfile.ZipFile(archive, "a") as zf:
+        info = zipfile.ZipInfo("link")
+        info.create_system = 3
+        info.external_attr = 0o120777 << 16
+        zf.writestr(info, "weird")
+    config = ArchiveyConfig(read_link_targets=False)
+    with open_archive(archive, config=config) as opened:
+        assert opened.read("link") == data
+
+
 def test_a_filter_sees_a_reparse_member_again_once_it_is_known_to_be_a_file(
     tmp_path: Path,
 ) -> None:
@@ -649,8 +694,12 @@ def _zip_with_reparse_member(
         zf.writestr(info, data)
 
 
-def _sevenzip_with_members(path: Path, entries: list[tuple[str, int, bytes]]) -> None:
-    """A 7z archive with one Copy folder holding each ``(name, attributes, data)``.
+def _sevenzip_with_members(
+    path: Path, entries: list[tuple[str, int, bytes]], *, lzma2: bool = False
+) -> None:
+    """A 7z archive with one folder holding each ``(name, attributes, data)``.
+
+    The folder's coder is Copy, or LZMA2 if asked.
 
     No 7z writer stores a reparse-flagged file with arbitrary data, so the header is
     built here. Every entry needs data: a zero-size entry would need an empty-stream
@@ -658,7 +707,12 @@ def _sevenzip_with_members(path: Path, entries: list[tuple[str, int, bytes]]) ->
     """
     num = _7z_number
     datas = [data for _, _, data in entries]
-    packed = b"".join(datas)
+    unpacked = packed = b"".join(datas)
+    coder = b"\x01\x00"  # a one-byte id, Copy
+    if lzma2:
+        filters = [{"id": lzma.FILTER_LZMA2, "dict_size": 1 << 20}]
+        packed = lzma.compress(unpacked, lzma.FORMAT_RAW, filters=filters)
+        coder = b"\x21\x21\x01\x10"  # LZMA2 and its one property, the 1 MiB
     substreams = b"\x08\x0d" + num(len(datas))
     if len(datas) > 1:
         substreams += b"\x09" + b"".join(num(len(d)) for d in datas[:-1])
@@ -676,9 +730,10 @@ def _sevenzip_with_members(path: Path, entries: list[tuple[str, int, bytes]]) ->
         + b"\x07\x0b"
         + num(1)
         + b"\x00"
-        + b"\x01\x01\x00"  # one coder, a one-byte id, Copy
+        + b"\x01"  # one coder
+        + coder
         + b"\x0c"
-        + num(len(packed))
+        + num(len(unpacked))
         + b"\x00"
         + substreams
         + b"\x00"

@@ -81,6 +81,7 @@ defines it:
 - :mod:`archivey.paths` — destination naming, member globs and ``sanitize_names``
 - :mod:`archivey.formats` — the experimental interface for adding formats
 - :mod:`archivey.writing` — the experimental functions that write archives
+- :mod:`archivey.hashing` — ``git_tree_hash``, the experimental hash of a whole archive
 
 Each submodule's ``__all__`` lists its public names, with the same compatibility promise
 as the root's. The root exposes no other public name apart from submodules.
