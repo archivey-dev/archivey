@@ -56,6 +56,7 @@ default listing, except the one on salvage mode.
 | `stream_members()` and `extract_all()`, called before the archive was listed, decode a compressed tar once. Opening members one by one can decode earlier bytes again | A listing before the pass would decode it twice |
 | `extract_all()` writes every hard link in that one pass. Only a selection that takes a link and leaves out its source costs a second one, however many such links there are | The source always comes before the link, so nothing has to be planned. A compressed tar is then decoded twice at most |
 | On a compressed tar, `MemberStreams.CONCURRENT` gains no speed | There is one decompressor, so there is nothing to run in parallel |
+| `header_offset()` gives the first block of a member's headers (a global PAX header is no member's), and `data_layers()` its data area, as offsets in the file that was opened. Both answer `None` for a compressed tar and for a tar in several files, and `data_layers()` also for a sparse member ([member-model.md §5](../topics/member-model.md#data_layers)). A member with no data of its own has no layers. Once the members are listed neither reads anything, except that `data_layers()` of a member whose data the walk of a damaged tar did not get past (the last one, or one salvage went on inside of) reads the last byte of its data when the source does not know its size (a decompressing file object), and so refuses, as `open()` does, while a member stream is open on a reader without `concurrent_operations`. Neither ever gives a place that is past the archive. `data_layers()` reports `MEMBER_HEADER_DAMAGED` where a read would, so a policy that refuses the read refuses the answer | A caller can use the bytes without archivey (maintainer, 2027-01-01, for 0.9.0). An offset in the decompressed tar would look like one in the `.tar.gz`, with nothing in the answer to tell them apart; a caller who wants it opens the decompressed tar. |
 
 **Members**
 
@@ -212,6 +213,22 @@ GNU tar (DR-6) unless a comment there says otherwise. `tar/reader.py` maps each
 `TarEntry` to an `ArchiveMember`, which keeps only the entry's `TarSpan` (where its data
 is), and owns the end-of-archive policy. Nothing in the walk depends on the
 Python version, so the listing is the same on every supported one.
+
+**Plain headers.** Most headers are plain: a file or a folder under the ustar or GNU
+magic, with a clean ASCII name of at most 100 bytes, an octal size and no extended
+header. `plain_member` (`tar/plain.py`) builds such a member from the 512 bytes alone,
+and `TarWalker.plain_run` takes them until a header is anything else, which
+`next_entry` then reads as always. The short path reports nothing and raises nothing of
+its own. A listing of a plain tar takes them in runs of up to 256
+(`BaseArchiveReader._register_run`); a pass, a streaming walk and a compressed tar take
+one at a time. In a run, headers of a tar that is a file on disk are read by position
+(`os.pread` on the `file_region`), so the listing neither moves nor locks the shared
+stream; on Windows, with `on_source_read`, and for any other source they are read
+through the walk's stream. A salvage walk and a `tar -M` set never use the short path. A
+name that starts with `./`, a ustar `prefix` and a PAX header (which
+`tar --format=pax` and Python's `tarfile.add()` write for every file) are not plain.
+`tests/test_tar_plain_headers.py` compares both paths over every field, so a new field
+or report added to `_to_member` for a plain header fails there.
 
 **What the walker reads.** For a plain tar, the `ArchiveSource` itself. For a compressed
 tar, archivey's own codec stream; a path source goes to the codec as a path, so the codec

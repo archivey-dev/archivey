@@ -1828,6 +1828,23 @@ def test_a_small_window_that_holds_the_whole_source_is_probed() -> None:
     assert detect_format(source, config=config).format.stream == StreamFormat("br")
 
 
+@requires("brotli")
+def test_a_window_of_512_bytes_is_enough_for_a_content_probe() -> None:
+    """The header checks ask for 4 KiB, and a probe asks for less."""
+    from dataclasses import replace
+
+    import brotli
+
+    from archivey.detection_cost import BALANCED_BUDGET
+
+    budget = replace(BALANCED_BUDGET, max_prefix_bytes=512)
+    config = ArchiveyConfig(detection_budget=budget, always_probe_content=True)
+    data = brotli.compress(random.Random(1).randbytes(3000).hex().encode())
+    assert len(data) > 512
+    source = io.BytesIO(data)
+    assert detect_format(source, config=config).format.stream == StreamFormat("br")
+
+
 @pytest.mark.parametrize("as_str", [False, True])
 def test_detect_format_reports_directory_for_a_directory_path(
     tmp_path: Path, as_str: bool
@@ -2095,7 +2112,10 @@ def test_the_leading_scan_error_names_every_format_it_searched_for() -> None:
     with pytest.raises(FormatDetectionError) as caught:
         detect_format(io.BytesIO(b"hello world " * 400))
     message = str(caught.value)
-    assert " No 7z, ARJ, CAB, LHA, RAR or ZIP archive starts in the first " in message
+    assert (
+        " No 7z, ARJ, CAB, LHA, RAR, SQUASHFS or ZIP archive starts in the first "
+        in message
+    )
     validators = get_registry().sfx_hit_validators()
     stub_formats = {ArchiveFormat("lha"), ArchiveFormat("arj"), ArchiveFormat("cab")}
     assert stub_formats <= set(validators)
