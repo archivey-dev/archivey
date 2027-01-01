@@ -15,11 +15,11 @@ line. How to write the entry: see
 
 ### Performance
 
-- Listing a ZIP after reading `reader.info` takes about a quarter less time: the ZIP's
-  index is read once instead of twice.
 - Listing an uncompressed TAR file takes about a fifth of the time: 9 ms instead of 48
   for 1,000 files packed by GNU `tar`. It does not change for a TAR that stores each
   file's exact times (`tar --format=pax`, Python's `tarfile.add()`).
+- Listing a ZIP after reading `reader.info` takes about a quarter less time: the ZIP's
+  index is read once instead of twice.
 
 ## [0.8.1] - 2027-01-01
 
