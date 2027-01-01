@@ -1273,7 +1273,8 @@ self._context.report(
 )
 ```
 
-Each code takes one context type. These are the codes a format reader usually needs:
+Each code takes its own context type (`MEMBER_DATA_IGNORED` takes `DirectoryDataContext`
+or `LinkDataContext`). These are the codes a format reader usually needs:
 
 | Code (`DiagnosticCode.`) | Context type | Use it for |
 | --- | --- | --- |
