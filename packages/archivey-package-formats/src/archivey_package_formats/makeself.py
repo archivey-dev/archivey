@@ -313,12 +313,17 @@ class MakeselfReader(SequentialReader):
                     header.cipher is not None and header.cipher.armored
                 ):
                     top = _Base64Reader(data, index)
+                    if watched is not None:
+                        top.raw_size = size
                     data = io.BufferedReader(top, _READ_SIZE)
                 unlocked: PasswordConfirmVerdict | None = None
                 if header.cipher is not None:
+                    over_stored = data is stored
                     top, unlocked = yield from self._decrypt(
                         data, header.cipher, header.compressor, index
                     )
+                    if watched is not None and over_stored:
+                        top.raw_size = size
                     data = io.BufferedReader(top, _READ_SIZE)
                 if watched is not None and top is not None:
                     data = top.under_tar(watched)
@@ -1309,9 +1314,14 @@ class _DecodeLayer(io.RawIOBase):
     until ``check_to_end``."""
 
     _ends_at_damage = False
+    # The size the header states for ``raw``, when that is a payload's stored bytes with
+    # random access: they end with no error where a cut file ends
+    # (``ForwardStream.take_watched``).
+    raw_size: int | None = None
 
-    def __init__(self, raw: BinaryIO, at: int) -> None:
+    def __init__(self, raw: BinaryIO, at: int, index: int) -> None:
         self._raw = raw
+        self._index = index
         # The offset in ``raw`` this decodes on from.
         self._raw_at = at
         self._seeks = raw.seekable()
@@ -1430,8 +1440,9 @@ class _DecodeLayer(io.RawIOBase):
                 while not self._out and not self._ended:
                     self._out = memoryview(self._decode(self._read_raw()))
             except CorruptionError as e:
+                self._out = memoryview(self._before_damage())
                 self.damage = e
-        if self.damage is not None:
+        if self.damage is not None and not self._out:
             if self._ends_at_damage:
                 return False
             raise self.damage
@@ -1450,6 +1461,12 @@ class _DecodeLayer(io.RawIOBase):
             data = cast("io.BufferedIOBase", self._raw).read1(_READ_SIZE)
         else:
             data = self._raw.read(_READ_SIZE)
+        if not data and self.raw_size is not None and self._raw_at < self.raw_size:
+            raise TruncatedError(
+                f"makeself payload {self._index + 1} ends "
+                f"{self.raw_size - self._raw_at} bytes short of the size the header "
+                "states"
+            )
         self._raw_at += len(data)
         return data
 
@@ -1466,6 +1483,11 @@ class _DecodeLayer(io.RawIOBase):
     def _decode_next(self, chunk: bytes) -> bytes:
         """The output of ``chunk``, the next of ``raw``, maybe none; sets ``_ended``
         at ``raw``'s end, where ``chunk`` is empty."""
+        raise NotImplementedError
+
+    def _before_damage(self) -> bytes:
+        """The output of the bytes taken from ``raw`` that ``_decode_next`` still held
+        when ``raw`` ended early or was damaged after them."""
         raise NotImplementedError
 
     def _go_near(self, target: int) -> None:
@@ -1489,10 +1511,9 @@ class _OpenSSLReader(_DecodeLayer):
     def __init__(
         self, raw: BinaryIO, key: _Key, start: int, first: bytes, index: int
     ) -> None:
-        super().__init__(raw, start + len(first))
+        super().__init__(raw, start + len(first), index)
         self._key = key
         self._start = start
-        self._index = index
         self._decryptor = _decryptor(key)
         # The last decrypted block, held back until the end shows it is the last.
         self._held = self._decryptor.update(first)
@@ -1510,11 +1531,19 @@ class _OpenSSLReader(_DecodeLayer):
             raise self._cut() from e
         pad = last[-1] if last else 0
         if not 1 <= pad <= _AES_BLOCK or last[-pad:] != bytes([pad]) * pad:
+            self._held = b""  # the damaged block itself
             raise CorruptionError(
                 f"makeself payload {self._index + 1}: its openssl padding is damaged"
             )
         self._ended = True
         return last[:-pad]
+
+    @override
+    def _before_damage(self) -> bytes:
+        # Only when the base64 below was cut after the last block does this one have the
+        # padding, which then goes out too: nothing tells it from a file's bytes there,
+        # and it is past the TAR's end.
+        return self._held
 
     def _cut(self) -> TruncatedError:
         return TruncatedError(
@@ -1558,8 +1587,7 @@ class _Base64Reader(_DecodeLayer):
     """
 
     def __init__(self, raw: BinaryIO, index: int) -> None:
-        super().__init__(raw, 0)
-        self._index = index
+        super().__init__(raw, 0, index)
         self._carry = b""
         # The offset here, the offset in ``raw``, and ``_carry`` there.
         self._notes = [(0, 0, b"")]
@@ -1592,6 +1620,12 @@ class _Base64Reader(_DecodeLayer):
         ):
             self._notes.append((end, self._raw_at, self._carry))
         return out
+
+    @override
+    def _before_damage(self) -> bytes:
+        # Two characters of a group of four hold one whole byte, three hold two.
+        chars = self._carry.split(b"=")[0]
+        return binascii.a2b_base64(chars.ljust(4, b"A"))[: len(chars) * 6 // 8]
 
     @override
     def _go_near(self, target: int) -> None:

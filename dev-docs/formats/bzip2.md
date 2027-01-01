@@ -12,7 +12,7 @@ Registers keep the status; this page states the behaviour and links the row.
 | | |
 | --- | --- |
 | Read | bzip2 as a one-member archive, as a ZIP and 7z coder, and inside `.tar.bz2` |
-| Write | **Not shipped** |
+| Write | `archivey.writing.create_stream()`, experimental ([`topics/writing.md`](../topics/writing.md)) |
 | Backends | The standard library's `bz2.open`. `rapidgzip.IndexedBzip2File` from `[seekable]`, used when `use_rapidgzip` selects it (§2.3) |
 | Seeking | Without the accelerator, a backward seek decodes again from the start. With it, from the nearest block of the index it builds while decoding |
 | Size | `None`. bzip2 has no size field |
@@ -282,7 +282,9 @@ Nothing here is bzip2-specific ([`single-file.md`](single-file.md) §2.4).
 
 ### 2.5 Write
 
-Not shipped.
+`create_stream()` writes bzip2, and `create_archive()` a `.tar.bz2`.
+`archivey.writing` is experimental. What it promises and how it works:
+[`topics/writing.md`](../topics/writing.md).
 
 ## 3. In the wild
 

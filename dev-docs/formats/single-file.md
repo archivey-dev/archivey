@@ -26,7 +26,7 @@ layer; what differs is on [`tar.md`](tar.md) §2.3.
 | | |
 | --- | --- |
 | Read | Yes, ten codecs, one reader (`SingleFileReader`). Each is `ContainerFormat.RAW_STREAM` plus a `StreamFormat` (`ArchiveFormat.GZ`, …) |
-| Write | **Not shipped**, for any format ([writing design](../investigations/archive-writing-design.md)) |
+| Write | gzip, bzip2, xz and zstd with `archivey.writing.create_stream()`, experimental ([`topics/writing.md`](../topics/writing.md)). The others: **not shipped** |
 | Source | Any. Random access needs a seekable source; a pipe needs `open_pipe()` and gives one forward pass. `start_offset` is refused |
 | Listing cost | `INDEXED`. The one member is built at open without decoding; the few fields that need the source come from its header or its end (§2.2) |
 | Access cost | `DIRECT` — one member, nothing solid in front of it |
@@ -140,8 +140,10 @@ rule is a promise.
 
 1. xz takes the size from its index and lzip from its trailers, when the source can seek
    and its end is cheap to reach. mozlz4 and LZMA Alone take it from the header, so a
-   pipe gives it too. An LZMA Alone header with the "unknown" marker gives none. No
-   other of these formats lists a size at open.
+   pipe gives it too. An LZMA Alone header with the "unknown" marker gives none. In a
+   file of several LZMA Alone streams the size is the first stream's, because its header
+   cannot say whether another follows; the first full read corrects it. No other of
+   these formats lists a size at open.
 2. What is cheap depends on the source only. `seekable_members` never changes what a
    member lists.
 3. A source whose seek may decode what it skips, such as a deflated ZIP member or a
@@ -632,7 +634,9 @@ never used as the output name: it is attacker-chosen bytes, and a caller renamin
 
 ### 2.5 Write
 
-Not shipped, for any format.
+`create_stream()` writes gzip, bzip2, xz and zstd, and none of the others.
+`archivey.writing` is experimental. What it promises and how it works:
+[`topics/writing.md`](../topics/writing.md).
 
 ## 3. In the wild
 

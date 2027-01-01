@@ -85,6 +85,27 @@ def test_parse_reads_files_tracks_sessions_and_pregaps() -> None:
             "MODE9",
         ),
         ("REM nothing\n", CorruptionError, "no tracks"),
+        ("REM SESSION 0\n", CorruptionError, "bad REM SESSION"),
+        ("REM SESSION 100\n", CorruptionError, "bad REM SESSION"),
+        # More digits than ``int()`` takes.
+        pytest.param(
+            "REM SESSION " + "9" * 5000,
+            CorruptionError,
+            "bad REM SESSION",
+            id="session-5000-digits",
+        ),
+        pytest.param(
+            f'FILE "a.bin" BINARY\n  TRACK {"9" * 5000} MODE1/2352\n',
+            CorruptionError,
+            "bad TRACK",
+            id="track-5000-digits",
+        ),
+        pytest.param(
+            f'FILE "a.bin" BINARY\n  TRACK 01 AUDIO\n    INDEX {"9" * 5000} 00:00:00\n',
+            CorruptionError,
+            "bad INDEX",
+            id="index-5000-digits",
+        ),
     ],
 )
 def test_parse_refuses_a_bad_sheet(
@@ -146,6 +167,20 @@ def test_parse_refuses_track_numbers_that_do_not_increase(
     )
     with pytest.raises(CorruptionError, match="must increase"):
         parse_cue(body)
+
+
+def test_parse_reads_numbers_with_any_count_of_leading_zeros() -> None:
+    """``int()`` counts them toward its limit of 4,300 digits."""
+    zeros = "0" * 5000
+    (sheet_file,) = parse_cue(
+        f'REM SESSION {zeros}2\nFILE "a.bin" BINARY\n  TRACK {zeros}3 MODE1/2352\n'
+        f"    INDEX {zeros} 00:00:00\n    INDEX {zeros}1 00:02:00\n"
+    )
+    (track,) = sheet_file.tracks
+    assert (track.number, track.session) == (3, 2)
+    assert (track.index0, track.index1) == (0, 150)
+    with pytest.raises(CorruptionError, match="bad REM SESSION"):
+        parse_cue(f"REM SESSION {zeros}\n")
 
 
 def test_parse_reads_track_numbers_that_skip() -> None:

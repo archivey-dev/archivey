@@ -2197,6 +2197,35 @@ _AMBIGUOUS = {
         "a",
         ("field_tail", "name"),
     ),
+    # rattler leaves the end of "././@LongLink" behind a short name. Anything else is
+    # a tail: another text, that text one byte off, more bytes after it, the POSIX
+    # magic, which rattler does not write.
+    "another text where rattler leaves its placeholder": (
+        _block(patch=_field(0, 100, b"bin/yt\x00ngLinK"), magic=b"ustar  \x00"),
+        "bin/yt",
+        ("field_tail", "name"),
+    ),
+    "rattler's placeholder one byte off": (
+        _block(patch=_field(0, 100, b"bin/yt\x00gLink"), magic=b"ustar  \x00"),
+        "bin/yt",
+        ("field_tail", "name"),
+    ),
+    "bytes after rattler's placeholder": (
+        _block(patch=_field(0, 100, b"bin/yt\x00ngLink\x00x"), magic=b"ustar  \x00"),
+        "bin/yt",
+        ("field_tail", "name"),
+    ),
+    "rattler's placeholder under the POSIX magic": (
+        _block(patch=_field(0, 100, b"bin/yt\x00ngLink")),
+        "bin/yt",
+        ("field_tail", "name"),
+    ),
+    # It writes no empty name either. An empty name lists as ".".
+    "rattler's placeholder behind an empty name": (
+        _block(patch=_field(0, 100, b"\x00/./@LongLink"), magic=b"ustar  \x00"),
+        ".",
+        ("field_tail", "name"),
+    ),
     # A reader that takes the whole field lists "dir\x00junk/a".
     "bytes after the NUL that ends the prefix": (
         _block(b"a", prefix=b"dir\x00junk"),
@@ -2286,6 +2315,24 @@ def test_times_at_the_end_of_the_prefix_are_not_ambiguous(
         names = [m.name for m, _ in ar.stream_members()]
         assert not ar.diagnostics.counts
     assert names == [(prefix + b"/a" if prefix else b"a").decode()]
+
+
+@pytest.mark.parametrize("streaming", [False, True])
+@pytest.mark.parametrize("name", [b"a", b"bin/yt", b"bin/memray", b"elevenbytes"])
+def test_the_placeholder_rattler_leaves_after_a_short_name_is_not_ambiguous(
+    name: bytes, streaming: bool
+) -> None:
+    """rattler, which builds conda packages, puts "././@LongLink" in the name field and
+    then writes the real name and a NUL over its start. Every reader ends the name at
+    that NUL, so nothing is reported."""
+    field = name + b"\x00" + b"././@LongLink"[len(name) + 1 :]
+    data = _block(patch=_field(0, 100, field), magic=b"ustar  \x00") + _END
+    with open_archive(
+        io.BytesIO(data), format=ArchiveFormat.TAR, streaming=streaming
+    ) as ar:
+        names = [m.name for m, _ in ar.stream_members()]
+        assert not ar.diagnostics.counts
+    assert names == [name.decode()]
 
 
 @pytest.mark.parametrize("streaming", [False, True])
