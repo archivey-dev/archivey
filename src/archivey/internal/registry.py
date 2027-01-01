@@ -577,11 +577,19 @@ class BackendRegistry:
         self._tables_changed()
 
     def alternative(
-        self, container: ContainerFormat, provider: str
+        self, fmt: ArchiveFormat, provider: str
     ) -> type[ReadBackend] | None:
-        """The backend that ``FormatPolicy(replace={container: provider})`` reads with:
-        ``None`` when the registered reader is that package's own. For a package that
-        cannot read the format here, a stand-in whose open says why."""
+        """The backend that reads ``fmt`` under ``FormatPolicy(replace={fmt.container:
+        provider})``: ``None`` when the registered reader is that package's own, and for
+        a stream pair that no reader has (:meth:`_backend_for`), which naming a package
+        does not add. For a package that cannot read the format here, a stand-in whose
+        open says why."""
+        container = fmt.container
+        if (
+            fmt.stream is not StreamFormat.UNCOMPRESSED
+            and self._backend_for(fmt) is None
+        ):
+            return None
         if self.provider_of(container) == provider:
             return None
         kept = self._alternatives.get((container, provider))
