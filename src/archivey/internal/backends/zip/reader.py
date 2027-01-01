@@ -352,6 +352,7 @@ from archivey.types import (
     CompressionAlgorithm,
     CompressionMethod,
     CreateSystem,
+    DataLayer,
     DataSpan,
     HashAlgorithm,
     MemberExtra,
@@ -5240,12 +5241,14 @@ class ZipReader(BaseArchiveReader):
         return self._at(header.data_start - before_data)
 
     @override
-    def _member_data_span(self, member: ArchiveMember) -> DataSpan | None:
-        if self._volume_count > 1:
-            return None
+    def _member_data_layers(
+        self, member: ArchiveMember
+    ) -> tuple[DataLayer, ...] | None:
         loc = member._raw
         assert isinstance(loc, _ZipLocator), "ZIP member is missing its locator"
-        if member.type is MemberType.DIRECTORY and loc.compressed_size <= 0:
+        if member.type in _NO_DATA_TYPES and loc.compressed_size <= 0:
+            return ()
+        if self._volume_count > 1:
             return None
         self._refuse_unknown_end(loc, member)
         loc = self._with_local_method(loc, member, header_only=True)
@@ -5260,7 +5263,15 @@ class ZipReader(BaseArchiveReader):
                 "The ZIP member's data runs past the end of the archive"
             )
         start, length = self._local_data_region(loc, member)
-        return DataSpan(self._at(start), length)
+        # The local header's method, which can differ from the listed one. Two headers
+        # that disagree on AES were refused above, so the listed method stands for it.
+        methods = (
+            _ZIP_COMPRESSION_TUPLES.get(loc.method, _UNKNOWN_COMPRESSION)
+            if loc.aes is None
+            else member.compression
+        )
+        run = DataSpan(self._at(start), length)
+        return (DataLayer((run,), methods, member.size, member.is_encrypted),)
 
     def _refuse_unknown_end(self, loc: _ZipLocator, member: ArchiveMember) -> None:
         """Refuse a member whose data has no known end: one a walk over the local

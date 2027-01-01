@@ -883,8 +883,8 @@ def test_a_change_stays_seen_by_every_later_read():
         src.read(10)
 
 
-def test_data_span_does_not_fetch_the_data(memfs: Any, monkeypatch: pytest.MonkeyPatch):
-    """A ZIP member's span needs its local header alone, so the member's data is not
+def test_data_layers_do_not_fetch_the_data(memfs: Any, monkeypatch: pytest.MonkeyPatch):
+    """A ZIP member's layers need its local header alone, so the member's data is not
     announced as the next read, as it is before an open."""
     size = 4 << 20
     memfs.pipe("/t/a.zip", _zip_bytes({f"m{i}": bytes(size) for i in range(4)}))
@@ -899,7 +899,7 @@ def test_data_span_does_not_fetch_the_data(memfs: Any, monkeypatch: pytest.Monke
     with open_archive(fsspec.open("memory://t/a.zip")) as reader:
         members = reader.members()
         fetched.clear()
-        assert [reader.data_span(m).size for m in members] == [size] * 4
+        assert [reader.data_layers(m)[0].runs[0].size for m in members] == [size] * 4
         assert sum(fetched) < size
 
 

@@ -38,7 +38,7 @@ from archivey.types import (
     ArchiveInfo,
     ArchiveMember,
     BackendUse,
-    DataSpan,
+    DataLayer,
     ExtractionPolicy,
     ExtractionPolicyStr,
     ExtractionProgress,
@@ -973,7 +973,7 @@ class ArchiveReader(ForwardArchiveReader):
     Returned by :func:`archivey.open_archive` with the default ``streaming=False``.
     It has every :class:`ForwardArchiveReader` method and adds the ones for lookup and
     random member access: :meth:`members`, :meth:`get`, :meth:`open`, :meth:`read` and
-    :meth:`open_nested`, and :meth:`header_offset` and :meth:`data_span`, which say
+    :meth:`open_nested`, and :meth:`header_offset` and :meth:`data_layers`, which say
     where a member is. Annotate against this type when the code needs those methods;
     concrete machinery lives in the internal ``BaseArchiveReader`` helper. Use in a
     ``with`` block.
@@ -1089,7 +1089,7 @@ class ArchiveReader(ForwardArchiveReader):
         does not say it or archivey does not know it.
 
         For a ZIP this is the local header, in front of the data, where the directory
-        puts it. :meth:`data_span` checks that a header is there, and this does not.
+        puts it. :meth:`data_layers` checks that a header is there, and this does not.
         For a TAR it is the first block that belongs to the member, a long name or PAX
         header in front of it included, as ``tarfile.TarInfo.offset`` is.
 
@@ -1101,8 +1101,8 @@ class ArchiveReader(ForwardArchiveReader):
         The answer is ``None`` for a format other than ZIP and TAR, for a compressed
         TAR, and for an archive read from several files.
 
-        The offset counts from where :meth:`data_span`'s does, and ``member`` is looked
-        up the same way. Experimental, as that is.
+        The offset counts from where :meth:`data_layers`'s first ones do, and ``member``
+        is looked up the same way. Experimental, as that is.
 
         Raises:
             CorruptionError: The directory of a ZIP puts the header outside the archive,
@@ -1118,32 +1118,37 @@ class ArchiveReader(ForwardArchiveReader):
         ...
 
     @abstractmethod
-    def data_span(self, member: str | ArchiveMember) -> DataSpan | None:
-        """Where the member's stored bytes are in the archive, as a
-        :class:`~archivey.types.DataSpan`, or ``None`` when they are not one run of
-        bytes or archivey does not know where they are.
+    def data_layers(self, member: str | ArchiveMember) -> tuple[DataLayer, ...] | None:
+        """How to get from the archive file to the member's data, so that another tool
+        can read, map or copy its bytes: a tuple of :class:`~archivey.types.DataLayer`,
+        or ``None`` when archivey does not say.
 
-        The bytes are as the archive holds them: still compressed
-        (``member.compression``) and still encrypted, with what the encryption adds
-        around them (a salt, a header, a check value). Two members may give the same
-        span, and in a ZIP that lost bytes, or gained some, the spans of two members may
-        overlap.
+        To follow the layers, start with the archive file. For each layer, take its
+        :attr:`~archivey.types.DataLayer.runs` from what the layer before gave, decrypt
+        them if it says so, and undo its :attr:`~archivey.types.DataLayer.methods`. What
+        the last layer gives is the member's data. In a ZIP or a TAR there is one layer
+        with one run::
 
-        The offset counts from the first byte of the source, data in front of the
-        archive included: a self-extractor's program is part of it. For a file object,
-        it counts from where the object stood when the archive was opened.
+            layer, = reader.data_layers("a.txt")
+            run, = layer.runs  # the compressed bytes: run.size, from run.offset
 
-        Only ZIP and TAR answer so far. ``None`` is the answer for:
+        An offset in the first layer counts from the first byte of the source, data in
+        front of the archive included: a self-extractor's program is part of it. For a
+        file object, it counts from where the object stood when the archive was opened.
 
-        - every other format;
-        - a member with nothing stored: a folder (unless the archive stores data for
-          it), and in a TAR a link or a device. An empty file has a span of size 0, and
-          a symlink in a ZIP has one, over its target;
-        - a sparse file in a TAR, whose stored bytes are not the file's;
-        - a compressed TAR, such as a ``.tar.gz``: its members have no place of their
-          own in the compressed file. To get their places in the decompressed TAR, open
-          that one: ``open_archive(open_stream(source, seekable=True))``;
-        - an archive read from several files, where an offset does not say which file.
+        The tuple is empty for a member that stores no data, such as a folder or, in a
+        TAR, a link. An empty file in a ZIP or a TAR has a run of size 0, and a symlink
+        in a ZIP has one over its target. Two members may share the same bytes.
+
+        Only ZIP and TAR answer so far. A later release may answer where this one gives
+        ``None``, which is now the answer for a member that stores data:
+
+        - in every other format;
+        - in a compressed TAR, such as a ``.tar.gz``. To get the places in the
+          decompressed TAR, open that one:
+          ``open_archive(open_stream(source, seekable=True))``;
+        - as a sparse file in a TAR;
+        - in an archive read from several files.
 
         It decodes nothing. In a ZIP, each call reads the member's local header and
         checks it as :meth:`open` does, reporting the same diagnostics. In a TAR it

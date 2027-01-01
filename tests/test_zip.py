@@ -415,9 +415,11 @@ def test_truncated_zipcrypto_header_is_typed_error(
     with open_archive(source, format=ArchiveFormat.ZIP, password=password) as ar:
         (member,) = ar.members()
         assert member.is_encrypted
-        span = ar.data_span(member)
-        assert span is not None
-        source.truncate(span.offset + 5)
+        layers = ar.data_layers(member)
+        assert layers is not None
+        start = layers[0].runs[0].offset
+        assert start is not None
+        source.truncate(start + 5)
         with pytest.raises(TruncatedError, match="Truncated ZipCrypto header"):
             ar.open(member)
 

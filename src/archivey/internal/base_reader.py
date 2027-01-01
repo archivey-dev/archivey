@@ -309,7 +309,7 @@ from archivey.types import (
     BackendUse,
     CompressionAlgorithm,
     ContainerFormat,
-    DataSpan,
+    DataLayer,
     ExtractionPolicy,
     ExtractionPolicyStr,
     ExtractionProgress,
@@ -2050,8 +2050,8 @@ class BaseArchiveReader(ArchiveReader):
         """Emit what a read of ``member``'s data reports before its bytes, such as a
         header that failed its checksum (``MEMBER_HEADER_DAMAGED``).
 
-        :meth:`open` calls it before the member opens, :meth:`data_span` before it
-        returns a span, and a data pass on the member's first read
+        :meth:`open` calls it before the member opens, :meth:`data_layers` before
+        it returns any, and a data pass on the member's first read
         (:meth:`_reporting_stream`), never the listing: under a policy that raises, the
         read of that member is refused and the listing and every other member stay as
         they are. Called only when :meth:`_reports_member_read` says so.
@@ -5302,9 +5302,9 @@ class BaseArchiveReader(ArchiveReader):
         return self._locate(member, "header_offset", self._member_header_offset)
 
     @override
-    def data_span(self, member: str | ArchiveMember) -> DataSpan | None:
-        """Where the member's stored bytes are in the archive."""
-        return self._locate(member, "data_span", self._reported_data_span)
+    def data_layers(self, member: str | ArchiveMember) -> tuple[DataLayer, ...] | None:
+        """How to get from the archive file to the member's data."""
+        return self._locate(member, "data_layers", self._reported_data_layers)
 
     def _locate(
         self,
@@ -5325,22 +5325,26 @@ class BaseArchiveReader(ArchiveReader):
         finally:
             self._state.release_worker(token)
 
-    def _reported_data_span(self, member: ArchiveMember) -> DataSpan | None:
-        """:meth:`_member_data_span`, which reports what a read of the member reports
+    def _reported_data_layers(
+        self, member: ArchiveMember
+    ) -> tuple[DataLayer, ...] | None:
+        """:meth:`_member_data_layers`, which reports what a read of the member reports
         first: a policy that refuses the read then refuses its bytes here too."""
-        span = self._member_data_span(member)
-        if span is not None and self._reports_member_read(member):
+        layers = self._member_data_layers(member)
+        if layers and self._reports_member_read(member):
             self._report_member_read(member)
-        return span
+        return layers
 
     def _member_header_offset(self, member: ArchiveMember) -> int | None:
         """:meth:`header_offset` of a listed member. ``None`` in a reader that does not
         say where its members are."""
         return None
 
-    def _member_data_span(self, member: ArchiveMember) -> DataSpan | None:
-        """:meth:`data_span` of a listed member. ``None`` in a reader that does not say
-        where its members are."""
+    def _member_data_layers(
+        self, member: ArchiveMember
+    ) -> tuple[DataLayer, ...] | None:
+        """:meth:`data_layers` of a listed member. ``None`` in a reader that does not
+        say where its members are."""
         return None
 
     def _open_public(

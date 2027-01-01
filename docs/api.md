@@ -45,6 +45,7 @@ the way to read members.
 ::: archivey.ArchiveStream
 ::: archivey.types.Verification
 ::: archivey.diagnostics.VerifyReport
+::: archivey.types.DataLayer
 ::: archivey.types.DataSpan
 ::: archivey.reader.MemberPass
 ::: archivey.reader.MemberSelector

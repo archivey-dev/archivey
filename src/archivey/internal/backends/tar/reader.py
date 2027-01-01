@@ -187,6 +187,7 @@ from archivey.types import (
     ArchiveMember,
     CompressionAlgorithm,
     CompressionMethod,
+    DataLayer,
     DataSpan,
     MemberExtra,
     MemberStreams,
@@ -3613,14 +3614,14 @@ class TarReader(BaseArchiveReader):
         return span.header_offset
 
     @override
-    def _member_data_span(self, member: ArchiveMember) -> DataSpan | None:
+    def _member_data_layers(
+        self, member: ArchiveMember
+    ) -> tuple[DataLayer, ...] | None:
         span = member._raw
         assert isinstance(span, TarSpan), "TAR member is missing its span"
-        if (
-            self._offsets_unknown()
-            or span.sparse is not None
-            or not pass_has_data(member)
-        ):
+        if not pass_has_data(member):
+            return ()
+        if self._offsets_unknown() or span.sparse is not None:
             return None
         end = span.data_offset + span.stored_size
         size = self._plain_source_size
@@ -3643,7 +3644,8 @@ class TarReader(BaseArchiveReader):
                 self._independent_data(span, span.stored_size - 1).read(1)
             finally:
                 self._state.release_reservation(reservation)
-        return DataSpan(span.data_offset, span.stored_size)
+        run = DataSpan(span.data_offset, span.stored_size)
+        return (DataLayer((run,), member.compression, member.size),)
 
     # A TAR stores no checksum of its members' data.
     _SMALL_MEMBER_LEVEL = Verification.LENGTH

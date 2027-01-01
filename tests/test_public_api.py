@@ -48,7 +48,7 @@ _RANDOM_ACCESS_METHODS = {
     "open_nested",
     "read",
     "header_offset",
-    "data_span",
+    "data_layers",
 }
 
 
