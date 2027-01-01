@@ -482,6 +482,7 @@ def test_the_ordinary_decoders_dictionary_leaves_less_for_the_threads(
 
         def start_member(self: Any, dictionary: int) -> None:
             nonlocal own
+            own = int  # The decoder before this one is gone.
             start(self, dictionary)
             own = lambda: 0 if self._dec is None else dictionary  # noqa: E731
             check(0)

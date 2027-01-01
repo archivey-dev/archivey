@@ -82,6 +82,14 @@ class _Job(Generic[T]):
     out: T | None = None
 
 
+class _Turn:
+    """A thread's place among those at work. The reader makes it. Once the thread has
+    ``begun``, only the thread gives it back: an interrupt can stop the start of a
+    thread that runs all the same."""
+
+    begun = False
+
+
 _P = ParamSpec("_P")
 _R = TypeVar("_R")
 
@@ -283,7 +291,7 @@ class BlockJobs(Generic[T]):
     def _start_threads(self) -> None:
         """Start one for each job that waits, as far as ``threads`` allows."""
         for _ in range(self._threads):
-            turn = object()
+            turn = _Turn()
             try:
                 with self._changed:
                     if not self._waiting or len(self._running) >= self._threads:
@@ -298,8 +306,11 @@ class BlockJobs(Generic[T]):
                     target=self._work, args=(turn,), name="archivey-decode", daemon=True
                 ).start()
             except BaseException as exc:
-                # An interrupt can come anywhere here, also once the thread runs.
-                self._leave(turn)
+                # An interrupt can come anywhere here, also once the thread runs. One
+                # that has not begun finds its turn gone, and ends.
+                with self._changed:
+                    if not turn.begun:
+                        self._leave(turn)
                 # No more threads, or a platform without them.
                 if isinstance(exc, RuntimeError):
                     return
@@ -373,7 +384,11 @@ class BlockJobs(Generic[T]):
 
     # The threads --------------------------------------------------------------------
 
-    def _work(self, turn: object) -> None:
+    def _work(self, turn: _Turn) -> None:
+        with self._changed:
+            if turn not in self._running:
+                return
+            turn.begun = True
         try:
             self._decode_waiting(turn)
         finally:
@@ -384,7 +399,7 @@ class BlockJobs(Generic[T]):
             self._running.discard(turn)
             POOL.leave(turn)
 
-    def _decode_waiting(self, turn: object) -> None:
+    def _decode_waiting(self, turn: _Turn) -> None:
         while True:
             with self._changed:
                 if not self._waiting:
