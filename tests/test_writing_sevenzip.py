@@ -146,7 +146,8 @@ def test_7_zip_extracts_it(tmp_path: Path) -> None:
         os.umask(before)
     file = tmp_path / "x/d/é"
     assert file.read_bytes() == b"x" * 1000
-    assert file.stat().st_mtime == pytest.approx(WHEN.timestamp(), abs=1e-3)
+    # The 7z on the macOS runner sets whole seconds. test_metadata checks the rest.
+    assert int(file.stat().st_mtime) == int(WHEN.timestamp())
     assert (tmp_path / "x/empty").read_bytes() == b""
     assert (tmp_path / "x/e").is_dir()
     if os.name != "nt":
