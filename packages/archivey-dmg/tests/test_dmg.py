@@ -23,6 +23,7 @@ import unicodedata
 import uuid
 from collections import Counter
 from collections.abc import Callable
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
@@ -45,6 +46,7 @@ from archivey import (
     open_pipe,
 )
 from archivey.config import DecoderLimits, ListingLimits
+from archivey.detection_cost import BALANCED_BUDGET, TierSkip, TierSkipReason
 from archivey.exceptions import StreamNotSeekableError
 from archivey.format_policy import FormatPolicy
 from archivey.internal.listing_limits import ListingDecodeCount
@@ -408,16 +410,227 @@ def test_a_wrong_password_that_passes_the_padding_check_is_rejected() -> None:
         _open(image, password="secret")
 
 
-@_NEEDS_CRYPTO
-def test_an_encrypted_raw_disk_is_refused_after_its_password() -> None:
-    raw = d.write_gpt(
-        [d.Partition(d.write_hfsplus([d.Node("a.txt", data=b"hi")]).volume)]
+# ── Raw disks and volumes, with no UDIF trailer ──────────────────────────────────────
+
+
+def _raw_disk(name: str) -> bytes:
+    """The disk inside an uncompressed ``hdiutil`` image, byte for byte: what
+    ``hdiutil convert -format UDRW`` writes."""
+    path = _FIXTURES / name
+    stored = path.read_bytes()
+    raw, nothing = 1, (0, 2)
+    disk = bytearray()
+    for _, runs in d.blkx_tables(path):
+        for kind, sectors, offset, length in runs:
+            if kind == raw:
+                assert length == sectors * d.SECTOR
+                disk += stored[offset : offset + length]
+            elif kind in nothing:
+                disk += bytes(sectors * d.SECTOR)
+    return bytes(disk)
+
+
+def _contents(image: bytes) -> dict[str, object]:
+    with _open(image) as reader:
+        return {
+            m.name: (
+                m.type,
+                m.mode,
+                m.modified,
+                m.link_target,
+                reader.read(m) if m.type is MemberType.FILE else None,
+            )
+            for m in reader.members()
+        }
+
+
+@pytest.mark.parametrize("filesystem", ["hfs", "apfs"])
+def test_a_raw_disk_reads_as_the_image_it_came_from(filesystem: str) -> None:
+    name = f"{filesystem}-UDRO.dmg"
+    disk = _raw_disk(name)
+    info = detect_format(io.BytesIO(disk))
+    assert (info.format, info.detected_by) == (DMG, "content_probe")
+    assert _contents(disk) == _contents((_FIXTURES / name).read_bytes())
+    with _open(disk) as reader:
+        assert reader.info.format_version is None
+        assert reader.info.extra["dmg.partition_scheme"] == "GPT"
+        assert reader.info.extra["dmg.run_codecs"] == []
+        assert not _codes(reader)
+        # Nothing stores a checksum of a raw disk.
+        assert reader.verify_all().ok
+
+
+def _hfs_volume(**options: object) -> bytes:
+    volume = d.write_hfsplus([d.Node("a.txt", data=b"hi")], **options).volume  # type: ignore[arg-type]
+    return volume + bytes(-len(volume) % d.SECTOR)
+
+
+def _joined(disk: d.Disk) -> bytes:
+    return b"".join(
+        s if isinstance(s, bytes) else bytes(s.sectors * d.SECTOR)
+        for s in disk.segments
     )
-    disk = b"".join(s for s in raw.segments if isinstance(s, bytes))
-    image = d.encrypt_dmg(disk)
+
+
+@pytest.mark.parametrize("layout", ["volume", "hfsx", "gpt", "apm"])
+def test_a_raw_volume_or_disk_is_detected_and_read(layout: str) -> None:
+    volume = _hfs_volume(**({"case_sensitive": True} if layout == "hfsx" else {}))
+    disk = {
+        "gpt": lambda: _joined(d.write_gpt([d.Partition(volume)])),
+        "apm": lambda: _joined(d.write_apm([d.Partition(volume)])),
+    }.get(layout, lambda: volume)()
+    assert detect_format(io.BytesIO(disk)).format == DMG
+    for options in ({}, {"format": "dmg"}):
+        with _open(disk, **options) as reader:
+            assert reader.read("a.txt") == b"hi"
+
+
+@pytest.mark.parametrize("write", [d.write_gpt, d.write_apm], ids=["gpt", "apm"])
+def test_a_raw_disk_cut_short_is_truncated(write: Callable[..., d.Disk]) -> None:
+    """Its map names sectors past the end of the file."""
+    disk = _joined(write([d.Partition(_hfs_volume())]))
+    cut = disk[: len(disk) * 2 // 3]
+    assert detect_format(io.BytesIO(cut)).format == DMG
+    with pytest.raises(TruncatedError, match="cannot be used.*raw disk"):
+        _open(cut)
+
+
+def test_a_raw_disk_with_a_damaged_map_is_corrupt() -> None:
+    disk = bytearray(_joined(d.write_gpt([d.Partition(_hfs_volume())])))
+    for header in (d.SECTOR, len(disk) - d.SECTOR):
+        disk[header + 60] ^= 0xFF
+    with pytest.raises(CorruptionError, match="fails its CRC") as caught:
+        _open(bytes(disk))
+    assert not isinstance(caught.value, TruncatedError)
+
+
+def test_a_raw_volume_over_an_old_map_is_read() -> None:
+    """The first 1024 bytes of an HFS+ volume are unused, so the GPT header of the disk
+    that was there before can stay in them."""
+    old = _joined(d.write_gpt([d.Partition(_hfs_volume())]))
+    volume = _hfs_volume()
+    with _open(old[:1024] + volume[1024:], format="dmg") as reader:
+        assert reader.read("a.txt") == b"hi"
+        assert _codes(reader) == [DiagnosticCode.ARCHIVE_STRUCTURE_INCONSISTENT]
+
+
+@pytest.mark.parametrize("filesystem", ["hfs", "apfs"])
+def test_a_raw_volume_cut_short_is_truncated(filesystem: str) -> None:
+    if filesystem == "hfs":
+        volume = _hfs_volume()
+    else:
+        volume = a.write_apfs([a.Node("a.txt", data=b"hi")]).container
+    end = len(volume) * 2 // 3 // d.SECTOR * d.SECTOR + 100
+    with (
+        pytest.raises(TruncatedError, match=f"the disk image ends at byte {end} "),
+        _open(volume[:end], format="dmg") as reader,
+    ):
+        reader.members()
+
+
+def test_a_raw_disk_that_lost_its_backup_gpt_is_read_with_a_report() -> None:
+    disk = _joined(d.write_gpt([d.Partition(_hfs_volume())]))
+    for sectors in (1, 33):
+        with _open(disk[: -sectors * d.SECTOR]) as reader:
+            assert reader.read("a.txt") == b"hi"
+            (found,) = reader.diagnostics.retained
+            assert found.context.structure == "gpt_backup"
+
+
+def test_a_raw_disk_read_by_its_apple_map_says_so() -> None:
+    disk = _joined(d.write_apm([d.Partition(_hfs_volume())]))
+    with _open(disk[: -d.SECTOR] + b"EFI PART".ljust(d.SECTOR, b"\0")) as reader:
+        assert reader.read("a.txt") == b"hi"
+        (found,) = reader.diagnostics.retained
+        assert found.message.endswith("The Apple partition map is read.")
+
+
+def _trailing(image: bytes) -> list[int]:
+    """Where each report of trailing data found its first non-zero byte."""
+    with _open(image) as reader:
+        assert reader.read("a.txt") == b"hi"
+        return [
+            x.context.observed_bytes
+            for x in reader.diagnostics.retained
+            if x.code is DiagnosticCode.ARCHIVE_TRAILING_DATA
+        ]
+
+
+def test_part_of_a_sector_after_a_raw_disk_is_reported() -> None:
+    volume = _hfs_volume()
+    assert _trailing(volume + b"\xff" * 100) == [len(volume)]
+    assert _trailing(volume + bytes(100)) == []
+
+
+def test_whole_sectors_after_a_volume_are_part_of_the_disk() -> None:
+    """As in a UDIF image."""
+    assert _trailing(_hfs_volume() + b"\xff" * d.SECTOR) == []
+
+
+def test_an_image_with_junk_after_its_koly_block_reads_as_a_raw_disk() -> None:
+    """An uncompressed image that starts as its volume does. Its property list has any
+    length, so the file does not end at a whole sector, and that is reported."""
+    image = d.sample_image(layout="none", codec=1)
+    assert len(image) % d.SECTOR
+    with _open(image + b"\xff" * d.SECTOR) as reader:
+        assert reader.info.format_version is None
+        assert "hello.txt" in [m.name for m in reader.members()]
+        assert DiagnosticCode.ARCHIVE_TRAILING_DATA in _codes(reader)
+
+
+def test_a_prefix_too_short_for_a_partition_map_is_recorded() -> None:
+    budget = replace(BALANCED_BUDGET, max_prefix_bytes=1024)
+    config = ArchiveyConfig(detection_budget=budget)
+    with pytest.raises(FormatDetectionError) as caught:
+        detect_format(io.BytesIO(_hfs_volume()), config=config)
+    skip = TierSkip("header_check", TierSkipReason.BUDGET_EXHAUSTED)
+    assert skip in caught.value.unavailable_tiers
+
+
+@pytest.mark.parametrize("block", [1024, 2048, 4096])
+def test_a_raw_apple_map_of_larger_blocks_is_read(block: int) -> None:
+    disk = _joined(d.write_apm([d.Partition(_hfs_volume())], block=block))
+    if block < 4096:  # no map entry is in detection's first 4 KiB
+        assert detect_format(io.BytesIO(disk)).format == DMG
+    with _open(disk, format="dmg") as reader:
+        assert reader.read("a.txt") == b"hi"
+        assert not _codes(reader)
+
+
+@pytest.mark.parametrize("encrypted", [False, pytest.param(True, marks=_NEEDS_CRYPTO)])
+def test_a_raw_disk_whose_primary_gpt_is_lost_is_read_from_its_backup(
+    encrypted: bool,
+) -> None:
+    disk = bytearray(_joined(d.write_gpt([d.Partition(_hfs_volume())])))
+    disk[d.SECTOR : d.SECTOR + 8] = bytes(8)
+    image, options = bytes(disk), {"format": "dmg"}
+    if encrypted:
+        image, options = d.encrypt_dmg(image), {"password": "secret"}
+    with _open(image, **options) as reader:
+        assert reader.read("a.txt") == b"hi"
+        (found,) = reader.diagnostics.retained
+        assert found.context.structure == "gpt_primary"
+
+
+def test_a_file_that_is_no_disk_still_lacks_a_koly_block() -> None:
+    with pytest.raises(CorruptionError, match="no UDIF koly block"):
+        _open(b"text " * 1000, format="dmg")
+
+
+@_NEEDS_CRYPTO
+def test_an_encrypted_raw_disk_opens_with_its_password() -> None:
+    image = d.encrypt_dmg(_joined(d.write_gpt([d.Partition(_hfs_volume())])))
     with pytest.raises(EncryptionError, match="Wrong password"):
         _open(image, password="nope")
-    with pytest.raises(UnsupportedFeatureError, match="read-write"):
+    with _open(image, password="secret") as reader:
+        assert reader.info.is_encrypted
+        assert reader.read("a.txt") == b"hi"
+
+
+@_NEEDS_CRYPTO
+def test_an_encrypted_image_of_something_else_is_refused_after_its_password() -> None:
+    image = d.encrypt_dmg(b"text " * 1024)
+    with pytest.raises(UnsupportedFeatureError, match="does not start as a disk"):
         _open(image, password="secret")
 
 
