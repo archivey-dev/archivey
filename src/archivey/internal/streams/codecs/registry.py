@@ -479,8 +479,9 @@ def _decoder_config(
     if config.seekable and not source_seekable:
         # Seek demand on a source that cannot seek cannot be met, and it would make
         # accelerator AUTO pick a decoder that fails at open when it asks the
-        # source for ``tell``. A compressed TAR opened by ``open_pipe()`` with
-        # ``seekable_members=True`` arrives here so.
+        # source for ``tell``. No public call arrives here so since 0.9.0: ``open_pipe()``
+        # takes no seek demand, and the other openers refuse it on such a source. This
+        # covers internal callers.
         changes["seekable"] = False
     if source_seekable != config.source_seekable:
         # Lets accelerator AUTO consider a sequential read (``_rapidgzip_wanted``).
