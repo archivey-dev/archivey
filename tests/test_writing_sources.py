@@ -931,6 +931,8 @@ def test_an_ordinary_folder_loses_nothing(fmt: str, tmp_path: Path) -> None:
     with archivey.open_archive(io.BytesIO(data)) as reader:
         for member in reader.members():
             assert member.accessed is None
+            if fmt != "tar":  # It always has an owner, and 0 when none is known.
+                assert (member.uid is None) == (fmt == "7z" or os.name == "nt")
             # Where files have a creation time, ZIP and 7z hold it in the field that
             # readers take for ``ctime`` in an archive with Unix permissions.
             if fmt == "tar" or not hasattr(folder.stat(), "st_birthtime"):

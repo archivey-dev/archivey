@@ -244,7 +244,8 @@ stream that fails part-way ends the archive. Limits always stop.
   link's data. When the whole archive is converted, the listed sizes are held to the
   limits then, before any work.
 - `add_path()` stores no access time and no `ctime`, as GNU tar does by default. Reading
-  a file changes the first, and no tool can restore the second.
+  a file changes the first, and no tool can restore the second. On Windows it stores no
+  owner either: Python gives 0 for every file there, which is root elsewhere.
 
 ## 6. Decisions
 
