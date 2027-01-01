@@ -4,11 +4,13 @@ several members with one name is current."""
 
 from __future__ import annotations
 
+import hashlib
 import io
 import re
 import typing
 import zlib
 from collections.abc import Iterator
+from datetime import UTC, datetime
 from pathlib import Path
 
 import pytest
@@ -20,11 +22,16 @@ from archivey import (
     CorruptionError,
     MemberType,
     ResourceLimitError,
+    TruncatedError,
     formats,
     open_archive,
 )
 from archivey.config import DecoderLimits
-from archivey.diagnostics import DiagnosticCode, DiagnosticContext
+from archivey.diagnostics import (
+    _CODE_CONTEXT_KINDS,
+    DiagnosticCode,
+    DiagnosticContext,
+)
 from archivey.formats import (
     IndexedFormatHandler,
     IndexedReader,
@@ -41,7 +48,8 @@ from archivey.formats import (
 from archivey.internal.diagnostic_contexts import ArchiveEofContext
 from archivey.internal.format_adapter import registration_scope
 from archivey.speedups import SpeedupName
-from archivey.types import Verification
+from archivey.testing import SAMPLE_CHECKS, FormatSample
+from archivey.types import HashAlgorithm, Verification
 
 _GUIDE = (Path(__file__).parents[1] / "docs" / "adding-a-format.md").read_text(
     encoding="utf-8"
@@ -374,3 +382,108 @@ def test_a_plugin_that_imports_the_old_reader_base_still_loads() -> None:
     assert issubclass(SequentialReader, FormatReader)
     with pytest.raises(AttributeError, match="no attribute 'NoSuchReader'"):
         getattr(formats, "NoSuchReader")  # noqa: B009
+
+
+def _snippet(has: str) -> str:
+    blocks = re.findall(r"^```python\n(.*?)^```$", _GUIDE, re.MULTILINE | re.DOTALL)
+    (found,) = [block for block in blocks if has in block]
+    return found
+
+
+@pytest.mark.parametrize("check", sorted(set(SAMPLE_CHECKS) - {"cut_short"}))
+def test_the_guides_whole_codec_works_as_written(check: str) -> None:
+    exec(_snippet("class XorDecoder"), {"__name__": "guide"})  # noqa: S102
+    data = bytes(range(256)) * 300
+    file = b"XOR1" + bytes(byte ^ 0xAA for byte in data)
+    SAMPLE_CHECKS[check](FormatSample(file, "xor1", {"data": data}))
+
+
+@pytest.mark.parametrize("end", range(4))
+def test_the_guides_whole_codec_notices_a_cut_signature(end: int) -> None:
+    exec(_snippet("class XorDecoder"), {"__name__": "guide"})  # noqa: S102
+    with pytest.raises(TruncatedError):
+        open_archive(io.BytesIO(b"XOR1"[:end]), format="xor1").close()
+
+
+def _one_member(
+    member: ArchiveMember, digests: tuple[MemberDigest, ...] = (), filetime: int = 0
+) -> type[IndexedFormatHandler]:
+    class Reader(IndexedReader[None]):
+        def __init__(self, context: ReaderContext) -> None:
+            self._context = context
+
+        def iter_members(self) -> Iterator[MemberRecord[None]]:
+            if filetime:
+                (line,) = re.findall(r"`(seconds, ticks = .*?)`", _GUIDE, re.DOTALL)
+                names: dict[str, int] = {"filetime": filetime}
+                exec(line, names)  # noqa: S102
+                self._context.set_unix_time(
+                    member,
+                    "modified",
+                    names["seconds"],
+                    nanoseconds=names["ticks"] * 100,
+                    source="one",
+                )
+            yield MemberRecord(member, None)
+
+        def open_member(self, member: ArchiveMember, locator: None) -> MemberData:
+            return MemberData(io.BytesIO(b"hello"), digests=digests)
+
+    class Handler(IndexedFormatHandler):
+        format = ArchiveFormat("one")
+        magic = (Magic(0, b"ONE!"),)
+
+        def open(self, source: ReaderSource, context: ReaderContext) -> Reader:
+            return Reader(context)
+
+    return Handler
+
+
+@pytest.mark.parametrize("good", [True, False])
+@pytest.mark.parametrize("where", ["index", "header"])
+@pytest.mark.parametrize(
+    "name", ["md5", "sha1", "sha224", "sha256", "sha384", "sha512"]
+)
+def test_archivey_computes_a_hash_algorithm_itself(
+    name: str, where: str, good: bool
+) -> None:
+    stored = hashlib.new(name, b"hello" if good else b"other").digest()
+    member = ArchiveMember(type=MemberType.FILE, name="a", size=5)
+    if where == "index":
+        member.hashes = {HashAlgorithm(name): stored}
+    digests = (MemberDigest(name, stored),) if where == "header" else ()
+    register_format(_one_member(member, digests))
+    with open_archive(io.BytesIO(b"ONE!")) as archive:
+        listed = archive.get("a")
+        if where == "index":
+            assert listed.verifiable is Verification.CHECKSUM
+        if not good:
+            with pytest.raises(CorruptionError):
+                archive.read(listed)
+            return
+        assert archive.read(listed) == b"hello"
+        assert listed.hashes == {HashAlgorithm(name): stored}
+
+
+@pytest.mark.parametrize(
+    "when",
+    [datetime(2024, 5, 6, 7, 8, 9, 123456, UTC), datetime(1965, 1, 2, tzinfo=UTC)],
+)
+def test_the_guides_filetime_arithmetic(when: datetime) -> None:
+    since = when - datetime(1601, 1, 1, tzinfo=UTC)
+    ticks = (since.days * 86400 + since.seconds) * 10**7 + since.microseconds * 10
+    member = ArchiveMember(type=MemberType.FILE, name="a", size=5)
+    register_format(_one_member(member, filetime=ticks))
+    with open_archive(io.BytesIO(b"ONE!")) as archive:
+        assert archive.get("a").modified == when
+
+
+def test_the_guides_context_types_fit_their_codes() -> None:
+    table = _GUIDE.partition("| Code (`DiagnosticCode.`) |")[2].partition("\n\n")[0]
+    rows = [row.split("|")[1:3] for row in table.splitlines()[2:]]
+    assert len(rows) > 5
+    for codes, context in rows:
+        (name,) = re.findall(r"`(\w+)`", context)
+        kind = getattr(formats, name).kind
+        for code in re.findall(r"`(\w+)`", codes):
+            assert _CODE_CONTEXT_KINDS[DiagnosticCode[code]] == kind
