@@ -191,6 +191,32 @@ later](../../docs/reading.md#members-that-change-later).
   costly value. CPIO has an exception, for a compressed archive that the end of the file
   does not show ([Cost of several archives](../formats/cpio.md#cost-of-several-archives)).
 
+### `data_layers()`
+
+`reader.data_layers(member)` leads from the archive file to a member's data, one
+`DataLayer` at a time. Only ZIP and plain TAR answer so far. `None` means that archivey
+does not say, so a format can start to answer without a change for callers. The types
+were settled for every format at once (maintainer, 2027-01-01), with a throwaway reader
+that took the places out of each parser's records. A format that is added fills them
+like this:
+
+| Case | Layers |
+| --- | --- |
+| A file object or file with data in front | Offsets count from where the source starts, never from the archive's own start |
+| An archive in several files | Offsets count in the files laid end to end |
+| Compressed TAR | Two: the whole file with its compression, then the member's run in the TAR |
+| 7z | The folder's packed stream with its coders, then the member's run in the folder's output. The second is left out when the member is the whole output |
+| 7z with BCJ2 | The same, and the first layer has one run for each of the folder's packed streams. `methods` is `member.compression`, so it does not say how the side streams are packed |
+| Solid RAR | One layer for each member, with `needs_earlier` on all but the first |
+| A file in several pieces (ISO, a RAR across volumes) | One layer with several runs |
+| A sparse file, or a UDF extent that was never recorded | One layer, with a run whose `offset` is `None` for each hole |
+| A raw CD image | `None`, or one run for the data of each sector |
+| Encrypted data | `is_encrypted` on the layer that holds it. AES is not in `methods`, as it is not in `compression` |
+
+The view of a whole file needs no call of its own: members in one solid block have equal
+first layers. A reader never decodes anything to answer, and it refuses what `open()`
+refuses before it decodes.
+
 ## 6. Decisions
 
 - **Members are mutable** ([ADR 0007](../decisions/0007-mutable-archive-member.md)). A

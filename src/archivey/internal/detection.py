@@ -181,6 +181,11 @@ from archivey.internal.streams.streamtools import (
     resolve_seek,
     source_name,
 )
+from archivey.internal.unread_formats import (
+    VHD_FOOTER_SIZE,
+    unread_format,
+    unread_format_by_tail,
+)
 from archivey.internal.volumes import SourceItem, first_volume_for_stub, resolve_source
 from archivey.types import (
     ArchiveFormat,
@@ -237,7 +242,7 @@ _PROBE_STOPPING_SIGNATURES: tuple[tuple[bytes, str], ...] = (
         bytes.fromhex("d0cf11e0a1b11ae1"),
         (
             "an OLE compound file signature (.doc, .xls, .ppt, .msi, Thumbs.db), "
-            "which is not an archive format"
+            "which archivey does not read (7-Zip reads an .msi)"
         ),
     ),
 )
@@ -574,9 +579,9 @@ def _probe_inner_container(
     always_probe: bool = False,
     formats: FormatPolicy | None = None,
     name: str | None = None,
-) -> ArchiveFormat | None:
-    """The container decompressing the source yields, as its uncompressed format, or
-    ``None``.
+) -> tuple[ArchiveFormat, DetectedBy] | None:
+    """The container decompressing the source yields, as its uncompressed format, and
+    what showed it, or ``None``.
 
     The codec layer decodes the compressed source and the first 512 decoded bytes are
     matched against the registry's inner-container magic (``ReadBackend.INNER_MAGIC``):
@@ -591,9 +596,11 @@ def _probe_inner_container(
     that container, or when ``always_probe`` is set: the same rule :func:`_probe_named`
     keeps for an uncompressed source. So a tarball, or a plugin's sequential archive,
     wrapped in the compressor is found the same way, and a plugin cannot make the probe
-    decode more. The decoder reads from a bounded, non-consuming view of the source
-    (:class:`_BoundedPeekReader` over ``peek_more``), so it pulls exactly as much
-    compressed input as it needs to decode those 512 bytes and no more.
+    decode more. Those are ``"content_probe"``. An empty tar is zeros alone, so nothing
+    in it can match: when ``named`` is TAR and the first decoded block is all zeros, the
+    answer is TAR, ``"extension"``. The decoder reads from a bounded, non-consuming view
+    of the source (:class:`_BoundedPeekReader` over ``peek_more``), so it pulls exactly
+    as much compressed input as it needs to decode those 512 bytes and no more.
 
     Accelerators are forced ``OFF`` on both paths: a declared seek demand must not flip
     AUTO rapidgzip / IndexedBzip2File on for a short detection peek. The decoder is held
@@ -692,6 +699,10 @@ def _probe_inner_container(
             else ProcessIsolation.KNOWN_CRASHES
         ),
     )
+    detected_by: DetectedBy = "content_probe"
+    if found is None and named == ArchiveFormat.TAR and _starts_with_zero_block(head):
+        # What the same bytes named ``.tar`` are (ADR 0015).
+        found, detected_by = named, "extension"
     if workspace is not None:
         # Charged whenever this returns: a decode that ran and then failed did the work
         # too. The source error raised above ends the detection, so nothing reads the
@@ -704,7 +715,13 @@ def _probe_inner_container(
             workspace.record_skip("inner_tar", TierSkipReason.CAPABILITY_UNAVAILABLE)
         elif found is None and source.hit_limit:
             workspace.record_skip("inner_tar", TierSkipReason.BUDGET_EXHAUSTED)
-    return found
+    return None if found is None else (found, detected_by)
+
+
+def _starts_with_zero_block(head: bytes) -> bool:
+    """Whether ``head`` is one whole 512-byte tar block of zeros: the end marker, which
+    is the first thing in a tar with no members."""
+    return len(head) == INNER_CONTAINER_PROBE_BYTES and not any(head)
 
 
 def _inner_probe_input_limit(
@@ -1269,9 +1286,10 @@ def _resolve_single_file_or_tar(
     A ``RAW_STREAM`` compressor (``.gz``/``.bz2``/``.xz``/…) is probed for an inner
     container (:func:`_probe_inner_container`); on a hit it becomes ``(TAR, <stream>)``
     (e.g. ``TAR_GZ``), or ``(<plugin container>, <stream>)``, reported as ``PROBABLE`` /
-    ``content_probe`` (the inner test is structural, weaker than an exact magic). A
-    container probe's ``GUESS`` the extension does not raise is no hit: it stays the
-    compressor it surely is.
+    ``content_probe`` (the inner test is structural, weaker than an exact magic). An
+    empty tar, which only its name tells from a file of zeros, is ``GUESS`` /
+    ``extension``, as it is uncompressed. A container probe's ``GUESS`` the extension
+    does not raise is no hit: it stays the compressor it surely is.
     An inner-container upgrade is corroboration for a probe hit — two independent signals
     had to hold — so ``corroborated`` is set. Otherwise a matching extension (same stream
     format) is the corroborating signal. ``peek_more`` gives the probe a bounded,
@@ -1297,11 +1315,17 @@ def _resolve_single_file_or_tar(
         else None
     )
     if inner is not None:
+        container, detected_by = inner
+        combined = ArchiveFormat(container.container, fmt.stream)
+        if detected_by == "extension":
+            return FormatInfo(
+                combined,
+                DetectionConfidence.GUESS,
+                detected_by,
+                _compressor_confirmed=True,
+            )
         return FormatInfo(
-            ArchiveFormat(inner.container, fmt.stream),
-            DetectionConfidence.PROBABLE,
-            "content_probe",
-            corroborated=True,
+            combined, DetectionConfidence.PROBABLE, detected_by, corroborated=True
         )
     if (
         workspace is not None
@@ -2738,6 +2762,18 @@ def _content_probes(
         probes = named_probes
     if stopped_by is not None:
         return None
+    # A decoder that runs out of input answers "so far, yes". Past a few hundred bytes
+    # that is rare for other data; on a sample that a small budget cut shorter it is
+    # not, and the smaller budget would name a format that a larger one does not.
+    prefix_budget = detection.budget.max_prefix_bytes
+    whole_source = length is not None and length <= len(data)
+    if probes and _record_tier_limit(
+        workspace,
+        "content_probe",
+        enabled=prefix_budget > 0,
+        covered=prefix_budget >= HEADER_CHECK_BYTES or whole_source,
+    ):
+        return None
 
     read_at = ProbeReadAccess(
         workspace.probe_read_at,
@@ -2910,7 +2946,8 @@ def _undetected_error(
     """The :class:`FormatDetectionError` that ends a pass no step answered.
 
     The message names the most useful reason first: an empty source, then evidence of
-    a non-archive file, then the advice for a format with no magic.
+    a non-archive file, then a format archivey knows it does not read, then the advice
+    for a format with no magic.
     """
     name = detection.name
     if detection.length == 0:
@@ -2934,7 +2971,15 @@ def _undetected_error(
         "Could not detect archive format: no magic bytes, content probe or file "
         "extension matched."
     )
-    if not detection.always_probe:
+    named = unread_format(detection.data)
+    if named is None:
+        # The tier is the trailer step's: a source with no cheap tail was recorded
+        # there.
+        tail = detection.workspace.read_tail(VHD_FOOTER_SIZE, tier="trailer")
+        named = None if tail is None else unread_format_by_tail(tail)
+    if named is not None:
+        message = f"Could not detect archive format: {named}."
+    elif not detection.always_probe:
         message = (
             "Could not detect archive format: no magic bytes or file extension "
             "matched. A raw LZMA Alone, zlib or Brotli stream has no magic and is "
@@ -2942,7 +2987,7 @@ def _undetected_error(
             ".br), pass format=, use open_stream(), or set "
             "ArchiveyConfig(always_probe_content=True)."
         )
-    if leading_scan_window:
+    if leading_scan_window and named is None:
         message += (
             f" No {_leading_scan_formats(detection.registry)} archive starts in the "
             f"first {leading_scan_window} bytes behind other data either; for one "

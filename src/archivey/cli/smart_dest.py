@@ -24,6 +24,7 @@ from archivey.types import (
     ArchiveFormat,
     ArchiveMember,
     ContainerFormat,
+    MemberFilter,
 )
 
 
@@ -158,8 +159,11 @@ def resolve_smart_dest(
     *,
     pred: Callable[[ArchiveMember], bool] | None,
     name_typed: bool,
+    rename: MemberFilter | None = None,
 ) -> SmartDestPlan:
     """Choose the default dest without forcing a streaming metadata pass.
+
+    ``rename`` is the extraction's ``filter=``: the choice goes by the names it writes.
 
     - Single-file / raw-stream → cwd, where ``--overwrite`` applies to a file of its
       name: that name comes from the one the operator typed. When it does not
@@ -169,7 +173,7 @@ def resolve_smart_dest(
       spelling (:func:`_written_as_stored`), is extracted into a new wrapper and
       hoisted, as below, so the operator's entry is never replaced. So is a set of
       more than one member that holds a link, and one with a rooted member name
-      (:func:`_is_rooted_name`).
+      (:func:`_is_rooted_name`), before ``rename``.
     - No cheap index (tar, an archive read from a pipe, …) → always a new
       ``./<stem>/``, then :func:`archivey.cli.hoist.maybe_hoist_single_root` may lift
       a single extracted top entry to cwd.
@@ -184,6 +188,12 @@ def resolve_smart_dest(
         return SmartDestPlan(_enclosing_dir(archive, format=fmt), may_hoist=True)
 
     members = [m for m in indexed if pred is None or pred(m)]
+    # On the names before ``rename``: extraction drops a root before it runs the filter,
+    # so ``C:/a/x`` loses ``a`` to one stripped folder there, and ``C:`` here.
+    rooted = any(_is_rooted_name(m.name) for m in members)
+    if rename is not None:
+        members = [m for m in map(rename, members) if m is not None]
+        rooted = rooted or any(_is_rooted_name(m.name) for m in members)
     target = smart_dest(archive, format=fmt, members=members)
     tops = _top_level_names(members)
     if target == Path(".") and (
@@ -192,7 +202,7 @@ def resolve_smart_dest(
         # needs escaping: ``100%/ok.txt`` stays ``100%`` but ``100%/a?b`` becomes
         # ``100%25/a%3Fb``, so one top-level name can land as two.
         or any("%" in top for top in tops)
-        or any(_is_rooted_name(m.name) for m in members)
+        or rooted
         # A hard link to a symlink member is written as that symlink, so it counts.
         or (len(members) > 1 and any(m.is_link for m in members))
     ):

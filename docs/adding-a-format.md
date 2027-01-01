@@ -40,6 +40,18 @@ A compressor archivey does not decode is added the same way, with one class; see
 [What is not supported yet](#what-is-not-supported-yet) lists what a format reader cannot
 do.
 
+A file that holds one compressed file behind a header of its own, as `.gz` does, can be read either
+way, and most such formats are better off as a compression format. The two differ in this:
+
+| | A compression format (codec) | A format reader |
+| --- | --- | --- |
+| `open_stream()`, and a TAR inside the file | Yes | No |
+| Other readers can decode with it (`ReaderContext.decompress`) | Yes | No |
+| The member's name | From the file's own name; the stored one goes in `raw_name` and `extra` | The reader's choice |
+| `ReaderContext`: diagnostics, format options, `fallback_encoding`, `inflate()` | No | Yes |
+| A size in the header | Your decoder checks it | archivey checks it |
+| A method the reader can't decode | `open_archive()` raises, as it decodes the first byte | The member is listed, and reading it raises |
+
 ## What a format reader is
 
 A format is two classes:
@@ -204,12 +216,13 @@ The other names are for one kind of format or one need each. Skip them until you
 | Type hints for either kind of format | `FormatHandler` |
 | [Details of a reported problem](#reporting-problems-that-do-not-stop-the-read) | `raw_name_to_base64` and the classes whose names end in `Context`, apart from `ReaderContext` and `ProbeContext` |
 
-The other names on this page come from six modules:
+The other names on this page come from seven modules:
 
 | Import from | Names |
 | --- | --- |
 | `archivey` | `ArchiveFormat`, `ArchiveMember`, `ArchiveyConfig`, `FormatPolicy`, `MemberType` |
 | `archivey.types` | `CompressionAlgorithm`, `CompressionMethod`, `ContainerFormat`, `CreateSystem`, `ExtraKey`, `HashAlgorithm`, `MissingComponent`, `StreamFormat` |
+| `archivey.config` | `DecoderLimits`, `ListingLimits` |
 | `archivey.cost` | `ListingCost`, `StreamCapability` |
 | `archivey.diagnostics` | `DiagnosticCode` |
 | `archivey.detection` | `DetectionConfidence` |
@@ -244,8 +257,10 @@ your format stores: at least `type`, `name` and, for a file, `size`. The others 
 [`ArchiveMember`](api.md#archivey.ArchiveMember). Two of them take a type of their own:
 `compression` is a tuple of `CompressionMethod`, such as
 `(CompressionMethod(CompressionAlgorithm.LZMA),)`, and `create_system` is a
-`CreateSystem`. `mode` holds the permission bits alone: give `stat.S_IMODE(st_mode)` when the format
-stores a whole Unix `st_mode`, whose file type goes in `type`.
+`CreateSystem`. A method archivey has no constant for takes its own name, as a container does:
+`CompressionAlgorithm("xpress")`. `mode` holds the permission bits alone: give
+`stat.S_IMODE(st_mode)` when the format stores a whole Unix `st_mode`, whose file type goes in
+`type`.
 
 `size`, `compression` and `hashes` describe the data of the member's own entry, in every format.
 archivey sets them for the members that have none, so you can leave them out there: a directory, a
@@ -287,7 +302,9 @@ built-in format does:
   come back as `"unknown"`: store that in `extra` as well, and report it as
   `MEMBER_TYPE_UNKNOWN`.
 - `ReaderContext.set_unix_time(member, "modified", seconds, nanoseconds=0, source="cpio")`
-  sets a UTC time from seconds since 1970.
+  sets a UTC time from seconds since 1970. For a Windows FILETIME (100-nanosecond ticks since 1601),
+  take `seconds, ticks = divmod(filetime - 116_444_736_000_000_000, 10_000_000)` and pass
+  `nanoseconds=ticks * 100`. A FILETIME of zero means no time in most formats, so leave it out.
 - `ReaderContext.set_dos_time(member, "modified", stamp, source="dos")` sets a local time
   from a DOS date and time word (`date << 16 | time`). Zero means no time. If the format also
   stores a UTC offset, add it before you yield the member, when `member.modified` is not `None`:
@@ -571,27 +588,28 @@ archivey checks every member stream against what the listing said.
       opening a small member. Leave `bounded` off when your decoder still has something to
       check after the last byte, such as an end marker: without the extra read, that
       check never runs.
-- **Checksums in the index.** A CRC-32 or BLAKE2sp the index stores, known when
-  listing, goes in `member.hashes`, where callers see it. It is checked as the stream is
-  read. A mismatch raises `CorruptionError`, and a full read with a match reaches
+- **Checksums in the index.** archivey computes every `HashAlgorithm`: CRC-32, BLAKE2sp, MD5,
+  SHA-1 and the SHA-2 family. One of these that the index stores, known when listing, goes in
+  `member.hashes`, where callers see it: `hashes={HashAlgorithm.SHA1: stored_sha1}`. It is checked
+  as the stream is read. A mismatch raises `CorruptionError`, and a full read with a match reaches
   `Verification.CHECKSUM`.
 - **Checksums you read when opening.** A checksum the member's own header stores goes in
   `MemberData.digests`, as a `MemberDigest` with its name and stored value. For a name
-  archivey computes (`"crc32"`, `"blake2sp"`) that is all; for a CRC-16, a SHA-1 or any
-  other checksum, also pass a function that makes a fresh hasher, such as
-  `hashlib.sha1`. A hasher is any object with `update(bytes)` and `digest()`. The stored value is
-  `bytes`, equal to what `digest()` returns; archivey keeps a CRC big-endian, so a CRC-16 is
-  `crc.to_bytes(2, "big")`. archivey feeds it the bytes as they are read, and checks the result the
-  same way as a CRC-32. A CRC-32 or BLAKE2sp given this way that the index does not already store is
-  also added to `member.hashes` when the member is opened, so callers see it. For example,
-  for a header that stores a CRC-32 and a SHA-1:
+  archivey computes (`"crc32"`, `"sha1"` and the other `HashAlgorithm` values) that is all; for a
+  CRC-16 or any other checksum, also pass a function that makes a fresh hasher, such as a class of
+  your own or `hashlib.sha3_256`. A hasher is any object with `update(bytes)` and `digest()`. The
+  stored value is `bytes`, equal to what `digest()` returns; archivey keeps a CRC big-endian, so a
+  CRC-16 is `crc.to_bytes(2, "big")`. archivey feeds it the bytes as they are read, and checks the
+  result the same way as a CRC-32. A checksum archivey computes, given this way, is also added to
+  `member.hashes` when the member is opened unless the index already stores it, so callers see it.
+  For example, for a header that stores a CRC-32 and a SHA3-256:
 
     ```python
     return MemberData(
         self._source.view(offset, size),
         digests=(
             MemberDigest("crc32", stored_crc),
-            MemberDigest("sha1", stored_sha1, hashlib.sha1),
+            MemberDigest("sha3-256", stored_sha3, hashlib.sha3_256),
         ),
     )
     ```
@@ -629,7 +647,7 @@ archivey checks every member stream against what the listing said.
   index is different, and is checked when the index is read.
 
 Whichever way a checksum archivey has no name for gets checked, keep the stored value in
-`member.extra` under a key named after your format, such as `"toya.sha1"`, so callers can
+`member.extra` under a key named after your format, such as `"toya.sha3"`, so callers can
 see it. Give the key a constant, and list it in the handler's `extra_keys`:
 
 ```python
@@ -639,16 +657,16 @@ from archivey.types import ExtraKey
 
 
 class ToyaExtra:
-    SHA1: Final = ExtraKey[bytes]("toya.sha1")
+    SHA3: Final = ExtraKey[bytes]("toya.sha3")
 
 
 class ToyHandler(IndexedFormatHandler):
-    extra_keys = (ToyaExtra.SHA1,)
+    extra_keys = (ToyaExtra.SHA3,)
     ...
 ```
 
-`ToyaExtra.SHA1` is the string `"toya.sha1"`, so `member.extra[ToyaExtra.SHA1]` and
-`member.extra["toya.sha1"]` read the same value, and with the constant a type checker knows
+`ToyaExtra.SHA3` is the string `"toya.sha3"`, so `member.extra[ToyaExtra.SHA3]` and
+`member.extra["toya.sha3"]` read the same value, and with the constant a type checker knows
 it is `bytes`. Do the same for any other value of your own in `extra`. `extra_keys` leaves
 out the keys every format shares (`EXTRA_IS_JUNCTION` and the others without a dot) and
 those a nested archive's reader sets.
@@ -894,7 +912,9 @@ def walk(self, stream: ForwardStream) -> Iterator[MemberSpan]:
   it a stream archivey reads forward only. `stream.take_watched(size, digest.update)` gives
   you the bytes and leaves the take as it is: hand `.stream` to `open_nested()`, and call
   `.finish()` once the inner archive is read, which passes on the bytes nothing read. It
-  returns `None` when the source is read once: take the bytes and wrap them then. When you
+  returns `None` when the source is read once: take the bytes and wrap them then. In an
+  archive that is cut inside those bytes, the stream ends where the file does, with no
+  error, and `open_nested()` and `.finish()` raise `TruncatedError` afterwards. When you
   decode the bytes first (decryption, base64), hand `open_nested()` what
   `.over(data, damage)` returns, where `data` is your decoded stream, able to seek.
 - **Cost.** Inner members are decoded data, so the rules of the next section hold: a
@@ -933,7 +953,11 @@ def walk(self, stream: ForwardStream) -> Iterator[MemberSpan]:
   stream, within the reader's limits.
 - **Checks.** `MemberSpan.digests` are checked against the decoded bytes. If the
   library checks them itself and raises when they do not match, set
-  `MemberSpan(checked=True)`, as for `MemberData.checked`.
+  `MemberSpan(checked=True)`, as for `MemberData.checked`. The failed check then belongs
+  to that member, and the walk goes on to the next one. So raise `StreamChecksumError`, or an
+  `EncryptionError` with one as its cause, only once your library is past the member's
+  data. An error that `translate_exception()` turns into one of these counts too. Any other
+  error ends the walk.
 - **Random access.** A member's decoded data exists only while the walk is at it. In a
   pass (`stream_members()`, `extract_all()`), archivey reads it right then, so the
   archive is decoded once. `open()` or `read()` of a member afterwards walks the archive
@@ -1249,6 +1273,23 @@ self._context.report(
 )
 ```
 
+Each code takes its own context type (`MEMBER_DATA_IGNORED` takes `DirectoryDataContext`
+or `LinkDataContext`). These are the codes a format reader usually needs:
+
+| Code (`DiagnosticCode.`) | Context type | Use it for |
+| --- | --- | --- |
+| `ARCHIVE_TRAILING_DATA`, `ARCHIVE_EOF_MARKER_MISSING` | `ArchiveEofContext` | Bytes after the end, or no end mark |
+| `ARCHIVE_STRUCTURE_INCONSISTENT` | `ArchiveStructureContext` | A damaged structure that the read works around |
+| `ARCHIVE_UNLISTED_DATA` | `UnlistedDataContext` | Data that belongs to no member |
+| `MEMBER_HEADER_DAMAGED` | `MemberHeaderDamageContext` | A member listed from a header that failed its checksum |
+| `MEMBER_HEADER_RECORD_SKIPPED` | `MemberHeaderRecordContext` | An optional record of a member that was dropped |
+| `MEMBER_TIMESTAMP_INVALID` | `MemberTimestampContext` | A time that `set_unix_time()` and `set_dos_time()` can't report for you |
+| `MEMBER_TYPE_UNKNOWN` | `UnknownMemberTypeContext` | A member type you don't know |
+| `MEMBER_SPECIAL_FILE_HAS_DATA` | `SpecialFileDataContext` | A device or socket stored with data |
+| `DIGEST_UNVERIFIABLE` | `DigestContext` | A stored checksum that can't be checked |
+
+[The API reference](api.md) describes each code, and `help()` on a context type lists its fields.
+
 Leave `archive_name` and `member_id` unset: archivey fills them in. Pass `member` to
 attach the report to a member, either while listing it (before it is yielded) or while
 opening it.
@@ -1270,6 +1311,9 @@ as listed.
 A symlink whose target cannot be read is reported with
 `ReaderContext.link_target_unavailable()`, which also leaves `link_target` unset and
 tells extraction whether the archive holds a target the reader could not reach.
+
+The caller finds the reports in `archive.diagnostics` and `member.diagnostics`. In a test of your
+own, `[d.code for d in archive.diagnostics.retained]` lists the codes.
 
 `ReaderContext.config` is the caller's `ArchiveyConfig`. A reader that parses a large
 index itself can bound that work by `config.listing_limits`. archivey applies those
@@ -1524,7 +1568,7 @@ Each one decodes one format's variant of a method, so check that yours is the sa
 | `"lzh"` | The LHA and ARJ methods |
 | `"lzo1x"` | One LZO1X block |
 | `"lzw"` | Unix `compress` (`.Z`) |
-| `"lzx"` | Microsoft LZX, in CAB |
+| `"lzx"` | Microsoft LZX as CAB stores it, not as WIM does |
 | `"snappy"` | One raw Snappy block |
 | `"zip_legacy"` | ZIP's Shrink, Reduce, Implode and DCL Implode |
 
@@ -1686,6 +1730,65 @@ until it knew the input ended returns it from the calls to `decompress(b"", max_
 that follow, which archivey makes until `eof` is set, so a long tail still comes in
 bounded pieces. If one returns nothing, or asks for input, before `eof` is set,
 archivey raises `TruncatedError`.
+
+A whole codec for such a format, whose files are a signature and then every byte XORed with `0xAA`:
+
+```python
+from archivey import CorruptionError, StreamFormat, TruncatedError
+from archivey.formats import CodecHandler, Magic, register_codec
+
+SIGNATURE = b"XOR1"
+TABLE = bytes(i ^ 0xAA for i in range(256))
+
+
+class XorDecoder:
+    def __init__(self):
+        self.eof = False
+        self.unused_data = b""  # no end mark, so nothing can follow the end
+        self._signature = b""
+        self._data = b""  # input that max_length left undecoded
+        self._ended = False
+
+    @property
+    def needs_input(self):
+        return not self._data and not self._ended
+
+    def decompress(self, data, max_length=-1):
+        missing = len(SIGNATURE) - len(self._signature)
+        self._signature += data[:missing]
+        if not SIGNATURE.startswith(self._signature):
+            raise CorruptionError("no XOR1 signature")
+        self._data += data[missing:]
+        size = len(self._data) if max_length < 0 else max_length
+        out, self._data = self._data[:size], self._data[size:]
+        self.eof = self._ended and not self._data
+        return out.translate(TABLE)
+
+    def end_input(self):
+        if self._signature != SIGNATURE:
+            raise TruncatedError("the file ends inside its signature")
+        self._ended = True
+        self.eof = not self._data
+
+
+class XorHandler(CodecHandler):
+    stream_format = StreamFormat("xor1")
+    magic = (Magic(0, SIGNATURE),)
+    concatenated = False
+
+    def decompressor(self, call):
+        return XorDecoder()
+
+
+register_codec(XorHandler)
+```
+
+A decoder may raise archivey's own errors, as this one does, and then needs no
+`translate_exception`.
+
+`open_archive()` decodes the first byte of a file, to look for an archive inside. So a file that
+your decoder refuses with `UnsupportedFeatureError` can't be listed either, even when its header
+says what it holds.
 
 `call` is a `CodecCall`: what archivey knows about the data beyond its bytes:
 
@@ -1956,8 +2059,8 @@ class MyHandler(CodecHandler):
 ```
 
 archivey puts each field that is not `None` on the member. The member's `name` stays
-the one every single file gets, from the source's own name, so a stored name cannot
-place the file elsewhere. The stored name goes to `raw_name` and, decoded with
+the one [every single file gets](opening.md#single-compressed-files), from the source's own name, so
+a stored name cannot place the file elsewhere. The stored name goes to `raw_name` and, decoded with
 `name_encoding` (UTF-8 by default, other bytes kept as surrogates), to
 `extra[name_key]`. Set `size` only when your decoder raises unless the data decodes to
 exactly that size. `extra` holds more values under the format's own keys. List each key the
@@ -1968,8 +2071,8 @@ A damaged header adds nothing: raise an `ArchiveyError`, or an error your
 `translate_exception` maps, and the read raises for the damage. A stored name that
 `name_encoding` cannot decode, even with surrogates, drops the whole record too. Any other exception
 propagates, as a bug in the hook. A record checks its own fields when you make it: an
-unknown encoding, a negative size, a mode with more than permission bits, or a
-`name_key` that is also in `extra` raises `ValueError`.
+unknown encoding, a negative size, a mode with more than permission bits, a `name` without a
+`name_key`, or a `name_key` that is also in `extra` raises `ValueError`.
 
 ### Seeking to a block
 
@@ -2090,6 +2193,11 @@ def test_extraction_stays_inside():
     check_extraction_stays_inside(lambda name: build_toya({name: b"x"}), "toya")
 ```
 
+For a [compression format](#adding-a-compression-format), the file's one member is called `data`,
+since the sample has no file name: `FormatSample(build_xor(b"hello"), "xor1", {"data": b"hello"})`.
+A format with no size, checksum or end mark can't tell that a file was cut, so leave out
+`cut_short` for it.
+
 `build_toya` here is your own function that writes an archive. `FILES` has the regular files only,
 in the order the reader lists them: leave out directories and links, hard links included. A check
 raises `AssertionError` with what went wrong, so it works without pytest too. An error your reader
@@ -2145,6 +2253,9 @@ listed is not detected either, so its code does not run. The rule holds inside a
 [replacement](#replacing-a-built-in-reader) class runs whatever `providers=` says, and only in a
 call whose config names it in `replace=`. A package that `replace=` names has to be listed in
 `providers=`, or the policy is refused.
+
+Neither call refuses a signature that another format or codec has: the one registered first is the
+one detection finds.
 
 Give your package's name when you register, so that a program can list it:
 
@@ -2277,8 +2388,9 @@ speedups = ["fast_toz"]
 
 `name` is the handler's `stream_format`. The other keys are `extensions` (the handler's
 `extension_aliases`; `.toz` needs no line), `signatures`, `probe`, `requires`, `speedups` and
-`install_hint`, with the meaning they have on the handler and in the table above. Don't call
-`register_codec()` for it.
+`install_hint`, with the meaning they have on the handler and in the table above. Everything else
+(`concatenated`, `metadata_head`, `holds_back_errors`, `extra_keys` and so on) goes on the handler
+only. Don't call `register_codec()` for it.
 
 If the codec's `native` names a module of your own package, that module has to import only the
 library it decodes with. A decoder process runs that one file, without the rest of your package.

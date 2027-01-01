@@ -521,6 +521,20 @@ it had 35 failures, 12 errors and no ENOMEM. On the runner, 800 dropped default-
 decoders hold 9 MB on CPython and 6.4 GB on PyPy; with 8 MiB of pressure each, the PyPy
 heap stays at 82 MB. The xdist worker count and `PYPY_GC_MAX` are not the cause.
 
+## Decoding threads can stay after a caught Ctrl-C (open)
+
+**Symptom.** With `decode_threads` above 1, a program that catches a Ctrl-C raised
+inside a read of a ZIP or 7z pass can keep that pass's threads, blocked, until it exits.
+They hold the reader, its source and up to 128 MB of decoded data. After such a ZIP
+pass, several `open()` calls at once (`concurrent_operations=True`) can report a sound
+archive as damaged. In a test that interrupts reads over and over, threads were left
+after 4 to 55 interrupts. The option is off by default.
+
+**What archivey does.** Nothing yet. A pass that no signal interrupts ends its threads.
+
+**What remains.** The fix changes how a pass ends, and comes with the next minor
+release.
+
 ## A damaged xz stream can lack the last good byte (open)
 
 **Symptom.** A read of a damaged stream gives the bytes before the damage, then raises.
@@ -537,6 +551,23 @@ would have released the last byte. So it gives liblzma one xz block at a time
 (`_BlockwiseDecompressor`), which does not help in the cases above.
 
 **Evidence.** `tests/test_decode_prefix.py` covers the xz cases that work.
+
+## A seek to the end that a strict policy stops leaves the position where the decoder is (open)
+
+**Symptom.** A compressed stream has data after its end, the policy raises for
+`ARCHIVE_TRAILING_DATA`, and the first thing that reaches the end is
+`seek(0, SEEK_END)`. The seek raises. After it, `tell()` is where it was before the seek
+for some codecs and settings, and the end or a place on the way for others: it depends
+on the accelerator and on `max_ratio`. The next `read()` starts from there.
+
+**What archivey does.** `tell()` is right in every case, so a caller that asks for it,
+or seeks again, reads the right bytes. Once the data has been reported, a seek no longer
+raises for it.
+
+**Evidence.** 12,000 random bytes and a short trailer,
+`open_stream(..., seekable=True)`: bzip2 under the default ratio limit gives 0 without
+the accelerator and 12,000 with it; zlib without a ratio limit gives the opposite. gzip,
+zlib and bzip2 of 3 MB give 2,097,152 with the limit.
 
 ## Converting a `.cue` disc over one of its track files can lose members (open)
 

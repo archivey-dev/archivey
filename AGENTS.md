@@ -70,8 +70,9 @@ tooling, type-checked with Pyrefly and ty.
   handbook pages.
 - **The contract is the handbook and the tests**: the Guarantees of the format and topic
   pages, the promises in `docs/`, and the tests that check them. Committed work is the
-  open changes under `openspec/changes/`. `dev-docs/IDEAS.md` is the public ideas page
-  (not commitments). Open issues and deferred findings are tracked internally.
+  open changes under `openspec/changes/`, if any. `dev-docs/IDEAS.md` is the public
+  ideas page (not commitments). Open issues and deferred findings are tracked
+  internally.
 - When the handbook, `docs/` and the tests disagree with each other,
   **pause and surface the discrepancy to the maintainer** rather than silently picking a
   winner.
