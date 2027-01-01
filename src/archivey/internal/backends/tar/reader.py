@@ -108,6 +108,7 @@ from archivey.internal.backends.tar.parser import (
 from archivey.internal.base_reader import (
     STREAMS_WITH_CHECKSUM,
     BaseArchiveReader,
+    pass_has_data,
 )
 from archivey.internal.callback_scope import is_own_refusal
 from archivey.internal.diagnostic_contexts import (
@@ -186,6 +187,8 @@ from archivey.types import (
     ArchiveMember,
     CompressionAlgorithm,
     CompressionMethod,
+    DataLayer,
+    DataSpan,
     MemberExtra,
     MemberStreams,
     MemberType,
@@ -3595,6 +3598,61 @@ class TarReader(BaseArchiveReader):
     def _open_member_handle(self, member: ArchiveMember) -> ArchiveStreamImpl:
         with self._translated_errors(member.name):
             return super()._open_member_handle(member)
+
+    def _offsets_unknown(self) -> bool:
+        """Whether an offset in the walk's stream is not one in the file the caller
+        opened: a compressed TAR, whose offsets count in the decompressed bytes, or a
+        TAR in several files."""
+        return self._compressed or self._volume_count > 1
+
+    @override
+    def _member_header_offset(self, member: ArchiveMember) -> int | None:
+        if self._offsets_unknown():
+            return None
+        span = member._raw
+        assert isinstance(span, TarSpan), "TAR member is missing its span"
+        return span.header_offset
+
+    def _last_data_offset(self) -> int:
+        """Where the last listed member's data starts: the walk read up to there."""
+        span = self._listed[-1]._raw
+        assert isinstance(span, TarSpan), "TAR member is missing its span"
+        return span.data_offset
+
+    @override
+    def _member_data_layers(
+        self, member: ArchiveMember
+    ) -> tuple[DataLayer, ...] | None:
+        span = member._raw
+        assert isinstance(span, TarSpan), "TAR member is missing its span"
+        if not pass_has_data(member):
+            return ()
+        if self._offsets_unknown() or span.sparse is not None:
+            return None
+        end = span.data_offset + span.stored_size
+        size = self._plain_source_size
+        if size is not None:
+            if end > size:
+                raise TruncatedError(
+                    f"TAR archive is truncated inside a member's data at offset {size}"
+                )
+        elif (
+            span.stored_size
+            and self._walk_error is not None
+            and end > self._last_data_offset()
+        ):
+            # Data that ends before the last listed member's header was read is in the
+            # source. Any other can be cut: the last member's, where damage ended the
+            # listing, and that of one salvage went on inside of. A source with no known
+            # size (a decompressing file object) cannot say so, so the last byte is
+            # read, as an open of its own: a default reader has no lock on the handle.
+            reservation = self._state.reserve_live_stream()
+            try:
+                self._independent_data(span, span.stored_size - 1).read(1)
+            finally:
+                self._state.release_reservation(reservation)
+        run = DataSpan(span.data_offset, span.stored_size)
+        return (DataLayer((run,), member.compression, member.size),)
 
     # A TAR stores no checksum of its members' data.
     _SMALL_MEMBER_LEVEL = Verification.LENGTH

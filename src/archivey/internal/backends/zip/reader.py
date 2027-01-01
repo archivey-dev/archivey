@@ -352,6 +352,8 @@ from archivey.types import (
     CompressionAlgorithm,
     CompressionMethod,
     CreateSystem,
+    DataLayer,
+    DataSpan,
     HashAlgorithm,
     MemberExtra,
     MemberStreams,
@@ -3838,7 +3840,7 @@ class ZipReader(BaseArchiveReader):
         return self._checked_local_header(loc, member).data_start, length
 
     def _checked_local_header(
-        self, loc: _ZipLocator, member: ArchiveMember
+        self, loc: _ZipLocator, member: ArchiveMember, *, header_only: bool = False
     ) -> LocalHeader:
         """The local header of ``loc``, once the checks below let it through.
 
@@ -3856,7 +3858,7 @@ class ZipReader(BaseArchiveReader):
         between the members and the directory move the directory, and every offset
         with it, but the members before the damage stay where they were written. Past
         a damaged directory the listing settled which of the two places holds it
-        (``_DataBounds.moved``).
+        (``_DataBounds.moved``). ``header_only`` says that the data is not read next.
         """
         found = self._found
         if found is not None and loc.index >= found.first_index:
@@ -3868,7 +3870,7 @@ class ZipReader(BaseArchiveReader):
                 raise _overlap_error(loc)
             return shifted
         try:
-            header = self._listed_local_header(loc)
+            header = self._listed_local_header(loc, header_only=header_only)
         except CorruptionError:
             shifted = self._shifted_local_header(loc, member) if moved is None else None
             if shifted is None:
@@ -3909,12 +3911,10 @@ class ZipReader(BaseArchiveReader):
             )
         return header
 
-    def _listed_local_header(self, loc: _ZipLocator) -> LocalHeader:
-        """The local header where the directory puts ``loc``'s, through the overlap
-        guard (:meth:`_checked_local_header`)."""
+    def _refuse_offset_outside(self, loc: _ZipLocator, bounds: _DataBounds) -> None:
+        """Refuse a local header that the directory puts where no member's can be."""
         if loc.header_offset < 0:
             raise CorruptionError(self._front_cut_message(loc.header_offset))
-        bounds = self._data_bounds()
         if loc.header_offset >= bounds.last_end(loc.index):
             # A directory entry's local header comes before the directory, as
             # ``_holds_local_header`` says; one the walk added past damage comes before
@@ -3926,10 +3926,19 @@ class ZipReader(BaseArchiveReader):
             raise CorruptionError(
                 f"Absurd local-header offset: {self._at(loc.header_offset)}"
             )
-        # Header, data and data descriptor, up to the next local header or the
-        # directory: one request on a remote source.
+
+    def _listed_local_header(
+        self, loc: _ZipLocator, *, header_only: bool = False
+    ) -> LocalHeader:
+        """The local header where the directory puts ``loc``'s, through the overlap
+        guard (:meth:`_checked_local_header`)."""
+        bounds = self._data_bounds()
+        self._refuse_offset_outside(loc, bounds)
         end = bounds.end_for(loc)
-        self._hint(loc.header_offset, end)
+        if not header_only:
+            # Header, data and data descriptor, up to the next local header or the
+            # directory: one request on a remote source.
+            self._hint(loc.header_offset, end)
         try:
             header = read_local_header(self._read_at, loc.header_offset)
         except TruncatedError as exc:
@@ -3996,7 +4005,7 @@ class ZipReader(BaseArchiveReader):
         return header
 
     def _with_local_method(
-        self, loc: _ZipLocator, member: ArchiveMember
+        self, loc: _ZipLocator, member: ArchiveMember, *, header_only: bool = False
     ) -> _ZipLocator:
         """``loc`` with the compression method its local header names, and the data
         start it gives, so the open reads that header once.
@@ -4013,7 +4022,7 @@ class ZipReader(BaseArchiveReader):
         even when its method is unsupported or no password was given.
         """
         try:
-            header = self._checked_local_header(loc, member)
+            header = self._checked_local_header(loc, member, header_only=header_only)
         except _LOCAL_HEADER_ERRORS as exc:
             self._reraise_member_error(exc, member.name)
         local_method = header.method
@@ -5211,42 +5220,122 @@ class ZipReader(BaseArchiveReader):
         )
 
     @override
-    def _open_member(self, member: ArchiveMember) -> MemberStreamParts:
-        # The member carries its own locator (`_raw`), so data access needs no name/id
-        # map, and a duplicate member name can't resolve to the wrong entry.
+    def _member_header_offset(self, member: ArchiveMember) -> int | None:
+        if self._volume_count > 1:
+            return None
         loc = member._raw
         assert isinstance(loc, _ZipLocator), "ZIP member is missing its locator"
+        offset = loc.header_offset
+        found = self._found
+        if found is not None and loc.index >= found.first_index:
+            return self._at(offset)
+        if self._walk_stopped_at(loc) is not None:
+            # The walk read this header, then could not get past the data. The members
+            # end before it, so the bound below would refuse it.
+            return self._at(offset)
+        if self._end.base == 0:
+            self._refuse_offset_outside(loc, self._data_bounds())
+            return self._at(offset)
+        # The header may be at its stored offset (:meth:`_shifted_local_header`).
+        try:
+            header = self._checked_local_header(loc, member, header_only=True)
+        except _LOCAL_HEADER_ERRORS as exc:
+            self._reraise_member_error(exc, member.name)
+        before_data = LOCAL_HEADER_SIZE + len(header.name) + len(header.extra)
+        return self._at(header.data_start - before_data)
+
+    @override
+    def _member_data_layers(
+        self, member: ArchiveMember
+    ) -> tuple[DataLayer, ...] | None:
+        loc = member._raw
+        assert isinstance(loc, _ZipLocator), "ZIP member is missing its locator"
+        # A size that is not known can be listed as 0.
+        if (
+            self._unknown_end(loc, member) is None
+            and member.type in _NO_DATA_TYPES
+            and loc.compressed_size <= 0
+        ):
+            return ()
+        if self._volume_count > 1:
+            return None
+        self._refuse_unknown_end(loc, member)
+        self._refuse_patched_data(loc, member)
+        loc = self._with_local_method(loc, member, header_only=True)
+        found = self._found
+        if (
+            found is not None
+            and loc.index >= found.first_index
+            and not self._payload_is_complete(loc, member)
+        ):
+            # Any other member's data ends before the directory, which is in the file.
+            raise TruncatedError(
+                "The ZIP member's data runs past the end of the archive"
+            )
+        start, length = self._local_data_region(loc, member)
+        # The local header's method, which can differ from the listed one. Two headers
+        # that disagree on AES were refused above, so the directory's AES record, which
+        # names the method under the encryption, stands for both.
+        methods = _ZIP_COMPRESSION_TUPLES.get(
+            loc.method if loc.aes is None else loc.aes.actual_method,
+            _UNKNOWN_COMPRESSION,
+        )
+        run = DataSpan(self._at(start), length)
+        return (DataLayer((run,), methods, member.size, member.is_encrypted),)
+
+    def _walk_stopped_at(self, loc: _ZipLocator) -> _WalkedMembers | None:
+        """The walk over the local headers that read ``loc``'s header and could not get
+        past its data, or ``None``."""
         past = self._past_damage_found
         if past is not None and loc.index == past.cut:
-            # The walk past a damaged directory could not get past this member's
-            # data. The end record follows it, so the file is not cut: a local header
-            # that runs past the end is corruption (``corrupt``).
-            raise self._walked_error(past.walked, member.name, corrupt=True)
+            return past.walked
         walked = self._salvage
         if walked is not None and loc.index == walked.cut:
-            # The walk could not get past this member's data: a read fails where the
-            # walk did.
-            raise self._walked_error(walked, member.name)
+            return walked
+        return None
+
+    def _refuse_unknown_end(self, loc: _ZipLocator, member: ArchiveMember) -> None:
+        error = self._unknown_end(loc, member)
+        if error is not None:
+            try:
+                raise error
+            finally:
+                # This frame joins the error's traceback, so it must not hold it.
+                del error
+
+    def _unknown_end(
+        self, loc: _ZipLocator, member: ArchiveMember
+    ) -> ArchiveyError | None:
+        """The error a read of ``member`` raises when its data has no known end: one a
+        walk over the local headers could not get past, or one salvage found without
+        its sizes. ``None`` for any other member."""
+        stopped = self._walk_stopped_at(loc)
+        if stopped is not None:
+            # A read fails where the walk did. Past a damaged directory the end record
+            # follows the member, so the file is not cut: a local header that runs past
+            # the end is corruption (``corrupt``).
+            past = self._past_damage_found
+            return self._walked_error(
+                stopped,
+                member.name,
+                corrupt=past is not None and stopped is past.walked,
+            )
         found = self._found
         if (
             found is not None
             and loc.index >= found.first_index
             and found.headers[loc.index - found.first_index].unbounded
         ):
-            raise CorruptionError(
+            return CorruptionError(
                 "The ZIP member's sizes are in a data descriptor that was not found, "
                 "so where its data ends is not known",
                 archive_name=self._archive_name,
                 member_name=member.name,
                 source_format=ArchiveFormat.ZIP,
             )
-        if loc.strong_encryption:
-            raise UnsupportedFeatureError(
-                _STRONG_ENCRYPTION_MSG,
-                archive_name=self._archive_name,
-                member_name=member.name,
-                source_format=ArchiveFormat.ZIP,
-            )
+        return None
+
+    def _refuse_patched_data(self, loc: _ZipLocator, member: ArchiveMember) -> None:
         if loc.flags & _ZIP_MASK_COMPRESSED_PATCHED_DATA:
             # The body is a patch against another file, not this member's content.
             # Decoding it as the content would return the patch bytes, and a stored CRC
@@ -5257,6 +5346,22 @@ class ZipReader(BaseArchiveReader):
                 member_name=member.name,
                 source_format=ArchiveFormat.ZIP,
             )
+
+    @override
+    def _open_member(self, member: ArchiveMember) -> MemberStreamParts:
+        # The member carries its own locator (`_raw`), so data access needs no name/id
+        # map, and a duplicate member name can't resolve to the wrong entry.
+        loc = member._raw
+        assert isinstance(loc, _ZipLocator), "ZIP member is missing its locator"
+        self._refuse_unknown_end(loc, member)
+        if loc.strong_encryption:
+            raise UnsupportedFeatureError(
+                _STRONG_ENCRYPTION_MSG,
+                archive_name=self._archive_name,
+                member_name=member.name,
+                source_format=ArchiveFormat.ZIP,
+            )
+        self._refuse_patched_data(loc, member)
         loc = self._with_local_method(loc, member)
         # Every member reads as raw payload -> decrypt stage (if encrypted) -> codec
         # layer -> fused CRC/size verify; a small unencrypted stored or deflated member
