@@ -23,12 +23,6 @@ line. How to write the entry: see
   tree hash that git gives an archive's files, so you can check that a release archive
   holds what its tag holds. The module `archivey.hashing` is experimental.
 
-### Performance
-
-- Listing an uncompressed TAR file takes about a fifth of the time: 9 ms instead of 48
-  for 1,000 files packed by GNU `tar`. It does not change for a TAR that stores each
-  file's exact times (`tar --format=pax`, Python's `tarfile.add()`).
-
 ## [0.8.1] - 2027-01-01
 
 A bug-fix release. Nothing in your code needs to change.
