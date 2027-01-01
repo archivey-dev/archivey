@@ -58,6 +58,9 @@ with `forward_only_reader`.
 
 ## 2. Decisions
 
+- **Content is never used to guess where a file ends.** A solid stream whose sizes are
+  lost is listed as one member, as the archive delimits it. Rejected: splitting it by
+  the signatures of files, which gives invented members.
 - **A field of the config, not an argument of `open_archive()`.** Whoever turns it on
   must have read what it does, and it has limits of its own.
 - **Never by default, and never as a fallback** ([DR-1](../design-rules.md)). An
