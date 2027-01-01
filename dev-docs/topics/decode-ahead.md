@@ -175,8 +175,9 @@ every seek point, checksum, warning and error is the ordinary decoder's.
    not fit beside the ones at work, it drops the last of their blocks and waits for the
    threads to leave them. A block that does not fit is left to the ordinary decoder. A
    piece is read ahead only when it fits twice, for the finder's copy. Otherwise the
-   stream reads what it feeds, and the finder gives up a block whose input does not fit.
-   The 128 MiB are shared with the members decoded ahead (§4).
+   stream reads what it feeds, and the bzip2 finder gives up a block whose input does
+   not fit. The other two never hold more than a quarter of the bound. The 128 MiB are
+   shared with the members decoded ahead (§4).
 5. Closing the stream never waits for a thread. A thread ends when no block waits, so a
    stream dropped without a close leaves none behind. An interrupt in a read must not
    leave the lock of `BlockJobs` held, or its threads would wait for good: every method

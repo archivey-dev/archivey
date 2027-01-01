@@ -720,12 +720,14 @@ def test_a_forked_child_reads_on(
     assert any(taken)
 
 
-@pytest.mark.parametrize("cap", [1 << 16, 200_000, 400_000, 1_600_000])
+@pytest.mark.parametrize("cap", [1 << 16, 400_000, 1_600_000, 1 << 22])
 @pytest.mark.parametrize("kind", KINDS)
 def test_the_input_read_ahead_stays_within_a_small_bound(
     monkeypatch: pytest.MonkeyPatch, taken: list[bool], cap: int, kind: str
 ) -> None:
-    """Counted after each piece. The jobs may hold half of ``max_decoder_memory``."""
+    """Counted after each piece. The jobs may hold half of ``max_decoder_memory``. Only
+    the largest limit leaves room for a dictionary on a thread. Under the others there
+    is no job, and the input alone must fit."""
     held: list[int] = []
     finder = lzip_ahead.LzipMemberFinder if "lzip" in kind else xz_ahead.XzBlockFinder
     feed = finder.feed
@@ -742,3 +744,4 @@ def test_the_input_read_ahead_stays_within_a_small_bound(
     want = _outcome(blob, 1, decoder_limits=limits)
     _same(_outcome(blob, 4, decoder_limits=limits), want)
     assert not held or max(held) <= cap // 2
+    assert any(taken) == (kind in WITH_JOBS and cap == 1 << 22)

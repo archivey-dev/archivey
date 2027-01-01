@@ -121,7 +121,7 @@ class LzipMemberFinder:
             self._searched = self._pos + at + 1
         else:
             self._searched = max(self._searched, end - len(MAGIC) + 1)
-        if end - self._last > self._max_packed or not self.jobs.input_fits:
+        if end - self._last > self._max_packed:
             self._known = False
         keep = self._last if self._known else self._searched - TRAILER_SIZE
         if keep > self._pos:
