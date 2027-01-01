@@ -944,6 +944,9 @@ class ZipPipeReader(ZipReader):
             return None  # the caller's config excludes the method
         size = header.file_size
         if header.method == _METHOD_STORED:
+            # Not drawn from the decode limits, here or where the scan is fed stored
+            # bytes (``_EntryData._next``): they are not decoded, the pass draws nothing
+            # for a skipped stored member, and ``max_metadata_bytes`` holds what is kept.
             content = bytes(raw)
             if size > self._link_length(content):
                 return _NO_LINK_DATA
