@@ -48,10 +48,10 @@ starts with `openspec/changes/archive/` or `review/archive/` is a path at `c8dfe
 
 ```bash
 git show c8dfe5be:openspec/changes/archive/2026-12-06-salvage-mode/design.md
-git grep -n "follow size" c8dfe5be -- openspec review   # search them all
+git grep -n "follow-size" c8dfe5be -- openspec review   # search them all
 ```
 
-They are background. A rule that holds today, and the reason for it, is on the handbook
+The old files are background. A rule that holds today, and the reason for it, is on the handbook
 page of its format or topic ([`formats/`](../formats/README.md) lists them all). If the
 two differ, the handbook is right.
 
