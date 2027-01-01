@@ -1982,7 +1982,9 @@ def test_an_interrupt_with_a_failed_check_waiting_leaves_the_position(
             return ran[0], where[0], waiting
 
     # The check fails near the end of the call, so the lines before that are left out.
-    lines, _, _ = interrupted_at(sys.maxsize)
+    # A count also takes in the lines of a reader that another test left and that is
+    # finalized meanwhile, and the lowest count is the one without them.
+    lines = min(interrupted_at(sys.maxsize)[0] for _ in range(3))
     waiting = [interrupted_at(line)[2] for line in range(lines - 200, lines + 1)]
     assert any(waiting)
 
