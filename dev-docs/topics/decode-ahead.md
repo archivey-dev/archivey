@@ -156,10 +156,11 @@ every seek point, checksum, warning and error is the ordinary decoder's.
      step of its decoder. Only the first job, whose block the reader needs next, may
      pass this, up to `max_decoder_memory`.
 
-   Under a `max_decoder_memory` of 64 MiB there are no threads. This bound is apart from
-   the one for members decoded ahead (§2). Not counted is what a thread's decoder works
-   with, which does not grow with the input: for bzip2 one block of input shifted to
-   whole bytes (2 MiB at most), one step of output (1 MiB) and `bz2`'s own 4 MiB.
+   With a `max_decoder_memory` under 64 MiB there are no threads. This bound is apart
+   from the one for members decoded ahead (§2). Not counted is what a thread's decoder
+   works with, which does not grow with the input: for bzip2 one block of input twice,
+   once shifted to whole bytes (4 MiB at most), one step of output (1 MiB) and `bz2`'s
+   own 4 MiB.
 5. Closing the stream never waits for a thread. A thread ends when no block waits, so a
    stream dropped without a close leaves none behind.
 
