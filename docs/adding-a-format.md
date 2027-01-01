@@ -1565,7 +1565,7 @@ Each one decodes one format's variant of a method, so check that yours is the sa
 | `"crc16_arc"` | The CRC-16/ARC checksum, as LHA uses |
 | `"crc32c"` | The CRC-32C checksum (Castagnoli), as framed Snappy uses |
 | `"lzfse"`, `"lzvn"` | Apple's LZFSE and raw LZVN |
-| `"lzh"` | The LHA and ARJ methods |
+| `"lzh"` | The LHA, ARJ and Zoo methods, Zoo's LZW included |
 | `"lzo1x"` | One LZO1X block |
 | `"lzw"` | Unix `compress` (`.Z`) |
 | `"lzx"` | Microsoft LZX as CAB stores it, not as WIM does |

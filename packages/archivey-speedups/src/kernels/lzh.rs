@@ -3,7 +3,8 @@
 //! (`lzh_decoder.py` in `archivey_legacy_formats`), which follows lhasa's
 //! `lh_new_decoder.c`; and the older methods, LHarc's `-lh1-`, LArc's `-lzs-` and
 //! `-lz5-` (`lharc_decoder.py`, after lhasa) and ARJ's method 4 (`"arj4"`,
-//! `arj_fast_decoder.py`, after UNARJ). Same checks, same messages, and the same push
+//! `arj_fast_decoder.py`, after UNARJ); and Zoo's LZW (`"zoo_lzw"`,
+//! `zoo_lzw_decoder.py`), for which see its section below. Same checks, same messages, and the same push
 //! rules, so the two decode the same bytes from the same calls:
 //!
 //! - before the input ends, a block header starts only with `HEADER_BITS` bits of
@@ -72,7 +73,7 @@ fn method(name: &str) -> Option<Method> {
 
 /// Whether `name` is a method this module decodes.
 pub fn is_method(name: &str) -> bool {
-    method(name).is_some() || matches!(name, "-lh1-" | "-lzs-" | "-lz5-" | "arj4")
+    method(name).is_some() || matches!(name, "-lh1-" | "-lzs-" | "-lz5-" | "arj4" | "zoo_lzw")
 }
 
 // ── -lh1-'s adaptive Huffman tree (LZHUF) ───────────────────────────────────────────
@@ -254,6 +255,112 @@ fn lz5_ring() -> Vec<u8> {
     ring
 }
 
+// ── Zoo's LZW ───────────────────────────────────────────────────────────────────────
+//
+// Codes are read least significant bit first and grow from 9 to 13 bits. Codes 0 to
+// 255 are bytes, 256 clears the table and goes back to 9 bits, 257 ends the member, and
+// the table's entries start at 258. It differs from the other methods in three ways:
+//
+// - the end code ends the stream, not the member's size: the size is only a limit;
+// - a code starts only with all its bits at hand, before and after the input ends, so
+//   no zero bytes are read past it;
+// - damage raises once the output decoded before it is handed over.
+
+const ZOO_CLEAR: u32 = 256;
+const ZOO_END: u32 = 257;
+const ZOO_FIRST_ENTRY: usize = 258;
+const ZOO_MIN_BITS: u32 = 9;
+const ZOO_MAX_BITS: u32 = 13;
+const ZOO_MAX_CODES: usize = 1 << ZOO_MAX_BITS;
+
+#[derive(Clone)]
+struct ZooLzw {
+    /// The end code was read.
+    ended: bool,
+    width: u32,
+    next: usize,
+    /// The code before, or `None` after a clear.
+    previous: Option<usize>,
+    /// An entry is its prefix's code and one byte; `length` counts its bytes.
+    prefix: Vec<u16>,
+    suffix: Vec<u8>,
+    length: Vec<u16>,
+    /// The damage met after output that is not handed over yet.
+    damage: Option<DecodeError>,
+}
+
+impl ZooLzw {
+    fn new() -> Self {
+        let mut length = vec![0; ZOO_MAX_CODES];
+        length[..256].fill(1);
+        ZooLzw {
+            ended: false,
+            width: ZOO_MIN_BITS,
+            next: ZOO_FIRST_ENTRY,
+            previous: None,
+            prefix: vec![0; ZOO_MAX_CODES],
+            suffix: vec![0; ZOO_MAX_CODES],
+            length,
+            damage: None,
+        }
+    }
+
+    /// Append the bytes of `code` (not the clear or the end code) to `out`, at most
+    /// `left`, and make the entry it completes.
+    fn expand(&mut self, code: usize, out: &mut Vec<u8>, left: u64) -> Result<()> {
+        let length = match self.previous {
+            None if code > 0xFF => {
+                return corrupt(format!(
+                    "the Zoo LZW data has code {code} where a byte must be"
+                ));
+            }
+            None => 1,
+            Some(_) if code > self.next => {
+                return corrupt(format!(
+                    "the Zoo LZW data has code {code}, and the table ends at {}",
+                    self.next - 1
+                ));
+            }
+            // The entry this code is about to make: the one before it, then that one's
+            // first byte.
+            Some(previous) if code == self.next => usize::from(self.length[previous]) + 1,
+            Some(_) => usize::from(self.length[code]),
+        };
+        if length as u64 > left {
+            return corrupt("the Zoo LZW data decodes to more than the member's size");
+        }
+        let start = out.len();
+        out.resize(start + length, 0);
+        let bytes = &mut out[start..];
+        let (mut at, mut end) = (code, length);
+        if code == self.next {
+            end -= 1;
+            at = self.previous.unwrap_or(0);
+        }
+        // An entry is as long as its chain of prefixes, so the walk fills `bytes`.
+        for byte in bytes[1..end].iter_mut().rev() {
+            *byte = self.suffix[at];
+            at = usize::from(self.prefix[at]);
+        }
+        let first = at as u8;
+        bytes[0] = first;
+        bytes[end..].fill(first);
+        if let Some(previous) = self.previous {
+            if self.next < ZOO_MAX_CODES {
+                self.prefix[self.next] = previous as u16;
+                self.suffix[self.next] = first;
+                self.length[self.next] = self.length[previous] + 1;
+                self.next += 1;
+                if self.next == 1 << self.width && self.width < ZOO_MAX_BITS {
+                    self.width += 1;
+                }
+            }
+        }
+        self.previous = Some(code);
+        Ok(())
+    }
+}
+
 #[derive(Clone)]
 enum Family {
     /// The static-Huffman methods, with `params`, `block_left`, `commands` and
@@ -263,6 +370,7 @@ enum Family {
     Lzs(Ring),
     Lz5(Ring),
     Arj4,
+    ZooLzw(Box<ZooLzw>),
 }
 
 fn single(symbol: u32) -> Tree {
@@ -286,6 +394,8 @@ pub struct LzhDecoder {
     history: usize,
     /// Output bytes not yet decoded.
     left: u64,
+    /// The last command went past the member's size.
+    overran: bool,
     /// The window as it stands before the first byte, then output not yet handed over
     /// from `start`.
     out: Vec<u8>,
@@ -337,6 +447,13 @@ impl LzhDecoder {
             ),
             "-lz5-" => (Family::Lz5(ring(lz5_ring(), 4096 - 18)), unused, name, 0, 0),
             "arj4" => (Family::Arj4, unused, "ARJ method 4", ARJ4_DICTIONARY, 0),
+            "zoo_lzw" => (
+                Family::ZooLzw(Box::new(ZooLzw::new())),
+                unused,
+                "Zoo LZW",
+                0,
+                0,
+            ),
             _ => {
                 let params = method(name)?;
                 let window = 1usize << params.window_bits;
@@ -350,6 +467,7 @@ impl LzhDecoder {
             ring: 1usize << params.window_bits,
             history,
             left: size,
+            overran: false,
             out: vec![b' '; prefill],
             start: prefill,
             input: Vec::new(),
@@ -389,8 +507,29 @@ impl LzhDecoder {
         self.out.len() - self.start
     }
 
+    /// Every byte of the member is decoded.
+    fn done(&self) -> bool {
+        match &self.family {
+            Family::ZooLzw(lzw) => lzw.ended,
+            _ => self.left == 0,
+        }
+    }
+
     pub fn eof(&self) -> bool {
-        self.left == 0 && self.held() == 0
+        self.done() && self.held() == 0
+    }
+
+    /// At `eof`, whether the last command ended with the member and nothing but zero
+    /// bits is left of the input given. A static-Huffman block that goes on past the
+    /// member's size is leftover input too, even when its commands take no bits.
+    pub fn ends_clean(&self) -> bool {
+        // `-lh4-` to `arj4` keep bits that were read above the unread ones.
+        let rest = self.bits & ((1u64 << self.nbits) - 1);
+        self.eof()
+            && !self.overran
+            && self.block_left == 0
+            && rest == 0
+            && self.input[self.cursor..].iter().all(|&byte| byte == 0)
     }
 
     fn available(&self) -> u64 {
@@ -403,7 +542,7 @@ impl LzhDecoder {
     }
 
     pub fn needs_input(&self) -> bool {
-        if self.ended || self.left == 0 || self.held() != 0 {
+        if self.ended || self.done() || self.held() != 0 {
             return false;
         }
         self.available() < self.need()
@@ -411,19 +550,20 @@ impl LzhDecoder {
 
     /// Bits of input the next step starts only with, before the input ends.
     fn need(&self) -> u64 {
-        match self.family {
+        match &self.family {
             Family::Static if self.block_left == 0 => HEADER_BITS,
             Family::Static => COMMAND_BITS,
             Family::Lh1(_) => LH1_COMMAND_BITS,
             Family::Lzs(_) => LZS_COMMAND_BITS,
             Family::Lz5(_) => LZ5_COMMAND_BITS,
             Family::Arj4 => ARJ4_COMMAND_BITS,
+            Family::ZooLzw(lzw) => u64::from(lzw.width),
         }
     }
 
     /// Decode until `want` bytes wait, then hand over at most `want`.
     pub fn output(&mut self, want: usize) -> Result<Vec<u8>> {
-        if self.held() < want && self.left > 0 {
+        if self.held() < want && !self.done() {
             self.decode(want)?;
         }
         let n = want.min(self.held());
@@ -602,8 +742,10 @@ impl LzhDecoder {
     /// Decode until `want` bytes wait from `start`, the member ends, or the input
     /// given before its end may not reach through the next block header or command.
     fn decode(&mut self, want: usize) -> Result<()> {
-        if !matches!(self.family, Family::Static) {
-            return self.decode_older(want);
+        match self.family {
+            Family::Static => {}
+            Family::ZooLzw(_) => return self.decode_zoo_lzw(want),
+            _ => return self.decode_older(want),
         }
         let target = self.start.saturating_add(want);
         let codes = self.params.codes as u32;
@@ -632,6 +774,7 @@ impl LzhDecoder {
                 // The last command ran past the member's end: cut what it wrote there.
                 self.out.truncate(member_end);
                 self.left = 0;
+                self.overran = true;
             } else {
                 self.left -= produced;
             }
@@ -732,7 +875,7 @@ impl LzhDecoder {
             Family::Lzs(ring) => self.lzs_until(stop, ring),
             Family::Lz5(ring) => self.lz5_until(stop, ring),
             Family::Arj4 => self.arj4_until(stop),
-            Family::Static => unreachable!("the static-Huffman methods decode in decode()"),
+            Family::Static | Family::ZooLzw(_) => unreachable!("decode() has these"),
         };
         self.family = family;
         result?;
@@ -741,6 +884,7 @@ impl LzhDecoder {
             // The last command ran past the member's end: cut what it wrote there.
             self.out.truncate(member_end);
             self.left = 0;
+            self.overran = true;
         } else {
             self.left -= produced;
         }
@@ -905,6 +1049,62 @@ impl LzhDecoder {
                 ));
             }
             self.copy_match(distance, count);
+        }
+        Ok(())
+    }
+    // ── Zoo's LZW ────────────────────────────────────────────────────────────────────
+
+    fn decode_zoo_lzw(&mut self, want: usize) -> Result<()> {
+        let target = self.start.saturating_add(want);
+        let mut family = std::mem::replace(&mut self.family, Family::Arj4);
+        if let Family::ZooLzw(lzw) = &mut family {
+            if lzw.damage.is_none() {
+                lzw.damage = self.zoo_lzw_until(target, lzw).err();
+            }
+            if let (Some(damage), 0) = (&lzw.damage, self.held()) {
+                let damage = damage.clone();
+                self.family = family;
+                return Err(damage);
+            }
+        }
+        self.family = family;
+        Ok(())
+    }
+
+    fn zoo_lzw_until(&mut self, stop: usize, lzw: &mut ZooLzw) -> Result<()> {
+        while self.out.len() < stop {
+            if self.nbits < lzw.width {
+                while self.nbits < 56 && self.cursor < self.input.len() {
+                    self.bits |= u64::from(self.input[self.cursor]) << self.nbits;
+                    self.cursor += 1;
+                    self.nbits += 8;
+                    self.loaded += 8;
+                }
+                if self.nbits < lzw.width {
+                    if self.ended {
+                        return Err(DecodeError::Truncated(
+                            "the Zoo LZW data ends before its end code".into(),
+                        ));
+                    }
+                    break;
+                }
+            }
+            let code = (self.bits & ((1u64 << lzw.width) - 1)) as u32;
+            self.bits >>= lzw.width;
+            self.nbits -= lzw.width;
+            if code == ZOO_END {
+                lzw.ended = true;
+                break;
+            }
+            if code == ZOO_CLEAR {
+                lzw.width = ZOO_MIN_BITS;
+                lzw.next = ZOO_FIRST_ENTRY;
+                lzw.previous = None;
+                continue;
+            }
+            let before = self.out.len();
+            lzw.expand(code as usize, &mut self.out, self.left)?;
+            self.left -= (self.out.len() - before) as u64;
         }
         Ok(())
     }

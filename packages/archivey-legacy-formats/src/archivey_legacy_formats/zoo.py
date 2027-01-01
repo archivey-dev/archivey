@@ -54,6 +54,7 @@ from archivey.formats import (
     ReaderContext,
     ReaderSource,
 )
+from archivey.speedups import LzhFactory
 from archivey.terminal import quoted
 from archivey.types import (
     ArchiveInfoExtra,
@@ -65,8 +66,7 @@ from archivey.types import (
 )
 from archivey_legacy_formats import ZOO, ZooExtra, ZooOptions
 from archivey_legacy_formats.lha import RunningCrc16, crc16
-from archivey_legacy_formats.lzh_decoder import LzhDecoder, LzhStream, is_zeros
-from archivey_legacy_formats.zoo_lzw_decoder import ZooLzwStream
+from archivey_legacy_formats.lzh_decoder import LzhStream, decompressor, is_zeros
 
 # ``typing.override`` (Python 3.12) where there is one. A format written outside
 # archivey carries the same lines, so the module imports no internal name for it.
@@ -106,6 +106,8 @@ _ALGORITHMS = {
     _LZW: CompressionAlgorithm("lzw"),
     _LZH: CompressionAlgorithm("lzh"),
 }
+# What errors call each packed method, and the decoder's name for it.
+_PACKED = {_LZW: ("LZW", "zoo_lzw"), _LZH: ("LZH", "-lh5-")}
 
 _SYSTEM_DOS = 1
 # 2 is "portable", which names no system.
@@ -159,6 +161,9 @@ class ZooReader(IndexedReader[_Location]):
         self._context = context
         self._include_deleted = context.options(ZooOptions).include_deleted
         self._crc16 = context.speedup("crc16_arc") or crc16
+        # The decompressor class, looked up at the first member that needs one: under
+        # NATIVE_DECODERS the first lookup may start a decoder child.
+        self._lzh: LzhFactory | None = None
         self._deleted: int | None = None
         self._comment: str | None = None
 
@@ -492,39 +497,43 @@ class ZooReader(IndexedReader[_Location]):
         if method == _STORED:
             return MemberData(view, digests=digests)
         span = ((offset, end),)
-        if method == _LZW:
-            return MemberData(ZooLzwStream(view, size), digests=digests, ranges=span)
+        if self._lzh is None:
+            self._lzh = self._context.speedup("lzh") or decompressor
+        name, lzh_method = _PACKED[method]
         # Not ``bounded``: the read past the end is what checks the bytes after it.
-        return MemberData(_ZooLzhStream(view, size), digests=digests, ranges=span)
+        stream = _ZooPackedStream(view, lzh_method, size, self._lzh, name)
+        return MemberData(stream, digests=digests, ranges=span)
 
 
-class _ZooLzhStream(LzhStream):
-    """An LZH member's decoded bytes. Zoo ends the data with an empty block, which is
-    all zero bits, and pads it to a byte; any other byte after the last block is damage.
+class _ZooPackedStream(LzhStream):
+    """An LZH or LZW member's decoded bytes. Zoo ends LZH data with an empty block,
+    which is all zero bits, and LZW data with its end code. It pads both to a byte with
+    zeros, and a set bit after that end, inside the member's stored size, is damage."""
 
-    The decoder is always the Python one: archivey-speedups' ``lzh`` kernel does not
-    tell where in the input it stopped."""
-
-    def __init__(self, view: BinaryIO, size: int) -> None:
-        self._lzh = LzhDecoder("-lh5-", size)
+    def __init__(
+        self, view: BinaryIO, method: str, size: int, make: LzhFactory, name: str
+    ) -> None:
+        self._name = name
         # Kept, so that a second read past the end raises again.
         self._clean = True
-        super().__init__(view, "-lh5-", size, lambda method, size: self._lzh)
+        super().__init__(view, method, size, make)
 
     @override
     def read(self, n: int = -1, /) -> bytes:
         data = super().read(n)
-        if not data:
+        if not data and n > 0:
             self._check_rest()
         return data
 
     def _check_rest(self) -> None:
-        clean = self._clean and self._lzh.ends_clean()
+        clean = self._clean and self._push.ends_clean
         while clean and (data := self._more()) is not None:
             clean = is_zeros(data)
         self._clean = clean
         if not clean:
-            raise CorruptionError("the Zoo LZH data goes on after the member's end")
+            raise CorruptionError(
+                f"the Zoo {self._name} data goes on after the member's end"
+            )
 
 
 class ZooHandler(IndexedFormatHandler):
