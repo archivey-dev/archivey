@@ -32,6 +32,7 @@ from archivey.internal.streams.callers_source import from_source_callback
 from archivey.internal.streams.codecs.base import CodecParams
 from archivey.internal.streams.codecs.frame_segments import FrameSegments
 from archivey.internal.streams.codecs.segments import (
+    DECODER_WORK,
     TRIAL_CHUNK,
     CountedReads,
     ReadBudgetSpent,
@@ -39,7 +40,6 @@ from archivey.internal.streams.codecs.segments import (
     SegmentDecoder,
     StreamSegment,
     Trial,
-    decoder_work,
 )
 from archivey.internal.streams.codecs.skippable_frames import skippable_frame_size
 from archivey.internal.streams.decompressor_stream import (
@@ -291,7 +291,7 @@ class _Lz4Segments(FrameSegments):
                             (at, blocks), counted.used, output=output, failed=failed
                         )
                         return trial, None
-                    if not charge(size + decoder_work(config), at, after):
+                    if not charge(size + DECODER_WORK, at, after):
                         break
                 at = after
                 size = _block_size(counted, at, blocks)

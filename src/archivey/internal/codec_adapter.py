@@ -606,13 +606,14 @@ def apply_stored_metadata(
 
 
 class LeasedDecompressor:
-    """A plugin codec's decompressor, and the lease of the speedups its handler took
+    """A plugin codec's decompressor, and the lease of the packages its handler took
     for it. It passes every attribute through to the decompressor. Its
-    ``close()`` gives back those speedups' decoder children, and the stream calls it
-    when it releases its decoder (``release_decoder``, ``release_decoder_children``
-    in decompressor_stream.py look for ``holds_decoder_child``). The lease belongs to
-    this object, so two decompressors that compare equal, or one that cannot be
-    hashed, each give back their own."""
+    ``close()`` gives back any decoder child those packages run in (archivey-speedups
+    runs in this process, and has none), and the stream calls it when it releases its
+    decoder (``release_decoder``, ``release_decoder_children`` in
+    decompressor_stream.py look for ``holds_decoder_child``). The lease belongs to this
+    object, so two decompressors that compare equal, or one that cannot be hashed, each
+    give back their own."""
 
     __slots__ = ("_lease", "_plugin", "block_starts")
 
@@ -847,8 +848,7 @@ def core_decompressor(call: CodecCall, stream_format: StreamFormat) -> Decompres
     """:meth:`archivey.formats.CodecCall.core_decompressor`: core's decoder for one
     ``stream_format`` stream, under ``call.limits`` and the caller's excluded methods,
     usage record and diagnostics (none for a detection probe), kept in the call's lease
-    so the
-    stream releases it with the handler's decompressor."""
+    so the stream releases it with the handler's decompressor."""
     if stream_format is not StreamFormat.XZ:
         raise codec_plugin_error(
             f"CodecCall.core_decompressor() serves StreamFormat.XZ only, not "

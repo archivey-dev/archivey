@@ -443,7 +443,9 @@ class MissingComponent:
     reason: str = ""
     """Why archivey does not use the package on this interpreter, where installing it
     would not help, such as ``"archivey does not use lz4 under PyPy, where its frame
-    decoder crashes the interpreter"``. Empty when installing it is the fix."""
+    decoder crashes the interpreter"``; or why it does not use the installed version,
+    one that is too old, with the upgrade to run. Empty when installing the package is
+    the fix."""
 
     @property
     def advice(self) -> str:

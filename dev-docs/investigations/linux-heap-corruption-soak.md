@@ -19,25 +19,20 @@ pytest tests/ \
   --ignore=tests/test_accelerator_corruption.py \
   --ignore=tests/test_ppmd_raw_streams.py -q -n auto --no-cov
 
-# 2) Accelerator stream modules, one fresh subprocess each (coverage off, breadcrumbs)
+# 2) Accelerator and PPMd stream modules, one fresh subprocess each (coverage off,
+#    breadcrumbs)
 python scripts/ci/ci_run_native_modules.py
 
-# 3) PPMd raw streams in their own subprocess (coverage off); soft-passes an
-#    exit-after-green abort of the parent (see the pyppmd entry in `known-issues.md`)
-python scripts/ci/ci_run_native_modules.py \
-  --modules tests/test_ppmd_raw_streams.py \
-  --allow-exit-after-green
-
-# 4) Hypothesis property-safety
+# 3) Hypothesis property-safety
 pytest tests/test_property_safety.py -q -n auto --no-cov
 ```
 
-Steps 1 and 4 apart stop a corrupted main-suite heap from taking down Hypothesis, and the
-reverse. Step 2 keeps the heaviest in-process accelerator paths out of the long suite; the
-modules run one per child because a single multi-module process aborted on Ubuntu with
-every test green, during `coverage.collector.flush_data` / GC (`corrupted size vs.
-prev_size`, exit 134). Step 3 is covered in the `known-issues.md` exit-after-green entry. The main suite
-still exercises natives (`AUTO` and `SEEKABLE` paths, the py7zr/PPMd corpus), so this is CI
+Steps 1 and 3 apart stop a corrupted main-suite heap from taking down Hypothesis, and
+the reverse. Step 2 keeps the heaviest in-process accelerator paths out of the long
+suite; the modules run one per child because a single multi-module process aborted on
+Ubuntu with every test green, during `coverage.collector.flush_data` / GC
+(`corrupted size vs. prev_size`, exit 134). The main suite still exercises natives
+(`AUTO` and `SEEKABLE` paths, the py7zr/PPMd corpus), so this is CI
 hygiene, not a product fix.
 
 ## How to reproduce or bisect

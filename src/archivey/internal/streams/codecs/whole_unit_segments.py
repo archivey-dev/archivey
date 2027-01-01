@@ -14,12 +14,12 @@ from typing import TYPE_CHECKING, Any, BinaryIO, Protocol
 from archivey.exceptions import ArchiveyError, CorruptionError
 from archivey.internal.streams.callers_source import from_source_callback
 from archivey.internal.streams.codecs.segments import (
+    DECODER_WORK,
     READ_BUFFER,
     TRIAL_CHUNK,
     TRIAL_FIRST_CHUNK,
     StreamSegment,
     Trial,
-    decoder_work,
     segment_stream,
 )
 from archivey.internal.streams.decompressor_stream import DecompressorStream
@@ -117,7 +117,7 @@ class WholeUnitSegments(ABC):
         member."""
         del memo
         start = bit // 8
-        work = decoder_work(config)
+        work = DECODER_WORK
         # What a trial's decoder reserves is no part of what the archive's reads used.
         config = replace(config, seekable=False, usage=None)
         unit = self.decode_unit(config)

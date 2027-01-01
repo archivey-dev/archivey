@@ -513,13 +513,13 @@ class DecoderLimits:
     the declared size counts. ``unrar`` writes to it only as output is produced, so the
     declared size counts only up to the unpacked bytes the read decodes: the member's
     own size, or in a solid archive the members up to and including it. The two decoders
-    that allocate what the header says, pyppmd and liblzma, differ. A refused allocation
-    inside pyppmd takes its process down (a child process unless ``process_isolation``
-    is ``NONE``). liblzma does raise ``MemoryError`` when it cannot reserve the
-    dictionary, but a reservation that succeeds is its real cost: the dictionary fills
-    as output is written, so a 151 KB stream declaring 4 GiB held 1.1 GiB resident after
-    producing 1 GiB, where the same stream declaring 1 MiB held 59 MB. The
-    dictionary bounds how much of the output the decoder keeps, and the archive
+    that allocate what the header says, pyppmd and liblzma, differ. pyppmd takes the
+    whole model before it decodes, and a model the system refuses raises
+    ``ResourceUnavailableError``. liblzma does raise ``MemoryError`` when it cannot
+    reserve the dictionary, but a reservation that succeeds is its real cost: the
+    dictionary fills as output is written, so a 151 KB stream declaring 4 GiB held 1.1
+    GiB resident after producing 1 GiB, where the same stream declaring 1 MiB held 59
+    MB. The dictionary bounds how much of the output the decoder keeps, and the archive
     picks it.
 
     ``max_decoder_memory`` also caps the rapidgzip accelerator for gzip, zlib and raw

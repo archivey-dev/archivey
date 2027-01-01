@@ -24,8 +24,7 @@ block it returns as many bytes of its buffer as the header's decoded size says,
 whatever the block held. So this module reads the framing itself, checks every size
 against the block size and the block's own header, and hands the native decoder one
 whole, checked block at a time. The decoder runs in a child process unless
-``process_isolation`` is ``NONE``, as PPMd's does: libbzip3 had seven memory-safety
-CVEs in 2023.
+``process_isolation`` is ``NONE``: libbzip3 had seven memory-safety CVEs in 2023.
 
 **Seeking.** Every block decodes on its own, and its header gives both its compressed
 and decoded size. Under declared seek demand each block a read reaches is a seek point

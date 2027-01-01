@@ -385,7 +385,6 @@ def _windows_isolated_codec_roundtrip(
         # PPMd: previously skipped on win32 due to intermittent pyppmd STATUS_HEAP_CORRUPTION
         # on unbounded decode(..., -1). archivey now always passes folder unpack_size as
         # max_length and never does unbounded after-eof decode; see known-issues.md.
-        # Still covered by the non-blocking PPMd native stress workflow.
         pytest.param("ppmd", ("PPMD",), marks=requires("pyppmd"), id="ppmd"),
     ],
 )
@@ -769,10 +768,6 @@ def test_encrypted_ppmd_chunked_reads_roundtrip(tmp_path: Path) -> None:
     truncate them (or refuse to construct). Read via ``open(...).read(64)`` — ``read()``
     alone passes a large ``max_length`` and would hide the regression.
     """
-    if sys.platform == "win32":
-        # Valid decodes are bounded/safe, but win32 PPMd runs are isolated in the
-        # non-required stress workflow; keep required CI off the native-abort surface.
-        pytest.skip("win32 PPMd runs are covered by the isolated stress workflow")
     files = {
         "big.txt": b"alpha\n" * 4000,  # compressible -> tiny pack -> premature eof
         "nested/z.bin": b"\x00" * 20000,

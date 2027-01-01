@@ -150,12 +150,12 @@ _HEADER_CHECK_FIRST = 32
 _HEADER_CHECK_MAX = 40 << 10
 # The bound on the work of trials that fail (proof pass P1, DR-9): the bytes their
 # header checks read, the input they are fed, and a share for each decoder built
-# (``_DECODER_WORK``) stay within ``_TRIAL_WORK_PER_BYTE`` times the bytes the finder
+# (``DECODER_WORK``) stay within ``_TRIAL_WORK_PER_BYTE`` times the bytes the finder
 # examined or a structure step passed over with a failed trial, plus
 # ``_TRIAL_WORK_ALLOWANCE`` (a damaged real block fed whole, before the finder walks its
 # bytes). A trial that passes starts a segment: its input is a real block, which no
 # later search reads again, and its output counts through ``draw``.
-_DECODER_WORK = 4 << 10
+DECODER_WORK = 4 << 10
 _TRIAL_WORK_PER_BYTE = 4
 _TRIAL_WORK_ALLOWANCE = 1 << 20
 _TRIAL_WORK_CAUSE = (
@@ -618,12 +618,6 @@ def segment_stream(
     )
 
 
-def decoder_work(config: StreamConfig) -> int:
-    """What building one trial decoder counts toward the bound on failed trials'
-    work."""
-    return _DECODER_WORK
-
-
 class _Bzip2Segments:
     """bzip2's segments: blocks found by their 48-bit magic at any bit, checked by the
     block CRC, decoded behind a made-up stream header (``Bzip2BlockStart``)."""
@@ -701,7 +695,7 @@ class _Bzip2Segments:
                 end=input_end,
             )
             fed += used
-            work += used + decoder_work(config)
+            work += used + DECODER_WORK
             if passed:
                 return Trial((start, start_token), fed, work=work, output=output)
             if limit_reached:
@@ -1097,7 +1091,7 @@ class _XzSegments:
                 draw=draw,
             )
             fed += used
-            work += used + decoder_work(config)
+            work += used + DECODER_WORK
             if verdict == "pass":
                 token = None if head is not None else XzBlockStart(kind, walks)
                 return Trial((start, token), fed, work=work, output=output)
