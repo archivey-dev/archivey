@@ -2213,12 +2213,16 @@ class SevenZipReader(BaseArchiveReader):
             # decoding the folder again. What stays is one entry per link the pass
             # walked, each bounded by the target cap, released as each link resolves
             # (or when the reader closes).
-            if ahead is not None:
-                # Not a later pass's: this can run once that one has begun.
-                if self._ahead is ahead.decode_ahead:
-                    self._ahead = None
-                ahead.close()
-            folder.close()
+            try:
+                if ahead is not None:
+                    # Forgotten last: whatever an interrupt leaves here is stopped
+                    # later.
+                    ahead.close()
+                    # Not a later pass's: this can run once that one has begun.
+                    if self._ahead is ahead.decode_ahead:
+                        self._ahead = None
+            finally:
+                folder.close()
 
         yield from self._drive_pass_streams(
             self._listed_members(),
