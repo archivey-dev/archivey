@@ -18,9 +18,9 @@ block either, so a second ``.bz3`` written after the first is refused, as the
 ``bzip3`` tool refuses it.
 
 **The decoder.** The ``bzip3`` package (imported as ``bz3``) wraps libbzip3. Its
-``BZ3Decompressor`` takes any bytes, but it trusts the sizes in each block header:
-a negative compressed size reaches ``memcpy`` as a huge length, and for a literal
-block it returns as many bytes of its buffer as the header's decoded size says,
+``BZ3Decompressor`` takes any bytes, but 0.1.10's trusted the sizes in each block
+header: a negative compressed size reached ``memcpy`` as a huge length, and a literal
+block returned as many bytes of the buffer as the header's decoded size said,
 whatever the block held. So this module reads the framing itself, checks every size
 against the block size and the block's own header, and hands the native decoder one
 whole, checked block at a time. The decoder runs in a child process unless
@@ -289,10 +289,9 @@ class Bzip3Decompressor:
             self._native = self._open_native()
             self._call_native(BZIP3_MAGIC + self._block_size.to_bytes(4, "little"))
         out = self._call_native(block)
-        # The binding returns exactly the header's decoded size, whatever the block
-        # held, so libbzip3 is what refuses a wrong one, since the version bzip3 0.1.11
-        # bundles (``dev-docs/formats/bzip3.md`` §4). This check holds if a later
-        # binding stops slicing to the header's size.
+        # bzip3 0.1.10's binding returned exactly the header's decoded size, whatever
+        # the block held; from 0.1.11 libbzip3 refuses a block that holds another size
+        # (``dev-docs/formats/bzip3.md`` §4). This check depends on neither.
         if len(out) != decoded:
             raise CorruptionError(
                 f"bzip3 block decoded to {len(out)} bytes, not the {decoded} its header "
