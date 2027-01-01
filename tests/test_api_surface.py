@@ -119,6 +119,7 @@ def test_experimental_names_are_pinned() -> None:
         "archivey.speedups",
         "archivey.testing",
         "archivey.writing",
+        "archivey.hashing",
         "archivey.FormatPolicy.replace",
         "archivey.types.Verification",
         "archivey.ArchiveStream.verified",
