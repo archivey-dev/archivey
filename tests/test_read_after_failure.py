@@ -1983,7 +1983,10 @@ def test_an_interrupt_with_a_failed_check_waiting_leaves_the_position(
 
     # The check fails near the end of the call, so the lines before that are left out.
     lines, _, _ = interrupted_at(sys.maxsize)
-    waiting = [interrupted_at(line)[2] for line in range(lines - 200, lines + 1)]
+    # A round counts some 14,000 lines, and slows down on PyPy as its process ages: 20 s
+    # for the whole test alone, over 5 minutes late in the full suite.
+    last = range(lines - 200, lines + 1, _ANYWHERE_STEP)
+    waiting = [interrupted_at(line)[2] for line in last]
     assert any(waiting)
 
 
