@@ -87,11 +87,13 @@ class archivey.ArchiveReader(ForwardArchiveReader)
 property archivey.ArchiveReader.backends_used: tuple[BackendUse, ...]
 method archivey.ArchiveReader.close(self) -> None
 property archivey.ArchiveReader.cost: CostReceipt
+method archivey.ArchiveReader.data_layers(self, member: str | ArchiveMember) -> tuple[DataLayer, ...] | None
 property archivey.ArchiveReader.diagnostics: DiagnosticSummary
 method archivey.ArchiveReader.extract_all(self, dest: str | Path, *, members: MemberSelector = None, filter: MemberFilter | None = None, policy: ExtractionPolicy | ExtractionPolicyStr = ExtractionPolicy.STRICT, overwrite: OverwritePolicy | OverwritePolicyStr = OverwritePolicy.ERROR, on_problem: OnProblem | OnProblemStr | None = None, on_progress: Callable[[ExtractionProgress], None] | None = None, limits: ExtractionLimits | None = None, dry_run: bool = False) -> ExtractionReport
 property archivey.ArchiveReader.format: ArchiveFormat
 property archivey.ArchiveReader.format_info: FormatInfo | None
 method archivey.ArchiveReader.get(self, name: str, default: ArchiveMember | None = None) -> ArchiveMember | None
+method archivey.ArchiveReader.header_offset(self, member: str | ArchiveMember) -> int | None
 property archivey.ArchiveReader.info: ArchiveInfo
 method archivey.ArchiveReader.members(self) -> list[ArchiveMember]
 method archivey.ArchiveReader.members_report(self) -> MemberListReport
@@ -392,6 +394,17 @@ value archivey.types.CreateSystem.TANDEM = 17
 value archivey.types.CreateSystem.OS_400 = 18
 value archivey.types.CreateSystem.OS_X_DARWIN = 19
 value archivey.types.CreateSystem.UNKNOWN = 255
+class archivey.types.DataLayer()
+init archivey.types.DataLayer(runs: tuple[DataSpan, ...], methods: tuple[CompressionMethod, ...], size: int | None, is_encrypted: bool = False, needs_earlier: bool = False) -> None
+field archivey.types.DataLayer.is_encrypted: bool = False
+field archivey.types.DataLayer.methods: tuple[CompressionMethod, ...]
+field archivey.types.DataLayer.needs_earlier: bool = False
+field archivey.types.DataLayer.runs: tuple[DataSpan, ...]
+field archivey.types.DataLayer.size: int | None
+class archivey.types.DataSpan()
+init archivey.types.DataSpan(offset: int | None, size: int) -> None
+field archivey.types.DataSpan.offset: int | None
+field archivey.types.DataSpan.size: int
 constant archivey.types.EXTRA_ALTERNATE_RAW_NAME = 'alternate_raw_name'
 constant archivey.types.EXTRA_IS_FILE_COPY = 'is_file_copy'
 constant archivey.types.EXTRA_IS_JUNCTION = 'is_junction'
@@ -1256,6 +1269,8 @@ method archivey.writing.ArchiveWriter.close(self) -> None
 property archivey.writing.ArchiveWriter.diagnostics: DiagnosticSummary
 function archivey.writing.create_archive(dest: str | PathLike[str] | BinaryIO, format: ArchiveFormat | str | None = None, *, compression: CompressionAlgorithm | str | None = None, level: int | Literal['fast', 'default', 'max'] = 'default', block_size: int | None = None, overwrite: Literal['error', 'replace'] = 'error', reproducible: bool = False, config: ArchiveyConfig | None = None, on_diagnostic: OnDiagnostic | None = None) -> ArchiveWriter
 function archivey.writing.create_stream(dest: str | PathLike[str] | BinaryIO, format: ArchiveFormat | StreamFormat | str | None = None, *, level: int | Literal['fast', 'default', 'max'] = 'default', block_size: int | None = None, overwrite: Literal['error', 'replace'] = 'error') -> BinaryIO
+module archivey.hashing
+function archivey.hashing.git_tree_hash(reader: ForwardArchiveReader, *, members: MemberSelector = None, strip_components: int = 0) -> str
 module archivey.speedups
 class archivey.speedups.BlockDecompress(Protocol)
 init archivey.speedups.BlockDecompress(*args, **kwargs)
@@ -1485,6 +1500,8 @@ cli-arg hash archive [action=Store]
 cli-option hash --algorithm, -a [action=Append type=lower choices={blake2b, crc32, md5, sha1, sha224, sha256, sha384, sha512}]
 cli-option hash --tag [action=StoreTrue nargs=0 default=False]
 cli-option hash --json [action=StoreTrue nargs=0 default=False]
+cli-option hash --git-tree [action=StoreTrue nargs=0 default=False]
+cli-option hash --strip-components [action=Store type=_folder_count]
 cli-arg hash patterns [action=Store nargs='*']
 cli-option hash --exclude [action=Append default=[]]
 cli-option hash --exact [action=StoreTrue nargs=0 default=False]
