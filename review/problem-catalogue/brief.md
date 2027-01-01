@@ -184,6 +184,9 @@ is a defect in the catalogue, not in the experiment.
 
 ## Deliverables
 
+`catalogue-neutral.md` and `experiment.md` were written and later removed, with the
+experiment never run ([`SUMMARY.md`](SUMMARY.md) §Outstanding).
+
 | File | Contents |
 |---|---|
 | `SUMMARY.md` | Headline, entry count by category, coverage against §Sources, and what the sources turned out **not** to contain |
