@@ -458,7 +458,9 @@ def patch_header(
     header: StoredHeader, *, name: str, data_size: int, join: bool
 ) -> bytes:
     """``header`` with name ``name``, packed size ``data_size`` and, for a member
-    joined from parts (``join``), its split flags cleared. Every other field is kept.
+    joined from parts (``join``), its split flags cleared. Every other field is kept,
+    except a RAR5 extra area that reaches back over the name: it is left out, as
+    ``unrar`` and the header walk ignore it.
 
     A SERVICE header keeps its name: ``unrar`` tells ``CMT``, ``STM`` and ``QO`` apart
     by it.

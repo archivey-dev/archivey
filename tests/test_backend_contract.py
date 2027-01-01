@@ -7,9 +7,10 @@ lists in both directions, so the lists stay the one true answer to "what of the 
 class must I know to read a backend".
 
 The check reads syntax, not live classes: it sees ``self.<name>`` and
-``super().<name>`` inside a reader class, and the methods and class attributes the class
-defines. A reader that reaches a base name some other way (``getattr``, another
-variable bound to the reader) is not seen.
+``super().<name>`` inside a reader class, the methods and class attributes the class
+defines, and ``reader.<name>`` and ``self._reader.<name>`` in a backend's other code,
+which is how a helper that holds its reader writes it. A base name reached some other
+way (``getattr``, a variable of another name) is not seen.
 """
 
 from __future__ import annotations
@@ -25,6 +26,7 @@ from archivey.internal import backend_contract
 
 _REPO = Path(__file__).resolve().parent.parent
 _BASE_FILE = _REPO / "src" / "archivey" / "internal" / "base_reader.py"
+_BACKENDS = _REPO / "src" / "archivey" / "internal" / "backends"
 _BASE = "BaseArchiveReader"
 _HOW = (
     "Either use a listed name, or add this one to "
@@ -87,6 +89,16 @@ def _on_self(node: ast.AST) -> bool:
     )
 
 
+def _on_held_reader(node: ast.AST) -> bool:
+    """Whether ``node`` is ``reader.<name>`` or ``self._reader.<name>``."""
+    if not isinstance(node, ast.Attribute):
+        return False
+    held = node.value
+    return (isinstance(held, ast.Name) and held.id == "reader") or (
+        _on_self(held) and isinstance(held, ast.Attribute) and held.attr == "_reader"
+    )
+
+
 def _on_super(node: ast.AST) -> bool:
     """Whether ``node`` is ``super().<name>``."""
     return (
@@ -141,6 +153,9 @@ class _Uses:
         self.readers = _reader_classes()
         for cls in self.readers:
             self._scan(cls)
+        for path in sorted(_BACKENDS.rglob("*.py")):
+            tree = ast.parse(path.read_text(encoding="utf-8"))
+            self._scan_helpers(tree, path.name)
 
     def _scan(self, cls: ast.ClassDef) -> None:
         for node in cls.body:
@@ -153,15 +168,22 @@ class _Uses:
             elif name in self.base_attributes:
                 self.flagged[name].add(cls.name)
         for node in ast.walk(cls):
-            if not (_on_self(node) or _on_super(node)):
-                continue
-            assert isinstance(node, ast.Attribute)
-            if node.attr in self.base_methods:
-                self.called[node.attr].add(cls.name)
-            elif node.attr in self.base_attributes:
-                self.read[node.attr].add(cls.name)
-                if isinstance(node.ctx, ast.Store):
-                    self.assigned[node.attr].add(cls.name)
+            if _on_self(node) or _on_super(node):
+                self._use(node, cls.name)
+
+    def _scan_helpers(self, tree: ast.Module, where: str) -> None:
+        for node in ast.walk(tree):
+            if _on_held_reader(node):
+                self._use(node, where)
+
+    def _use(self, node: ast.AST, user: str) -> None:
+        assert isinstance(node, ast.Attribute)
+        if node.attr in self.base_methods:
+            self.called[node.attr].add(user)
+        elif node.attr in self.base_attributes:
+            self.read[node.attr].add(user)
+            if isinstance(node.ctx, ast.Store):
+                self.assigned[node.attr].add(user)
 
 
 @pytest.fixture(scope="module")
@@ -203,6 +225,9 @@ def test_the_scan_sees_each_kind_of_use() -> None:
     assert "Probe" in scan.flagged[flag]
     assert "Probe" in scan.read[store]
     assert "Probe" in scan.assigned[store]
+    scan._scan_helpers(ast.parse(f"reader.{call}()\nself._reader.{flag}"), "helper.py")
+    assert "helper.py" in scan.called[call]
+    assert "helper.py" in scan.read[flag]
 
 
 def test_a_reader_overrides_only_hooks(uses: _Uses) -> None:
