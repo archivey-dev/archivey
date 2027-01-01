@@ -1136,19 +1136,19 @@ class ArchiveReader(ForwardArchiveReader):
         front of the archive included: a self-extractor's program is part of it. For a
         file object, it counts from where the object stood when the archive was opened.
 
-        The tuple is empty for a member that stores no data, such as a folder or, in a
-        TAR, a link. An empty file in a ZIP or a TAR has a run of size 0, and a symlink
-        in a ZIP has one over its target. Two members may share the same bytes.
+        In a ZIP or a TAR, the tuple is empty for a member that stores no data, such as
+        a folder or, in a TAR, a link. An empty file there has a run of size 0, and a
+        symlink in a ZIP has one over its target. Two members may share the same bytes.
 
         Only ZIP and TAR answer so far. A later release may answer where this one gives
-        ``None``, which is now the answer for a member that stores data:
+        ``None``, which is now the answer:
 
-        - in every other format;
-        - in a compressed TAR, such as a ``.tar.gz``. To get the places in the
-          decompressed TAR, open that one:
+        - in every other format, for every member;
+        - for a member that stores data in a compressed TAR, such as a ``.tar.gz``. To
+          get the places in the decompressed TAR, open that one:
           ``open_archive(open_stream(source, seekable=True))``;
-        - as a sparse file in a TAR;
-        - in an archive read from several files.
+        - for a sparse file in a TAR;
+        - for a member that stores data in an archive read from several files.
 
         It decodes nothing. In a ZIP, each call reads the member's local header and
         checks it as :meth:`open` does, reporting the same diagnostics. In a TAR it
