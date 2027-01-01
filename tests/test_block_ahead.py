@@ -570,6 +570,18 @@ def test_the_input_held_stays_within_its_limit(
     assert (True in taken) is (cap >= (400_000 if small else 2_000_000))
 
 
+def test_a_block_given_out_is_let_go(taken: list[bool]) -> None:
+    """Not only once the decoder has the next one."""
+    with _open(_blob("one"), 2) as stream:
+        decoder = _engine(stream)._decoder
+        blocks = 0
+        while stream.read(1000):
+            ready = decoder._decomp._ready
+            blocks += bool(ready)
+            assert ready or ready.obj == b""
+    assert blocks and True in taken
+
+
 def test_all_that_is_held_stays_within_the_bound(
     taken: list[bool], monkeypatch: pytest.MonkeyPatch
 ) -> None:
