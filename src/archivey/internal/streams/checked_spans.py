@@ -6,10 +6,10 @@ A codec whose decoder hands out only checked bytes (bzip2 one block at a time, b
 says so with ``checks_every_byte``; ``DecompressorStream`` then adds each call's output
 to its :class:`CheckedSpans`. A decoder that hands out bytes before their check runs
 reports the ranges whose check has passed since instead (``DecodeOut.checked``: xz
-blocks), and the stream adds those. A compressed TAR reader watches the spans
-(:meth:`CheckedSpans.watch`), asks for those added since it last asked
-(:meth:`CheckedSpans.take_new`), and raises each listed member whose data lies inside
-the spans (``TarReader._refresh_member_levels``).
+blocks, gzip members, zstd and LZ4 frames that carry a check), and the stream adds
+those. A compressed TAR reader watches the spans (:meth:`CheckedSpans.watch`), asks for
+those added since it last asked (:meth:`CheckedSpans.take_new`), and raises each listed
+member whose data lies inside the spans (``TarReader._refresh_member_levels``).
 
 What a block check proves: every byte of the member came out of a block whose stored
 CRC matched it. It does not prove the blocks are in the order the writer put them, or

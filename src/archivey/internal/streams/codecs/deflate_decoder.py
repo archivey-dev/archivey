@@ -533,6 +533,7 @@ class GzipDecoder(_PlacedSnapshots, _KeepsOutputBeforeErrors):
             return DecodeOut(b"")
 
         points: list[SeekPoint] = []
+        checked: list[tuple[int, int]] = []
         if self._between_members:
             data = self._retained + chunk
             self._retained = b""
@@ -607,6 +608,8 @@ class GzipDecoder(_PlacedSnapshots, _KeepsOutputBeforeErrors):
                 break
 
             if self._decomp.eof:
+                # zlib checked the member's CRC-32 and ISIZE.
+                checked.append((self._member[1], self._produced + produced_total))
                 data = self._decomp.unused_data
                 self._between_members = True
                 continue
@@ -619,7 +622,7 @@ class GzipDecoder(_PlacedSnapshots, _KeepsOutputBeforeErrors):
             break
 
         self._produced += produced_total
-        return DecodeOut(b"".join(output), points)
+        return DecodeOut(b"".join(output), points, checked)
 
     def _snapshot_due(self) -> int | None:
         """The spacing a feed inside a member starts with a snapshot seek point under
@@ -637,9 +640,10 @@ class GzipDecoder(_PlacedSnapshots, _KeepsOutputBeforeErrors):
         # With no max_length, feed consumes all of its input and runs _resolve_between
         # on every byte after a member, so what is left at the end of the input is one
         # of three cases.
-        out = self.feed(b"").data
+        fed = self.feed(b"")
+        out = fed.data
         if self._pending_error is not None or self._finished:
-            return DecodeOut(out)
+            return DecodeOut(out, checked=fed.checked)
         if not self._between_members:
             # Inside a member, with all of its input fed: the member is cut. zlib can
             # still hold output back, which _inflate_rest returns, but it cannot end the
@@ -654,7 +658,7 @@ class GzipDecoder(_PlacedSnapshots, _KeepsOutputBeforeErrors):
         else:
             # After a member, nothing but NUL padding.
             self._finished = True
-        return DecodeOut(out)
+        return DecodeOut(out, checked=fed.checked)
 
     @property
     def damaged_unit_bit(self) -> int | None:

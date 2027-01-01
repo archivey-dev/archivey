@@ -13,6 +13,13 @@ line. How to write the entry: see
 
 ## [Unreleased]
 
+### Changed
+
+- In a `.tar.gz`, `.tar.zst` or `.tar.lz4` made of several parts with a checksum each
+  (as `bgzip` and `pzstd` write), `member.verified` is `CHECKSUM` as soon as the parts
+  that hold the file have passed, not only at the end of the archive. Files before
+  damage stay confirmed.
+
 ## [0.8.0] - 2026-12-31
 
 archivey can now write archives, read from a pipe with `open_pipe()`, and decompress on

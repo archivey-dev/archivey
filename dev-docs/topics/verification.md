@@ -255,12 +255,14 @@ Until it passes, each member's `verified` stays where its own reads left it, usu
   (`StreamChecksumError`) returns every listed file (§3.2). A walk the caller cut
   short changes nothing. Listing such an archive on a random-access reader reads it to
   the end, so its members are often at `CHECKSUM` before any read.
-- **A `.tar.bz2`, `.tar.bz3` or `.tar.xz` can prove files before its end.** Each block
-  has a check of its own, so a file whose data lies in blocks that passed is `CHECKSUM`
-  once the decode is past them. Bytes decoded from a restart point the file's index
-  named do not count, nor do bytes an accelerator decoded. If damage then keeps the
-  whole check from passing, `verify_all()` still returns those files as failures: only
-  the whole check shows that no block is missing.
+- **A `.tar.bz2`, `.tar.bz3` or `.tar.xz` can prove files before its end, and so can a
+  `.tar.gz`, `.tar.zst` or `.tar.lz4` of several members or frames.** Each block, gzip
+  member, and zstd or LZ4 frame with a content checksum has a check of its own, so a
+  file whose data lies in blocks that passed is `CHECKSUM` once the decode is past them.
+  Bytes decoded from a restart point the file's index named do not count, nor do bytes
+  an accelerator decoded. If damage then keeps the whole check from passing,
+  `verify_all()` still returns those files as failures: only the whole check shows that
+  no block is missing.
 - **7z folders.** A folder can store one CRC for its whole unpacked stream and none per
   file.
   - With one file in the folder and no CRC of its own, the folder CRC covers exactly that
