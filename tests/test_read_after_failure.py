@@ -1955,8 +1955,8 @@ def test_an_interrupt_with_a_failed_check_waiting_leaves_the_position(
     """``recover_partial_data="all"`` returns the bytes before a failed check and leaves
     its error to the next read. An interrupt that kept those bytes from the caller
     leaves ``tell()``, and a relative seek, where the call began."""
-    # The search for the failing byte makes over 100 one-byte calls, nine tenths of the
-    # lines here, and tracing them in every round passes the time limit on PyPy.
+    # The search for the failing byte makes over 100 one-byte calls, about half the lines
+    # of a round, and tracing them in every round passes the time limit on PyPy.
     monkeypatch.setattr(decompressor_stream, "_REDECODE_RESTART_CALLS", 1)
     data = random.Random(3).randbytes(1_000).replace(b"\n", b"-")
     raw = _broken_end(gzip.compress(data), -8)
