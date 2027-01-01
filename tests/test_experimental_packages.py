@@ -657,7 +657,7 @@ def test_the_chosen_codec_s_own_metadata_comes_last(site: Path) -> None:
     metadata_head = 2
 
     def stored_metadata(self, head):
-        return StoredMetadata(name=b"mine", name_key="trial.name")
+        return StoredMetadata(name=b"mine", name_key="toym.original_filename")
 """.replace("StoredMetadata(", "__import__('archivey.formats').formats.StoredMetadata(")
     )
     _load()
@@ -666,7 +666,7 @@ def test_the_chosen_codec_s_own_metadata_comes_last(site: Path) -> None:
     with open_archive(io.BytesIO(data), config=config) as reader:
         (member,) = reader.members()
     assert member.raw_name == b"mine"
-    assert member.extra["trial.name"] == "mine"
+    assert member.extra["toym.original_filename"] == "mine"
     assert member.modified is not None
 
 
