@@ -845,11 +845,12 @@ Some formats behave differently from a pipe:
   you to read its data in the loop. So may a deflated one with `ProcessIsolation.NATIVE_DECODERS` or
   `use_rapidgzip=ON`. A Unix symlink's target must also be one line of up to 4096 bytes. Nothing
   tells such a target from a small file, so archivey keeps the text of both until the end, up to a
-  quarter of `ListingLimits.max_metadata_bytes`. Past that, it drops the longest, and a link with a
-  long target may have none, with a `SYMLINK_TARGET_UNAVAILABLE` diagnostic. A name written with
-  backslashes becomes one with `/` at that point too. The index at the end must agree with what was
-  read: one that leaves out, renames or contradicts a member raises `CorruptionError` at the end of
-  the loop, where a file is read by its index. Of several passwords, the first that passes the
+  quarter of `ListingLimits.max_metadata_bytes` (16 MiB by default). Past that, it drops the
+  longest, and if one of those was a symlink's target, the loop ends with `ResourceLimitError`.
+  Raise the limit, or set `read_link_targets=False` if you don't need the targets. A name written
+  with backslashes becomes one with `/` at that point too. The index at the end must agree with what
+  was read: one that leaves out, renames or contradicts a member raises `CorruptionError` at the end
+  of the loop, where a file is read by its index. Of several passwords, the first that passes the
   member's quick check is used. A member whose size comes after its data can't be read when it uses
   WinZip AES, PPMd, Shrink, Reduce or Implode, or LZMA with no end marker. A compressed member of
   that kind is decompressed even when you skip it, because only that shows where it really ends.

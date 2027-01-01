@@ -296,13 +296,15 @@ for _name in _FROM_INDEX:
 
 # The longest reparse buffer: its header holds the length of the rest in 16 bits.
 _MAX_LINK_DATA = REPARSE_HEADER_BYTES + 0xFFFF
-# These stand for data that is not kept. ``parse_reparse_data`` declines both, and
-# neither is text (:func:`_is_target_text`).
-#: The data was seen, and is no link's or was dropped
-#: (:meth:`ZipPipeReader._keep_text`).
+# These stand for data that is not kept. ``parse_reparse_data`` declines them, and none
+# is text (:func:`_is_target_text`).
+#: The data was seen, and is no link's.
 _NO_LINK_DATA = b"\0"
 #: The data was not seen whole, but its size alone rules out a reparse buffer.
 _NO_BUFFER = b"\0\0"
+#: The data can be a Unix link's target, and was dropped for the bound on that text
+#: (:meth:`ZipPipeReader._keep_text`).
+_DROPPED = b"\0\0\0"
 # The share of ``ListingLimits.max_metadata_bytes`` that text which may be a Unix link's
 # target takes, on top of that limit (:meth:`ZipPipeReader._keep_text`).
 _TEXT_SHARE = 4
@@ -563,8 +565,8 @@ class _ReadMember:
     may_wrap: bool
     encryption: HeaderEncryption
     #: What the member's data holds if the index says that it is a link: text, a
-    #: reparse buffer, shortened, :data:`_NO_LINK_DATA` or :data:`_NO_BUFFER`.
-    #: ``None``: not known.
+    #: reparse buffer, shortened, :data:`_NO_LINK_DATA`, :data:`_NO_BUFFER` or
+    #: :data:`_DROPPED`. ``None``: not known.
     link_data: bytes | None
     #: How long the stored data was, which the descriptor may state wrongly.
     stored_size: int
@@ -932,14 +934,15 @@ class ZipPipeReader(ZipReader):
 
     def _keep_text(self, text: bytes) -> bytes:
         """``text``, to keep until the index says whether it is a Unix link's target, or
-        :data:`_NO_LINK_DATA`.
+        :data:`_DROPPED`.
 
         Not charged to the listing's budget, as most of it is the content of files: an
         archive of many small ones would be refused for it. It has a bound of its own
         instead, a share of the same limit. Past that the longest go, as most targets
-        are short: at the default limits every one of up to 64 bytes stays."""
+        are short: at the default limits every one of up to 64 bytes stays. A link that
+        loses its target to this is refused (:meth:`_refuse_dropped_target`)."""
         if len(text) > self._text_longest:
-            return _NO_LINK_DATA
+            return _DROPPED
         self._text_bytes += len(text)
         limit = self._config.listing_limits.max_metadata_bytes
         if limit is None:
@@ -953,10 +956,24 @@ class ZipPipeReader(ZipReader):
                 if kept is None or not _is_target_text(kept):
                     continue
                 if len(kept) > longest:
-                    read.link_data = _NO_LINK_DATA
+                    read.link_data = _DROPPED
                 else:
                     self._text_bytes += len(kept)
-        return text if len(text) <= self._text_longest else _NO_LINK_DATA
+        return text if len(text) <= self._text_longest else _DROPPED
+
+    def _refuse_dropped_target(self, member: ArchiveMember) -> None:
+        """Raise for a Unix link whose target :meth:`_keep_text` dropped. Only a large
+        archive gets here, so a link that quietly had no target would be met in
+        production and not in a test (maintainer, 2027-01-01)."""
+        limit = self._config.listing_limits.max_metadata_bytes
+        assert limit is not None
+        raise ResourceLimitError(
+            f"The target of symlink {quoted(member.name)} was not kept: in a ZIP read "
+            "from a pipe, the text of small files, any of which may be a symlink's "
+            f"target, is kept up to {limit // _TEXT_SHARE} bytes, a quarter of "
+            f"ListingLimits.max_metadata_bytes={limit}. Raise that limit, or set "
+            f"ArchiveyConfig(read_link_targets=False). {_COPY_HINT}"
+        )
 
     def _link_in_raw(
         self, member: ArchiveMember, header: LocalHeader, raw: bytearray
@@ -1046,6 +1063,11 @@ class ZipPipeReader(ZipReader):
         for member, entry in placed.values():
             read = self._read[entry.header_offset]
             fresh = self._to_member(entry, member.member_id)
+            if read.link_data == _DROPPED and fresh.type is MemberType.SYMLINK:
+                raw = fresh._raw
+                assert isinstance(raw, _ZipLocator)
+                if raw.reparse_fallback is None:  # text is no Windows link's data
+                    self._refuse_dropped_target(fresh)
             # The member keeps what the index says, and not what its local header did.
             self._listing_tracker.account_retained_bytes(
                 member_metadata_bytes(fresh) - read.charged
@@ -1265,10 +1287,8 @@ class ZipPipeReader(ZipReader):
                     reason="target_not_kept",
                     message=(
                         f"The symlink target of {quoted(member.name)} was not kept while "
-                        "the ZIP was read from a pipe: it is not one line of text, or "
-                        "the text of small files passed its share of "
-                        f"ListingLimits.max_metadata_bytes. {_COPY_HINT}. Leaving "
-                        "link_target unset."
+                        "the ZIP was read from a pipe: it is not one line of text. "
+                        f"{_COPY_HINT}. Leaving link_target unset."
                     ),
                     target_in_archive=True,
                 )

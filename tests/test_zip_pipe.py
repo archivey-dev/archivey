@@ -853,16 +853,20 @@ def test_a_unix_link_with_a_damaged_local_signature_has_no_target(read: bool) ->
 
 @pytest.mark.parametrize("late", [False, True], ids=["sized", "late"])
 def test_small_files_do_not_use_up_the_listing_limit(late: bool) -> None:
-    """The text of files is not metadata: past its own bound the longest is dropped."""
+    """The text of files is not metadata: past its own bound the longest is dropped.
+    That a link loses its target to it is an error."""
     config = ArchiveyConfig(listing_limits=ListingLimits(max_metadata_bytes=20_000))
-    links = [("link", b"a.txt"), ("long", b"d/" * 1500)]
     files = [(f"{i}", b"x" * 3000) for i in range(100)]
-    out = io.BytesIO()
-    with zipfile.ZipFile(_PipeOut(out) if late else out, "w") as archive:
-        for name, data in links[:1] + files + links[1:]:
-            mode = 0o100644 if name.isdigit() else 0o120777
-            archive.writestr(_entry(name, mode), data)
-    with _open_pipe(out.getvalue(), config=config) as archive:
+
+    def build(*members: tuple[str, bytes]) -> bytes:
+        out = io.BytesIO()
+        with zipfile.ZipFile(_PipeOut(out) if late else out, "w") as archive:
+            for name, data in members:
+                mode = 0o100644 if name.isdigit() else 0o120777
+                archive.writestr(_entry(name, mode), data)
+        return out.getvalue()
+
+    with _open_pipe(build(("link", b"a.txt"), *files), config=config) as archive:
         kept = 0
         for _ in archive.stream_members():
             held = [
@@ -874,8 +878,27 @@ def test_small_files_do_not_use_up_the_listing_limit(late: bool) -> None:
         assert archive.members_report().error is None
     assert kept <= 20_000 // 4 + len(files)
     assert by_name["link"].link_target == "a.txt"
-    assert by_name["long"].link_target is None
-    _assert_not_kept(by_name["long"])
+
+    long = ("long", b"d/" * 1500)
+    for data in (build(long, *files), build(*files, long)):
+        for run in _PASSES:
+            with (
+                _open_pipe(data, config=config) as archive,
+                pytest.raises(
+                    ResourceLimitError,
+                    match=r"'long' was not kept.* 5000 bytes.*max_metadata_bytes=20000",
+                ),
+            ):
+                run(archive)
+        roomy = ArchiveyConfig(listing_limits=ListingLimits(max_metadata_bytes=2**21))
+        with _open_pipe(data, config=roomy) as archive:
+            _pass_unread(archive)
+            by_name = {m.name: m for m in archive.members_report().members}
+        assert by_name["long"].link_target == "d/" * 1500
+        unread = dataclasses.replace(config, read_link_targets=False)
+        with _open_pipe(data, config=unread) as archive:
+            _pass_unread(archive)
+            assert archive.members_report().error is None
 
 
 # --- What is unknown raises -----------------------------------------------------------
