@@ -18,13 +18,17 @@ and raises what it always raised.
 
 from __future__ import annotations
 
+import functools
+import os
 import threading
+import weakref
 from collections import OrderedDict, deque
 from collections.abc import Callable, Hashable
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, Protocol
+from typing import TYPE_CHECKING, Concatenate, ParamSpec, Protocol, TypeVar
 
 from archivey.config import ProcessIsolation
+from archivey.internal.caller_stop import release_left_held
 from archivey.internal.streams.decode_ahead import MAX_AHEAD_BYTES
 
 if TYPE_CHECKING:
@@ -56,6 +60,28 @@ class _Job:
     done: bool = False
     dropped: bool = False
     out: bytes | bytearray | None = None
+
+
+_P = ParamSpec("_P")
+_R = TypeVar("_R")
+
+
+def _on_the_reader(
+    call: Callable[Concatenate[BlockJobs, _P], _R],
+) -> Callable[Concatenate[BlockJobs, _P], _R]:
+    """Around each method of :class:`BlockJobs` that the reader calls and that takes the
+    lock: an interrupt in it must not leave the lock held, or the threads wait for
+    good."""
+
+    @functools.wraps(call)
+    def whole(self: BlockJobs, *args: _P.args, **kwargs: _P.kwargs) -> _R:
+        try:
+            return call(self, *args, **kwargs)
+        except BaseException:
+            release_left_held(self._changed)
+            raise
+
+    return whole
 
 
 class BlockJobs:
@@ -92,16 +118,30 @@ class BlockJobs:
         self._changed = threading.Condition()
         self._jobs: OrderedDict[Hashable, _Job] = OrderedDict()
         self._waiting: deque[_Job] = deque()
-        self._running = 0
-        # The output of the jobs, and of the block taken last (``_taken``), which the
-        # decoder gives out bit by bit.
-        self._held = 0
+        # One entry for each thread at work.
+        self._running: set[object] = set()
+        # The output of the block taken last, which the decoder gives out bit by bit.
         self._taken = 0
         self._recent: deque[int] = deque(maxlen=4)
         # Doubles with each block taken, so a read that stops early wastes little.
         self._window = 2
+        _LIVE.add(self)
+
+    def after_fork(self) -> None:
+        """A forked child has none of the threads, and one of them may have held the
+        lock. The reader decodes the blocks that they had, and threads take new ones."""
+        self._changed = threading.Condition()
+        self._running.clear()
+        self.drop_all()
 
     @property
+    def _held(self) -> int:
+        """The output held. Added up each time: an interrupt could stop a count that is
+        kept between two of its steps."""
+        return self._taken + sum(job.held for job in self._jobs.values())
+
+    @property
+    @_on_the_reader
     def full(self) -> bool:
         """Whether no further block should be read now."""
         with self._changed:
@@ -123,6 +163,7 @@ class BlockJobs:
         job = next(iter(self._jobs.values()), None)
         return None if job is None else job.start
 
+    @_on_the_reader
     def add(self, key: Hashable, start: int, end: int, decode: BlockDecode) -> None:
         """Decode the block ``key``, whose input starts at the source offset ``start``
         and ends at ``end`` (in the codec's own unit)."""
@@ -130,26 +171,36 @@ class BlockJobs:
         with self._changed:
             self._jobs[key] = job
             self._waiting.append(job)
-            if self._running >= self._threads:
-                return
-            self._running += 1
-        try:
-            threading.Thread(
-                target=self._work, name="archivey-decode", daemon=True
-            ).start()
-        except RuntimeError:  # No more threads, or a platform without them.
-            with self._changed:
-                self._running -= 1
+        self._start_thread()
 
+    def _start_thread(self) -> None:
+        turn = object()
+        try:
+            with self._changed:
+                if not self._waiting or len(self._running) >= self._threads:
+                    return
+                self._running.add(turn)
+            threading.Thread(
+                target=self._work, args=(turn,), name="archivey-decode", daemon=True
+            ).start()
+        except BaseException as exc:
+            # An interrupt can come anywhere here, also once the thread runs.
+            with self._changed:
+                self._running.discard(turn)
+            # No more threads, or a platform without them.
+            if not isinstance(exc, RuntimeError):
+                raise
+
+    @_on_the_reader
     def end_of(self, key: Hashable) -> int | None:
-        """Where the block ``key`` ends, or ``None`` when it has no job. The decoder asks
-        at the start of a block, so it has given out the one it took before."""
+        """Where the block ``key`` ends, or ``None`` when it has no job. The decoder
+        asks at the start of a block, so it has given out the one it took before."""
         with self._changed:
-            self._held -= self._taken
             self._taken = 0
         job = self._jobs.get(key)
         return None if job is None else job.end
 
+    @_on_the_reader
     def take(self, key: Hashable) -> bytes | bytearray | None:
         """The block's output once it is decoded, or ``None`` when its job gave none.
         The blocks before it are dropped. What it gave is still counted, until
@@ -165,7 +216,7 @@ class BlockJobs:
             while job.started and not job.done:
                 self._changed.wait()
             out = job.out
-            self._taken += job.held
+            self._taken = job.held
             job.held = 0
         self._drop(key)
         if out is not None:
@@ -173,33 +224,50 @@ class BlockJobs:
             self._window = min(2 * self._threads, self._window * 2)
         return out
 
+    @_on_the_reader
     def clear(self) -> None:
         """Drop every block, for a decoder that starts again elsewhere."""
         self.drop_all()
+        self._taken = 0
         self._window = 2
 
+    @_on_the_reader
     def drop_all(self) -> None:
         """Drop every block. A thread in one ends at its next step."""
-        for key in list(self._jobs):
-            self._drop(key)
+        # Not one by one: an interrupt can have stopped ``add`` or ``_drop`` part way,
+        # with a job in only one of the two lists.
+        with self._changed:
+            for job in (*self._jobs.values(), *self._waiting):
+                job.dropped = True
+                job.out = job.decode = None
+                job.held = 0
+            self._jobs.clear()
+            self._waiting.clear()
 
     def _drop(self, key: Hashable) -> None:
         with self._changed:
             job = self._jobs.pop(key)
             job.dropped = True
             job.out = job.decode = None
-            self._held -= job.held
             job.held = 0
             if not job.started:
                 self._waiting.remove(job)
 
     # The threads --------------------------------------------------------------------
 
-    def _work(self) -> None:
+    def _work(self, turn: object) -> None:
+        try:
+            self._decode_waiting(turn)
+        finally:
+            with self._changed:
+                self._running.discard(turn)
+
+    def _decode_waiting(self, turn: object) -> None:
         while True:
             with self._changed:
                 if not self._waiting:
-                    self._running -= 1
+                    # Under the lock, so that a block added next finds the place free.
+                    self._running.discard(turn)
                     return
                 job = self._waiting.popleft()
                 job.started = True
@@ -216,9 +284,7 @@ class BlockJobs:
                 with self._changed:
                     if not job.dropped:
                         job.out = out
-                        held = 0 if out is None else len(out)
-                        self._held += held - job.held
-                        job.held = held
+                        job.held = 0 if out is None else len(out)
                     job.done = True
                     self._changed.notify_all()
             # Not held while this thread waits for the lock.
@@ -228,15 +294,25 @@ class BlockJobs:
         with self._changed:
             if job.dropped:
                 return False
-            more = size - job.held
             if job is not next(iter(self._jobs.values()), None):
-                if self._held + more > self._max_output:
+                if self._held - job.held + size > self._max_output:
                     return False
             elif self._max_block is not None and size > self._max_block:
                 return False
-            job.held += more
-            self._held += more
+            job.held = size
             return True
+
+
+_LIVE: weakref.WeakSet[BlockJobs] = weakref.WeakSet()
+
+
+def _after_fork() -> None:
+    for jobs in list(_LIVE):
+        jobs.after_fork()
+
+
+if hasattr(os, "register_at_fork"):
+    os.register_at_fork(after_in_child=_after_fork)
 
 
 def block_jobs(config: StreamConfig) -> BlockJobs | None:

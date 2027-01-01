@@ -163,7 +163,11 @@ every seek point, checksum, warning and error is the ordinary decoder's.
    once shifted to whole bytes (4 MiB at most), one step of output (1 MiB) and `bz2`'s
    own 4 MiB.
 5. Closing the stream never waits for a thread. A thread ends when no block waits, so a
-   stream dropped without a close leaves none behind.
+   stream dropped without a close leaves none behind. An interrupt in a read must not
+   leave the threads' lock held either, or they would wait for good: each call of
+   `BlockJobs` on the reader's thread lets go of it (`_on_the_reader`).
+6. A forked child has none of the threads, and a new lock. It decodes the blocks that
+   they had itself, and starts threads for new ones.
 
 `InputAhead` shows each piece it holds to the codec's `BlockFinder`, which gives
 `BlockJobs` the blocks it finds. A piece is let go once it was fed and no job and no
@@ -196,6 +200,8 @@ In a pass with both kinds, such as a ZIP with deflated and bzip2 members, the th
 | §3, 4, the input | `test_the_input_held_stays_within_its_limit`, `test_a_job_holds_no_copy_of_its_input`, `test_input_that_no_job_will_take_is_let_go` |
 | §3, 4, the output | `test_the_output_of_the_jobs_stays_within_its_own_limit`, `test_a_block_taken_counts_until_the_decoder_comes_to_the_next` |
 | §3, 4, both together | `test_all_that_is_held_stays_within_the_bound` |
+| §3, 5, after an interrupt | `test_an_interrupt_beside_the_lock_leaves_no_thread_waiting`, `test_an_interrupt_on_any_line_costs_no_bytes_and_no_thread` |
+| §3, 6 | `test_a_forked_child_reads_on` |
 | 1 | `test_a_pass_gives_the_same_bytes`, `test_damage_gives_the_same_errors` and `test_a_pass_that_skips_members_gives_the_same_bytes` in `tests/test_decode_ahead.py` |
 | 1, an error of the source | `test_an_error_of_the_source_that_lasts_is_raised_as_without_threads`, `test_an_error_of_the_source_that_passes_costs_no_bytes`, `test_a_unit_whose_source_raises_goes_serial`, `test_an_error_past_the_selected_members_does_not_reach_the_caller` |
 | 1, beside a member or folder that is not a unit | `test_a_member_that_is_not_ahead_leaves_the_ones_after_it`, `test_a_folder_that_is_not_ahead_opens_as_without_threads` |
