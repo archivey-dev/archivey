@@ -826,7 +826,7 @@ class ZipPipeReader(ZipReader):
         return bytes(gone) + bytes(memoryview(self._tail)[: n - gone])
 
     @override
-    def _directory_walk(self) -> CentralDirectoryWalk:
+    def _directory_walk(self, *, plain: bool = False) -> CentralDirectoryWalk:
         read = self._read
 
         def name_at(offset: int) -> bytes | None:

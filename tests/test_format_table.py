@@ -63,6 +63,7 @@ _TABLE_ONLY = {
     "behind_stub",
     "stub_validator",
     "stub_parser_scans",
+    "header_check",
     "salvage",
     "replaceable",
     "speedup_codecs",
@@ -86,6 +87,7 @@ def test_a_named_check_is_importable() -> None:
         for path in (
             entry.refused_for_replacement,
             entry.stub_validator,
+            entry.header_check,
             entry.probe,
             *refinement_checks,
         ):
