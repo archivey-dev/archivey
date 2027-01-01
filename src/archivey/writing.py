@@ -842,8 +842,9 @@ class ArchiveWriter:
             # Some formats keep a link's target in its data, which only the full
             # listing reads. A TAR has it in the pass, and listing it reads it all.
             listed = random.members_report()
-            if not random._salvage_mode.enabled:
-                # Salvage goes on past this error, and the pass raises it at its end.
+            if not (random._salvage_mode.enabled and go_on):
+                # Only a salvaging pass that goes on adds what there is before it
+                # raises.
                 listed.raise_for_failure()
             if members is None and filter is None:
                 # Nothing chooses among them, so the total is known before any work.

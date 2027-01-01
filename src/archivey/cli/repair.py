@@ -11,6 +11,7 @@ from __future__ import annotations
 from collections.abc import Container
 from typing import NamedTuple, TextIO
 
+from archivey.cli.common import DAMAGE_CODES
 from archivey.cli.errors import CliError
 from archivey.cli.filters import MemberSelection
 from archivey.cli.format import escape_member_name, format_error_detail
@@ -31,11 +32,14 @@ class RepairPlan(NamedTuple):
     """What the first pass found."""
 
     keep: frozenset[int]
-    #: Whether members were selected, or nothing could be listed, and none with data is
-    #: left: a new archive of folders alone would look like a repaired one.
+    #: Whether the archive is damaged and no file is kept: a new archive of folders
+    #: alone would look like a repaired one.
     nothing_left: bool
     #: The damage that ended the walk over the archive.
     error: CorruptionError | None
+    #: Whether a diagnostic says that the archive is damaged, though nothing failed,
+    #: such as a TAR without its end marker.
+    has_signs: bool
     damaged: int
     unchecked: int
     #: Older copies of a name whose current copy is kept.
@@ -49,7 +53,11 @@ class RepairPlan(NamedTuple):
     @property
     def is_clean(self) -> bool:
         return not (
-            self.error or self.damaged or self.unchecked or self.keeps_unchecked
+            self.error
+            or self.has_signs
+            or self.damaged
+            or self.unchecked
+            or self.keeps_unchecked
         )
 
     def summary(self, written: int) -> str:
@@ -183,11 +191,13 @@ def plan_repair(
         and not member.is_current
         and member.name in current
     }
+    has_signs = any(reader.diagnostics.counts.get(code) for code in DAMAGE_CODES)
     return RepairPlan(
         keep=frozenset(member.member_id for member in keep) - older,
-        nothing_left=not any(member.is_file for member in keep)
-        and bool(damaged or left_unchecked or (error is not None and not keep)),
+        nothing_left=bool(damaged or left_unchecked or error or has_signs)
+        and not any(m.is_file or m.type is MemberType.HARDLINK for m in keep),
         error=error,
+        has_signs=has_signs,
         damaged=damaged,
         unchecked=left_unchecked,
         older=len(older),

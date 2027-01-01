@@ -608,8 +608,9 @@ class GzipDecoder(_PlacedSnapshots, _KeepsOutputBeforeErrors):
                 break
 
             if self._decomp.eof:
-                # zlib checked the member's CRC-32 and ISIZE. After a ZlibSnapshot resume
-                # the copied state's CRC covers the bytes before the snapshot too.
+                # zlib checked the member's CRC-32 and ISIZE. After a ZlibSnapshot
+                # resume the copied state's CRC covers the bytes before the snapshot
+                # too.
                 checked.append((self._member[1], self._produced + produced_total))
                 data = self._decomp.unused_data
                 self._between_members = True

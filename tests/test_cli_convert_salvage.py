@@ -348,3 +348,47 @@ def test_add_members_without_salvage_adds_nothing_from_a_cut_zip(
     ):
         archive.add_members(reader, on_problem="continue")
     assert not (tmp_path / "new.zip").exists()
+
+
+def test_add_members_from_a_cut_zip_adds_nothing_when_told_to_stop(
+    tmp_path: Path,
+) -> None:
+    source = tmp_path / "x.zip"
+    data = _zip(TEXTS)
+    source.write_bytes(data[: len(data) * 7 // 10])
+    output = tmp_path / "new.zip"
+    with (
+        archivey.open_archive(source, config=SALVAGE) as reader,
+        create_archive(output) as archive,
+        pytest.raises(CorruptionError),
+    ):
+        archive.add_members(reader, on_problem="stop")
+    assert _files(output) == {}
+
+
+@pytest.mark.parametrize("files", [0, 1])
+def test_a_tar_cut_inside_a_header_is_damaged(files: int, tmp_path: Path) -> None:
+    """Only a missing end marker shows it: nothing fails to read. An archive with
+    nothing but the folders is not written."""
+    out = io.BytesIO()
+    with tarfile.open(fileobj=out, mode="w") as tar:
+        for name in ("a", "b"):
+            info = tarfile.TarInfo(name)
+            info.type = tarfile.DIRTYPE
+            tar.addfile(info)
+        for index in range(files):
+            info = tarfile.TarInfo(f"a/file{index}")
+            info.size = 512
+            tar.addfile(info, io.BytesIO(b"x" * 512))
+        end = out.tell()
+        tar.addfile(tarfile.TarInfo("lost"))
+    source = tmp_path / "x.tar"
+    source.write_bytes(out.getvalue()[: end + 100])
+    code, err, written = _convert(source)
+    assert code == EXIT_FAIL
+    assert "may be truncated" in err
+    if files:
+        assert written == {"a/": b"", "b/": b"", "a/file0": b"x" * 512}
+    else:
+        assert written is None
+        assert "no file is left to write" in err

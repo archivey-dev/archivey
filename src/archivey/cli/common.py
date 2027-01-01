@@ -20,7 +20,12 @@ from archivey.cli.format import SalvageFind, format_format_label
 from archivey.cli.progress import ProgressCallback
 from archivey.cli.sources import is_remote, resolve_archive, shown_archive
 from archivey.config import DEFAULT_ARCHIVEY_CONFIG, ArchiveyConfig, PasswordInput
-from archivey.diagnostics import Diagnostic, DiagnosticCode, OnDiagnostic
+from archivey.diagnostics import (
+    Diagnostic,
+    DiagnosticCode,
+    DiagnosticGroup,
+    OnDiagnostic,
+)
 from archivey.exceptions import StreamNotSeekableError
 
 # The one internal import in the CLI, allowlisted in tests/test_cli_uses_public_api.py:
@@ -32,6 +37,26 @@ from archivey.types import (
     ArchiveFormat,
     ContainerFormat,
     OnSourceRead,
+)
+
+# Codes saying a digest went unchecked: the bytes were read but nothing confirmed them,
+# so the run is not a clean verification. Archive-level digests count too, such as
+# a gzip trailer past the trailing-data scan bound.
+UNVERIFIED_CODES = (
+    DiagnosticCode.DIGEST_UNVERIFIABLE,
+    DiagnosticCode.ENCRYPTED_MEMBER_UNVERIFIED,
+)
+
+# Codes saying the archive is damaged or possibly incomplete, though no member failed.
+# ``VerifyReport.ok`` is false for them too. Two are judged elsewhere: an unchecked
+# digest above, and a link without a target by ``test_cmd._link_needs_verification``,
+# which fails it unless the archive never recorded one.
+DAMAGE_CODES = tuple(
+    code
+    for code in DiagnosticCode
+    if code.group is DiagnosticGroup.DAMAGE
+    and code not in UNVERIFIED_CODES
+    and code is not DiagnosticCode.SYMLINK_TARGET_UNAVAILABLE
 )
 
 # The codes salvage marks a member it found with; the context names the member.

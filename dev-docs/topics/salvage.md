@@ -28,8 +28,8 @@ inside a compressed stream is on [`salvage-segments.md`](salvage-segments.md).
 | When the start of the file is lost, the format given with `format=`, or the one that the file's extension names, is searched from the first byte. Without either, the open fails as usual | The start is what detection looks at, and the part most often lost. `detect_format()` still says what it says without salvage |
 | `max_search_bytes` stops the search, not the reading: what was found is listed, one `ARCHIVE_REGION_SKIPPED` says `search_limit`, and the listing ends as it does without salvage | A search over a large damaged disk can be long |
 | The limits and the safety checks of extraction hold for found members as for others | Found bytes are less trusted, not more |
-| `extract --salvage` names each file it wrote that may have wrong contents, and keeps it (maintainer, 2027-01-01). §2 says which files those are | Deflate decodes on past damage without an error, and a TAR has no checksum of a file's data |
-| `convert --salvage` writes only members that it read to their end in a first pass, leaves out those of §2 unless `--keep-unchecked` says otherwise, and names each one left out (maintainer, 2027-01-01) | A new archive has good checksums for whatever goes in, so a wrong file in it would look right |
+| `extract --salvage` names each file it wrote that may have wrong contents, and keeps it (maintainer, 2027-01-01, project thread "Make salvage convert repair archives"). §2 says which files those are | Deflate decodes on past damage without an error, and a TAR has no checksum of a file's data |
+| `convert --salvage` writes only members that it read to their end in a first pass, leaves out those of §2 unless `--keep-unchecked` says otherwise, and names each one left out (maintainer, 2027-01-01, project thread "Make salvage convert repair archives") | A new archive has good checksums for whatever goes in, so a wrong file in it would look right |
 
 `open_stream()` does not look at the setting. A reader with `parent=` and no `config=`
 takes it from its parent, and is refused with it when it is opened in one pass.
