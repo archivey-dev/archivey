@@ -35,15 +35,18 @@ See [Opening an archive](opening.md).
 See [Choosing how to read](reading.md), in particular [Reading once](reading.md#reading-once).
 
 `open_archive` returns an `ArchiveReader` unless you pass `streaming=True`. Then its return type,
-like `open_pipe`'s, is `ForwardArchiveReader`, which leaves out `members`, `get`, `read` and `open`,
-so a type checker flags calls to them. The object is still an `ArchiveReader` at run time, and those
-calls raise `ArchiveyUsageError`. `stream_members()` is the way to read members.
+like `open_pipe`'s, is `ForwardArchiveReader`, which leaves out `members`, `get`, `read`, `open` and
+the other calls that need random access, so a type checker flags calls to them. The object is still
+an `ArchiveReader` at run time, and those calls raise `ArchiveyUsageError`. `stream_members()` is
+the way to read members.
 
 ::: archivey.ForwardArchiveReader
 ::: archivey.ArchiveReader
 ::: archivey.ArchiveStream
 ::: archivey.types.Verification
 ::: archivey.diagnostics.VerifyReport
+::: archivey.types.DataLayer
+::: archivey.types.DataSpan
 ::: archivey.reader.MemberPass
 ::: archivey.reader.MemberSelector
 ::: archivey.diagnostics.MemberListReport
@@ -110,6 +113,7 @@ See [Extracting](extracting.md).
 ::: archivey.OnProblem
 ::: archivey.types.MemberFilter
 ::: archivey.paths.sanitize_names
+::: archivey.paths.strip_components
 
 ## Configuration and passwords
 

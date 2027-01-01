@@ -15,7 +15,7 @@ from archivey.cli.format import (
     format_member_line,
 )
 from archivey.cli.json_output import member_record, write_json_line
-from archivey.cli.password import resolve_password
+from archivey.cli.password import CliPassword, resolve_password
 from archivey.cli.progress import make_progress_callback
 from archivey.config import ArchiveyConfig, PasswordInput
 
@@ -31,7 +31,7 @@ def run_list(
     details: bool,
     json_lines: bool = False,
     verbose: bool,
-    password: str | None,
+    password: CliPassword,
     track_io: bool,
     hide_progress: bool = False,
     config: ArchiveyConfig | None = None,

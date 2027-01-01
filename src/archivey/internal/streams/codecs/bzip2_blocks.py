@@ -383,7 +383,8 @@ class Bzip2BlockDecompressor:
         if self._ready:
             room = len(self._ready) if max_length < 0 else max_length - len(out)
             out += self._ready[:room]
-            self._ready = self._ready[room:]
+            # An empty rest would keep the whole block.
+            self._ready = self._ready[room:] or memoryview(b"")
 
     @property
     def eof(self) -> bool:

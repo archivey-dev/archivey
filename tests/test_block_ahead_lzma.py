@@ -16,12 +16,12 @@ import time
 import tracemalloc
 import zlib
 from collections.abc import Callable
-from typing import Any
+from typing import Any, cast
 
 import pytest
 
 from archivey.config import DecoderLimits, FormatPolicy
-from archivey.internal.streams.block_ahead import BlockJobs
+from archivey.internal.streams.block_ahead import BlockJobs, InputAhead
 from archivey.internal.streams.codecs import (
     lzip_ahead,
     lzip_decoder,
@@ -454,7 +454,7 @@ def test_the_ordinary_decoders_dictionary_leaves_less_for_the_threads(
     add = BlockJobs.add
 
     def counted(
-        self: BlockJobs, key: Any, end: int, packed: int, decode: Any, **kw: Any
+        self: BlockJobs, key: Any, start: int, end: int, decode: Any, **kw: Any
     ) -> None:
         def work(reserve: Any) -> Any:
             check(kw["memory"])
@@ -464,7 +464,7 @@ def test_the_ordinary_decoders_dictionary_leaves_less_for_the_threads(
             finally:
                 check(-kw["memory"])
 
-        add(self, key, end, packed, work, **kw)
+        add(self, key, start, end, work, **kw)
 
     monkeypatch.setattr(BlockJobs, "add", counted)
     if kind == "lzip":
@@ -528,7 +528,7 @@ def _with_large_dictionaries(kind: str, which: tuple[int, ...]) -> bytes:
 
 @pytest.mark.parametrize("ratio", [1, 3])
 @pytest.mark.parametrize("kind", ["lzip", "xz"])
-def test_the_input_held_counts_against_the_bound(
+def test_what_is_allocated_stays_within_the_limit(
     kind: str, ratio: int, taken: list[bool]
 ) -> None:
     """threat-model.md §Decoder memory: the blocks, with every copy of their input, and
@@ -572,47 +572,117 @@ def test_a_long_way_without_a_member_is_not_held() -> None:
     finder = lzip_ahead.LzipMemberFinder(BlockJobs(2, 8 << 20))
     piece = bytes(1 << 16)
     for head in (b"", _blob("lzip")[:50_000], _blob("lzip")):
-        finder.restart(0)
-        finder.feed(head)
+        ahead = InputAhead(finder)
+        ahead.start(0)
+        ahead.add(head)
         for _ in range(100):
-            finder.feed(piece)
+            ahead.add(piece)
+            ahead.take()
         assert finder.full
-        assert len(finder._data) <= (4 << 20) + (1 << 17)
+        assert finder.needs_from is None
+        assert len(finder._tail) < 30
 
 
-def test_a_block_whose_input_does_not_fit_gets_no_job() -> None:
-    """Under a bound of 100, two blocks with 40 bytes of input and 5 of output fit. The
-    output of a third would fit too, but its input does not."""
-    jobs = BlockJobs[bytes](1, 100)
+def test_a_block_whose_output_does_not_fit_gets_no_job() -> None:
+    """Under a bound of 800, 500 is for the output, and a third job with 200 does not
+    fit. Its size is counted before it starts, and until its output is taken."""
+    jobs = BlockJobs[bytes](1, 800)
     wait = threading.Event()
     for n in range(3):
-        jobs.add(n, n, 40, lambda reserve: b"" if wait.wait(10) else None, size=5)
+        jobs.add(
+            n, n, n, lambda reserve: bytes(200) if wait.wait(10) else None, size=200
+        )
     assert [jobs.end_of(n) for n in range(3)] == [0, 1, None]
+    assert jobs._held == 400
     wait.set()
+    assert jobs.take(0) == bytes(200)
+    assert jobs._held == 400  # until the decoder comes to the next block
+    assert jobs.end_of(1) == 1
+    assert jobs._held == 200
+    jobs.add(3, 3, 3, lambda reserve: None, size=300)
+    assert jobs.take(3) is None
+    assert jobs._held == 0
+
+
+def _ahead(kind: str, jobs: BlockJobs[Any]) -> InputAhead:
+    """The input of ``_blob(kind)`` read ahead from the first block on."""
+    if kind == "lzip":
+        finder: Any = lzip_ahead.LzipMemberFinder(jobs)
+    else:
+        finder = xz_ahead.XzBlockFinder(jobs, DecoderLimits())
+        finder._after, finder._check = 12, lzma.CHECK_CRC64
+    ahead = InputAhead(finder)
+    ahead.start(0)
+    return ahead
+
+
+@pytest.mark.parametrize("size", [1, 7, 1000, 65_536])
+@pytest.mark.parametrize("kind", ["lzip", "xz"])
+def test_a_block_decodes_from_the_pieces_it_was_read_in(kind: str, size: int) -> None:
+    """Headers, trailers and magics over pieces of any size."""
+    blob = _blob(kind)
+    jobs: BlockJobs[Any] = BlockJobs(3)
+    ahead = _ahead(kind, jobs)
+    if size == 1:
+        # The first two blocks are enough.
+        blob = blob[: len(blob) * 4 // 10]
+    for at in range(0, len(blob), size):
+        ahead.add(blob[at : at + size])
+    if size > 1:
+        ahead.add(b"")
+    out = b""
+    at = 0 if kind == "lzip" else 12
+    while (end := jobs.end_of(at)) is not None:
+        taken = jobs.take(at)
+        assert taken is not None
+        out += taken[0] if kind == "lzip" else taken
+        at = end
+    if size == 1:
+        assert len(out) >= 180_000
+        assert DATA.startswith(out)
+    else:
+        assert out == DATA
+
+
+@pytest.mark.parametrize("kind", ["lzip", "xz"])
+def test_a_job_holds_no_copy_of_its_input(kind: str) -> None:
+    jobs: BlockJobs[Any] = BlockJobs(2)
+    jobs._running = 2  # so none starts
+    ahead = _ahead(kind, jobs)
+    blob = _blob(kind)
+    for at in range(0, len(blob), 65_536):
+        ahead.add(blob[at : at + 65_536])
+    assert len(jobs._jobs) >= 5
+    pieces = [id(piece) for piece in ahead._pieces]
+    for job in jobs._jobs.values():
+        views = cast("Any", job.decode).args[0]
+        assert views
+        assert all(id(view.obj) in pieces for view in views)
 
 
 @pytest.mark.parametrize("cap", [1 << 16, 400_000, 1_600_000, 1 << 22])
 @pytest.mark.parametrize("kind", KINDS)
-def test_the_input_read_ahead_stays_within_a_small_bound(
+def test_the_input_held_stays_within_its_limit(
     monkeypatch: pytest.MonkeyPatch, taken: list[bool], cap: int, kind: str
 ) -> None:
-    """Counted after each piece. The jobs may hold half of ``max_decoder_memory``. Only
-    the largest limit leaves room for a dictionary on a thread. Under the others there
-    is no job, and the input alone must fit."""
+    """Counted after each piece. One piece goes over where none is held, since the
+    decoder needs it. Only the largest limit leaves room for a dictionary on a
+    thread."""
     held: list[int] = []
-    finder = lzip_ahead.LzipMemberFinder if "lzip" in kind else xz_ahead.XzBlockFinder
-    feed = finder.feed
+    add = InputAhead.add
 
-    def watch(self: Any, piece: bytes) -> None:
-        feed(self, piece)
-        jobs = self.jobs
-        copies = sum(job.packed for job in jobs._jobs.values() if not job.done)
-        held.append(jobs.ahead + len(self._data) + jobs.decoding + copies)
+    def watch(self: InputAhead, piece: bytes) -> None:
+        alone = not self.waiting
+        add(self, piece)
+        assert self.held == sum(map(len, self._pieces))
+        limit = self.finder.jobs.max_input
+        assert self.held <= limit or (alone and self.held <= len(piece))
+        held.append(self.held)
 
-    monkeypatch.setattr(finder, "feed", watch)
+    monkeypatch.setattr(InputAhead, "add", watch)
     limits = DecoderLimits(max_decoder_memory=cap)
     blob = _blob(kind)
     want = _outcome(blob, 1, decoder_limits=limits)
     _same(_outcome(blob, 4, decoder_limits=limits), want)
-    assert not held or max(held) <= cap // 2
+    assert held or cap < 1 << 20
     assert any(taken) == (kind in WITH_JOBS and cap == 1 << 22)

@@ -208,10 +208,12 @@ class _DataBounds:
         header the directory puts at ``header_offset``.
 
         A header at or past :meth:`last_end` has no room, whatever offsets another
-        entry lists above it: no member's data is there."""
-        if header_offset >= self.last_end(index):
+        entry lists above it: no member's data is there. An offset listed past it is no
+        header either, so it does not extend the room of the one below."""
+        last = self.last_end(index)
+        if header_offset >= last:
             return _bound_offset(header_offset)
-        return self.next_after(header_offset, index)
+        return min(self.next_after(header_offset, index), last)
 
     def next_after(self, header_offset: int, index: int) -> int:
         """:meth:`end_after` without its rule for a header past the directory: only the
