@@ -380,7 +380,8 @@ def test_cut_tar(compressed: bool) -> None:
 
 @pytest.mark.parametrize("concurrent", [False, True])
 def test_cut_compressed_tar_with_a_member_stream_open(concurrent: bool) -> None:
-    """Only the last member's answer reads the archive, so only it is an open more."""
+    """Only the last member's ``data_span()`` reads the archive, so only it counts as
+    a second open while a member stream is open."""
     data = make_tar()
     with open_bytes(data) as reader:
         span = reader.data_span("dir/c.txt")
