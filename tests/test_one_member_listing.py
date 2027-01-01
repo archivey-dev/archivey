@@ -34,6 +34,7 @@ from archivey.exceptions import (
     ResourceLimitError,
     TruncatedError,
 )
+from archivey.internal import base_reader, link_target_data
 from archivey.internal.base_reader import BaseArchiveReader
 from archivey.internal.measurement import enable_measurement
 from archivey.reader import ArchiveReader
@@ -874,6 +875,51 @@ def test_7z_extract_all_without_link_reads_decodes_each_folder_once(
     for name, target in _EXPECTED_TARGETS.items():
         assert statuses[name] is ExtractionStatus.EXTRACTED
         assert os.readlink(tmp_path / name) == target
+
+
+def test_7z_extract_all_decodes_each_folder_once_and_the_filter_sees_targets(
+    tmp_path: Path,
+) -> None:
+    seen: list[tuple[str, str | None]] = []
+
+    def note(member: ArchiveMember) -> ArchiveMember:
+        if member.type is MemberType.SYMLINK:
+            seen.append((member.name, member.link_target))
+        return member
+
+    with enable_measurement(), open_archive(_LINKS_SOLID) as reader:
+        report = reader.extract_all(tmp_path, filter=note)
+        assert _link_targets(reader.members()) == _EXPECTED_TARGETS
+        assert _decoded(reader) == _FOLDER_SIZE
+    assert seen == list(_EXPECTED_TARGETS.items())
+    links = [r.member for r in report.results if r.member.type is MemberType.SYMLINK]
+    assert all(link.link_target_member is not None for link in links)
+    for name, target in _EXPECTED_TARGETS.items():
+        assert os.readlink(tmp_path / name) == target
+
+
+def test_7z_strict_extraction_refuses_an_unreadable_target_before_writing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A policy that raises for the target still lists the targets first."""
+    monkeypatch.setattr(base_reader, "MAX_LINK_TARGET_BYTES", 1)
+    monkeypatch.setattr(link_target_data, "MAX_LINK_TARGET_BYTES", 1)
+    config = ArchiveyConfig(diagnostic_policy=DiagnosticPolicy.STRICT)
+    with (
+        open_archive(_LINKS_SOLID, config=config) as reader,
+        pytest.raises(DiagnosticRaisedError),
+    ):
+        reader.extract_all(tmp_path)
+    assert list(tmp_path.iterdir()) == []
+
+
+def test_7z_extract_all_of_a_selection_resolves_every_link(tmp_path: Path) -> None:
+    """A selection can end the pass early, so the targets are listed first."""
+    with open_archive(_LINKS_SOLID) as reader:
+        report = reader.extract_all(tmp_path, members=["tree/a_link"])
+    (result,) = report.results
+    assert result.member.link_target == "b.txt"
+    assert result.member.link_target_member is not None
 
 
 @pytest.mark.parametrize("streaming", _MODES)

@@ -1316,6 +1316,10 @@ class SevenZipReader(BaseArchiveReader):
         self._pass_link: (
             tuple[ArchiveMember, Callable[[], ArchiveStreamImpl]] | None
         ) = None
+        # Set for the pass of an ``extract_all`` that left the link targets to it
+        # (``_list_before_extraction``): the pass fills each target as it reaches the
+        # link, so the caller's filter sees it as after a listing.
+        self._pass_fills_links = False
         # The decoder of the folder the last ``open()`` read, for an open of a member
         # further on (``_take_folder``). At most one, and any other folder decode
         # closes it first. Under ``concurrent_operations`` it can exist beside one
@@ -2199,6 +2203,7 @@ class SevenZipReader(BaseArchiveReader):
 
         def _cleanup() -> None:
             self._pass_link = None
+            self._pass_fills_links = False
             # Captured link bytes are kept even when the pass is abandoned: the archive's
             # bytes are fixed, and a later listing or pass resolves from them instead of
             # decoding the folder again. What stays is one entry per link the pass
@@ -2213,6 +2218,23 @@ class SevenZipReader(BaseArchiveReader):
             open_member=_open,
             cleanup=_cleanup,
         )
+
+    @override
+    def _list_before_extraction(self, *, selected: bool) -> None:
+        # Without the link targets when the pass takes every member: it reads them
+        # through its own decode, where a listing would decode their folders once more.
+        # A selection can end the pass early, with links it never reached. A policy
+        # that raises for an unreadable target must raise before anything is written.
+        if (
+            self._streaming
+            or selected
+            or DiagnosticCode.SYMLINK_TARGET_UNAVAILABLE
+            in self._config.diagnostic_policy.raise_on
+        ):
+            super()._list_before_extraction(selected=selected)
+        else:
+            self._ensure_walked()
+            self._pass_fills_links = True
 
     @override
     def _pass_listing(self) -> Sequence[ArchiveMember]:
@@ -2361,6 +2383,8 @@ class SevenZipReader(BaseArchiveReader):
                     # finalizes, and a strict policy must refuse before the link is
                     # handed out. Finalization skips the flagged member.
                     self._report_unreadable_link_target(member, kept)
+                elif kept is not None and self._pass_fills_links:
+                    self._fill_link_target_locked(member)
                 return content
 
             with (

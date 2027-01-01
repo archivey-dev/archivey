@@ -213,6 +213,13 @@ the block again from its start. Every open starts over with `seekable_members=Tr
 block whose files have only one checksum between them, and in an encrypted block with no checksum
 that confirmed the password.
 
+A symlink's target is stored with the file data, so listing an archive with symlinks decodes each
+block up to its last link. `extract_all()` on the whole archive reads the targets as it goes and
+decodes each block once. If you call `members()` first, pass `members=`, or use
+`DiagnosticPolicy.STRICT`, the blocks with links are decoded a second time.
+`ArchiveyConfig(read_link_targets=False)` avoids that, and leaves `link_target` as `None` until
+something reads the link.
+
 Starting over is cheaper in a large LZMA2 block that 7-Zip wrote with several threads, which it does
 by default: it has a restart point about every four times the dictionary size (every 64 or 128 MiB
 at the default level, depending on the version), and archivey decodes from the last one before the

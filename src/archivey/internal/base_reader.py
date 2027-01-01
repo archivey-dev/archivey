@@ -3722,7 +3722,7 @@ class BaseArchiveReader(ArchiveReader):
             self._listing_tracker.assert_within_limits()
         return materialized
 
-    def _list_before_extraction(self) -> None:
+    def _list_before_extraction(self, *, selected: bool) -> None:
         """List the archive before an extraction, if this reader lists first.
 
         Called by the extraction coordinator before its pass. On a random-access reader
@@ -3742,6 +3742,9 @@ class BaseArchiveReader(ArchiveReader):
         ``ResourceLimitError`` is raised at the member that crosses a cap, before it is
         written, as ``members()`` raises it. The members before it are written, as a
         streaming pass writes them (DR-5).
+
+        ``selected``: the call has a ``members=`` selection. 7z then lists in full, and
+        otherwise leaves the link targets to the pass.
         """
         if not self._streaming and (
             self._walk_done or not self._pass_reads_through_walk()
