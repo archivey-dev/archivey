@@ -472,17 +472,22 @@ def patch_header(
 
 def _patch_rar5(raw: bytes, name: bytes | None, data_size: int, join: bool) -> bytes:
     at = rar5_file_layout(raw)
+    flags = (at.hflags & ~_RAR5_FLAG_SPLIT) if join else at.hflags
+    extra_size, extra = at.extra_size, raw[at.name_end :]
+    if extra_size is not None and extra_size > len(extra):
+        # The area reaches back over the name or the fields before it, so after a
+        # rename it would hold other bytes. ``unrar`` ignores such an area, and so
+        # does the header walk (``_walk_rar5_file_extras``): the copy has none.
+        flags &= ~_RAR5_FLAG_EXTRA
+        extra_size, extra = None, b""
     if name is None:
         name = at.name
     return rar5_file_block(
         at.kind,
-        (at.hflags & ~_RAR5_FLAG_SPLIT) if join else at.hflags,
-        extra_size=at.extra_size,
+        flags,
+        extra_size=extra_size,
         data_size=data_size,
-        rest=raw[at.fields_at : at.name_at]
-        + _vint(len(name))
-        + name
-        + raw[at.name_end :],
+        rest=raw[at.fields_at : at.name_at] + _vint(len(name)) + name + extra,
     )
 
 

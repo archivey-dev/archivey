@@ -604,6 +604,23 @@ def test_timed_out_only_candidate_is_not_installed_without_reprobing(
 
 
 @pytest.mark.usefixtures("empty_cache")
+def test_two_timed_out_candidates_are_both_named(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    hung = {name: _executable(tmp_path / name) for name in ("unrar", "rar")}
+    _stub_which(monkeypatch, hung)
+
+    def probe(path: str) -> Banner:
+        raise subprocess.TimeoutExpired([path], 10)
+
+    monkeypatch.setattr(rar_unrar._unrar_finder, "_probe", probe)
+    with pytest.raises(PackageNotInstalledError, match="but they did not answer") as e:
+        rar_unrar.find_rarlab_unrar()
+    for path in hung.values():
+        assert path.name in str(e.value)
+
+
+@pytest.mark.usefixtures("empty_cache")
 def test_replaced_binary_after_a_timeout_is_probed_again(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:

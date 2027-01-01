@@ -319,8 +319,9 @@ class CliToolFinder:
             )
         if timed_out:
             shown = " and ".join(display_path(path) for path in timed_out)
+            they = "it" if len(timed_out) == 1 else "they"
             return (
-                f"{name} is required {purpose}. Found {shown} {where}, but it did not "
+                f"{name} is required {purpose}. Found {shown} {where}, but {they} did not "
                 f"answer the identification probe within {PROBE_TIMEOUT_SECONDS:g} "
                 "seconds. archivey does not probe an unchanged binary again in this "
                 f"process. {hint}"
