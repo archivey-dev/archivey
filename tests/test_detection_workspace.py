@@ -1172,12 +1172,9 @@ def test_inner_tar_probe_over_small_reads_passes_each_byte_through_the_view_once
             passed += len(data)
             return data
 
-        assert (
-            _probe_inner_container(
-                StreamFormat.BZIP2, counting_view, ws, view_arrived=True
-            )
-            == ArchiveFormat.TAR
-        )
+        assert _probe_inner_container(
+            StreamFormat.BZIP2, counting_view, ws, view_arrived=True
+        ) == (ArchiveFormat.TAR, "content_probe")
     assert 0 < passed <= len(payload)
 
 
@@ -1211,8 +1208,7 @@ def test_inner_tar_probe_over_small_reads_takes_each_byte_from_the_source_once(
     with PrefixWorkspace(source, BALANCED_BUDGET) as ws:
         assert ws.forward_only
         view = ws.candidate_view(0, arrived=True)
-        assert (
-            _probe_inner_container(StreamFormat.BZIP2, view, ws, view_arrived=True)
-            == ArchiveFormat.TAR
-        )
+        assert _probe_inner_container(
+            StreamFormat.BZIP2, view, ws, view_arrived=True
+        ) == (ArchiveFormat.TAR, "content_probe")
     assert 0 < taken <= len(payload)
