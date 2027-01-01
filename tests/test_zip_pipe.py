@@ -718,6 +718,35 @@ def test_looking_for_a_link_counts_as_decoding(
             run(archive)
 
 
+@pytest.mark.parametrize("late", [False, True], ids=["sized", "late"])
+@pytest.mark.parametrize("run", _PASSES)
+def test_looking_for_a_link_is_held_to_the_ratio(
+    run: Callable[[archivey.ArchiveReader], None], late: bool
+) -> None:
+    """As a caller's read is, whether or not the caller reads."""
+    target = "d\\" * 1500 + "x"
+    buffer = _reparse_buffer(IO_REPARSE_TAG_SYMLINK, target, target)
+
+    def config(max_ratio: float) -> ArchiveyConfig:
+        return ArchiveyConfig(
+            decoder_limits=DecoderLimits(
+                max_ratio=max_ratio,
+                ratio_activation_threshold=1,
+                live_ratio_activation_threshold=1,
+            )
+        )
+
+    data = _windows_zip(late=late, members=[("link", buffer)])
+    with _open_pipe(data, config=config(1000)) as archive:
+        run(archive)
+        assert _links(archive)[0][2] == target.replace("\\", "/")
+    with (
+        _open_pipe(data, config=config(2)) as archive,
+        pytest.raises(ResourceLimitError, match="max_ratio"),
+    ):
+        run(archive)
+
+
 def test_a_provider_is_not_asked_for_a_member_nobody_reads() -> None:
     asked = []
 
