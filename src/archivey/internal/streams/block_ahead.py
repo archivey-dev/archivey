@@ -62,7 +62,7 @@ class BlockJobs:
     dropped leaves no thread behind.
 
     ``max_bytes`` bounds what is held for them: their output, their own copy of their
-    input, and the input that others hold (``ahead``, ``found``). :meth:`add` leaves out
+    input, and the input that others hold (``ahead``, ``found``, ``coming``). :meth:`add` leaves out
     a block when that is over the bound already. The size of a block's output is not
     known before it is decoded, so each is taken to be as large as the largest of the
     last ones, and a job that would pass the bound all the same gives up, unless it is
@@ -74,6 +74,8 @@ class BlockJobs:
     # holders set these.
     ahead = 0
     found = 0
+    # Input about to be read ahead, counted before it is (:meth:`expect_input`).
+    coming = 0
 
     def __init__(
         self,
@@ -106,7 +108,24 @@ class BlockJobs:
 
     def _input_held(self) -> int:
         copies = sum(job.packed for job in self._jobs.values() if not job.done)
-        return self.ahead + self.found + copies
+        return self.ahead + self.found + self.coming + copies
+
+    def expect_input(self, size: int) -> bool:
+        """Whether ``size`` more bytes may be read ahead, which the finder copies too.
+        Both are then counted, until ``coming`` is set back, so that no thread takes the
+        room meanwhile."""
+        with self._changed:
+            self.coming = 0
+            if self._input_held() + self._held + 2 * size > self._max_bytes:
+                return False
+            self.coming = 2 * size
+            return True
+
+    @property
+    def input_fits(self) -> bool:
+        """Whether the input held, without what is coming, is within the bound."""
+        with self._changed:
+            return self._input_held() - self.coming <= self._max_bytes
 
     def add(self, key: Hashable, end: int, packed: int, decode: BlockDecode) -> None:
         """Decode the block ``key``, whose input ends at ``end`` (in the codec's own
@@ -159,7 +178,7 @@ class BlockJobs:
         for key in list(self._jobs):
             self._drop(key)
         self._window = 2
-        self.found = 0
+        self.found = self.coming = 0
 
     def _drop(self, key: Hashable) -> None:
         with self._changed:
@@ -293,13 +312,25 @@ class InputAhead:
     def wants_more(self) -> bool:
         return not (self.stopped or self.ended or self.finder.full)
 
+    def may_read(self, size: int) -> bool:
+        """Whether the next ``size`` bytes fit, to ask just before they are read. They
+        may not, where ``max_decoder_memory`` is small: then the stream reads what it
+        feeds, and a finder may give up the block it is in (:meth:`pass_by`)."""
+        return self.finder.jobs.expect_input(size)
+
+    def stop(self) -> None:
+        """The read after :meth:`may_read` failed."""
+        self.stopped = True
+        self.finder.jobs.coming = 0
+
     def add(self, piece: bytes) -> None:
-        if not piece:
+        if piece:
+            self._pieces.append(piece)
+            self._hold(len(piece))
+            self.finder.feed(piece)
+        else:
             self.ended = True
-            return
-        self._pieces.append(piece)
-        self._hold(len(piece))
-        self.finder.feed(piece)
+        self.finder.jobs.coming = 0
 
     def pass_by(self, piece: bytes) -> None:
         """``piece`` was read for the decoder itself, with none held. The finder sees it

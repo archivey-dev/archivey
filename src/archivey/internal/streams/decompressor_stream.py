@@ -2235,6 +2235,8 @@ class DecompressorStream(ReadOnlyIOStream):
         while ahead.wants_more:
             at = self._compressed_read + ahead.held
             want = FEED_SLICE - (at - self._feed_origin) % FEED_SLICE
+            if not ahead.may_read(want):
+                return
             try:
                 self._seek_if_due()
                 piece = self._inner.read(want)
@@ -2242,7 +2244,7 @@ class DecompressorStream(ReadOnlyIOStream):
                 if from_source_callback(exc):
                     raise
                 self._source_due = at
-                ahead.stopped = True
+                ahead.stop()
                 return
             ahead.add(piece)
 

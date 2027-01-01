@@ -94,8 +94,9 @@ class Bzip2BlockFinder:
                 held, first - self._bit, last - self._bit
             ):
                 self._at_marker(self._bit + bit, magic == BLOCK_MAGIC)
-        if self._scanned - self._last > 8 * _MAX_PACKED:
-            # More than a block holds, or than there is between two streams.
+        if self._scanned - self._last > 8 * _MAX_PACKED or not self.jobs.input_fits:
+            # More than a block holds, or than there is between two streams, or than
+            # the jobs may hold.
             self._block = None
             if self._stream_end is not None:
                 self._stream_end = self._level = None
@@ -119,13 +120,14 @@ class Bzip2BlockFinder:
                 self._last_large = bit
                 at = (block - self._bit) // 8
                 through = -(-(bit + MAGIC_BITS - block) // 8)
+                data = bytes(self._data[at : at + through + 1])
                 self.jobs.add(
                     (block, level),
                     bit,
-                    size,
+                    len(data),
                     functools.partial(
                         _decode_block,
-                        bytes(self._data[at : at + through + 1]),
+                        data,
                         block % 8,
                         through,
                         level,

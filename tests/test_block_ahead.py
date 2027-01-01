@@ -417,6 +417,50 @@ def test_the_input_of_the_jobs_counts_against_the_bound() -> None:
     assert (jobs.take("first"), jobs.take("second")) == (b"1", b"2")
 
 
+def test_a_job_counts_the_input_it_keeps() -> None:
+    """It keeps the marker after its block too."""
+    data = random.Random(4).randbytes(250_000)
+    jobs = BlockJobs(2)
+    kept: list[tuple[int, int]] = []
+
+    def add(key: Any, end: int, packed: int, decode: Any) -> None:
+        kept.append((packed, len(decode.args[0])))
+
+    setattr(jobs, "add", add)  # noqa: B010
+    finder = bzip2_ahead.Bzip2BlockFinder(jobs)
+    finder.feed(bz2.compress(data, 1))
+    assert len(kept) > 1
+    assert all(counted == held for counted, held in kept)
+
+
+@pytest.mark.parametrize("cap", [1 << 15, 100_000, 200_000, 400_000])
+@pytest.mark.parametrize("small", [True, False])
+def test_the_input_read_ahead_stays_within_a_small_bound(
+    monkeypatch: pytest.MonkeyPatch, cap: int, small: bool
+) -> None:
+    """Counted after each piece and each block of input, whether or not it is for a
+    job, and with what a thread could still take."""
+    monkeypatch.setattr(decompressor_stream, "START_AFTER", 0)
+    data = random.Random(4).randbytes(2_000_000)
+    size = 4096 if small else 500_000
+    blob = b"".join(
+        bz2.compress(data[at : at + size], 1) for at in range(0, len(data), size)
+    )
+    held: list[int] = []
+    feed = bzip2_ahead.Bzip2BlockFinder.feed
+
+    def watch(self: Any, piece: bytes) -> None:
+        feed(self, piece)
+        copies = sum(job.packed for job in self.jobs._jobs.values() if not job.done)
+        held.append(self.jobs.ahead + len(self._data) + copies)
+
+    monkeypatch.setattr(bzip2_ahead.Bzip2BlockFinder, "feed", watch)
+    limits = DecoderLimits(max_decoder_memory=cap)
+    want = _outcome(blob, 1, decoder_limits=limits)
+    assert _outcome(blob, 4, decoder_limits=limits) == want
+    assert held and max(held) <= cap
+
+
 def test_all_that_is_held_stays_within_the_bound(
     taken: list[bool], monkeypatch: pytest.MonkeyPatch
 ) -> None:
