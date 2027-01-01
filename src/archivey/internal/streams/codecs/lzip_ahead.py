@@ -12,6 +12,7 @@ import functools
 import lzma
 import struct
 import zlib
+from typing import cast
 
 from archivey.internal.streams.block_ahead import BlockJobs, InputAhead, Reserve
 from archivey.internal.streams.codecs.isolated import IN_PROCESS
@@ -62,7 +63,8 @@ def _decode_member(
     for data in pieces:
         if decomp.eof:
             return None
-        piece = decomp.decompress(bytes(data), _CALL)
+        # liblzma takes a view as it is. A copy would be one more of each piece.
+        piece = decomp.decompress(cast("bytes", data), _CALL)
         while piece:
             if done + len(piece) > size or not reserve(size):
                 return None

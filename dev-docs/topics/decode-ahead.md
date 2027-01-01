@@ -165,7 +165,8 @@ every seek point, checksum, warning and error is the ordinary decoder's.
    bound is apart from the one for members decoded ahead (§2). Not counted is what a
    thread's decoder works with, which does not grow with the input: for bzip2 one block
    of input twice, once shifted to whole bytes (4 MiB at most), one step of output
-   (1 MiB) and `bz2`'s own 4 MiB, and for xz and lzip one step of output (256 KiB).
+   (1 MiB) and `bz2`'s own 4 MiB, and for xz and lzip one step of output (256 KiB) and
+   the rest of the piece of input it is in, which `lzma` copies when a step ends early.
 
    The LZMA dictionaries of all decoders stay within `max_decoder_memory` together with
    that bound. The ordinary decoder tells `BlockJobs` how large its own is before it

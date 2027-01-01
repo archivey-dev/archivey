@@ -15,7 +15,7 @@ from __future__ import annotations
 import functools
 import lzma
 import zlib
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, cast
 
 from archivey.exceptions import CorruptionError
 from archivey.internal.streams.block_ahead import BlockJobs, InputAhead, Reserve
@@ -64,7 +64,8 @@ def _decode_block(
         *pieces,
         single_block_end(check, unpadded, size),
     ):
-        piece = decomp.decompress(bytes(data), _CALL)
+        # liblzma takes a view as it is. A copy would be one more of each piece.
+        piece = decomp.decompress(cast("bytes", data), _CALL)
         while piece:
             if done + len(piece) > size or not reserve(size):
                 return None
