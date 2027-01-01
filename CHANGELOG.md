@@ -31,6 +31,13 @@ line. How to write the entry: see
 - `--max-ratio N`, on the same commands, raises the limit on how far data may expand, or
   removes it with `none`. A file of zeros, such as a blank disk image, needs that.
 
+### Changed
+
+- In a `.tar.gz`, `.tar.zst` or `.tar.lz4` made of several parts with a checksum each
+  (as `bgzip` and `pzstd` write), `member.verified` is `CHECKSUM` as soon as the parts
+  that hold the file have passed, not only at the end of the archive. Files before
+  damage stay confirmed.
+
 ## [0.8.1] - 2027-01-01
 
 A bug-fix release. Nothing in your code needs to change.
