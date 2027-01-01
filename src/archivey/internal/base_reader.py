@@ -6476,9 +6476,7 @@ class BaseArchiveReader(ArchiveReader):
                 # An interrupt may have cut the cleanup short. Or it waits for a call of
                 # the stream, and an interrupted one may never end. Threads that wait
                 # would then keep the reader and its source for good, where it is
-                # released when collected. Before the pass is released: an ``open()``
-                # after it takes no member from here, which one pass's thread alone may
-                # read.
+                # released when collected.
                 self._stop_ahead(ahead)
 
         try:
