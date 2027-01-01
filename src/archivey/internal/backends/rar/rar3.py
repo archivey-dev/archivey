@@ -30,40 +30,30 @@ from archivey.internal.backends.rar.crypto import (
 )
 from archivey.internal.backends.rar.headers import (
     _MAX_DAMAGED_HEADER_CHAIN,
-    _PRIVATE_WALK_ERRORS,
     _RAR3_FILE_PASSWORD,
     _RAR3_M0,
     NEED_FIRST_VOLUME_MSG,
     RAR3_UOW_NAME,
     RAR_ID,
-    DamagedServiceHeader,
     RarArchive,
     RarFound,
     RarMemberInfo,
     RarOwner,
     RarParseOptions,
-    TrailingData,
-    _add_damage,
     _add_skipped_uow,
-    _append_damaged_service_header,
     _archive_offset,
     _charge_metadata,
     _comment_digest_matches,
     _crc32,
-    _crc_damaged_service_header,
-    _damaged_header,
     _emit_walked_member,
     _followed_damaged_header,
     _header_failure,
     _load_byte,
     _load_bytes,
     _load_le32,
-    _lost_start_text,
-    _MemberList,
     _no_header,
     _only_zeros_after,
     _packed_span_end,
-    _public_walk_error,
     _Rar3Comment,
     _RarHeaderCrcError,
     _RarHeaderCutError,
@@ -72,19 +62,17 @@ from archivey.internal.backends.rar.headers import (
     _read_comment,
     _Readable,
     _require_exact,
-    _salvaged_damage,
     _scan_after_end_block,
     _seek_after_packed,
     _seek_to,
     _set_uow_owner,
     _settle_damaged_split_after,
     _settle_unknown_stored_size,
-    _solid_damage_after,
     _span_in_file,
     comment_metadata_bytes,
     restore_locale_mapped,
 )
-from archivey.internal.backends.rar.unar import walk_solid_start
+from archivey.internal.backends.rar.walk_state import WalkState
 from archivey.internal.listing_limits import text_bytes
 from archivey.internal.name_encoding import NO_NAME_FALLBACK, NameFallback
 from archivey.internal.password import wrong_password_error
@@ -796,112 +784,30 @@ class _Rar3Walk:
         # damage too.
         self.password_proven = password_proven
 
-        self.is_solid = False
-        self.is_volume = False
+        # Salvage mode is ``state.salvage``; see the class docstring.
+        self.state = WalkState(salvage)
+        if salvage is not None:
+            salvage.bind(source)
         self.old_volume_naming = False
-        self.has_header_encryption = False
         self.comment: str | _Rar3Comment | None = None
-        self.members = _MemberList()
-        self.needs_next_volume = False
-        self.truncated: str | None = None
-        self.damaged: str | None = None
         # Damaged headers the walk confirmed and is about to list or skip, each with
         # its parsed fields and where its CRC stops (:meth:`_follow_damage`).
         self.resume: list[tuple[_Rar3Block, RarMemberInfo, int]] = []
-        self.solid_damage: Literal["member", "service", "unconfirmed"] | None = None
-        # The SUB headers that failed their CRC and that the walk went past.
-        self.damaged_service_headers: list[DamagedServiceHeader] = []
-        self.damaged_service_headers_omitted = 0
-        self.main_seen = False
-        self.end_block_damaged_at: int | None = None
-        self.trailing_at: TrailingData | None = None
-        # Salvage mode (``ArchiveyConfig(salvage=...)``); see the class docstring.
-        self.salvage = salvage
-        if salvage is not None:
-            salvage.bind(source)
         self._search: HeaderSearch | None = None
-        self.past_damage = False
-        self.found_at: int | None = None
-        self.found_here = False
-        self.pending_lost: str | None = None
         # The data offset of the last header the walk read that passed its check.
         self.resume_from = source.tell()
         # Whether the walk just stopped on damage that salvage searches past, and
         # where the last header it read starts.
         self.damage_stop = False
         self.header_start = self.resume_from
-        self.pending_search: int | None = None
         # Headers a lost start's search found, in order, before the walk reads on.
         self.prefound: list[int] = []
         self.prefound_confirmed = True
-        self.main_lost = False
-        # Set when a lost start's search found this volume's own MAIN first: its
-        # comment, before any member, is this archive's (``_own_comment``). Only a
-        # lost start (``lose_main``): after a damaged MAIN (``_lose_damaged_main``)
-        # a MAIN found later is some other archive's, so its comment is not read.
-        self.main_found_first = False
-        self.start_lost = False
-        self.open_error: CorruptionError | None = None
-        self.ended_in_damage = False
-        self.default_stop: Literal["truncated", "damaged"] | None = None
-        self.default_needs_next: bool | None = None
 
     def run(self) -> RarArchive:
         """Walk the blocks after the signature and return what they describe."""
         self.walk()
-        return self.result()
-
-    @property
-    def _own_comment(self) -> bool:
-        """Whether a comment service here is this archive's: before any damage, or
-        after a MAIN a lost start found first and before any member."""
-        return not self.past_damage or (self.main_found_first and not self.members)
-
-    @property
-    def _main_passed(self) -> bool:
-        """Whether the walk is past ``MAIN``: it read it, or salvage lost it."""
-        return self.main_seen or self.main_lost
-
-    @property
-    def _may_be_solid(self) -> bool:
-        """Whether a solid stream may run through the walk's members: the main
-        header says so, or it was lost, so nothing says yet (the archive's flag is
-        settled from the members after the walk, ``_flags_without_main``, which
-        clears what was marked when it is not solid)."""
-        return self.is_solid or self.main_lost
-
-    @property
-    def _own_main_passed(self) -> bool:
-        """Whether the volume's own ``MAIN`` is behind the walk: read, or damaged in
-        its place after an intact signature. A ``MAIN`` found after it is a nested
-        archive's, whose flags are not read."""
-        return self.main_seen or (self.main_lost and not self.start_lost)
-
-    def _found_block_failed(self, exc: CorruptionError, start: int) -> bool:
-        """Past damage in salvage mode, the header at ``start`` passed its check and
-        then failed: a field it declares, a record it holds, or its place among the
-        others (a split, a seek past its data) is invalid. That is damage the search
-        found, not the end of the open: the damage is recorded after the default's,
-        and the search goes on from the byte after the header's first. ``True`` with
-        the walk at the next header found; ``False`` when it is the volume's end.
-        Raises ``exc`` before the damage, or with no search to make."""
-        if (
-            not self.past_damage
-            or not self._can_salvage()
-            or isinstance(exc, EncryptionError)
-        ):
-            raise exc
-        self.damaged = _add_damage(self.damaged, self._damage_text(exc, start))
-        self.found_here = False
-        members = self.members
-        if members and members[-1].header_offset == start:
-            # Listed before the failure (a seek past its data): as the damaged
-            # header where a walk stops, it is not listed.
-            members.pop()
-        return self._salvage_resume(start + 1)
-
-    def _can_salvage(self) -> bool:
-        return self.salvage is not None and not self.has_header_encryption
+        return self._result()
 
     def lose_main(
         self, start: int, found: list[int], *, last_confirmed: bool = True
@@ -914,55 +820,18 @@ class _Rar3Walk:
         already ran to the volume's end: each one is listed unconfirmed, and the
         walk ends there. With none, the walk searches from ``start`` first.
         """
-        self.main_lost = True
-        self.start_lost = True
-        self.past_damage = True
-        assert self.salvage is not None
-        if not found:
-            self.pending_search = start
-            return
-        # The stream before the first header found is lost even when that header
-        # is at ``start``: the source holds none of it. A MAIN found first clears
-        # this (``_on_main``): then only the signature was lost.
-        self.pending_lost = _lost_start_text(self.salvage, start, found[0])
+        self.state.lose_start(start, found[0] if found else None)
         self.prefound = found
         self.prefound_confirmed = last_confirmed
-
-    def _set_truncated(self, text: str | None) -> None:
-        """Record a cut; the first one is kept, as the error the default ends in."""
-        if self.truncated is None:
-            self.truncated = text
-
-    def _search_spent(self) -> bool:
-        """Whether ``SalvageLimits.max_search_bytes`` stopped the searches."""
-        return self.salvage is not None and self.salvage.limit_reached
-
-    def _note_default_stop(self) -> None:
-        """At the first search of the volume, where the default stops: record the
-        error the default ends in there and whether it reads the next volume."""
-        if self.default_needs_next is not None:
-            return
-        self.default_needs_next = self.needs_next_volume
-        if self.truncated is not None:
-            self.default_stop = "truncated"
-        elif self.damaged is not None:
-            self.default_stop = "damaged"
-
-    def _damage_text(self, exc: CorruptionError, start: int) -> str:
-        if self._can_salvage():
-            return _salvaged_damage(exc, start)
-        return _damaged_header(exc, start)
 
     def _lose_damaged_main(self, exc: CorruptionError, start: int) -> None:
         """Salvage mode, the main header failed: read on without it, from the
         damaged header on, and end the pass in the error the default raised. The
         flags the damaged bytes set are not data."""
-        self.open_error = (
-            _public_walk_error(exc) if isinstance(exc, _PRIVATE_WALK_ERRORS) else exc
-        )
-        self.main_lost = True
-        self.is_solid = self.is_volume = self.old_volume_naming = False
-        self.has_header_encryption = False
+        state = self.state
+        state.lose_damaged_main(exc)
+        state.is_solid = state.is_volume = self.old_volume_naming = False
+        state.headers_encrypted = False
         self.resume_from = start
         self.damage_stop = True
 
@@ -973,7 +842,7 @@ class _Rar3Walk:
         end of the volume confirms nothing. A ``MAIN`` that says the headers after
         it are encrypted is confirmed as it stands: nothing plain follows it, and
         the encrypted walk from it checks each header it decrypts."""
-        assert self.salvage is not None
+        assert self.state.salvage is not None
         try:
             _seek_to(self.source, offset)
             block = _read_rar3_block(self.source, offset, False)
@@ -988,7 +857,7 @@ class _Rar3Walk:
                 if member is None:
                     return False
                 end = _packed_span_end(block.data_offset, member.compress_size)
-            if end > self.salvage.end:
+            if end > self.state.salvage.end:
                 return False
             return self._second_confirms(end, _MAX_DAMAGED_HEADER_CHAIN)
         except CorruptionError:
@@ -997,6 +866,7 @@ class _Rar3Walk:
     def _list_unconfirmed(self, offset: int) -> None:
         """List the ``FILE`` header at ``offset``, which passed its CRC16 and is not
         confirmed: flagged, claiming nothing. Any other header is passed over."""
+        state = self.state
         try:
             _seek_to(self.source, offset)
             block = _read_rar3_block(self.source, offset, False)
@@ -1008,25 +878,25 @@ class _Rar3Walk:
         if member is None:
             return
         member.found = RarFound("header_search", offset, confirmed=False, searched=True)
-        member.after_lost = self.pending_lost
+        member.after_lost = state.pending_lost
         # It claims nothing, so the search goes on inside what it declares: the
         # next header found is past bytes no confirmed header claims, and a solid
         # stream through them is lost there too.
-        assert self.salvage is not None
-        self.pending_lost = (
-            f"the bytes after the header at {self.salvage.where(offset)}, "
+        assert state.salvage is not None
+        state.pending_lost = (
+            f"the bytes after the header at {state.salvage.where(offset)}, "
             "which nothing confirms"
         )
-        if self._may_be_solid:
+        if state.may_be_solid:
             # A member after it in a solid stream decodes on top of a header only a
             # CRC16 checked: without a digest of its own it is refused.
-            self.solid_damage = _solid_damage_after_unconfirmed(self.solid_damage)
+            state.solid_damage = _solid_damage_after_unconfirmed(state.solid_damage)
         # A COMMENT subblock (``_RAR3_FILE_COMMENT``) sits past ``crc_pos``, outside
         # the CRC16 that is the header's only check, so it is not read: nothing
         # vouches for it, and decoding one would run a program per candidate.
         # Its split flags are not trusted: nothing confirms its sizes.
         _emit_walked_member(
-            self.members,
+            state.members,
             member,
             max_members=self.max_members,
             max_metadata_bytes=self.max_metadata_bytes,
@@ -1037,14 +907,12 @@ class _Rar3Walk:
         the walk reads on from, ``False`` when the search finds none in the volume.
         Each unconfirmed header found on the way is listed, and the search goes on
         at the byte after its first byte."""
-        salvage = self.salvage
-        if salvage is None or self.has_header_encryption:
+        state = self.state
+        salvage = state.salvage
+        if salvage is None or state.headers_encrypted:
             return False
-        self._note_default_stop()
-        self.past_damage = True
-        if self.pending_lost is None:
-            self.pending_lost = f"the damaged bytes after {salvage.where(start)}"
-        members = self.members
+        state.begin_search(f"the damaged bytes after {salvage.where(start)}")
+        members = state.members
         if members and members[-1].data_offset == start:
             # The search goes through its data, so it claims nothing.
             last = members[-1]
@@ -1056,35 +924,35 @@ class _Rar3Walk:
             self._search = rar3_search()
         while True:
             found = salvage.search(self._search, start)
-            if found is None:
-                self.ended_in_damage = True
-                return False
-            if self.found_confirms(found):
-                self.ended_in_damage = False
-                self.found_at = found
-                _seek_to(self.source, found)
-                return True
+            if found is None or self.found_confirms(found):
+                break
             self._list_unconfirmed(found)
             start = found + 1
+        state.search_ended(found)
+        if found is None:
+            return False
+        _seek_to(self.source, found)
+        return True
 
     def walk(self) -> None:
         """Walk the blocks after the signature; see :meth:`_Rar5Walk.walk`."""
+        state = self.state
         source = self.source
         if self.prefound:
             if not self.prefound_confirmed:
                 for offset in self.prefound:
                     self._list_unconfirmed(offset)
                 self.prefound = []
-                self.ended_in_damage = True
+                state.ended_in_damage = True
                 return
             *unconfirmed, first = self.prefound
             self.prefound = []
             for offset in unconfirmed:
                 self._list_unconfirmed(offset)
-            self.found_at = first
+            state.found_at = first
             _seek_to(source, first)
-        elif self.pending_search is not None:
-            start, self.pending_search = self.pending_search, None
+        elif state.pending_search is not None:
+            start, state.pending_search = state.pending_search, None
             if not self._salvage_resume(start):
                 return
         while True:
@@ -1096,14 +964,12 @@ class _Rar3Walk:
                 # walk with the members before it listed. Salvage searches on past
                 # it, and past any other error here.
                 if isinstance(exc, EncryptionError) or not (
-                    self._can_salvage()
-                    or (isinstance(exc, _RarHeaderSizeError) and self._main_passed)
+                    state.can_salvage
+                    or (isinstance(exc, _RarHeaderSizeError) and state.main_passed)
                 ):
                     raise
-                if self._main_passed:
-                    self.damaged = _add_damage(
-                        self.damaged, self._damage_text(exc, self.header_start)
-                    )
+                if state.main_passed:
+                    state.add_stop(exc, self.header_start)
                     self.damage_stop = True
                 else:
                     self._lose_damaged_main(exc, self.header_start)
@@ -1113,20 +979,19 @@ class _Rar3Walk:
                     continue
                 break
             try:
-                self.found_here = self.found_at == block.start
-                self.found_at = None
+                state.reached(block.start)
                 if block.block_type == _RAR3_MARK:
                     _seek_after_packed(source, block.data_offset, block.add_size)
                     continue
                 if block.block_type == _RAR3_MAIN:
-                    if self.past_damage and self._own_main_passed:
+                    if state.past_damage and state.own_main_passed:
                         # Past damage, a second MAIN may be a nested archive's.
                         _seek_after_packed(source, block.data_offset, block.add_size)
                         continue
                     try:
                         self._on_main(block)
                     except _RarHeaderCrcError as exc:
-                        if not self._can_salvage() or block.encrypted:
+                        if not state.can_salvage or block.encrypted:
                             raise
                         self._lose_damaged_main(exc, block.start)
                         if self._salvage_resume(block.start):
@@ -1138,16 +1003,16 @@ class _Rar3Walk:
                     if outcome is not None:
                         if self._salvage_resume(outcome):
                             continue
-                        if outcome > block.start and not self._search_spent():
+                        if outcome > block.start and not state.search_spent:
                             # An intact end block the search went on after, finding
                             # nothing to the volume's end: it ends this volume.
-                            self.ended_in_damage = False
+                            state.ended_in_damage = False
                             self._on_end_block(block, searched_after=True)
                     break
                 if block.block_type in (_RAR3_FILE, _RAR3_SUB):
                     if not self._on_file_header(block):
                         if not self.resume:
-                            if self._can_salvage() and self._salvage_resume(
+                            if state.can_salvage and self._salvage_resume(
                                 self.resume_from
                             ):
                                 continue
@@ -1167,39 +1032,35 @@ class _Rar3Walk:
                 try:
                     self._check_skipped_block(block)
                 except _RarHeaderCrcError as exc:
-                    if not self._main_passed:
+                    if not state.main_passed:
                         raise
                     # Its type is not one a damaged header is followed for
                     # (rar.md, Damaged header rules 3): the listing ends here.
-                    self.damaged = _add_damage(
-                        self.damaged, self._damage_text(exc, block.start)
-                    )
-                    if self._can_salvage() and self._salvage_resume(self.resume_from):
+                    state.add_stop(exc, block.start)
+                    if state.can_salvage and self._salvage_resume(self.resume_from):
                         continue
                     break
                 _seek_after_packed(source, block.data_offset, block.add_size)
             except CorruptionError as exc:
                 # Past damage, a found header that fails after its CRC16 passed
-                # is damage: the search goes on (``_found_block_failed``).
-                if self._found_block_failed(exc, block.start):
+                # is damage: the search goes on.
+                state.found_block_failed(exc, block.start)
+                if self._salvage_resume(block.start + 1):
                     continue
                 break
-
-    def result(self) -> RarArchive:
-        """What the walk found; call once :meth:`walk` is exhausted."""
-        return self._result()
 
     def _read_block(self) -> _Rar3Block | None:
         """Read the next header, decrypting it when headers are encrypted.
 
         Returns ``None`` when the walk ends here, with ``truncated`` set for a cut.
         """
+        state = self.state
         source = self.source
         header_fd: _Readable = source
-        block_encrypted = self.has_header_encryption
+        block_encrypted = state.headers_encrypted
         header_start = source.tell()
         self.header_start = header_start
-        if self.has_header_encryption:
+        if state.headers_encrypted:
             password = self.password
             assert password is not None  # MAIN raised without one
             # Nothing here depends on the password being right: the salt read and the
@@ -1212,7 +1073,7 @@ class _Rar3Walk:
             # (rar.md §1).
             salt = read_exact(source, 8)
             if len(salt) < 8:
-                self._set_truncated(
+                state.set_truncated(
                     _no_header(source, header_start, encrypted_cut=bool(salt))
                 )
                 return None
@@ -1232,14 +1093,14 @@ class _Rar3Walk:
             )
             if cut is None:
                 raise
-            self._set_truncated(cut)
-            self.damage_stop = self._can_salvage()
+            state.set_truncated(cut)
+            self.damage_stop = state.can_salvage
             return None
         if block is None:
             cut = _no_header(source, header_start, encrypted_cut=block_encrypted)
             if cut is not None:
-                self._set_truncated(cut)
-                self.damage_stop = self._can_salvage()
+                state.set_truncated(cut)
+                self.damage_stop = state.can_salvage
         return block
 
     def _header_key(self, password: str | bytes, salt: bytes) -> tuple[bytes, bytes]:
@@ -1303,13 +1164,16 @@ class _Rar3Walk:
 
     def _on_main(self, block: _Rar3Block) -> None:
         """Read the archive flags, and the old-style comment, from ``MAIN``."""
+        state = self.state
         flags = block.flags
         crc_pos = rar3_main_crc_end(flags)
-        self.is_solid = bool(flags & _RAR3_MAIN_SOLID)
-        self.is_volume = bool(flags & _RAR3_MAIN_VOLUME)
-        self.old_volume_naming = self.is_volume and not flags & _RAR3_MAIN_NEW_NUMBERING
+        state.is_solid = bool(flags & _RAR3_MAIN_SOLID)
+        state.is_volume = bool(flags & _RAR3_MAIN_VOLUME)
+        self.old_volume_naming = (
+            state.is_volume and not flags & _RAR3_MAIN_NEW_NUMBERING
+        )
         if flags & _RAR3_MAIN_PASSWORD:
-            self.has_header_encryption = True
+            state.headers_encrypted = True
             if self.password is None:
                 raise EncryptionError(
                     "RAR archive has encrypted headers but no password was provided"
@@ -1321,12 +1185,7 @@ class _Rar3Walk:
             encrypted=block.encrypted,
             proven=self.password_proven,
         )
-        self.main_seen = True
-        self.main_found_first = self.main_lost and self.start_lost
-        self.main_lost = False
-        if self.main_found_first and not self.members:
-            # Only the signature before this MAIN was lost, no member's bytes.
-            self.pending_lost = None
+        state.main_read()
         self.resume_from = block.data_offset
         if flags & _RAR3_MAIN_COMMENT:
             self.comment = _parse_rar3_old_comment_subblocks(
@@ -1345,6 +1204,7 @@ class _Rar3Walk:
         (it may be a nested archive's). ``None`` ends the walk. ``searched_after``:
         that search found nothing, so the block ends the volume after all.
         """
+        state = self.state
         source = self.source
         hdata = block.hdata
         header_size = block.header_size
@@ -1362,7 +1222,7 @@ class _Rar3Walk:
             and _rar3_end_block_shaped(flags, header_size)
             and _only_zeros_after(source, block.data_offset)
         ):
-            self.end_block_damaged_at = block.start
+            state.end_block_damaged_at = block.start
             return None
         try:
             self.password_proven = _check_rar3_crc(
@@ -1374,28 +1234,26 @@ class _Rar3Walk:
             )
         except _RarHeaderCrcError as exc:
             # Not an end block, so a header whose type byte is damaged.
-            if not self._main_passed:
+            if not state.main_passed:
                 raise
-            self.damaged = _add_damage(
-                self.damaged, self._damage_text(exc, block.start)
-            )
-            return self.resume_from if self._can_salvage() else None
+            state.add_stop(exc, block.start)
+            return self.resume_from if state.can_salvage else None
         end = _packed_span_end(block.data_offset, block.add_size)
         if (
-            self.past_damage
+            state.past_damage
             and not searched_after
             and not _only_zeros_after(source, end)
         ):
             return end
-        self.needs_next_volume = bool(flags & _RAR3_ENDARC_NEXT_VOLUME)
-        _settle_damaged_split_after(self.members, self.needs_next_volume)
+        state.needs_next_volume = bool(flags & _RAR3_ENDARC_NEXT_VOLUME)
+        _settle_damaged_split_after(state.members, state.needs_next_volume)
         volume_number = _rar3_end_block_volume_number(hdata, flags, header_size)
-        if self.volume_index == 0 and self.is_volume and volume_number:
+        if self.volume_index == 0 and state.is_volume and volume_number:
             # A later volume whose first member starts on its boundary: no
             # member continues from an earlier volume, so only this number
             # tells it from volume 1 (RAR5 reads MAIN's instead).
             raise UnsupportedFeatureError(NEED_FIRST_VOLUME_MSG)
-        self.trailing_at = _scan_after_end_block(source, end)
+        state.trailing_at = _scan_after_end_block(source, end)
         return None
 
     def _on_file_header(self, block: _Rar3Block) -> bool:
@@ -1422,27 +1280,16 @@ class _Rar3Walk:
         its sizes. A ``FILE`` is listed flagged; a ``SUB`` is reported as a damaged
         service header and nothing in it is read, as ``unrar`` skips it.
         """
-        starts = restarts = False
-        if block.block_type == _RAR3_FILE:
-            starts, restarts = walk_solid_start(member, damaged=damaged)
-        if restarts:
-            self.solid_damage = None
-        member.after_damaged_header = None if starts else self.solid_damage
+        state = self.state
+        is_file = block.block_type == _RAR3_FILE
         self.resume_from = block.data_offset
-        if damaged:
-            member.damaged_header = (self.volume_index, block.start)
-            if self._may_be_solid:
-                self.solid_damage = _solid_damage_after(
-                    self.solid_damage,
-                    block.block_type == _RAR3_SUB,
-                    member.compress_size,
-                )
-        if damaged and block.block_type == _RAR3_SUB:
-            if not _append_damaged_service_header(
-                self.damaged_service_headers,
-                _crc_damaged_service_header(member.filename, block.start),
-            ):
-                self.damaged_service_headers_omitted += 1
+        restarts = state.enter_header(
+            member,
+            is_file=is_file,
+            data_size=member.compress_size,
+            damaged_at=(self.volume_index, block.start) if damaged else None,
+        )
+        if damaged and not is_file:
             _seek_after_packed(self.source, block.data_offset, member.compress_size)
             return
 
@@ -1452,7 +1299,7 @@ class _Rar3Walk:
         # 0 parsed a member's data as more headers, listing members unrar does
         # not have.
         packed_size = member.compress_size
-        if block.block_type == _RAR3_FILE:
+        if is_file:
             # RAR 1.5 / 2.x use the same block layout as RAR3 for headers we care about;
             # member data is always left to RARLAB ``unrar``. Do not reject
             # extract_version ≤ 20 — that also false-positives modern RAR3 archives
@@ -1462,41 +1309,30 @@ class _Rar3Walk:
                 member.comment = _parse_rar3_old_comment_subblocks(
                     block.hdata, crc_pos, encoding=self.name_fallback.codec
                 )
-            if self.past_damage:
+            if state.past_damage:
                 # Confirmed by the position after its data: the walk goes on there,
                 # and a search from its data marks it unconfirmed. A damaged header
                 # is confirmed only by step 1 following its sizes.
-                member.found = RarFound(
-                    "header_search",
+                state.mark_found(
+                    member,
                     block.start,
-                    confirmed=True,
-                    searched=self.found_here,
                     check="followed" if damaged else "after_data",
+                    restarts=restarts,
                 )
-                member.after_lost, self.pending_lost = self.pending_lost, None
-                # The first member after a search's lost bytes, wherever the
-                # search landed (on it, or on a service header before it),
-                # unless it restarts the decoder.
-                if (
-                    self._may_be_solid
-                    and member.after_lost is not None
-                    and not restarts
-                ):
-                    self.solid_damage = _solid_damage_after(self.solid_damage, False, 0)
             # The volume's last member decides; an intact end block overrides it.
-            self.needs_next_volume = _emit_walked_member(
-                self.members,
+            state.needs_next_volume = _emit_walked_member(
+                state.members,
                 member,
                 max_members=self.max_members,
                 max_metadata_bytes=self.max_metadata_bytes,
             )
-        elif self.pending_lost is not None and not self._own_comment:
+        elif state.pending_lost is not None and not state.own_comment:
             # A service header right after lost bytes: the member before it is not
             # the one it describes, and its comment may be a nested archive's.
             pass
-        elif member.filename == RAR3_UOW_NAME and self.members:
+        elif member.filename == RAR3_UOW_NAME and state.members:
             self._attach_owner(member)
-        elif self._own_comment and self._is_readable_comment(
+        elif state.own_comment and self._is_readable_comment(
             member, block.data_offset, packed_size
         ):
             self._read_comment_service(member, block.data_offset, packed_size)
@@ -1510,6 +1346,7 @@ class _Rar3Walk:
         after ``MAIN``: ``resume`` then holds the damaged headers to go on past, or
         ``damaged`` says why the walk stops.
         """
+        state = self.state
         member, crc_pos = self._file_header_fields(block)
         try:
             self.password_proven = _check_rar3_crc(
@@ -1520,21 +1357,16 @@ class _Rar3Walk:
                 proven=self.password_proven,
             )
         except _RarHeaderCrcError as exc:
-            if not self._main_passed:
+            if not state.main_passed:
                 raise
             chain = (
                 None if member is None else self._follow_damage(block, member, crc_pos)
             )
             if chain:
                 self.resume = chain
-                self.damaged = _add_damage(
-                    self.damaged, _followed_damaged_header(exc, block.start)
-                )
+                state.add_damage(_followed_damaged_header(exc, block.start))
             else:
-                self.damaged = _add_damage(
-                    self.damaged,
-                    self._damage_text(exc, block.start),
-                )
+                state.add_stop(exc, block.start)
             return None
         # A parse error leaves it unset only with a CRC that fails, raised above.
         assert member is not None
@@ -1558,7 +1390,7 @@ class _Rar3Walk:
         it. Encrypted headers are not followed. On success the source is at
         the first header's data.
         """
-        if self.has_header_encryption:
+        if self.state.headers_encrypted:
             return None
         source = self.source
         chain = [(first, member, crc_pos)]
@@ -1722,7 +1554,7 @@ class _Rar3Walk:
         """Give the owner a ``UOW`` service header records to the member before it."""
         # ``rar -ow`` writes a UOW header right after the file it describes.
         # The file was weighed when it was appended, so the names are here.
-        members = self.members
+        members = self.state.members
         owner = uow.owner
         if owner is None:
             _add_skipped_uow(members[-1], uow.skipped_header_records)
@@ -1751,7 +1583,7 @@ class _Rar3Walk:
             and (
                 not member.is_encrypted
                 or (
-                    self.has_header_encryption
+                    self.state.headers_encrypted
                     and member.rar3_salt is not None
                     and (member.extract_version or 0) >= RAR3_AES_EXTRACT_VERSION
                     and packed_size % 16 == 0
@@ -1818,7 +1650,7 @@ class _Rar3Walk:
                 crc32=member.crc32,
                 utf16=utf16,
             )
-        members = self.members
+        members = self.state.members
         if member.file_solid and members:
             # The member was weighed when it was appended, before this
             # comment arrived, so the comment is weighed here.
@@ -1834,37 +1666,16 @@ class _Rar3Walk:
             self.comment = cmt
 
     def _result(self) -> RarArchive:
-        volume_index = self.volume_index
-        return RarArchive(
+        """What :meth:`walk` found."""
+        archive = self.state.archive(
             version=4,
-            is_solid=self.is_solid,
-            has_header_encryption=self.has_header_encryption,
             comment=self.comment,
-            members=self.members,
             sfx_offset=self.sfx_offset,
-            is_volume=self.is_volume,
-            needs_next_volume=self.needs_next_volume,
-            old_volume_naming=self.old_volume_naming,
-            damaged_service_headers=self.damaged_service_headers,
-            damaged_service_headers_omitted=self.damaged_service_headers_omitted,
-            truncated=self.truncated,
-            damaged=self.damaged,
-            end_block_damaged_volumes=(
-                {volume_index: self.end_block_damaged_at}
-                if self.end_block_damaged_at is not None
-                else {}
-            ),
-            trailing_data_volumes=(
-                {volume_index: self.trailing_at} if self.trailing_at is not None else {}
-            ),
-            password_proven=self.password_proven,
-            open_error=self.open_error,
-            main_lost=self.main_lost,
-            salvage_ended_in_damage=self.ended_in_damage,
-            salvage_lost_at_end=self.pending_lost is not None,
-            default_stop=self.default_stop,
-            default_needs_next=self.default_needs_next,
+            volume_index=self.volume_index,
         )
+        archive.old_volume_naming = self.old_volume_naming
+        archive.password_proven = self.password_proven
+        return archive
 
 
 class _Rar3Name(NamedTuple):
