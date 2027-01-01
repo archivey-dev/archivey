@@ -15,9 +15,10 @@ line. How to write the entry: see
 
 ### Added
 
-- `reader.data_span(member)` says where a member's stored bytes are in a ZIP or TAR
-  file, and `reader.header_offset(member)` where its header starts. With them another
-  tool can read, map or copy those bytes itself. Both are experimental.
+- `reader.data_span(member)` says where a member's stored bytes are in a ZIP or an
+  uncompressed TAR file, and `reader.header_offset(member)` where its header starts.
+  With them another tool can read, map or copy those bytes itself. Both are
+  experimental.
 
 ## [0.8.0] - 2026-12-31
 

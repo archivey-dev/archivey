@@ -68,6 +68,11 @@ def make_tar(format: int = tarfile.GNU_FORMAT, long_name: str = "n" * 150) -> by
     return out.getvalue()
 
 
+def _decompressing(data: bytes) -> gzip.GzipFile:
+    """``data`` as a file object that seeks and does not know its size."""
+    return gzip.GzipFile(fileobj=io.BytesIO(gzip.compress(data)))
+
+
 def open_bytes(data: bytes, **kwargs: Any) -> ArchiveReader:
     return archivey.open_archive(io.BytesIO(data), **kwargs)
 
@@ -305,12 +310,19 @@ def test_zip_reads_one_header_for_a_span_and_none_for_an_offset() -> None:
 
 
 @pytest.mark.parametrize("format", [tarfile.GNU_FORMAT, tarfile.PAX_FORMAT])
-@pytest.mark.parametrize("compressed", [False, True])
-def test_tar(format: int, compressed: bool) -> None:
-    """As ``tarfile``, in the decompressed TAR, long names and PAX headers included."""
+@pytest.mark.parametrize("decoded", [False, True])
+def test_tar(format: int, decoded: bool) -> None:
+    """As ``tarfile``, long names and PAX headers included, also over a stream that
+    decompresses the TAR."""
     data = make_tar(format)
-    given = gzip.compress(data) if compressed else data
-    with open_bytes(given) as reader, tarfile.open(fileobj=io.BytesIO(data)) as tf:
+    source: Any = io.BytesIO(data)
+    if decoded:
+        source = archivey.open_stream(io.BytesIO(gzip.compress(data)), seekable=True)
+    with (
+        source,
+        archivey.open_archive(source) as reader,
+        tarfile.open(fileobj=io.BytesIO(data)) as tf,
+    ):
         infos = tf.getmembers()
         assert any(i.offset_data - i.offset > 512 for i in infos)
         for member, info in zip(reader.members(), infos, strict=True):
@@ -359,8 +371,20 @@ def test_tar_sparse_file() -> None:
         assert reader.header_offset("s") == 0
 
 
-@pytest.mark.parametrize("compressed", [False, True])
-def test_cut_tar(compressed: bool) -> None:
+@pytest.mark.parametrize("salvage", [None, SalvageLimits()])
+def test_compressed_tar_gives_no_offsets(salvage: SalvageLimits | None) -> None:
+    """They would count in the decompressed TAR, not in the file that was opened."""
+    config = ArchiveyConfig(salvage=salvage)
+    with open_bytes(gzip.compress(make_tar()), config=config) as reader:
+        for member in reader.members():
+            assert reader.data_span(member) is None
+            assert reader.header_offset(member) is None
+    with open_bytes(make_tar(), config=config) as reader:
+        assert reader.data_span("a.txt") is not None
+
+
+@pytest.mark.parametrize("size_known", [True, False])
+def test_cut_tar(size_known: bool) -> None:
     """The last member's data is not all there; the ones before it are found."""
     data = make_tar()
     with open_bytes(data) as reader:
@@ -369,7 +393,8 @@ def test_cut_tar(compressed: bool) -> None:
     whole_end = span.offset + span.size
     for end, is_whole in ((whole_end - 1, False), (whole_end, True)):
         cut = data[:end]
-        with open_bytes(gzip.compress(cut) if compressed else cut) as reader:
+        source: Any = io.BytesIO(cut) if size_known else _decompressing(cut)
+        with archivey.open_archive(source) as reader:
             members = reader.members_report().members
             assert members[-1].name == "dir/c.txt"
             for member in members[:-1]:
@@ -382,15 +407,15 @@ def test_cut_tar(compressed: bool) -> None:
 
 
 @pytest.mark.parametrize("concurrent", [False, True])
-def test_cut_compressed_tar_with_a_member_stream_open(concurrent: bool) -> None:
+def test_cut_tar_of_unknown_size_with_a_member_stream_open(concurrent: bool) -> None:
     """Only the last member's ``data_span()`` reads the archive, so only it counts as
     a second open while a member stream is open."""
     data = make_tar()
     with open_bytes(data) as reader:
         span = reader.data_span("dir/c.txt")
         assert span is not None
-    cut = gzip.compress(data[: span.offset + 10])
-    with open_bytes(cut, concurrent_operations=concurrent) as reader:
+    source = _decompressing(data[: span.offset + 10])
+    with archivey.open_archive(source, concurrent_operations=concurrent) as reader:
         members = reader.members_report().members
         assert members[-1].name == "dir/c.txt"
         with reader.open(members[0]) as stream:
@@ -426,15 +451,6 @@ def test_tar_span_reports_a_damaged_header_as_open_does() -> None:
                 call(member)
 
 
-def test_salvage_of_a_compressed_tar_gives_no_offsets() -> None:
-    config = ArchiveyConfig(salvage=SalvageLimits())
-    with open_bytes(gzip.compress(make_tar()), config=config) as reader:
-        assert reader.data_span("a.txt") is None
-        assert reader.header_offset("a.txt") is None
-    with open_bytes(make_tar(), config=config) as reader:
-        assert reader.data_span("a.txt") is not None
-
-
 def _parts(data: bytes, tmp_path: Path, name: str) -> Path:
     """``data`` cut in two files, not on a block boundary; the first one's path."""
     first, second = (tmp_path / f"{name}{number}" for number in (1, 2))
@@ -444,17 +460,12 @@ def _parts(data: bytes, tmp_path: Path, name: str) -> Path:
 
 
 def test_archive_in_several_files(tmp_path: Path) -> None:
-    """An offset does not say which file, except in a decompressed TAR."""
-    tar = make_tar()
-    for name, data in (("a.zip.00", make_zip()), ("a.tar.part", tar)):
+    """An offset does not say which file."""
+    for name, data in (("a.zip.00", make_zip()), ("a.tar.part", make_tar())):
         with archivey.open_archive(_parts(data, tmp_path, name)) as reader:
             assert reader.read("a.txt") == TEXT
             assert reader.data_span("a.txt") is None
             assert reader.header_offset("a.txt") is None
-    with archivey.open_archive(
-        _parts(gzip.compress(tar), tmp_path, "b.tar.gz.part")
-    ) as reader:
-        assert reader.data_span("a.txt") == DataSpan(512, len(TEXT))
 
 
 def test_file_object_opened_part_way() -> None:

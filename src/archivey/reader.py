@@ -1097,10 +1097,9 @@ class ArchiveReader(ForwardArchiveReader):
         is not where its end record says: there the local header is read to see which of
         two places it is in.
 
-        A member with no data of its own, such as a folder or a link, has an offset
-        too. The answer is ``None`` for a format other than ZIP and TAR, for a ZIP or an
-        uncompressed TAR read from several files, and for a compressed TAR opened with
-        ``salvage``.
+        A member with no data of its own, such as a folder or a link, has an offset too.
+        The answer is ``None`` for a format other than ZIP and TAR, for a compressed
+        TAR, and for an archive read from several files.
 
         The offset counts from where :meth:`data_span`'s does, and ``member`` is looked
         up the same way. Experimental, as that is.
@@ -1132,8 +1131,7 @@ class ArchiveReader(ForwardArchiveReader):
 
         The offset counts from the first byte of the source, data in front of the
         archive included: a self-extractor's program is part of it. For a file object,
-        it counts from where the object stood when the archive was opened. In a
-        compressed TAR it counts in the **decompressed** TAR, not in the ``.tar.gz``.
+        it counts from where the object stood when the archive was opened.
 
         Only ZIP and TAR answer so far. ``None`` is the answer for:
 
@@ -1142,16 +1140,17 @@ class ArchiveReader(ForwardArchiveReader):
           it), and in a TAR a link or a device. An empty file has a span of size 0, and
           a symlink in a ZIP has one, over its target;
         - a sparse file in a TAR, whose stored bytes are not the file's;
-        - a ZIP or an uncompressed TAR read from several files, where an offset does
-          not say which file;
-        - a compressed TAR opened with ``salvage``, which may have gaps.
+        - a compressed TAR, such as a ``.tar.gz``: its members have no place of their
+          own in the compressed file. To get their places in the decompressed TAR, open
+          that one: ``open_archive(open_stream(source, seekable=True))``;
+        - an archive read from several files, where an offset does not say which file.
 
         It decodes nothing. In a ZIP, each call reads the member's local header and
         checks it as :meth:`open` does, reporting the same diagnostics. In a TAR it
         reports a member with a damaged header, as :meth:`open` does too, and reads
-        nothing once the members are listed, except when a compressed TAR is
-        damaged: for the last member found, it decodes to the end of the data to check
-        that it is there.
+        nothing once the members are listed, with one exception: in a damaged TAR whose
+        source does not know its size, such as a decompressing file object, it reads the
+        end of the last member's data to check that it is there.
 
         ``member`` is a name or a member, as for :meth:`open`. A link is not followed.
 
@@ -1162,9 +1161,9 @@ class ArchiveReader(ForwardArchiveReader):
                 runs into another member, as for :meth:`open`.
             TruncatedError: The member's data runs past the end of the archive.
             ArchiveyUsageError: The member came from another reader, the reader is
-                closed or streaming, or a pass is running. For the last member of a
-                damaged compressed TAR, also when a member stream is open on a reader
-                without ``concurrent_operations``: that answer reads the archive.
+                closed or streaming, or a pass is running. Also, in the one case above
+                where a TAR is read, when a member stream is open on a reader without
+                ``concurrent_operations``.
             ResourceLimitError: The listing exceeds
                 :class:`~archivey.config.ListingLimits`.
             DiagnosticRaisedError: A diagnostic that the config's

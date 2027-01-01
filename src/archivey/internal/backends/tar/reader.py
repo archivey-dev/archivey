@@ -3599,12 +3599,10 @@ class TarReader(BaseArchiveReader):
             return super()._open_member_handle(member)
 
     def _offsets_unknown(self) -> bool:
-        """Whether an offset in the walk's stream says nothing to a caller: an
-        uncompressed TAR in several files, or a salvage walk over a compressed one,
-        whose later segments count from origins of their own."""
-        if self._compressed:
-            return self._segments is not None
-        return self._volume_count > 1
+        """Whether an offset in the walk's stream is not one in the file the caller
+        opened: a compressed TAR, whose offsets count in the decompressed bytes, or a
+        TAR in several files."""
+        return self._compressed or self._volume_count > 1
 
     @override
     def _member_header_offset(self, member: ArchiveMember) -> int | None:
@@ -3637,8 +3635,9 @@ class TarReader(BaseArchiveReader):
             and member is self._listed[-1]
         ):
             # Only the last member of a listing that damage ended can be cut: the walk
-            # went past the data of every other. No size says so, so its last byte is
-            # read, as an open of its own: a default reader has no lock on the handle.
+            # went past the data of every other. A source with no known size (a
+            # decompressing file object) cannot say so, so its last byte is read, as an
+            # open of its own: a default reader has no lock on the handle.
             reservation = self._state.reserve_live_stream()
             try:
                 self._independent_data(span, span.stored_size - 1).read(1)
