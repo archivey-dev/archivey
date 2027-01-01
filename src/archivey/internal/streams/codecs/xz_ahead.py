@@ -137,8 +137,6 @@ class XzBlockFinder:
         while self._next is not None and self._next < fed:
             if not self._at_block(self._next, held, self._next - self._pos):
                 break
-        if not self.jobs.input_fits:
-            self._next = None
         keep = fed if self._next is None else min(self._next, fed)
         del held[: keep - self._pos]
         self._pos = keep
