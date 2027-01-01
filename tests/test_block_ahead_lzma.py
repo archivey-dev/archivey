@@ -589,3 +589,27 @@ def test_a_block_whose_input_does_not_fit_gets_no_job() -> None:
         jobs.add(n, n, 40, lambda reserve: b"" if wait.wait(10) else None, size=5)
     assert [jobs.end_of(n) for n in range(3)] == [0, 1, None]
     wait.set()
+
+
+@pytest.mark.parametrize("cap", [1 << 16, 200_000, 400_000, 1_600_000])
+@pytest.mark.parametrize("kind", KINDS)
+def test_the_input_read_ahead_stays_within_a_small_bound(
+    monkeypatch: pytest.MonkeyPatch, taken: list[bool], cap: int, kind: str
+) -> None:
+    """Counted after each piece. The jobs may hold half of ``max_decoder_memory``."""
+    held: list[int] = []
+    finder = lzip_ahead.LzipMemberFinder if "lzip" in kind else xz_ahead.XzBlockFinder
+    feed = finder.feed
+
+    def watch(self: Any, piece: bytes) -> None:
+        feed(self, piece)
+        jobs = self.jobs
+        copies = sum(job.packed for job in jobs._jobs.values() if not job.done)
+        held.append(jobs.ahead + len(self._data) + jobs.decoding + copies)
+
+    monkeypatch.setattr(finder, "feed", watch)
+    limits = DecoderLimits(max_decoder_memory=cap)
+    blob = _blob(kind)
+    want = _outcome(blob, 1, decoder_limits=limits)
+    _same(_outcome(blob, 4, decoder_limits=limits), want)
+    assert not held or max(held) <= cap // 2

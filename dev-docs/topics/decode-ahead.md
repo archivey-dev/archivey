@@ -138,8 +138,9 @@ every seek point, checksum, warning and error is the ordinary decoder's.
 
 1. A read gives the same bytes, errors, diagnostics and seek points with any
    `decode_threads`. The exception for a source error that does not come back is rule 1
-   of §1. After a read that ended in an error, there can be more seek points with
-   threads: true ones, further on.
+   of §1. After a read that ended in an error, there can be more or fewer seek
+   points with threads, all true: a decoder call that raises gives up those of what it
+   passed.
 2. The source and every callback are used on the thread that reads the stream, never on
    a worker. `on_source_read` can fire for bytes further on. A stop that it raises is
    raised at once.
