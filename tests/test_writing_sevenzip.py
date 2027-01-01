@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import errno
 import gzip
 import io
 import os
@@ -448,6 +449,29 @@ def test_a_stream_that_cannot_go_back_is_refused(tmp_path: Path) -> None:
     ):
         create_archive(stream, "7z")  # ty: ignore[invalid-argument-type]
     assert isinstance(caught.value.__cause__, OSError)
+
+
+def test_a_full_disk_is_not_a_stream_that_cannot_seek() -> None:
+    """The last bytes of the index can wait in a buffer until the stream goes back."""
+
+    class Disk(io.BytesIO):
+        full = False
+
+        def write(self, data: Any, /) -> int:
+            if self.full:
+                raise OSError(errno.ENOSPC, "No space left on device")
+            return super().write(data)
+
+    disk = Disk()
+    # A BytesIO serves as the raw stream of a buffer.
+    out = io.BufferedWriter(disk, 1 << 16)  # ty: ignore[invalid-argument-type]
+    archive = create_archive(out, "7z")
+    archive.add_bytes("a", b"x")
+    disk.full = True
+    with pytest.raises(OSError, match="No space") as caught:
+        archive.close()
+    assert caught.value.errno == errno.ENOSPC
+    disk.full = False  # For the buffer, which writes as it is collected.
 
 
 @pytest.mark.parametrize("kind", ["stream", "path"])

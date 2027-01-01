@@ -139,6 +139,11 @@ class StreamDestination(Destination):
     def write(self, data: bytes, /) -> None:
         _write_all(self._stream, data)
 
+    def _flush(self) -> None:
+        flush = getattr(self._stream, "flush", None)
+        if flush is not None:
+            flush()
+
     @override
     def allow_patch(self, what: str) -> None:
         reason = "cannot seek"
@@ -159,6 +164,9 @@ class StreamDestination(Destination):
     @override
     def patch(self, data: bytes) -> None:
         end = self._stream.tell()
+        # A buffered stream writes what it holds before it seeks. A full disk has to
+        # come out as that, and not as a stream that cannot seek.
+        self._flush()
         try:
             self._stream.seek(self._start)
         except OSError as error:
@@ -171,9 +179,7 @@ class StreamDestination(Destination):
 
     @override
     def commit(self) -> None:
-        flush = getattr(self._stream, "flush", None)
-        if flush is not None:
-            flush()
+        self._flush()
         if self._owned:
             self._stream.close()
 
