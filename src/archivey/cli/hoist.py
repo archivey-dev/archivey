@@ -26,8 +26,8 @@ from archivey.cli.smart_dest import free_name, same_entry
 class HoistResult:
     """Outcome of :func:`maybe_hoist_single_root` for reporting and exit code."""
 
-    # Where the content is: the wrapper when not hoisted, or the folder the wrapper
-    # became when the hoist failed and could not give it its name back.
+    # Where the content is: the sole root once it moved; otherwise the wrapper, or the
+    # folder it became when the hoist failed and could not give it its name back.
     target: Path
     # Terminal-safe summary destination when the hoist decided it; ``None`` leaves it
     # to :func:`archivey.cli.extract_report._summary_dest_label`.
@@ -45,9 +45,9 @@ class Moves:
     """Where the hoist put the wrapper's sole entry, ``root``.
 
     ``landed`` is its name in the wrapper's parent after the move, or ``None`` when it
-    did not move. ``left_in`` is set when the hoist failed: the folder that holds what
-    did not move, which is the wrapper, or the aside directory when the wrapper's name
-    could not be taken back.
+    did not move. ``left_in`` is set when the hoist failed with the entry not moved:
+    the folder that holds it, which is the wrapper, or the aside directory when the
+    wrapper's name could not be taken back.
     """
 
     root: str
@@ -375,15 +375,21 @@ def maybe_hoist_single_root(wrapper: Path, *, err: TextIO) -> HoistResult:
             _name_under(exc, side, left_in)
         # The ``archivey: `` prefix: see main._parse_and_dispatch.
         print(f"archivey: hoist failed: {format_error_detail(exc)}", file=err)
+        if landed:
+            # It could not go back either, so it stays where it landed and the folder
+            # left behind is empty.
+            print(
+                f"files are in {escape_path(landing)}{'/' if is_dir else ''}", file=err
+            )
+            return HoistResult(
+                landing, ok=False, error=exc, moves=Moves(child.name, landing.name)
+            )
         print(f"files left in {escape_path(left_in)}/", file=err)
         return HoistResult(
-            left_in,
-            ok=False,
-            error=exc,
-            moves=Moves(child.name, landing.name if landed else None, left_in.name),
+            left_in, ok=False, error=exc, moves=Moves(child.name, None, left_in.name)
         )
     renamed = _report_rename(wrapper, child.name, landing, err)
-    # The target is the sole root's own name, which the archive chose.
+    # The label comes from the root's stored name, possibly numbered, so it is escaped.
     label = f"{escape_path(landing)}{'/' if is_dir else ''}"
     if child.name == wrapper.name:
         # src.tar → src/ containing src/: the wrapper is gone, the name unchanged.

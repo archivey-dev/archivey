@@ -43,8 +43,9 @@ line. How to write the entry: see
   that hold the file have passed, not only at the end of the archive. Files before
   damage stay confirmed.
 - **Breaking:** `archivey extract` without `-d` no longer merges an archive's single top
-  folder into a folder of the same name. The new one gets a free name, such as
-  `proj (1)/`, whatever `--overwrite` says. Pass `-d .` to merge.
+  folder into a folder of the same name. A folder or file at the top whose name is
+  taken, `data` from `extract -` included, gets a free name, such as `proj (1)/`,
+  whatever `--overwrite` says. Pass `-d .` to merge.
 
 ### Performance
 

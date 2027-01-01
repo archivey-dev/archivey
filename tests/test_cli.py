@@ -2462,7 +2462,7 @@ def test_hoist_single_file_named_like_wrapper_restores_wrapper_on_failure(
         assert (tmp_path / "src").read_bytes() == b"solo"
         assert (tmp_path / "src (1)").is_dir()
         assert not any((tmp_path / "src (1)").iterdir())
-        assert _report_lines(err, "files left in ") == ["files left in src (1)/"]
+        assert _report_lines(err, "files are in ") == ["files are in src"]
         return
     assert _report_lines(err, "files left in ") == ["files left in src/"]
     assert (tmp_path / "src" / "src").read_bytes() == b"solo"
@@ -3877,7 +3877,7 @@ def test_hoist_restore_never_replaces_a_renamed_root(
     # The cwd holds a file ``foo``, so ``foo.tar`` extracts into ``foo (1)/``, which
     # steps aside to ``foo (1) (1)/`` and leaves that name to the root. When removing
     # the aside directory fails and the root cannot go back either, the restore must not
-    # rename the aside directory onto the root, and the lines name where it stays.
+    # rename the aside directory onto the root, and the lines name where the root is.
     monkeypatch.chdir(tmp_path)
     (tmp_path / "foo").write_bytes(b"MINE")
     archive = _tar_dirs(tmp_path / "foo.tar", ["foo/"])
@@ -3897,7 +3897,8 @@ def test_hoist_restore_never_replaces_a_renamed_root(
     monkeypatch.setattr(Path, "rmdir", rmdir)
     assert main(["x", str(archive), "--overwrite", "rename"]) == EXIT_FAIL
     err = capsys.readouterr().err
-    assert _report_lines(err, "files left in ") == ["files left in foo (1) (1)/"]
+    assert _report_lines(err, "files are in ") == ["files are in foo (1)/"]
+    assert _report_lines(err, "files left in ") == []
     assert (tmp_path / "foo").read_bytes() == b"MINE"
     # The root keeps its stored mtime: it was not replaced by the aside directory.
     assert (tmp_path / "foo (1)").stat().st_mtime == 0
@@ -4824,9 +4825,8 @@ def test_hoist_moves_a_root_named_like_the_wrappers_aside_name(
     overwrite: str,
     dry_run: bool,
 ) -> None:
-    # foo.tar holding "foo (1)/": the wrapper is foo/, and which needs no other
-    # name while the root moves. A wrapper stepped aside to "foo (1)" would be the
-    # root's destination, and the root would move into itself.
+    # foo.tar holding "foo (1)/": the root is stored under the name the wrapper foo/
+    # would step aside to. It lands under that name, whole.
     # "FOO (1)" is that same entry only on a case-insensitive filesystem: the case
     # runs everywhere, but only macOS and Windows runs can fail it.
     monkeypatch.chdir(tmp_path)

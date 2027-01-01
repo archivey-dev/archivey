@@ -379,7 +379,7 @@ archivey test a.zip --json | jq -e 'select(.summary) | .summary.ok'
 - **`summary`** has `ok`, which is `true` when the exit code is `0`, the counts, the warnings about
   the archive in `diagnostics`, and in `error` what stopped the command before the end, or `null`.
   For `extract`, `dest` is the folder the files went into. If the files couldn't be moved out of the
-  new folder that `extract` made for them, `error` says why and `dest` is that new folder. An
+  new folder that `extract` made for them, `error` says why and `dest` is where they are. An
   extraction that stopped early, as `--stop-on-error` does, prints only the summary, without the
   members written before the stop, and the counts it doesn't know are `null`. When
   `--strip-components` leaves nothing to extract, `ok` is `false`, the counts are `0` and `error` is
