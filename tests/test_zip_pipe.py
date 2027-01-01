@@ -562,7 +562,7 @@ def test_an_encrypted_file_only_marked_as_a_link_is_a_file_once_read(
 def test_a_link_is_not_decoded_here_when_decoders_are_isolated(
     read: bool, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setattr(pipe_reader, "inflate_whole", None)
+    monkeypatch.setattr(pipe_reader, "_Inflating", None)
     config = ArchiveyConfig(process_isolation=ProcessIsolation.NATIVE_DECODERS)
     data = _windows_zip(members=[("link", _BUFFER)])
     with _open_pipe(data, config=config) as archive:
@@ -683,6 +683,37 @@ def test_possible_links_count_as_metadata(
         pytest.raises(ResourceLimitError, match="can be a Windows link"),
     ):
         run(archive)
+
+
+@pytest.mark.parametrize("run", _PASSES)
+def test_looking_for_a_link_counts_as_decoding(
+    run: Callable[[archivey.ArchiveReader], None],
+) -> None:
+    """A deflated member decoded for its link target counts toward the limits, and one
+    that the caller reads whole is decoded, and counted, once."""
+    target = "d\\" * 1500 + "x"
+    buffer = _reparse_buffer(IO_REPARSE_TAG_SYMLINK, target, target)
+    data = _windows_zip(members=[("link", buffer), ("file", b"text\n" * 800)])
+    again = {_pass_whole: 0, _pass_partly: 3}.get(run, 0)
+    # Eight bytes tell that the second member is no link.
+    total = len(buffer) + again + (4000 if run is _pass_whole else 8 + again)
+    for make in (
+        lambda cap: ArchiveyConfig(
+            decoder_limits=DecoderLimits(max_nest_decoded_bytes=cap)
+        ),
+        lambda cap: ArchiveyConfig(listing_limits=ListingLimits(max_decoded_bytes=cap)),
+    ):
+        with _open_pipe(data, config=make(total)) as archive:
+            run(archive)
+            link, _ = archive.members_report().members
+            assert link.link_target == target.replace("\\", "/")
+        if run is _pass_whole and make(1).listing_limits.max_decoded_bytes == 1:
+            continue  # the caller's own reads are not the listing's
+        with (
+            _open_pipe(data, config=make(len(buffer) - 1)) as archive,
+            pytest.raises(ResourceLimitError, match="decoded_bytes"),
+        ):
+            run(archive)
 
 
 def test_a_provider_is_not_asked_for_a_member_nobody_reads() -> None:
