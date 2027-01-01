@@ -36,6 +36,10 @@ line. How to write the entry: see
 - A compressed file whose method archivey doesn't support, such as a zstd file that
   needs a dictionary, opens and can be listed. The `UnsupportedFeatureError` comes when
   you read it, as for a member of a ZIP. Before, `open_archive()` raised it.
+- In a `.tar.gz`, `.tar.zst` or `.tar.lz4` made of several parts with a checksum each
+  (as `bgzip` and `pzstd` write), `member.verified` is `CHECKSUM` as soon as the parts
+  that hold the file have passed, not only at the end of the archive. Files before
+  damage stay confirmed.
 
 ### Plugins
 
