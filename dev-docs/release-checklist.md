@@ -28,11 +28,11 @@ disagree, and `publish.yml` fails if the tag and a packaged version disagree.
       package or a renamed workflow needs its own; see the header of `publish.yml`).
       Do a TestPyPI dry run first (§6).
 - [ ] The archivey-speedups version that `pyproject.toml` requires
-  (`archivey-speedups>=`,
-      in two extras) has the kernel revisions in `MIN_REVISIONS`
-      (`src/archivey/internal/kernels/_select.py`). If one was raised since that
-      version, release archivey-speedups first (below) and raise the requirement.
-      Otherwise every user who already has the package loses that kernel without a word.
+      (`archivey-speedups>=`, in two extras) has the kernel revisions in
+      `MIN_REVISIONS` (`src/archivey/internal/kernels/_select.py`). If one was raised
+      since that version, release archivey-speedups first (below) and raise the
+      requirement. Otherwise every user who already has the package loses that kernel
+      without a word.
 - [ ] First release of a new package only: you own its name on PyPI and TestPyPI since
       before `main` asked for the package (a placeholder upload; a "pending publisher"
       reserves no name), and each has a trusted publisher (the top of `publish.yml`
