@@ -30,7 +30,7 @@ from archivey import (
 )
 from archivey.cli.main import main
 from archivey.config import ProcessIsolation, SalvageLimits
-from archivey.core import list_known_libraries
+from archivey.core import list_known_libraries, list_supported_formats
 from archivey.diagnostics import DiagnosticCode
 from archivey.exceptions import (
     ArchiveyUsageError,
@@ -348,6 +348,20 @@ def test_a_package_reads_tar_when_named(site: Path, compressed: bool) -> None:
         assert {
             m.name: s.read() for m, s in pipe.stream_members() if s is not None
         } == expected
+
+
+def test_naming_a_package_adds_no_compressed_pair(site: Path) -> None:
+    """Only a format read in one pass is read inside a compressed file."""
+    _both(site)
+    config = _config(replace={ContainerFormat("ace"): TRIAL})
+    pair = ArchiveFormat(ContainerFormat("ace"), StreamFormat.GZIP)
+    assert format_availability(pair).support is FormatSupport.NONE
+    assert format_availability(pair, config=config).support is FormatSupport.NONE
+    assert pair not in list_supported_formats(config=config)
+    for data in (DATA, gzip.compress(DATA)):
+        with pytest.raises(UnsupportedFeatureError):
+            open_archive(io.BytesIO(data), format=pair, config=config)
+    assert _names(DATA, config) == [TRIAL]
 
 
 def test_a_format_read_in_one_pass_stays_one(site: Path) -> None:

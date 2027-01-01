@@ -676,7 +676,7 @@ class FormatPolicy:
         if isinstance(plugin, str):
             from archivey.internal.registry import get_registry
 
-            return get_registry().alternative(fmt.container, plugin)
+            return get_registry().alternative(fmt, plugin)
         from archivey.internal.format_adapter import replacement_backend
 
         return replacement_backend(plugin) if plugin.format == fmt else None
