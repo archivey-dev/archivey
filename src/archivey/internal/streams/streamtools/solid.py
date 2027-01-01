@@ -85,6 +85,9 @@ class _MemberSlice(ReadOnlyIOStream):
     next ``open_member`` (or a pending slice's first read).
     """
 
+    # close() reads it, even after a failed __init__.
+    _on_close: Callable[[], object] | None = None
+
     def __init__(
         self,
         reader: SolidBlockReader,
@@ -92,6 +95,7 @@ class _MemberSlice(ReadOnlyIOStream):
         size: int,
         *,
         pending: bool = False,
+        on_close: Callable[[], object] | None = None,
     ) -> None:
         super().__init__()
         self._reader = reader
@@ -99,6 +103,7 @@ class _MemberSlice(ReadOnlyIOStream):
         self._size = size
         self._remaining = size
         self._pending = pending
+        self._on_close = on_close
         self._seq = reader._stamp()
 
     def _ensure_positioned(self) -> None:
@@ -155,6 +160,18 @@ class _MemberSlice(ReadOnlyIOStream):
             raise ValueError("solid member superseded by a later open_member()")
         return self._size - self._remaining
 
+    @override
+    def close(self) -> None:
+        if self.closed:
+            return
+        # Taken first: closing again after it raised does not call it twice.
+        on_close, self._on_close = self._on_close, None
+        try:
+            if on_close is not None:
+                on_close()
+        finally:
+            super().close()
+
 
 class SolidBlockReader:
     """Hand out consecutive member sub-streams over one forward-only decoded block.
@@ -180,12 +197,18 @@ class SolidBlockReader:
     (Ctrl-C) can land after the block gave bytes and before they are counted, and then
     ``_pos`` is wrong for good. The error it returns is raised by every later read and
     open; ``None`` means that the count still holds.
+
+    ``position`` is where ``block`` stands, for a decode that starts part way: every
+    offset stays one in the whole block. A reader that outlives a member's stream, to
+    serve a later one, is told when that stream closes (``open_member``'s ``on_close``),
+    and asks :attr:`position` and :attr:`spent` then.
     """
 
     def __init__(
         self,
         block: BinaryIO,
         *,
+        position: int = 0,
         close_block: bool = True,
         refusal: Callable[[BaseException], Exception | None] | None = None,
     ) -> None:
@@ -193,10 +216,22 @@ class SolidBlockReader:
         self._close_block = close_block
         self._refusal = refusal
         self._refused: Exception | None = None
-        self._pos = 0  # bytes consumed from the block so far
+        self._pos = position  # where the block stands
+        self._spent = False
         self._current: _MemberSlice | None = None
         self._closed = False
         self._seq = 0
+
+    @property
+    def position(self) -> int:
+        """Where the block stands: the offset of the next byte read from it."""
+        return self._pos
+
+    @property
+    def spent(self) -> bool:
+        """Whether a read of the block raised or met its end, so that the block has
+        nothing more to give, or cannot be trusted to."""
+        return self._spent
 
     def _stamp(self) -> int:
         self._seq += 1
@@ -241,19 +276,35 @@ class SolidBlockReader:
         if current is not None and current is not member and current._seq > member._seq:
             raise ValueError("solid member superseded by a later open_member()")
         self._current = None
-        skip_forward(self._block, member._offset - self._pos, on_chunk=self._credit)
+        self._skip_ahead(member._offset)
         self._current = member
 
-    def open_member(self, offset: int, size: int, *, lazy: bool = False) -> BinaryIO:
+    def _skip_ahead(self, offset: int) -> None:
+        # Until the skip returns: whatever it raises leaves the block spent.
+        spent, self._spent = self._spent, True
+        skip_forward(self._block, offset - self._pos, on_chunk=self._credit)
+        self._spent = spent
+
+    def open_member(
+        self,
+        offset: int,
+        size: int,
+        *,
+        lazy: bool = False,
+        on_close: Callable[[], object] | None = None,
+    ) -> BinaryIO:
+        """The member at ``offset``, ``size`` bytes long. ``on_close`` is called once,
+        when the returned stream closes; not when this call raises."""
         if lazy:
             self._check_can_open_at(offset)
-            return _MemberSlice(self, offset, size, pending=True)
+            return _MemberSlice(self, offset, size, pending=True, on_close=on_close)
         slice_ = _MemberSlice(self, offset, size, pending=False)
         try:
             self._advance_to(slice_)
         except BaseException as exc:
             self._stopped_by(exc)
             raise
+        slice_._on_close = on_close
         return slice_
 
     def skip_to(self, offset: int) -> int:
@@ -266,7 +317,7 @@ class SolidBlockReader:
         if offset > self._pos:
             self._current = None
             try:
-                skip_forward(self._block, offset - self._pos, on_chunk=self._credit)
+                self._skip_ahead(offset)
             except EOFError:
                 pass
             except BaseException as exc:
@@ -278,8 +329,11 @@ class SolidBlockReader:
         self._pos += n
 
     def _consume(self, n: int) -> bytes:
+        # As in ``_skip_ahead``. ``n`` is never 0, so no bytes is the block's end.
+        spent, self._spent = self._spent, True
         data = self._block.read(n)
         self._pos += len(data)
+        self._spent = spent or not data
         return data
 
     def close(self) -> None:

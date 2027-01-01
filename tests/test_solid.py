@@ -7,6 +7,7 @@ than only through the 7z reader.
 
 from __future__ import annotations
 
+import gc
 import io
 
 import pytest
@@ -376,3 +377,65 @@ def test_the_refusal_after_a_stopped_read_is_raised_by_every_later_call() -> Non
         with pytest.raises(OSError, match="after KeyboardInterrupt"):
             again()
     assert member.tell() == 2
+
+
+def test_a_reader_that_starts_part_way_counts_from_there() -> None:
+    solid = SolidBlockReader(io.BytesIO(b"456789"), position=4)
+    assert solid.position == 4
+    with pytest.raises(ValueError, match="in order"):
+        solid.open_member(3, 1)
+    assert solid.open_member(6, 2).read() == b"67"
+    assert solid.position == 8
+
+
+def test_on_close_is_called_once_and_finds_where_the_block_stands() -> None:
+    solid = SolidBlockReader(io.BytesIO(b"0123456789"))
+    seen: list[tuple[int, bool]] = []
+    for lazy in (False, True):
+        seen.clear()
+        start = solid.position
+        member = solid.open_member(
+            start + 1,
+            3,
+            lazy=lazy,
+            on_close=lambda: seen.append((solid.position, solid.spent)),
+        )
+        assert member.read(2) is not None
+        assert seen == []
+        member.close()
+        member.close()
+        assert seen == [(start + 3, False)]
+
+
+def test_an_open_that_raises_does_not_call_on_close() -> None:
+    solid = SolidBlockReader(io.BytesIO(b"0123"))
+    called: list[bool] = []
+    with pytest.raises(EOFError):
+        solid.open_member(5, 1, on_close=lambda: called.append(True))
+    gc.collect()
+    assert called == []
+    assert solid.spent
+
+
+def test_a_block_is_spent_once_a_read_meets_its_end_or_raises() -> None:
+    solid = SolidBlockReader(io.BytesIO(b"0123"))
+    member = solid.open_member(0, 6)
+    assert member.read(6) == b"0123"
+    assert not solid.spent  # a short read is not the end yet
+    assert member.read(6) == b""
+    assert solid.spent
+
+    class _Fails(io.BytesIO):
+        def read(self, n: int | None = -1, /) -> bytes:
+            if self.tell():
+                raise OSError("damaged")
+            return super().read(n)
+
+    solid = SolidBlockReader(_Fails(b"0123"))
+    member = solid.open_member(0, 4)
+    assert member.read(1) == b"0"
+    assert not solid.spent
+    for _ in range(2):
+        with pytest.raises(OSError, match="damaged"):
+            member.read(1)
+        assert solid.spent

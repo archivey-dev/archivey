@@ -24,6 +24,7 @@ from archivey.exceptions import CorruptionError, DiagnosticRaisedError
 from archivey.internal.backends.sevenzip.reader import SevenZipReader
 from archivey.internal.diagnostic_contexts import SolidReopenContext
 from archivey.internal.solid_opens import SolidRun, _SolidDecoded
+from archivey.internal.streams.streamtools.solid import _MemberSlice
 from tests.conftest import requires
 
 pytestmark = requires("py7zr")
@@ -178,20 +179,17 @@ def test_a_read_that_raises_closes_its_decoder() -> None:
     with open_archive(io.BytesIO(_archive())) as reader:
         stream = reader.open(_NAMES[1])
         lent = cast(SevenZipReader, reader)
-        real = type(lent)._keep_folder
-        kept: list[object] = []
-        lent._keep_folder = lambda folder: kept.append(real(lent, folder))  # type: ignore[method-assign]
 
         def interrupt(_n: int = -1) -> bytes:
             raise KeyboardInterrupt
 
-        folder = _lent_folder(stream)
-        inner = folder._inner
-        folder._inner = _Reads(inner, interrupt)  # type: ignore[assignment]
+        folder = _solid_reader(stream)
+        inner = folder._block
+        folder._block = _Reads(inner, interrupt)  # type: ignore[assignment]
         with pytest.raises(KeyboardInterrupt):
             stream.read()
         stream.close()
-        assert kept == []
+        assert lent._kept_folder is None
         assert inner.closed
         assert reader.read(_NAMES[2]) == _data(_NAMES[2])
 
@@ -206,12 +204,11 @@ class _Reads(io.RawIOBase):
         super().close()
 
 
-def _lent_folder(stream: object):
-    from archivey.internal.backends.sevenzip.reader import _LentFolder
-
-    while not isinstance(stream, _LentFolder):
+def _solid_reader(stream: object):
+    """The folder's reader that a member's stream reads from."""
+    while not isinstance(stream, _MemberSlice):
         stream = getattr(stream, "_stream", None) or stream._inner  # type: ignore[attr-defined]
-    return stream
+    return stream._reader
 
 
 def test_an_encrypted_folder_is_kept_with_its_password(decodes: list[int]) -> None:
@@ -270,7 +267,7 @@ def test_a_reader_closed_first_closes_the_kept_decoder(tmp_path: Path) -> None:
     kept = _kept(reader)
     assert kept is not None
     reader.close()
-    assert kept.stream.closed
+    assert kept[1]._block.closed
     assert _kept(reader) is None
 
 
