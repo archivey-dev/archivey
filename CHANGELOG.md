@@ -26,6 +26,8 @@ line. How to write the entry: see
   file's exact times (`tar --format=pax`, Python's `tarfile.add()`).
 - Listing a ZIP after reading `reader.info` takes about a quarter less time: the ZIP's
   index is read once instead of twice.
+- Extracting many small files takes about a quarter less time: 1,000 files of 1 KB from
+  a ZIP went from 0.22 s to 0.16 s on one machine.
 
 ## [0.8.1] - 2027-01-01
 
