@@ -544,6 +544,37 @@ def test_archive_in_several_files(tmp_path: Path) -> None:
             assert reader.header_offset("a.txt") is None
 
 
+@pytest.mark.parametrize("name", ["x", "folder/"])
+def test_zip_in_several_files_cut_inside_a_members_data(
+    tmp_path: Path, name: str
+) -> None:
+    """``None``, as for any member with data there, not the error of the cut."""
+    out = io.BytesIO()
+    with zipfile.ZipFile(out, "w") as zf:
+        zf.writestr("big", bytes(8000))
+        zf.writestr("empty/", b"")
+        start = zf.fp.tell()  # ty: ignore
+        zf.writestr(name, b"abcdef")
+    data = out.getvalue()[: start + 30 + len(name) + 3]
+    path = _parts(data, tmp_path, "cut.zip.00")
+    with archivey.open_archive(path) as reader:
+        _, empty, cut = reader.members_report().members
+        assert reader.data_layers(empty) == ()
+        assert reader.header_offset(cut) is None
+        assert reader.data_layers(cut) is None
+        if name == "x":
+            with pytest.raises(TruncatedError):
+                reader.read(cut)
+
+
+def test_zip_empty_file_has_bytes_of_its_own() -> None:
+    """A deflated empty file is two stored bytes that decode to none."""
+    with open_bytes(make_zip()) as reader:
+        layers = reader.data_layers("empty")
+        assert layers is not None
+        assert (layers[0].size, layers[0].runs[0].size) == (0, 2)
+
+
 def test_file_object_opened_part_way() -> None:
     """The offsets count from where the object stood."""
     for data in (make_zip(), make_tar()):

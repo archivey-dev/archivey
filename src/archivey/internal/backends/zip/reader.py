@@ -5250,12 +5250,16 @@ class ZipReader(BaseArchiveReader):
     ) -> tuple[DataLayer, ...] | None:
         loc = member._raw
         assert isinstance(loc, _ZipLocator), "ZIP member is missing its locator"
-        # First: a size that is not known can be listed as 0.
-        self._refuse_unknown_end(loc, member)
-        if member.type in _NO_DATA_TYPES and loc.compressed_size <= 0:
+        # A size that is not known can be listed as 0.
+        if (
+            self._unknown_end(loc, member) is None
+            and member.type in _NO_DATA_TYPES
+            and loc.compressed_size <= 0
+        ):
             return ()
         if self._volume_count > 1:
             return None
+        self._refuse_unknown_end(loc, member)
         self._refuse_patched_data(loc, member)
         loc = self._with_local_method(loc, member, header_only=True)
         found = self._found
@@ -5291,15 +5295,27 @@ class ZipReader(BaseArchiveReader):
         return None
 
     def _refuse_unknown_end(self, loc: _ZipLocator, member: ArchiveMember) -> None:
-        """Refuse a member whose data has no known end: one a walk over the local
-        headers could not get past, or one salvage found without its sizes."""
+        error = self._unknown_end(loc, member)
+        if error is not None:
+            try:
+                raise error
+            finally:
+                # This frame joins the error's traceback, so it must not hold it.
+                del error
+
+    def _unknown_end(
+        self, loc: _ZipLocator, member: ArchiveMember
+    ) -> ArchiveyError | None:
+        """The error a read of ``member`` raises when its data has no known end: one a
+        walk over the local headers could not get past, or one salvage found without
+        its sizes. ``None`` for any other member."""
         stopped = self._walk_stopped_at(loc)
         if stopped is not None:
             # A read fails where the walk did. Past a damaged directory the end record
             # follows the member, so the file is not cut: a local header that runs past
             # the end is corruption (``corrupt``).
             past = self._past_damage_found
-            raise self._walked_error(
+            return self._walked_error(
                 stopped,
                 member.name,
                 corrupt=past is not None and stopped is past.walked,
@@ -5310,13 +5326,14 @@ class ZipReader(BaseArchiveReader):
             and loc.index >= found.first_index
             and found.headers[loc.index - found.first_index].unbounded
         ):
-            raise CorruptionError(
+            return CorruptionError(
                 "The ZIP member's sizes are in a data descriptor that was not found, "
                 "so where its data ends is not known",
                 archive_name=self._archive_name,
                 member_name=member.name,
                 source_format=ArchiveFormat.ZIP,
             )
+        return None
 
     def _refuse_patched_data(self, loc: _ZipLocator, member: ArchiveMember) -> None:
         if loc.flags & _ZIP_MASK_COMPRESSED_PATCHED_DATA:

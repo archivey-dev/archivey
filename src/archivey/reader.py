@@ -1138,8 +1138,9 @@ class ArchiveReader(ForwardArchiveReader):
         file object, it counts from where the object stood when the archive was opened.
 
         In a ZIP or a TAR, the tuple is empty for a member that stores no data, such as
-        a folder or, in a TAR, a link. An empty file there has a run of size 0, and a
-        symlink in a ZIP has one over its target. Two members may share the same bytes.
+        a folder or, in a TAR, a link. An empty file there has a layer of size 0, whose
+        run still holds bytes when the file is compressed or encrypted. A symlink in a
+        ZIP has a run over its target. Two members may share the same bytes.
 
         Only ZIP and TAR answer so far. A later release may answer where this one gives
         ``None``, which is now the answer:
