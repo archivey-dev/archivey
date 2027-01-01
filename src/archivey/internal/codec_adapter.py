@@ -270,7 +270,7 @@ class PluginCodec(StreamCodec):
         # source, so no error of the source is lost here.
         try:
             handler = self.handler
-        except Exception:
+        except Exception:  # noqa: BLE001 - whatever the package's code raises
             return
         apply_stored_metadata(handler, ctx, member, replaced=True)
 
