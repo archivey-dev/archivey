@@ -69,8 +69,8 @@ def unchecked_members(
         return UncheckedMembers(before + after, False)
     if error is None or (not any_found and isinstance(error, TruncatedError)):
         return UncheckedMembers([], True)
-    # ``before[-1]`` can be an earlier file than the one just before the damage: that
-    # one may be a folder or a link, or not have been read.
+    # ``before[-1]`` can be an earlier file than the one just before the damage: that one
+    # may be a folder or a link, or not have been read.
     return UncheckedMembers((before[-1:] if last_counts else []) + after, True)
 
 
