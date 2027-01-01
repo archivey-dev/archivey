@@ -23,18 +23,11 @@ Each idea carries a status:
 
 **Good first contribution** marks an idea that is small and self-contained.
 
-## In progress
+## Writing
 
-- **Parallel extraction.** An opt-in `decode_threads` setting decodes ahead on several
-  cores: [PR 2357](https://github.com/archivey-dev/archivey/pull/2357), measured in
-  [`investigations/parallel-extraction-2026-12.md`](investigations/parallel-extraction-2026-12.md).
-- **Writing archives.** [PR 2384](https://github.com/archivey-dev/archivey/pull/2384)
-  and
-  [`investigations/archive-writing-design.md`](investigations/archive-writing-design.md).
-  Two things belong in the first version, because both shape the API: reproducible
-  output, and whether extended attributes, ACLs and owners are kept. A later step is to
-  copy compressed data through unchanged when the source and the destination use the
-  same codec and parameters.
+- **Copy compressed data through unchanged.** *Needs design.* When `add_members()` moves
+  a member between archives of the same codec and parameters, it could copy the
+  compressed bytes and skip decoding and compressing them again.
 
 ## Reading
 

@@ -9,22 +9,6 @@ mitigation imposes lives on the format handbook page ([`formats/`](formats/)), a
 behaviour lives in the handbook's sharp-edges tables and, when users hit it, in
 the user docs ([`docs/formats.md`](../docs/formats.md) for format behaviour).
 
-## `tell()` after an interrupt can count bytes that never came out (open)
-
-**Symptom.** A program catches a Ctrl-C that stopped a read of a member and reads on.
-When the interrupt landed on a line of a layer that had its bytes from the layer below
-and had not returned them, `tell()` counts those bytes, and the next read starts after
-them. The bytes returned are the ones at `tell()`, but a caller that joins what its
-reads returned has a hole. All formats, with and without threads. In a ZIP pass, about
-120 of the 280 lines that run under a read do this.
-
-**What archivey does.** `AheadStream` puts its own count back. No other layer does.
-
-**What remains.** The caller has to add up the bytes its reads returned and compare the
-sum with `tell()`. `ArchiveStreamImpl` has such a count (`_delivered`), but it adds a
-read's bytes before the `return`, where an interrupt can still land. So a fix there has
-to put the count back when the read raises, before it compares.
-
 ## MacPaw `unar` / XADMaster: RAR5 solid after an empty entry is silent-wrong (open)
 
 **Symptom.** On a RAR5 solid archive, `unar` fails on a member with data that comes after
@@ -537,6 +521,20 @@ it had 35 failures, 12 errors and no ENOMEM. On the runner, 800 dropped default-
 decoders hold 9 MB on CPython and 6.4 GB on PyPy; with 8 MiB of pressure each, the PyPy
 heap stays at 82 MB. The xdist worker count and `PYPY_GC_MAX` are not the cause.
 
+## Decoding threads can stay after a caught Ctrl-C (open)
+
+**Symptom.** With `decode_threads` above 1, a program that catches a Ctrl-C raised
+inside a read of a ZIP or 7z pass can keep that pass's threads, blocked, until it exits.
+They hold the reader, its source and up to 128 MB of decoded data. After such a ZIP
+pass, several `open()` calls at once (`concurrent_operations=True`) can report a sound
+archive as damaged. In a test that interrupts reads over and over, threads were left
+after 4 to 55 interrupts. The option is off by default.
+
+**What archivey does.** Nothing yet. A pass that no signal interrupts ends its threads.
+
+**What remains.** The fix changes how a pass ends, and comes with the next minor
+release.
+
 ## A damaged xz stream can lack the last good byte (open)
 
 **Symptom.** A read of a damaged stream gives the bytes before the damage, then raises.
@@ -553,6 +551,23 @@ would have released the last byte. So it gives liblzma one xz block at a time
 (`_BlockwiseDecompressor`), which does not help in the cases above.
 
 **Evidence.** `tests/test_decode_prefix.py` covers the xz cases that work.
+
+## A seek to the end that a strict policy stops leaves the position where the decoder is (open)
+
+**Symptom.** A compressed stream has data after its end, the policy raises for
+`ARCHIVE_TRAILING_DATA`, and the first thing that reaches the end is
+`seek(0, SEEK_END)`. The seek raises. After it, `tell()` is where it was before the seek
+for some codecs and settings, and the end or a place on the way for others: it depends
+on the accelerator and on `max_ratio`. The next `read()` starts from there.
+
+**What archivey does.** `tell()` is right in every case, so a caller that asks for it,
+or seeks again, reads the right bytes. Once the data has been reported, a seek no longer
+raises for it.
+
+**Evidence.** 12,000 random bytes and a short trailer,
+`open_stream(..., seekable=True)`: bzip2 under the default ratio limit gives 0 without
+the accelerator and 12,000 with it; zlib without a ratio limit gives the opposite. gzip,
+zlib and bzip2 of 3 MB give 2,097,152 with the limit.
 
 ## Converting a `.cue` disc over one of its track files can lose members (open)
 
