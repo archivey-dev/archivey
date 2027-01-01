@@ -6,11 +6,11 @@ Run::
     uv run --extra all python -m benchmarks.peers --scale realistic
 
 This is a report, not a gate. ``benchmarks.harness`` compares against the stdlib and
-the nightly fails when those ratios drift; the peers here stay out of it because
-their ratios do not fit its ceiling (libarchive lists a solid 7z without decoding it,
-rarfile starts one ``unrar`` process per member) and libarchive-c needs the system
-``libarchive`` library, which a runner may not have. A missing peer is reported as
-skipped.
+`benchmark-wall.yml` fails when those ratios drift; the peers here stay out of it
+because their ratios do not fit its ceiling (libarchive lists a solid 7z without
+decoding it, rarfile starts one ``unrar`` process per member) and libarchive-c needs the
+system ``libarchive`` library, which a runner may not have. A missing peer is reported
+as skipped.
 
 Two corpora. The harness corpus (64 members of 256 KiB, and the many-member listing
 archives) is mostly codec and listing work. The small-member corpus (4 000 files of

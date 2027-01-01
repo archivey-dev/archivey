@@ -20,7 +20,7 @@ Modes:
   that the old seek slack (baseline×2+8) used to absorb.
 - ``full``: also report wall-time ratios vs stdlib peers, and the per-member cost and
   throughput fitted by ``benchmarks/cost_model.py``. Absolute ratios are noisy
-  on shared runners, so full mode is **not** a PR gate. The change-guarded nightly
+  on shared runners, so full mode is **not** a PR gate. The on-demand run
   (``benchmark-wall.yml``) hard-fails on (1) the ~13× sanity ceiling, when the time
   past it is at least 1 ms, and (2) a case slower than on the commit the last
   measuring run timed, both commits run alternately on the same runner and compared
@@ -29,7 +29,7 @@ Modes:
   forced at least every ~30 days. VISION absolute bands stay informational prints.
   ``--wall-drift-baseline`` compares this run's ratios with an earlier JSON from the
   same host (the release checklist's comparison); ratios from two different runners
-  do not compare well, which is why the nightly no longer uses it.
+  do not compare well, which is why that run no longer uses it.
 
 Comparing two revisions (read this before believing a wall-time delta):
 
@@ -123,8 +123,8 @@ SOLID_RANDOM_BYTES_FACTOR = 1.5
 # (in-ZIP accel ON 44 → OFF 28). Fixtures are deterministic; ±8 covers host jitter.
 SEEK_BASELINE_SLACK = 8
 # Wall-time sanity ceiling for --mode full. Absolute VISION ≤1.3× / ~2× bands stay
-# informational (shared-runner noise); the nightly instead gates on the last measured
-# commit, run again on the same runner (benchmark-wall.yml).
+# informational (shared-runner noise); ``benchmark-wall.yml`` instead gates on the last
+# measured commit, run again on the same runner (benchmark-wall.yml).
 WALL_RATIO_BUDGET = 13.0
 # A case fails the ceiling only when the time past it costs at least this much:
 # (wall_ratio - WALL_RATIO_BUDGET) x the peer's time. Sub-millisecond listing peers move
@@ -654,7 +654,7 @@ def run_cases(
     def solo_wall(fn: Callable[[], Any]) -> tuple[float, Any]:
         """Wall time of a case with no peer: with warmup, the fastest of several calls.
 
-        One call per harness run is too noisy for the nightly's 1.25x gate on a case
+        One call per harness run is too noisy for benchmark-wall's 1.25x gate on a case
         of ~150 ms; see SOLO_MIN_SAMPLES.
         """
         if not warmup:
@@ -1425,7 +1425,7 @@ def run_cases(
     # --- Solid RAR data path ---
     # At ci scale always prefer the committed basic_solid fixture so the structural
     # baseline is stable whether or not the ``rar`` writer is installed. Both the
-    # PR structural gate and the nightly wall job install RARLAB ``unrar``. Realistic
+    # PR structural gate and the wall-time job install RARLAB ``unrar``. Realistic
     # scale may use a generated large solid RAR when the writer built one.
     rar_data_path: Path | None = None
     rar_fixture_note = ""
@@ -1677,14 +1677,14 @@ def _wall_drift_checks(
     min_abs: float = WALL_RATIO_DRIFT_MIN_ABS,
     min_extra_s: float = WALL_RATIO_DRIFT_MIN_EXTRA_S,
 ) -> list[str]:
-    """Fail when wall_ratio regresses vs a previous nightly JSON.
+    """Fail when wall_ratio regresses vs a previous run's JSON.
 
     Compares peer ratios only (cases with ``wall_ratio`` on both sides). A case fails
     only when all three hold: ``new > old × factor``, ``new − old ≥ min_abs``, and
     ``(new − old) × stdlib_wall_s ≥ min_extra_s`` — the extra wall time the drift
     costs at this run's machine speed. The last condition keeps sub-millisecond
     cases from failing on timer noise. ``run_cases`` sets ``stdlib_wall_s`` whenever
-    it sets ``wall_ratio``, so the nightly always applies it; a hand-built
+    it sets ``wall_ratio``, so a full run always applies it; a hand-built
     ``CaseResult`` without ``stdlib_wall_s`` is judged on the two ratio conditions
     alone. Absolute wall seconds are not compared across runs — machine skew
     dominates; the ratio cancels most of it. Missing previous / new cases / dropped
@@ -1718,7 +1718,7 @@ def _wall_drift_checks(
             cost = ""
         failures.append(
             f"{r.case}: wall_ratio={new:.2f} drifted from previous {old:.2f} "
-            f"(>{factor:.2f}× and +{min_abs:.2f} abs{cost}; nightly drift gate)"
+            f"(>{factor:.2f}× and +{min_abs:.2f} abs{cost}; drift gate)"
         )
     return failures
 
@@ -1843,9 +1843,6 @@ def format_text_report(payload: dict[str, Any]) -> str:
         source_sha = payload.get("source_sha")
         if isinstance(source_sha, str) and source_sha:
             lines.append(f"- **source_sha:** `{source_sha[:12]}`")
-    republished = payload.get("republished_at")
-    if isinstance(republished, str) and republished:
-        lines.append(f"- **republished_at:** `{republished}` (ratios unchanged)")
     if detail:
         lines.extend(
             [
@@ -1939,7 +1936,7 @@ def format_text_report(payload: dict[str, Any]) -> str:
             "",
             (
                 f"- VISION target ≤{WALL_RATIO_VISION}× stdlib on common paths "
-                f"(~{WALL_RATIO_VISION_SAFETY}× safety band is informational on nightly)."
+                f"(~{WALL_RATIO_VISION_SAFETY}× safety band is informational)."
             ),
             (
                 f"- Sanity ceiling {WALL_RATIO_BUDGET:.0f}× fails the job when the time "
@@ -2002,7 +1999,7 @@ def main(argv: list[str] | None = None) -> int:
         type=Path,
         default=None,
         help=(
-            "Previous harness JSON (nightly artifact). When set, fail if any "
+            "Previous harness JSON (benchmark-wall artifact). When set, fail if any "
             "case's wall_ratio regresses beyond --wall-drift-factor, "
             "--wall-drift-min-abs and --wall-drift-min-extra-ms (missing file / no "
             "overlapping ratios fail closed)"
@@ -2098,7 +2095,7 @@ def main(argv: list[str] | None = None) -> int:
         "warmup": warmup,
         "results": [asdict(r) for r in results],
     }
-    # Stamp when ratios were actually timed (nightly skip re-publish preserves this).
+    # Stamp when ratios were actually timed.
     if args.mode == "full":
         # Per-member cost and throughput from a ladder of archive shapes, next to
         # the per-fixture ratios. Informational: no gate reads it, so a failure here

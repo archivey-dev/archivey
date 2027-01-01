@@ -111,7 +111,7 @@ others miss.
   list every case where archivey does something else, and why.
 - **Fuzzing.** Every test archive is cut short, bit-flipped, zeroed and padded, and reading it must
   either succeed or raise an `ArchiveyError`. A coverage-guided fuzzer (Atheris) also runs over
-  every format's parser and every decoder, on nights after recent changes and before each release.
+  every format's parser and every decoder before each release.
   It fixes up checksums so its changes reach the code behind them, and it checks that the optional
   fast decoders give the same result as the standard ones.
 - **Rules checked on random archives.** Some tests generate archives, damage them and make random
@@ -120,8 +120,8 @@ others miss.
   example, reading from a file and from a pipe must give the same members and the same bytes. Others
   check name handling, extraction safety and link resolution on random input.
 - **Benchmarks.** Code changes are checked against numbers that shouldn't change by accident, such
-  as how many seeks a read takes and that a solid archive is decoded only once. A nightly run
-  measures time and fails if things get noticeably slower.
+  as how many seeks a read takes and that a solid archive is decoded only once. Every
+  release is timed against the one before it.
 - **A threat model.** Known attacks and gaps are written down with their status, including the
   limits archivey accepts rather than fixes. [Security](security.md) covers what you need to know as
   a user, and the [full threat

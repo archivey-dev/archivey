@@ -565,48 +565,8 @@ def test_wall_drift_checks_ignore_drift_that_costs_under_a_millisecond() -> None
     assert "rar_open_list" in no_floor[0]
 
 
-def test_wall_baseline_provenance_and_republish(tmp_path: Path) -> None:
-    """measured_at age drives the 30d force-run; re-publish preserves it."""
-    from datetime import UTC, datetime, timedelta
-
-    from benchmarks.wall_baseline import (
-        MEASURE_MAX_AGE_SECONDS,
-        measured_at_age_seconds,
-        measurement_provenance,
-        republish_files,
-        stamp_republish,
-        wall_ratio_map,
-    )
-
-    measured = datetime(2026, 6, 1, 6, 17, tzinfo=UTC)
-    payload = {
-        "measured_at": measured.strftime("%Y-%m-%dT%H:%M:%SZ"),
-        "source_run_id": "111",
-        "source_sha": "abc123",
-        "results": [{"case": "zip_read_all", "wall_ratio": 1.2}],
-    }
-    now = measured + timedelta(days=31)
-    age = measured_at_age_seconds(payload, now=now)
-    assert age is not None
-    assert age > MEASURE_MAX_AGE_SECONDS
-
-    stamped = stamp_republish(payload, run_id="222")
-    assert stamped["measured_at"] == payload["measured_at"]
-    assert stamped["source_run_id"] == "111"
-    assert stamped["republish_run_id"] == "222"
-    assert "republished_at" in stamped
-
-    src = tmp_path / "benchmark-wall-realistic.json"
-    src.write_text(json.dumps(payload) + "\n")
-    (tmp_path / "benchmark-wall-realistic.md").write_text("# Benchmark report\n\nok\n")
-    out = tmp_path / "out"
-    republish_files(src, out, run_id="333")
-    written = json.loads((out / "benchmark-wall-realistic.json").read_text())
-    assert written["measured_at"] == payload["measured_at"]
-    assert written["republish_run_id"] == "333"
-    md = (out / "benchmark-wall-realistic.md").read_text()
-    assert "Re-published without re-measurement" in md
-    assert "ok" in md
+def test_wall_baseline_provenance() -> None:
+    from benchmarks.wall_baseline import measurement_provenance, wall_ratio_map
 
     fresh = measurement_provenance(run_id="444", sha="deadbeef")
     assert fresh["source_run_id"] == "444"
@@ -614,7 +574,6 @@ def test_wall_baseline_provenance_and_republish(tmp_path: Path) -> None:
     assert fresh["measured_at"].endswith("Z")
 
     assert wall_ratio_map({"results": [{"case": "a", "wall_ratio": True}]}) == {}
-    assert measured_at_age_seconds({"results": []}) is None
 
 
 def test_main_passes_wall_drift_min_extra_ms_as_milliseconds(

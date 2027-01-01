@@ -156,12 +156,12 @@ def test_a_run_with_no_jobs_names_none() -> None:
     )
 
 
-def test_green_closes_only_on_a_scheduled_run() -> None:
+def test_a_green_run_closes_the_open_issue() -> None:
     issue = issue_with()
     assert report("success", issue=issue) == alert.Action(
         "close", "Green again, `success` on 0123456789ab: https://run"
     )
-    assert report("success", "push", issue=issue).kind == "none"
+    assert report("success", "push", issue=issue).kind == "close"
     assert report("success").kind == "none"
 
 

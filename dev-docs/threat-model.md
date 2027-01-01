@@ -1117,7 +1117,7 @@ writes itself) is exercised against mutated and coverage-guided input.
    ZIP member or 7z coder does, since `AUTO` engages rapidgzip on them only with one.
    libFuzzer's own `-timeout` and `-rss_limit_mb` bound those targets: unlike a Python
    alarm, they fire while the main thread is inside native code. The full partition runs
-   on a change-guarded nightly and on `workflow_dispatch`, which the release gates use
+   on `workflow_dispatch`, which the release gates use
    (`.github/workflows/atheris-fuzz.yml`, `dev-docs/fuzzing.md`).
    `atheris` is in the `fuzz` dependency group only.
 

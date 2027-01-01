@@ -20,9 +20,10 @@ name: PR dashboard
 # ruleset requires it (not yet, 2026-12-17). Pin the issue once by hand after the first
 # run creates it.
 #
-# It runs on the events that change a row, and every 30 minutes as a backstop for those
-# that raise no event here (a CI run finishing, `main` moving under a pull request, a
-# review thread resolved: Actions has no trigger for that, a review by hand).
+# It runs on the events that change a row, CI runs finishing among them, and every two
+# hours as a backstop for those that raise no event here (`main` moving under a pull
+# request, a review thread resolved: Actions has no trigger for that). It ran every 30
+# minutes until 2027-01, when a finished CI run did not start it.
 #
 # Pull request events and submitted reviews reach this workflow through
 # `pr-dashboard-signal.yml`, which does nothing and holds no token: this workflow runs
@@ -43,10 +44,10 @@ on:
   issue_comment:
     types: [created]
   workflow_run:
-    workflows: [Review loop, Risk label, PR dashboard signal]
+    workflows: [Review loop, Risk label, PR dashboard signal, CI]
     types: [completed]
   schedule:
-    - cron: "*/30 * * * *"
+    - cron: "11 */2 * * *"
   workflow_dispatch:
 
 permissions:

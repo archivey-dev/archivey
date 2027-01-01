@@ -56,7 +56,7 @@ again.
 **A conflict is announced on the pull request.** Nothing fails when a conflict stops CI
 and the review loop, so a watching agent would wait indefinitely for a result.
 [`conflict-notice.yml`](../.github/workflows/conflict-notice.yml) runs whenever `main`
-moves, and hourly. For each conflicted pull request it posts one comment per head commit,
+moves. For each conflicted pull request it posts one comment per head commit,
 which wakes the watching session, and takes the `review` label off with a comment saying
 so, unless the label went on in the last 50 minutes and its round may still be
 queued. Merge `main`, push, and add the label again if a round was waiting.
@@ -162,11 +162,10 @@ Each close also checks the round's posts against the shape `code-review-skill` Â
 line, the collapsed `Measured this round` list, a `### K<n> Â·` heading on every inline
 finding and reply, the footer on every post, no tables outside a code fence, and no
 GitHub API error pasted in. The closing comment lists any miss under **Posting
-shape**, and the round marker carries their count (`shape=N`) for the weekly tally. A
+shape**, and the round marker carries their count (`shape=N`). A
 miss is a reviewer defect to fix in the skill or the prompt; it never changes the
 verdict or the next step. When the close cannot read the pull request's comments, it
-says so instead and the marker carries `shape=skipped`, which the tally counts apart
-from the rounds that passed.
+says so instead and the marker carries `shape=skipped`.
 
 The review step runs with `show_full_output` off, so its log shows only the start and
 the totals; full output would print every tool result into a public log, and a result is
@@ -596,12 +595,6 @@ assistant, answers only people.
 - **Measuring the reviewer.** After changing the review skill, the prompt
   (`.github/review-loop-prompt.md`) or the model, rerun the bugs the loop missed ([`review-eval/`](review-eval/README.md))
   and add the score to its results.
-- **Counting what it found.** `review-tally.yml` runs `scripts/review/review_tally.py` each
-  Monday over the week's merged pull requests: rounds per pull request, findings by
-  severity and by who raised them (the Opus pass or a later round), each finding's
-  disposition, findings an earlier fix caused, and rounds whose posts missed the posting
-  shape. The report is the run's job summary.
-  Run the script by hand for any window (`--since`, `--pr`).
 
 ## Setup
 

@@ -542,14 +542,9 @@ def test_dry_run_tag_prints_the_gate_checks(
 WORKFLOWS = ROOT / ".github" / "workflows"
 # Scheduled workflows that are not release gates, and why.
 NOT_RELEASE_GATES = {
-    "benchmark-wall.yml": "the release checklist §2 runs the benchmark by hand",
-    "conflict-notice.yml": "comments on conflicted pull requests; it tests nothing",
     "pr-dashboard.yml": "rewrites the PR dashboard issue; it tests nothing",
-    "dmg-macos.yml": "it checks the DMG test writer and reader against Apple's tools; "
-    "a new check, so it starts outside the gates until its runs have been green",
     "ppmd-native-stress.yml": "it finds pyppmd's known native crashes, which archivey "
     "contains in a child process; a red run must not hold a release",
-    "review-tally.yml": "counts review findings into a job summary; it tests nothing",
 }
 
 
@@ -739,15 +734,26 @@ def test_next_release_line(
     assert release.next_release_line("v0.2.0", newest, verdict, labelled) == expected
 
 
-#: Scheduled workflows whose failures do not open an issue, with the reason.
+#: Workflows that run on a schedule or after a merge to `main` and whose failures open
+#: no issue, with the reason.
 NOT_ALERTED = {
-    "conflict-notice.yml": "runs hourly and only comments on pull requests",
-    "pr-dashboard.yml": "runs every 30 minutes; the issue's stale `Updated` line shows a failure",
+    "conflict-notice.yml": "only comments on pull requests",
+    "docs-checks.yml": "the merge queue ran the same checks on the same commit",
+    "docs-deploy.yml": "the site keeps its previous version until the next merge",
+    "pr-dashboard.yml": "the issue's stale `Updated` line shows a failure",
+    "rapidgzip-truncation-sweep.yml": "an investigation probe",
 }
 
 
-def test_every_scheduled_workflow_is_alerted() -> None:
-    """A scheduled workflow's failure opens an issue unless it is listed in NOT_ALERTED."""
+def _runs_unwatched(triggers: dict) -> bool:
+    """Whether the workflow runs on a schedule or on a push to `main`."""
+    push = triggers.get("push") or {}
+    return "schedule" in triggers or "main" in push.get("branches", ())
+
+
+def test_every_unwatched_workflow_is_alerted() -> None:
+    """A scheduled or post-merge run's failure opens an issue, or the workflow is listed in
+    NOT_ALERTED."""
     yaml = pytest.importorskip("yaml")
     alert = yaml.safe_load(
         (WORKFLOWS / "scheduled-failure-alert.yml").read_text(encoding="utf-8")
@@ -755,7 +761,7 @@ def test_every_scheduled_workflow_is_alerted() -> None:
     watched = set(alert.get("on", alert.get(True))["workflow_run"]["workflows"])
     names = {}
     for path in WORKFLOWS.glob("*.y*ml"):
-        if "schedule" in _triggers(path):
+        if _runs_unwatched(_triggers(path)):
             data = yaml.safe_load(path.read_text(encoding="utf-8"))
             names[path.name] = data.get("name")
     assert set(NOT_ALERTED) <= set(names)
@@ -766,5 +772,5 @@ def test_every_scheduled_workflow_is_alerted() -> None:
     }
     assert missing == {}, "add each `name:` to scheduled-failure-alert.yml"
     assert watched <= set(names.values()), (
-        "a watched name matches no scheduled workflow"
+        "a watched name matches no workflow that runs unwatched"
     )
