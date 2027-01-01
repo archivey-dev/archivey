@@ -2763,10 +2763,18 @@ class BaseArchiveReader(ArchiveReader):
             return
 
         if provenance.chosen_by == "extension":
-            # Detection fell through to the filename because magic, the content probes
-            # and far magic all declined — the same answer detect_format gives when it
-            # refuses the bytes. No rescan is needed to know the format is unconfirmed.
-            self._emit_listed_empty_unconfirmed("extension", None)
+            # The filename named the container because nothing in the bytes did: no
+            # magic, far magic or content probe matched one, on the source or inside
+            # its compressor. No rescan is needed to know the format is unconfirmed.
+            # Of a compressed container the bytes do confirm the compressor: the
+            # listing just decoded it.
+            stream = self._format.stream
+            self._emit_listed_empty_unconfirmed(
+                "extension",
+                None
+                if stream == StreamFormat.UNCOMPRESSED
+                else ArchiveFormat(ContainerFormat.RAW_STREAM, stream).display_name,
+            )
             return
 
         if provenance.chosen_by != "argument" or provenance.source is None:
@@ -2807,8 +2815,9 @@ class BaseArchiveReader(ArchiveReader):
         """Report an empty listing under a format the bytes never confirmed: one the
         caller's ``format=`` (``"argument"``) or the file extension chose.
         ``detected_format`` is what content detection names instead, or ``None`` when it
-        refuses the bytes or cannot read them. An extension pick passes ``None`` without
-        running detection again: detection had already declined the bytes."""
+        refuses the bytes or cannot read them. An extension pick passes ``None``, or the
+        compressor alone for a compressed container, without running detection again:
+        detection had already declined the rest of the bytes."""
         format_name = self._format.display_name
         detected_text = detected_format or "nothing (detection refuses these bytes)"
         self._diagnostics_collector.emit(
