@@ -99,7 +99,6 @@ from archivey.internal.backends.zip.methods import (
     _ZIP_MASK_UTF8,
     DEFLATE_GROWTH,
     RAW_DEFLATE_WBITS,
-    inflate_whole,
 )
 from archivey.internal.backends.zip.parser import (
     CENTRAL_HEADER_SIZE,
@@ -396,6 +395,9 @@ class _EntryData:
             and header.compressed_size <= header.file_size + DEFLATE_GROWTH
             else None
         )
+        #: A read of this member by the caller looks for the link's data too, so that it
+        #: is not decoded twice.
+        self.inflates = self.raw is not None and header.method == _METHOD_DEFLATE
         #: Looks for a Windows link's data in any other member that can be one. Fed
         #: here when the size comes after the data and the stored bytes are the content,
         #: and else by the member's decoder. An encrypted member has one at any size: a file
@@ -657,6 +659,31 @@ class _LateCheck(ReadOnlyIOStream):
                 super().close()
 
 
+class _Inflating(ReadOnlyIOStream):
+    """The content of a deflated member from all of its stored bytes, decoded no
+    further than it is read."""
+
+    def __init__(self, raw: bytearray) -> None:
+        super().__init__()
+        self._decoder = zlib.decompressobj(RAW_DEFLATE_WBITS)
+        self._left: bytes | bytearray = raw
+
+    @override
+    def read(self, n: int = -1, /) -> bytes:
+        self._checkClosed()
+        if n == 0 or self._decoder.eof:
+            return b""
+        data = self._decoder.decompress(self._left, max(n or 0, 0))
+        self._left = self._decoder.unconsumed_tail
+        return data
+
+    @property
+    def ended_with_its_data(self) -> bool:
+        """Whether the deflate stream ended where the stored bytes do."""
+        decoder = self._decoder
+        return decoder.eof and not (decoder.unused_data or decoder.unconsumed_tail)
+
+
 class _Scanned(ReadOnlyIOStream):
     """The decoded data of a member with its sizes in front, shown to a
     :class:`_LinkScan` as the caller reads it. Owns ``decoded``."""
@@ -885,8 +912,9 @@ class ZipPipeReader(ZipReader):
         """:attr:`_ReadMember.link_data` of the member the pass has gone past."""
         if not self._config.read_link_targets or data.entry.damaged_signature:
             return None  # a read of the latter is refused
-        if data.link_scan is not None:
-            found = data.link_scan.result(header)
+        scan = data.link_scan
+        if scan is not None and (data.raw is None or scan.at_end):
+            found = scan.result(header)
         elif data.raw is not None:
             found = self._link_in_raw(member, header, data.raw)
         elif (
@@ -914,20 +942,36 @@ class ZipPipeReader(ZipReader):
             self._check_member_method(member)
         except UnsupportedFeatureError:
             return None  # the caller's config excludes the method
+        size = header.file_size
         if header.method == _METHOD_STORED:
-            head = bytes(raw[:REPARSE_HEADER_BYTES])
+            content = bytes(raw)
+            if size > self._link_length(content):
+                return _NO_LINK_DATA
         else:
-            decoder = zlib.decompressobj(RAW_DEFLATE_WBITS)
+            inflating = _Inflating(raw)
+            # Drawn from the decode limits, like any other decode of a member's data.
+            stream = self._track_decompressed(cast("BinaryIO", inflating))
             try:
-                head = decoder.decompress(raw, REPARSE_HEADER_BYTES)
+                content = stream.read(REPARSE_HEADER_BYTES)
+                if size > self._link_length(content):
+                    return _NO_LINK_DATA
+                while len(content) <= size and (
+                    piece := stream.read(size + 1 - len(content))
+                ):
+                    content += piece
             except zlib.error:
                 return None
-        if header.file_size > REPARSE_HEADER_BYTES + reparse_payload_length(head):
-            return _NO_LINK_DATA
-        content = inflate_whole(bytes(raw), header.method, header.file_size)
-        if content is None or zlib.crc32(content) != header.crc:
+            if not inflating.ended_with_its_data:
+                return None
+        if len(content) != size or zlib.crc32(content) != header.crc:
             return None
         return content
+
+    @staticmethod
+    def _link_length(start: bytes) -> int:
+        """How long data that starts with ``start`` is if it is a reparse buffer."""
+        head = start[:REPARSE_HEADER_BYTES]
+        return REPARSE_HEADER_BYTES + reparse_payload_length(head)
 
     # -- the index ---------------------------------------------------------------------
 
@@ -1348,7 +1392,7 @@ class ZipPipeReader(ZipReader):
         """``decoded``, looked at for a Windows link's data as the caller reads it, when
         the member at hand needs that."""
         data = self._current
-        if data is None or data.link_scan is None:
+        if data is None or (data.link_scan is None and not data.inflates):
             return decoded
         return cast("BinaryIO", _Scanned(decoded, data))
 
