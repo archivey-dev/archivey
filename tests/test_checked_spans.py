@@ -26,6 +26,7 @@ from archivey.internal.config import AcceleratorMode, StreamConfig
 from archivey.internal.streams import checked_spans, decompressor_stream
 from archivey.internal.streams.checked_spans import CheckedSpans
 from archivey.internal.streams.codecs import Codec, open_codec_stream
+from archivey.internal.streams.codecs.deflate_decoder import GzipDecoder
 from archivey.internal.streams.decompressor_stream import DecompressorStream
 from archivey.types import Verification
 from tests.conftest import requires, requires_binary, requires_zstd, zstd_backend
@@ -539,3 +540,16 @@ def test_a_pipe_gives_the_output_of_a_member_before_a_damaged_one() -> None:
         assert stream.read(50_000) == data
         with pytest.raises(CorruptionError):
             stream.read(1)
+
+
+def test_a_flush_gives_the_member_before_a_damaged_one() -> None:
+    """The input that a bounded call left over holds the end of the good member too."""
+    data = random.Random(3).randbytes(5_000)
+    bad = bytearray(gzip.compress(b""))
+    bad[-5] ^= 0xFF
+    decoder = GzipDecoder()
+    first = decoder.feed(gzip.compress(data) + bad, 100)
+    rest = decoder.flush()
+    assert first.data + rest.data == data
+    assert list(rest.checked) == [(0, 5_000)]
+    assert isinstance(decoder.pending_error, CorruptionError)
