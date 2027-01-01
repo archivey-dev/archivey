@@ -684,8 +684,14 @@ def post_review(number: int, review: dict) -> None:
 
 
 def git(*args: str, cwd: Path | None = None) -> str:
+    """Run git. A diff can hold bytes outside UTF-8: git prints a short binary file as text."""
     return subprocess.run(
-        ["git", *args], check=True, capture_output=True, text=True, cwd=cwd
+        ["git", *args],
+        check=True,
+        capture_output=True,
+        encoding="utf-8",
+        errors="replace",
+        cwd=cwd,
     ).stdout
 
 
