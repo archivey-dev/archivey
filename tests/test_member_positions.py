@@ -36,6 +36,7 @@ from archivey.types import (
     DataLayer,
     DataSpan,
 )
+from tests.conftest import requires
 from tests.test_audit_zip import _patched_data_zip
 from tests.test_tar_salvage import _reached_liar
 from tests.zip_aes_fixture import build_aes_zip
@@ -714,6 +715,7 @@ def test_zip_cut_inside_a_members_data_still_says_where_its_header_is(
             reader.data_layers(cut)
 
 
+@requires("cryptography")
 def test_zip_aes_folder_has_the_method_of_its_data() -> None:
     data = build_aes_zip([(b"empty-dir/", b"")], password=b"pw")
     with open_bytes(data) as reader:
