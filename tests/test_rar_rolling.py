@@ -33,6 +33,7 @@ from archivey.exceptions import (
     TruncatedError,
 )
 from archivey.internal.backends.rar import (
+    passes as rar_passes,
     reader as rar_reader,
     rolling as rl,
     synthetic as rs,
@@ -672,13 +673,13 @@ def test_a_pass_of_several_runs_rolls_every_member_once(
 ) -> None:
     """A pass the old route would read as several runs, some holding more than one
     solid stream, is one rolling run over each member once."""
-    monkeypatch.setattr(rar_reader, "_SYNTHETIC_IN_PLACE_THRESHOLD", 20_000)
+    monkeypatch.setattr(rar_passes, "RUN_BYTES", 20_000)
     files = {f"f{i}.bin": _text(6_000) for i in range(6)}
     raw = _rar(tmp_path, files, "-ma5", "-s2")
     unrar_runs.clear()
     got: dict[str, bytes] = {}
     with open_archive(BytesIO(raw), config=_config(None)) as reader:
-        assert len(reader._solid_pass_groups() or []) == 3
+        assert len(rar_passes.stream_groups(reader) or []) == 3
         for member, stream in reader.stream_members():
             if stream is not None and member.is_file:
                 got[member.name] = stream.read()

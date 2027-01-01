@@ -1625,7 +1625,7 @@ def test_password_list_on_a_member_of_unknown_size(
     """With no usable PswCheck, a candidate list is judged by decoding the member.
     Its size is unknown, so the probe is ``_probe_unknown_size``: the wrong
     candidate is refused, the right one reads the member and fills its size."""
-    monkeypatch.setattr(rar_reader, "_psw_check_usable", lambda enc: False)
+    monkeypatch.setattr(rar_reader, "psw_check_usable", lambda enc: False)
     verdicts: list[PasswordConfirmVerdict] = []
     probe = rar_reader._probe_unknown_size
 

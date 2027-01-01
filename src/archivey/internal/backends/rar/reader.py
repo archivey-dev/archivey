@@ -20,6 +20,8 @@ Module split:
   their spool charges
 - :mod:`.copy_sources` — keeps the bytes a solid pass decodes for the RAR5 file
   copies that read them later
+- :mod:`.dictionary_cost` — the dictionary memory a read needs, from the headers
+- :mod:`.passes` — the data passes: many members from one program's output
 - this module — ``BaseArchiveReader``: list from the parser; member **data** via unrar,
   or via ``unar`` when selected
 
@@ -36,11 +38,11 @@ Data-open shapes, under ``unrar``:
   the original archive with an include mask instead (``RarReader._synthetic_file``)
 - Solid pass (``stream_members`` / extraction) → one program's output, read
   through :class:`SolidBlockReader` and cut by offset
-  (``RarReader._drive_solid_pass``). Over a stream source whose packed members
+  (:mod:`.passes`). Over a stream source whose packed members
   pass one run, with an ``unrar`` that reads rolling volumes, one ``unrar`` run fed
   the members as volumes (:mod:`.rolling`); with an older one, when the pass
-  splits into runs (``RarReader._solid_pass_run_plan``), one ``unrar`` run per run of
-  whole solid streams (:class:`_SolidPassPipe`); otherwise one pipe over a copy of
+  splits into runs (``passes.stream_runs``), one ``unrar`` run per run of
+  whole solid streams (:class:`.passes.SolidPassPipe`); otherwise one pipe over a copy of
   the whole archive
 - A stream source's copy over 64 MiB packed, or one the spool limit has no room for,
   is fed to ``unrar`` as rolling volumes too, when it reads them (:class:`_RollingRead`)
@@ -60,21 +62,18 @@ and RAR5 ConvertHashToMAC when checksums are tweaked.
 
 from __future__ import annotations
 
-import bisect
 import functools
-import hashlib
 import io
 import itertools
 import re
 import subprocess
 import unicodedata
 import zlib
-from collections.abc import Callable, Generator, Hashable, Iterable, Iterator, Mapping
-from contextlib import contextmanager
-from dataclasses import dataclass, field, replace
+from collections.abc import Callable, Iterable, Iterator, Mapping
+from dataclasses import replace
 from datetime import datetime
 from pathlib import Path
-from typing import Any, BinaryIO, NamedTuple
+from typing import Any, BinaryIO
 
 from archivey.config import ArchiveyConfig, RarDecompressor, RarOptions, SpoolLimits
 from archivey.cost import AccessCost, CostReceipt, ListingCost, StreamCapability
@@ -93,7 +92,6 @@ from archivey.exceptions import (
     UnsupportedFeatureError,
     raw_message_of,
 )
-from archivey.internal.backends.rar.copy_sources import FileCopySources
 from archivey.internal.backends.rar.crypto import (
     convert_blake2sp_to_mac,
     convert_crc_to_mac,
@@ -111,12 +109,16 @@ from archivey.internal.backends.rar.diagnostics import (
     emit_unknown_redirect,
     report_unchecked_after_damage,
 )
+from archivey.internal.backends.rar.dictionary_cost import (
+    DictionaryCost,
+    chain_dictionary_cost,
+    unrar_dictionary_costs,
+)
 from archivey.internal.backends.rar.headers import (
     _RAR3_M0,
     _RAR5_XREDIR_REPARSE_POINTS,
     NEED_FIRST_VOLUME_MSG,
     RarArchive,
-    RarEncryptionInfo,
     RarMemberInfo,
     RarOwner,
     RarParseOptions,
@@ -124,17 +126,26 @@ from archivey.internal.backends.rar.headers import (
     _rar5_redirect_target,
     archive_index,
     comment_metadata_bytes,
+    data_is_in_one_place,
+    data_is_reachable,
+    has_stored_digest,
     header_metadata_bytes,
     locale_mapped_escapes,
     mark_missing_next_volume,
     walked_members,
 )
 from archivey.internal.backends.rar.parser import parse_rar_archive, parse_rar_volumes
+from archivey.internal.backends.rar.passes import (
+    NonsolidBatches,
+    UnarSolidPass,
+    UnrarSolidPass,
+)
 from archivey.internal.backends.rar.passwords import (
     PasswordCheck,
     RarPasswords,
     _password_as_str,
     _undecodable_with_candidate,
+    psw_check_usable,
 )
 from archivey.internal.backends.rar.rar3 import (
     RAR3_AES_EXTRACT_VERSION,
@@ -142,7 +153,7 @@ from archivey.internal.backends.rar.rar3 import (
 )
 from archivey.internal.backends.rar.rar5 import (
     _RAR5_XENC_AES256,
-    RAR5_XENC_TWEAKED,
+    crc_is_tweaked,
 )
 from archivey.internal.backends.rar.rolling import (
     RollingVolumes,
@@ -164,7 +175,6 @@ from archivey.internal.backends.rar.synthetic import (
     placeholder_name,
     read_stored_header,
     solid_chain,
-    solid_run_starts,
 )
 from archivey.internal.backends.rar.synthetic_files import (
     RarSyntheticFiles,
@@ -183,6 +193,7 @@ from archivey.internal.backends.rar.unar import (
 )
 from archivey.internal.backends.rar.unrar import (
     UNAR_BY_POSITION_HINT,
+    close_on_error,
     decompress_rar3_blob,
     find_rarlab_unrar,
     open_unrar_p,
@@ -195,9 +206,7 @@ from archivey.internal.backends.rar.unrar import (
 from archivey.internal.backends.rar.volume_set import RarVolumeSet
 from archivey.internal.base_reader import (
     BaseArchiveReader,
-    pass_has_data,
 )
-from archivey.internal.caller_stop import refusal_after_interrupt
 from archivey.internal.config import (
     KeyDerivationBudget,
     check_decoder_memory,
@@ -272,14 +281,11 @@ from archivey.internal.streams.crypto import (
 from archivey.internal.streams.respawn import RespawnStream
 from archivey.internal.streams.streamtools import (
     CloseAlsoStream,
-    ReadOnlyIOStream,
     SlicingStream,
-    SolidBlockReader,
     read_exact,
 )
 from archivey.internal.streams.verify import (
     build_member_verifier,
-    raised_from_corruption,
 )
 from archivey.internal.unix_mode import special_file_type
 from archivey.internal.volumes import (
@@ -478,29 +484,6 @@ def _restarts_decoder(info: RarMemberInfo) -> bool:
     return restarts_decoder(info) and info.damaged_header is None
 
 
-def _data_is_in_one_place(info: RarMemberInfo) -> bool:
-    """Whether the member's packed data is one run starting at ``data_offset``.
-
-    A part of a split member has a split flag set. Once the parser merges the parts,
-    the member keeps the first part's ``data_offset`` and the total packed size, and
-    ``spanned_volumes`` marks it: a read from ``data_offset`` would run past the first
-    volume's part into the next header.
-    """
-    return not (info.split_before or info.split_after or info.spanned_volumes)
-
-
-def _data_is_reachable(info: RarMemberInfo) -> bool:
-    """Whether every packed byte of the member can be sliced out of the sources.
-
-    Either one run (:func:`_data_is_in_one_place`) or every part of a member merged
-    across volumes: ``data_parts``, with no part expected before the first or after
-    the last.
-    """
-    return _data_is_in_one_place(info) or (
-        bool(info.data_parts) and not info.split_before and not info.split_after
-    )
-
-
 def _stream_copy_refused_note(program: str, reason: str) -> str:
     return (
         f"Reading a member that {program} has to read, such as a compressed one, will "
@@ -617,78 +600,6 @@ _SYNTHETIC_IN_PLACE_THRESHOLD = 64 * 1024 * 1024
 _ROLLING_VOLUME_BYTES = 16 * 1024 * 1024
 
 
-@dataclass(slots=True)
-class _PassRun:
-    """Whole solid streams one ``unrar`` run of a stream-source pass reads.
-
-    ``start`` is the first stream's first archive index, ``indices`` the members
-    with packed data, ``packed`` their packed bytes.
-    """
-
-    start: int
-    indices: list[int]
-    packed: int
-
-
-@dataclass(slots=True)
-class _RestOutputs:
-    """The outputs a solid pass reads after a member placed in its output failed
-    its check: runs of whole solid streams, one at a time, each its own ``unrar``
-    output cut from offset 0. So a run that decodes to another length than its
-    headers say moves no member of a later run, and no read runs into a later run.
-
-    The work stays linear in the archive however many streams are damaged. The
-    streams are listed once (``groups``, with ``starts`` their first archive
-    indices), so a
-    move scans no member. And a run is copied only when a member is read from
-    it, and is sized by ``RarReader._rest_run`` so that the streams a failure
-    makes the pass copy again are fewer bytes than the runs read without one
-    since the failure before it (``sound``): all the outputs together copy at
-    most twice the packed bytes of the streams they cover.
-
-    ``blocked_through`` is the last archive index a synthetic archive cannot hold
-    or ``unrar`` would stop at (-1 when none): no output starts at or before it.
-    ``run`` is the output being read, ``stop`` the archive index it ends before,
-    ``after`` the position in ``groups`` of the next one, ``costs`` its members'
-    dictionary costs and ``block`` its pipe once a member is read from it.
-    """
-
-    groups: list[_PassRun]
-    starts: list[int]
-    blocked_through: int
-    run: _PassRun | None = None
-    stop: int = 0
-    after: int = 0
-    sound: int = 0
-    costs: dict[int, _DictionaryCost] = field(default_factory=dict)
-    block: SolidBlockReader | None = None
-
-
-@dataclass(slots=True)
-class _OtherOutput:
-    """An ``open_fn`` a solid pass's ``plan`` answers for a member it placed in
-    another output than the pass's own (``RarReader._drive_solid_pass``). The errors
-    of that member's stream go to ``on_member_error``, as for a member placed by
-    offset: its place there depends on the members before it in the same way."""
-
-    open: Callable[[], BinaryIO]
-
-    def __call__(self) -> BinaryIO:
-        return self.open()
-
-
-@dataclass(slots=True)
-class _FoundPass:
-    """How a solid pass reads the members salvage found past damage: runs over
-    synthetic archives of whole found solid streams (:class:`_PassRun`), read back
-    to back after the original archive's pipe, each found member's offset in that
-    output and the dictionary cost of reading up to it, by archive index."""
-
-    runs: list[_PassRun]
-    offsets: dict[int, int]
-    costs: dict[int, _DictionaryCost]
-
-
 def _rolling_volume_bytes(limits: SpoolLimits) -> int:
     """The size of one rolling volume: :data:`_ROLLING_VOLUME_BYTES`, or half the
     spool limit when that is smaller, which leaves room for the copies a pass keeps
@@ -697,19 +608,6 @@ def _rolling_volume_bytes(limits: SpoolLimits) -> int:
     if limit is None:
         return _ROLLING_VOLUME_BYTES
     return max(1, min(_ROLLING_VOLUME_BYTES, limit // 2))
-
-
-def _pass_run_bytes(limits: SpoolLimits) -> int:
-    """The packed bytes a run of several solid streams may hold.
-
-    ``_SYNTHETIC_IN_PLACE_THRESHOLD``, so small streams share one ``unrar`` start;
-    0 (one stream per run) when the spool limit leaves less than twice that, so a
-    run never needs more of a small limit than its largest stream does.
-    """
-    limit = limits.max_bytes
-    if limit is not None and limit < 2 * _SYNTHETIC_IN_PLACE_THRESHOLD:
-        return 0
-    return _SYNTHETIC_IN_PLACE_THRESHOLD
 
 
 # Shared CompressionMethod tuples — many-member listing hits the same method byte
@@ -732,109 +630,6 @@ _COMPRESSION_BY_METHOD: dict[int, tuple[CompressionMethod, ...]] = {
 }
 
 
-class _DictionaryCost(NamedTuple):
-    """What one read costs in dictionary memory, and which header the cost came from.
-
-    ``count`` is compared against ``DecoderLimits.max_decoder_memory``. ``declared``
-    is the dictionary behind ``count``, and ``declarer`` the archive index of the
-    member whose header declared it. ``declarer`` is -1, and ``declared`` 0, when no
-    header is behind the count: a member that uses no dictionary outside a solid
-    ``unrar`` walk, or one ahead of every member that does. A count of 0 does not
-    imply -1 (an empty compressed member is its own declarer). Both are for the
-    refusal message: under ``unrar`` the count can be smaller than ``declared``, and
-    in a solid archive, a shared mask or a pass the declarer can be another member.
-    Compare two costs with :func:`_larger_cost`, not ``max``.
-    """
-
-    count: int
-    declared: int
-    declarer: int
-
-
-_NO_DICTIONARY = _DictionaryCost(0, 0, -1)
-
-
-def _chain_dictionary_cost(
-    members: list[RarMemberInfo], span: range
-) -> _DictionaryCost:
-    """:func:`_unrar_dictionary_costs` for a synthetic archive holding ``span``.
-
-    ``unrar`` decodes the chain from the stream start, so the window is the largest
-    dictionary declared in it, capped at the bytes decoded to reach the target.
-    """
-    window = decoded = 0
-    declarer = -1
-    for index in span:
-        info = members[index]
-        if uses_no_dictionary(info):
-            continue
-        if info.dictionary_size > window or declarer < 0:
-            window, declarer = info.dictionary_size, index
-        decoded += info.file_size
-    return _DictionaryCost(min(window, decoded), window, declarer)
-
-
-def _larger_cost(a: _DictionaryCost, b: _DictionaryCost) -> _DictionaryCost:
-    """The larger count, with the declaration behind that count."""
-    return b if b.count > a.count else a
-
-
-def _unrar_dictionary_costs(archive: RarArchive) -> list[_DictionaryCost]:
-    """The dictionary bytes RARLAB ``unrar`` can touch to decode each member, in order.
-
-    Measured with ``unrar`` 7.00 (``dev-docs/formats/rar.md`` §7). ``unrar`` sizes a
-    nonsolid member's window to the smaller of its declared dictionary and its
-    unpacked size, and the pages fill only as output is written. A 64 KiB member
-    that declares 4 GiB stays near 8 MiB resident. In a solid archive the window
-    only grows: ``unrar`` keeps the largest dictionary declared by any member it
-    has decoded. It decodes every earlier member, across solid streams too. A
-    member that starts a new stream still paid about 300 MiB for the 1 GiB window
-    and 300 MB of data ahead of it. So the count for a solid member is the smaller
-    of the largest dictionary declared up to and including it and the unpacked
-    bytes of those members.
-
-    The unpacked size is a header value, as the dictionary is. When it is too
-    small, the reader's own size check stops reading at that size, and ``unrar``
-    then blocks on the full pipe. So the bytes written, and so the pages touched,
-    stay near the declared size. A stored member, a directory and a redirect use
-    no dictionary (:func:`uses_no_dictionary`) and add nothing to the window or
-    to the decoded bytes. In a nonsolid archive they count 0. In a solid one they
-    count the window built ahead of them, because ``unrar`` decodes every earlier
-    member to reach them: measured, a stored 64 KiB member behind a 300 MB member
-    declaring 1 GiB took 314 MiB resident. The walk keys on the archive's MAIN
-    solid flag, as ``unrar`` does: with it set and the member's own solid flag
-    clear, the read still took 314 MiB; with it clear and the member's flag set,
-    ``unrar`` decoded nothing ahead (47 MiB, the parent's own). ``rar -s`` writes
-    both flags on every member after the first. The reader slices a stored member
-    itself whatever its solid flag, unless it is encrypted or its encryption is
-    unsettled: such a member reaches ``unrar`` by name and is charged its entry
-    here. Any other stored member reaches ``unrar`` only inside a solid pass.
-    A RAR3 symlink does count: its target is compressed data. That is why this walk
-    does not use ``is_payload_file()`` as :meth:`RarReader._solid_prefix` does.
-    """
-    costs: list[_DictionaryCost] = []
-    window = decoded = 0
-    declarer = -1
-    for index, info in enumerate(archive.members):
-        if not archive.is_solid:
-            costs.append(
-                _NO_DICTIONARY
-                if uses_no_dictionary(info)
-                else _DictionaryCost(
-                    min(info.dictionary_size, info.file_size),
-                    info.dictionary_size,
-                    index,
-                )
-            )
-            continue
-        if not uses_no_dictionary(info):
-            if info.dictionary_size > window or declarer < 0:
-                window, declarer = info.dictionary_size, index
-            decoded += info.file_size
-        costs.append(_DictionaryCost(min(window, decoded), window, declarer))
-    return costs
-
-
 def _copy_source(member: ArchiveMember) -> ArchiveMember | None:
     """The member a RAR5 file copy reads its bytes from, or ``None`` for any other
     member. A copy of a copy is refused when it is read (``_open_file_copy``)."""
@@ -845,12 +640,6 @@ def _copy_source(member: ArchiveMember) -> ArchiveMember | None:
     if source is None or not isinstance(source._raw, RarMemberInfo):
         return None
     return None if source._raw.is_file_copy() else source
-
-
-def has_stored_digest(raw: RarMemberInfo) -> bool:
-    """Whether the header holds a digest of the member's data. RARLAB writers always
-    store one for a file."""
-    return raw.crc32 is not None or raw.blake2sp_hash is not None
 
 
 def _unchecked_after_damage(raw: RarMemberInfo) -> bool:
@@ -936,7 +725,7 @@ def _known_size_floor(member: ArchiveMember) -> int:
 
     A re-decode floor (:meth:`RarReader._solid_prefix`) or a solid-run position for the
     re-decode record stays a floor when an unknown size counts as nothing. Never a
-    pipe offset: that needs the real size (:meth:`RarReader._drive_solid_pass`).
+    pipe offset: that needs the real size (:class:`.passes.SolidPass`).
     """
     return 0 if member.size is None else member.size
 
@@ -961,7 +750,7 @@ def _size_left_unknown(info: RarMemberInfo) -> bool:
     of its data, so a read needs no size.
 
     The header value stays on ``RarMemberInfo.file_size``. The dictionary-memory
-    estimates (:func:`_unrar_dictionary_costs`) still use it: it is larger than any
+    estimates (:func:`unrar_dictionary_costs`) still use it: it is larger than any
     dictionary, so the estimate becomes the declared dictionary, the upper bound.
     """
     return info.size_unknown and (info.is_payload_file() or info.is_hardlink_or_copy)
@@ -982,13 +771,6 @@ def _compression_for(info: RarMemberInfo) -> tuple[CompressionMethod, ...]:
     # Outside M0–M5: UNKNOWN with no level. ``level`` is the M1–M5 method-byte
     # offset (1–5), not ``method - 0x30`` for an arbitrary byte.
     return (CompressionMethod(algo=CompressionAlgorithm.UNKNOWN),)
-
-
-def _crc_is_tweaked(info: RarMemberInfo) -> bool:
-    enc = info.file_encryption
-    if enc is None:
-        return False
-    return bool(enc.flags & RAR5_XENC_TWEAKED)
 
 
 def _member_hashes(info: RarMemberInfo) -> dict[HashAlgorithm, bytes]:
@@ -1022,7 +804,7 @@ def _member_hashes(info: RarMemberInfo) -> dict[HashAlgorithm, bytes]:
     hashes: dict[HashAlgorithm, bytes] = {}
     if info.file_redir is not None or info.encryption_damaged:
         return hashes
-    tweaked = _crc_is_tweaked(info)
+    tweaked = crc_is_tweaked(info)
     if info.crc32 is not None and not tweaked:
         hashes[HashAlgorithm.CRC32] = crc32_digest(info.crc32)
     if info.blake2sp_hash is not None and not tweaked:
@@ -1064,7 +846,7 @@ def _rar_member_extra_and_link(
         extra[RarExtra.FILE_VERSION] = info.file_version
     if info.extract_version is not None:
         extra[RarExtra.EXTRACT_VERSION] = info.extract_version
-    if _crc_is_tweaked(info):
+    if crc_is_tweaked(info):
         # Stored digests are key-tweaked; keep them out of ``hashes`` (see
         # ``_member_hashes``) but expose the raw values for callers / forward-verify.
         if info.crc32 is not None:
@@ -1138,41 +920,6 @@ def _timestamp_field_name(info: RarMemberInfo, slot: str) -> str:
     if slot == "ctime":
         return "created" if info.host_os in _RAR_BIRTH_TIME_HOSTS else "ctime"
     return {"mtime": "modified", "atime": "accessed"}[slot]
-
-
-def _batch_password_key(info: RarMemberInfo) -> Hashable:
-    """What an encrypted member's password is known by, equal for members that one
-    password reads, or ``None`` when nothing in its header says.
-
-    ``rar`` writes one salt per archiving run, which has one password. In RAR5 the
-    record's PswCheck then tells whether a password is that one. RAR 1.5-4 has only
-    the salt, so its password is confirmed by decoding a member that has it
-    (:meth:`RarReader._batch_password`).
-    """
-    enc = info.file_encryption
-    if enc is not None:
-        if not _psw_check_usable(enc):
-            return None
-        return enc.salt, enc.kdf_count, enc.check_value
-    return info.rar3_salt
-
-
-def _psw_check_usable(enc: RarEncryptionInfo) -> bool:
-    """Whether ``enc`` carries a PswCheck that can tell a right password from a wrong one.
-
-    Mirrors the shape test :func:`rar.rar5._check_rar5_password` applies before it
-    derives a key: twelve bytes whose last four are the SHA-256 prefix of the first
-    eight. RAR4 records and a damaged check have none, and a candidate cannot be
-    judged before ``unrar`` runs. It does not mirror that function's ``kdf_count``
-    bound: a usable check with an out-of-range cost still reaches the check, which
-    raises ``CorruptionError`` for the member rather than deriving at that cost.
-    """
-    check = enc.check_value
-    return (
-        check is not None
-        and len(check) == 12
-        and hashlib.sha256(check[:8]).digest()[:4] == check[8:]
-    )
 
 
 def _plain_unrar_text(raw: RarMemberInfo, *, rar5: bool, name_max: int) -> str | None:
@@ -1318,20 +1065,6 @@ def _plain_unrar_masks(
     return plain
 
 
-@contextmanager
-def _close_on_error(owned: BinaryIO) -> Generator[None, None, None]:
-    """Close ``owned`` if the block raises.
-
-    ``owned`` is the stream built before the block; what the block builds on top of it
-    is not closed, so wrap each new outermost stream in its own block.
-    """
-    try:
-        yield
-    except BaseException:
-        owned.close()
-        raise
-
-
 class _UnrarOwnedStream(ProcessOutputStream):
     """Stdout wrapper that terminates the owning ``unrar`` process on close.
 
@@ -1470,196 +1203,6 @@ class _UnrarOwnedStream(ProcessOutputStream):
             raise CorruptionError(
                 "unrar found no matching member (exit 10); the member could not be read"
             )
-
-
-class _SolidPassPipe(ReadOnlyIOStream):
-    """A pass's output from several ``unrar`` runs, read back to back: for a solid
-    pass over a stream source, one run per run of whole solid streams
-    (:class:`_PassRun`), each on a synthetic archive of that run alone.
-
-    ``next_run`` starts the next run, or returns ``None`` after the last. A run's
-    file is removed as soon as its output ends, so one run is on disk at a time.
-    A run that fails to start, or whose read raises, ends the pipe for good:
-    starting the run after it would hand its bytes to the failed run's offsets.
-    Later reads return ``b""``, so the members after it come up short, as they do
-    when the single pipe over the original archive fails.
-    """
-
-    def __init__(
-        self, next_run: Callable[[], tuple[BinaryIO, Callable[[], None]] | None]
-    ) -> None:
-        # Before the base constructor, so close() can read them if that raises.
-        self._next_run = next_run
-        self._current: BinaryIO | None = None
-        self._cleanup: Callable[[], None] | None = None
-        self._done = False
-        super().__init__()
-
-    @override
-    def read(self, n: int = -1, /) -> bytes:
-        self._checkClosed()
-        if n == 0:
-            return b""
-        while True:
-            if self._done:
-                return b""
-            try:
-                if self._current is None:
-                    run = self._next_run()
-                    if run is None:
-                        self._done = True
-                        return b""
-                    self._current, self._cleanup = run
-                data = self._current.read(n)
-                if data:
-                    return data
-                # The run's end: its exit code is mapped on that empty read.
-                self._finish()
-            except BaseException:
-                self._done = True
-                self._finish()
-                raise
-
-    def _finish(self) -> None:
-        current, cleanup = self._current, self._cleanup
-        self._current = self._cleanup = None
-        try:
-            if current is not None:
-                current.close()
-        finally:
-            if cleanup is not None:
-                cleanup()
-
-    @override
-    def close(self) -> None:
-        if self.closed:
-            return
-        try:
-            self._finish()
-        finally:
-            self._done = True
-            super().close()
-
-
-@dataclass(slots=True)
-class _NonsolidBatch:
-    """Members of a nonsolid archive one ``unrar`` run of a pass reads together.
-
-    ``indices`` are archive indices, ``sizes`` their unpacked sizes (the bytes
-    ``unrar`` prints for each) and ``crcs`` their CRC32s. ``tainted`` is the first
-    position whose output did not match its CRC32 or length, or 0 when the run
-    could not be made: from there on the batch's output is not trusted to line up,
-    and the members after it are read on their own.
-
-    ``key`` is ``None`` for plaintext members, else the encryption record they share
-    (:func:`_batch_password_key`): one password reads them all. ``crc_transforms``
-    then holds, for each member whose stored CRC32 was tweaked with that password,
-    what turns the CRC32 of its bytes into the stored one; it is filled when the run
-    starts.
-    """
-
-    indices: list[int]
-    sizes: list[int]
-    crcs: list[int]
-    packed: int
-    key: Hashable = None
-    tainted: int | None = None
-    crc_transforms: dict[int, Callable[[bytes], bytes]] = field(default_factory=dict)
-
-    def crc_matches(self, position: int, crc: int) -> bool:
-        transform = self.crc_transforms.get(position)
-        if transform is not None:
-            return transform(crc32_digest(crc)) == crc32_digest(self.crcs[position])
-        return crc == self.crcs[position]
-
-
-class _CheckedRun(ReadOnlyIOStream):
-    """One batch's ``unrar`` output, checked member by member against the plan.
-
-    Each member's bytes are checked against its CRC32 as they pass, whether a
-    member stream reads them or the block skips them, and the first member that
-    does not match, or a run that ends early, marks the batch
-    (:attr:`_NonsolidBatch.tainted`): the members after it are then read on their
-    own. Nothing is made up: a run that ends early reads short, so the member
-    being read raises :class:`TruncatedError` as its own ``open()`` does, and output
-    past the last member raises :class:`CorruptionError` on the read that
-    completes it. Output past an earlier member moves the ones after it, which then
-    fail their CRC32. ``inner`` is ``None`` for a run that could not be made: it
-    reads nothing, tainted from the start.
-    """
-
-    def __init__(self, inner: BinaryIO | None, batch: _NonsolidBatch) -> None:
-        # Before the base constructor, so close() can read them if that raises.
-        self._inner = inner
-        self._batch = batch
-        self._position = 0
-        self._left = batch.sizes[0] if batch.sizes else 0
-        self._crc = 0
-        self._ended = inner is None
-        if inner is None:
-            batch.tainted = 0
-        super().__init__()
-        self._settle()
-
-    def _settle(self) -> None:
-        """Close the checks of every member whose bytes have all passed."""
-        batch = self._batch
-        while self._left == 0 and self._position < len(batch.sizes):
-            if batch.tainted is None and not batch.crc_matches(
-                self._position, self._crc
-            ):
-                batch.tainted = self._position
-            self._position += 1
-            self._crc = 0
-            if self._position < len(batch.sizes):
-                self._left = batch.sizes[self._position]
-
-    def _read_inner(self, n: int) -> bytes:
-        assert self._inner is not None
-        try:
-            return self._inner.read(n)
-        except Exception:  # noqa: BLE001 - the members read alone report it
-            # A run that fails part-way (unrar died, a bad exit) ends here; the
-            # member being read comes up short, the rest are read one at a time.
-            return b""
-
-    @override
-    def read(self, n: int = -1, /) -> bytes:
-        self._checkClosed()
-        batch = self._batch
-        if n == 0 or self._ended or self._position >= len(batch.sizes):
-            return b""
-        want = self._left if n is None or n < 0 else min(n, self._left)
-        data = self._read_inner(want)
-        if not data:
-            # Ended early: this member is short, so nothing after it lines up.
-            self._ended = True
-            if batch.tainted is None:
-                batch.tainted = self._position
-            return b""
-        self._crc = zlib.crc32(data, self._crc)
-        self._left -= len(data)
-        last = self._position == len(batch.sizes) - 1
-        self._settle()
-        if last and self._left == 0 and self._read_inner(1):
-            self._ended = True
-            if batch.tainted is None:
-                batch.tainted = len(batch.sizes) - 1
-            raise CorruptionError(
-                "Decompressed content exceeds its declared size of "
-                f"{batch.sizes[-1]} bytes."
-            )
-        return data
-
-    @override
-    def close(self) -> None:
-        if self.closed:
-            return
-        try:
-            if self._inner is not None:
-                self._inner.close()
-        finally:
-            super().close()
 
 
 class _RollingRead:
@@ -1877,17 +1420,10 @@ class RarReader(BaseArchiveReader):
         # The synthetic archives kept for ``unrar`` reads, charged to the spool and
         # under its lock.
         self._synthetics = RarSyntheticFiles(self._spool, self._translated_errors)
-        # The nonsolid pass's batches while it runs: each batched member's slot, and
-        # the opener that serves it from its batch's run (``_pass_member_stream``).
+        # The nonsolid pass's batches while it runs (``_pass_member_stream``).
         # One pass runs at a time per reader (a second operation is refused while one
         # is active), so one field serves.
-        self._pass_batched: (
-            tuple[
-                dict[int, tuple[_NonsolidBatch, int, int, _DictionaryCost]],
-                Callable[[ArchiveMember], MemberStreamParts],
-            ]
-            | None
-        ) = None
+        self._pass_batches: NonsolidBatches | None = None
         self._open_archive(
             source,
             start_offset=start_offset,
@@ -2128,16 +1664,16 @@ class RarReader(BaseArchiveReader):
             for member, info in zip(self._members, self._archive.members, strict=True)
         )
 
-    def _member_dictionary_costs(self) -> list[_DictionaryCost]:
+    def _member_dictionary_costs(self) -> list[DictionaryCost]:
         """Each member's dictionary cost under the chosen program, in archive order.
 
         Under ``unar`` the count is the declared size (see
         :func:`unar_dictionary_costs`), so both fields carry it.
         """
         if self._unar_policy is None:
-            return _unrar_dictionary_costs(self._archive)
+            return unrar_dictionary_costs(self._archive)
         return [
-            _DictionaryCost(count, count, declarer)
+            DictionaryCost(count, count, declarer)
             for count, declarer in unar_dictionary_costs(self._archive)
         ]
 
@@ -2213,7 +1749,7 @@ class RarReader(BaseArchiveReader):
         if info.data_parts:
             offset, part_size = info.data_parts[-1]
             end = offset + part_size
-        elif _data_is_in_one_place(info):
+        elif data_is_in_one_place(info):
             end = info.data_offset + info.compress_size
         else:
             return None
@@ -2495,7 +2031,7 @@ class RarReader(BaseArchiveReader):
         if not self._member_needs_password(raw):
             return None
         enc = raw.file_encryption
-        if enc is not None and _psw_check_usable(enc):
+        if enc is not None and psw_check_usable(enc):
             return self._passwords.checked_data_password(enc, member)
         if self._archive.is_solid:
             password = self._archive_data_password()
@@ -2553,7 +2089,7 @@ class RarReader(BaseArchiveReader):
                 for candidate in self._members
                 if isinstance(candidate._raw, RarMemberInfo)
                 and candidate._raw.file_encryption is not None
-                and _psw_check_usable(candidate._raw.file_encryption)
+                and psw_check_usable(candidate._raw.file_encryption)
             ),
             None,
         )
@@ -2649,7 +2185,7 @@ class RarReader(BaseArchiveReader):
             )
 
         size = member.size
-        crc = raw.crc32 if not _crc_is_tweaked(raw) else None
+        crc = raw.crc32 if not crc_is_tweaked(raw) else None
         # Unlike the read path, a tweaked digest does not count here: it can only be
         # verified once a password is chosen, so for such a member the program's exit
         # code is the only CRC signal the probe gets, and suppressing it would leave
@@ -2761,7 +2297,7 @@ class RarReader(BaseArchiveReader):
             and not raw.encryption_unknown
             and not raw.size_unknown
             and not raw.data_parts
-            and _data_is_in_one_place(raw)
+            and data_is_in_one_place(raw)
             and raw.compress_size % AES_BLOCK_SIZE == 0
             and raw.file_size <= raw.compress_size < raw.file_size + AES_BLOCK_SIZE
         ):
@@ -2862,7 +2398,7 @@ class RarReader(BaseArchiveReader):
         if raw.crc32 is None and raw.blake2sp_hash is None:
             return None
         digest = self._decrypted_digest(raw, self._stored_data_cipher(raw, password))
-        if _crc_is_tweaked(raw):
+        if crc_is_tweaked(raw):
             enc = raw.file_encryption
             assert enc is not None
             hash_key = rar5_hash_key(
@@ -3324,7 +2860,7 @@ class RarReader(BaseArchiveReader):
             field = _timestamp_field_name(info, issue.field)
             self._reports.timestamp_invalid(member, index, replace(issue, field=field))
         # Pure; same predicate ``_rar_member_extra_and_link`` uses for extra keys.
-        if not _crc_is_tweaked(info) or self._passwords.candidates.has_passwords():
+        if not crc_is_tweaked(info) or self._passwords.candidates.has_passwords():
             return
         # No password and no provider to ask → no read can forward-transform; surface
         # as unverifiable digests.
@@ -3478,7 +3014,7 @@ class RarReader(BaseArchiveReader):
             return self._open_member(source)
         # Checked as the source's bytes from the pipe are; not counted as decoded
         # output, since the pass already counted them once.
-        with _close_on_error(stream):
+        with close_on_error(stream):
             hashes, vsize, transforms, verify_member = self._payload_verify_args(source)
         return self._member_parts(
             self._watch_unverified(stream, source),
@@ -3492,64 +3028,6 @@ class RarReader(BaseArchiveReader):
             # Fills the source, whose bytes these are (``_share_unknown_copy_size``).
             fill_size=vsize is None,
             digest_error=self._content_error(source),
-        )
-
-    def _file_copy_sources(self, copies: FileCopyPass) -> FileCopySources | None:
-        """What a solid pass keeps for its file copies, or ``None`` when it keeps nothing:
-        it has no copies, or it yields none of their streams."""
-        if not copies.streams:
-            return None
-        sources: dict[int, ArchiveMember] = {}
-        counts: dict[int, int] = {}
-        for m in self._members:
-            if (
-                isinstance(m._raw, RarMemberInfo)
-                and m._raw.is_file_copy()
-                and (source := m.link_target_member) is not None
-                and copies.yields(m)
-            ):
-                key = archive_index(source)
-                sources[key] = source
-                counts[key] = counts.get(key, 0) + 1
-        if not sources:
-            return None
-        keep_source = copies.keep_source
-        return FileCopySources(
-            counts,
-            self._spool.try_reserve,
-            self._spool.release,
-            keep=None if keep_source is None else lambda key: keep_source(sources[key]),
-        )
-
-    def _pass_file_copy_stream(
-        self,
-        member: ArchiveMember,
-        sources: FileCopySources | None,
-        advance_past: Callable[[int], object],
-        pass_costs: dict[int, _DictionaryCost],
-    ) -> ArchiveStreamImpl:
-        """A solid pass's lazy stream for a file copy, served from its kept source."""
-
-        def kept(source: ArchiveMember) -> BinaryIO | None:
-            if sources is None:
-                return None
-            # Reaching the source may start the pass's process or decode through
-            # it, so the source's dictionary is checked as its own read would be.
-            key = archive_index(source)
-            cost = pass_costs.get(key)
-            if cost is not None:
-                self._check_dictionary_memory(source, cost)
-            return sources.open(key, advance_past)
-
-        # Not registered: the pass holds the live-stream slot for all of its streams
-        # (``_iter_stream_members``).
-        return self._wrap_member_stream(
-            member.name,
-            lambda: self._open_file_copy(member, kept),
-            size=member.size,
-            # ``_open_file_copy`` returns parts; see _lazy_member_stream.
-            track_output=False,
-            seekable=self._seek_declared(),
         )
 
     @staticmethod
@@ -3584,609 +3062,24 @@ class RarReader(BaseArchiveReader):
             yield from super()._iter_with_data(copies)
             return
         if not self._archive.is_solid:
-            yield from self._iter_nonsolid_with_batches(copies)
-            return
-        if self._unar_policy is not None:
-            yield from self._iter_solid_with_unar(self._unar_policy, copies)
-            return
-
-        # Bare ``unrar p`` omits ``-ver`` history from the ALL pipe; pass ``-ver``
-        # when any versioned payload FILE is present so demux stays aligned.
-        version_control = any(
-            info.is_payload_file() and info.is_file_version_history()
-            for info in walked_members(self._archive.members)
-        )
-
-        groups = self._solid_pass_groups()
-        # A stream source's pass: one unrar run fed rolling volumes, or runs of
-        # whole solid streams each copied whole. A pass the old route reads as one
-        # copy of the whole archive keeps that copy when it fits the spool limit:
-        # rolling volumes save no disk there, and measured on 4,000 members of
-        # 250 B from a BytesIO they took 612 ms against 456 ms for the whole copy,
-        # as they read every header again.
-        runs = None if groups is None else self._solid_pass_run_plan(groups)
-        rolling = (
-            groups is not None
-            and (runs is not None or not self._whole_copy_fits())
-            and self._rolling_ok()
-        )
-        if rolling:
-            runs = None
-
-        def _spawn() -> BinaryIO:
-            password = self._archive_data_password()
-            if rolling:
-                assert groups is not None
-                return self._start_rolling(
-                    self._pass_entries([i for g in groups for i in g.indices]),
-                    name=self._members[groups[0].start].name,
-                    what="one volume of the archive's packed bytes",
-                    password=password,
-                    mask=None,
-                    solid=True,
-                    named_member=False,
-                    # As for the original archive's pipe (below).
-                    has_hash=True,
-                    password_in_doubt=self._any_password_in_doubt,
-                    holds_undecryptable=self._any_encryption_damaged,
-                )
-            if runs is not None:
-                return _SolidPassPipe(self._solid_pass_runs(runs, password))
-            path = self._spool.ensure_archive_path()
-            proc, stdout = open_unrar_p(
-                path,
-                password=password,
-                version_control=version_control,
-                rar5=self._archive.version == 5,
-                program=self._unrar_program,
-                usage=self._usage,
-            )
-            # Each payload member in the pipe is verified individually (CRC/BLAKE2sp
-            # and declared length via fused ArchiveStream verify), so the pipe-level
-            # unrar exit code is redundant for corruption and is suppressed here to
-            # avoid legacy-format false positives; wrong-password (11) still maps,
-            # and so does RAR4's wrong-password exit 2/3 with nothing emitted,
-            # which is why the pipe is told whether a password is in doubt.
-            return _UnrarOwnedStream(
-                stdout,
-                proc,
-                has_verifiable_hash=True,
-                password_in_doubt=self._any_password_in_doubt,
-                holds_undecryptable=self._any_encryption_damaged,
-            )
-
-        pipe_offset: int | None = 0
-        # Members of unknown size whose bytes sit in the pipe ahead of the cursor.
-        unplaced: list[ArchiveMember] = []
-        # The members salvage found: a second pipe, started on the first read of
-        # one of them (``_found_pass_plan``).
-        found_pass = self._found_pass_plan()
-        found_block: SolidBlockReader | None = None
-
-        def _found_pipe() -> SolidBlockReader:
-            nonlocal found_block
-            if found_block is None:
-                assert found_pass is not None
-                found_block = self._runs_block(found_pass.runs)
-            return found_block
-
-        def _plan_found(
-            member: ArchiveMember, raw: RarMemberInfo, size: int | None
-        ) -> Callable[[], BinaryIO] | None:
-            offset = None if found_pass is None else found_pass.offsets.get(raw.index)
-            if found_pass is None or offset is None or size is None:
-                # Served as ``open()`` serves it.
-                return None
-            cost = found_pass.costs[archive_index(member)]
-
-            def _from_found() -> BinaryIO:
-                self._check_dictionary_memory(member, cost)
-                stream = _found_pipe().open_member(offset, size, lazy=True)
-                return self._watch_unverified(stream, member)
-
-            return _from_found
-
-        # A member placed in the output failed its check (``_plan``).
-        output_in_doubt = False
-        run_starts: set[int] | None = None
-        # The outputs the pass reads after that (``_RestOutputs``), planned at the
-        # first failure.
-        rest: _RestOutputs | None = None
-
-        def _start_rest_run(outputs: _RestOutputs, position: int, sound: int) -> None:
-            """Make ``outputs.groups[position]`` the start of the next output."""
-            if outputs.block is not None:
-                # The driver has closed every stream cut from it.
-                outputs.block.close()
-                outputs.block = None
-            groups = outputs.groups
-            run, after = self._rest_run(groups, position, sound)
-            stop = groups[after].start if after < len(groups) else len(self._members)
-            outputs.run, outputs.after, outputs.stop = run, after, stop
-            outputs.sound = sound
-            outputs.costs = self._stream_pass_costs([run], span=range(run.start, stop))
-
-        def _move_to_rest(raw: RarMemberInfo) -> bool:
-            """Start a new output at ``raw``, which starts a solid stream. ``False``
-            when a synthetic archive cannot hold the streams left: the pass then
-            stays in the output it has."""
-            nonlocal rest
-            if rest is None:
-                rest = self._rest_outputs()
-            first = raw.index
-            position = bisect.bisect_left(rest.starts, first)
-            if first <= rest.blocked_through or position == len(rest.groups):
-                return False
-            # Nothing is known to be sound from here on, so this output holds one
-            # stream (``_rest_run``).
-            _start_rest_run(rest, position, 0)
-            return True
-
-        def _next_rest_run(raw: RarMemberInfo) -> bool:
-            """Start the next output when ``raw`` is past the end of the one the
-            pass reads after a failure.
-
-            The output starts at the stream that holds ``raw``, which need not be
-            the next one: the pass plans no member of a stream that holds only a
-            member ``unrar p`` writes nothing for though it has packed data (a RAR
-            1.5-4 symlink, a redirect of an unknown type), and such a stream is
-            stepped over. The output before it read to its end, so its packed
-            bytes count as sound for the size of this one, unless a member of it
-            failed (``output_in_doubt``, which this start settles)."""
-            nonlocal output_in_doubt
-            if rest is None or rest.run is None:
-                return False
-            index = raw.index
-            if index < rest.stop:
-                return False
-            # ``index >= rest.stop``, the start of ``groups[rest.after]``.
-            position = bisect.bisect_right(rest.starts, index) - 1
-            sound = 0 if output_in_doubt else rest.sound + rest.run.packed
-            output_in_doubt = False
-            _start_rest_run(rest, position, sound)
-            return True
-
-        def _from_rest(member: ArchiveMember, offset: int, size: int) -> _OtherOutput:
-            outputs = rest
-            assert outputs is not None and outputs.run is not None
-            cost = outputs.costs[archive_index(member)]
-            run = outputs.run
-
-            def _open_rest() -> BinaryIO:
-                self._check_dictionary_memory(member, cost)
-                # The driver closes a member's stream before it plans the next
-                # member, so the output is still this member's.
-                assert outputs.run is run
-                if outputs.block is None:
-                    outputs.block = self._runs_block([run])
-                stream = outputs.block.open_member(offset, size, lazy=True)
-                return self._watch_unverified(stream, member)
-
-            return _OtherOutput(_open_rest)
-
-        def _run_starts() -> set[int]:
-            nonlocal run_starts
-            if run_starts is None:
-                run_starts = solid_run_starts(
-                    info for info in self._archive.members if info.found is None
-                )
-            return run_starts
-
-        def _on_member_error(member: ArchiveMember, error: ArchiveyError) -> None:
-            nonlocal output_in_doubt
-            raw = member._raw
-            assert isinstance(raw, RarMemberInfo)
-            # A stored member's output is a copy of its packed bytes, so its
-            # length holds when its digest fails. The verdict may come mapped to
-            # a password error.
-            if raised_from_corruption(error) and not self._can_direct_read(raw):
-                output_in_doubt = True
-
-        def _plan(
-            member: ArchiveMember, raw: RarMemberInfo, size: int | None, _: bool
-        ) -> int | Callable[[], BinaryIO] | None:
-            # ``None`` serves the member as ``open()`` does, outside the pipe.
-            if raw.found is not None:
-                # Salvage found it past damage: the pipe over the original archive
-                # holds no bytes for it, and the found pipe may.
-                return _plan_found(member, raw, size)
-            unknown_version = raw.unknown_compression_version()
-            if unknown_version is not None:
-                # ``unrar p`` writes nothing for it ("Unknown method") and raises
-                # on its first read.
-                def _refused() -> BinaryIO:
-                    raise self._unknown_compression_error(member, unknown_version)
-
-                return _refused
-            if raw.index in self._solid_after_undecodable:
-                # ``unrar p`` stopped at the unknown member, so the pipe holds
-                # nothing for this one. Served as ``open()`` serves it: read by
-                # archivey when stored, refused as unsupported otherwise.
-                return None
-            # ``unrar p`` writes every other payload member, in listing order.
-            nonlocal pipe_offset, output_in_doubt
-            if output_in_doubt and raw.index in _run_starts():
-                # A member before this one failed its check, and a damaged solid
-                # stream can decode to another length than its headers say: 22
-                # bytes for 1680 were measured. The members left in that stream
-                # are lost either way and fail from the output. This one starts a
-                # stream that may be sound, and its place in the output is not
-                # known any more. The pass leaves that output and starts one at
-                # this member (``_RestOutputs``), so each later stream is still
-                # decoded once. Where that output cannot be made the pass stays
-                # in the one it has, and the later members fail from it.
-                output_in_doubt = False
-                moved = _move_to_rest(raw)
-            else:
-                moved = False
-            if moved or _next_rest_run(raw):
-                pipe_offset = 0
-                unplaced.clear()
-            if size is None:
-                # The output is split by size, so a member of unknown size
-                # (``_size_left_unknown``) has no place in it. It is served as
-                # ``open()`` serves it, by its own run, which decodes its solid
-                # stream again. The cursor waits for its size.
-                unplaced.append(member)
-                return None
-            if pipe_offset is not None:
-                for earlier in unplaced:
-                    measured = self._measured_size(earlier)
-                    if measured is None:
-                        # Its own read failed: nothing after it can be placed, and
-                        # each later member gets its own run.
-                        pipe_offset = None
-                        break
-                    pipe_offset += measured
-                unplaced.clear()
-            if pipe_offset is None:
-                return None
-            member_offset = pipe_offset
-            room, sliced = self._output_room(member, raw, size)
-            pipe_offset += room
-            if not sliced:
-                return None
-            if rest is not None and rest.run is not None:
-                return _from_rest(member, member_offset, size)
-            return member_offset
-
-        try:
-            yield from self._drive_solid_pass(
-                copies,
-                _spawn,
-                _plan,
-                costs=None if runs is None else self._stream_pass_costs(runs),
-                on_member_error=_on_member_error,
-            )
-        finally:
+            # The default pass yields every member and serves it as ``open()`` does,
+            # but for the members in a batch (:meth:`_pass_member_stream`).
+            batches = NonsolidBatches(self)
+            self._pass_batches = batches if batches else None
             try:
-                if found_block is not None:
-                    found_block.close()
+                yield from super()._iter_with_data(copies)
             finally:
-                if rest is not None and rest.block is not None:
-                    rest.block.close()
-
-    def _output_room(
-        self, member: ArchiveMember, info: RarMemberInfo, size: int
-    ) -> tuple[int, bool]:
-        """How many bytes of a solid pass's output are this payload member's, by its
-        header, and whether the pass may read the member from them; ``open()``'s way
-        serves it otherwise.
-
-        A member with no digest is not read from them: if it decodes to fewer bytes
-        than its header says, its place in the output runs into the next member's
-        bytes, and nothing would show it. Its own run ends where its output does.
-        """
-        if not has_packed_data(info):
-            # ``unrar`` writes nothing for it, whatever size it declares.
-            return 0, False
-        if (
-            self._can_direct_read(info)
-            and self._stored_sizes_error(member, info) is not None
-        ):
-            # ``open()`` refuses it. ``unrar`` writes the smaller of the two sizes.
-            return min(info.compress_size, info.file_size), False
-        return size, has_stored_digest(info)
-
-    def _stream_pass_costs(
-        self, runs: list[_PassRun], *, span: range | None = None
-    ) -> dict[int, _DictionaryCost]:
-        """:meth:`_pass_dictionary_costs` when each run of solid streams gets its
-        own ``unrar`` (:class:`_SolidPassPipe`): a member pays for its run alone.
-
-        Within a run ``unrar`` keeps the largest window so far across streams, as
-        it does over the whole archive, so the walk resets only where a run starts.
-        ``span`` is the archive indices to walk, by default all of them: the
-        members of ``runs`` when it starts at the first run's start.
-        """
-        members = self._archive.members
-        starts = {run.start for run in runs}
-        costs: dict[int, _DictionaryCost] = {}
-        window = decoded = 0
-        declarer = -1
-        for index in range(len(members)) if span is None else span:
-            info = members[index]
-            if index in starts:
-                window = decoded = 0
-                declarer = -1
-            if not uses_no_dictionary(info):
-                if info.dictionary_size > window or declarer < 0:
-                    window, declarer = info.dictionary_size, index
-                decoded += info.file_size
-            costs[index] = _DictionaryCost(min(window, decoded), window, declarer)
-        return costs
-
-    def _nonsolid_pass_batches(self) -> list[_NonsolidBatch]:
-        """The batches a pass over a nonsolid archive reads with one ``unrar`` each.
-
-        A batch holds consecutive members ``unrar`` would read one at a time
-        (compressed, with a CRC32 and their data in reach), all plaintext or all
-        encrypted under one password (:func:`_batch_password_key`), up to
-        :data:`_SYNTHETIC_IN_PLACE_THRESHOLD` packed bytes; a member larger than
-        that, and a batch of one, keep their own read. So does a member whose
-        dictionary is over ``max_decoder_memory``: ``unrar`` decodes a batch's
-        members past the one read, so each must fit before the run starts, and the
-        member read alone is refused as ``open()`` refuses it. So does a member
-        whose own solid flag is set: ``unrar`` honours that flag even when the MAIN
-        header is not solid, so in a batch it would decode on top of the member
-        before it, where read alone it decodes on an empty window. Every other
-        member is read as ``open()`` reads it and takes no place in a batch's
-        output.
-        """
-        if self._unar_policy is not None:
-            return []
-        # Under 64 MiB packed, so a RAR 1.5-4 header always holds the sizes.
-        cap = _SYNTHETIC_IN_PLACE_THRESHOLD
-        limit = self._config.decoder_limits.max_decoder_memory
-        batches: list[_NonsolidBatch] = []
-        current = _NonsolidBatch([], [], [], 0)
-        for index, member in enumerate(self._members):
-            info = member._raw
-            if not isinstance(info, RarMemberInfo):
-                continue
-            key = _batch_password_key(info) if info.is_encrypted else None
-            if not (
-                member.is_file
-                and info.is_payload_file()
-                and has_packed_data(info)
-                and not info.is_file_copy()
-                and not info.file_solid
-                and (
-                    not info.is_encrypted
-                    or (key is not None and not self._decrypts_natively(info))
-                )
-                and not info.encryption_unknown
-                and info.crc32 is not None
-                # The batch's output is split by size: a member of unknown size
-                # keeps its own read, which runs to the end of its data.
-                and member.size is not None
-                and info.unknown_compression_version() is None
-                and not self._can_direct_read(info)
-                and _data_is_reachable(info)
-                and info.compress_size <= cap
-                and (limit is None or self._dictionary_costs[index].count <= limit)
-                and self._missing_data_error(member, info) is None
-                and self._cut_data_error(member, info) is None
-            ):
-                continue
-            if key != current.key or (
-                current.indices and current.packed + info.compress_size > cap
-            ):
-                batches.append(current)
-                current = _NonsolidBatch([], [], [], 0, key)
-            current.indices.append(index)
-            current.sizes.append(_member_stream_size(member))
-            current.crcs.append(info.crc32)
-            current.packed += info.compress_size
-        batches.append(current)
-        return [batch for batch in batches if len(batch.indices) > 1]
-
-    def _batch_password(
-        self, batch: _NonsolidBatch, member: ArchiveMember
-    ) -> str | None:
-        """The password of an encrypted ``batch``, found for ``member``, the one being
-        opened, as its own read finds it: raising what that raises.
-
-        ``None`` when nothing proves it reads the batch. A run given a wrong password
-        prints nothing, or garbage, and only the member's own read tells that from
-        damage. A RAR5 PswCheck, and the headers of an ``-hp`` archive, are proof; for
-        any other RAR 1.5-4 member it is the CRC32 of the batch's smallest member,
-        decoded once.
-        """
-        password = self._member_data_password(member)
-        if password is None or self._archive.has_header_encryption:
-            return password
-        raw = member._raw
-        assert isinstance(raw, RarMemberInfo)
-        if raw.file_encryption is not None:
-            return password
-        position = min(
-            range(len(batch.sizes)),
-            # A CRC32 over fewer bytes confirms nothing.
-            key=lambda i: (
-                batch.sizes[i] < PASSWORD_CONFIRM_MIN_VERIFIED_BYTES,
-                batch.sizes[i],
-            ),
-        )
-        reference = self._members[batch.indices[position]]
-        try:
-            probe, full_check, cleanup = self._unchecked_password_checks(reference)
-            try:
-                _, verdict = (full_check or probe)(password.encode("utf-8"))
-            finally:
-                cleanup()
-        except ArchiveyError:
-            return None
-        return password if verdict is PasswordConfirmVerdict.CONFIRMED else None
-
-    def _nonsolid_batch_run(
-        self, batch: _NonsolidBatch, password: str | None
-    ) -> tuple[BinaryIO, Callable[[], None]]:
-        """Start ``unrar`` on ``batch``'s synthetic archive, its output held to the
-        batch's plan by :class:`_CheckedRun`. An encrypted batch with no ``password``
-        that is known to read it, a batch whose file does not fit the spool limit, or
-        whose headers cannot be written, gets a run that reads nothing, tainted: its
-        members are then read one at a time, each as ``open()`` reads it. So does one
-        whose file or ``unrar`` fails to start: each member read alone then raises what
-        it raises."""
-        if batch.key is not None and password is None:
-            return _CheckedRun(None, batch), _no_cleanup
-        members = self._archive.members
-        try:
-            for position, index in enumerate(batch.indices):
-                if password is not None and _crc_is_tweaked(members[index]):
-                    # One password reads the whole batch (:func:`_batch_password_key`).
-                    spec = self._tweaked_verify_spec_for(members[index], password)
-                    assert spec is not None
-                    transform = spec[1][HashAlgorithm.CRC32]
-                    batch.crc_transforms[position] = transform
-            return self._start_nonsolid_batch_run(batch, password)
-        except Exception:  # noqa: BLE001 - the members read alone report it
-            return _CheckedRun(None, batch), _no_cleanup
-
-    def _start_nonsolid_batch_run(
-        self, batch: _NonsolidBatch, password: str | None
-    ) -> tuple[BinaryIO, Callable[[], None]]:
-        members = self._archive.members
-        version = self._archive.version
-        charge = SyntheticArchive.overhead(version) + sum(
-            member_size_bound(members[index], position)
-            for position, index in enumerate(batch.indices)
-        )
-        with self._spool.lock:
-            if not self._spool.budget(None).try_reserve(charge):
-                return _CheckedRun(None, batch), _no_cleanup
-        synthetic: SyntheticArchive | None = None
-
-        def cleanup() -> None:
-            if synthetic is not None:
-                synthetic.close()
-            with self._spool.lock:
-                self._spool.budget(None).release(charge)
-
-        # The file is made inside the ``try``: a temporary file that cannot be
-        # made must give the charge back too.
-        try:
-            synthetic = SyntheticArchive(version)
-            synthetic.append(self._pass_entries(batch.indices))
-            proc, stdout = open_unrar_p(
-                synthetic.path,
-                password=password,
-                version_control=True,
-                rar5=version == 5,
-                program=self._unrar_program,
-                usage=self._usage,
-            )
-        except BaseException:
-            cleanup()
-            raise
-        # Each member is held to its CRC32 by the run and verified on its own,
-        # so the exit code adds nothing: the members are plaintext, or the password was
-        # proved before the run (``_batch_password``).
-        owned = _UnrarOwnedStream(stdout, proc, has_verifiable_hash=True)
-        return _CheckedRun(owned, batch), cleanup
-
-    def _iter_nonsolid_with_batches(
-        self, copies: FileCopyPass
-    ) -> Iterator[tuple[ArchiveMember, ArchiveStreamImpl | None]]:
-        """The pass over a nonsolid archive, with batched ``unrar`` runs.
-
-        The default pass yields every member and serves it as ``open()`` does. A
-        member in a batch (:meth:`_nonsolid_pass_batches`) is served from its
-        batch's output instead, demultiplexed by size as a solid pass is, unless
-        its batch's output stopped lining up before it (:class:`_CheckedRun`): then
-        it, and the rest of that batch, are read on their own.
-
-        A batch's run starts when one of its members is opened, and ends when a
-        member of a later batch is: a batch whose members are all skipped costs
-        nothing. Within a batch, opening a member decodes the ones before it.
-        """
-        batches = self._nonsolid_pass_batches()
-        if not batches:
-            yield from super()._iter_with_data(copies)
+                self._pass_batches = None
+                batches.close()
             return
-        slots: dict[int, tuple[_NonsolidBatch, int, int, _DictionaryCost]] = {}
-        for batch in batches:
-            offset = 0
-            for position, index in enumerate(batch.indices):
-                slots[index] = (
-                    batch,
-                    position,
-                    offset,
-                    self._dictionary_costs[index],
-                )
-                offset += batch.sizes[position]
-        # The batch whose run is open, its block, and the run's cleanup.
-        current: tuple[_NonsolidBatch, SolidBlockReader, Callable[[], None]] | None
-        current = None
-
-        def end_run() -> None:
-            nonlocal current
-            if current is None:
-                return
-            _, block, cleanup = current
-            current = None
-            try:
-                block.close()
-            finally:
-                cleanup()
-
-        def block_for(batch: _NonsolidBatch, member: ArchiveMember) -> SolidBlockReader:
-            nonlocal current
-            if current is not None and current[0] is batch:
-                return current[1]
-            end_run()
-            password = (
-                None if batch.key is None else self._batch_password(batch, member)
-            )
-            run, cleanup = self._nonsolid_batch_run(batch, password)
-            try:
-                tracked = self._track_decompressed(run)
-                with _close_on_error(tracked):
-                    block = SolidBlockReader(tracked, refusal=refusal_after_interrupt)
-            except BaseException:
-                try:
-                    run.close()
-                finally:
-                    cleanup()
-                raise
-            current = (batch, block, cleanup)
-            return block
-
-        def batched_open(member: ArchiveMember) -> MemberStreamParts:
-            batch, position, offset, cost = slots[archive_index(member)]
-            if batch.tainted is None:
-                # Every member of the batch fits the limit (the plan leaves out
-                # those that do not), so this run never needs more than that.
-                self._check_dictionary_memory(member, cost)
-                block = block_for(batch, member)
-                view: BinaryIO | None = None
-                if batch.tainted is None:
-                    # Positioning passes the members before it through their
-                    # checks, so it is trusted only if the batch is still clean.
-                    try:
-                        view = block.open_member(offset, batch.sizes[position])
-                    except EOFError:
-                        view = None  # the run ended early: tainted
-                if view is not None:
-                    if batch.tainted is None:
-                        with _close_on_error(view):
-                            # No unverified-read report: a plaintext member has
-                            # nothing to report, and an encrypted batch runs only
-                            # with a password proved for its salt
-                            # (``_batch_password``).
-                            return self._payload_parts(view, member, track_output=False)
-                    view.close()
-            return self._open_member(member)
-
-        # The base pass asks ``_pass_member_stream`` for each member's stream; a
-        # member in a batch gets one served from its batch's run.
-        self._pass_batched = (slots, batched_open)
-        try:
-            yield from super()._iter_with_data(copies)
-        finally:
-            self._pass_batched = None
-            end_run()
+        solid = (
+            UnrarSolidPass(self, copies)
+            if self._unar_policy is None
+            else UnarSolidPass(self, copies, self._unar_policy)
+        )
+        yield from self._drive_pass_streams(
+            self._listed_members(), open_member=solid.open_member, cleanup=solid.close
+        )
 
     @override
     def _pass_member_stream(
@@ -4194,112 +3087,13 @@ class RarReader(BaseArchiveReader):
         member: ArchiveMember,
         open_member: Callable[[ArchiveMember], MemberStreamParts] | None = None,
     ) -> ArchiveStreamImpl:
-        """A member in a batch of the nonsolid pass (:meth:`_iter_nonsolid_with_batches`)
-        is served from its batch's run, opened on the first read; any other as the base
-        pass serves it."""
-        batched = self._pass_batched
-        if batched is not None and archive_index(member) in batched[0]:
-            return self._lazy_member_stream(member, batched[1], register=False)
+        """A member in a batch of the nonsolid pass (:class:`NonsolidBatches`) is served
+        from its batch's run, opened on the first read; any other as the base pass
+        serves it."""
+        batches = self._pass_batches
+        if batches is not None and member in batches:
+            return self._lazy_member_stream(member, batches.open_member, register=False)
         return super()._pass_member_stream(member, open_member)
-
-    def _whole_copy_fits(self) -> bool:
-        """Whether the copy of the whole stream source for ``unrar`` fits the spool
-        limit beside the copies already charged; ``False`` when its size is not
-        known and there is a limit."""
-        size = self._spool.copy_size()
-        if size is None:
-            return self._config.spool_limits.max_bytes is None
-        with self._spool.lock:
-            return self._spool.budget(None).would_fit(size)
-
-    def _solid_pass_groups(self) -> list[_PassRun] | None:
-        """The solid streams of a pass over a stream source, each with the archive
-        indices of its members with packed data (:func:`has_packed_data`), in order.
-
-        ``None`` reads the original archive through one pipe: a source on disk,
-        which needs no copy, and the shapes whose pipe stops early (a member of an
-        unknown compression version, data out of reach) or that a synthetic header
-        cannot hold (a RAR 1.5-4 member past 4 GiB), copied whole for a stream
-        source. ``unrar`` prints the payload members of the streams in the order
-        the original archive's pipe does, so the demultiplexing offsets do not
-        change. A group that is empty is left out.
-        """
-        if self._spool.in_place:
-            return None
-        groups, blocked_through = self._solid_stream_groups()
-        return groups if blocked_through < 0 and groups else None
-
-    def _solid_stream_groups(self) -> tuple[list[_PassRun], int]:
-        """Every solid stream as :meth:`_solid_pass_groups` describes one, whatever
-        the source, and the last archive index a synthetic archive cannot hold or
-        ``unrar`` would stop at (-1 when there is none). The groups that start
-        after that index are whole; the others are not to be used."""
-        members = self._archive.members
-        starts = solid_run_starts(info for info in members if info.found is None)
-        groups: list[_PassRun] = []
-        blocked_through = -1
-        stream_start = -1
-        group_start = -2
-        for index, info in enumerate(members):
-            if info.found is not None:
-                # Salvage found it past damage: the pass reads it on its own
-                # (``_plan``), so the groups are the default walk's.
-                continue
-            if info.index in starts or stream_start < 0:
-                stream_start = index
-            if (
-                info.unknown_compression_version() is not None
-                or info.index in self._solid_after_undecodable
-            ):
-                blocked_through = index
-                continue
-            if not has_packed_data(info):
-                continue
-            if not _data_is_reachable(info) or (
-                self._archive.version != 5 and info.compress_size >= 1 << 32
-            ):
-                blocked_through = index
-                continue
-            if group_start != stream_start:
-                groups.append(_PassRun(stream_start, [], 0))
-                group_start = stream_start
-            groups[-1].indices.append(index)
-            groups[-1].packed += info.compress_size
-        return groups, blocked_through
-
-    def _rest_outputs(self) -> _RestOutputs:
-        """The plan of the outputs a solid pass reads after a member failed its
-        check, none started yet."""
-        groups, blocked_through = self._solid_stream_groups()
-        return _RestOutputs(
-            groups,
-            [group.start for group in groups],
-            blocked_through,
-        )
-
-    def _rest_run(
-        self, groups: list[_PassRun], position: int, sound: int
-    ) -> tuple[_PassRun, int]:
-        """The run of a :class:`_RestOutputs` that starts at ``groups[position]``,
-        and the position after it.
-
-        It takes the next stream while its packed bytes stay within ``sound``, the
-        packed bytes of the runs read without a failure since the last one, and
-        within :func:`_pass_run_bytes`. So the first run after a failure is one
-        stream, and each sound run lets the next be as large as all the runs
-        before it together: a failure in a run of several streams makes the pass
-        copy again less than ``sound`` bytes, and many small sound streams still
-        share an ``unrar`` start. ``groups`` is left as it is.
-        """
-        limit = min(sound, _pass_run_bytes(self._config.spool_limits))
-        first = groups[position]
-        run = _PassRun(first.start, list(first.indices), first.packed)
-        position += 1
-        while position < len(groups) and run.packed + groups[position].packed <= limit:
-            run.indices.extend(groups[position].indices)
-            run.packed += groups[position].packed
-            position += 1
-        return run, position
 
     def _pass_entries(
         self, indices: Iterable[int], *, first: int = 0, name: str | None = None
@@ -4323,422 +3117,100 @@ class RarReader(BaseArchiveReader):
                 raise SyntheticUnsupported("a synthetic header that cannot be written")
             yield entry
 
-    def _found_pass_plan(self) -> _FoundPass | None:
-        """The second pipe of a solid pass, for members salvage found past damage,
-        or ``None`` when no found member can come from one.
-
-        A found member's own read decodes its solid stream, through a synthetic
-        archive of it, back to the member that restarts the decoder; in a pass,
-        one ``unrar`` per member decoded each stream once for each member in it.
-        Here each found stream is decoded once: runs of whole streams, as for a
-        stream source (:meth:`_solid_pass_runs`). A stream qualifies when it starts
-        at a found member a run may start at (:func:`solid_run_starts`), and every
-        member in it is one the run can carry and its own read would decode: known
-        size, data in reach, a known compression version, no lost bytes in its chain.
-        A stream that does not qualify is read member by member, as ``open()`` reads it.
-        """
-        if self._unar_policy is not None:
-            return None
-        members = self._archive.members
-        listed = self._members
-        starts = solid_run_starts(members)
-        streams: list[list[int]] = []
-        current: list[int] | None = None
-        for index, info in enumerate(members):
-            if info.found is None:
-                current = None
-                continue
-            if info.index in starts:
-                current = []
-                streams.append(current)
-            elif current is None:
-                # Continues a stream that did not start at a found member.
-                continue
-            current.append(index)
-        cap = _pass_run_bytes(self._config.spool_limits)
-        runs: list[_PassRun] = []
-        offsets: dict[int, int] = {}
-        costs: dict[int, _DictionaryCost] = {}
-        cursor = 0
-        peak = _NO_DICTIONARY
-        for stream in streams:
-            if not all(self._found_pass_carries(index) for index in stream):
-                continue
-            packed = [i for i in stream if has_packed_data(members[i])]
-            if not packed:
-                continue
-            size = sum(members[i].compress_size for i in packed)
-            if runs and runs[-1].packed + size <= cap:
-                runs[-1].indices.extend(packed)
-                runs[-1].packed += size
-            else:
-                runs.append(_PassRun(stream[0], packed, size))
-            for index in stream:
-                info, member = members[index], listed[index]
-                peak = _larger_cost(peak, self._dictionary_costs[index])
-                if info.is_payload_file() and member.is_file:
-                    assert member.size is not None
-                    room, sliced = self._output_room(member, info, member.size)
-                    if sliced:
-                        offsets[index] = cursor
-                        costs[index] = peak
-                    cursor += room
-        if not runs:
-            return None
-        return _FoundPass(runs, offsets, costs)
-
-    def _found_pass_carries(self, index: int) -> bool:
-        """Whether a run of the found pass can carry member ``index``, as
-        :meth:`_found_pass_plan` asks."""
-        info = self._archive.members[index]
-        member = self._members[index]
-        if info.is_file_copy() or info.encryption_unknown:
-            return False
-        if info.unknown_compression_version() is not None:
-            return False
-        if info.index in self._solid_after_undecodable:
-            return False
-        if not _data_is_reachable(info):
-            return False
-        if self._archive.version != 5 and info.compress_size >= 1 << 32:
-            return False
-        if info.is_payload_file() and member.is_file and member.size is None:
-            return False
-        return (
-            self._lost_chain_error(member, info) is None
-            and self._missing_data_error(member, info) is None
-            and self._cut_data_error(member, info) is None
-        )
-
-    def _solid_pass_run_plan(self, groups: list[_PassRun]) -> list[_PassRun] | None:
-        """The runs of solid streams a pass over a stream source reads one at a time
-        when it is not fed rolling volumes. ``groups`` is left as it is.
-
-        Each run is whole solid streams (``groups``, :meth:`_solid_pass_groups`). A
-        run takes the next stream while its packed bytes stay within
-        :func:`_pass_run_bytes`, so an archive of many small streams does not start
-        one ``unrar`` per stream; a larger stream runs alone.
-
-        ``None`` reads the original archive through one pipe, copied whole: an
-        archive that would be one run. That run would hold every packed member, so
-        it saves no disk over the whole-archive copy, and it reads each header
-        again: measured on 4,000 members of 250 B from a ``BytesIO``, 502 ms
-        against 414 ms for the whole copy.
-        """
-        runs = self._pack_runs(groups)
-        return runs if len(runs) > 1 else None
-
-    def _pack_runs(self, groups: list[_PassRun]) -> list[_PassRun]:
-        """``groups`` joined into runs of at most :func:`_pass_run_bytes` packed
-        bytes each; a larger stream runs alone. ``groups`` is left as it is."""
-        cap = _pass_run_bytes(self._config.spool_limits)
-        runs: list[_PassRun] = []
-        for group in groups:
-            if runs and runs[-1].packed + group.packed <= cap:
-                runs[-1].indices.extend(group.indices)
-                runs[-1].packed += group.packed
-            else:
-                runs.append(_PassRun(group.start, list(group.indices), group.packed))
-        return runs
-
-    def _runs_block(self, runs: list[_PassRun]) -> SolidBlockReader:
-        """The output of ``runs`` read back to back, to be cut by offset: the second
-        pipe of a solid pass (the members salvage found, or the streams left after
-        a member failed its check)."""
-        owned = _SolidPassPipe(
-            self._solid_pass_runs(runs, self._archive_data_password())
-        )
-        with _close_on_error(owned):
-            tracked = self._track_decompressed(owned)
-        with _close_on_error(tracked):
-            return SolidBlockReader(tracked, refusal=refusal_after_interrupt)
-
-    def _solid_pass_runs(
-        self, runs: list[_PassRun], password: str | None
-    ) -> Callable[[], tuple[BinaryIO, Callable[[], None]] | None]:
-        """Start ``unrar`` on the next run's synthetic archive, or ``None`` after
-        the last: the output stream and the cleanup that removes the file."""
-        pending = iter(runs)
-        members = self._archive.members
-        version = self._archive.version
-
-        def next_run() -> tuple[BinaryIO, Callable[[], None]] | None:
-            run = next(pending, None)
-            if run is None:
-                return None
-            indices = run.indices
-            name = self._members[indices[0]].name
-            charge = SyntheticArchive.overhead(version) + sum(
-                member_size_bound(members[index], position)
-                for position, index in enumerate(indices)
-            )
-            with self._spool.lock:
-                self._synthetics.reserve(
-                    charge,
-                    name,
-                    "the packed bytes of one run of solid streams",
-                    fallback=False,
-                )
-            synthetic: SyntheticArchive | None = None
-
-            def cleanup() -> None:
-                if synthetic is not None:
-                    synthetic.close()
-                with self._spool.lock:
-                    self._spool.budget(None).release(charge)
-
-            # The file is made inside the ``try``: a temporary file that cannot be
-            # made must give the charge back too.
-            try:
-                synthetic = SyntheticArchive(version, solid=True)
-                synthetic.append(self._pass_entries(indices))
-                proc, stdout = open_unrar_p(
-                    synthetic.path,
-                    password=password,
-                    version_control=True,
-                    rar5=version == 5,
-                    program=self._unrar_program,
-                    usage=self._usage,
-                )
-            except BaseException:
-                cleanup()
-                raise
-            # As for the original archive's pipe (below): every member is verified
-            # on its own, so only a wrong password's exit maps.
-            owned = _UnrarOwnedStream(
-                stdout,
-                proc,
-                has_verifiable_hash=True,
-                password_in_doubt=self._any_password_in_doubt,
-                holds_undecryptable=self._any_encryption_damaged,
-            )
-            return owned, cleanup
-
-        return next_run
-
-    def _drive_solid_pass(
+    def _run_synthetic(
         self,
-        copies: FileCopyPass,
-        spawn: Callable[[], BinaryIO],
-        plan: Callable[
-            [ArchiveMember, RarMemberInfo, int | None, bool],
-            int | Callable[[], BinaryIO] | None,
-        ],
+        indices: list[int],
         *,
-        costs: dict[int, _DictionaryCost] | None = None,
-        on_member_error: Callable[[ArchiveMember, ArchiveyError], None] | None = None,
-    ) -> Iterator[tuple[ArchiveMember, ArchiveStreamImpl | None]]:
-        """The solid pass over one process's output, demultiplexed by offset.
+        password: str | None,
+        solid: bool,
+        what: str | None = None,
+    ) -> tuple[BinaryIO, Callable[[], None]] | None:
+        """Start ``unrar`` for a pass on a synthetic archive of the members
+        ``indices``: its output, and the cleanup that removes the archive's file.
 
-        ``costs`` replaces :meth:`_pass_dictionary_costs` when the output comes
-        from one process per run of solid streams (:class:`_SolidPassPipe`), and
-        is read only when a member's stream is made.
-
-        ``on_member_error`` is given each error the stream of a member placed by
-        offset raises, the verifier's included, and each error of a member ``plan``
-        placed in another output (:class:`_OtherOutput`).
-
-        ``spawn`` starts the process and returns its output stream. ``plan`` gets each
-        payload member, its stream size and whether its read checks a digest, and
-        returns the member's offset in that output, an ``open_fn`` that serves it
-        some other way, or ``None`` to serve it exactly as ``open()`` does: a member
-        the output does not hold, or one it holds but the pass may not read from
-        there (no digest to check it by). A plain ``int | Callable | None`` is enough
-        for that answer; no slot type is needed.
-
-        ``plan`` may keep a running cursor (the ``unrar`` pass does). This driver
-        calls it once for every payload member that gets past the earlier branches,
-        in listing order. It never calls it for a file copy, a non-payload member,
-        or a member that runs into a missing volume (only the last member present
-        can, so skipping it shifts no later offset). The rule a cursor-keeping
-        ``plan`` must keep is that it advances the cursor past every member the
-        output carries, whatever it answers, and never for one the output does not
-        carry; either mistake would shift every later offset.
+        When the file does not fit the spool limit the refusal names ``what``, or,
+        without one, nothing starts and the answer is ``None``.
         """
-        solid: SolidBlockReader | None = None
-        sources = self._file_copy_sources(copies)
-        pass_costs = self._pass_dictionary_costs() if costs is None else costs
-
-        def _pipe() -> SolidBlockReader:
-            """Spawn the process on the first read into the pass, not at pass start.
-
-            A caller that iterates the pass without reading any member — listing a
-            solid RAR through ``stream_members``, or an extraction whose selector
-            matches nothing — never spawns a process and is never asked for a
-            password. The stream-source copy lives here too, so that caller also writes
-            nothing.
-            """
-            nonlocal solid
-            if solid is None:
-                owned = spawn()
-                with _close_on_error(owned):
-                    tracked = self._track_decompressed(owned)
-                with _close_on_error(tracked):
-                    solid = SolidBlockReader(
-                        tracked if sources is None else sources.tee(tracked),
-                        refusal=refusal_after_interrupt,
-                    )
-            return solid
-
-        def _open(member: ArchiveMember) -> ArchiveStreamImpl | None:
-            # Read straight from the archive (RAR3/4 stores the target as plain
-            # member data), not through the pipe, so its offsets do not move.
-            self._read_pass_link_target(member)
-            raw = member._raw
-            assert isinstance(raw, RarMemberInfo)
-            if sources is not None:
-                # The driver has closed the previous member's stream: a source whose
-                # last copy that was is read by nothing now.
-                sources.advance()
-            if raw.is_file_copy():
-                if (
-                    sources is not None
-                    and member.link_target_member is not None
-                    and copies.yields(member)
-                ):
-                    # Only the copies counted up front count down.
-                    sources.copy_reached(archive_index(member.link_target_member))
-                # Not in the pipe; served from its source's bytes, kept as the pipe
-                # passed them, so the solid stream is not decoded again for it.
-                return self._pass_file_copy_stream(
-                    member,
-                    sources,
-                    lambda end: _pipe().open_member(end, 0),
-                    pass_costs,
-                )
-            if member.type is MemberType.DIRECTORY:
-                # ``unrar p`` writes nothing for a directory, so declared directory
-                # data is not in the pipe and takes no offset in it. It is served
-                # as ``open()`` serves it: sliced from the archive when stored and
-                # unencrypted, refused on the first read otherwise.
-                return (
-                    self._lazy_member_stream(member, register=False)
-                    if pass_has_data(member)
-                    else None
-                )
-            if not raw.is_payload_file() or not member.is_file:
-                return None
-            size = member.size
-            slot = self._solid_pass_slot(
-                member, raw, plan, size, self._read_checks_digest(member, raw)
-            )
-            if slot is None:
-                return self._lazy_member_stream(member, register=False)
-            open_fn: Callable[[], BinaryIO]
-            if isinstance(slot, int):
-                # A ``plan`` places no member of unknown size: the output is split
-                # by size.
-                assert size is not None
-                offset = slot
-                if sources is not None and sources.is_source(archive_index(member)):
-                    sources.register(archive_index(member), offset, size)
-                cost = pass_costs[archive_index(member)]
-
-                def open_fn() -> BinaryIO:
-                    # Checked on the first read, as the spawn is: a pass that skips
-                    # this member is not refused for it. Verify is fused into the
-                    # outer ArchiveStream, so a never-opened handle skips verify on
-                    # close (no solid positioning, and no process, for unread members).
-                    self._check_dictionary_memory(member, cost)
-                    stream = _pipe().open_member(offset, size, lazy=True)
-                    return self._watch_unverified(stream, member)
-
-            else:
-                open_fn = slot
-
-            def open_checked() -> MemberStreamParts:
-                # The digest checks are made after ``open_fn``, which starts the
-                # process and so settles the password: a provider is not asked before
-                # that, and a tweaked digest then has no key.
-                stream = open_fn()
-                with _close_on_error(stream):
-                    return self._payload_parts(stream, member, track_output=False)
-
-            on_error = (
-                (lambda exc: on_member_error(member, exc))
-                if on_member_error is not None and isinstance(slot, (int, _OtherOutput))
-                else None
-            )
-            # Not registered, as the base class's pass streams are not: the pass holds
-            # the live-stream slot for all of them (``_iter_stream_members``).
-            return self._wrap_member_stream(
-                member.name,
-                open_checked,
-                size=member.size,
-                track_output=False,
-                seekable=False,
-                on_error=on_error,
-            )
-
-        def _cleanup() -> None:
-            try:
-                if solid is not None:
-                    solid.close()
-            finally:
-                if sources is not None:
-                    sources.close()
-
-        yield from self._drive_pass_streams(
-            self._listed_members(),
-            open_member=_open,
-            cleanup=_cleanup,
+        version = self._archive.version
+        members = self._archive.members
+        charge = SyntheticArchive.overhead(version) + sum(
+            member_size_bound(members[index], position)
+            for position, index in enumerate(indices)
         )
+        with self._spool.lock:
+            if what is not None:
+                name = self._members[indices[0]].name
+                self._synthetics.reserve(charge, name, what, fallback=False)
+            elif not self._spool.budget(None).try_reserve(charge):
+                return None
+        synthetic: SyntheticArchive | None = None
 
-    def _solid_pass_slot(
-        self,
-        member: ArchiveMember,
-        raw: RarMemberInfo,
-        plan: Callable[
-            [ArchiveMember, RarMemberInfo, int | None, bool],
-            int | Callable[[], BinaryIO] | None,
-        ],
-        size: int | None,
-        has_hash: bool,
-    ) -> int | Callable[[], BinaryIO] | None:
-        """Where a payload member of a solid pass is served from.
+        def cleanup() -> None:
+            if synthetic is not None:
+                synthetic.close()
+            with self._spool.lock:
+                self._spool.budget(None).release(charge)
 
-        The member's offset in the program's output, an ``open_fn`` that serves it
-        some other way (a refusal for missing or cut data), or ``None`` to serve it
-        as ``open()`` does. ``plan`` is :meth:`_drive_solid_pass`'s.
+        # The file is made inside the ``try``: a temporary file that cannot be
+        # made must give the charge back too.
+        try:
+            synthetic = SyntheticArchive(version, solid=solid)
+            synthetic.append(self._pass_entries(indices))
+            proc, stdout = open_unrar_p(
+                synthetic.path,
+                password=password,
+                version_control=True,
+                rar5=version == 5,
+                program=self._unrar_program,
+                usage=self._usage,
+            )
+        except BaseException:
+            cleanup()
+            raise
+        # Every member is verified on its own, so only a wrong password's exit maps
+        # (:meth:`_run_whole_archive`). In a nonsolid batch not even that: its members
+        # are plaintext, or the password was proved before the run.
+        output = _UnrarOwnedStream(
+            stdout,
+            proc,
+            has_verifiable_hash=True,
+            password_in_doubt=self._any_password_in_doubt if solid else None,
+            holds_undecryptable=self._any_encryption_damaged if solid else None,
+        )
+        return output, cleanup
+
+    def _run_whole_archive(self, password: str | None) -> BinaryIO:
+        """Start ``unrar`` on every member of the original archive, for a solid pass.
+
+        Bare ``unrar p`` omits ``-ver`` history from its output; ``-ver`` is passed
+        when any versioned payload FILE is present, so the demux stays aligned.
         """
-        if self._missing_data_error(member, raw) is not None:
-            # Every member from the first missing volume on is refused here,
-            # and the output ends at that volume, so leaving them out of
-            # ``plan`` shifts no offset a member before it is read at.
-            def _refused() -> BinaryIO:
-                error = self._missing_data_error(member, raw)
-                assert error is not None
-                raise error
-
-            return _refused
-        planned = plan(member, raw, size, has_hash)
-        if planned is None:
-            return None
-        # The pass has no native-decrypt or unsettled-plaintext branch: every
-        # member it does not slice directly and ``plan`` does not hand back
-        # to ``open()`` (by answering ``None``) is served from the program's output, stored
-        # encrypted ones included. So for the members that reach here this
-        # one test is the whole of "a member a program would decode".
-        # ``plan`` still runs for a refused member, so the offsets of any member
-        # listed after it do not move.
-        if raw.encryption_damaged:
-
-            def _undecryptable() -> BinaryIO:
-                raise self._encryption_damaged_error(member)
-
-            return _undecryptable
-        if (
-            not self._can_direct_read(raw)
-            and self._cut_data_error(member, raw) is not None
-        ):
-
-            def _cut() -> BinaryIO:
-                error = self._cut_data_error(member, raw)
-                assert error is not None
-                raise error
-
-            return _cut
-        return planned
+        version_control = any(
+            info.is_payload_file() and info.is_file_version_history()
+            for info in walked_members(self._archive.members)
+        )
+        path = self._spool.ensure_archive_path()
+        proc, stdout = open_unrar_p(
+            path,
+            password=password,
+            version_control=version_control,
+            rar5=self._archive.version == 5,
+            program=self._unrar_program,
+            usage=self._usage,
+        )
+        # Each payload member in the pipe is verified individually (CRC/BLAKE2sp
+        # and declared length via fused ArchiveStream verify), so the pipe-level
+        # unrar exit code is redundant for corruption and is suppressed here to
+        # avoid legacy-format false positives; wrong-password (11) still maps,
+        # and so does RAR4's wrong-password exit 2/3 with nothing emitted,
+        # which is why the pipe is told whether a password is in doubt.
+        return _UnrarOwnedStream(
+            stdout,
+            proc,
+            has_verifiable_hash=True,
+            password_in_doubt=self._any_password_in_doubt,
+            holds_undecryptable=self._any_encryption_damaged,
+        )
 
     @override
     def _translate_exception(self, exc: Exception) -> ArchiveyError | None:
@@ -4754,7 +3226,7 @@ class RarReader(BaseArchiveReader):
         read either gets one and checks the digest, or raises.
         """
         return bool(member.hashes) or (
-            _crc_is_tweaked(raw)
+            crc_is_tweaked(raw)
             and (raw.crc32 is not None or raw.blake2sp_hash is not None)
             and self._passwords.candidates.has_passwords()
         )
@@ -4788,7 +3260,7 @@ class RarReader(BaseArchiveReader):
         Returns ``None`` when checksums are not tweaked or no password is available
         (:meth:`_digest_password`); see :meth:`_tweaked_verify_spec_for`.
         """
-        if not _crc_is_tweaked(info):
+        if not crc_is_tweaked(info):
             return None
         password = self._digest_password(member, info)
         if password is None:
@@ -4948,7 +3420,7 @@ class RarReader(BaseArchiveReader):
         # The member's own solid flag does not matter here: a stored member's bytes
         # are plaintext where they sit, even inside a solid stream (``rar -s -ms``),
         # and its parts, when split across volumes, are joined in order.
-        return info.is_stored and _data_is_reachable(info)
+        return info.is_stored and data_is_reachable(info)
 
     def _stored_sizes_error(
         self, member: ArchiveMember, info: RarMemberInfo
@@ -5122,7 +3594,7 @@ class RarReader(BaseArchiveReader):
             # Either size: a header where only one is zero is damage, refused below,
             # not an archive that recorded no target.
             and (raw.file_size > 0 or raw.compress_size > 0)
-            and _data_is_reachable(raw)
+            and data_is_reachable(raw)
         ):
             self._read_stored_link_target(member, raw)
             return
@@ -5222,7 +3694,7 @@ class RarReader(BaseArchiveReader):
             else:
                 detail = "its data is encrypted in a form archivey does not decrypt"
             in_archive = True
-        elif not _data_is_reachable(raw):
+        elif not data_is_reachable(raw):
             reason = "target_data_split_across_volumes"
             detail = "its data is split across volumes and not every part was found"
             in_archive = True
@@ -5417,14 +3889,14 @@ class RarReader(BaseArchiveReader):
     def _check_dictionary_memory(
         self,
         member: ArchiveMember,
-        cost: _DictionaryCost,
+        cost: DictionaryCost,
         *,
         program: str | None = None,
     ) -> None:
         """Refuse a read whose decompressor would allocate over ``max_decoder_memory``.
 
         ``cost`` comes from :attr:`_dictionary_costs`, from a solid chain
-        (:func:`_chain_dictionary_cost`), or from :meth:`_pass_dictionary_costs` for a
+        (:func:`chain_dictionary_cost`), or from :func:`pass_dictionary_costs` for a
         solid pass. Runs before the program is spawned and before a stream source is
         copied to disk for it.
 
@@ -5467,20 +3939,6 @@ class RarReader(BaseArchiveReader):
             counted_from=counted_from,
             usage=self._usage,
         )
-
-    def _pass_dictionary_costs(self) -> dict[int, _DictionaryCost]:
-        """:attr:`_dictionary_costs` for one process that decodes the archive in order.
-
-        A solid pass runs one process over every member, so a member's read also
-        pays for the largest window an earlier member needed. ``unar`` starts a new
-        dictionary for each solid stream, but the process's peak is still the
-        largest one so far.
-        """
-        costs: dict[int, _DictionaryCost] = {}
-        peak = _NO_DICTIONARY
-        for index, cost in enumerate(self._dictionary_costs):
-            costs[index] = peak = _larger_cost(peak, cost)
-        return costs
 
     @override
     def _open_member(self, member: ArchiveMember) -> MemberStreamParts:
@@ -5604,27 +4062,27 @@ class RarReader(BaseArchiveReader):
             )
         params = self._stored_data_cipher(raw, self._stored_data_password(member, raw))
         view = self._direct_view(raw, raw.compress_size)
-        with _close_on_error(view):
+        with close_on_error(view):
             plain = open_aes_decrypt_stream(
                 view, params, owns_inner=True, excluded=self._excluded
             )
         note_crypto_use(self._usage)
-        with _close_on_error(plain):
+        with close_on_error(plain):
             # The ciphertext is padded to whole blocks; the member ends at its
             # unpacked size, and the padding after it is not content.
             trimmed: BinaryIO = SlicingStream(
                 plain, length=raw.file_size, owns_inner=True, probe_source_size=False
             )
-        with _close_on_error(trimmed):
+        with close_on_error(trimmed):
             watched = self._watch_unverified(trimmed, member)
-        with _close_on_error(watched):
+        with close_on_error(watched):
             return self._payload_parts(watched, member)
 
     def _stored_data_password(self, member: ArchiveMember, raw: RarMemberInfo) -> str:
         """The password :meth:`_open_decrypted_stored` decrypts ``member`` with."""
         enc = raw.file_encryption
         password: str | None
-        if enc is not None and _psw_check_usable(enc):
+        if enc is not None and psw_check_usable(enc):
             password = self._passwords.checked_data_password(enc, member)
         else:
             password = self._unchecked_data_password(member)
@@ -5827,7 +4285,7 @@ class RarReader(BaseArchiveReader):
                 has_verifiable_hash=has_hash,
                 password_in_doubt=functools.partial(self._password_in_doubt, member),
             )
-            with _close_on_error(owned):
+            with close_on_error(owned):
                 return self._track_decompressed(owned)
 
         return _spawn
@@ -5945,10 +4403,10 @@ class RarReader(BaseArchiveReader):
         chain = [i for i in span if has_packed_data(members[i])]
         if not chain or chain[-1] != target:
             return None
-        if not all(_data_is_reachable(members[i]) for i in chain):
+        if not all(data_is_reachable(members[i]) for i in chain):
             return None
         # The chain alone: a member before the stream start is not decoded.
-        self._check_dictionary_memory(member, _chain_dictionary_cost(members, span))
+        self._check_dictionary_memory(member, chain_dictionary_cost(members, span))
         in_place = self._spool.in_place and self._plain_mask(member) is not None
         overhead = SyntheticArchive.overhead(self._archive.version)
         what = "the packed bytes of this member's solid stream up to it"
@@ -6144,7 +4602,7 @@ class RarReader(BaseArchiveReader):
                     has_hash=has_hash,
                     password_in_doubt=in_doubt,
                 )
-                with _close_on_error(rolling):
+                with close_on_error(rolling):
                     return self._track_decompressed(rolling)
             proc, stdout = open_unrar_p(
                 synthetic.path(),
@@ -6162,7 +4620,7 @@ class RarReader(BaseArchiveReader):
                 has_verifiable_hash=has_hash,
                 password_in_doubt=in_doubt,
             )
-            with _close_on_error(owned):
+            with close_on_error(owned):
                 return self._track_decompressed(owned)
 
         return _spawn
@@ -6250,7 +4708,7 @@ class RarReader(BaseArchiveReader):
         if not raw.is_encrypted or self._archive.has_header_encryption:
             return False
         enc = raw.file_encryption
-        if enc is not None and _psw_check_usable(enc):
+        if enc is not None and psw_check_usable(enc):
             return False
         return not self._passwords.confirmed(member)
 
@@ -6409,133 +4867,47 @@ class RarReader(BaseArchiveReader):
         empty_means_wrong_password = (
             raw.is_encrypted and member.size is not None and member.size > 0
         )
-        index = raw.index
 
         def _spawn(data_password: str | None, has_digest: bool) -> BinaryIO:
-            data_password = self._unar_password(member, data_password)
-            path = self._unar_archive_path(member)
-            proc, stdout = open_unar_stdout(
-                path,
-                [index],
-                purpose=UNAR_PURPOSE,
-                password=data_password,
-                program=self._unar_program,
-                usage=self._usage,
-            )
-            owned = UnarOutputStream(
-                stdout,
-                proc,
-                has_verifiable_digest=has_digest,
+            owned = self._run_unar(
+                member,
+                [raw.index],
+                data_password,
+                has_digest=has_digest,
                 empty_means_wrong_password=empty_means_wrong_password,
             )
-            with _close_on_error(owned):
+            with close_on_error(owned):
                 return self._track_decompressed(owned)
 
         return _spawn
 
-    def _iter_solid_with_unar(
-        self, policy: UnarRarPolicy, copies: FileCopyPass
-    ) -> Iterator[tuple[ArchiveMember, ArchiveStreamImpl | None]]:
-        """The solid pass over one all-entries ``unar`` run.
-
-        Driven by :meth:`_drive_solid_pass`, as the ``unrar`` pass is: one process, spawned
-        on the first read, demultiplexed by :class:`SolidBlockReader`. The offsets come
-        from :meth:`UnarRarPolicy.solid_pass_offset` because ``unar`` emits a different
-        set of entries than ``unrar p`` (history rows always, RAR3/4 symlink targets
-        too), or only the entries the policy names. A refused member raises on its first
-        read, so a pass that only lists, or skips it, is not refused.
-
-        A member with no digest to check is not served from this run: it gets its own
-        ``unar -i <index>`` run, as :meth:`_open_member_with_unar` would give it. When
-        ``unar`` 1.10.1 drops a member from this run (exit 0), the bytes at that
-        member's offset are the next members' or stale window bytes, often enough of
-        them to pass the size check; only a digest tells them from the member's. A run
-        of one entry writes that entry exactly or not at all, which the size check
-        catches.
-        """
-
-        def _spawn() -> BinaryIO:
-            password = self._unar_password(None, self._archive_data_password())
-            path = self._unar_archive_path(None)
-            proc, stdout = open_unar_stdout(
-                path,
-                policy.solid_pass_indexes,
-                purpose=UNAR_PURPOSE,
-                password=password,
-                program=self._unar_program,
-                usage=self._usage,
-            )
-            # Every member read from this pipe is checked against its declared
-            # size and its stored CRC32 or BLAKE2sp; a member without one is read
-            # by its own run instead (``_plan``). unar 1.10.1 drops a compressed
-            # RAR5 member when a Huffman lookup peeks past its packed data, exit 0
-            # (``scripts/investigations/find_unar_probe_member.py``); the bytes
-            # then read in its place are later members' or stale window bytes,
-            # which the digest catches and the size check often does not. The
-            # exit status adds nothing. A wrong password gives no output at all,
-            # reported as such when a password was needed.
-            return UnarOutputStream(
-                stdout,
-                proc,
-                has_verifiable_digest=True,
-                empty_means_wrong_password=(
-                    policy.solid_pass_needs_password()
-                    and policy.solid_pass_emits_data()
-                ),
-            )
-
-        def _refuse(member: ArchiveMember, reason: str) -> BinaryIO:
-            raise self._unar_refused(member, reason)
-
-        # Running byte totals of the run's members of unknown size, measured in run
-        # order as later members need them: ``totals[i]`` covers the first ``i``.
-        totals = [0]
-
-        def unknown_bytes(count: int) -> int | None:
-            unknown = policy.solid_pass_unknown
-            while len(totals) <= count:
-                member = self._member_for(unknown[len(totals) - 1])
-                measured = self._measured_size(member)
-                if measured is None:
-                    # Its own read failed: nothing after it can be placed.
-                    return None
-                totals.append(totals[-1] + measured)
-            return totals[count]
-
-        def _plan(
-            member: ArchiveMember,
-            raw: RarMemberInfo,
-            size: int | None,
-            has_digest: bool,
-        ) -> int | Callable[[], BinaryIO] | None:
-            if raw.found is not None:
-                # Not in ``unar``'s run over the original archive; a stored one is
-                # read by archivey, the others are refused (``member_refusal``).
-                return None
-            block = self._solid_after_undecodable.get(raw.index)
-            if block is not None and block.same_stream:
-                # Left out of the run (``member_refusal``) and served as ``open()``
-                # serves it, as in the ``unrar`` pass. A member of a later stream
-                # is in the run: ``unar`` reads it.
-                return None
-            refusal = policy.solid_pass_refusal(raw)
-            if refusal is not None:
-                return lambda: _refuse(member, refusal)
-            offset = policy.solid_pass_offset(raw)
-            if offset is not None:
-                # The run's bytes of each earlier member of unknown size come first.
-                skipped = unknown_bytes(policy.solid_pass_unknown_before(raw))
-                offset = None if skipped is None else offset + skipped
-            if not has_digest or offset is None:
-                # No digest would catch misplaced bytes from the shared run (above),
-                # or the run has no place for the member: one of unknown size, or
-                # one after a member whose own read failed (``_measured_size``).
-                return lambda: self._watch_unverified(
-                    self._unar_member_spawner(member, raw, policy)(), member
-                )
-            return offset
-
-        yield from self._drive_solid_pass(copies, _spawn, _plan)
+    def _run_unar(
+        self,
+        member: ArchiveMember | None,
+        indexes: list[int] | None,
+        password: str | None,
+        *,
+        has_digest: bool,
+        empty_means_wrong_password: bool,
+    ) -> BinaryIO:
+        """Start ``unar`` on the entries ``indexes`` (``None`` for all) and return its
+        output. ``member`` is the one read alone, or ``None`` for a pass."""
+        password = self._unar_password(member, password)
+        path = self._unar_archive_path(member)
+        proc, stdout = open_unar_stdout(
+            path,
+            indexes,
+            purpose=UNAR_PURPOSE,
+            password=password,
+            program=self._unar_program,
+            usage=self._usage,
+        )
+        return UnarOutputStream(
+            stdout,
+            proc,
+            has_verifiable_digest=has_digest,
+            empty_means_wrong_password=empty_means_wrong_password,
+        )
 
     @override
     def _get_archive_info(self) -> ArchiveInfo:

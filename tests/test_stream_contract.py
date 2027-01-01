@@ -229,8 +229,8 @@ _NO_INNER = {BlockStream, ReadAtStream, SmallMemberStream}
 _NOT_BUILT: dict[str, str] = {
     "_RollingUnrarStream": "a running unrar process and its volume feeder",
     "_UnrarOwnedStream": "a running unrar process",
-    "_CheckedRun": "a RAR non-solid batch",
-    "_SolidPassPipe": "a RAR solid pass run supplier",
+    "CheckedRun": "a RAR non-solid batch",
+    "SolidPassPipe": "a RAR solid pass run supplier",
     "_FolderChecks": "a 7z folder with CRC anchors and callbacks",
     "_ForwardSlice": "a TAR walker",
     "WinZipAesCodecEnd": "a WinZip AES decrypt stage",

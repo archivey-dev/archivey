@@ -489,6 +489,7 @@ def test_readonly_stream_resume_offset_inventory() -> None:
     )
     from archivey.internal.backends.rar import (
         copy_sources as rar_copy_sources,
+        passes as rar_passes,
         reader as rar_reader,
     )
     from archivey.internal.backends.sevenzip import (
@@ -617,10 +618,10 @@ def test_readonly_stream_resume_offset_inventory() -> None:
         rar_copy_sources._TeeBlock,
         # The same pass's output from several unrar runs back to back: subprocess
         # stdout, with nothing below it that has a table.
-        rar_reader._SolidPassPipe,
+        rar_passes.SolidPassPipe,
         # One batch's unrar stdout held to its planned bytes, for a nonsolid pass:
         # subprocess output, with nothing below it that has a table.
-        rar_reader._CheckedRun,
+        rar_passes.CheckedRun,
         # A member's stored bytes, read forward from the walk's stream (for .tar.gz,
         # the decompressed stream) in one pass. TAR stores member data as is, so no
         # codec above it has a table, and a pass's member streams are forward-only.

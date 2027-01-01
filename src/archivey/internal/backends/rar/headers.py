@@ -536,6 +536,35 @@ class TrailingData(NamedTuple):
     offset: int
 
 
+def data_is_in_one_place(info: RarMemberInfo) -> bool:
+    """Whether the member's packed data is one run starting at ``data_offset``.
+
+    A part of a split member has a split flag set. Once the parser merges the parts,
+    the member keeps the first part's ``data_offset`` and the total packed size, and
+    ``spanned_volumes`` marks it: a read from ``data_offset`` would run past the first
+    volume's part into the next header.
+    """
+    return not (info.split_before or info.split_after or info.spanned_volumes)
+
+
+def data_is_reachable(info: RarMemberInfo) -> bool:
+    """Whether every packed byte of the member can be sliced out of the sources.
+
+    Either one run (:func:`data_is_in_one_place`) or every part of a member merged
+    across volumes: ``data_parts``, with no part expected before the first or after
+    the last.
+    """
+    return data_is_in_one_place(info) or (
+        bool(info.data_parts) and not info.split_before and not info.split_after
+    )
+
+
+def has_stored_digest(raw: RarMemberInfo) -> bool:
+    """Whether the header holds a digest of the member's data. RARLAB writers always
+    store one for a file."""
+    return raw.crc32 is not None or raw.blake2sp_hash is not None
+
+
 def number_members(archive: RarArchive) -> None:
     """Set each member's ``index``. Runs once the listing is complete: after the last
     member of a split set is joined."""

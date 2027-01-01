@@ -2241,3 +2241,12 @@ def _parse_rar5_file_encryption(xdata: bytes, pos: int) -> RarEncryptionInfo:
         iv=iv,
         check_value=check_value,
     )
+
+
+def crc_is_tweaked(info: RarMemberInfo) -> bool:
+    """Whether the stored digests are RAR5 MACs keyed by the password
+    (:func:`.crypto.convert_crc_to_mac`), not plain ones."""
+    enc = info.file_encryption
+    if enc is None:
+        return False
+    return bool(enc.flags & RAR5_XENC_TWEAKED)

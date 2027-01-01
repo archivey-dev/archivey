@@ -1987,7 +1987,7 @@ RAR-specific only. General extraction and name hazards are §2.4.
   regular-file data, skip directories, links and copies — which `is_payload_file()`
   re-implements. Per-member digest verification is the backstop, so a desync surfaces as a
   checksum failure rather than as silent wrong data; a member with no digest is not read
-  from the pipe but on its own (`_output_room`). The
+  from the pipe but on its own (`output_room`). The
   `__rar4` archive is RAR3-family (`-ma4`); only its stored link members declare extract
   version 20 (RAR 2.0). The RARLAB writer stores those targets M0 — it does not
   produce a compressed (LZ-data) RAR3 symlink target, which is why that case is
@@ -2250,8 +2250,8 @@ settled by reading more code. Distinct from §5, which is behaviour a caller alr
     `ResourceLimitError`.
 
   Code: `RarMemberInfo.dictionary_size` (parser), `unar_dictionary_costs`
-  (`rar/unar.py`), `_unrar_dictionary_costs` and `RarReader._check_dictionary_memory`
-  (`rar/reader.py`).
+  (`rar/unar.py`), `unrar_dictionary_costs` (`rar/dictionary_cost.py`) and
+  `RarReader._check_dictionary_memory` (`rar/reader.py`).
 
 - **Settled (0.4.0): the glob-concatenation refusal.** No read builds a mask that selects
   other members, so there is no concatenation to refuse; the refusal and its config flag
@@ -2267,14 +2267,14 @@ settled by reading more code. Distinct from §5, which is behaviour a caller alr
   anyway. At the next solid stream the pass leaves that output and starts a new one
   there, cut from offset 0 by the same rules (agent decision, from the reading-members
   guarantee "the next block reads"). From then on it reads the streams left as runs of
-  whole solid streams, each run its own output (`_RestOutputs`), so a run that decodes
+  whole solid streams, each run its own output (`RestOutputs`), so a run that decodes
   short moves no member of a later run. So each later stream is still decoded once: with
   four streams of two members and the first two damaged, the pass started 4 `unrar`
   runs, where one run for each later member took 7. A sound pass pays nothing. **What
   damage costs stays linear** (`hostile-bytes`: every stream can be made to fail). A run
   is copied when a member is read from it. The first run after a failure is one stream,
   and each run read without a failure lets the next hold as many packed bytes as all the
-  runs since that failure together, up to `_pass_run_bytes` (`_rest_run`). A failure
+  runs since that failure together, up to `pass_run_bytes`. A failure
   therefore makes the pass copy again less than it read soundly since the one before,
   and all these outputs together copy at most twice the packed bytes of their streams.
   The streams are listed once, at the first failure, so a move scans no member. A run
@@ -2299,7 +2299,7 @@ settled by reading more code. Distinct from §5, which is behaviour a caller alr
 
 - **Batches of encrypted members (2026-12-22).** A nonsolid pass reads consecutive
   encrypted members that share a password with one `unrar` run, as it does plaintext
-  ones (`_nonsolid_pass_batches`). `rar` writes one salt per archiving run, and `unrar`
+  ones (`plan_batches`). `rar` writes one salt per archiving run, and `unrar`
   derives the key once per salt and process, so 200 members of 27 KB took 6.2 s one at a
   time and 0.27 s in one run (RAR 1.5-4: 3.5 s and 0.21 s). A run given a wrong password
   prints nothing or garbage, which only a member's own read can tell from damage, so a

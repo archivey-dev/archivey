@@ -14,6 +14,7 @@ passes them in.
 
 from __future__ import annotations
 
+import hashlib
 from collections.abc import Callable
 
 from archivey.exceptions import (
@@ -48,6 +49,24 @@ _UNDECODABLE_WITH_ANY_CANDIDATE = (
 
 #: One candidate's check: the candidate and the verdict, or an ``EncryptionError``.
 PasswordCheck = Callable[[bytes], tuple[bytes, PasswordConfirmVerdict]]
+
+
+def psw_check_usable(enc: RarEncryptionInfo) -> bool:
+    """Whether ``enc`` carries a PswCheck that can tell a right password from a wrong one.
+
+    Mirrors the shape test :func:`rar.rar5._check_rar5_password` applies before it
+    derives a key: twelve bytes whose last four are the SHA-256 prefix of the first
+    eight. RAR4 records and a damaged check have none, and a candidate cannot be
+    judged before ``unrar`` runs. It does not mirror that function's ``kdf_count``
+    bound: a usable check with an out-of-range cost still reaches the check, which
+    raises ``CorruptionError`` for the member rather than deriving at that cost.
+    """
+    check = enc.check_value
+    return (
+        check is not None
+        and len(check) == 12
+        and hashlib.sha256(check[:8]).digest()[:4] == check[8:]
+    )
 
 
 def _password_as_str(password: bytes | str | None) -> str | None:

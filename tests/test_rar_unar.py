@@ -644,7 +644,7 @@ def test_empty_pipe_for_encrypted_data_is_a_password_error(
     The RAR5 PswCheck stops a wrong password before unar runs, so the check is
     skipped here to let one reach unar.
     """
-    monkeypatch.setattr(rar_reader, "_psw_check_usable", lambda _enc: False)
+    monkeypatch.setattr(rar_reader, "psw_check_usable", lambda _enc: False)
     with (
         open_archive(
             _RAR / "encryption__.rar", config=_UNAR, password="wrong"
