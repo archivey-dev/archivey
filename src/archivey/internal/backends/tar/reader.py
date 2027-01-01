@@ -108,6 +108,7 @@ from archivey.internal.backends.tar.parser import (
 from archivey.internal.base_reader import (
     STREAMS_WITH_CHECKSUM,
     BaseArchiveReader,
+    pass_has_data,
 )
 from archivey.internal.callback_scope import is_own_refusal
 from archivey.internal.diagnostic_contexts import (
@@ -186,6 +187,7 @@ from archivey.types import (
     ArchiveMember,
     CompressionAlgorithm,
     CompressionMethod,
+    DataSpan,
     MemberExtra,
     MemberStreams,
     MemberType,
@@ -3595,6 +3597,54 @@ class TarReader(BaseArchiveReader):
     def _open_member_handle(self, member: ArchiveMember) -> ArchiveStreamImpl:
         with self._translated_errors(member.name):
             return super()._open_member_handle(member)
+
+    def _offsets_unknown(self) -> bool:
+        """Whether an offset in the walk's stream says nothing to a caller: an
+        uncompressed TAR in several files, or a salvage walk over a compressed one,
+        whose later segments count from origins of their own."""
+        if self._compressed:
+            return self._segments is not None
+        return self._volume_count > 1
+
+    @override
+    def _member_header_offset(self, member: ArchiveMember) -> int | None:
+        if self._offsets_unknown():
+            return None
+        span = member._raw
+        assert isinstance(span, TarSpan), "TAR member is missing its span"
+        return span.header_offset
+
+    @override
+    def _member_data_span(self, member: ArchiveMember) -> DataSpan | None:
+        span = member._raw
+        assert isinstance(span, TarSpan), "TAR member is missing its span"
+        if (
+            self._offsets_unknown()
+            or span.sparse is not None
+            or not pass_has_data(member)
+        ):
+            return None
+        end = span.data_offset + span.stored_size
+        size = self._plain_source_size
+        if size is not None:
+            if end > size:
+                raise TruncatedError(
+                    f"TAR archive is truncated inside a member's data at offset {size}"
+                )
+        elif (
+            span.stored_size
+            and self._walk_error is not None
+            and member is self._listed[-1]
+        ):
+            # Only the last member of a listing that damage ended can be cut: the walk
+            # went past the data of every other. No size says so, so its last byte is
+            # read, as an open of its own: a default reader has no lock on the handle.
+            reservation = self._state.reserve_live_stream()
+            try:
+                self._independent_data(span, span.stored_size - 1).read(1)
+            finally:
+                self._state.release_reservation(reservation)
+        return DataSpan(span.data_offset, span.stored_size)
 
     # A TAR stores no checksum of its members' data.
     _SMALL_MEMBER_LEVEL = Verification.LENGTH

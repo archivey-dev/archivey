@@ -1,0 +1,451 @@
+"""``reader.header_offset()`` and ``reader.data_span()``: where a member is in the
+archive. The oracles are ``zipfile`` and ``tarfile``, and the bytes at the span."""
+
+from __future__ import annotations
+
+import gzip
+import io
+import random
+import struct
+import tarfile
+import zipfile
+import zlib
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+import archivey
+from archivey import (
+    ArchiveReader,
+    ArchiveyConfig,
+    ArchiveyUsageError,
+    CorruptionError,
+    TruncatedError,
+)
+from archivey.config import SalvageLimits
+from archivey.types import CompressionAlgorithm, DataSpan
+
+TEXT = b"some text that deflates well, " * 200
+NOISE = random.Random(7).randbytes(5000)
+FILES = {"a.txt": TEXT, "b.bin": NOISE, "empty": b"", "dir/c.txt": TEXT[::-1]}
+
+
+class _Unseekable(io.BytesIO):
+    """Makes ``zipfile`` write data descriptors."""
+
+    def seekable(self) -> bool:
+        return False
+
+    def seek(self, *args: Any) -> int:
+        raise io.UnsupportedOperation("seek")
+
+    def tell(self) -> int:
+        raise io.UnsupportedOperation("tell")
+
+
+def make_zip(
+    out: io.BytesIO | None = None, method: int = zipfile.ZIP_DEFLATED
+) -> bytes:
+    out = io.BytesIO() if out is None else out
+    with zipfile.ZipFile(out, "w", method) as zf:
+        for name, data in FILES.items():
+            zf.writestr(name, data)
+    return out.getvalue()
+
+
+def make_tar(format: int = tarfile.GNU_FORMAT, long_name: str = "n" * 150) -> bytes:
+    out = io.BytesIO()
+    with tarfile.open(fileobj=out, mode="w", format=format) as tf:
+        for name, data in {**FILES, long_name: NOISE}.items():
+            info = tarfile.TarInfo(name)
+            info.size = len(data)
+            info.mtime = 1_700_000_000
+            tf.addfile(info, io.BytesIO(data))
+    return out.getvalue()
+
+
+def open_bytes(data: bytes, **kwargs: Any) -> ArchiveReader:
+    return archivey.open_archive(io.BytesIO(data), **kwargs)
+
+
+def check_zip(data: bytes, reader: ArchiveReader) -> None:
+    """Every span holds the member's data, and every offset a local header."""
+    for member in reader.members():
+        span = reader.data_span(member)
+        assert span is not None
+        raw = data[span.offset : span.offset + span.size]
+        assert len(raw) == span.size == member.compressed_size
+        if member.compression[0].algo is CompressionAlgorithm.DEFLATE:
+            raw = zlib.decompress(raw, -15)
+        assert raw == FILES[member.name]
+        offset = reader.header_offset(member)
+        assert offset is not None
+        assert data[offset : offset + 4] == b"PK\x03\x04"
+        name_len, extra_len = struct.unpack_from("<HH", data, offset + 26)
+        assert offset + 30 + name_len + extra_len == span.offset
+
+
+@pytest.mark.parametrize("method", [zipfile.ZIP_STORED, zipfile.ZIP_DEFLATED])
+def test_zip(method: int) -> None:
+    data = make_zip(method=method)
+    with open_bytes(data) as reader, zipfile.ZipFile(io.BytesIO(data)) as zf:
+        check_zip(data, reader)
+        for info in zf.infolist():
+            assert reader.header_offset(info.filename) == info.header_offset
+
+
+def test_zip_data_descriptors() -> None:
+    data = make_zip(_Unseekable())
+    assert b"PK\x07\x08" in data
+    with open_bytes(data) as reader:
+        check_zip(data, reader)
+
+
+def test_zip64_sizes() -> None:
+    out = io.BytesIO()
+    with (
+        zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED) as zf,
+        zf.open("a.txt", "w", force_zip64=True) as f,
+    ):
+        f.write(TEXT)
+    with open_bytes(out.getvalue()) as reader:
+        check_zip(out.getvalue(), reader)
+
+
+@pytest.mark.parametrize(
+    "stub", [b"#!/bin/sh\nexit 0\n", b"MZ" + bytes(3000)], ids=["script", "exe"]
+)
+@pytest.mark.parametrize("counted", [True, False])
+def test_zip_with_data_in_front(stub: bytes, counted: bool) -> None:
+    """The offsets count the data in front, whether or not the ZIP's own do."""
+    if counted:
+        out = io.BytesIO(stub)
+        with zipfile.ZipFile(out, "a", zipfile.ZIP_DEFLATED) as zf:
+            for name, content in FILES.items():
+                zf.writestr(name, content)
+        data = out.getvalue()
+        assert data.startswith(stub)
+    else:
+        data = stub + make_zip()
+    for kwargs in ({}, {"format": "zip"}):
+        with open_bytes(data, **kwargs) as reader:
+            check_zip(data, reader)
+
+
+def test_zip_that_lost_bytes_between_the_members_and_the_directory() -> None:
+    """The members before the damage sit at their stored offsets, and the ones after
+    it do not; each offset is where the header is."""
+    whole = make_zip(method=zipfile.ZIP_STORED)
+    with open_bytes(whole) as reader:
+        span = reader.data_span("b.bin")
+        assert span is not None
+    at = span.offset + 100
+    data = whole[:at] + whole[at + 50 :]
+    with open_bytes(data) as reader:
+        for name in ("a.txt", "dir/c.txt"):
+            offset, found = reader.header_offset(name), reader.data_span(name)
+            assert offset is not None and found is not None
+            assert data[offset : offset + 4] == b"PK\x03\x04"
+            assert data[found.offset : found.offset + found.size] == FILES[name]
+
+
+def test_zip_directory_in_another_order_than_the_data() -> None:
+    out = io.BytesIO()
+    with zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED) as zf:
+        for name, content in FILES.items():
+            zf.writestr(name, content)
+        zf.filelist.reverse()
+    with open_bytes(out.getvalue()) as reader:
+        check_zip(out.getvalue(), reader)
+
+
+def test_zip_folders_and_symlinks() -> None:
+    out = io.BytesIO()
+    with zipfile.ZipFile(out, "w") as zf:
+        zf.writestr("folder/", b"")
+        link = zipfile.ZipInfo("link")
+        link.create_system = 3
+        link.external_attr = 0o120777 << 16
+        zf.writestr(link, "target")
+    data = out.getvalue()
+    with open_bytes(data) as reader:
+        assert reader.data_span("folder/") is None
+        assert reader.header_offset("folder/") == 0
+        span = reader.data_span("link")
+        assert span is not None
+        assert data[span.offset : span.offset + span.size] == b"target"
+
+
+def test_encrypted_zip_span_needs_no_password_and_holds_the_header() -> None:
+    body = bytes(12) + b"secret"
+    out = io.BytesIO()
+    with zipfile.ZipFile(out, "w") as zf:
+        zf.writestr("s", body)
+    data = bytearray(out.getvalue())
+    for signature, flags, size in ((b"PK\x03\x04", 6, 22), (b"PK\x01\x02", 8, 24)):
+        at = data.index(signature)
+        data[at + flags] |= 1
+        struct.pack_into("<I", data, at + size, 6)
+    with open_bytes(bytes(data)) as reader:
+        assert reader.get("s").is_encrypted  # type: ignore[union-attr]
+        span = reader.data_span("s")
+        assert span is not None
+        assert data[span.offset : span.offset + span.size] == body
+
+
+def test_zip_bad_local_header() -> None:
+    data = bytearray(make_zip())
+    data[0:4] = b"XXXX"
+    with open_bytes(bytes(data), format="zip") as reader:
+        with pytest.raises(CorruptionError) as caught:
+            reader.data_span("a.txt")
+        assert caught.value.member_name == "a.txt"
+        assert reader.data_span("b.bin") is not None
+
+
+def test_zip_span_into_the_next_member_is_refused() -> None:
+    data = bytearray(make_zip(method=zipfile.ZIP_STORED))
+    at = data.index(b"PK\x01\x02")
+    struct.pack_into("<II", data, at + 20, len(TEXT) + 500, len(TEXT) + 500)
+    with (
+        open_bytes(bytes(data)) as reader,
+        pytest.raises(CorruptionError, match="[Oo]verlap"),
+    ):
+        reader.data_span("a.txt")
+
+
+def test_zip_offset_outside_the_archive() -> None:
+    data = bytearray(make_zip())
+    at = data.index(b"PK\x01\x02")
+    struct.pack_into("<I", data, at + 42, 0xFFFFFF0)
+    with open_bytes(bytes(data)) as reader:
+        for call in (reader.header_offset, reader.data_span, reader.read):
+            with pytest.raises(CorruptionError, match="offset"):
+                call("a.txt")
+
+
+@pytest.mark.parametrize("seed", range(4))
+def test_damaged_zip_raises_only_archivey_errors(seed: int) -> None:
+    """A span that is returned is inside the file, and holds what ``read()`` reads."""
+    rng = random.Random(seed)
+    whole = make_zip()
+    for _ in range(60):
+        data = bytearray(whole)
+        for _ in range(rng.randrange(1, 4)):
+            data[rng.randrange(len(data))] = rng.randrange(256)
+        if rng.random() < 0.3:
+            del data[rng.randrange(len(data)) :]
+        config = ArchiveyConfig(salvage=SalvageLimits() if rng.random() < 0.3 else None)
+        try:
+            reader = open_bytes(bytes(data), format="zip", config=config)
+        except archivey.ArchiveyError:
+            continue
+        with reader:
+            for member in reader.members_report().members:
+                try:
+                    span = reader.data_span(member)
+                    offset = reader.header_offset(member)
+                except archivey.ArchiveyError:
+                    with pytest.raises(archivey.ArchiveyError):
+                        reader.read(member)
+                    continue
+                assert offset is not None and 0 <= offset < len(data)
+                if span is not None:
+                    assert offset < span.offset
+                    assert span.offset + span.size <= len(data)
+
+
+def test_zip_member_salvage_found_past_the_end() -> None:
+    """A member with no directory entry whose data the file does not hold."""
+    whole = make_zip(method=zipfile.ZIP_STORED)
+    with open_bytes(whole) as reader:
+        span = reader.data_span("dir/c.txt")
+        assert span is not None
+    cut = whole[: span.offset + 10]
+    with open_bytes(cut, config=ArchiveyConfig(salvage=SalvageLimits())) as reader:
+        members = {m.name: m for m in reader.members_report().members}
+        assert reader.data_span(members["a.txt"]) is not None
+        with pytest.raises(CorruptionError):
+            reader.data_span(members["dir/c.txt"])
+
+
+def test_zip_reads_one_header_for_a_span_and_none_for_an_offset() -> None:
+    source = io.BytesIO(make_zip())
+    read: list[int] = []
+    with archivey.open_archive(
+        source, on_source_read=lambda p: read.append(p.bytes_read), source_read_step=1
+    ) as reader:
+        members = reader.members()
+        source_read = read[-1]
+        for member in members:
+            reader.header_offset(member)
+        assert read[-1] == source_read
+        reader.data_span("b.bin")
+        assert read[-1] - source_read < 200
+
+
+@pytest.mark.parametrize("format", [tarfile.GNU_FORMAT, tarfile.PAX_FORMAT])
+@pytest.mark.parametrize("compressed", [False, True])
+def test_tar(format: int, compressed: bool) -> None:
+    """As ``tarfile``, in the decompressed TAR, long names and PAX headers included."""
+    data = make_tar(format)
+    given = gzip.compress(data) if compressed else data
+    with open_bytes(given) as reader, tarfile.open(fileobj=io.BytesIO(data)) as tf:
+        infos = tf.getmembers()
+        assert any(i.offset_data - i.offset > 512 for i in infos)
+        for member, info in zip(reader.members(), infos, strict=True):
+            assert reader.header_offset(member) == info.offset
+            span = reader.data_span(member)
+            assert span == DataSpan(info.offset_data, info.size)
+            assert data[span.offset : span.offset + span.size] == reader.read(member)
+
+
+def test_tar_members_without_data_of_their_own() -> None:
+    out = io.BytesIO()
+    with tarfile.open(fileobj=out, mode="w") as tf:
+        info = tarfile.TarInfo("f")
+        info.size = len(TEXT)
+        tf.addfile(info, io.BytesIO(TEXT))
+        for name, kind in (
+            ("dir", tarfile.DIRTYPE),
+            ("sym", tarfile.SYMTYPE),
+            ("hard", tarfile.LNKTYPE),
+            ("fifo", tarfile.FIFOTYPE),
+        ):
+            info = tarfile.TarInfo(name)
+            info.type, info.linkname = kind, "f"
+            tf.addfile(info)
+    with open_bytes(out.getvalue()) as reader:
+        for member in reader.members()[1:]:
+            assert reader.data_span(member) is None
+            assert reader.header_offset(member) is not None
+
+
+def test_tar_sparse_file() -> None:
+    """The stored bytes are not the file's, and the map's blocks are not a header."""
+    out = io.BytesIO()
+    with tarfile.open(fileobj=out, mode="w", format=tarfile.PAX_FORMAT) as tf:
+        info = tarfile.TarInfo("s")
+        info.size = 4
+        info.pax_headers = {
+            "GNU.sparse.size": "8",
+            "GNU.sparse.map": "4,4",
+            "GNU.sparse.numblocks": "1",
+        }
+        tf.addfile(info, io.BytesIO(b"data"))
+    with open_bytes(out.getvalue()) as reader:
+        assert reader.read("s") == b"\0\0\0\0data"
+        assert reader.data_span("s") is None
+        assert reader.header_offset("s") == 0
+
+
+@pytest.mark.parametrize("compressed", [False, True])
+def test_cut_tar(compressed: bool) -> None:
+    """The last member's data is not all there; the ones before it are found."""
+    data = make_tar()
+    with open_bytes(data) as reader:
+        span = reader.data_span("dir/c.txt")
+        assert span is not None
+    whole_end = span.offset + span.size
+    for end, is_whole in ((whole_end - 1, False), (whole_end, True)):
+        cut = data[:end]
+        with open_bytes(gzip.compress(cut) if compressed else cut) as reader:
+            members = reader.members_report().members
+            assert members[-1].name == "dir/c.txt"
+            for member in members[:-1]:
+                assert reader.data_span(member) is not None
+            if is_whole:
+                assert reader.data_span(members[-1]) == span
+            else:
+                with pytest.raises(TruncatedError):
+                    reader.data_span(members[-1])
+
+
+def test_salvage_of_a_compressed_tar_gives_no_offsets() -> None:
+    config = ArchiveyConfig(salvage=SalvageLimits())
+    with open_bytes(gzip.compress(make_tar()), config=config) as reader:
+        assert reader.data_span("a.txt") is None
+        assert reader.header_offset("a.txt") is None
+    with open_bytes(make_tar(), config=config) as reader:
+        assert reader.data_span("a.txt") is not None
+
+
+def _parts(data: bytes, tmp_path: Path, name: str) -> Path:
+    """``data`` cut in two files, not on a block boundary; the first one's path."""
+    first, second = (tmp_path / f"{name}{number}" for number in (1, 2))
+    first.write_bytes(data[:7000])
+    second.write_bytes(data[7000:])
+    return first
+
+
+def test_archive_in_several_files(tmp_path: Path) -> None:
+    """An offset does not say which file, except in a decompressed TAR."""
+    tar = make_tar()
+    for name, data in (("a.zip.00", make_zip()), ("a.tar.part", tar)):
+        with archivey.open_archive(_parts(data, tmp_path, name)) as reader:
+            assert reader.read("a.txt") == TEXT
+            assert reader.data_span("a.txt") is None
+            assert reader.header_offset("a.txt") is None
+    with archivey.open_archive(
+        _parts(gzip.compress(tar), tmp_path, "b.tar.gz.part")
+    ) as reader:
+        assert reader.data_span("a.txt") == DataSpan(512, len(TEXT))
+
+
+def test_file_object_opened_part_way() -> None:
+    """The offsets count from where the object stood."""
+    for data in (make_zip(), make_tar()):
+        source = io.BytesIO(b"x" * 700 + data)
+        source.seek(700)
+        with archivey.open_archive(source) as reader:
+            assert reader.header_offset("a.txt") == 0
+
+
+def test_other_formats_answer_none(tmp_path: Path) -> None:
+    (tmp_path / "f").write_bytes(TEXT)
+    with archivey.open_archive(tmp_path) as reader:
+        assert reader.data_span("f") is None
+        assert reader.header_offset("f") is None
+    with open_bytes(gzip.compress(TEXT)) as reader:
+        member = reader.members()[0]
+        assert reader.data_span(member) is None
+        assert reader.header_offset(member) is None
+
+
+def test_usage() -> None:
+    data = make_zip()
+    reader = open_bytes(data)
+    member = reader.members()[1]
+    with open_bytes(data) as other:
+        foreign = other.members()[0]
+    for call in (reader.header_offset, reader.data_span):
+        assert call(member) == call(member.name) == call(member.replace(name="new"))
+        with pytest.raises(KeyError):
+            call("missing")
+        with pytest.raises(ArchiveyUsageError, match="does not belong"):
+            call(foreign)
+        with pytest.raises(ArchiveyUsageError, match="takes a member name"):
+            call(0)  # type: ignore[arg-type]  # pyrefly: ignore[bad-argument-type]  # ty: ignore[invalid-argument-type]
+        # Beside an open member stream, but not inside a pass.
+        with reader.open(member) as stream:
+            stream.read(10)
+            assert call(member) is not None
+            assert stream.read() == NOISE[10:]
+        with reader.stream_members() as members:
+            next(members)
+            with pytest.raises(ArchiveyUsageError):
+                call(member)
+    reader.close()
+    with pytest.raises(ArchiveyUsageError):
+        reader.data_span(member)
+    streaming = archivey.open_archive(io.BytesIO(data), streaming=True)
+    with streaming, pytest.raises(ArchiveyUsageError, match="streaming"):
+        streaming.data_span("a.txt")  # type: ignore[attr-defined]  # pyrefly: ignore[missing-attribute]  # ty: ignore[unresolved-attribute]
+
+
+def test_hot_path_keeps_no_header_offset_for_a_plain_member() -> None:
+    """A plain member's offset is worked out, so a listing stores nothing for it."""
+    with open_bytes(make_tar()) as reader:
+        firsts = [m._raw.first_header is None for m in reader.members()]  # type: ignore[union-attr]
+    assert firsts == [True, True, True, True, False]

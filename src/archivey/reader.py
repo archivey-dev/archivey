@@ -38,6 +38,7 @@ from archivey.types import (
     ArchiveInfo,
     ArchiveMember,
     BackendUse,
+    DataSpan,
     ExtractionPolicy,
     ExtractionPolicyStr,
     ExtractionProgress,
@@ -970,9 +971,10 @@ class ArchiveReader(ForwardArchiveReader):
     """The public, read-only interface to an archive opened for random access.
 
     Returned by :func:`archivey.open_archive` with the default ``streaming=False``.
-    It has every :class:`ForwardArchiveReader` method and adds four for lookup and
-    random member access: :meth:`members`, :meth:`get`, :meth:`open` and
-    :meth:`read`. Annotate against this type when the code needs those methods;
+    It has every :class:`ForwardArchiveReader` method and adds the ones for lookup and
+    random member access: :meth:`members`, :meth:`get`, :meth:`open`, :meth:`read` and
+    :meth:`open_nested`, and :meth:`header_offset` and :meth:`data_span`, which say
+    where a member is. Annotate against this type when the code needs those methods;
     concrete machinery lives in the internal ``BaseArchiveReader`` helper. Use in a
     ``with`` block.
     """
@@ -1077,6 +1079,76 @@ class ArchiveReader(ForwardArchiveReader):
                 :attr:`~archivey.config.DecoderLimits.max_ratio` of its compressed size, or
                 this reader's member reads together pass it of the archive's size.
             DiagnosticRaisedError: A diagnostic that the
+                :class:`~archivey.DiagnosticPolicy` in the config raises on.
+        """
+        ...
+
+    @abstractmethod
+    def header_offset(self, member: str | ArchiveMember) -> int | None:
+        """Where the member's header starts in the archive, or ``None`` when one offset
+        does not say it or archivey does not know it.
+
+        For a ZIP this is the local header, in front of the data, where the directory
+        puts it. :meth:`data_span` checks that a header is there, and this does not.
+        For a TAR it is the first block that belongs to the member, a long name or PAX
+        header in front of it included, as ``tarfile.TarInfo.offset`` is.
+
+        It reads nothing once the members are listed, except in a ZIP whose directory
+        is not where its end record says: there the local header is read to see which of
+        two places it is in.
+
+        What the offset counts from, when it is ``None``, how ``member`` is looked up
+        and the errors are those of :meth:`data_span`. Experimental, as that is.
+        """
+        ...
+
+    @abstractmethod
+    def data_span(self, member: str | ArchiveMember) -> DataSpan | None:
+        """Where the member's stored bytes are in the archive, as a
+        :class:`~archivey.types.DataSpan`, or ``None`` when they are not one run of
+        bytes or archivey does not know where they are.
+
+        The bytes are as the archive holds them: still compressed
+        (``member.compression``) and still encrypted, with what the encryption adds
+        around them (a salt, a header, a check value). Two members may give the same
+        span.
+
+        The offset counts from the first byte of the source, data in front of the
+        archive included: a self-extractor's program is part of it. For a file object,
+        it counts from where the object stood when the archive was opened. In a
+        compressed TAR it counts in the **decompressed** TAR, not in the ``.tar.gz``.
+
+        Only ZIP and TAR answer so far. ``None`` is the answer for:
+
+        - every other format;
+        - a member with nothing stored: a folder (unless the archive stores data for
+          it), and in a TAR a link or a device. An empty file has a span of size 0, and
+          a symlink in a ZIP has one, over its target;
+        - a sparse file in a TAR, whose stored bytes are not the file's;
+        - a ZIP or an uncompressed TAR read from several files, where an offset does
+          not say which file;
+        - a compressed TAR opened with ``salvage``, which may have gaps.
+
+        It decodes nothing. In a ZIP, each call reads the member's local header and
+        checks it as :meth:`open` does, reporting the same diagnostics. In a TAR it
+        reads nothing once the members are listed, except when a compressed TAR is
+        damaged: for the last member found, it decodes to the end of the data to check
+        that it is there.
+
+        ``member`` is a name or a member, as for :meth:`open`. A link is not followed.
+
+        Experimental: any release, a patch included, may change or remove this method.
+
+        Raises:
+            KeyError: No member has that name. CorruptionError: The member's header is
+            missing or damaged, its data runs
+                into another member, or (:class:`~archivey.TruncatedError`) past the end
+                of the archive: what :meth:`open` or a read of the member raises.
+            ArchiveyUsageError: The member came from another reader, the reader is
+                closed or streaming, or a pass is running.
+            ResourceLimitError: The listing exceeds
+            :class:`~archivey.config.ListingLimits`. DiagnosticRaisedError: A diagnostic
+            that the
                 :class:`~archivey.DiagnosticPolicy` in the config raises on.
         """
         ...

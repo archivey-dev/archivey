@@ -1252,6 +1252,9 @@ class TarEntry:
             self.size,
             self.sparse,
             self.damaged_header,
+            None
+            if self.header_offset == self.data_offset - BLOCKSIZE
+            else self.header_offset,
         )
 
     @property
@@ -1273,6 +1276,14 @@ class TarSpan:
     size: int
     sparse: SparseMap | None
     damaged_header: int | None = None
+    #: Where the member's first header starts, when that is not the block in front of
+    #: its data (extended headers, an old GNU sparse map); ``None`` when it is.
+    first_header: int | None = None
+
+    @property
+    def header_offset(self) -> int:
+        first = self.first_header
+        return self.data_offset - BLOCKSIZE if first is None else first
 
 
 def _field_tails(block: bytes, entry: TarEntry) -> list[tuple[Ambiguity, bytes]]:

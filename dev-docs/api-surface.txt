@@ -87,11 +87,13 @@ class archivey.ArchiveReader(ForwardArchiveReader)
 property archivey.ArchiveReader.backends_used: tuple[BackendUse, ...]
 method archivey.ArchiveReader.close(self) -> None
 property archivey.ArchiveReader.cost: CostReceipt
+method archivey.ArchiveReader.data_span(self, member: str | ArchiveMember) -> DataSpan | None
 property archivey.ArchiveReader.diagnostics: DiagnosticSummary
 method archivey.ArchiveReader.extract_all(self, dest: str | Path, *, members: MemberSelector = None, filter: MemberFilter | None = None, policy: ExtractionPolicy | ExtractionPolicyStr = ExtractionPolicy.STRICT, overwrite: OverwritePolicy | OverwritePolicyStr = OverwritePolicy.ERROR, on_problem: OnProblem | OnProblemStr | None = None, on_progress: Callable[[ExtractionProgress], None] | None = None, limits: ExtractionLimits | None = None, dry_run: bool = False) -> ExtractionReport
 property archivey.ArchiveReader.format: ArchiveFormat
 property archivey.ArchiveReader.format_info: FormatInfo | None
 method archivey.ArchiveReader.get(self, name: str, default: ArchiveMember | None = None) -> ArchiveMember | None
+method archivey.ArchiveReader.header_offset(self, member: str | ArchiveMember) -> int | None
 property archivey.ArchiveReader.info: ArchiveInfo
 method archivey.ArchiveReader.members(self) -> list[ArchiveMember]
 method archivey.ArchiveReader.members_report(self) -> MemberListReport
@@ -392,6 +394,10 @@ value archivey.types.CreateSystem.TANDEM = 17
 value archivey.types.CreateSystem.OS_400 = 18
 value archivey.types.CreateSystem.OS_X_DARWIN = 19
 value archivey.types.CreateSystem.UNKNOWN = 255
+class archivey.types.DataSpan()
+init archivey.types.DataSpan(offset: int, size: int) -> None
+field archivey.types.DataSpan.offset: int
+field archivey.types.DataSpan.size: int
 constant archivey.types.EXTRA_ALTERNATE_RAW_NAME = 'alternate_raw_name'
 constant archivey.types.EXTRA_IS_FILE_COPY = 'is_file_copy'
 constant archivey.types.EXTRA_IS_JUNCTION = 'is_junction'

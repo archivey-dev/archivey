@@ -309,6 +309,7 @@ from archivey.types import (
     BackendUse,
     CompressionAlgorithm,
     ContainerFormat,
+    DataSpan,
     ExtractionPolicy,
     ExtractionPolicyStr,
     ExtractionProgress,
@@ -5261,6 +5262,79 @@ class BaseArchiveReader(ArchiveReader):
         """
         return self._open_public(member, hold_kept=True)
 
+    def _asked_member(self, member: str | ArchiveMember, op: str) -> ArchiveMember:
+        """The member a caller of ``op`` named, or the one it passed, once the archive
+        is listed."""
+        if isinstance(member, str):
+            found = self._last_by_exact_name(member)
+            if found is None:
+                self._raise_listing_error()
+                raise KeyError(f"Member {member!r} not found")
+            self._judge_found_by_name(found)
+            return found
+        # Checked before the identity comparison below, which reads a private
+        # attribute: otherwise `open(0)` would fail with an AttributeError
+        # naming `_archive_id`, a private field crossing the public boundary
+        # in place of an answer. `in` raises TypeError here (a spec'd escape
+        # for the operator protocol); this is an ordinary argument, so it
+        # takes the usage error.
+        if not isinstance(member, ArchiveMember):
+            raise _UsageTypeError(
+                f"reader.{op} takes a member name (str) or an ArchiveMember "
+                f"yielded by this reader, but got {describe_value(member)}."
+            )
+        # A member object must have been yielded by THIS reader (same identity rule
+        # as `member in reader`). Without this check, a member from another archive
+        # resolves against the wrong offsets/paths and can silently return the wrong
+        # data (e.g. the directory backend would read whatever sits at the same
+        # relative path under this reader's root).
+        if member._archive_id != self._archive_id:
+            raise _UsageValueError(
+                f"Member {quoted(member.name)} does not belong to this reader; pass a "
+                f"member yielded by this reader, or look it up by name with "
+                f"reader.get(name)."
+            )
+        return member
+
+    @override
+    def header_offset(self, member: str | ArchiveMember) -> int | None:
+        """Where the member's header starts in the archive."""
+        return self._locate(member, "header_offset", self._member_header_offset)
+
+    @override
+    def data_span(self, member: str | ArchiveMember) -> DataSpan | None:
+        """Where the member's stored bytes are in the archive."""
+        return self._locate(member, "data_span", self._member_data_span)
+
+    def _locate(
+        self,
+        member: str | ArchiveMember,
+        name: str,
+        find: Callable[[ArchiveMember], _T],
+    ) -> _T:
+        """``find`` for the listed member ``member`` stands for, as the public call
+        ``name``."""
+        op = f"{name}()"
+        self._require_random_access(op)
+        token = self._state.acquire_worker(name)
+        try:
+            self._materialize_members()
+            own = self._level_member(self._asked_member(member, op))
+            with self._translated_errors(own.name):
+                return find(own)
+        finally:
+            self._state.release_worker(token)
+
+    def _member_header_offset(self, member: ArchiveMember) -> int | None:
+        """:meth:`header_offset` of a listed member. ``None`` in a reader that does not
+        say where its members are."""
+        return None
+
+    def _member_data_span(self, member: ArchiveMember) -> DataSpan | None:
+        """:meth:`data_span` of a listed member. ``None`` in a reader that does not say
+        where its members are."""
+        return None
+
     def _open_public(
         self,
         member: str | ArchiveMember,
@@ -5277,36 +5351,7 @@ class BaseArchiveReader(ArchiveReader):
         token = self._state.acquire_worker("open")
         try:
             self._materialize_members()
-            if isinstance(member, str):
-                found = self._last_by_exact_name(member)
-                if found is None:
-                    self._raise_listing_error()
-                    raise KeyError(f"Member {member!r} not found")
-                self._judge_found_by_name(found)
-                member = found
-            else:
-                # Checked before the identity comparison below, which reads a private
-                # attribute: otherwise `open(0)` would fail with an AttributeError
-                # naming `_archive_id`, a private field crossing the public boundary
-                # in place of an answer. `in` raises TypeError here (a spec'd escape
-                # for the operator protocol); this is an ordinary argument, so it
-                # takes the usage error.
-                if not isinstance(member, ArchiveMember):
-                    raise _UsageTypeError(
-                        f"reader.open() takes a member name (str) or an ArchiveMember "
-                        f"yielded by this reader, but got {describe_value(member)}."
-                    )
-                # A member object must have been yielded by THIS reader (same identity rule
-                # as `member in reader`). Without this check, a member from another archive
-                # resolves against the wrong offsets/paths and can silently return the wrong
-                # data (e.g. the directory backend would read whatever sits at the same
-                # relative path under this reader's root).
-                if member._archive_id != self._archive_id:
-                    raise _UsageValueError(
-                        f"Member {quoted(member.name)} does not belong to this reader; open a "
-                        f"member yielded by this reader, or look it up by name with "
-                        f"reader.get(name)."
-                    )
+            member = self._asked_member(member, op)
             # A ``replace()`` copy opens as the member it stands for
             # (``_open_with_link_follow``): its read reports and errors name that one.
             own = self._level_member(member)

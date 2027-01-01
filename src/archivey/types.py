@@ -418,6 +418,22 @@ class BackendUse:
 
 
 @dataclass(frozen=True)
+class DataSpan:
+    """Where a member's stored bytes are in the archive: ``size`` bytes from ``offset``.
+
+    :meth:`ArchiveReader.data_span <archivey.ArchiveReader.data_span>` returns it, and
+    says what the offset counts from. Experimental, as that method is.
+    """
+
+    offset: int
+    """Where the first stored byte is."""
+
+    size: int
+    """How many bytes are stored: compressed or encrypted ones as they are in the
+    archive, so this is not the size of the file they hold."""
+
+
+@dataclass(frozen=True)
 class MissingComponent:
     """A package, extra, or external tool required for a format (or a codec inside it).
 
@@ -2251,6 +2267,7 @@ __all__ = [
     "CompressionMethod",
     "ContainerFormat",
     "CreateSystem",
+    "DataSpan",
     "ExtraKey",
     "ExtractionPolicy",
     "ExtractionProgress",
