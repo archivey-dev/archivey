@@ -894,7 +894,9 @@ def walk(self, stream: ForwardStream) -> Iterator[MemberSpan]:
   it a stream archivey reads forward only. `stream.take_watched(size, digest.update)` gives
   you the bytes and leaves the take as it is: hand `.stream` to `open_nested()`, and call
   `.finish()` once the inner archive is read, which passes on the bytes nothing read. It
-  returns `None` when the source is read once: take the bytes and wrap them then. When you
+  returns `None` when the source is read once: take the bytes and wrap them then. In an
+  archive that is cut inside those bytes, the stream ends where the file does, with no
+  error, and `open_nested()` and `.finish()` raise `TruncatedError` afterwards. When you
   decode the bytes first (decryption, base64), hand `open_nested()` what
   `.over(data, damage)` returns, where `data` is your decoded stream, able to seek.
 - **Cost.** Inner members are decoded data, so the rules of the next section hold: a
@@ -933,7 +935,11 @@ def walk(self, stream: ForwardStream) -> Iterator[MemberSpan]:
   stream, within the reader's limits.
 - **Checks.** `MemberSpan.digests` are checked against the decoded bytes. If the
   library checks them itself and raises when they do not match, set
-  `MemberSpan(checked=True)`, as for `MemberData.checked`.
+  `MemberSpan(checked=True)`, as for `MemberData.checked`. The failed check then belongs
+  to that member, and the walk goes on to the next one. So raise `StreamChecksumError`, or an
+  `EncryptionError` with one as its cause, only once your library is past the member's
+  data. An error that `translate_exception()` turns into one of these counts too. Any other
+  error ends the walk.
 - **Random access.** A member's decoded data exists only while the walk is at it. In a
   pass (`stream_members()`, `extract_all()`), archivey reads it right then, so the
   archive is decoded once. `open()` or `read()` of a member afterwards walks the archive
