@@ -6,10 +6,8 @@ each candidate runs once with an identification argv, and its banner decides. Th
 answer is cached by absolute path and stat identity, so later reads do not spawn the
 probe again, and a binary replaced on disk is probed afresh.
 
-This is the policy :func:`archivey.internal.backends.rar.unrar.find_rarlab_unrar`
-applies to RARLAB ``unrar``, written once for any program. That finder shares
-:func:`stat_identity` with this module, but it still runs its own loop and cache,
-so a fix to the policy belongs in both.
+RARLAB ``unrar`` (:mod:`archivey.internal.backends.rar.unrar`) and ``unar``
+(:mod:`archivey.internal.external.unar`) are each one :class:`CliToolFinder`.
 
 Once found, a program runs with its output on a pipe: :func:`spawn_for_stdout` starts
 it, and a :class:`ProcessOutputStream` subclass owns it until close. Both the ``unrar``
@@ -23,7 +21,7 @@ import os
 import subprocess
 import threading
 from abc import abstractmethod
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from typing import IO, BinaryIO, cast
 
@@ -85,10 +83,17 @@ class CliToolFinder:
     it only if its banner identifies it.
 
     ``names`` are tried in order; the first candidate that identifies and meets
-    ``version_floor`` wins. ``parse_banner`` receives stdout and stderr of
-    ``<candidate> <probe_args>`` decoded as UTF-8 with replacement.
+    ``version_floor`` wins, so a lookalike or too-old program does not hide a usable
+    one. ``fallback_candidates`` names absolute paths to try after every name on
+    ``PATH``; it is called only when none of those is usable. ``parse_banner``
+    receives stdout and stderr of ``<candidate> <probe_args>`` decoded as UTF-8 with
+    replacement.
 
-    Cache rules (the same as the ``unrar`` finder):
+    ``component`` is the name a refusal's ``missing`` entry carries, when it is not
+    ``display_name``. ``not_found`` replaces the refusal for a program that was not
+    found, for a finder with more to say than ``install_hint``.
+
+    Cache rules:
 
     - A durable answer is stored per absolute path with the binary's stat identity, so a
       lookalike costs one process per process lifetime, not one per member read.
@@ -119,8 +124,14 @@ class CliToolFinder:
         install_hint: str,
         setting: str,
         verify: Callable[[str], str | None] | None = None,
+        component: str | None = None,
+        fallback_candidates: Callable[[], Iterable[str]] | None = None,
+        not_found: str | None = None,
     ) -> None:
         self._display_name = display_name
+        self._component = display_name if component is None else component
+        self._fallback_candidates = fallback_candidates
+        self._not_found = not_found
         self._setting = setting
         self._names = tuple(names)
         self._probe_args = tuple(probe_args)
@@ -135,6 +146,12 @@ class CliToolFinder:
         """Forget every probe answer. For tests that swap binaries on ``PATH``."""
         with self._lock:
             self._cache.clear()
+
+    def version_of(self, path: str) -> tuple[int, ...] | None:
+        """The version in the banner of ``path``, a program :meth:`find` returned."""
+        with self._lock:
+            probe = self._cache.get(path)
+        return None if probe is None else probe.banner.version
 
     def _floor_text(self) -> str:
         return ".".join(str(part) for part in self._version_floor)
@@ -159,13 +176,29 @@ class CliToolFinder:
             and banner.version >= self._version_floor
         )
 
-    def _candidates(self, program: str | None) -> list[str]:
+    def _candidates(self, program: str | None) -> Iterator[str]:
+        """The absolute paths to try, best first, each once. Lazy, so the fallback
+        places are looked at only when no ``PATH`` hit is usable."""
         if program is not None:
-            return [program]
+            yield program
+            return
         # Sample PATH once, so a concurrent ``os.environ`` rewrite cannot mix two values.
         path_env = os.environ.get("PATH", "")
-        found = (which(name, path_env) for name in self._names)
-        return [os.path.abspath(c) for c in found if c is not None]
+        seen: set[str] = set()
+        for hit in self._unpinned_hits(path_env):
+            candidate = os.path.abspath(hit)
+            key = os.path.normcase(candidate)
+            if key not in seen:
+                seen.add(key)
+                yield candidate
+
+    def _unpinned_hits(self, path_env: str) -> Iterator[str]:
+        for name in self._names:
+            hit = which(name, path_env)
+            if hit is not None:
+                yield hit
+        if self._fallback_candidates is not None:
+            yield from self._fallback_candidates()
 
     def find(self, *, purpose: str, program: str | None = None) -> str:
         """Return the absolute path of a usable binary, or raise ``PackageNotInstalledError``.
@@ -223,7 +256,7 @@ class CliToolFinder:
             purpose, too_old, timed_out, rejected, unchecked, program=program
         )
         raise PackageNotInstalledError(
-            message, missing=(MissingComponent(self._display_name, message),)
+            message, missing=(MissingComponent(self._component, message),)
         ) from cause
 
     def _refusal(
@@ -298,6 +331,8 @@ class CliToolFinder:
                 f"{display_path(program)}, which could not be run, or is not {name}. "
                 f"archivey does not look on PATH when {self._setting} is set."
             )
+        if self._not_found is not None:
+            return self._not_found
         return (
             f"{name} is required {purpose}, but it was not found on PATH (or the "
             f"program found under that name is not {name}). {self._install_hint}"

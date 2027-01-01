@@ -55,42 +55,30 @@ from archivey.exceptions import (
     exception_detail,
 )
 from archivey.internal.backends.rar.rar3 import (
-    _RAR3_ENDARC,
-    _RAR3_ENDARC_NEXT_VOLUME,
     _RAR3_FILE_LARGE,
     _RAR3_FILE_SPLIT_AFTER,
     _RAR3_FILE_SPLIT_BEFORE,
-    _RAR3_MAIN,
-    _RAR3_MAIN_NEW_NUMBERING,
-    _RAR3_MAIN_SOLID,
-    _RAR3_MAIN_VOLUME,
 )
 from archivey.internal.backends.rar.rar5 import (
-    _RAR5_ENDARC,
-    _RAR5_ENDARC_NEXT_VOLUME,
     _RAR5_FILE_HAS_CRC32,
-    _RAR5_FILE_HAS_MTIME,
     _RAR5_FLAG_DATA,
     _RAR5_FLAG_EXTRA,
     _RAR5_FLAG_SPLIT_AFTER,
     _RAR5_FLAG_SPLIT_BEFORE,
-    _RAR5_MAIN,
-    _RAR5_MAIN_HAS_VOLNR,
-    _RAR5_MAIN_ISVOL,
-    _RAR5_MAIN_SOLID,
     _RAR5_XFILE_HASH,
     RAR5_VINT_MAX_BYTES,
     load_vint,
 )
 from archivey.internal.backends.rar.synthetic import (
-    _RAR3_ENDARC_FLAGS,
     _RAR3_FIXED,
     _RAR3_HIGH,
     _RAR5_FLAG_SPLIT,
     SyntheticMember,
-    _rar3_block,
-    _rar5_block,
     _vint,
+    end_header,
+    main_header,
+    rar5_file_block,
+    rar5_file_layout,
     signature,
 )
 from archivey.internal.backends.rar.unrar import (
@@ -101,8 +89,6 @@ from archivey.internal.external.cli import terminate_process
 from archivey.internal.read_progress import mark_archivey_thread
 from archivey.internal.resource_usage import ResourceUsageRecorder
 
-# RAR 1.5-4 MAIN flag MHD_FIRSTVOLUME (``headers.hpp``).
-_RAR3_MAIN_FIRSTVOLUME = 0x0100
 # A RAR 1.5-4 FILE_CRC that ``unrar`` does not check a split part against.
 _RAR3_NO_PART_CRC = 0xFFFFFFFF
 # HEAD_CRC, HEAD_TYPE, HEAD_FLAGS, HEAD_SIZE, PACK_SIZE, UNP_SIZE, HOST_OS: FILE_CRC
@@ -127,33 +113,6 @@ def volume_name(number: int) -> str:
     return f"v.part{number:0{_NUMBER_WIDTH}d}.rar"
 
 
-def main_volume_header(version: int, *, solid: bool, index: int) -> bytes:
-    """The MAIN header of volume ``index`` (0 for the first) of a set."""
-    if version == 5:
-        flags = _RAR5_MAIN_ISVOL | (_RAR5_MAIN_SOLID if solid else 0)
-        if index:
-            flags |= _RAR5_MAIN_HAS_VOLNR
-        body = _vint(_RAR5_MAIN) + _vint(0) + _vint(flags)
-        if index:
-            body += _vint(index)
-        return _rar5_block(body)
-    flags = _RAR3_MAIN_VOLUME | _RAR3_MAIN_NEW_NUMBERING
-    if solid:
-        flags |= _RAR3_MAIN_SOLID
-    if not index:
-        flags |= _RAR3_MAIN_FIRSTVOLUME
-    return _rar3_block(_RAR3_MAIN, flags, b"\x00" * 6)
-
-
-def end_volume_header(version: int, *, more: bool) -> bytes:
-    """An ENDARC header; ``more`` says another volume follows."""
-    if version == 5:
-        flags = _RAR5_ENDARC_NEXT_VOLUME if more else 0
-        return _rar5_block(_vint(_RAR5_ENDARC) + _vint(0) + _vint(flags))
-    flags = _RAR3_ENDARC_FLAGS | (_RAR3_ENDARC_NEXT_VOLUME if more else 0)
-    return _rar3_block(_RAR3_ENDARC, flags, b"")
-
-
 def part_header(
     version: int, header: bytes, *, data_size: int, before: bool, after: bool
 ) -> bytes:
@@ -170,48 +129,34 @@ def part_header(
 
 
 def _part_rar5(raw: bytes, data_size: int, before: bool, after: bool) -> bytes:
-    _, q = load_vint(raw, 4)
-    kind, q = load_vint(raw, q)
-    hflags, q = load_vint(raw, q)
-    extra_size = 0
-    if hflags & _RAR5_FLAG_EXTRA:
-        extra_size, q = load_vint(raw, q)
-    if hflags & _RAR5_FLAG_DATA:
-        _, q = load_vint(raw, q)
-    extra_at = len(raw) - extra_size
-    fields = raw[q:extra_at]
+    at = rar5_file_layout(raw)
+    extra_at = len(raw) - (at.extra_size or 0)
+    fields = raw[at.fields_at : extra_at]
     extra = raw[extra_at:]
     if after:
-        fields = _rar5_fields_without_crc(fields)
+        if at.crc_at is not None:
+            if extra_at < at.name_end:
+                raise CorruptionError("The RAR5 header's extra area overlaps its name")
+            fields = (
+                _vint(at.fflags & ~_RAR5_FILE_HAS_CRC32)
+                + raw[at.unpacked_at : at.crc_at]
+                + raw[at.crc_at + 4 : extra_at]
+            )
         extra = _rar5_extra_without_hash(extra)
-    flags = hflags & ~(_RAR5_FLAG_SPLIT | _RAR5_FLAG_EXTRA | _RAR5_FLAG_DATA)
+    flags = at.hflags & ~(_RAR5_FLAG_SPLIT | _RAR5_FLAG_EXTRA | _RAR5_FLAG_DATA)
     if before:
         flags |= _RAR5_FLAG_SPLIT_BEFORE
     if after:
         flags |= _RAR5_FLAG_SPLIT_AFTER
     if extra:
         flags |= _RAR5_FLAG_EXTRA
-    if data_size:
-        flags |= _RAR5_FLAG_DATA
-    head = _vint(kind) + _vint(flags)
-    if extra:
-        head += _vint(len(extra))
-    if data_size:
-        head += _vint(data_size)
-    return _rar5_block(head + fields + extra)
-
-
-def _rar5_fields_without_crc(fields: bytes) -> bytes:
-    """A RAR5 FILE header's fields with the data CRC32 and its flag taken out."""
-    fflags, q = load_vint(fields, 0)
-    if not fflags & _RAR5_FILE_HAS_CRC32:
-        return fields
-    _, q = load_vint(fields, q)  # unpacked size
-    _, q = load_vint(fields, q)  # attributes
-    if fflags & _RAR5_FILE_HAS_MTIME:
-        q += 4
-    _, rest = load_vint(fields, 0)
-    return _vint(fflags & ~_RAR5_FILE_HAS_CRC32) + fields[rest:q] + fields[q + 4 :]
+    return rar5_file_block(
+        at.kind,
+        flags,
+        extra_size=len(extra) if extra else None,
+        data_size=data_size,
+        rest=fields + extra,
+    )
 
 
 def _rar5_extra_without_hash(extra: bytes) -> bytes:
@@ -383,8 +328,8 @@ class RollingVolumes:
         version = self.version
         return self.volume_bytes - (
             len(signature(version))
-            + len(main_volume_header(version, solid=self.solid, index=index))
-            + len(end_volume_header(version, more=False))
+            + len(main_header(version, solid=self.solid, volume=index))
+            + len(end_header(version, more=False))
         )
 
     def write_next(self) -> Path:
@@ -398,11 +343,11 @@ class RollingVolumes:
         index = self.count
         path = self.path(index + 1)
         version = self.version
-        end_size = len(end_volume_header(version, more=False))
+        end_size = len(end_header(version, more=False))
         fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | _O_BINARY, 0o600)
         with os.fdopen(fd, "wb") as f:
             f.write(signature(version))
-            f.write(main_volume_header(version, solid=self.solid, index=index))
+            f.write(main_header(version, solid=self.solid, volume=index))
             used = f.tell() + end_size
             empty = True
             more = True
@@ -452,7 +397,7 @@ class RollingVolumes:
                     break
                 pending.close()
                 self._pending = None
-            f.write(end_volume_header(version, more=more))
+            f.write(end_header(version, more=more))
             size = f.tell()
         self.count += 1
         self.peak = max(self.peak, size)

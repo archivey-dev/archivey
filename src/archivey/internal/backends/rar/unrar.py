@@ -19,14 +19,11 @@ from __future__ import annotations
 
 import os
 import re
-import struct
 import subprocess
 import sys
 import tempfile
 import threading
-import zlib
-from collections.abc import Callable, Iterator
-from dataclasses import dataclass
+from collections.abc import Callable
 from pathlib import Path
 from typing import BinaryIO
 
@@ -39,22 +36,25 @@ from archivey.internal.backends.rar.crypto import (
     _normalize_password_utf8,
     _normalize_password_utf16le,
 )
-from archivey.internal.backends.rar.headers import _RAR3_FILE_PASSWORD, _RAR3_M0, RAR_ID
+from archivey.internal.backends.rar.headers import _RAR3_FILE_PASSWORD, _RAR3_M0
 from archivey.internal.backends.rar.rar3 import (
     _RAR3_FILE,
     _RAR3_FILE_SALT,
     _RAR3_LONG_BLOCK,
-    _RAR3_MAIN,
-    _S_BLK_HDR,
     _S_FILE_HDR,
     RAR3_MAX_COMMENT_SIZE,
 )
+from archivey.internal.backends.rar.synthetic import (
+    _rar3_block,
+    main_header,
+    signature,
+)
 from archivey.internal.external.cli import (
+    Banner,
+    CliToolFinder,
     spawn_for_stdout,
-    stat_identity,
     terminate_process,
 )
-from archivey.internal.external.which import which
 from archivey.internal.resource_usage import ResourceUsageRecorder
 from archivey.terminal import display_path, quoted
 from archivey.types import MissingComponent
@@ -97,54 +97,6 @@ _UNRAR_TOKEN_RE = re.compile(r"(?<![A-Za-z])UNRAR(?![A-Za-z])")
 _RAR_TOKEN_RE = re.compile(r"(?<![A-Za-z])RAR(?![A-Za-z])")
 
 
-@dataclass(frozen=True, slots=True)
-class _UnrarBanner:
-    """RARLAB verdict and major.minor from one identification banner."""
-
-    is_rarlab: bool
-    version: tuple[int, int] | None
-
-
-@dataclass(frozen=True, slots=True)
-class _UnrarProbe:
-    """Banner verdict for one resolved decompressor path, plus the stat ``identity``
-    (:func:`_stat_identity`) that lets a later call skip the subprocess.
-
-    Keyed on the absolute candidate, not on ``PATH``. The ``PATH`` search
-    (:func:`archivey.internal.external.which.which`) keeps a miss for at most a few
-    seconds and only while ``PATH`` and its folders are unchanged, so a newly installed
-    binary is visible without editing ``PATH``. The finder walks ``unrar`` then ``rar``;
-    one cache entry per resolved absolute path it has probed (on a stable ``PATH``, at
-    most one per name). Entries persist for the process lifetime so a lookalike
-    ``unrar`` plus a usable ``rar`` does not re-probe both on every member read.
-    The lookup does not key cwd or ``PATHEXT`` (Windows ``which`` consults both).
-    A genuine RARLAB binary that is too old (or has no readable version) keeps
-    ``banner.is_rarlab=True``. ``timed_out`` marks a binary that ran and printed no
-    banner within ``_PROBE_TIMEOUT_SECONDS``; its banner is ``is_rarlab=False`` and
-    the refusal names it.
-    """
-
-    banner: _UnrarBanner
-    identity: tuple[int, int, int, int]
-    timed_out: bool = False
-
-
-# Keyed by absolute path. A durable "not RARLAB" answer stores
-# ``is_rarlab=False`` so a lookalike costs one process, not one per attempted
-# read. A too-old (or unparseable) RARLAB banner stores ``is_rarlab=True`` and
-# is still refused. A probe that timed out stores ``is_rarlab=False`` with
-# ``timed_out=True``: the binary ran and did not answer, and re-probing would
-# cost the full timeout on every member read. That makes a one-off slow start
-# permanent for the process unless the binary changes on disk; the refusal
-# names the binary and the timeout on every lookup, so the cause stays visible.
-# A ``which`` miss and a probe that could not *run* the binary (``OSError``,
-# e.g. ``EMFILE``) are not stored.
-_cached_unrar: dict[str, _UnrarProbe] = {}
-
-# Seconds the identification probe may run. A binary that has not printed its
-# banner by then is cached as not RARLAB (see ``_cached_unrar``).
-_PROBE_TIMEOUT_SECONDS: float = 10
-
 # ``rar`` / ``unrar`` prepend ``switches=`` from ``~/.rarrc`` / ``~/.unrarrc``.
 # Archivey builds a complete argv; ``-cfg-`` keeps those files from injecting
 # ``-idq`` (empty identification banner) or ``-x`` (empty ``p`` pipe).
@@ -167,7 +119,7 @@ _NOT_INSTALLED_MSG = (
 )
 
 
-def _parse_unrar_banner(text: str) -> _UnrarBanner:
+def _parse_unrar_banner(text: str) -> Banner:
     """Classify a banner already captured by the identification probe.
 
     RARLAB ``unrar`` prints ``UNRAR x.yy … Alexander Roshal``. The trialware
@@ -175,117 +127,15 @@ def _parse_unrar_banner(text: str) -> _UnrarBanner:
     A ``RAR`` token must not match inside ``UNRAR``.
     """
     if "Alexander Roshal" not in text and "RARLAB" not in text:
-        return _UnrarBanner(is_rarlab=False, version=None)
+        return Banner(identified=False, version=None)
     if _UNRAR_TOKEN_RE.search(text) is None and _RAR_TOKEN_RE.search(text) is None:
-        return _UnrarBanner(is_rarlab=False, version=None)
+        return Banner(identified=False, version=None)
     match = _UNRAR_VERSION_RE.search(text) or _RAR_VERSION_RE.search(text)
     if match is None:
-        return _UnrarBanner(is_rarlab=True, version=None)
-    return _UnrarBanner(
-        is_rarlab=True,
+        return Banner(identified=True, version=None)
+    return Banner(
+        identified=True,
         version=(int(match.group(1)), int(match.group(2))),
-    )
-
-
-def _is_rarlab_unrar(path: str) -> _UnrarBanner:
-    """Spawn ``path`` once and parse the RARLAB banner plus major.minor.
-
-    ``OSError`` / ``SubprocessError`` (could not run it) propagate so the
-    caller can avoid caching a transient failure as "not RARLAB".
-    """
-    completed = subprocess.run(
-        [path, _RAR_DISABLE_CONFIG],
-        capture_output=True,
-        timeout=_PROBE_TIMEOUT_SECONDS,
-        check=False,
-    )
-    banner = (completed.stdout or b"") + (completed.stderr or b"")
-    text = banner.decode("utf-8", errors="replace")
-    return _parse_unrar_banner(text)
-
-
-def _describe_floor_refusal(path: str, version: tuple[int, int] | None) -> str:
-    """One binary's part of :func:`_unrar_floor_message`: why it was turned down."""
-    shown = display_path(path)
-    if version is None:
-        return f"the version of {shown} could not be parsed from its banner"
-    return f"{shown} reports version {version[0]}.{version[1]}"
-
-
-def _unrar_floor_message(
-    refusals: list[tuple[str, tuple[int, int] | None]], *, pinned: bool = False
-) -> str:
-    floor = f"{_UNRAR_VERSION_FLOOR[0]}.{_UNRAR_VERSION_FLOOR[1]}"
-    found = "; ".join(
-        _describe_floor_refusal(path, version) for path, version in refusals
-    )
-    fix = (
-        "archivey does not look on PATH when RarOptions.unrar_path is set; point "
-        f"it at RARLAB unrar or rar {floor} or later."
-        if pinned
-        else f"Install RARLAB unrar or rar {floor} or later."
-    )
-    return (
-        f"RARLAB unrar or rar {floor} or later is required to read RAR member data, "
-        f"but {found}. {fix}"
-    )
-
-
-def _unrar_timeout_message(paths: list[str], *, pinned: bool = False) -> str:
-    shown = " and ".join(display_path(path) for path in paths)
-    them = "it" if len(paths) == 1 else "them"
-    where = " at RarOptions.unrar_path" if pinned else ""
-    fix = (
-        "point RarOptions.unrar_path at a working RARLAB unrar or rar"
-        if pinned
-        else "put a working RARLAB unrar or rar on PATH"
-    )
-    return (
-        f"RARLAB unrar or rar is required to read RAR member data. Found {shown}"
-        f"{where}, but the identification probe got no answer from {them} within "
-        f"{_PROBE_TIMEOUT_SECONDS:g} seconds. archivey does not probe an unchanged "
-        f"binary again in this process; fix or replace it, or {fix}."
-    )
-
-
-def _pinned_unrar_missing_message(program: str) -> str:
-    return (
-        f"RARLAB unrar or rar is required to read RAR member data, but "
-        f"RarOptions.unrar_path names {display_path(program)}, which could not be "
-        "run, or is not a RARLAB binary. archivey does not look on PATH when "
-        "unrar_path is set. Point it at RARLAB unrar or rar 6.0 or later."
-    )
-
-
-def _stat_identity(
-    path: str, message: str = _NOT_INSTALLED_MSG
-) -> tuple[int, int, int, int]:
-    """``(st_dev, st_ino, st_mtime_ns, st_size)``, or ``PackageNotInstalledError``.
-
-    Same syscall ``Path.is_file()`` would make; wrapping keeps the finder's
-    contract (never a raw ``OSError``) and is the identity a swapped binary
-    cannot keep.
-    """
-    try:
-        return stat_identity(path)
-    except OSError as exc:
-        raise _unrar_missing(message) from exc
-
-
-def _unrar_missing(message: str) -> PackageNotInstalledError:
-    """The refusal when no usable RARLAB program is found, with ``unrar`` as its
-    missing component; ``message`` is also the component's install hint."""
-    return PackageNotInstalledError(
-        message, missing=(MissingComponent("unrar", message),)
-    )
-
-
-def _banner_meets_floor(banner: _UnrarBanner) -> bool:
-    """Whether a banner is RARLAB's and reports a version at or above the floor."""
-    return (
-        banner.is_rarlab
-        and banner.version is not None
-        and banner.version >= _UNRAR_VERSION_FLOOR
     )
 
 
@@ -342,41 +192,19 @@ def winrar_install_candidates() -> list[str]:
     return found
 
 
-def _rarlab_candidates(path_env: str) -> Iterator[str]:
-    """Absolute paths to probe, best first: ``unrar`` then ``rar`` on ``PATH``, then
-    :func:`winrar_install_candidates`.
-
-    Lazy, so the WinRAR folders are looked at only when no ``PATH`` hit is usable.
-    A path already yielded is not yielded again.
-    """
-    seen: set[str] = set()
-
-    def _first_time(candidate: str) -> bool:
-        key = os.path.normcase(candidate)
-        if key in seen:
-            return False
-        seen.add(key)
-        return True
-
-    for name in _RARLAB_BINARY_NAMES:
-        hit = which(name, path_env)
-        if hit is not None:
-            candidate = os.path.abspath(hit)
-            if _first_time(candidate):
-                yield candidate
-    for candidate in winrar_install_candidates():
-        if _first_time(candidate):
-            yield candidate
-
-
-def _unrar_candidates(program: str | None) -> Iterator[str]:
-    """The binaries to try, in order: ``program`` alone when the caller pinned one
-    (``RarOptions.unrar_path``), else :func:`_rarlab_candidates`."""
-    if program is not None:
-        return iter([program])
-    # Sample PATH once and pass it to ``which`` so a concurrent ``os.environ``
-    # rewrite cannot stamp a new lookup with the old key.
-    return _rarlab_candidates(os.environ.get("PATH", ""))
+_unrar_finder = CliToolFinder(
+    display_name="RARLAB unrar or rar",
+    component="unrar",
+    names=_RARLAB_BINARY_NAMES,
+    # Looked up at call time, so a test can replace the module function.
+    fallback_candidates=lambda: winrar_install_candidates(),
+    probe_args=(_RAR_DISABLE_CONFIG,),
+    parse_banner=_parse_unrar_banner,
+    version_floor=_UNRAR_VERSION_FLOOR,
+    install_hint="Install RARLAB unrar or rar 6.0 or later and put it on PATH.",
+    not_found=_NOT_INSTALLED_MSG,
+    setting="RarOptions.unrar_path",
+)
 
 
 def find_rarlab_unrar(program: str | None = None) -> str:
@@ -392,58 +220,7 @@ def find_rarlab_unrar(program: str | None = None) -> str:
     tried, neither ``PATH`` nor the WinRAR folder is searched, and it is held to the
     same identification and version floor.
     """
-    pinned = program is not None
-    not_installed = (
-        _pinned_unrar_missing_message(program)
-        if program is not None
-        else _NOT_INSTALLED_MSG
-    )
-    floor_refusals: list[tuple[str, tuple[int, int] | None]] = []
-    timed_out: list[str] = []
-    run_cause: BaseException | None = None
-
-    for candidate in _unrar_candidates(program):
-        try:
-            identity = _stat_identity(candidate, not_installed)
-        except PackageNotInstalledError as exc:
-            run_cause = exc.__cause__ if exc.__cause__ is not None else exc
-            continue
-
-        probe = _cached_unrar.get(candidate)
-        if probe is None or probe.identity != identity:
-            try:
-                banner = _is_rarlab_unrar(candidate)
-                probe = _UnrarProbe(banner, identity)
-            except subprocess.TimeoutExpired as exc:
-                # The binary ran and did not answer. Unlike a spawn failure, remember
-                # it: otherwise every member read pays the probe timeout again. A
-                # replaced binary changes the stat identity and is probed afresh.
-                run_cause = exc
-                no_banner = _UnrarBanner(is_rarlab=False, version=None)
-                probe = _UnrarProbe(no_banner, identity, timed_out=True)
-            except (OSError, subprocess.SubprocessError) as exc:
-                run_cause = exc
-                continue
-            _cached_unrar[candidate] = probe
-
-        if _banner_meets_floor(probe.banner):
-            return candidate
-        if probe.banner.is_rarlab:
-            if all(path != candidate for path, _ in floor_refusals):
-                floor_refusals.append((candidate, probe.banner.version))
-        elif probe.timed_out and candidate not in timed_out:
-            timed_out.append(candidate)
-
-    if floor_refusals:
-        raise _unrar_missing(_unrar_floor_message(floor_refusals, pinned=pinned))
-    if timed_out:
-        message = _unrar_timeout_message(timed_out, pinned=pinned)
-        if run_cause is not None:
-            raise _unrar_missing(message) from run_cause
-        raise _unrar_missing(message)
-    if run_cause is not None:
-        raise _unrar_missing(not_installed) from run_cause
-    raise _unrar_missing(not_installed)
+    return _unrar_finder.find(purpose="to read RAR member data", program=program)
 
 
 def unrar_reads_rolling_volumes(program: str | None = None) -> bool:
@@ -453,13 +230,8 @@ def unrar_reads_rolling_volumes(program: str | None = None) -> bool:
     source, but no 6.x binary has been run against rolling volumes, so it keeps the
     whole copy. Raises what :func:`find_rarlab_unrar` raises.
     """
-    found = find_rarlab_unrar(program)
-    cached = _cached_unrar.get(found)
-    return (
-        cached is not None
-        and cached.banner.version is not None
-        and cached.banner.version >= _ROLLING_VOLUMES_FLOOR
-    )
+    version = _unrar_finder.version_of(find_rarlab_unrar(program))
+    return version is not None and version >= _ROLLING_VOLUMES_FLOOR
 
 
 def _password_arg(password: str | bytes | None) -> str:
@@ -716,8 +488,7 @@ def unrar_plain_name_max(program: str | None = None) -> int:
         path = find_rarlab_unrar(program)
     except PackageNotInstalledError:
         return _UNRAR6_PLAIN_NAME_MAX
-    probe = _cached_unrar.get(path)
-    version = probe.banner.version if probe is not None else None
+    version = _unrar_finder.version_of(path)
     if version is not None and version >= (7, 0):
         return _UNRAR7_PLAIN_NAME_MAX
     return _UNRAR6_PLAIN_NAME_MAX
@@ -867,9 +638,10 @@ def decompress_rar3_blob(
     if compress_type == _RAR3_M0:
         return packed if len(packed) == unpacked_size else None
 
-    file_flags = _RAR3_LONG_BLOCK
     filename = b"data"
-    file_body = (
+    file_header = _rar3_block(
+        _RAR3_FILE,
+        _RAR3_LONG_BLOCK,
         _S_FILE_HDR.pack(
             len(packed),
             unpacked_size,
@@ -881,29 +653,15 @@ def decompress_rar3_blob(
             len(filename),
             0x20,  # DOS archive attribute
         )
-        + filename
+        + filename,
     )
-    file_without_crc = (
-        struct.pack("<BHH", _RAR3_FILE, file_flags, _S_BLK_HDR.size + len(file_body))
-        + file_body
-    )
-    file_header = (
-        struct.pack("<H", zlib.crc32(file_without_crc) & 0xFFFF) + file_without_crc
-    )
-
-    main_body = b"\0" * 6
-    main_without_crc = (
-        struct.pack("<BHH", _RAR3_MAIN, 0, _S_BLK_HDR.size + len(main_body)) + main_body
-    )
-    main_header = (
-        struct.pack("<H", zlib.crc32(main_without_crc) & 0xFFFF) + main_without_crc
-    )
-
     fd, name = tempfile.mkstemp(suffix=".rar")
     path = Path(name)
     try:
         with os.fdopen(fd, "wb") as archive:
-            archive.write(RAR_ID + main_header + file_header + packed)
+            archive.write(
+                signature(4) + main_header(4, solid=False) + file_header + packed
+            )
         proc, stdout = (open_pipe or open_unrar_p)(path)
         try:
             # A comment's declared unpacked length is at most

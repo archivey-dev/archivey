@@ -736,9 +736,9 @@ def test_rolling_volumes_need_unrar_7(
     from archivey.internal.backends.rar import unrar as rar_unrar
 
     found = rar_unrar.find_rarlab_unrar()
-    probe = rar_unrar._cached_unrar[found]
+    probe = rar_unrar._unrar_finder._cache[found]
     banner = dataclasses.replace(probe.banner, version=version)
     monkeypatch.setitem(
-        rar_unrar._cached_unrar, found, dataclasses.replace(probe, banner=banner)
+        rar_unrar._unrar_finder._cache, found, dataclasses.replace(probe, banner=banner)
     )
     assert rar_unrar.unrar_reads_rolling_volumes() is (version >= (7, 0))

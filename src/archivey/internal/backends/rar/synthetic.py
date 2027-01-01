@@ -29,7 +29,7 @@ import zlib
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass
 from pathlib import Path
-from typing import BinaryIO
+from typing import BinaryIO, NamedTuple
 
 from archivey.exceptions import CorruptionError, TruncatedError
 from archivey.internal.backends.rar.crypto import RarKdfCache, aes_cbc_decrypt
@@ -41,6 +41,7 @@ from archivey.internal.backends.rar.headers import (
 )
 from archivey.internal.backends.rar.rar3 import (
     _RAR3_ENDARC,
+    _RAR3_ENDARC_NEXT_VOLUME,
     _RAR3_FILE,
     _RAR3_FILE_COMMENT,
     _RAR3_FILE_EXTTIME,
@@ -51,12 +52,15 @@ from archivey.internal.backends.rar.rar3 import (
     _RAR3_FILE_UNICODE,
     _RAR3_LONG_BLOCK,
     _RAR3_MAIN,
+    _RAR3_MAIN_NEW_NUMBERING,
     _RAR3_MAIN_SOLID,
+    _RAR3_MAIN_VOLUME,
     _RAR3_SUB,
     _parse_rar3_ext_time,
 )
 from archivey.internal.backends.rar.rar5 import (
     _RAR5_ENDARC,
+    _RAR5_ENDARC_NEXT_VOLUME,
     _RAR5_FILE,
     _RAR5_FILE_HAS_CRC32,
     _RAR5_FILE_HAS_MTIME,
@@ -65,6 +69,8 @@ from archivey.internal.backends.rar.rar5 import (
     _RAR5_FLAG_SPLIT_AFTER,
     _RAR5_FLAG_SPLIT_BEFORE,
     _RAR5_MAIN,
+    _RAR5_MAIN_HAS_VOLNR,
+    _RAR5_MAIN_ISVOL,
     _RAR5_MAIN_SOLID,
     _RAR5_SERVICE,
     load_vint,
@@ -73,6 +79,8 @@ from archivey.internal.backends.rar.unar import restarts_decoder, uses_no_dictio
 from archivey.internal.excluded_libraries import LibrariesOff
 
 _RAR3_FILE_SPLIT = _RAR3_FILE_SPLIT_BEFORE | _RAR3_FILE_SPLIT_AFTER
+# RAR 1.5-4 MAIN flag MHD_FIRSTVOLUME (``headers.hpp``).
+_RAR3_MAIN_FIRSTVOLUME = 0x0100
 _RAR3_ENDARC_FLAGS = 0x4000  # EARC_NEXT_VOLUME clear; ``rar`` always sets 0x4000
 # HEAD_CRC, HEAD_TYPE, HEAD_FLAGS, HEAD_SIZE, PACK_SIZE, UNP_SIZE, HOST_OS, FILE_CRC,
 # FTIME, UNP_VER, METHOD, NAME_SIZE, ATTR: the name starts after these.
@@ -128,24 +136,39 @@ def signature(version: int) -> bytes:
     return RAR5_ID if version == 5 else RAR_ID
 
 
-def main_header(version: int, *, solid: bool) -> bytes:
-    """A MAIN header: no volume, no comment, no header encryption, no locator.
+def main_header(version: int, *, solid: bool, volume: int | None = None) -> bytes:
+    """A MAIN header: no comment, no header encryption, no locator.
 
-    The two shapes are the same size whatever ``solid`` is, so a synthetic file can
-    set the flag in place when a second member joins the first.
+    ``volume`` is the header's place in a set of volumes (0 for the first), or ``None``
+    for an archive that is not a set. The two shapes of a single archive are the same
+    size whatever ``solid`` is, so a synthetic file can set the flag in place when a
+    second member joins the first.
     """
     if version == 5:
-        return _rar5_block(
-            _vint(_RAR5_MAIN) + _vint(0) + _vint(_RAR5_MAIN_SOLID if solid else 0)
-        )
-    return _rar3_block(_RAR3_MAIN, _RAR3_MAIN_SOLID if solid else 0, b"\x00" * 6)
+        flags = _RAR5_MAIN_SOLID if solid else 0
+        number = b""
+        if volume is not None:
+            flags |= _RAR5_MAIN_ISVOL
+            if volume:
+                flags |= _RAR5_MAIN_HAS_VOLNR
+                number = _vint(volume)
+        return _rar5_block(_vint(_RAR5_MAIN) + _vint(0) + _vint(flags) + number)
+    flags = _RAR3_MAIN_SOLID if solid else 0
+    if volume is not None:
+        flags |= _RAR3_MAIN_VOLUME | _RAR3_MAIN_NEW_NUMBERING
+        if not volume:
+            flags |= _RAR3_MAIN_FIRSTVOLUME
+    return _rar3_block(_RAR3_MAIN, flags, b"\x00" * 6)
 
 
-def end_header(version: int) -> bytes:
-    """An ENDARC header with no next volume. ``unrar`` 7.00 exits 10 without one."""
+def end_header(version: int, *, more: bool = False) -> bytes:
+    """An ENDARC header; ``more`` says another volume follows. ``unrar`` 7.00 exits 10
+    without one."""
     if version == 5:
-        return _rar5_block(_vint(_RAR5_ENDARC) + _vint(0) + _vint(0))
-    return _rar3_block(_RAR3_ENDARC, _RAR3_ENDARC_FLAGS, b"")
+        flags = _RAR5_ENDARC_NEXT_VOLUME if more else 0
+        return _rar5_block(_vint(_RAR5_ENDARC) + _vint(0) + _vint(flags))
+    flags = _RAR3_ENDARC_FLAGS | (_RAR3_ENDARC_NEXT_VOLUME if more else 0)
+    return _rar3_block(_RAR3_ENDARC, flags, b"")
 
 
 # --------------------------------------------------------------------------- headers
@@ -256,15 +279,36 @@ def parse_stored_header(
         ) from exc
 
 
-def _fields_rar5(raw: bytes, offset: int, damaged: bool) -> StoredHeader:
-    (crc,) = struct.unpack_from("<I", raw)
-    if not damaged and crc != zlib.crc32(memoryview(raw)[4:]):
-        raise CorruptionError(f"RAR5 header CRC mismatch at offset {offset}")
+class Rar5FileLayout(NamedTuple):
+    """Where the fields of a RAR5 FILE or SERVICE header are, so that a writer can
+    splice the ones it changes."""
+
+    kind: int
+    hflags: int
+    extra_size: int | None  # None: the header has no such field
+    data_size: int
+    fields_at: int  # the file flags, the first field after the sizes
+    fflags: int
+    unpacked_at: int  # the first field after the file flags
+    unpacked_size: int
+    crc_at: int | None  # the data CRC32, or None when the header has none
+    name_at: int  # the name's length
+    name: bytes
+    name_end: int  # then the extra area, the header's last ``extra_size`` bytes
+
+
+def rar5_file_layout(raw: bytes, offset: int = 0) -> Rar5FileLayout:
+    """Walk the fields of ``raw``, a RAR5 FILE or SERVICE header with its CRC32.
+
+    ``offset`` is where the header is in the archive, for the errors. The caller has
+    checked the CRC, or chosen not to.
+    """
     _, q = load_vint(raw, 4)
     kind, q = load_vint(raw, q)
     hflags, q = load_vint(raw, q)
+    extra_size = None
     if hflags & _RAR5_FLAG_EXTRA:
-        _, q = load_vint(raw, q)
+        extra_size, q = load_vint(raw, q)
     data_size = 0
     if hflags & _RAR5_FLAG_DATA:
         data_size, q = load_vint(raw, q)
@@ -272,22 +316,70 @@ def _fields_rar5(raw: bytes, offset: int, damaged: bool) -> StoredHeader:
         raise CorruptionError(
             f"The RAR5 header at offset {offset} is not a file header (type {kind})"
         )
-    fflags, q = load_vint(raw, q)
-    unpacked, q = load_vint(raw, q)
-    crc32 = None
+    fields_at = q
+    fflags, unpacked_at = load_vint(raw, q)
+    unpacked, q = load_vint(raw, unpacked_at)
     _, q = load_vint(raw, q)  # attributes
     if fflags & _RAR5_FILE_HAS_MTIME:
         q += 4
+    crc_at = None
     if fflags & _RAR5_FILE_HAS_CRC32:
-        (crc32,) = struct.unpack_from("<I", raw, q)
+        crc_at = q
+        q += 4
+    _, q = load_vint(raw, q)  # compression info
+    _, name_at = load_vint(raw, q)  # host OS
+    name_size, q = load_vint(raw, name_at)
+    name_end = q + name_size
+    if name_end > len(raw):
+        raise CorruptionError("The RAR5 header's name runs past its end")
+    return Rar5FileLayout(
+        kind=kind,
+        hflags=hflags,
+        extra_size=extra_size,
+        data_size=data_size,
+        fields_at=fields_at,
+        fflags=fflags,
+        unpacked_at=unpacked_at,
+        unpacked_size=unpacked,
+        crc_at=crc_at,
+        name_at=name_at,
+        name=raw[q:name_end],
+        name_end=name_end,
+    )
+
+
+def rar5_file_block(
+    kind: int, flags: int, *, extra_size: int | None, data_size: int, rest: bytes
+) -> bytes:
+    """A RAR5 FILE or SERVICE header: the sizes ``flags`` announces, then ``rest``, the
+    fields from the file flags on. ``flags`` gains the data flag when ``data_size`` is
+    not 0."""
+    if data_size:
+        flags |= _RAR5_FLAG_DATA
+    head = _vint(kind) + _vint(flags)
+    if extra_size is not None:
+        head += _vint(extra_size)
+    if flags & _RAR5_FLAG_DATA:
+        head += _vint(data_size)
+    return _rar5_block(head + rest)
+
+
+def _fields_rar5(raw: bytes, offset: int, damaged: bool) -> StoredHeader:
+    (crc,) = struct.unpack_from("<I", raw)
+    if not damaged and crc != zlib.crc32(memoryview(raw)[4:]):
+        raise CorruptionError(f"RAR5 header CRC mismatch at offset {offset}")
+    at = rar5_file_layout(raw, offset)
+    crc32 = None
+    if at.crc_at is not None:
+        (crc32,) = struct.unpack_from("<I", raw, at.crc_at)
     return StoredHeader(
         version=5,
         raw=raw,
-        kind=kind,
-        data_size=data_size,
-        unpacked_size=unpacked,
+        kind=at.kind,
+        data_size=at.data_size,
+        unpacked_size=at.unpacked_size,
         crc32=crc32,
-        split=bool(hflags & _RAR5_FLAG_SPLIT),
+        split=bool(at.hflags & _RAR5_FLAG_SPLIT),
     )
 
 
@@ -379,47 +471,19 @@ def patch_header(
 
 
 def _patch_rar5(raw: bytes, name: bytes | None, data_size: int, join: bool) -> bytes:
-    _, q = load_vint(raw, 4)
-    kind, q = load_vint(raw, q)
-    hflags, q = load_vint(raw, q)
-    extra_size = None
-    if hflags & _RAR5_FLAG_EXTRA:
-        extra_size, q = load_vint(raw, q)
-    if hflags & _RAR5_FLAG_DATA:
-        _, q = load_vint(raw, q)
-    fields_at = q
-    fflags, q = load_vint(raw, q)
-    _, q = load_vint(raw, q)  # unpacked size
-    _, q = load_vint(raw, q)  # attributes
-    if fflags & _RAR5_FILE_HAS_MTIME:
-        q += 4
-    if fflags & _RAR5_FILE_HAS_CRC32:
-        q += 4
-    _, q = load_vint(raw, q)  # compression info
-    _, q = load_vint(raw, q)  # host OS
-    name_at = q
-    nlen, q = load_vint(raw, q)
-    name_end = q + nlen
-    if name_end > len(raw):
-        raise CorruptionError("The RAR5 header's name runs past its end")
+    at = rar5_file_layout(raw)
     if name is None:
-        name = raw[q:name_end]
-    new_flags = (hflags & ~_RAR5_FLAG_SPLIT) if join else hflags
-    if data_size:
-        new_flags |= _RAR5_FLAG_DATA
-    head = _vint(kind) + _vint(new_flags)
-    if extra_size is not None:
-        head += _vint(extra_size)
-    if new_flags & _RAR5_FLAG_DATA:
-        head += _vint(data_size)
-    body = (
-        head
-        + raw[fields_at:name_at]
+        name = at.name
+    return rar5_file_block(
+        at.kind,
+        (at.hflags & ~_RAR5_FLAG_SPLIT) if join else at.hflags,
+        extra_size=at.extra_size,
+        data_size=data_size,
+        rest=raw[at.fields_at : at.name_at]
         + _vint(len(name))
         + name
-        + raw[name_end:]  # the extra area: the header's last ``extra_size`` bytes
+        + raw[at.name_end :],
     )
-    return _rar5_block(body)
 
 
 def _patch_rar3(raw: bytes, name: bytes | None, data_size: int, join: bool) -> bytes:
