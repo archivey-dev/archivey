@@ -80,9 +80,9 @@ headers. So the gate on every pull request counts bytes decompressed and seeks, 
 fails an implementation that decodes a solid block twice, even when a small test corpus
 would hide it in the timings.
 
-## Release figures for 0.8.0, 0.7.0, 0.6.2, 0.6.1, 0.6.0, 0.5.1, 0.5.0, 0.4.1, 0.4.0, 0.3.0 and 0.2.1
+## Release figures for 0.8.1, 0.8.0, 0.7.0, 0.6.2, 0.6.1, 0.6.0, 0.5.1, 0.5.0, 0.4.1, 0.4.0, 0.3.0 and 0.2.1
 
-The figures quoted in the CHANGELOG entries for 0.8.0, 0.7.0, 0.6.2, 0.6.1, 0.6.0,
+The figures quoted in the CHANGELOG entries for 0.8.1, 0.8.0, 0.7.0, 0.6.2, 0.6.1, 0.6.0,
 0.5.1, 0.5.0, 0.4.1, 0.4.0, 0.3.0 and 0.2.1. Each comes from a `benchmark-compare.yml`
 dispatch on a GitHub `ubuntu-24.04` runner (4 vCPUs, Python 3.11): the harness's
 `--mode full --scale realistic --warmup` for each tree, alternating three rounds per
@@ -90,6 +90,34 @@ side. A cell is the fastest of the three rounds, for archivey and for its peer
 separately; ratio is archivey ÷ peer. The rows forcing an accelerator on are left out,
 because the default does not use one at this corpus size. The rows are the same cases as
 in [0.2.0 release figures](#020-release-figures-2026-10-21).
+
+### 0.8.1 against 0.8.0 (2026-12-31)
+
+Run 53042372218, the code of 0.8.1 (`main` at `96ac18eb` with #2572) as the candidate and
+the `v0.8.0` tag as the baseline, fastest of four runs each, on the archives of the 0.8.0
+table:
+
+| Case | archivey 0.8.0 | ratio 0.8.0 | archivey 0.8.1 | ratio 0.8.1 |
+| --- | ---: | ---: | ---: | ---: |
+| `gzip_read_all` | 31.6 ms | 1.03× | 30.9 ms | 1.01× |
+| `tar_read_all` | 30.9 ms | 3.20× | 30.2 ms | 3.19× |
+| `tarbz2_read_all_accel_off` | 298.5 ms | 1.18× | 314.9 ms | 1.23× |
+| `targz_read_all_accel_off` | 66.0 ms | 3.28× | 68.7 ms | 3.40× |
+| `zip_extract` | 83.0 ms | 2.91× | 83.0 ms | 2.91× |
+| `zip_read_all` | 22.8 ms | 1.55× | 23.1 ms | 1.55× |
+| `rar_many_open_list` | 27.0 ms | 2.39× | 27.7 ms | 2.47× |
+| `rar_nonsolid_open_list` | 7.6 ms | 2.64× | 7.8 ms | 2.72× |
+| `rar_open_list` | 1.1 ms | 10.60× | 1.1 ms | 10.69× |
+| `sevenzip_many_open_list` | 112.2 ms | 1.62× | 114.0 ms | 1.66× |
+| `sevenzip_nonsolid_open_list` | 17.5 ms | 1.66× | 17.4 ms | 1.68× |
+| `sevenzip_open_list` | 2.0 ms | 2.58× | 2.1 ms | 2.56× |
+| `tar_open_list` | 15.2 ms | 2.40× | 15.4 ms | 2.43× |
+| `zip_open_list` | 3.6 ms | 4.97× | 3.7 ms | 5.15× |
+
+The comparison flagged `gzip_read_all` as slower. One of the four 0.8.0 rounds took 21.1
+ms, the odd fast round that the 0.8.0 section describes. The other three took 31.6 to
+34.2 ms and the four of 0.8.1 took 30.9 to 35.6 ms, so the table leaves that round out.
+In the table, every time moved by -2 to +6%.
 
 ### 0.8.0 against 0.7.0 (2026-12-30)
 
