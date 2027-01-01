@@ -15,7 +15,9 @@ import argparse
 import errno
 import functools
 import io
+import math
 import os
+import re
 import sys
 from collections.abc import Callable, Sequence
 from enum import Enum
@@ -59,14 +61,15 @@ from archivey.cli.format import (
     format_error_detail,
     probe_content_hint,
 )
-from archivey.cli.hash_cmd import ALGORITHMS, run_hash
+from archivey.cli.hash_cmd import ALGORITHMS, run_git_tree, run_hash
 from archivey.cli.info_cmd import run_info
 from archivey.cli.list_cmd import run_list
 from archivey.cli.logging_config import cli_logging
+from archivey.cli.password import CliPassword, read_password_file
 from archivey.cli.sources import redact
 from archivey.cli.test_cmd import run_test
 from archivey.cli.version_report import print_version_report
-from archivey.config import SalvageLimits
+from archivey.config import DecoderLimits, SalvageLimits
 from archivey.exceptions import ArchiveyError, ArchiveyUsageError, PluginError
 from archivey.terminal import display_path, quoted
 from archivey.types import (
@@ -107,6 +110,8 @@ examples:
   (cd extracted && sha256sum -c ../SUMS)
   archivey hash a.zip -a sha1           the lines sha1sum prints
   archivey hash folder/ | sort          a folder, to compare with an archive of it
+  archivey hash a.tar.gz --git-tree --strip-components 1
+                                        what git rev-parse 'v1.0^{tree}' prints
 """
 
 _EXTRACT_EPILOG = """\
@@ -115,6 +120,8 @@ examples:
   archivey x archive.zip -d out         extract into out/ (use -d . for cwd)
   archivey x archive.zip '*.py'         extract matching members only
   archivey x archive.zip --exclude '*.o' leave out .o files, in every folder
+  archivey x src.tar.gz --strip-components 1 -d src
+                                        extract without the top folder
   archivey x archive.zip --dry-run      run every check and read, write nothing
   archivey x data.tar.zst --outer       decompress only: write data.tar
 """
@@ -155,7 +162,7 @@ def _inject_default_list(argv: list[str]) -> list[str]:
         # Bare "-" is the stdin positional, not an option.
         if tok.startswith("-") and tok != "-":
             key = tok.split("=", 1)[0]
-            # Only the main parser's own options (today just ``--password``): before
+            # Only the main parser's own options (such as ``--password``): before
             # the verb argparse does not know a verb's options, so it does not consume
             # their value, and skipping it would blame that value as a bad verb.
             if key in grammar.value_options and "=" not in tok:
@@ -225,13 +232,18 @@ class _ArchiveyArgumentParser(argparse.ArgumentParser):
     ) -> None:
         # argparse drops an OSError from writing help or usage, so a reader that
         # closed the pipe would see exit 0 or 2 for output it never got. Let a
-        # broken pipe reach main(), which exits 141 for it.
+        # broken pipe reach main(), which exits 141 for it. Any other error on the way
+        # to stdout goes there too (a full disk), and exits 1. A usage error whose text
+        # stderr refuses at once still exits 2. A buffered stderr keeps the text, so
+        # the final flush in main() fails on it and exits 1.
         if message:
             try:
                 (file or sys.stderr).write(message)
             except OSError as exc:
                 if _is_dead_pipe(exc):
                     raise _as_broken_pipe(exc) from exc
+                if file is not None and file is not sys.stderr:
+                    raise
             except AttributeError:
                 pass
 
@@ -304,6 +316,30 @@ def _common_parent(
         else "archive password (prefer a TTY prompt; visible in process lists)",
     )
     p.add_argument(
+        "--password-file",
+        metavar="PATH",
+        default=default_none,
+        help=argparse.SUPPRESS
+        if writing
+        else (
+            "read the archive password from this file, so that it is not visible in "
+            "process lists; with several lines, each is tried in order"
+        ),
+    )
+    p.add_argument(
+        "--max-ratio",
+        type=parse_max_ratio,
+        metavar="N",
+        default=default_none,
+        help=argparse.SUPPRESS
+        if writing
+        else (
+            "refuse data that expands more than N times, or none for no limit "
+            f"(default: {DecoderLimits().max_ratio:.0f}). Raise it only for an "
+            "archive you trust, such as one of a blank disk image"
+        ),
+    )
+    p.add_argument(
         "-v",
         "--verbose",
         action="store_true",
@@ -371,6 +407,25 @@ def _common_parent(
     return p
 
 
+class MaxRatio(NamedTuple):
+    """``--max-ratio``: how many times data may expand, or ``None`` for no limit."""
+
+    ratio: float | None
+
+
+def parse_max_ratio(text: str) -> MaxRatio:
+    """A number above zero, such as ``5000``, or ``none``."""
+    if text.lower() == "none":
+        return MaxRatio(None)
+    if re.fullmatch(r"[0-9]+(\.[0-9]+)?", text):
+        ratio = float(text)
+        if 0 < ratio < math.inf:
+            return MaxRatio(ratio)
+    raise argparse.ArgumentTypeError(
+        f"{quoted(text)} is not a ratio. Give a number such as 5000, or none"
+    )
+
+
 def _cli_spelling(enum_cls: type[Enum]) -> Callable[[str], str]:
     """Build the ``type=`` fold that lets this CLI accept the library's spellings.
 
@@ -430,7 +485,7 @@ class _Common(TypedDict):
     """The keyword arguments every verb's ``run_*`` takes."""
 
     archive: str
-    password: str | None
+    password: CliPassword
     track_io: bool
     verbose: bool
     hide_progress: bool
@@ -499,6 +554,7 @@ def _run_extract(args: argparse.Namespace, common: _Common) -> int:
         dry_run=bool(args.dry_run),
         outer=bool(args.outer),
         json_lines=bool(args.json),
+        strip=args.strip_components,
     )
 
 
@@ -533,6 +589,25 @@ def _run_cat(args: argparse.Namespace, common: _Common) -> int:
 
 
 def _run_hash(args: argparse.Namespace, common: _Common) -> int:
+    if args.git_tree:
+        for given, option in (
+            (args.algorithm, "--algorithm"),
+            (args.tag, "--tag"),
+            (args.json, "--json"),
+        ):
+            if given:
+                raise CliError(
+                    f"--git-tree prints one hash for the whole archive, so {option} "
+                    "does not go with it",
+                    code=EXIT_USAGE,
+                )
+        return run_git_tree(
+            **common,
+            **_selection(args),
+            strip_components=args.strip_components or 0,
+        )
+    if args.strip_components is not None:
+        raise CliError("--strip-components needs --git-tree", code=EXIT_USAGE)
     out = common["out"]
     # On a terminal the names are escaped text; a file or a pipe gets exact bytes.
     buffer = None if out.isatty() else getattr(out, "buffer", None)
@@ -569,16 +644,16 @@ def _binary_out(common: _Common) -> BinaryIO | None:
 
 
 def _run_create(args: argparse.Namespace, common: _Common) -> int:
-    if args.password is not None:
+    if args.password is not None or args.password_file is not None:
         # Taken in silence, it would look like the archive is encrypted.
         raise CliError("archivey cannot encrypt an archive yet", code=EXIT_USAGE)
-    reading_only = {
+    reading = {
         "--salvage": args.salvage,
         "--probe-content": args.probe_content,
+        "--max-ratio": args.max_ratio is not None,
         "--reader": _readers(args),
     }
-    option = next((name for name, given in reading_only.items() if given), None)
-    if option is not None:
+    for option in (option for option, given in reading.items() if given):
         raise CliError(f"{option} is for reading an archive", code=EXIT_USAGE)
     return run_create(
         archive=common["archive"],
@@ -701,6 +776,14 @@ def _add_test_verb(
     _add_filter_args(p_test)
 
 
+def _parse_strip(text: str) -> int:
+    if re.fullmatch(r"[0-9]{1,9}", text) is None:
+        raise argparse.ArgumentTypeError(
+            f"{quoted(text)} is not a number of folders. Give one such as 1"
+        )
+    return int(text)
+
+
 def _add_extract_verb(
     sub: argparse._SubParsersAction[_ArchiveyArgumentParser],
     common_sub: _ArchiveyArgumentParser,
@@ -748,6 +831,16 @@ def _add_extract_verb(
         help=(
             "stop at the first member that fails or is refused "
             "(default: try every member, then report and exit non-zero)"
+        ),
+    )
+    p_extract.add_argument(
+        "--strip-components",
+        type=_parse_strip,
+        default=0,
+        metavar="N",
+        help=(
+            "drop the first N folders of each path, as tar does; an entry with nothing "
+            "left is skipped"
         ),
     )
     p_extract.add_argument(
@@ -863,6 +956,23 @@ def _add_hash_verb(
         help=(
             "print one JSON object per file, one per line: that of list --json, with "
             "the checksums under 'computed' and a damaged file's 'error'"
+        ),
+    )
+    p_hash.add_argument(
+        "--git-tree",
+        action="store_true",
+        help=(
+            "print one hash for all the files together: the tree hash git gives a "
+            "commit that holds them"
+        ),
+    )
+    p_hash.add_argument(
+        "--strip-components",
+        type=_parse_strip,
+        metavar="N",
+        help=(
+            "with --git-tree, leave the first N folders out of every path; a release "
+            "archive usually needs 1"
         ),
     )
     _add_filter_args(p_hash)
@@ -1029,15 +1139,24 @@ def _dispatch(args: argparse.Namespace, *, out: TextIO, err: TextIO) -> int:
     salvage = bool(args.salvage)
     if salvage and run is not _run_create:  # Its archive is the output.
         refuse_salvage_without_seek(args.archive)
+    password: CliPassword = args.password
+    if args.password_file is not None and run is not _run_create:
+        if password is not None:
+            raise CliError(
+                "--password and --password-file cannot be used together",
+                code=EXIT_USAGE,
+            )
+        password = read_password_file(args.password_file)
     common = _Common(
         archive=args.archive,
-        password=args.password,
+        password=password,
         track_io=bool(args.track_io),
         verbose=bool(args.verbose),
         hide_progress=bool(args.hide_progress),
         config=_config(
             probe_content=bool(args.probe_content),
             salvage=salvage,
+            max_ratio=args.max_ratio,
             readers=_readers(args),
         ),
         stdin=_nameless_stdin(),
@@ -1100,6 +1219,18 @@ def _readers(args: argparse.Namespace) -> list[tuple[str, str]]:
     return [*(args.readers_before or ()), *(after or ())]
 
 
+def _container(name: str) -> ContainerFormat:
+    """The archive format ``name`` spells, in any case (``ACE``)."""
+    # Reads every spelling of a built-in format's name, which a policy does not.
+    container = ArchiveFormat(name).container
+    lower = ContainerFormat(name.lower())
+    if not _known(FormatPolicy(only=[container])) and _known(
+        FormatPolicy(only=[lower])
+    ):
+        return lower
+    return container
+
+
 def _check_reader(name: str, container: ContainerFormat, package: str) -> None:
     """Refuse, in the command line's words, what the library would explain with names
     that a Python program uses."""
@@ -1111,6 +1242,18 @@ def _check_reader(name: str, container: ContainerFormat, package: str) -> None:
         ) from None
     if _known(FormatPolicy(replace={container: package})):
         return
+    archive, _, compressed = name.lower().rpartition(".")
+    if (
+        archive
+        and compressed
+        and _known(
+            FormatPolicy(only=[ContainerFormat(archive), StreamFormat(compressed)])
+        )
+    ):
+        raise CliError(
+            f"--reader: {name} is two formats in one; give the archive's own, {archive}",
+            code=EXIT_USAGE,
+        )
     stream = StreamFormat(name.lower())
     if stream is StreamFormat.UNCOMPRESSED:
         raise CliError(f"--reader: {name} is not an archive format", code=EXIT_USAGE)
@@ -1136,10 +1279,9 @@ def _reader_policy(readers: Sequence[tuple[str, str]]) -> FormatPolicy:
     file is opened; whether the package has the format is known when one is."""
     try:
         # The last one given for a format counts, as for any option given twice.
-        # ``ArchiveFormat`` reads every spelling of a name, which a policy does not.
         chosen: dict[ContainerFormat, type[IndexedFormatHandler] | str] = {}
         for name, package in readers:
-            container = ArchiveFormat(name).container
+            container = _container(name)
             _check_reader(name, container, package)
             chosen[container] = package
         policy = FormatPolicy(replace=chosen)
@@ -1158,13 +1300,20 @@ def _reader_policy(readers: Sequence[tuple[str, str]]) -> FormatPolicy:
 
 
 def _config(
-    *, probe_content: bool, salvage: bool, readers: Sequence[tuple[str, str]] = ()
+    *,
+    probe_content: bool,
+    salvage: bool,
+    max_ratio: MaxRatio | None,
+    readers: Sequence[tuple[str, str]] = (),
 ) -> ArchiveyConfig:
     """The config every command opens its archives with."""
     return ArchiveyConfig(
         formats=_reader_policy(readers) if readers else FormatPolicy(),
         always_probe_content=probe_content,
         salvage=SalvageLimits() if salvage else None,
+        decoder_limits=DecoderLimits()
+        if max_ratio is None
+        else DecoderLimits(max_ratio=max_ratio.ratio),
         # The command has the process to itself, so it takes the cores there are.
         decode_threads="auto",
     )

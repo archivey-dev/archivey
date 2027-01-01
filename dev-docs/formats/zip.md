@@ -9,7 +9,7 @@ states the behaviour and links the row.
 | | |
 | --- | --- |
 | Read | Yes |
-| Write | **Not shipped**, for any format — no `archivey.create`, no writer module ([writing design](../investigations/archive-writing-design.md)) |
+| Write | `archivey.writing.create_archive()`, experimental ([`topics/writing.md`](../topics/writing.md)) |
 | Source | Seekable, in both access modes. A pipe is refused (§6) |
 | Listing cost | `INDEXED` |
 | Access cost | `DIRECT` |
@@ -58,6 +58,7 @@ random-access read and a `streaming=True` read.
 | Two directories, ZIP64 records that contradict the end record, or a Unicode Path field that gives an entry two names: archivey reads one, the same in every read, and reports the other (`ARCHIVE_STRUCTURE_INCONSISTENT`, `MEMBER_HEADER_AMBIGUOUS`). `STRICT` refuses | Tools split on which one they take, so one file shows two archives. No known writer makes these shapes, so the report names a crafted archive (§2.2, §6) |
 | Two headers that disagree on the encryption refuse the member, in every read: WinZip AES (method 99) in one header only, two AES records that differ in any field or one that is missing or unparseable, or the encryption bit in one header only | The AES record and the encryption bit decide how the bytes are decrypted. If the headers disagree, two tools would decrypt different data |
 | A file or link whose central CRC-32 is 0 over data, with a non-zero local CRC-32 and no data descriptor: the member reads, its digest and every check of its data use the local value, and it reports `MEMBER_LOCAL_CRC_USED`, which `STRICT` reads. A WinZip AE-2 member keeps its own check | Every Adobe AIR package stores `META-INF/AIR/hash` this way, and unzip reads it. The data is still checked, against the local value, so `STRICT` has nothing to refuse (§6) |
+| `data_layers()` gives the stored bytes that a read of the member decodes, and the method of the local header, which that read uses: it reads the local header and makes the checks that `open()` makes on it, with the same errors and reports, and needs no password, for an encrypted symlink elsewhere in the archive either. `header_offset()` gives where the directory puts the local header and reads nothing; where the directory itself is not at its stored offset, it reads the local header to see which of the two places holds it. Both count from the start of the source, data in front of the ZIP included, and are `None` for a ZIP in several files | A caller can use the bytes without archivey (maintainer, 2027-01-01, for 0.9.0). The directory does not say where the data starts, so the answer has a cost and is a method, not a field of the member |
 
 **Compressed data**
 
@@ -1150,11 +1151,9 @@ the archive still extracts.
 
 ### 2.5 Write
 
-Not shipped, and not ZIP-specific: no format has a writer. The old `format-zip` spec
-used to specify streaming write via data descriptors and no longer does — the
-requirement went in `2026-09-02-drop-unshipped-write-claims`, to be restored with the
-writing phase rather than edited around. The format-level fact it rested on survives in
-§1: a ZIP records late sizes in a DD, which is why bit 3 exists at all.
+`create_archive()` writes a ZIP, to a pipe too: a ZIP can record a late size in a data
+descriptor (§1). `archivey.writing` is experimental. What it promises and how it works:
+[`topics/writing.md`](../topics/writing.md).
 
 ### 2.6 Salvage mode
 

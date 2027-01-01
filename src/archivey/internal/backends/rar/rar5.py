@@ -102,6 +102,7 @@ from archivey.internal.backends.rar.headers import (
     _solid_damage_after,
     _span_in_file,
     _unreadable_encryption,
+    restore_locale_mapped,
 )
 from archivey.internal.backends.rar.unar import walk_solid_start
 from archivey.internal.excluded_libraries import NO_EXCLUSIONS, LibrariesOff
@@ -491,7 +492,9 @@ def _decode_rar5_cmt_bytes(raw: bytes) -> str:
     name (``surrogateescape``), so the comment keeps every stored byte. RARLAB ``rar``
     never writes one; only a crafted comment has it.
     """
-    return raw.split(b"\0", 1)[0].decode("utf-8", "surrogateescape")
+    return restore_locale_mapped(
+        raw.split(b"\0", 1)[0].decode("utf-8", "surrogateescape")
+    )
 
 
 def _parse_rar5_qo_payload(
@@ -1954,7 +1957,9 @@ def _walk_rar5_file_extras(
                     else (
                         redir_type,
                         redir_flags,
-                        redir_name.decode("utf8", "surrogateescape"),
+                        restore_locale_mapped(
+                            redir_name.decode("utf8", "surrogateescape")
+                        ),
                     )
                 )
             elif xtype == _RAR5_XFILE_VERSION:
@@ -2042,7 +2047,9 @@ def _parse_rar5_file_block(
     # surrogateescape, not replace: two names that differ only in bytes that are not
     # UTF-8 stay two names, as they do in TAR, and the extraction name policy escapes
     # those bytes (O7). unrar is addressed from ``orig_filename``, not from this.
-    filename = orig_filename.decode("utf8", "surrogateescape").rstrip("/")
+    filename = restore_locale_mapped(
+        orig_filename.decode("utf8", "surrogateescape")
+    ).rstrip("/")
 
     host_os = 2 if host_os_raw == _RAR5_OS_WINDOWS else 3  # RAR_OS_WIN32 / UNIX
     compress_type = _RAR3_M0 + ((compress_info >> 7) & 7)

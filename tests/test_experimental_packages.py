@@ -415,6 +415,7 @@ def test_the_command_line_chooses_a_reader(
         (["list", str(path)], STABLE),
         (["list", str(path), "--reader", choice], TRIAL),
         (["--reader", choice, "list", str(path)], TRIAL),
+        (["--reader", f"ACE={TRIAL}", "list", str(path)], TRIAL),
         (["--reader", choice, "list", str(path), "--reader", "zip=archivey"], TRIAL),
         (["--reader", choice, "list", str(path), "--reader", f"ace={STABLE}"], STABLE),
     ):
@@ -441,6 +442,10 @@ def test_the_last_reader_for_a_format_counts_in_any_spelling(
         ("ace=a b", "'a b' is not a package name"),
         ("tar+gz=x", "--reader: got 'tar+gz', which is not a well-formed name"),
         ("uncompressed=x", "--reader: uncompressed is not an archive format"),
+        ("tar.gz=x", "tar.gz is two formats in one; give the archive's own, tar"),
+        ("TAR.GZ=x", "TAR.GZ is two formats in one; give the archive's own, tar"),
+        ("zip.nope=x", "no container archivey has"),
+        ("tar.=x", "no container archivey has"),
         ("gz=x", "--reader: gz is a type of compressed file"),
         ("directory=x", "--reader: cannot replace ContainerFormat.DIRECTORY"),
     ],

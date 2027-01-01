@@ -16,7 +16,7 @@ import io
 import threading
 from collections import deque
 from collections.abc import Callable
-from typing import TYPE_CHECKING, BinaryIO, Protocol
+from typing import TYPE_CHECKING, BinaryIO, NoReturn, Protocol
 
 from archivey.internal.overrides import override
 from archivey.internal.streams.streamtools.base import DelegatingStream
@@ -33,6 +33,10 @@ _get_ident = threading.get_ident
 
 def _never() -> bool:
     return False
+
+
+def refuse_reentry() -> NoReturn:
+    raise RuntimeError("this thread already holds the handle lock")
 
 
 # A member stream's inner close (``ArchiveStreamImpl._close_state``): not started,
@@ -75,6 +79,10 @@ _Entry = tuple[ClosingStream | None, Callable[[], None]]
 class HandleLock:
     """A reader's shared-handle lock: a non-reentrant lock that knows its holder.
 
+    A thread that holds it and waits for it again gets the error ``refuse_reentry``
+    raises, not a deadlock. That is a caller's callback: a source may run one inside a
+    read, which is under this lock.
+
     A close that must not wait for the lock (the reader's stream shutdown, which
     never waits, and the collector freeing a dropped stream inside a call that holds
     the lock) queues its handle-level part instead (:meth:`close_or_queue`). Whoever
@@ -91,9 +99,14 @@ class HandleLock:
     that.
     """
 
-    def __init__(self, closing: Callable[[], bool] | None = None) -> None:
+    def __init__(
+        self,
+        closing: Callable[[], bool] | None = None,
+        refuse_reentry: Callable[[], NoReturn] = refuse_reentry,
+    ) -> None:
         self._lock = threading.Lock()
         self._owner: int | None = None
+        self._refuse_reentry = refuse_reentry
         # Whether the reader whose handle this is has started its close: its stream
         # shutdown must not wait for a sibling's operation (``LockedStream.close``).
         self.reader_closing: Callable[[], bool] = closing or _never
@@ -103,6 +116,8 @@ class HandleLock:
         self._queue: deque[_Entry] = deque()
 
     def acquire(self, blocking: bool = True, timeout: float = -1) -> bool:
+        if blocking and self._owner == _get_ident():
+            self._refuse_reentry()
         acquired = self._lock.acquire(blocking, timeout)
         if acquired:
             self._owner = _get_ident()
@@ -117,8 +132,11 @@ class HandleLock:
     # ``with`` is the hot path (every read through the shared handle): its own
     # copies of acquire() and release(), one call each instead of two.
     def __enter__(self) -> bool:
+        thread = _get_ident()
+        if self._owner == thread:
+            self._refuse_reentry()
         self._lock.acquire()
-        self._owner = _get_ident()
+        self._owner = thread
         return True
 
     def __exit__(self, *_exc: object) -> None:

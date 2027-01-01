@@ -74,6 +74,7 @@ from archivey.internal.arg_checks import (
     check_path_not_empty,
     raise_if_text_stream,
     raise_if_write_only_stream,
+    refuse_url_string,
 )
 from archivey.internal.backends.zip.detect import (
     ZIP_LONE_PART_MSG,
@@ -282,7 +283,11 @@ def _format_provenance(
         probe_only = (
             detected.detected_by == "content_probe" and not detected.corroborated
         )
-        return FormatProvenance(chosen_by=chosen_by, probe_only=probe_only)
+        return FormatProvenance(
+            chosen_by=chosen_by,
+            probe_only=probe_only,
+            compressor_confirmed=detected._compressor_confirmed,
+        )
     if requested_format is None or is_directory:
         return FormatProvenance(chosen_by="directory")
     return FormatProvenance(chosen_by="argument", source=source_path)
@@ -1067,7 +1072,7 @@ def _check_open_arguments(
     if function == "open_pipe":
         mode = "open_pipe()"
     else:
-        mode = f"open_archive({'pipe' if pipe else 'streaming'}=True)"
+        mode = f"{function}({'pipe' if pipe else 'streaming'}=True)"
     if (streaming or pipe) and concurrent_operations:
         raise _UsageValueError(
             f"{mode} cannot be combined with "
@@ -1087,11 +1092,12 @@ def _check_open_arguments(
     else:
         effective_config = _DEFAULT_CONFIG
     if (streaming or pipe) and effective_config.salvage is not None:
-        source_of_it = (
-            "a config that turns salvage on"
-            if config is not None
-            else "a parent= reader whose config turns salvage on"
-        )
+        if config is not None:
+            source_of_it = "a config that turns salvage on"
+        elif function == "open_nested":
+            source_of_it = "the config of the outer reader, which turns salvage on"
+        else:
+            source_of_it = "a parent= reader whose config turns salvage on"
         raise _UsageValueError(
             f"{mode} cannot be combined with {source_of_it} "
             "(ArchiveyConfig(salvage=...)): salvage needs random access to a "
@@ -1122,9 +1128,15 @@ def _check_parent(parent: object, function: str) -> None:
             f"returned, but got a {type(parent).__name__} built some other way."
         )
     if parent._nest_level >= MAX_NESTED_DEPTH:
+        # ``open_nested()`` takes no ``parent=``: the reader it is called on is it.
+        named = (
+            "open_nested() was called on"
+            if function == "open_nested"
+            else f"{function}(parent=…) names"
+        )
         raise UnsupportedFeatureError(
             f"archive nested more than {MAX_NESTED_DEPTH} archives deep: "
-            f"{function}(parent=…) names a reader already {parent._nest_level} "
+            f"{named} a reader already {parent._nest_level} "
             "archives inside its outermost one"
         )
 
@@ -1906,6 +1918,7 @@ def open_stream(
                 raise
     elif isinstance(source, (str, Path)):
         check_path_not_empty(source, call="open_stream()")
+        refuse_url_string(source)
         path = Path(source)
         if path.is_dir():
             # Split out of the is_file() check: a directory exists, so "not found" sends

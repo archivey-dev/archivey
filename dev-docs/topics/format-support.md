@@ -90,8 +90,7 @@ Detection decides what a file is and the registry only looks the result up.
 - `faster_with` leaves out a package that the config would not use, such as an
   accelerator set to `OFF`.
 - A backend with `READ_IMPLEMENTED = False` raises `UnsupportedFeatureError`. None ships
-  today. Writing is not there at all; its design is in
-  [`archive-writing-design.md`](../investigations/archive-writing-design.md).
+  today. What archivey can write is not listed here: see [`writing.md`](writing.md).
 
 **Names.** All names come from the table of named formats, so a new format has its names
 without another edit, and a test fails when two clash. Three compressed TARs have no

@@ -120,6 +120,14 @@ Seek-respawn (named `unrar p` with `seekable_members=True`):
 | `seek_respawn_solid__.rar` | RAR5 `-s -m3 -ds`; add-order `prefix.bin` (1 MiB repeating) then `tail.txt`. `-ds` keeps that order so the later-member rewind sees a 1 MiB prefix. The prefix also fills the pipe so a mid-stream seek hits a live process |
 | `solid_groups__.rar` | RAR5 `-s2 -m3`; `a.txt` … `d.txt` (840 bytes each) in solid groups of two, so `c.txt` starts a second solid stream (solid flag clear). `tests/test_rar_unknown_compression.py` sets `a.txt` to an unknown compression version |
 
+Names stored under the C locale (`_build_c_locale_names`): `rar` maps every byte above
+0x7F to a private-use character, as it does in a cron job or a container.
+
+| Files | Notes |
+| --- | --- |
+| `c_locale_names__.rar` | RAR5 `-m0 -z`, run with `LC_ALL=C`; a folder, a file, its hard link and a symlink with UTF-8 names, `latin_\xe9.txt`, and a UTF-8 archive comment |
+| `c_locale_names__rar4.rar` | The same tree with rar 6.23 `-ma4`; no hard link, and `rar` cut the comment |
+
 (`-m0` store archives do not set the solid bit even with `-s`; the flags still
 match the regeneration commands in `scripts/fixtures/gen_rar_fixtures.py`.)
 

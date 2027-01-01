@@ -63,7 +63,7 @@ this page describes how it works today and may change.
 | --- | --- |
 | Each member that was tried has one result, in order, and its `status` says what became of it: on disk, left out by a rule the caller chose, refused, or failed with its error. An `OSError` from the filesystem while a member is written is that member's failure too, under every `on_problem` but `"stop"` and `"discard"`, which raise it. A member that `members=` or the filter left out has none | It is the only record of what is on disk. Nothing about a member's outcome is only in the diagnostics |
 | A result does not say `EXTRACTED` for content that a later member removed. It becomes `OVERWRITTEN` | The list has to match the disk when the call ends |
-| `path` is where the member is, `None` when nothing was written, and `requested_path` is where its name would have put it. When both are set, they differ only when `RENAME` moved it, or a folder it is in, or when its path went through a symlink that the caller had in the destination and a later member replaced that link: the entry is still in the folder the link named, and `path` says so | A caller that renames can still join each file to its member |
+| `path` is where the member is, `None` when nothing was written, and `requested_path` is where its name would have put it. When both are set, they differ only when `RENAME` moved it, or a folder it is in, or when its path went through a symlink that the caller had in the destination and a later member replaced that link, or a folder on the link's way: the entry is still in the folder the link named, and `path` says so. That later member can be the one itself: with the link `a -> .`, `REPLACE` writes `a/a` over the link, at `a` | A caller that renames can still join each file to its member |
 | **By default every member is tried and the call then raises the first problem**, with the whole report as `error.report`. `"stop"` and `"discard"` raise at once, `"continue"` and `"keep_partial"` return the report | One bad name should not cost the rest, and a caller who looks at nothing must still hear of it |
 | No part of a member that failed is left on disk, except under `"keep_partial"`, where the result has the path and the error | A short file looks like a good one. Somebody who saves what they can wants it |
 | A limit, a diagnostic that the policy raises on, damage that ends the member list, and an exception from the caller's own `on_progress` or `on_source_read` end the run under every value. What was written stays, except under `"discard"`. | None of these is about one member |
@@ -103,6 +103,21 @@ dropped (`STANDARD`, `TRUSTED`), the caller's `filter`, the checks that no polic
 a collision with a member of this run, `overwrite`, and then the write. The filter works
 on a copy, so the member in the result keeps what the archive says. A member that is not
 current goes through the filter too and is then left out.
+
+**Two of these are skipped when an earlier step answers them.** A file whose name is
+plain (`is_plain_file_name`: ASCII, no segment that any system treats specially) goes
+past the name steps, which would each pass it as it is; a filter, `TRUSTED` and every
+other kind of member get them all. A folder that a member of this run was let into, with
+no symlink on its way, is a *known folder* (`RunPaths.note_folder`): the next plain name
+in it is not resolved again. For each member, one `lstat` per folder below the
+destination still asks that the same folder is there, by device and inode, and that no
+folder on the way is a symlink. The identity alone would miss a folder above it that was
+moved out and replaced by a symlink to where it went. So a folder of the destination
+swapped for a symlink during the run is refused as before. The destination itself is
+resolved for each member that is resolved, so a swap of that is followed, with or
+without the skip. Any symlink the run makes or removes, and any folder it removes,
+forgets them all. Known folders are POSIX only, and a dry run has none.
+`tests/test_extraction_known_folders.py` compares runs with and without both skips.
 
 `archivey.paths.sanitize_names` is a filter that repairs a name where the checks would
 refuse it: it drops a root, resolves `..` and drops one with nothing left to climb,
@@ -200,9 +215,9 @@ link.
 
 A TAR and every one-pass reader learn that a member is not current when the next one of
 that name comes. The earlier copy stays on disk until then, and its result is changed.
-This cannot be undone afterwards: a file of the caller's that the earlier copy replaced,
-and what a member in between made of the earlier copy. When the selection leaves the
-later copy out, the earlier one stays `EXTRACTED`.
+This cannot be undone afterwards: a file or symlink of the caller's that the earlier
+copy replaced, and what a member in between made of the earlier copy. When the selection
+leaves the later copy out, the earlier one stays `EXTRACTED`.
 
 **A symlink whose target the archive does not have** is `LINK_TARGET_UNAVAILABLE`. That
 is no failure, and it does not touch what is at its place. A target that exists and

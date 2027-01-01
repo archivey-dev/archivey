@@ -418,6 +418,22 @@ class BackendUse:
 
 
 @dataclass(frozen=True)
+class DataSpan:
+    """A run of bytes in a :class:`DataLayer`: ``size`` bytes from ``offset``.
+
+    Experimental, as
+    :meth:`ArchiveReader.data_layers <archivey.ArchiveReader.data_layers>` is.
+    """
+
+    offset: int | None
+    """Where the run starts. ``None`` for a run that the archive does not store, such as
+    a hole in a sparse file: it is ``size`` zero bytes."""
+
+    size: int
+    """How many bytes the run has."""
+
+
+@dataclass(frozen=True)
 class MissingComponent:
     """A package, extra, or external tool required for a format (or a codec inside it).
 
@@ -714,6 +730,38 @@ class CompressionMethod:
     properties: bytes | None = None
     """7z only: the coder's properties as stored, such as LZMA's dictionary size.
     Other formats leave it ``None``."""
+
+
+@dataclass(frozen=True)
+class DataLayer:
+    """One step on the way from the archive file to a member's data: which bytes to
+    take, and what was done to them.
+
+    :meth:`ArchiveReader.data_layers <archivey.ArchiveReader.data_layers>` returns a
+    member's layers and says how to follow them. Experimental, as that method is.
+    """
+
+    runs: tuple[DataSpan, ...]
+    """The bytes to take, in order: joined, they are the layer's input. In the first
+    layer the offsets count in the archive file, and in every other one in the output of
+    the layer before it. A method that reads several streams side by side
+    (:attr:`CompressionAlgorithm.BCJ2`) has one run for each stream instead."""
+
+    methods: tuple[CompressionMethod, ...]
+    """What was done to the data, in the order of :attr:`ArchiveMember.compression`: undo
+    the last one first. Empty, or ``STORED`` alone, when the input is the output."""
+
+    size: int | None
+    """How many bytes the layer's output has, or ``None`` when the archive does not
+    say."""
+
+    is_encrypted: bool = False
+    """Whether the input is encrypted. It is decrypted before :attr:`methods` are
+    undone, and holds what the encryption adds, such as a salt or a check value."""
+
+    needs_earlier: bool = False
+    """Whether decoding goes on from where the decoder was after an earlier member, as
+    in a solid RAR. The input alone is then not enough to decode the layer."""
 
 
 class CreateSystem(Enum):
@@ -1339,7 +1387,9 @@ class ArchiveMember:
     RAR5 declares UTF-8, so it gets ``MEMBER_NAME_ENCODING_MISMATCH`` instead, except
     for the forms RAR's own ``WideToUtf`` writes (a lone surrogate in three bytes,
     WinRAR's form for an NTFS name; a value above U+10FFFF in four bytes, which RAR for
-    Linux keeps), which get no report."""
+    Linux keeps), which get no report. Neither does a name whose bytes RAR for Unix
+    could not decode and stored as private-use characters: archivey puts the bytes back,
+    and one that is not UTF-8 is an escape."""
 
     # Private internal fields (not part of the public contract)
     _member_id: int | None = field(default=None, repr=False, compare=False)
@@ -1383,9 +1433,10 @@ class ArchiveMember:
     its own. Kept apart from ``diagnostics``, which a zero retention cap leaves empty.
     Not part of the public contract."""
     _size_unread: bool = field(default=False, repr=False, compare=False)
-    """Set while ``size`` is ``None`` and a full read of the member would fill it in.
+    """Set while a full read of the member would settle ``size``: it is ``None``, or it
+    may be too small (an LZMA Alone file's first header).
 
-    Cleared only when a read fills the size (or the archive's index gives it). Not
+    Cleared only when a read settles the size (or the archive's index gives it). Not
     when a ``streaming=True`` pass ends or fails, nor when the reader closes: they
     stop the read without counting the bytes. Not part of the public contract."""
     _link_target_absent: bool = field(default=False, repr=False, compare=False)
@@ -2248,6 +2299,8 @@ __all__ = [
     "CompressionMethod",
     "ContainerFormat",
     "CreateSystem",
+    "DataLayer",
+    "DataSpan",
     "ExtraKey",
     "ExtractionPolicy",
     "ExtractionProgress",

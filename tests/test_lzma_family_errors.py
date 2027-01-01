@@ -7,17 +7,25 @@ for 7z and ZIP alike, and lzip maps liblzma's errors through the same
 
 from __future__ import annotations
 
+import io
 import lzma
 
 import pytest
 
 from archivey.config import DecoderLimits
-from archivey.exceptions import CorruptionError, UnsupportedFeatureError
+from archivey.exceptions import (
+    CorruptionError,
+    TruncatedError,
+    UnsupportedFeatureError,
+)
 from archivey.internal.streams.codecs import (
+    Codec,
     decode_lzma_filter_properties,
     lzip_decoder as lzip,
     lzma_codec,
 )
+from archivey.internal.streams.codecs.base import CodecParams
+from archivey.internal.streams.codecs.registry import open_codec_stream
 
 
 @pytest.mark.parametrize(
@@ -125,3 +133,21 @@ def test_lzip_flush_drain_swallows_only_damage(
     else:
         assert state.flush() == (b"", [])
         assert state.truncated is True
+
+
+@pytest.mark.parametrize("declared", [2**63 - 1, 2**63, 2**64 - 2])
+def test_an_lzma_alone_size_past_any_buffer_is_corruption(declared: int) -> None:
+    """The number is over what liblzma's output limit can hold."""
+    data = bytearray(lzma.compress(b"payload " * 50, format=lzma.FORMAT_ALONE))
+    data[5:13] = declared.to_bytes(8, "little")
+    with pytest.raises(CorruptionError):
+        open_codec_stream(Codec.LZMA_ALONE, io.BytesIO(bytes(data))).read()
+
+
+@pytest.mark.parametrize("declared", [2**63, 2**64 - 1])
+def test_a_raw_lzma_size_past_any_buffer_is_truncation(declared: int) -> None:
+    filters = [{"id": lzma.FILTER_LZMA1, "dict_size": 1 << 16}]
+    data = lzma.compress(b"payload " * 50, format=lzma.FORMAT_RAW, filters=filters)
+    params = CodecParams(filters=filters, unpack_size=declared)
+    with pytest.raises(TruncatedError):
+        open_codec_stream(Codec.LZMA, io.BytesIO(data), params=params).read()
