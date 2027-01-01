@@ -34,6 +34,7 @@ from archivey.exceptions import (
     ArchiveyError,
     FilterRejectionError,
 )
+from archivey.internal import filters as filters_module
 from archivey.internal.detection import detect_format
 from archivey.internal.filters import (
     _DOT_SPACE,
@@ -46,7 +47,13 @@ from archivey.internal.filters import (
     _reject_unsafe_segments,
     _sanitize_portable_name,
     _strip_trailing_dot_space,
+    apply_name_policy,
+    check_name_shape,
     check_universal,
+    disk_spelled,
+    file_mode,
+    is_plain_file_name,
+    reroot_absolute,
 )
 from archivey.internal.logs import normalization as normalization_logger
 from archivey.internal.naming import (
@@ -65,7 +72,7 @@ from archivey.internal.volumes import (
     next_rar_volume_name,
     rar_volume_name,
 )
-from archivey.types import ArchiveMember, MemberType
+from archivey.types import ArchiveMember, ExtractionPolicy, MemberType
 from tests.risky_text import (
     risky_components,
     risky_text,
@@ -823,6 +830,81 @@ def test_name_policy_prefilters_match_their_constants() -> None:
     assert escaped == surrogates | _WINDOWS_INVALID_CHARS
     ends = {chr(c) for c in range(0x3100) if _TRAILING_DOT_SPACE.search("a" + chr(c))}
     assert ends == set(_DOT_SPACE)
+
+
+@given(
+    st.one_of(
+        _pathish,
+        st.lists(
+            st.sampled_from(
+                [*sorted(_RESERVED_NAMES), "a", "b.c", ".", " ", "/", "..", "%", "~"]
+                + ["com", "0", "1", "Con", ":", "\\", "\n", "é", "x y", "-"]
+            ),
+            min_size=1,
+            max_size=6,
+        ).map("".join),
+    )
+)
+@example("/etc/passwd")
+@example("a//b")
+@example("a/")
+@example("a/b\n")
+@example("a/con")
+@example("con .txt")
+@example("a. /b")
+@example("COM\u00b9")
+def test_plain_names_pass_every_check_unchanged(name: str) -> None:
+    """Extraction skips the name steps for a plain name, so each of them must pass it
+    as it is, on Windows' rules too."""
+    if not is_plain_file_name(name):
+        return
+    member = ArchiveMember(type=MemberType.FILE, name=name)
+    with pytest.MonkeyPatch.context() as mp:
+        for windows in (False, True):
+            mp.setattr(filters_module, "_TRIMS_NAMES", windows)
+            mp.setattr(filters_module, "_BACKSLASH_SEPARATES", windows)
+            assert reroot_absolute(member).name == name
+            assert disk_spelled(member) is member
+            check_name_shape(member)
+            for policy in (ExtractionPolicy.STRICT, ExtractionPolicy.STANDARD):
+                assert apply_name_policy(member, policy) is member
+
+
+@pytest.mark.parametrize(
+    "name",
+    ["config.py", "common/comments.txt", ".gitignore", "auxiliary/null.c", "a b/c-d_e"],
+)
+def test_ordinary_names_are_plain(name: str) -> None:
+    # The skip is worth nothing when it refuses names that most archives hold.
+    assert is_plain_file_name(name)
+
+
+@pytest.mark.parametrize(
+    "name",
+    ["/a", "../a", "a/../b", "a/./b", "a//b", "a/", "", ".", "a.", "a /b", "nul"]
+    + [
+        "con.txt",
+        "a/LPT1",
+        "com1 .x",
+        "a:b",
+        "a\\b",
+        "a%b",
+        "a~1",
+        "é",
+        "a\n",
+        "a\x7f",
+    ],
+)
+def test_names_a_step_could_touch_are_not_plain(name: str) -> None:
+    assert not is_plain_file_name(name)
+
+
+@pytest.mark.parametrize("policy", list(ExtractionPolicy))
+def test_file_mode_applied_twice_changes_nothing_more(policy: ExtractionPolicy) -> None:
+    # Extraction masks a mode where it is used, which may be masked already.
+    for mode in (None, *range(0o10000)):
+        once = file_mode(mode, policy)
+        assert file_mode(once, policy) == once
 
 
 @given(_pathish)

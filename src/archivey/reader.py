@@ -38,6 +38,7 @@ from archivey.types import (
     ArchiveInfo,
     ArchiveMember,
     BackendUse,
+    DataLayer,
     ExtractionPolicy,
     ExtractionPolicyStr,
     ExtractionProgress,
@@ -971,9 +972,10 @@ class ArchiveReader(ForwardArchiveReader):
     """The public, read-only interface to an archive opened for random access.
 
     Returned by :func:`archivey.open_archive` with the default ``streaming=False``.
-    It has every :class:`ForwardArchiveReader` method and adds four for lookup and
-    random member access: :meth:`members`, :meth:`get`, :meth:`open` and
-    :meth:`read`. Annotate against this type when the code needs those methods;
+    It has every :class:`ForwardArchiveReader` method and adds the ones for lookup and
+    random member access: :meth:`members`, :meth:`get`, :meth:`open`, :meth:`read` and
+    :meth:`open_nested`, and :meth:`header_offset` and :meth:`data_layers`, which say
+    where a member is. Annotate against this type when the code needs those methods;
     concrete machinery lives in the internal ``BaseArchiveReader`` helper. Use in a
     ``with`` block.
     """
@@ -1079,6 +1081,105 @@ class ArchiveReader(ForwardArchiveReader):
                 this reader's member reads together pass it of the archive's size.
             DiagnosticRaisedError: A diagnostic that the
                 :class:`~archivey.DiagnosticPolicy` in the config raises on.
+        """
+        ...
+
+    @abstractmethod
+    def header_offset(self, member: str | ArchiveMember) -> int | None:
+        """Where the member's header starts in the archive, or ``None`` when one offset
+        does not say it or archivey does not know it.
+
+        For a ZIP this is the local header, in front of the data, where the directory
+        puts it. :meth:`data_layers` checks that a header is there, and this does not.
+        For a TAR it is the first block that belongs to the member, a long name or PAX
+        header in front of it included, as ``tarfile.TarInfo.offset`` is. A global PAX
+        header belongs to no member.
+
+        It reads nothing once the members are listed, except in a ZIP whose directory
+        is not where its end record says: there the local header is read to see which of
+        two places it is in.
+
+        A member with no data of its own, such as a folder or a link, has an offset too.
+        The answer is ``None`` for a format other than ZIP and TAR, for a compressed
+        TAR, and for an archive read from several files.
+
+        The offset counts from where :meth:`data_layers`'s first ones do, and ``member``
+        is looked up the same way. Experimental, as that is.
+
+        Raises:
+            CorruptionError: The directory of a ZIP puts the header outside the archive,
+                or the header had to be read and is missing or damaged.
+            ArchiveyUsageError: The member came from another reader, the reader is
+                closed or streaming, or a pass is running.
+            ResourceLimitError: The listing exceeds
+                :class:`~archivey.config.ListingLimits`.
+            DiagnosticRaisedError: A diagnostic that the config's
+                :class:`~archivey.DiagnosticPolicy` raises on.
+            KeyError: No member has that name.
+        """
+        ...
+
+    @abstractmethod
+    def data_layers(self, member: str | ArchiveMember) -> tuple[DataLayer, ...] | None:
+        """How to get from the archive file to the member's data, so that another tool
+        can read, map or copy its bytes: a tuple of :class:`~archivey.types.DataLayer`,
+        or ``None`` when archivey does not say.
+
+        To follow the layers, start with the archive file. For each layer, take its
+        :attr:`~archivey.types.DataLayer.runs` from what the layer before gave, decrypt
+        them if it says so, and undo its :attr:`~archivey.types.DataLayer.methods`. What
+        the last layer gives is the member's data. In a ZIP or a TAR there is one layer
+        with one run::
+
+            layer, = reader.data_layers("a.txt")
+            run, = layer.runs  # the compressed bytes: run.size, from run.offset
+
+        An offset in the first layer counts from the first byte of the source, data in
+        front of the archive included: a self-extractor's program is part of it. For a
+        file object, it counts from where the object stood when the archive was opened.
+
+        In a ZIP or a TAR, the tuple is empty for a member that stores no data, such as
+        a folder or, in a TAR, a link. An empty file there has a layer of size 0, whose
+        run still holds bytes when the file is compressed or encrypted. A symlink in a
+        ZIP has a run over its target. Two members may share the same bytes.
+
+        Only ZIP and TAR answer so far. A later release may answer where this one gives
+        ``None``, which is now the answer:
+
+        - in every other format, for every member;
+        - for a member that stores data in a compressed TAR, such as a ``.tar.gz``. To
+          get the places in the decompressed TAR, open that one:
+          ``open_archive(open_stream(source, seekable=True))``;
+        - for a sparse file in a TAR;
+        - for a member that stores data in an archive read from several files.
+
+        It decodes nothing. In a ZIP, each call reads the member's local header and
+        checks it as :meth:`open` does, reporting the same diagnostics. In a TAR it
+        reports a member with a damaged header, as :meth:`open` does too, and reads
+        nothing once the members are listed, with one exception: in a damaged TAR whose
+        source does not know its size, such as a decompressing file object, it reads the
+        end of a member's data to check that it is there, when listing did not get past
+        it. Only the last member is such a one, unless salvage found others.
+
+        ``member`` is a name or a member, as for :meth:`open`. A link is not followed.
+
+        Experimental: any release, a patch included, may change or remove this method.
+
+        Raises:
+            CorruptionError: The member's header is missing or damaged, or its data
+                runs into another member, as for :meth:`open`.
+            TruncatedError: The member's data runs past the end of the archive.
+            UnsupportedFeatureError: The member of a ZIP holds a patch to another file
+                (compressed patched data), not its own data.
+            ArchiveyUsageError: The member came from another reader, the reader is
+                closed or streaming, or a pass is running. Also, in the one case above
+                where a TAR is read, when a member stream is open on a reader without
+                ``concurrent_operations``.
+            ResourceLimitError: The listing exceeds
+                :class:`~archivey.config.ListingLimits`.
+            DiagnosticRaisedError: A diagnostic that the config's
+                :class:`~archivey.DiagnosticPolicy` raises on.
+            KeyError: No member has that name.
         """
         ...
 

@@ -15,6 +15,10 @@ line. How to write the entry: see
 
 ### Added
 
+- `reader.data_layers(member)` says where a member's stored bytes are in a ZIP or an
+  uncompressed TAR file and how they are compressed, and `reader.header_offset(member)`
+  where its header starts. With them another tool can read, map or copy those bytes
+  itself. Both are experimental.
 - `archivey.hashing.git_tree_hash(reader)` and `archivey hash --git-tree` compute the
   tree hash that git gives an archive's files, so you can check that a release archive
   holds what its tag holds. The module `archivey.hashing` is experimental.
