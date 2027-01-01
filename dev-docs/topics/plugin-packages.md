@@ -118,7 +118,9 @@ another codec decodes is kept the same way (`add_alternative_codec`). A call tha
 it decodes with it only the compression around the whole file
 (`StreamConfig.chosen_codec`), as `only=` and `exclude=` judge a `StreamFormat`: a
 member's compression is part of its archive's format. The member's metadata still comes
-from the registered codec, then from the chosen one's `stored_metadata()`. Detection
+from the registered codec, then from the chosen one's `stored_metadata()`. A registered
+plugin that fails there (its import, or a bug in its hook) adds nothing, since the caller
+may have replaced it for that (`StreamCodec.extract_replaced_metadata`). Detection
 looks inside the file with the chosen codec, or with the registered one when the chosen
 one is missing, so that the open finds the same format and names the missing package.
 The salvage search for later segments decodes with archivey's own codecs, so it is off

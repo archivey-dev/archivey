@@ -262,6 +262,19 @@ class PluginCodec(StreamCodec):
         apply_stored_metadata(self.handler, ctx, member)
 
     @override
+    def extract_replaced_metadata(
+        self, ctx: MetadataContext, member: ArchiveMember
+    ) -> None:
+        # A caller may have chosen the other codec because this one is broken: a package
+        # that does not import, or a bug in its hook, adds nothing. Loading reads no
+        # source, so no error of the source is lost here.
+        try:
+            handler = self.handler
+        except Exception:
+            return
+        apply_stored_metadata(handler, ctx, member, replaced=True)
+
+    @override
     def stream_index(
         self, params: CodecParams, config: StreamConfig
     ) -> StreamIndex | None:
@@ -558,14 +571,18 @@ def _index_block_problem(block: object, last: tuple[int, int] | None) -> str | N
 
 
 def apply_stored_metadata(
-    handler: CodecHandler, ctx: MetadataContext, member: ArchiveMember
+    handler: CodecHandler,
+    ctx: MetadataContext,
+    member: ArchiveMember,
+    *,
+    replaced: bool = False,
 ) -> None:
     """Put what ``handler.stored_metadata`` reads from the file's first bytes on
     ``member``. A damaged header adds nothing: an ``ArchiveyError`` from the hook, or
     an error the handler's ``translate_exception`` maps, which the read then raises
     for; or a stored name its encoding cannot decode, which drops the whole record.
     Any other error from the hook is a bug in it and propagates, as from a
-    decoder."""
+    decoder; with ``replaced`` (another codec decodes the file) it adds nothing."""
     if handler.metadata_head <= 0:
         return
     # Read outside the ``try``: an error reading the source is the source's, not a
@@ -574,15 +591,23 @@ def apply_stored_metadata(
     try:
         record = handler.stored_metadata(head)
     except PluginError as exc:
+        if replaced:
+            return
         _name_codec_error(exc, handler)
         raise
     except Exception as exc:
-        if isinstance(exc, ArchiveyError) or handler.translate_exception(exc):
+        if (
+            replaced
+            or isinstance(exc, ArchiveyError)
+            or handler.translate_exception(exc)
+        ):
             return
         raise
     if record is None:
         return
     if not isinstance(record, StoredMetadata):
+        if replaced:
+            return
         error = codec_plugin_error(
             "stored_metadata() must return a StoredMetadata or None, not "
             + type(record).__name__

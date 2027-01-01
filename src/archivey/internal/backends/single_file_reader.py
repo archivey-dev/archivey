@@ -488,7 +488,7 @@ class SingleFileReader(BaseArchiveReader):
             # own ``stored_metadata`` comes after, so what it reads wins.
             registered = stream_codec_for_format(self._format.stream)
             if registered.available(self._metadata_config.excluded_libraries):
-                registered.extract_metadata(context, member)
+                registered.extract_replaced_metadata(context, member)
         self._stream_codec.extract_metadata(context, member)
         # The data's own checks, which no listing field records: a codec that checks
         # every byte, or one whose frames may each carry a check.

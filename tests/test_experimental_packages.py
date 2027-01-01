@@ -670,6 +670,36 @@ def test_the_chosen_codec_s_own_metadata_comes_last(site: Path) -> None:
     assert member.modified is not None
 
 
+@pytest.mark.parametrize(
+    "broken",
+    [
+        "import module_that_is_not_there",
+        "raise RuntimeError('at import')",
+        "HOOK raise RuntimeError('in the hook')",
+        "HOOK return 'no record'",
+        "HOOK from archivey.exceptions import PluginError; raise PluginError('x')",
+    ],
+)
+def test_a_broken_default_does_not_refuse_the_chosen_codec(
+    site: Path, broken: str
+) -> None:
+    _codec_package(site, STABLE, "toz", b"kept")
+    _codec_package(site, TRIAL, "toz", b"MARK", experimental=True)
+    code = site / STABLE.replace("-", "_") / "codec.py"
+    hook = "\n    metadata_head = 2\n\n    def stored_metadata(self, head):\n       "
+    code.write_text(code.read_text() + "\n" + broken.replace("HOOK", hook) + "\n")
+    _load()
+    data = TOZ_MAGIC + zlib.compress(b"mark")
+    raw = ArchiveFormat(ContainerFormat.RAW_STREAM, TOZ)
+    chosen = _config(replace={TOZ: TRIAL})
+    for asked in (None, raw):
+        with open_archive(io.BytesIO(data), format=asked, config=chosen) as reader:
+            assert reader.read(reader.members()[0]) == b"MARK"
+    # Without the choice the default's failure still shows.
+    with pytest.raises((PackageNotInstalledError, PluginError, RuntimeError)):
+        _read_one(data)
+
+
 def test_a_type_only_an_unusable_package_names(site: Path) -> None:
     _codec_package(site, STABLE, "toz", b"kept")
     manifest = site / STABLE.replace("-", "_") / "archivey-manifest.toml"
