@@ -235,11 +235,31 @@ def test_the_speedups_target_reports_a_panic_and_a_change_with_the_splits() -> N
     agree((b"ab", "CorruptDataError"), (b"a", "CorruptDataError"))
     for whole, split in (
         ((b"ab", ""), (b"a", "")),
+        ((b"ab", "unfinished"), (b"a", "unfinished")),
         ((b"ab", "CorruptDataError"), (b"b", "CorruptDataError")),
         ((b"ab", "TruncatedDataError"), (b"ab", "")),
     ):
         with pytest.raises(AssertionError):
             agree(whole, split)
+
+
+def test_the_speedups_target_bounds_a_decoder_that_takes_no_size() -> None:
+    """Brotli has no size to stop at, and a small input can ask for gigabytes."""
+    asked = []
+
+    class Endless:
+        eof = False
+        needs_input = False
+
+        def decompress(self, data: bytes, max_length: int) -> bytes:
+            asked.append(max_length)
+            return bytes(max_length)
+
+    for seed in range(20):
+        outcome = fuzz_speedups._push(Endless, b"x", seed, 5000, "")
+        assert outcome == (bytes(5000), "limit")
+    assert 0 <= min(asked)
+    assert max(asked) <= 5001
 
 
 def test_open_detected_seeds_stay_inside_the_typed_error_contract() -> None:

@@ -50,7 +50,9 @@ PPMD_MODELS = (
     *((8, 2, 1 << 20, 0), (8, 6, 1 << 20, 1)),
 )
 
-# The bytes given before the end, and the error's class name ("" for none).
+# The bytes given, and how the read ended: "" at the end of the stream, the error's
+# class name, "unfinished" when the input ended first and no error said so, or "limit"
+# when a decoder that takes no size was stopped.
 Outcome = tuple[bytes, str]
 
 
@@ -100,8 +102,10 @@ def _push(
             if decoder.eof:
                 return bytes(out), ""
             size, cap = next(splits)
-            if seed == 0 and not end:
-                cap = _MAX_OUTPUT + 1  # no size bounds this decoder's output
+            if not end:
+                # No size bounds this decoder's output, so each call does.
+                room = limit + 1 - len(out)
+                cap = room if cap < 0 else min(cap, room)
             if fed < len(data):
                 piece, fed = data[fed : fed + size], fed + size
                 got = _rust(lambda p=piece, c=cap: decoder.decompress(p, c))
@@ -133,7 +137,8 @@ def _agree(whole: Outcome, split: Outcome) -> None:
     assert split[1] == whole[1], f"{split[1]!r} in splits, {whole[1]!r} at once"
     short, long = sorted((whole[0], split[0]), key=len)
     assert long.startswith(short), "the splits changed the output"
-    assert split[1] or len(short) == len(long), "the splits changed the length"
+    raised = split[1].endswith("Error")
+    assert raised or len(short) == len(long), "the splits changed the length"
 
 
 def _push_both(
