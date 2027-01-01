@@ -250,63 +250,6 @@ def build_stored_zipcrypto_zip(
     return bytes(locals_ + centrals + eocd)
 
 
-def zip_with_truncated_zipcrypto_header(
-    password: bytes,
-    name: bytes,
-    data: bytes,
-) -> bytes:
-    """A ZipCrypto ZIP whose 12-byte encryption header cannot be read.
-
-    stdlib ``ZipExtFile._init_decrypter`` does ``self._decrypter(header)[11]`` after
-    ``read(12)``. This fixture inflates the local extra-field length so the
-    member's data starts 5 bytes before the end of the file (the extra field holds the
-    rest of the archive, so the local header itself reads whole), and adds a dummy
-    central-directory entry with a huge ``header_offset`` so the overlap guard does not
-    fire first. Opening the encrypted member raised a bare ``IndexError`` under stdlib —
-    the Atheris nightly 2026-09-01 finding (run 33505689273).
-    """
-    blob = bytearray(
-        build_zipcrypto_zip(password, name, data, compression=zipfile.ZIP_STORED)
-    )
-    eocd_at = blob.rfind(b"PK\x05\x06")
-    if eocd_at < 0:
-        raise ValueError("EOCD not found")
-    dummy_name = b"pad.bin"
-    dummy_cdh = (
-        struct.pack(
-            "<IHHHHHHIIIHHHHHII",
-            0x02014B50,
-            20,
-            20,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-            len(dummy_name),
-            0,
-            0,
-            0,
-            0,
-            0,
-            10_000_000,
-        )
-        + dummy_name
-    )
-    n_this, n_total, cd_size = struct.unpack_from("<HHI", blob, eocd_at + 8)
-    struct.pack_into(
-        "<HHI", blob, eocd_at + 8, n_this + 1, n_total + 1, cd_size + len(dummy_cdh)
-    )
-    out = bytearray(blob[:eocd_at] + dummy_cdh + blob[eocd_at:])
-    # Local extra-field length (LFH offset 28): the data starts 5 bytes before EOF,
-    # short of the 12-byte encryption header.
-    (name_len,) = struct.unpack_from("<H", out, 26)
-    struct.pack_into("<H", out, 28, len(out) - 5 - 30 - name_len)
-    return bytes(out)
-
-
 def corrupt_zipcrypto_payload(blob: bytes) -> bytes:
     """Flip encrypted member data after its intact 12-byte ZipCrypto header."""
     name_len, extra_len = struct.unpack_from("<HH", blob, 26)
