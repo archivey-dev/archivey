@@ -12,6 +12,7 @@ import contextlib
 import functools
 import gzip
 import hashlib
+import importlib
 import io
 import linecache
 import lzma
@@ -89,6 +90,7 @@ from archivey.internal.streams.streamtools import (
 )
 from archivey.types import Verification
 from tests.conftest import requires, requires_binary, requires_for
+from tests.memory_util import collector_paused
 from tests.sevenzip_salvage_util import write_7z
 from tests.streams_util import (
     FailsAfter,
@@ -625,6 +627,12 @@ def _in_its_own_thread(test: Callable[..., None]) -> Callable[..., None]:
 _PYPY = sys.implementation.name == "pypy"
 
 
+def _set_jit(param: str) -> None:
+    """``pypyjit.set_param(param)``; nothing on CPython."""
+    if _PYPY:
+        importlib.import_module("pypyjit").set_param(param)
+
+
 def _no_interrupt_here(frame: FrameType) -> bool:
     """Whether a trace function must not raise at this line of ``frame``.
 
@@ -667,7 +675,10 @@ def _tracing(
     test: the interpreter hands it to ``sys.unraisablehook``. Here that interrupt is
     taken back, and the next counted line raises it. When no counted line follows,
     the count stays at ``line``, as after an interrupt nothing caught: the caller's
-    walk goes on to the next line."""
+    walk goes on to the next line.
+
+    PyPy's JIT is off meanwhile. It gains nothing from a traced walk, and with it on,
+    each walk makes the next ones slower, until one passes the suite's time limit."""
     hook = sys.unraisablehook
     owed = False
 
@@ -681,11 +692,13 @@ def _tracing(
 
     before = sys.gettrace()
     sys.unraisablehook = taken_back
+    _set_jit("off")
     sys.settrace(each_line)
     try:
         yield
     finally:
         sys.settrace(before)
+        _set_jit("default")
         sys.unraisablehook = hook
         if owed and ran[0] < line:
             ran[0] = line
@@ -769,7 +782,7 @@ def test_an_interrupt_on_any_line_before_damage_keeps_the_order(
     with GzipDecompressorStream(io.BytesIO(raw)) as stream:
         whole = rest(stream)
     assert data.startswith(whole) and len(whole) > 1_000
-    for line in range(1, 100_000):
+    for line in range(1, 100_000, _ANYWHERE_STEP):
         with GzipDecompressorStream(io.BytesIO(raw)) as stream:
             assert stream.read(10) == data[:10]
             with _interrupt_at(line) as ran, contextlib.suppress(_Interrupt):
@@ -1538,10 +1551,10 @@ def _interrupt_anywhere(
         yield ran, where
 
 
-#: Every line under CPython. A trace function turns PyPy's JIT off, and the walk over
-#: every line of archivey then passes the suite's time limit on a loaded runner, so
-#: PyPy takes every fourth line: its leg is there for what the interpreter does
-#: differently, and the tables above still take every line of each layer on it.
+#: Every line under CPython. Without its JIT (:func:`_tracing`), PyPy takes long over
+#: the walk over every line of archivey, so it takes every fourth line: its leg is
+#: there for what the interpreter does differently, and the tables above still take
+#: every line of each layer on it.
 _ANYWHERE_STEP = 4 if _PYPY else 1
 
 
@@ -1792,7 +1805,9 @@ class _Unseekable(io.RawIOBase):
 @_in_its_own_thread
 @pytest.mark.parametrize("read_on", [True, False], ids=["read on", "next member"])
 @pytest.mark.parametrize("sizes_after", [False, True])
-@pytest.mark.parametrize("method", [zipfile.ZIP_STORED, zipfile.ZIP_DEFLATED])
+@pytest.mark.parametrize(
+    "method", [zipfile.ZIP_STORED, zipfile.ZIP_DEFLATED, zipfile.ZIP_BZIP2]
+)
 def test_an_interrupted_read_of_a_zip_from_a_pipe_is_no_damage(
     method: int, sizes_after: bool, read_on: bool
 ) -> None:
@@ -1822,8 +1837,13 @@ def test_an_interrupted_read_of_a_zip_from_a_pipe_is_no_damage(
                 break
             rounds += 1
             try:
-                if read_on and stream.read() != data[len(out) :]:
-                    wrong.append(f"{where[0]}: other bytes than those at {len(out)}")
+                if read_on:
+                    # First a few, which a decoder can give with no more of the source.
+                    few = stream.read(50)
+                    if few != data[len(out) : len(out) + 50]:
+                        wrong.append(f"{where[0]}: other bytes at {len(out)}")
+                    elif stream.read() != data[len(out) + 50 :]:
+                        wrong.append(f"{where[0]}: other bytes past {len(out) + 50}")
                 member, stream = next(walk)
                 assert stream is not None
                 if (member.name, stream.read()) != ("next", b"next"):
@@ -1943,12 +1963,15 @@ def test_an_interrupted_whole_read_that_turned_ordinary_gives_no_other_bytes(
 @_in_its_own_thread
 @pytest.mark.parametrize("take", ["read", "readline"])
 def test_an_interrupt_with_a_failed_check_waiting_leaves_the_position(
-    take: str,
+    monkeypatch: pytest.MonkeyPatch, take: str
 ) -> None:
     """``recover_partial_data="all"`` returns the bytes before a failed check and leaves
     its error to the next read. An interrupt that kept those bytes from the caller
     leaves ``tell()``, and a relative seek, where the call began."""
-    data = random.Random(3).randbytes(20_000).replace(b"\n", b"-")
+    # The search for the failing byte makes over 100 one-byte calls, about half the
+    # lines of a round, and nothing here depends on them.
+    monkeypatch.setattr(decompressor_stream, "_REDECODE_RESTART_CALLS", 1)
+    data = random.Random(3).randbytes(1_000).replace(b"\n", b"-")
     raw = _broken_end(gzip.compress(data), -8)
     config = ArchiveyConfig(use_rapidgzip="off", recover_partial_data="all")
 
@@ -1975,8 +1998,10 @@ def test_an_interrupt_with_a_failed_check_waiting_leaves_the_position(
             return ran[0], where[0], waiting
 
     # The check fails near the end of the call, so the lines before that are left out.
-    lines, _, _ = interrupted_at(sys.maxsize)
-    waiting = [interrupted_at(line)[2] for line in range(lines - 200, lines + 1)]
+    with collector_paused():
+        lines, _, _ = interrupted_at(sys.maxsize)
+    window = range(lines - 200, lines + 1, _ANYWHERE_STEP)
+    waiting = [interrupted_at(line)[2] for line in window]
     assert any(waiting)
 
 
@@ -1986,7 +2011,7 @@ def test_an_interrupt_at_the_end_of_a_source_seek_leaves_the_position() -> None:
     data = random.Random(7).randbytes(60_000)
     packed = lzma.compress(data)
     seen = 0
-    for line in range(1, 100_000):
+    for line in range(1, 100_000, _ANYWHERE_STEP):
         with open_stream(
             io.BytesIO(packed), seekable=True, config=_NO_ACCELERATOR
         ) as stream:
