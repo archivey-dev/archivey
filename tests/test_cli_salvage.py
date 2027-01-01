@@ -23,6 +23,7 @@ import pytest
 
 from archivey.cli.exit_codes import EXIT_FAIL, EXIT_OK, EXIT_USAGE
 from archivey.cli.main import main
+from tests.conftest import requires_zstd, zstd_backend
 from tests.sevenzip_salvage_util import source_files, write_7z
 from tests.test_sevenzip_verification_levels import _copy_folder
 from tests.test_tar_salvage import _build, _zeroed
@@ -418,3 +419,52 @@ def test_extract_salvage_warns_when_a_7z_folder_checksum_fails(tmp_path: Path) -
     code, err, _ = _extract(path, tmp_path / "out", "--salvage")
     assert code == EXIT_FAIL
     assert "warning: any of 2 files may have wrong contents" in err
+
+
+def _damaged_in_the_middle() -> bytes:
+    raw = bytearray(_tar(TEXTS, "w:gz"))
+    at = len(raw) // 2
+    raw[at : at + 64] = bytes(b ^ 0xA5 for b in raw[at : at + 64])
+    return bytes(raw)
+
+
+def test_extract_salvage_names_only_the_file_right_before_the_damage(
+    tmp_path: Path,
+) -> None:
+    """A file well before the damage is right, also when it is the last one read."""
+    path = tmp_path / "x.tar.gz"
+    path.write_bytes(_damaged_in_the_middle())
+    _, err, _ = _extract(path, tmp_path / "all", "--salvage")
+    assert _named(err)
+    first = min(TEXTS)
+    _, err, wrong = _extract(path, tmp_path / "one", "--salvage", first)
+    assert (tmp_path / "one" / first).read_bytes() == TEXTS[first]
+    assert not wrong
+    assert "wrong contents" not in err
+
+
+@requires_zstd()
+def test_a_file_that_the_disk_refuses_is_no_sign_of_damage(tmp_path: Path) -> None:
+    """Nothing confirms a file in a ``.tar.zst`` without a checksum, and nothing here
+    says that one is wrong."""
+    zstd = zstd_backend()
+    path = tmp_path / "x.tar.zst"
+    path.write_bytes(
+        zstd.compress(
+            _tar({**TEXTS, "x" * 300: b"long name"}, "w"),
+            options={zstd.CompressionParameter.checksum_flag: 0},
+        )
+    )
+    code, err, _ = _extract(path, tmp_path / "out", "--salvage")
+    assert code == EXIT_FAIL
+    assert "1 failed" in err
+    assert "wrong contents" not in err
+
+
+def test_a_dry_run_names_the_files_that_may_be_wrong(tmp_path: Path) -> None:
+    path = tmp_path / "x.tar.gz"
+    path.write_bytes(_damaged_in_the_middle())
+    _, written, _ = _extract(path, tmp_path / "out", "--salvage")
+    _, err, _ = _extract(path, tmp_path / "dry", "--salvage", "--dry-run")
+    assert "nothing was written" in err
+    assert _named(err) == _named(written)

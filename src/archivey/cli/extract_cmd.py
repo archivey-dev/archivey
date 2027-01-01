@@ -335,7 +335,12 @@ def run_extract(
                     target, overwrite=overwrite_enum, err=err
                 )
             warn_of_unchecked(
-                failed=any(r.status is ExtractionStatus.FAILED for r in report)
+                # A file that the disk refused is no sign of damage.
+                failed=any(
+                    r.status is ExtractionStatus.FAILED
+                    and isinstance(r.error, CorruptionError)
+                    for r in report
+                )
             )
             counts = report_extraction(
                 report,

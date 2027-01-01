@@ -36,9 +36,9 @@ def unchecked_members(
     is compressed as a whole, one that no checksum covers counts too: damage there
     changes what the decoder gives for the bytes after it. Of those files, the ones
     before the damage are right. The damage is no later than the first member that
-    the search found, or the end of the walk, and the file just before that can hold it.
-    An archive that is only cut short gives the right bytes up to the cut. When the walk
-    reached the end and the checksum there failed, the damage can be anywhere.
+    the search found, or the end of the walk, and only the member just before that can
+    hold it. An archive that is only cut short gives the right bytes up to the cut. When
+    the walk reached the end and the checksum there failed, the damage can be anywhere.
 
     Wrong bytes can also show later than in the next header. That takes damage as small
     as one bit, and is rare. Nothing tells those files from the ones before the damage.
@@ -47,31 +47,36 @@ def unchecked_members(
     if listing is None:
         return UncheckedMembers([], True)
     compressed = reader.format.stream != StreamFormat.UNCOMPRESSED
-    first_found: int | None = None
     before: list[ArchiveMember] = []
     after: list[ArchiveMember] = []
-    for index, member in enumerate(listing):
-        if first_found is None and member.member_id in found:
-            first_found = index
-        if (
+    any_found = last_counts = False
+    for member in listing:
+        any_found = any_found or member.member_id in found
+        counts = (
             member.is_file
             and member.size != 0
             and member.verified is Verification.LENGTH
             and (compressed or member.verifiable is Verification.CHECKSUM)
-        ):
-            (before if first_found is None else after).append(member)
+        )
+        if counts:
+            (after if any_found else before).append(member)
+        if not any_found:
+            last_counts = counts
     error = listing.error
     if isinstance(error, StreamChecksumError) or (error is None and failed):
         # With no error the check covers several members of a 7z and failed for the
         # last.
         return UncheckedMembers(before + after, False)
-    if error is None or (first_found is None and isinstance(error, TruncatedError)):
+    if error is None or (not any_found and isinstance(error, TruncatedError)):
         return UncheckedMembers([], True)
-    return UncheckedMembers(before[-1:] + after, True)
+    # ``before[-1]`` can be an earlier file than the one just before the damage: that one
+    # may be a folder or a link, or not have been read.
+    return UncheckedMembers((before[-1:] if last_counts else []) + after, True)
 
 
 def warn_unchecked(unchecked: UncheckedMembers, *, err: TextIO) -> None:
-    """Name the files that were written and may have wrong contents."""
+    """Name the files that were read whole and may have wrong contents. A dry run reads
+    them too, and names those that an extraction would write."""
     count = len(unchecked.members)
     if not count:
         return
