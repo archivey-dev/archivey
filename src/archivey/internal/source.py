@@ -1708,8 +1708,8 @@ class ArchiveSource(ReadOnlyIOStream):
         if not self._seekable:
             # Before the ``try``: the source is not touched, so it can be read on.
             raise io.UnsupportedOperation("seek")
+        pos = self._pos
         try:
-            pos = self._pos
             if pos != self._seek_target:
                 self._reached = max(self._reached, pos)
             if self._resync_due and whence == io.SEEK_CUR:
@@ -1724,7 +1724,10 @@ class ArchiveSource(ReadOnlyIOStream):
             self._resync_due = False
             return self._pos
         except BaseException as exc:
-            # A seek that raised may have moved the source part of the way.
+            # A seek that raised may have moved the source part of the way. For the
+            # caller it did not happen, and an ``io.BufferedReader`` over this source
+            # goes on from there: the next read is at the position before it.
+            self._pos = pos
             self._raise_failed(exc)
             raise
 

@@ -1789,6 +1789,45 @@ def test_zero_max_prefix_bytes_records_near_magic_not_enabled(tmp_path: Path) ->
     assert near == [TierSkip("near_magic", TierSkipReason.NOT_ENABLED_BY_POLICY)]
 
 
+@pytest.mark.parametrize(
+    ("prefix", "reason"),
+    [(0, "NOT_ENABLED_BY_POLICY")] + [(n, "BUDGET_EXHAUSTED") for n in (1, 4, 8, 511)],
+)
+def test_a_window_cut_short_names_no_format_by_a_probe(
+    prefix: int, reason: str
+) -> None:
+    """A decoder handed a few bytes, or none, has nothing to refuse, so Brotli's took a
+    shell script on a pipe. A smaller budget may find less, not something else."""
+    from dataclasses import replace
+
+    from archivey.detection_cost import BALANCED_BUDGET, TierSkip, TierSkipReason
+
+    script = b"#!/bin/sh\n" + b"echo hello world\n" * 200
+    budget = replace(BALANCED_BUDGET, max_prefix_bytes=prefix)
+    for detection_budget in (BALANCED_BUDGET, budget):
+        config = ArchiveyConfig(
+            detection_budget=detection_budget, always_probe_content=True
+        )
+        with pytest.raises(FormatDetectionError) as raised:
+            detect_format(NonSeekableBytesIO(script), config=config)
+    skip = TierSkip("content_probe", TierSkipReason[reason])
+    assert skip in raised.value.unavailable_tiers
+
+
+@requires("brotli")
+def test_a_small_window_that_holds_the_whole_source_is_probed() -> None:
+    from dataclasses import replace
+
+    import brotli
+
+    from archivey.detection_cost import BALANCED_BUDGET
+
+    budget = replace(BALANCED_BUDGET, max_prefix_bytes=64)
+    config = ArchiveyConfig(detection_budget=budget, always_probe_content=True)
+    source = io.BytesIO(brotli.compress(b"hello hello hello"))
+    assert detect_format(source, config=config).format.stream == StreamFormat("br")
+
+
 @pytest.mark.parametrize("as_str", [False, True])
 def test_detect_format_reports_directory_for_a_directory_path(
     tmp_path: Path, as_str: bool

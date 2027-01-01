@@ -94,9 +94,10 @@ class WriteBackend:
         raise NotImplementedError
 
     def poison(self) -> None:
-        """Called in place of ``finish``, while no byte of an unfinished member went out,
-        for output that cannot be taken back: write what makes every reader see that the
-        archive is cut short."""
+        """Called in place of ``finish``, or after one that failed, for output that
+        cannot be taken back: write what makes every reader see that the archive is cut
+        short. The write before this one can have been cut short itself, by an interrupt
+        or an error, with none of its bytes out or all of them."""
 
     def microseconds(self, moment: datetime | None) -> int | None:
         """``moment`` as microseconds since 1970. Exact: no float is involved.

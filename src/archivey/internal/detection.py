@@ -181,6 +181,11 @@ from archivey.internal.streams.streamtools import (
     resolve_seek,
     source_name,
 )
+from archivey.internal.unread_formats import (
+    VHD_FOOTER_SIZE,
+    unread_format,
+    unread_format_by_tail,
+)
 from archivey.internal.volumes import SourceItem, first_volume_for_stub, resolve_source
 from archivey.types import (
     ArchiveFormat,
@@ -237,7 +242,7 @@ _PROBE_STOPPING_SIGNATURES: tuple[tuple[bytes, str], ...] = (
         bytes.fromhex("d0cf11e0a1b11ae1"),
         (
             "an OLE compound file signature (.doc, .xls, .ppt, .msi, Thumbs.db), "
-            "which is not an archive format"
+            "which archivey does not read (7-Zip reads an .msi)"
         ),
     ),
 )
@@ -2743,6 +2748,18 @@ def _content_probes(
         probes = named_probes
     if stopped_by is not None:
         return None
+    # A decoder that runs out of input answers "so far, yes". Past a few hundred bytes
+    # that is rare for other data; on a sample that a small budget cut shorter it is
+    # not, and the smaller budget would name a format that a larger one does not.
+    prefix_budget = detection.budget.max_prefix_bytes
+    whole_source = length is not None and length <= len(data)
+    if probes and _record_tier_limit(
+        workspace,
+        "content_probe",
+        enabled=prefix_budget > 0,
+        covered=prefix_budget >= HEADER_CHECK_BYTES or whole_source,
+    ):
+        return None
 
     read_at = ProbeReadAccess(
         workspace.probe_read_at,
@@ -2915,7 +2932,8 @@ def _undetected_error(
     """The :class:`FormatDetectionError` that ends a pass no step answered.
 
     The message names the most useful reason first: an empty source, then evidence of
-    a non-archive file, then the advice for a format with no magic.
+    a non-archive file, then a format archivey knows it does not read, then the advice
+    for a format with no magic.
     """
     name = detection.name
     if detection.length == 0:
@@ -2939,7 +2957,15 @@ def _undetected_error(
         "Could not detect archive format: no magic bytes, content probe or file "
         "extension matched."
     )
-    if not detection.always_probe:
+    named = unread_format(detection.data)
+    if named is None:
+        # The tier is the trailer step's: a source with no cheap tail was recorded
+        # there.
+        tail = detection.workspace.read_tail(VHD_FOOTER_SIZE, tier="trailer")
+        named = None if tail is None else unread_format_by_tail(tail)
+    if named is not None:
+        message = f"Could not detect archive format: {named}."
+    elif not detection.always_probe:
         message = (
             "Could not detect archive format: no magic bytes or file extension "
             "matched. A raw LZMA Alone, zlib or Brotli stream has no magic and is "
@@ -2947,7 +2973,7 @@ def _undetected_error(
             ".br), pass format=, use open_stream(), or set "
             "ArchiveyConfig(always_probe_content=True)."
         )
-    if leading_scan_window:
+    if leading_scan_window and named is None:
         message += (
             f" No {_leading_scan_formats(detection.registry)} archive starts in the "
             f"first {leading_scan_window} bytes behind other data either; for one "
