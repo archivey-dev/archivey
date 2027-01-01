@@ -132,7 +132,8 @@ def _part_rar5(raw: bytes, data_size: int, before: bool, after: bool) -> bytes:
     at = rar5_file_layout(raw)
     extra_at = len(raw) - (at.extra_size or 0)
     if extra_at < at.name_end:
-        # ``patch_header`` writes none. Name bytes would be read as extra records.
+        # ``patch_header`` leaves such an area out, so only a header that did not go
+        # through it gets here. Copied, name bytes would be read as extra records.
         raise CorruptionError("The RAR5 header's extra area overlaps its fields")
     fields = raw[at.fields_at : extra_at]
     extra = raw[extra_at:]
