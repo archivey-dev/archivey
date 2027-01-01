@@ -146,7 +146,8 @@ class UnconfirmedFormatContext(DiagnosticContext):
       the content does confirm.
     * **Extension-only decode failure** (``chosen_by="extension"``): a read of a format
       chosen by the filename alone raised. ``detected_format`` is ``None``: detection
-      had declined the bytes, which is why the filename decided.
+      had declined the bytes, which is why the filename decided. It is the compressor
+      when the content confirmed that and only the container inside rests on the name.
     * **Probe-only decode failure** (``chosen_by="content_probe"``): listing succeeded
       (typically one fabricated single-file member) and a later read raised. ``format``
       is the probe's claim; ``detected_format`` is the same claim restated (there is no

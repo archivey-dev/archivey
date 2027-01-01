@@ -40,10 +40,10 @@ from archivey.exceptions import (
 )
 from archivey.internal.diagnostic_contexts import UnconfirmedFormatContext
 from archivey.internal.streams.callers_source import from_source_callback
+from archivey.types import ArchiveFormat, ContainerFormat, StreamFormat
 
 if TYPE_CHECKING:
     from archivey.internal.diagnostics_collector import DiagnosticCollector
-    from archivey.types import ArchiveFormat
 
 UnconfirmedEvidence = Literal["extension", "content_probe"]
 
@@ -80,6 +80,11 @@ class FormatProvenance:
     leave it ``False`` and are not stamped.
     """
 
+    compressor_confirmed: bool = False
+    """True when ``chosen_by == "extension"`` covers only the container inside a
+    compressed stream: the content showed the compressor. A failure then doubts the
+    container alone."""
+
     @property
     def unconfirmed_evidence(self) -> UnconfirmedEvidence | None:
         """What a decode failure's ``format_unconfirmed`` stamp rests on, if anything.
@@ -115,6 +120,24 @@ _UNCONFIRMED_EVIDENCE: Mapping[UnconfirmedEvidence, _UnconfirmedWording] = {
 The extension code is also the empty-listing code, which the reader's
 ``_emit_listed_empty_unconfirmed`` emits with its own message.
 """
+
+
+def _confirmed_compressor(
+    provenance: FormatProvenance, archive_format: ArchiveFormat
+) -> str | None:
+    """The name of the compressor the content confirmed, when only the container inside
+    it is in doubt."""
+    if not provenance.compressor_confirmed:
+        return None
+    return ArchiveFormat(ContainerFormat.RAW_STREAM, archive_format.stream).display_name
+
+
+def _doubt(archive_format: ArchiveFormat, compressor: str | None) -> str:
+    """What may be wrong about ``archive_format``, as the end of a sentence."""
+    if compressor is None:
+        return f"the source may not be {archive_format.display_name}"
+    container = ArchiveFormat(archive_format.container, StreamFormat.UNCOMPRESSED)
+    return f"the {compressor} data may not hold a {container.display_name}"
 
 
 def unconfirmed_context(
@@ -197,26 +220,35 @@ def stamp_error_context(
     evidence = provenance.unconfirmed_evidence
     if evidence is None:
         return
-    _mark_unconfirmed_message(exc, evidence, archive_format)
+    compressor = _confirmed_compressor(provenance, archive_format)
+    _mark_unconfirmed_message(exc, evidence, archive_format, compressor)
     if claim_diagnostic is not None and not claim_diagnostic():
         return
-    _emit_unconfirmed_failure(exc, evidence, archive_format, archive_name, collector)
+    _emit_unconfirmed_failure(
+        exc, evidence, archive_format, archive_name, compressor, collector
+    )
 
 
 def _mark_unconfirmed_message(
-    exc: ArchiveyError, evidence: UnconfirmedEvidence, archive_format: ArchiveFormat
+    exc: ArchiveyError,
+    evidence: UnconfirmedEvidence,
+    archive_format: ArchiveFormat,
+    compressor: str | None,
 ) -> None:
     if exc.format_unconfirmed:
         return
     evidence_short = _UNCONFIRMED_EVIDENCE[evidence].evidence_short
     # The stamped message speaks of the format the exception names, which a lower
     # layer (a codec, the spool) may have set to something other than the reader's
-    # format; the diagnostic speaks of the reader's.
-    stamped_format = (exc.source_format or archive_format).display_name
+    # format; the diagnostic speaks of the reader's. With the compressor confirmed, both
+    # speak of the container, which is the reader's.
+    stamped_format = (
+        exc.source_format or archive_format if compressor is None else archive_format
+    )
     detail = exc.raw_message.rstrip(".")
     unconfirmed = (
         f"Format identification was unconfirmed ({evidence_short}); "
-        f"the source may not be {stamped_format}."
+        f"{_doubt(stamped_format, compressor)}."
     )
     if isinstance(exc, ResourceUnavailableError):
         # The system ran short, maybe part-way through (a decoder process killed from
@@ -244,6 +276,7 @@ def _emit_unconfirmed_failure(
     evidence: UnconfirmedEvidence,
     archive_format: ArchiveFormat,
     archive_name: str | None,
+    compressor: str | None,
     collector: DiagnosticCollector,
 ) -> None:
     code, evidence_text, _ = _UNCONFIRMED_EVIDENCE[evidence]
@@ -265,15 +298,19 @@ def _emit_unconfirmed_failure(
     collector.emit(
         code=code,
         message=f"Reading {reader_format} failed (a decode failure or a limit), and "
-        f"it was identified only by {evidence_text}; the source may not be that "
-        f"format",
+        f"it was identified only by {evidence_text}; "
+        + (
+            "the source may not be that format"
+            if compressor is None
+            else _doubt(archive_format, compressor)
+        ),
         context=unconfirmed_context(
             archive_format,
             archive_name,
             evidence,
             # An extension guess is what detection falls back to when it refuses the
-            # bytes, so it has no content answer to restate.
-            reader_format if evidence == "content_probe" else None,
+            # bytes, so it has no content answer to restate, apart from the compressor.
+            reader_format if evidence == "content_probe" else compressor,
         ),
         # ``exc`` itself, not a new one: a plugin's own subclass may take other
         # constructor arguments.

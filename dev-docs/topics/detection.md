@@ -391,7 +391,8 @@ refuses a file, so the bytes did not confirm the choice. Two things follow from 
 - A read that fails on an extension-only format sets `format_unconfirmed=True`, names the
   extension in its message, and emits `EXTENSION_FORMAT_UNCONFIRMED`. Without the stamp, a
   zero-filled `backup.gz` would fail as an ordinary corrupt gzip, which tells the caller the
-  wrong thing about the file.
+  wrong thing about the file. In an empty `.tar.gz` the content does show the gzip, so a
+  failure there doubts only the TAR inside.
 - A listing that completes with zero members also emits `EXTENSION_FORMAT_UNCONFIRMED`. 32
   KiB of zeros named `z.tar` opens as an empty TAR, and without that diagnostic nothing
   would say that the bytes never confirmed it. The open is not refused, because an empty tar

@@ -1309,7 +1309,12 @@ def _resolve_single_file_or_tar(
         container, detected_by = inner
         combined = ArchiveFormat(container.container, fmt.stream)
         if detected_by == "extension":
-            return FormatInfo(combined, DetectionConfidence.GUESS, detected_by)
+            return FormatInfo(
+                combined,
+                DetectionConfidence.GUESS,
+                detected_by,
+                _compressor_confirmed=True,
+            )
         return FormatInfo(
             combined, DetectionConfidence.PROBABLE, detected_by, corroborated=True
         )
