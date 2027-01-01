@@ -128,7 +128,12 @@ def plan_repair(
                 reads.failed[target.member_id] = exc
 
     listing = reader.members_report()
-    unchecked = unchecked_members(reader, found, failed=bool(reads.failed))
+    # Another failure, such as a method archivey can't decode, is no sign of damage.
+    unchecked = unchecked_members(
+        reader,
+        found,
+        failed=any(isinstance(e, CorruptionError) for e in reads.failed.values()),
+    )
     doubted = {member.member_id for member in unchecked.members}
     if error is not None:
         print(f"archivey: {format_error_detail(error)}", file=err)

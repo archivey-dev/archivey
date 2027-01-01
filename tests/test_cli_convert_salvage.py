@@ -20,11 +20,13 @@ from pathlib import Path
 import pytest
 
 import archivey
+from archivey.cli import repair
 from archivey.cli.exit_codes import EXIT_FAIL, EXIT_OK, EXIT_USAGE
 from archivey.cli.main import main
 from archivey.config import ArchiveyConfig, SalvageLimits
-from archivey.exceptions import CorruptionError
+from archivey.exceptions import CorruptionError, UnsupportedFeatureError
 from archivey.writing import create_archive
+from tests.conftest import requires_zstd, zstd_backend
 from tests.test_cli_salvage import _tar, _text
 
 # Enough for several bzip2 blocks.
@@ -144,6 +146,30 @@ def test_files_that_may_be_wrong_need_the_flag(tmp_path: Path) -> None:
     code, err, files = _convert(source, "--keep-unchecked")
     assert (code, files) == (EXIT_FAIL, TEXTS)
     assert f"any of {len(TEXTS)} files may have wrong contents" in err
+
+
+@requires_zstd()
+def test_a_file_that_cannot_be_decoded_is_no_sign_of_damage(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The other files have no checksum, and nothing says that one is wrong."""
+    zstd = zstd_backend()
+    source = tmp_path / "x.tar.zst"
+    options = {zstd.CompressionParameter.checksum_flag: 0}
+    source.write_bytes(zstd.compress(_tar(TEXTS, "w"), options=options))
+    refused = min(TEXTS)
+    read = repair._Reads.read
+
+    def refuse_one(self, member, stream) -> None:
+        read(self, member, stream)
+        if member.name == refused:
+            self.failed[member.member_id] = UnsupportedFeatureError("no decoder")
+
+    monkeypatch.setattr(repair._Reads, "read", refuse_one)
+    code, err, files = _convert(source)
+    assert code == EXIT_FAIL
+    assert files == {n: data for n, data in TEXTS.items() if n != refused}
+    assert "wrong contents" not in err
 
 
 def test_the_flag_without_salvage_is_refused(tmp_path: Path) -> None:
