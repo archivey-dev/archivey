@@ -98,6 +98,14 @@ def probe_content_hint(exc: BaseException) -> str | None:
     return None
 
 
+def _with_option_names(message: str) -> str:
+    """``message`` with the limit that a command-line option sets named as the option."""
+    return message.replace(
+        "DecoderLimits.max_ratio (None turns the check off)",
+        "--max-ratio (none turns the check off)",
+    )
+
+
 def format_error_detail(exc: BaseException) -> str:
     """Render an exception for terminal display, escaping only what has not been.
 
@@ -119,7 +127,7 @@ def format_error_detail(exc: BaseException) -> str:
     (:func:`~archivey.cli.sources.remote_error_text`).
     """
     if isinstance(exc, (ArchiveyError, ArchiveyUsageError, PluginError)):
-        return redact(str(exc))
+        return redact(_with_option_names(str(exc)))
     if isinstance(exc, OSError) and exc.filename is None:
         # fsspec's ``FileNotFoundError(url)`` for a refused connection: its cause
         # says why, as at open (:func:`~archivey.cli.sources.remote_error_text`).
