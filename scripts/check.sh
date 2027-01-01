@@ -82,17 +82,6 @@ if [ "$FIX" -eq 1 ]; then
 fi
 run "api surface" uv run --no-sync python scripts/checks/api_surface.py --check
 
-# --- CI job: openspec --------------------------------------------------------------
-# Stdlib-only, same as CI. `openspec validate` needs the npm CLI, which the setup script
-# installs; skip rather than fail if someone is running on a bare clone.
-run "openspec archived" python3 scripts/checks/check_openspec_archived.py
-run "openspec self-reference" python3 scripts/checks/check_openspec_self_reference.py
-if command -v openspec >/dev/null 2>&1; then
-  run "openspec validate" openspec validate --all
-else
-  printf '\n\033[1m=== openspec validate\033[0m\nSKIPPED — `openspec` CLI not on PATH (scripts/setup-dev-env.sh installs it)\n'
-fi
-
 # --- CI job: No tracker URLs (docs-checks.yml) ------------------------------------
 run "tracker URLs" python3 scripts/checks/check_tracker_urls.py
 

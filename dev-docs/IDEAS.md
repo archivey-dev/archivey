@@ -5,9 +5,8 @@ progress. It is here so that users can see where the library may go, and so that
 contributors can find something to work on.
 
 **An idea is not a commitment.** Nothing here is scheduled unless its status says so.
-Work that is committed has an OpenSpec change under `openspec/changes/`. Decided
-out-of-scope items for v1 (async, in-place modification, and others) are in
-`openspec/project.md` §"Deferred / out of scope (v1)". An idea leaves this page once it
+What we decided to leave out of version 1 is in the [last
+section](#deferred--out-of-scope-v1). An idea leaves this page once it
 is built or turned down; `git log -p dev-docs/IDEAS.md` has the old ones.
 
 **To pick one up**, open a GitHub issue that names the idea and says how you would
@@ -17,7 +16,7 @@ is added here.
 
 Each idea carries a status:
 
-- *In progress*: a pull request or an OpenSpec change named with it carries the work.
+- *In progress*: a pull request or a design page named with it carries the work.
 - *Needs design*: we want it, but the shape is not settled. Start with a proposal.
 - *Open idea*: worth doing if someone needs it. Not planned.
 
@@ -75,3 +74,13 @@ Each idea carries a status:
 - **Check an archive against a list of checksums.** *Open idea.*
   `archivey hash --check SUMS`, without extracting. A `diff` with the output of
   `archivey hash` does most of it today.
+
+## Deferred / out of scope (v1)
+
+These were decided: a conscious "not for version 1".
+
+- Changing an archive in place (append or update).
+- Writing encrypted 7z or RAR.
+- Extracting sparse files as sparse: they are detected and flagged, and extracted dense.
+- Recreating NTFS junctions outside Windows.
+- An async API ([ADR 0005](decisions/0005-sync-only-v1.md)).

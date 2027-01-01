@@ -320,11 +320,10 @@ class DirectoryReader(BaseArchiveReader):
         # subdirectory) that vanished between being listed and being inspected is
         # skipped with a warning — a race, not an error. Every other OSError (permission
         # denied, I/O failure) propagates unchanged: silently dropping entries would
-        # present an incomplete listing as complete (see the design authority in
-        # `openspec/project.md` — no silent guesses — and `topics/errors.md`'s rule that
-        # genuine I/O errors are never swallowed or reclassified). The root itself is
-        # not an entry: gone, it raises too, since an empty listing would say the
-        # directory holds nothing.
+        # present an incomplete listing as complete (no silent guesses, and
+        # `topics/errors.md`'s rule that genuine I/O errors are never swallowed or
+        # reclassified). The root itself is not an entry: gone, it raises too, since an
+        # empty listing would say the directory holds nothing.
         try:
             dir_fd = self._open_listed_directory(directory, rel_prefix, expected)
             try:

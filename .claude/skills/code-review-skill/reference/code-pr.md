@@ -16,9 +16,9 @@ second, not never.
 2. CI status if posted (`ruff`, pyrefly/ty, pytest) — glance only, **do not re-run**
    (`SKILL.md` §6); enough to know whether failures are in-scope. Not posted → say so,
    don't infer.
-3. Linked artifact **names** only (issue #, `openspec/changes/<name>/`, `review/` finding
-   ID) — what to open in pass 2, not the prose yet. Do **not** read the OpenSpec change,
-   design notes, or long PR rationale yet.
+3. Linked artifact **names** only (issue #, design page, `review/` finding
+   ID) — what to open in pass 2, not the prose yet. Do **not** read the
+   design notes or long PR rationale yet.
 4. `CONTRIBUTING.md`, once, for the rules the checklists below cite.
 
 ## Pass 1 — code alone
@@ -30,7 +30,7 @@ Read the changed code (diff + nearby context) **cold**. Ask:
 - [ ] Are **non-obvious** choices explained **in the code** (or an adjacent module
   docstring / comment) — format quirks, hostile-input edges, why this branch /
   sentinel / exception path exists?
-- [ ] Would a future editor who only has the tree (not the PR or OpenSpec change)
+- [ ] Would a future editor who only has the tree (not the PR or its design)
   understand *why*, not just *what*?
 - [ ] Tests: behavior coverage, red–green for fixes (§Testing); domain checklist rows that
   are visible from the change (§Domain checklist)
@@ -51,7 +51,7 @@ Don't hand-review what tooling already owns: formatting, import order, lint viol
 typos. Skim the checklists below as a **mental checklist**, not by loading linked designs.
 
 **Documentation debt rule:** if a pass-1 concern only dissolves after reading
-external prose (OpenSpec `design.md`, long PR body, `dev-docs/decisions/`, …), that is
+external prose (a design page, long PR body, `dev-docs/decisions/`, …), that is
 usually **🟡 `[important]` documentation debt in the code** — not proof you should
 have absorbed the design first. A comment that **summarizes *why* inline** and
 optionally points at a handbook page / decision / exploration is fine; a bare “see
@@ -106,14 +106,14 @@ versions):
 
 Now open the narrative and contracts:
 
-1. PR description + linked issue / full OpenSpec change (proposal,
-   `design.md`) / `review/` brief or finding. Check each claim the PR body makes (what it
-   fixes, tests, leaves alone) against the diff; a claim the diff does not bear out is a
-   finding. That covers the **For dummies** section at the top of the body
-   (`.github/pull_request_template.md`). A missing one, one in code names a reader cannot
-   follow, or one without a concrete example is 🟢; one that misstates what the change
-   does or who notices is 🟡, since the maintainer reads it first. The bodies
-   `scripts/release/release.py` writes have no such section, and that is not a finding.
+1. PR description + linked issue / design page / `review/` brief or finding. Check each
+   claim the PR body makes (what it fixes, tests, leaves alone) against the diff; a
+   claim the diff does not bear out is a finding. That covers the **For dummies**
+   section at the top of the body (`.github/pull_request_template.md`). A missing one,
+   one in code names a reader cannot follow, or one without a concrete example is 🟢; one
+   that misstates what the change does or who notices is 🟡, since the maintainer reads
+   it first. The bodies `scripts/release/release.py` writes have no such section, and
+   that is not a finding.
 2. Applicable sections below (VISION ranking, contract checks, domain checklist)
    and the authoritative sources `SKILL.md` §1 lists when a finding touches them. For a
    contract-moving change, run the **values & contracts consistency check** — the same
@@ -131,7 +131,7 @@ Now open the narrative and contracts:
 | Pass | Job | Pass if… |
 |------|-----|----------|
 | **1. Code alone** | Correctness, clarity, local docs for non-obvious choices | Resulting code is self-explanatory; surprises are explained near the code |
-| **2. Context** | Fit to OpenSpec / VISION / threat model / these checklists | Behavior matches (or intentionally revises) contracts; no silent discrepancies |
+| **2. Context** | Fit to the handbook / VISION / threat model / these checklists | Behavior matches (or intentionally revises) contracts; no silent discrepancies |
 
 **Do not treat a solid pass 1 as license to skip pass 2.** A locally clear change can
 still undercut a VISION claim, disagree with a scenario, or land unjustified debt.
@@ -257,12 +257,10 @@ cross-file sweep (#339, #353) — so this one does not need another decision pac
 
 The handbook's Guarantees, the promises in `docs/` and the tests are the contract: the
 best current description of it, not holy writ. There are no spec files
-(`openspec/project.md` §"Where the specs went").
+(`dev-docs/history/records.md` §"Where the specs went").
 
 - [ ] When a rule changes, its handbook page, the matching user docs and a test change
   in the **same** PR. Bugfixes, refactors, tests and tooling usually change no rule
-- [ ] No PR brings `openspec/specs/` back. An `openspec archive` without `--skip-specs`
-  does
 - [ ] A new case under an existing guarantee comes as a test, not a new row or a change
   folder
 - [ ] A PR that moves the delta specs of an open change to a page maps **every**
@@ -276,7 +274,7 @@ best current description of it, not holy writ. There are no spec files
   openable from GitHub; then check that the record names its place and date, and list
   the guarantee in the Snapshot line as "ruling not verified (card)" so the maintainer
   confirms it before merge. A guarantee whose only source is this PR (its text or its
-  own OpenSpec change) or behaviour seen in code is a pause-and-ask item (block 3), not
+  own design) or behaviour seen in code is a pause-and-ask item (block 3), not
   a block 2 fix (CONTRIBUTING §"Working with the contract")
 - [ ] A guarantee that yields a worse outcome gets **revised**, not worked around —
   surface it instead of contorting the code to satisfy the letter of the doc
@@ -354,7 +352,7 @@ looking for. Severity: 🔴 blocking / 🟡 important / 🟢 nit.
 
 ### Contract & docs (quick)
 
-- [ ] A handbook row only when a promise changes, and no OpenSpec change demanded for a
+- [ ] A handbook row only when a promise changes, and no design proposal demanded for a
   pure refactor or bugfix (§Coding and contract checks)
 
 ### Red flags — worth a grep on any diff

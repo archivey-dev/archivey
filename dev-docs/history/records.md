@@ -55,8 +55,40 @@ They are background. A rule that holds today, and the reason for it, is on the h
 page of its format or topic ([`formats/`](../formats/README.md) lists them all). If the
 two differ, the handbook is right.
 
+The tool that made the design documents, OpenSpec, is no longer used.
+[`CONTRIBUTING.md`](../../CONTRIBUTING.md#planning-larger-work) says how larger work is
+planned now.
+
 Two scripts in those folders made test files that the tests still read, so they moved to
 `scripts/fixtures/` instead: `make-dmg-fixtures.sh` and `make_hostile_rar_fixtures.py`.
+
+## Where the specs went
+
+Until December 2026 the contract was a set of spec files, one folder for each name
+below. Older documents, archived changes and reviews still use the names. Each now means
+the Guarantees (or Rules) of these pages in [`dev-docs/topics/`](../topics/), and git has the
+old text.
+
+| Old name | Pages |
+|----------|-------|
+| `archive-reading` | `reading-members.md`, `passwords.md`, `volumes.md`, `nested-archives.md`, `limits.md`, `salvage.md`, `member-model.md` §2 (guessed names) |
+| `archive-data-model` | `member-model.md` |
+| `access-mode-and-cost` | `access-modes.md` |
+| `safe-extraction` | `extraction.md` |
+| `format-detection`, `detection-cost` | `detection.md`, `prefixed-archives.md` |
+| `backend-registry`, `format-manifest` | `format-support.md`, `plugin-packages.md` |
+| `format-plugins` | `plugin-interface.md` |
+| `compressed-streams`, `seekable-decompressor-streams` | `member-streams.md`, `seeking.md`, `verification.md`, `process-isolation.md` |
+| `reader-concurrency` | `concurrency.md` |
+| `diagnostics` | `diagnostics.md` |
+| `error-handling` | `errors.md` |
+| `logging` | `logging.md` |
+| `fsspec-integration` | `remote-archives.md` |
+| `cli` | `cli.md` |
+| `packaging-and-extras` | `packaging.md` |
+| `testing-contract` | `testing.md` |
+| `documentation` | `docs-site.md` |
+| `format-<name>` | `dev-docs/formats/<name>.md`; `format-single-file-compressors` is `single-file.md` and the page of each codec |
 
 ## Later additions
 

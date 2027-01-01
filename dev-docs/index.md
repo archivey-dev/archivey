@@ -25,7 +25,7 @@ site: everything under `docs/` is for users, and everything here is not.
 | [Decision log](decisions/index.md) | Rare repo-wide ADRs; prefer light notes on format/topic handbook pages for new decisions |
 | [Investigations](investigations/README.md) | Finished evidence, listed by topic: measurements, library comparisons, crash hunts, upstream reports, and the designs kept for later |
 | [Discussions](discussions/) | Design questions written for circulation. Includes [specs → handbook + tests](discussions/2026-09-specs-to-handbook-and-tests.md) (decided, and done in December 2026) |
-| [Ideas](IDEAS.md) | Public ideas page: what we are thinking about, with a status per idea and the ones that make a good first contribution. Committed work is the open OpenSpec changes under `openspec/changes/` |
+| [Ideas](IDEAS.md) | Public ideas page: what we are thinking about, with a status per idea and the ones that make a good first contribution. |
 | [History](history/index.md) | Superseded prose (SPEC / ARCHITECTURE / COMPARISON / ASYNC / the pre-0.2.0 PLAN), and [what left the tree](history/records.md) |
 
 **Maintainer reading surface:** pair workflow + handbook pages above.
@@ -36,8 +36,7 @@ Their Guarantees, the promises in `docs/` and the tests are the contract.
 | Where | Role |
 | --- | --- |
 | `docs/philosophy.md` | The product vision and the tie-breaker when trade-offs conflict. Other documents call it VISION; `VISION.md` is only a pointer to it |
-| `CONTRIBUTING.md` | Coding and testing standards, the gates, OpenSpec mechanics, and where a new doc goes |
+| `CONTRIBUTING.md` | Coding and testing standards, the gates, how to plan larger work, and where a new doc goes |
 | `AGENTS.md` | What every agent session needs; `CLAUDE.md` adds Claude Code specifics |
 | `docs/` | The **published** user guide, and nothing else. Every page has a nav entry in `mkdocs.yml` (`scripts/checks/check_docs_nav.py`) |
-| `openspec/changes/<change>/` | Committed work in flight: proposal, design, tasks. `openspec/project.md` has the project's background and which page took over each old spec |
 | `review/` | Commissioned deep reviews: the lifecycle and brief conventions in `review/README.md`, and the problem catalogue. Finished rounds are [in git history](history/records.md#design-documents-and-reviews) |

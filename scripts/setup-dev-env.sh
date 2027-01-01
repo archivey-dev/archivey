@@ -151,14 +151,6 @@ if ! command -v uv >/dev/null 2>&1; then
   curl -LsSf https://astral.sh/uv/install.sh | sh
 fi
 
-# The global npm prefix is not user-writable on some images (EACCES); install
-# into a writable prefix that is already on PATH.
-if ! command -v openspec >/dev/null 2>&1 && command -v npm >/dev/null 2>&1; then
-  log "openspec CLI"
-  # The bare `openspec` package on npm is an unrelated empty stub.
-  npm install -g --prefix "${HOME}/.local" @fission-ai/openspec
-fi
-
 log "python dependencies"
 uv sync --group dev --extra all
 # python-lzo: the liblzo2 oracle packages/archivey-compressors/tests/test_lzo.py and packages/archivey-disk-images/tests/test_squashfs.py compare

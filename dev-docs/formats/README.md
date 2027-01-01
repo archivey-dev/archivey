@@ -262,5 +262,5 @@ format page links the topic and keeps the residue, which is why the pipeline sub
 §2 are where those links naturally sit.
 
 **Docs with code:** if a PR makes a handbook or published-doc **claim false**, update that
-page in the **same PR**. Do not mint a new ADR or OpenSpec essay just to record the
+page in the **same PR**. Do not mint a new ADR or essay just to record the
 change of mind.

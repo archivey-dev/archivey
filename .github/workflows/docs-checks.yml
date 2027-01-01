@@ -1,7 +1,7 @@
 name: Docs & specs
 
 # The checks that must also run on documentation-only pull requests, which ci.yml's
-# path filter skips: the docs site build and the two OpenSpec gates. Moved out of ci.yml
+# path filter skips: the docs site build, and the tracker-URL and line-width checks. Moved out of ci.yml
 # for that reason; same triggers and job names as before.
 on:
   push:
@@ -51,45 +51,6 @@ jobs:
       - name: Check no Sphinx roles leaked into the site
         # --strict cannot see these: to Markdown a Sphinx role is plain text.
         run: python3 scripts/checks/check_docs_rendered.py site
-
-  # `openspec/changes/` lists the work that is still open, so a finished change is
-  # archived in the pull request that finishes it. Archiving in a separate step was
-  # missed often, and gave a steady stream of bookkeeping pull requests, so this runs on
-  # pull requests too.
-  #
-  # The escape hatch costs one character: a change that is complete but
-  # deliberately *not* being archived yet (design still moving under review, or the archive
-  # is deliberately batched with a sibling change) leaves its trailing task unchecked. The
-  # gate reads finished-ness from the checkboxes, so an unchecked box is an honest
-  # "not done yet" rather than a suppression. See CONTRIBUTING.md §"Archiving an OpenSpec
-  # change".
-  #
-  # Expressed as a plain job rather than an `if:` so a manual `workflow_dispatch` also runs
-  # it — dispatch is how you ask main for a verdict when the push event never produced a
-  # run, and a gate silently missing from that answer would defeat the point.
-  openspec:
-    name: OpenSpec changes archived
-    runs-on: ${{ github.event_name == 'merge_group' && 'ubuntu-26.04' || 'ubuntu-latest' }}
-    timeout-minutes: 5
-    steps:
-      - uses: actions/checkout@v4
-      # Stdlib-only script, so no uv sync — the runner's python3 is enough.
-      - name: Assert no finished change is left unarchived
-        run: python3 scripts/checks/check_openspec_archived.py
-
-  # A separate job rather than a second step in `openspec`, so each check keeps meaning
-  # exactly what its name says, which matters if branch protection ever requires one.
-  # This one is the exception: it checks that the spec files stay gone, and keeps its old
-  # name because the repository's ruleset requires the check by that name.
-  openspec-self-reference:
-    name: OpenSpec spec prose
-    runs-on: ${{ github.event_name == 'merge_group' && 'ubuntu-26.04' || 'ubuntu-latest' }}
-    timeout-minutes: 5
-    steps:
-      - uses: actions/checkout@v4
-      # Stdlib-only script, so no uv sync — the runner's python3 is enough.
-      - name: Assert the spec files stay gone
-        run: python3 scripts/checks/check_openspec_self_reference.py
 
   # AGENTS.md: no internal-tracker URL in the repository. Here rather than in ci.yml,
   # whose path filter skips the docs-only pull requests most such URLs would arrive in.

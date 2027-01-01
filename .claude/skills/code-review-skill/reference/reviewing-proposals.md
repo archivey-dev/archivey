@@ -1,6 +1,6 @@
-# Reviewing OpenSpec proposals & design docs (not code)
+# Reviewing design proposals (not code)
 
-> Two readers. A **proposal or `design.md`** uses the whole file, in its order.
+> Two readers. A **proposal** uses the whole file, in its order.
 > A **contract-moving code PR** uses only the values & contracts check below — that is
 > [`code-pr.md`](code-pr.md) pass 2, step 2 — plus the naming rule in the proposal-shape
 > list when it adds a public type or config field; a code PR reads its code cold under
@@ -11,7 +11,7 @@
 > posting are [`SKILL.md`](../SKILL.md).
 
 `code-pr.md`'s **code-first** ordering is for **actual code / PR reviews**. When the
-artifact under review is an OpenSpec **proposal** or `design.md` — not a diff
+artifact under review is a **design proposal** — not a diff
 — there is no "resulting tree" to read cold. Review it against the project's **values and
 contracts** instead. (This same check is pass-2 step 2 for code reviews — see `code-pr.md`;
 for a proposal it is the *whole* review.)
@@ -46,7 +46,7 @@ Run every proposal — and every contract-moving code change — past these:
 ### Proposal-shape checks
 
 - [ ] **Scope right-sized (§Coding and contract checks):** does this actually need a
-  change folder, or is it a bugfix/refactor that moves no contract?
+  design page, or is it a bugfix/refactor that moves no contract?
 - [ ] **Rules That Change is complete and falsifiable:** each rule names its handbook
   page or user doc and reads as testable behaviour, not aspiration — a reviewer could
   write the assertion.
@@ -54,8 +54,8 @@ Run every proposal — and every contract-moving code change — past these:
   addressed where the change spans backends.
 - [ ] **Error / edge / hostile paths specified**, not just the happy path (§Testing,
   §Domain checklist).
-- [ ] **Rationale present:** `design.md` records alternatives considered and the *why*,
-  per the plan schema — not just the *what* (stub OK for trivial changes).
+- [ ] **Rationale present:** it records the alternatives considered and the *why*,
+  not just the *what*.
 - [ ] **A revision that shortened or moved text kept its guards** (`code-pr.md` §Text
   that shrinks or moves keeps its guards).
 - [ ] **Docs move together:** if the contract moves, the tasks include the handbook

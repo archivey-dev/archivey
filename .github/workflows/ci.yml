@@ -16,7 +16,7 @@ name: CI
 on:
   pull_request:
     # A pull request that changes only documentation does not start this workflow; the
-    # docs build and OpenSpec checks live in docs-checks.yml so they still run. A
+    # docs build and the other documentation checks live in docs-checks.yml so they still run. A
     # workflow-level filter starts no run at all for a docs-only pull request, where the
     # `scope` job below (which decides whether a code run needs the library legs) would
     # still start one. `**` first, then the documentation globs with `!`, then the doc
