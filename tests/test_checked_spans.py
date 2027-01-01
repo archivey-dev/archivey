@@ -23,7 +23,7 @@ import pytest
 import archivey
 from archivey.exceptions import CorruptionError
 from archivey.internal.config import AcceleratorMode, StreamConfig
-from archivey.internal.streams import checked_spans
+from archivey.internal.streams import checked_spans, decompressor_stream
 from archivey.internal.streams.checked_spans import CheckedSpans
 from archivey.internal.streams.codecs import Codec, open_codec_stream
 from archivey.internal.streams.decompressor_stream import DecompressorStream
@@ -496,3 +496,46 @@ def test_a_damaged_frame_is_the_only_one_not_checked(compress, step: int) -> Non
             pass
     assert spans.covers(0, 100_000)
     assert not spans.covers(0, 100_001)
+
+
+@pytest.mark.parametrize(
+    ("codec", "compress"),
+    [
+        pytest.param(Codec.GZIP, gzip.compress, id="gzip"),
+        pytest.param(Codec.ZSTD, _zstd_frames, id="zstd", marks=requires_zstd()),
+        pytest.param(Codec.LZ4, _lz4_frames, id="lz4", marks=requires("lz4")),
+    ],
+)
+def test_a_pipe_keeps_the_check_that_passed_in_the_call_that_fails(
+    codec: Codec, compress, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The first frame's output is read before the end of its checksum comes. That end
+    and a damaged frame then reach the decoder in one call."""
+    data = random.Random(3).randbytes(50_000)
+    good = compress(data)
+    bad = bytearray(compress(b"x"))
+    bad[-5 if codec is Codec.GZIP else -1] ^= 0xFF
+    monkeypatch.setattr(decompressor_stream, "FEED_SLICE", len(good) - 1)
+    source = NonSeekableBytesIO(good + bad)
+    with open_codec_stream(codec, source, config=StreamConfig()) as stream:
+        spans = checked_spans.find_checked_spans(stream)
+        assert spans is not None
+        assert stream.read(50_000) == data
+        assert not spans.covers(0, 1)
+        with pytest.raises(CorruptionError):
+            while stream.read(50_000):
+                pass
+        assert spans.covers(0, 50_000)
+        assert not spans.covers(0, 50_001)
+
+
+def test_a_pipe_gives_the_output_of_a_member_before_a_damaged_one() -> None:
+    """Both members reach the decoder in one call, and the pipe cannot go back."""
+    data = random.Random(3).randbytes(5_000)
+    bad = bytearray(gzip.compress(b""))
+    bad[-5] ^= 0xFF
+    source = NonSeekableBytesIO(gzip.compress(data) + bad)
+    with open_codec_stream(Codec.GZIP, source, config=StreamConfig()) as stream:
+        assert stream.read(50_000) == data
+        with pytest.raises(CorruptionError):
+            stream.read(1)
