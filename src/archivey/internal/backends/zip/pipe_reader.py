@@ -295,6 +295,9 @@ for _name in _FROM_INDEX:
 _MAX_LINK_DATA = REPARSE_HEADER_BYTES + 0xFFFF
 # Stands for data that is no reparse buffer: ``parse_reparse_data`` declines it.
 _NO_LINK_DATA = b"\0"
+#: Of a member whose own decompression ratio is past the limit: not known either, and
+#: reported if it is a link.
+_OVER_RATIO = b"\0\0\0\0"
 
 
 class _LinkScan:
@@ -545,7 +548,8 @@ class _ReadMember:
     may_wrap: bool
     encryption: HeaderEncryption
     #: What the member's data holds if the index says that it is a Windows link:
-    #: the reparse buffer, shortened, or :data:`_NO_LINK_DATA`. ``None``: not known.
+    #: the reparse buffer, shortened, :data:`_NO_LINK_DATA` or
+    #: :data:`_OVER_RATIO`. ``None``: not known.
     link_data: bytes | None
     #: How long the stored data was, which the descriptor may state wrongly.
     stored_size: int
@@ -932,7 +936,7 @@ class ZipPipeReader(ZipReader):
             found = _NO_LINK_DATA  # by its size alone: no encrypted member gets here
         else:
             found = None
-        if found is None or found is _NO_LINK_DATA:
+        if found is None or found is _NO_LINK_DATA or found is _OVER_RATIO:
             return found
         found = shorten_reparse_data(found, MAX_LINK_TARGET_BYTES)
         if len(found) > 1:
@@ -973,6 +977,14 @@ class ZipPipeReader(ZipReader):
                     content += piece
             except zlib.error:
                 return None
+            except ResourceLimitError as exc:
+                from archivey.internal.bomb_tracker import AlwaysStopResourceLimitError
+
+                if isinstance(exc, AlwaysStopResourceLimitError):
+                    raise
+                # It fails this member only, and the pass can go on, as it can after a
+                # caller's read that is refused.
+                return _OVER_RATIO
             if not inflating.ended_with_its_data:
                 return None
         if len(content) != size or zlib.crc32(content) != header.crc:
@@ -1251,7 +1263,18 @@ class ZipPipeReader(ZipReader):
         # A link with nothing kept is marked as looked at too, which has no effect:
         # nothing reads a member's data once the pass has gone past it.
         data = self._link_buffers.get(loc.header_offset)
-        if data is not None:
+        if data == _OVER_RATIO:
+            self._reports.link_target_unavailable(
+                member,
+                reason="target_over_ratio_limit",
+                message=(
+                    f"The symlink target of {quoted(member.name)} was not read: its data "
+                    "is past the limit DecoderLimits.max_ratio. Leaving link_target "
+                    "unset."
+                ),
+                target_in_archive=True,
+            )
+        elif data is not None:
             assert loc.reparse_fallback is not None
             apply_reparse_data(
                 self._reports, member, data, fallback_type=loc.reparse_fallback
