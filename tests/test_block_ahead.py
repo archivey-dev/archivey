@@ -489,7 +489,9 @@ def test_all_that_is_held_stays_within_the_bound(
             first = job is next(iter(self._jobs.values()), None)
             allowed = reserve(self, job, size)
             if allowed and not first:
-                peak = max(peak, self._input_held() + self._held)
+                # What is coming is counted, and not held yet.
+                held = self._input_held() - self.coming + self._held
+                peak = max(peak, held)
         return allowed
 
     monkeypatch.setattr(BlockJobs, "_reserve", watch)
