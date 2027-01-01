@@ -269,6 +269,8 @@ def test_an_old_pyppmd_is_refused_with_its_version(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """It can crash the process, so PPMd data is refused and says what to upgrade."""
+    if deps.unused_reason(OptionalLibrary.PYPPMD):
+        pytest.skip("archivey does not use pyppmd here, whatever its version")
     old = codecs.deps.LazyOptional("pyppmd", minimum=codecs.deps.PYPPMD_MINIMUM)
     monkeypatch.setattr(old, "_too_old", "1.3.1")
     monkeypatch.setattr(codecs.deps, "pyppmd", old)
