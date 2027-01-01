@@ -619,6 +619,52 @@ def test_a_damaged_windows_link_has_no_target(read: bool) -> None:
     assert whole.link_target == "C:/t"
 
 
+_SPOILT = [("whole", _BUFFER), ("link", _BUFFER)]
+
+
+@pytest.mark.parametrize("read", [False, True])
+@pytest.mark.parametrize(
+    "method", [zipfile.ZIP_STORED, zipfile.ZIP_DEFLATED, zipfile.ZIP_BZIP2]
+)
+def test_a_link_with_a_damaged_local_signature_has_no_target(
+    method: int, read: bool
+) -> None:
+    data = _windows_zip(method, members=_SPOILT)
+    _assert_no_target_as_from_a_file(data, at=data.index(b"PK", 4) + 1, read=read)
+
+
+@pytest.mark.parametrize("method", [zipfile.ZIP_BZIP2, zipfile.ZIP_LZMA])
+def test_a_link_with_damage_after_its_content_has_no_target(method: int) -> None:
+    """The decoder gives every byte of the content, and then fails."""
+    data = _windows_zip(method, members=_SPOILT)
+    _assert_no_target_as_from_a_file(data, at=data.index(b"PK\x01\x02") - 3, read=True)
+
+
+def _assert_no_target_as_from_a_file(data: bytes, *, at: int, read: bool) -> None:
+    """Damage the byte ``at`` of ``data``, in the second of its two links."""
+    damaged = bytearray(data)
+    damaged[at] ^= 0x10
+    with archivey.open_archive(io.BytesIO(damaged)) as archive:
+        listed = archive.members()[1]
+    with _open_pipe(bytes(damaged)) as archive:
+        for member, stream in archive.stream_members():
+            if read:
+                assert stream is not None
+                with (
+                    pytest.raises(CorruptionError)
+                    if member.name == "link"
+                    else contextlib.nullcontext()
+                ):
+                    stream.read()
+        report = archive.members_report()
+    assert report.error is None
+    whole, link = report.members
+    for member in (listed, link):
+        assert (member.type, member.link_target) == (MemberType.SYMLINK, None)
+    if read:
+        assert whole.link_target == "dir/a.txt"
+
+
 @pytest.mark.parametrize("run", _PASSES)
 def test_possible_links_count_as_metadata(
     run: Callable[[archivey.ArchiveReader], None],
@@ -790,6 +836,19 @@ def test_a_damaged_unix_link_has_no_target(read: bool) -> None:
         by_name = {m.name: m for m in archive.members_report().members}
     assert by_name["link"].link_target is None
     assert by_name["link2"].link_target == "b.txt"
+
+
+@pytest.mark.parametrize("read", [False, True])
+def test_a_unix_link_with_a_damaged_local_signature_has_no_target(read: bool) -> None:
+    data = bytearray(_unix_zip(zipfile.ZIP_DEFLATED, [("link", b"a.txt")]))
+    data[data.index(b"link") - 30] ^= 1  # the signature of its local header
+    with _open_pipe(bytes(data)) as archive:
+        for _, stream in archive.stream_members():
+            if read and stream is not None:
+                with contextlib.suppress(CorruptionError):
+                    stream.read()
+        _, link, _ = archive.members_report().members
+    assert (link.type, link.link_target) == (MemberType.SYMLINK, None)
 
 
 @pytest.mark.parametrize("late", [False, True], ids=["sized", "late"])

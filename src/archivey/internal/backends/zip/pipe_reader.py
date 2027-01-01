@@ -324,7 +324,7 @@ class _LinkScan:
         self._kept = bytearray()
         self._text = True
         self._ruled_out = False
-        #: The decoder reached the end of the content without an error.
+        #: The content was read to its end without an error.
         self.at_end = False
 
     def feed(self, piece: bytes) -> None:
@@ -344,16 +344,17 @@ class _LinkScan:
 
     def result(self, header: LocalHeader) -> bytes | None:
         """The content, :data:`_NO_LINK_DATA`, or ``None`` when neither is known: the
-        content was not seen to its end, or is not what ``header`` says."""
+        content was not seen to its end, or is not what ``header`` says. A stream can
+        be damaged after its last byte of content, and then a read of it fails."""
         if self._ruled_out:
             return _NO_LINK_DATA
         kept = bytes(self._kept)
-        if len(kept) != header.file_size:
+        if not self.at_end or len(kept) != header.file_size:
             return None
         if zlib.crc32(kept) == header.crc:
             return kept
         # WinZip AE-2 stores no CRC-32. Its decrypt stage checks the data at its end.
-        if header.method == _WINZIP_AES_METHOD and header.crc == 0 and self.at_end:
+        if header.method == _WINZIP_AES_METHOD and header.crc == 0:
             return kept
         return None
 
@@ -467,6 +468,7 @@ class _EntryData:
                 self._passed += len(piece)
                 if self.scans_stored and self.link_scan is not None:
                     self.link_scan.feed(piece)
+                    self.link_scan.at_end = not piece
                 return piece
             piece = self._source.read(min(n, self._left))
             self._left -= len(piece)
@@ -632,6 +634,8 @@ class _LateCheck(ReadOnlyIOStream):
             if n < 0 or (n and not data):
                 self._data.unproven = False
                 self._check()
+                if self._link_scan is not None:
+                    self._link_scan.at_end = True
             return data
         except BaseException as exc:
             # An interrupt between the decoder and the two counts here would make the
@@ -903,8 +907,8 @@ class ZipPipeReader(ZipReader):
         self, member: ArchiveMember, data: _EntryData, header: LocalHeader
     ) -> bytes | None:
         """:attr:`_ReadMember.link_data` of the member the pass has gone past."""
-        if not self._config.read_link_targets:
-            return None
+        if not self._config.read_link_targets or data.entry.damaged_signature:
+            return None  # a read of the latter is refused
         found = None
         if data.link_scan is not None:
             found = data.link_scan.result(header)
