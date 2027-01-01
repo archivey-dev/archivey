@@ -2050,11 +2050,11 @@ class BaseArchiveReader(ArchiveReader):
         """Emit what a read of ``member``'s data reports before its bytes, such as a
         header that failed its checksum (``MEMBER_HEADER_DAMAGED``).
 
-        :meth:`open` calls it before the member opens, and a data pass on the
-        member's first read (:meth:`_reporting_stream`), never the listing: under a
-        policy that raises, the read of that member is refused and the listing and
-        every other member stay as they are. Called only when
-        :meth:`_reports_member_read` says so.
+        :meth:`open` calls it before the member opens, :meth:`data_span` before it
+        returns a span, and a data pass on the member's first read
+        (:meth:`_reporting_stream`), never the listing: under a policy that raises, the
+        read of that member is refused and the listing and every other member stay as
+        they are. Called only when :meth:`_reports_member_read` says so.
         """
 
     def _reporting_stream(
