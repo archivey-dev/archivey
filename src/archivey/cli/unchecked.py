@@ -46,7 +46,9 @@ class DamageNotes:
             if fields["layer"] != "archive" and fields["segment"] is None:
                 self.ends_at_seam = True
         elif code is DiagnosticCode.ARCHIVE_TRAILING_DATA:
-            self.trailing_data = True
+            # Bytes after the compressed stream come after its checksum, which passed.
+            if context.to_dict()["expected_marker"] != "end_of_stream":
+                self.trailing_data = True
         elif context.member_id is None:
             return
         elif code in _HEADER_CODES:

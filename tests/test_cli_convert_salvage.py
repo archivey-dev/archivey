@@ -180,6 +180,15 @@ def test_damage_that_looks_like_the_end_marker(tmp_path: Path) -> None:
     assert "left out 5 members that may have wrong contents" in err
 
 
+def test_bytes_after_the_compressed_stream_put_no_file_in_doubt(tmp_path: Path) -> None:
+    """Such as a signature. The stream's checksum passed before them."""
+    source = tmp_path / "x.tar.gz"
+    source.write_bytes(_tar(TEXTS, "w:gz") + b"-----a signature-----\n")
+    code, err, files = _convert(source)
+    assert (code, files) == (EXIT_FAIL, TEXTS)
+    assert "left out" not in err
+
+
 def test_a_damaged_header_that_still_parses(tmp_path: Path) -> None:
     """A TAR header's checksum is a plain sum, which a shift by one keeps. The damage is
     then before the last member that was read."""
