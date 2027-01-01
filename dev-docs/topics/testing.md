@@ -36,7 +36,7 @@ in its pull request.
 | Sources | A source that returns one byte at a time, one that cannot seek, and one with nothing ready give the same answer as a file, or `BlockingIOError` | `test_short_read_sources.py`, `test_pipe_mode.py` |
 | Properties | Names, links, volume names and detection hold their rules for any input (Hypothesis). [`invariants.md`](../invariants.md) lists the rules | `test_property_safety.py`, `test_*_property.py` |
 | Mutation | The corpus cut, with bits flipped, zeroed and with junk: a result or an `ArchiveyError`, never another exception. Solid RAR 4 and RAR 5 are included | `test_mutation_fuzz.py` |
-| Coverage-guided fuzzing | The ZIP, TAR, 7z, RAR and ISO readers, detection, the stream decoders and filters, and the accelerator against the standard library | `tests/atheris_fuzz/` |
+| Coverage-guided fuzzing | The ZIP, TAR, 7z, RAR and ISO readers, detection, the stream decoders and filters, archivey-speedups' decoders called directly, and the accelerator against the standard library | `tests/atheris_fuzz/` |
 | Threads | Many streams of one reader, `close()` during calls, on builds with and without the GIL | `test_concurrent_*.py`, `test_close_*.py` |
 | Work done | Bytes decompressed, seeks and remote requests against stored baselines, and that a solid archive read in order is decompressed once | `benchmarks/harness.py`, `test_benchmark_gate.py`, `test_remote_benchmark.py` |
 

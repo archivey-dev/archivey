@@ -33,6 +33,7 @@ from tests.atheris_fuzz import (
     TARGET_NAMES,
     salvage as fuzz_salvage,
     seeds as fuzz_seeds,
+    speedups as fuzz_speedups,
 )
 from tests.atheris_fuzz.oracles import (
     ORACLE_TARGETS,
@@ -56,6 +57,11 @@ from tests.atheris_fuzz.seeds import (
     filter_seeds,
     open_detected_seeds,
     uncompressed_header_spec_names,
+)
+from tests.atheris_fuzz.speedups import (
+    CASES as SPEEDUPS_CASES,
+    speedups_one,
+    speedups_seeds,
 )
 from tests.atheris_fuzz.targets import (
     filters_one,
@@ -190,6 +196,50 @@ def test_a_7z_probe_that_does_not_finish_is_reported(
 def test_filter_seeds_stay_inside_the_typed_error_contract() -> None:
     for seed in filter_seeds():
         filters_one(seed)
+
+
+@requires("archivey_speedups")
+def test_the_speedups_target_has_every_kernel_and_reads_its_seeds(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import archivey_speedups
+
+    assert set(SPEEDUPS_CASES) == set(archivey_speedups.KERNELS)
+    seeds = speedups_seeds()
+    # The decoders read through ``_push``: each has a seed it reads to the end.
+    push = fuzz_speedups._push
+    finished = set()
+
+    def recorded(*args: object) -> tuple[bytes, str]:
+        outcome = push(*args)  # type: ignore[arg-type]
+        if outcome[0] and not outcome[1]:
+            finished.add(list(SPEEDUPS_CASES)[seed[0]])
+        return outcome
+
+    monkeypatch.setattr(fuzz_speedups, "_push", recorded)
+    for seed in seeds:
+        speedups_one(seed)
+    assert finished == {"brotli", "lzh", "lzw", "lzx", "ppmd", "zip_legacy"}
+
+
+def test_the_speedups_target_reports_a_panic_and_a_change_with_the_splits() -> None:
+    class PanicException(BaseException):
+        pass
+
+    def panic() -> None:
+        raise PanicException("index out of bounds")
+
+    with pytest.raises(AssertionError, match="panicked: index out of bounds"):
+        fuzz_speedups._rust(panic)
+    agree = fuzz_speedups._agree
+    agree((b"ab", "CorruptDataError"), (b"a", "CorruptDataError"))
+    for whole, split in (
+        ((b"ab", ""), (b"a", "")),
+        ((b"ab", "CorruptDataError"), (b"b", "CorruptDataError")),
+        ((b"ab", "TruncatedDataError"), (b"ab", "")),
+    ):
+        with pytest.raises(AssertionError):
+            agree(whole, split)
 
 
 def test_open_detected_seeds_stay_inside_the_typed_error_contract() -> None:

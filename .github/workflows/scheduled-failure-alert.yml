@@ -32,6 +32,7 @@ on:
       - Review tally
       - Python distributions
       - DMG against hdiutil
+      - Rust dependencies
     types: [completed]
 
 permissions:

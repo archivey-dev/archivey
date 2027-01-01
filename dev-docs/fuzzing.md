@@ -43,6 +43,7 @@ uv run --no-sync python -m tests.atheris_fuzz --target sevenzip_header
 uv run --no-sync python -m tests.atheris_fuzz --target zip
 uv run --no-sync python -m tests.atheris_fuzz --target open_detected
 uv run --no-sync python -m tests.atheris_fuzz --target filters
+uv run --no-sync python -m tests.atheris_fuzz --target speedups
 ```
 
 `open_detected` opens whatever `detect_format` names (SFX payload offset, single-file
@@ -55,6 +56,14 @@ also opens the same bytes as a pipe.
 `salvage_lz4` read a damaged stream of several units with salvage off and on, as a
 single file and as a TAR. They fail when salvage changes a member the default listing
 gives.
+
+`speedups` calls archivey-speedups' decoders (Rust) directly, with no reader in front of
+them. It fails on anything but a result or a `CodecError` (a Rust panic above all), on
+more output than was allowed, and on a decoder whose bytes or error depend on how its
+input was split. `scripts/ci/build_speedups_for_fuzzing.sh` installs the package from
+the checkout with coverage counters and overflow checks, as the nightly run does.
+Without it the target runs the package that is installed, and Atheris sees nothing of
+what an input reaches inside it.
 
 On a crash the harness writes the input under `artifacts/atheris/` and prints a one-line
 repro command.

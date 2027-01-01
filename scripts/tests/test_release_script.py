@@ -549,6 +549,8 @@ NOT_RELEASE_GATES = {
     "a new check, so it starts outside the gates until its runs have been green",
     "ppmd-native-stress.yml": "it finds pyppmd's known native crashes, which archivey "
     "contains in a child process; a red run must not hold a release",
+    "rust-dependencies.yml": "it checks archivey-speedups, which has releases of its own; "
+    "their checklist runs it",
     "review-tally.yml": "counts review findings into a job summary; it tests nothing",
 }
 

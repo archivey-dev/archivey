@@ -90,6 +90,11 @@ jobs:
         if: steps.guard.outputs.run == 'true'
         run: uv sync --python 3.12 --group fuzz --group dev --extra all
 
+      # The checkout's Rust decoders in place of PyPI's, for every target.
+      - name: Build archivey-speedups with coverage counters
+        if: steps.guard.outputs.run == 'true'
+        run: scripts/ci/build_speedups_for_fuzzing.sh
+
       - name: Run Atheris harness
         if: steps.guard.outputs.run == 'true'
         env:
@@ -119,6 +124,7 @@ jobs:
           export ARCHIVEY_FUZZ_BUDGET_RAR=$((15 * scale))
           export ARCHIVEY_FUZZ_BUDGET_OPEN_DETECTED=$((20 * scale))
           export ARCHIVEY_FUZZ_BUDGET_FILTERS=$((15 * scale))
+          export ARCHIVEY_FUZZ_BUDGET_SPEEDUPS=$((60 * scale))
           export ARCHIVEY_FUZZ_BUDGET_UNIX_COMPRESS=$((15 * scale))
           export ARCHIVEY_FUZZ_BUDGET_XZ=$((12 * scale))
           export ARCHIVEY_FUZZ_BUDGET_LZIP=$((10 * scale))
