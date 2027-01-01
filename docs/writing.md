@@ -131,12 +131,13 @@ The format comes from the file name, or from the second argument, which a stream
 
 `level` is `"fast"`, `"default"`, `"max"` or the method's own number.
 
-A 7z is about as small as a `.tar.xz`, because it too compresses files together, and its members
-can be listed without reading the whole file. It does so in blocks: to read one file, a tool first
-decompresses what comes before it in its block. A block holds up to 32 MiB at the
-default level, and `block_size` changes that: smaller blocks make reading one file faster, and the
-archive larger. A file with its own `compression` or `level` starts a new block, and a stored file
-is always on its own. Use `"stored"` for files that don't compress, such as photos or videos:
+A 7z is about as small as a `.tar.xz`, because it too compresses files together, and its members can
+be listed without reading the whole file. It does so in blocks: to read one file, a tool first
+decompresses what comes before it in its block. A block holds up to 32 MiB at the default level, and
+`block_size` changes that: smaller blocks make reading one file faster, and the archive larger. A
+file with another `compression` or `level` than the one before it starts a new block. So does one
+from `add_stream` without `size`, because it may not fit in the current block. A stored file is
+always on its own. Use `"stored"` for files that don't compress, such as photos or videos:
 
 ```python
 with create_archive("album.7z", block_size=4 * 2**20) as archive:
@@ -186,7 +187,8 @@ for diagnostic in archive.diagnostics.retained:
 | `MEMBER_NAME_UNSAFE` | A converted member kept an absolute name, or one with a `..` part. Here a `\` counts as a separator, as it does on Windows |
 | `MEMBER_NAME_DUPLICATE` | A converted member has a name that is already in the archive |
 
-A 7z holds no owners. That's reported once, for the first member that has one. It can't hold a name
+A 7z holds no owners. That's reported once, for the first member that has one. Where a member has
+both a creation time and a `ctime`, only the first is stored, without a report. It can't hold a name
 with a `\` in it either, because tools would read that as a folder, so such a member is an error.
 
 A ZIP loses two more details, which aren't reported because nearly every file has them: the names of

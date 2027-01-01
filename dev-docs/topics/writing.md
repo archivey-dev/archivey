@@ -25,7 +25,7 @@ contract. Everything else on this page describes how it works today and may chan
 | `reproducible=True` also gives every member one time, no owner and plain permissions | The same files on two machines differ in these |
 | Names that the caller gives follow one rule in every format: no absolute name, no `..` part, no NUL, and none twice. Only `/` separates; a backslash is stored as a character, and a 7z, where it separates too, refuses it. This holds for a name that a filter of `add_path()` chooses | An archive nobody can unpack safely should not be made by accident |
 | `add_members()` keeps the names of the source, unsafe and repeated ones too, and reports them: `MEMBER_NAME_UNSAFE`, `MEMBER_NAME_DUPLICATE`. One with a NUL is refused | Converting must not lose or rename files, and whoever unpacks the result should have been warned. Readers end a name at its NUL, so that one would come out as another name. For the report a backslash separates too, because an unpacking tool on Windows takes `..\x` for a path |
-| What the format can't hold is reported: `MEMBER_METADATA_DROPPED` for a field, `MEMBER_NOT_WRITTEN` for a member. §3 names three exceptions in a ZIP, and §3a how a 7z reports owners | A caller who needs everything sets these codes to raise |
+| What the format can't hold is reported: `MEMBER_METADATA_DROPPED` for a field, `MEMBER_NOT_WRITTEN` for a member. §3 names three exceptions in a ZIP, and §3a how a 7z reports owners and `ctime` | A caller who needs everything sets these codes to raise |
 | `add_members()` is held to `ExtractionLimits`, as `extract_all()` is, copies of hard links included. `add_path()` has no limit | An archive from outside can expand without end; the caller's own files don't |
 | A 7z is refused, before anything is written, on a stream that cannot seek or that appends every write to the end of its file. Where that shows only by trying, the same error comes once the first bytes are out: a `GzipFile` says that it can seek, and Windows does not tell that a file was opened for appending | The start header is filled in last. Holding the archive in memory or in a temporary file is not done without being asked (ADR [0010](../decisions/0010-no-silent-buffer-nonseekable.md)) |
 | `add_path()` follows no symlink, and refuses a file that was swapped between listing and opening | It opens files the way [the folder reader](../formats/directory.md) does |
@@ -165,6 +165,7 @@ has no data and is in no block. A new block starts for
   highest. On 64 MiB of Python packages, 32 MiB blocks came out 0.4% larger than one of
   64 MiB, 16 MiB blocks 1.3% and 4 MiB blocks 5.4%.
 - a file with another method or level than the one before it.
+- a file whose size is not known, which may not fit in the current one.
 - a stored file, always, so that it is read in place.
 
 A file larger than a block starts the dictionary anew every `block_size` bytes, and the
@@ -181,7 +182,9 @@ would only cost the reader memory.
   and `ctime` when there is not, as 7-Zip on Linux has it. archivey's reader takes the
   field for `ctime` whenever there is a mode ([Attribute
   rules](../formats/7z.md#attribute-rules)), so a creation time next to a mode is listed
-  as `ctime`. A ZIP has the same case.
+  as `ctime`. A ZIP has the same case. A `ctime` that gives way to a creation time is
+  not reported, as a ZIP's is not: a source that has both has them on every file. Any
+  other `ctime` that is lost is reported.
 - Owners have no place. Nearly every member of a TAR or a folder has one, so a report
   for each would hide the other losses, and no report would hide that a backup has none.
   So the first member with an owner is reported, and the others are not. A policy that

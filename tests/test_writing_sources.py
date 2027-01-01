@@ -864,7 +864,11 @@ def test_selection_and_duplicates(tmp_path: Path) -> None:
         data, archive = _convert(path, fmt, members=lambda m: m.name != "c")
         with archivey.open_archive(io.BytesIO(data)) as reader:
             assert [m.name for m in reader.members()] == ["a", "../up", "a"]
-        unsafe, twice = archive.diagnostics.retained
+        reports = list(archive.diagnostics.retained)
+        if fmt == "7z":  # It has no place for the source's owners, which are 0.
+            lost = reports.pop(0)
+            assert lost.code is DiagnosticCode.MEMBER_METADATA_DROPPED
+        unsafe, twice = reports
         assert unsafe.code is DiagnosticCode.MEMBER_NAME_UNSAFE
         assert unsafe.context.member_name == "../up"
         assert "'..'" in unsafe.context.reason
@@ -956,7 +960,8 @@ def test_a_hard_link_to_nothing_is_one_members_problem(
         source, fmt, filter=lambda m: None if m.name == "link" else m
     )
     assert list(_read(data)) == ["file"]
-    assert not archive.diagnostics.retained
+    lost = [DiagnosticCode.MEMBER_METADATA_DROPPED] if fmt == "7z" else []  # Owner 0.
+    assert [d.code for d in archive.diagnostics.retained] == lost
 
 
 def test_converting_a_folder_into_itself(tree: Path) -> None:

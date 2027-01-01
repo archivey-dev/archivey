@@ -181,10 +181,11 @@ class SevenZipWriteBackend(WriteBackend):
         method: CompressionAlgorithm,
         level: object,
         block_size: int | None,
-        naive_as_utc: bool = False,
+        reproducible: bool = False,
     ) -> None:
         """``patch`` replaces the first bytes of the output."""
-        super().__init__(out, naive_as_utc=naive_as_utc)
+        super().__init__(out, naive_as_utc=reproducible)
+        self._reproducible = reproducible
         self._patch = patch
         self._method = self.member_method = method
         self._level = level
@@ -229,6 +230,14 @@ class SevenZipWriteBackend(WriteBackend):
         if not self._owner_reported and self._has_owner(member):
             fields = [f for f in _OWNER if getattr(member, f) is not None]
         fields += times_before_1601(self, member)
+        # Not reported beside a creation time: a source that has both has them on every
+        # file, and no tool can set a ctime.
+        if (
+            member.ctime is not None
+            and member.created is None
+            and self._filetime(self._created(member)) is None
+        ):
+            fields.append("ctime")
         if member_comment(member):
             fields.append("comment")
         kept = 0xFFFF if self._has_mode(member) else _NO_MODE
@@ -238,10 +247,19 @@ class SevenZipWriteBackend(WriteBackend):
             fields.append("extra")
         return tuple(fields)
 
-    @staticmethod
-    def _has_owner(member: ArchiveMember) -> bool:
-        # Owner 0 with no name is what reproducible=True makes of every owner.
-        return any(getattr(member, f) for f in _OWNER)
+    def _has_owner(self, member: ArchiveMember) -> bool:
+        # reproducible=True gives every member owner 0, which is no loss.
+        return not self._reproducible and any(
+            getattr(member, f) is not None for f in _OWNER
+        )
+
+    def _created(self, member: ArchiveMember) -> datetime | None:
+        """The time that goes in the "Created" field. Beside a mode 7-Zip has Unix's
+        ctime there. But a real creation time is what the field is for, and what 7-Zip
+        calls it."""
+        if member.created is None and self._has_mode(member):
+            return member.ctime
+        return member.created
 
     @staticmethod
     def _has_mode(member: ArchiveMember) -> bool:
@@ -267,18 +285,13 @@ class SevenZipWriteBackend(WriteBackend):
             level = self._level if method == self._method else "default"
         # Nothing is written before the first data, so a refusal costs only the member.
         self._wanted = method, resolve_level(method, level, call="7z")
-        # A mode goes with Unix's ctime in the "Created" field, as 7-Zip has it. But a
-        # real creation time is what the field is for, and what 7-Zip calls it.
-        created = member.created
-        if created is None and self._has_mode(member):
-            created = member.ctime
         self._target = encode_name(member.link_target or "", what="link target")
         self._entry = _Entry(
             name=member.name.rstrip("/").encode("utf-16-le"),
             is_dir=member.type is MemberType.DIRECTORY,
             attributes=self._attributes(member),
             times=(
-                self._filetime(created),
+                self._filetime(self._created(member)),
                 self._filetime(member.accessed),
                 self._filetime(member.modified),
             ),
@@ -332,7 +345,9 @@ class SevenZipWriteBackend(WriteBackend):
             block is None
             or method == _STORED
             or (block.method, block.level) != (method, level)
-            or block.size + max(self._announced or 0, 1) > most
+            # A size that is not known may not fit.
+            or self._announced is None
+            or block.size + self._announced > most
         ):
             self._end_block()
             coder = METHODS[method]

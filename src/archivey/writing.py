@@ -307,7 +307,7 @@ def create_archive(
                 method=method,
                 level=level,
                 block_size=block_size,
-                naive_as_utc=reproducible,
+                reproducible=reproducible,
             )
         elif fmt.container == ContainerFormat.ZIP:
             backend = ZipWriteBackend(
@@ -476,7 +476,8 @@ class ArchiveWriter:
         stores no time, rather than the current one; a TAR, which can't leave it out,
         says 1970-01-01. ``mode`` holds the permission bits, 0644 when left out.
         ``compression`` and ``level`` replace the archive's own for this member, which
-        a ZIP and a 7z can do. In a 7z such a member starts a new block.
+        a ZIP and a 7z can do. In a 7z a member with another compression or level than
+        the one before it starts a new block.
         """
         call = "add_bytes()"
         size, chunks = bytes_chunks(data, call=call)

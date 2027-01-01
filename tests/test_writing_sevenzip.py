@@ -137,7 +137,13 @@ def test_7_zip_extracts_it(tmp_path: Path) -> None:
         archive.add_bytes("d/é", b"x" * 1000, modified=WHEN, mode=0o640)
         archive.add_bytes("empty", b"")
         archive.add_member(ArchiveMember(type=MemberType.DIRECTORY, name="e"))
-    run_7z(["x", f"-o{tmp_path / 'x'}", str(path)], check=True, program=SEVEN_ZIPS[0])
+    before = os.umask(0o022)  # What 7-Zip takes from a mode.
+    try:
+        run_7z(
+            ["x", f"-o{tmp_path / 'x'}", str(path)], check=True, program=SEVEN_ZIPS[0]
+        )
+    finally:
+        os.umask(before)
     file = tmp_path / "x/d/é"
     assert file.read_bytes() == b"x" * 1000
     assert file.stat().st_mtime == pytest.approx(WHEN.timestamp(), abs=1e-3)
@@ -256,6 +262,23 @@ def test_numbers(value: int) -> None:
     assert _Cursor(sevenzip._number(value)).uint64() == value
 
 
+def test_a_size_not_given_starts_a_block() -> None:
+    """The next file's size can be unknown, and then it may not fit."""
+
+    def fill(archive: ArchiveWriter) -> None:
+        archive.add_bytes("a", bytes(3000))
+        archive.add_stream("unknown", io.BytesIO(bytes(2000)))
+        archive.add_stream("known", io.BytesIO(bytes(2000)), size=2000)
+        archive.add_stream("nothing", io.BytesIO())
+        archive.add_bytes("b", b"x")
+        archive.add_bytes("c", b"x", compression="lzma2", level="default")
+
+    assert _blocks(_build(fill, block_size=4096)) == [
+        ["a"],
+        ["unknown", "known", "b", "c"],
+    ]
+
+
 def test_member_options() -> None:
     def fill(archive: ArchiveWriter) -> None:
         archive.add_bytes("a", b"x")
@@ -329,10 +352,26 @@ def test_metadata() -> None:
     read, lost = one(whole.replace(modified=old, comment="note", uid=0, gid=5))
     assert lost == ("uid", "gid", "modified", "comment")
     assert read.modified is None
+    # The "Created" field takes ctime where nothing else is in it.
+    _, lost = one(whole.replace(ctime=old))
+    assert lost == ("ctime",)
+    _, lost = one(whole.replace(created=WHEN, ctime=old))
+    assert lost == ()  # Documented: a source that has both has them on every file.
+    read, lost = one(windows.replace(created=None, ctime=WHEN))
+    assert read.created is None and lost == ("ctime",)
+    _, lost = one(whole.replace(uid=0, gid=0))  # Root.
+    assert lost == ("uid", "gid")
     _, lost = one(
         whole.replace(extra={TarExtra.PAX_HEADERS: {"SCHILY.xattr.user.a": "b"}})
     )
     assert lost == ("extra",)
+
+
+def test_reproducible_output_loses_no_owner() -> None:
+    archive = create_archive(io.BytesIO(), "7z", reproducible=True)
+    archive.add_member(ArchiveMember(type=MemberType.FILE, name="a", uid=7), b"x")
+    archive.close()
+    assert not archive.diagnostics.counts
 
 
 def test_a_lost_owner_is_reported_once() -> None:
@@ -541,7 +580,8 @@ def test_a_member_that_fails_ends_the_archive() -> None:
 
 @pytest.mark.skipif(sys.platform != "linux", reason="RLIMIT_AS is enforced on Linux")
 def test_one_compressor_at_a_time() -> None:
-    """Each at level 9 takes 674 MB, so two don't fit under this limit."""
+    """Each at level 9 takes 674 MB, and 370 MB at level 8, so no two of them fit under
+    this limit."""
     code = """
 import io, resource
 from archivey.writing import create_archive
@@ -549,10 +589,11 @@ with open("/proc/self/statm") as f:
     now = int(f.read().split()[0]) * resource.getpagesize()
 limit = now + (900 << 20)
 resource.setrlimit(resource.RLIMIT_AS, (limit, limit))
-with create_archive(io.BytesIO(), "7z", level=9, block_size=1 << 20) as archive:
-    for name in "abc":
-        archive.add_bytes(name, bytes(1 << 20))
-    archive.add_bytes("large", bytes(3 << 20))
+# The block has to be this large for the dictionary to be.
+with create_archive(io.BytesIO(), "7z", level=9, block_size=64 << 20) as archive:
+    archive.add_bytes("a", b"x")
+    archive.add_bytes("b", b"x", level=8)
+    archive.add_bytes("large", bytes((64 << 20) + 1))
 """
     done = subprocess.run(
         [sys.executable, "-c", code], capture_output=True, text=True, check=False
