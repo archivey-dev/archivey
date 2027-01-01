@@ -6,21 +6,24 @@ A codec whose decoder hands out only checked bytes (bzip2 one block at a time, b
 says so with ``checks_every_byte``; ``DecompressorStream`` then adds each call's output
 to its :class:`CheckedSpans`. A decoder that hands out bytes before their check runs
 reports the ranges whose check has passed since instead (``DecodeOut.checked``: xz
-blocks), and the stream adds those. A compressed TAR reader watches the spans
-(:meth:`CheckedSpans.watch`), asks for those added since it last asked
-(:meth:`CheckedSpans.take_new`), and raises each listed member whose data lies inside
-the spans (``TarReader._refresh_member_levels``).
+blocks, gzip members, zstd and LZ4 frames that carry a check), and the stream adds
+those. A compressed TAR reader watches the spans (:meth:`CheckedSpans.watch`), asks for
+those added since it last asked (:meth:`CheckedSpans.take_new`), and raises each listed
+member whose data lies inside the spans (``TarReader._refresh_member_levels``).
 
-What a block check proves: every byte of the member came out of a block whose stored
-CRC matched it. It does not prove the blocks are in the order the writer put them, or
-that none is missing; the stream's whole-stream check (bzip2's combined CRC, xz's
-index) proves that, at the end. The ``CHECKSUM`` level says "every byte passed a
-checksum stored with the data", which a block CRC is. So a stream with one whole block
-cut out between two intact markers can raise a member that straddles the gap, with the
-next block's bytes in place of its own, before the whole-stream check fails. Such
-damage removes exactly a block, which random damage rarely does, and it keeps the
-whole-stream check from passing: ``verify_all()`` then returns every member the block
-checks raised as a failure (``BaseArchiveReader._unproven_checksum_ids``).
+What a block check proves: every byte of the member came out of a block whose stored CRC
+matched it. It does not prove the blocks are in the order the writer put them, or that
+none is missing. In one bzip2 or xz stream, the check over the whole stream (bzip2's
+combined CRC, xz's index) proves that, at its end. Nothing proves it for the sequence of
+gzip members, of zstd or LZ4 frames, of bzip3 blocks, or of joined bzip2 or xz streams:
+with a whole one missing, every check passes when what is left is a valid TAR. The
+``CHECKSUM`` level says "every byte passed a checksum stored with the data", which a
+block CRC is. So a bzip2 or xz stream with one whole block cut out between two intact
+markers can raise a member that straddles the gap, with the next block's bytes in place
+of its own, before the whole-stream check fails. Such damage removes exactly a block,
+which random damage rarely does, and it keeps the whole-stream check from passing:
+``verify_all()`` then returns every member the block checks raised as a failure
+(``BaseArchiveReader._unproven_checksum_ids``).
 """
 
 from __future__ import annotations

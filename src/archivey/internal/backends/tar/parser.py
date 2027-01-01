@@ -4,7 +4,8 @@ Reads TAR headers one at a time from a byte stream and returns small data object
 ``tar/reader.py`` maps them to members. Its tests compare it with ``tarfile`` and GNU
 tar.
 
-One member goes through these steps, all driven by :meth:`TarWalker.next_entry`:
+One member goes through these steps, all driven by :meth:`TarWalker.next_entry`
+(a member described by one plain header skips them: :meth:`TarWalker.plain_run`):
 
 1. :func:`parse_header_block` decodes each 512-byte block into a
    :class:`HeaderBlock`, a :class:`ZeroBlock` or a :class:`RejectedBlock`. Either of
@@ -48,6 +49,7 @@ from __future__ import annotations
 
 import bisect
 import errno
+import os
 import re
 import struct
 import zlib
@@ -56,7 +58,7 @@ from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from enum import Enum
 from functools import lru_cache
-from typing import BinaryIO, Literal, Protocol, Self, cast
+from typing import TYPE_CHECKING, BinaryIO, Literal, Protocol, Self, cast
 
 from archivey.exceptions import (
     ArchiveyError,
@@ -84,6 +86,10 @@ from archivey.internal.streams.streamtools import read_within_reach
 from archivey.internal.streams.streamtools.base import ReadOnlyIOStream
 from archivey.internal.streams.streamtools.kept import KeptBytes
 from archivey.terminal import quoted
+
+if TYPE_CHECKING:
+    from archivey.internal.streams.streamtools.slice import FileRegion
+    from archivey.types import ArchiveMember
 
 BLOCKSIZE = 512
 
@@ -276,7 +282,7 @@ class RejectedBlock:
     reason: str
 
 
-class _BadNumber(ValueError):
+class BadNumber(ValueError):
     pass
 
 
@@ -314,7 +320,7 @@ def parse_number(field: bytes) -> int:
     with the same function, and the checksum itself is what guards the header.
 
     The base-256 form is ``tarfile``'s: a field starting with any other byte that has
-    the high bit set, ``0x81`` for one, is :class:`_BadNumber` here. GNU tar 1.35 flags
+    the high bit set, ``0x81`` for one, is :class:`BadNumber` here. GNU tar 1.35 flags
     base-256 by ``0x80`` and ``0xFF`` alone too, so any other high-bit byte is not a
     number to it either: it reports "where numeric ... value expected" and skips the
     header for a ``size``, or lists -1 for an id or a time (measured 2026-10-30).
@@ -333,7 +339,7 @@ def parse_number(field: bytes) -> int:
     # matched as the terminator of an empty number: "\0junk" is not a number.
     match = _OCTAL_FIELD.match(field, 1 if first == 0 else 0)
     if match is None:
-        raise _BadNumber(field)
+        raise BadNumber(field)
     digits = match.group(1)
     return int(digits, 8) if digits else 0
 
@@ -393,12 +399,12 @@ _NO_DIGIT = b"\x00" + _BLANKS
 # The five numeric fields in _FIELDS order, as raw bytes, in one C call. A test checks
 # that it cuts the same bytes as _FIELDS. The device numbers are not among them: they
 # are read only for a device (``_DEVICE_NUMBER_TYPES``).
-_split_numbers = struct.Struct("100x8s8s8s12s12s364x").unpack
+split_numbers = struct.Struct("100x8s8s8s12s12s364x").unpack
 # Most numeric fields repeat across an archive (mode, ids, the device numbers, often
 # the times), so a cache hit replaces the strip/translate/int. Bounded, so a hostile
 # archive of distinct values costs a cache miss per field and no more memory. Measured
 # per header against a plain dict lookup: the same within noise.
-_cached_number = lru_cache(maxsize=4096)(parse_number)
+cached_number = lru_cache(maxsize=4096)(parse_number)
 
 
 def _field_named(block: bytes) -> str:
@@ -407,7 +413,7 @@ def _field_named(block: bytes) -> str:
     for field, start, end in _FIELDS:
         try:
             parse_number(block[start:end])
-        except _BadNumber:
+        except BadNumber:
             return field
     raise AssertionError("no field failed")  # pragma: no cover
 
@@ -450,14 +456,14 @@ def parse_header_block(
         return ZeroBlock(offset)
     try:
         stored_sum = parse_number(block[148:156])
-    except _BadNumber:
+    except BadNumber:
         return RejectedBlock(offset, CHECKSUM_NOT_A_NUMBER)
     checksum = _checksum_matches(block, stored_sum)
     if checksum is None:
         return RejectedBlock(offset, BAD_CHECKSUM)
     try:
-        mode, uid, gid, size, mtime = map(_cached_number, _split_numbers(block))
-    except _BadNumber:
+        mode, uid, gid, size, mtime = map(cached_number, split_numbers(block))
+    except BadNumber:
         return RejectedBlock(offset, f"the {_field_named(block)} field is not a number")
     if not mtime and records_no_time(block):
         mtime = None
@@ -552,8 +558,8 @@ def _device_numbers(block: bytes) -> tuple[int | None, int | None, str | None]:
     numbers: list[int] = []
     for field, start in (("devmajor", 329), ("devminor", 337)):
         try:
-            numbers.append(_cached_number(block[start : start + 8]))
-        except _BadNumber:
+            numbers.append(cached_number(block[start : start + 8]))
+        except BadNumber:
             fault = (
                 f"the {field} field {shown_value(block[start : start + 8])} "
                 "is not a number"
@@ -571,7 +577,7 @@ def _old_gnu_sparse_fields(
     try:
         sparse_slots = _sparse_slots(block, 386, 4)
         sparse_realsize = parse_number(block[483:495])
-    except _BadNumber:
+    except BadNumber:
         return "an old GNU sparse field is not a number or past any file's size"
     if not 0 <= sparse_realsize <= MAX_OFFSET:
         # GNU tar 1.35: "Archive value -1 is out of off_t range". Listed, it would
@@ -619,7 +625,7 @@ def _sparse_slots(block: bytes, start: int, count: int) -> tuple[tuple[int, int]
         # A base-256 field reaches 2**95 either side of zero. A negative entry that
         # fits is kept, for validate_sparse_map to name with its offset.
         if not all(-MAX_OFFSET - 1 <= n <= MAX_OFFSET for n in (offset, length)):
-            raise _BadNumber(block[pos : pos + 24])
+            raise BadNumber(block[pos : pos + 24])
         slots.append((offset, length))
     return tuple(slots)
 
@@ -1198,6 +1204,9 @@ class TarEntry:
 
     header: HeaderBlock
     header_offset: int  # where the first header of the member's chain starts
+    # Where the first header that describes this member alone starts: header_offset
+    # without the global headers in front.
+    own_offset: int
     data_offset: int
     stored_size: int
     size: int
@@ -1252,6 +1261,9 @@ class TarEntry:
             self.size,
             self.sparse,
             self.damaged_header,
+            None
+            if self.own_offset == self.data_offset - BLOCKSIZE
+            else self.own_offset,
         )
 
     @property
@@ -1273,6 +1285,15 @@ class TarSpan:
     size: int
     sparse: SparseMap | None
     damaged_header: int | None = None
+    #: Where the member's first own header starts, when that is not the block in front
+    #: of its data (a long name, its own PAX header, an old GNU sparse map); ``None``
+    #: when it is. A global PAX header is no member's.
+    first_header: int | None = None
+
+    @property
+    def header_offset(self) -> int:
+        first = self.first_header
+        return self.data_offset - BLOCKSIZE if first is None else first
 
 
 def _field_tails(block: bytes, entry: TarEntry) -> list[tuple[Ambiguity, bytes]]:
@@ -1518,6 +1539,7 @@ class _Chain:
         "long_name",
         "note",
         "own",
+        "own_start",
         "pending",
         "sparse_numbytes",
         "sparse_offsets",
@@ -1540,6 +1562,8 @@ class _Chain:
         # is one: the chain must then end in a member header. A global header
         # describes no member, so it starts no chain.
         self.extended_at: int | None = None
+        # Where the first such header starts.
+        self.own_start: int | None = None
         # The header shapes found so far (TarEntry.ambiguities), in order, repeats
         # included.
         self.ambiguities: list[tuple[Ambiguity, bytes]] = []
@@ -2427,6 +2451,73 @@ class TarWalker:
             self._failed = exc
             raise
 
+    def plain_run(
+        self,
+        build: Callable[[bytes, int], ArchiveMember | None],
+        count: int,
+        region: FileRegion | None = None,
+    ) -> list[ArchiveMember]:
+        """The next members, at most ``count``, for as long as ``build`` makes one from
+        a member header alone (``tar/plain.py``). Fewer, or none, when the header after
+        them is another matter: a caller then asks :meth:`next_entry` for it, which
+        also raises an error a read met here.
+
+        For a walk with salvage off, right where :meth:`next_entry` would go on.
+        ``count`` past 1 is for a walk that seeks, whose caller reads no member's data
+        between them. With ``region``, the part of a file the stream reads, headers
+        are read there by position (``os.pread``) and the stream is not moved.
+        """
+        run: list[ArchiveMember] = []
+        if self._failed is not None or self.end is not None or self._global:
+            return run
+        offset = self._pos
+        size = 0
+        limit = 0
+        if region is not None:
+            # A file may have grown since the open: end where the stream's reads do.
+            limit = region.length
+            if self._end is not None:
+                limit = min(limit, self._end)
+        try:
+            while len(run) < count:
+                if region is not None:
+                    if offset + BLOCKSIZE > limit:
+                        break
+                    block = os.pread(region.fd, BLOCKSIZE, region.start + offset)
+                    member = build(block, offset)
+                else:
+                    block = self._read_block(offset)
+                    member = build(block, offset)
+                    if member is None and (not run or not self._seekable):
+                        # For next_entry, which follows at once: a seekable stream may
+                        # be moved before it does once a run is handed out.
+                        self._held_block = (offset, block)
+                if member is None:
+                    break
+                run.append(member)
+                assert member.size is not None
+                size = member.size
+                offset += BLOCKSIZE + _round_up(size)
+        except ArchiveyError as exc:
+            self._failed = exc
+        except OSError:
+            if region is None:
+                raise
+            # next_entry reads the header again, through the stream, and fails as it
+            # would without the region.
+        if region is not None:
+            # Asked after the reads: a file still open now was open during them, so
+            # they did not come from another file under the same number.
+            for check in region.checks:
+                check()
+        if run:
+            self._pos = offset
+            # What _read_chain and _place_next_header leave after such a member.
+            self._unchecked_data_end = offset if size else None
+            self._zero_span = None
+            self._damage_run = 0
+        return run
+
     def _next_entry(self, budget: Budget) -> TarEntry | TarEnd:
         """Read one member's chain of headers (:meth:`_read_chain`).
 
@@ -2897,6 +2988,8 @@ class TarWalker:
         typeflag = parsed.typeflag
         if typeflag != PAX_GLOBAL_TYPE:
             chain.extended_at = offset
+            if chain.own_start is None:
+                chain.own_start = offset
         elif chain.extended_at is not None:
             chain.ambiguities.append((Ambiguity.GLOBAL_IN_CHAIN, b"g"))
         # The size frames the header's own data, so a reader that takes a tail in it
@@ -3265,6 +3358,7 @@ class TarWalker:
         return TarEntry(
             header=header,
             header_offset=chain.start,
+            own_offset=offset if chain.own_start is None else chain.own_start,
             data_offset=data_offset,
             stored_size=stored_size,
             size=size,
@@ -3428,7 +3522,7 @@ class TarWalker:
                 )
             try:
                 slots = _sparse_slots(block, 0, 21)
-            except _BadNumber:
+            except BadNumber:
                 # tarfile rejects the whole header here, and so does the walk.
                 raise _RejectedHeader(
                     f"the sparse map of {name} has an extension block with a bad number"
@@ -3933,7 +4027,7 @@ def passes_header_search(block: bytes) -> bool:
     if magic[:6] == POSIX_MAGIC or magic == GNU_MAGIC:
         try:
             stored = parse_number(block[148:156])
-        except _BadNumber:
+        except BadNumber:
             return False
     else:
         plausible = _plausible_v7(block)
@@ -4108,7 +4202,7 @@ def _block_after_data(block: bytes) -> int | None:
     its check."""
     try:
         size = parse_number(block[124:136])
-    except _BadNumber:
+    except BadNumber:
         return None
     return None if size < 0 else BLOCKSIZE + size + -size % BLOCKSIZE
 
