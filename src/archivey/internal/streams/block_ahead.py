@@ -34,8 +34,12 @@ if TYPE_CHECKING:
 # small file starts no thread, and neither does a seek for a few bytes.
 START_AFTER = 1 << 20
 
-# A running job calls this with the output it is about to hold. ``False``: stop.
+# A running job calls this before each step of its decoder, with all the output it may
+# hold after that. ``False``: stop.
 Reserve = Callable[[int], bool]
+# The least ``max_decoder_memory`` that leaves room for blocks beside the ordinary
+# decoder. Under it a stream is decoded without threads.
+MIN_MEMORY = 64 << 20
 # Decodes one block; ``None`` when it does not decode to exactly one good block.
 BlockDecode = Callable[[Reserve], "bytes | bytearray | None"]
 
@@ -45,9 +49,9 @@ class _Job:
     # Holds the input. ``None`` once a thread started it, which then holds the input
     # until the job is done, or once it was dropped.
     decode: BlockDecode | None
+    start: int
     end: int
-    packed: int
-    held: int = 0  # Its output so far.
+    held: int = 0  # Its output, with the room it asked for.
     started: bool = False
     done: bool = False
     dropped: bool = False
@@ -61,21 +65,17 @@ class BlockJobs:
     for a job and ends when none waits, so nothing has to stop it: a stream that is
     dropped leaves no thread behind.
 
-    ``max_bytes`` bounds what is held for them: their output, their own copy of their
-    input, and the input that others hold (``ahead``, ``found``, ``coming``).
-    :meth:`add` leaves out a block when that is over the bound already. The size of a
-    block's output is not known before it is decoded, so each is taken to be as large as
-    the largest of the last ones, and a job that would pass the bound all the same gives
-    up, unless it is the first. The reader needs that one next, so it may go on up to
-    ``max_block``: what the ordinary decoder holds of one block before it refuses it.
-    """
+    ``max_bytes`` bounds what is held for them, in two parts that never borrow from each
+    other. ``max_input`` is for the input, which :class:`InputAhead` holds and alone
+    counts: a job only points into it. The rest is for the output, which is counted here
+    alone. A job asks for room before each step of its decoder.
 
-    # Input held for the jobs outside them: read and not fed yet, and in the finder. The
-    # holders set these.
-    ahead = 0
-    found = 0
-    # Input about to be read ahead, counted before it is (:meth:`expect_input`).
-    coming = 0
+    The size of a block's output is not known before it is decoded, so each is taken to
+    be as large as the largest of the last ones, and a job that would pass the bound all
+    the same gives up, unless it is the first. The reader needs that one next, so it may
+    go on up to ``max_block``: what the ordinary decoder holds of one block before it
+    refuses it.
+    """
 
     def __init__(
         self,
@@ -84,7 +84,10 @@ class BlockJobs:
         max_block: int | None = None,
     ) -> None:
         self._threads = threads
-        self._max_bytes = max_bytes
+        self.max_input = max_bytes // 4
+        # The ordinary decoder can hold the first block's input once more until it has
+        # all of it. Half of the largest input is kept free for that.
+        self._max_output = max_bytes - self.max_input * 3 // 2
         self._max_block = max_block
         self._changed = threading.Condition()
         self._jobs: OrderedDict[Hashable, _Job] = OrderedDict()
@@ -100,43 +103,24 @@ class BlockJobs:
         """Whether no further block should be read now."""
         with self._changed:
             expected = max(self._recent, default=0)
-            held = self._input_held() + sum(
+            held = expected + sum(
                 job.held if job.done else max(job.held, expected)
                 for job in self._jobs.values()
             )
-            return len(self._jobs) >= self._window or held + expected > self._max_bytes
-
-    def _input_held(self) -> int:
-        copies = sum(job.packed for job in self._jobs.values() if not job.done)
-        return self.ahead + self.found + self.coming + copies
-
-    def expect_input(self, size: int) -> bool:
-        """Whether ``size`` more bytes may be read ahead, which the finder copies too.
-        Both are then counted, until ``coming`` is set back, so that no thread takes the
-        room meanwhile."""
-        with self._changed:
-            self.coming = 0
-            if self._input_held() + self._held + 2 * size > self._max_bytes:
-                return False
-            self.coming = 2 * size
-            return True
+            return len(self._jobs) >= self._window or held > self._max_output
 
     @property
-    def input_fits(self) -> bool:
-        """Whether the input held, without what is coming, is within the bound."""
-        with self._changed:
-            return self._input_held() - self.coming <= self._max_bytes
+    def needs_from(self) -> int | None:
+        """Where the input starts that the jobs and the decoder of the first of them may
+        still need; ``None`` without jobs."""
+        job = next(iter(self._jobs.values()), None)
+        return None if job is None else job.start
 
-    def add(self, key: Hashable, end: int, packed: int, decode: BlockDecode) -> None:
-        """Decode the block ``key``, whose input ends at ``end`` (in the codec's own
-        unit) and is ``packed`` bytes. The finder gives up its own copy of the input
-        after this call."""
-        job = _Job(decode, end, packed)
+    def add(self, key: Hashable, start: int, end: int, decode: BlockDecode) -> None:
+        """Decode the block ``key``, whose input starts at the source offset ``start``
+        and ends at ``end`` (in the codec's own unit)."""
+        job = _Job(decode, start, end)
         with self._changed:
-            # What was coming is in the other counts once its blocks get here.
-            held = self._input_held() - self.coming + self._held
-            if held + packed > self._max_bytes:
-                return
             self._jobs[key] = job
             self._waiting.append(job)
             if self._running >= self._threads:
@@ -176,11 +160,14 @@ class BlockJobs:
         return out
 
     def clear(self) -> None:
+        """Drop every block, for a decoder that starts again elsewhere."""
+        self.drop_all()
+        self._window = 2
+
+    def drop_all(self) -> None:
         """Drop every block. A thread in one ends at its next step."""
         for key in list(self._jobs):
             self._drop(key)
-        self._window = 2
-        self.found = self.coming = 0
 
     def _drop(self, key: Hashable) -> None:
         with self._changed:
@@ -215,9 +202,9 @@ class BlockJobs:
                 with self._changed:
                     if not job.dropped:
                         job.out = out
-                        if out is None:
-                            self._held -= job.held
-                            job.held = 0
+                        held = 0 if out is None else len(out)
+                        self._held += held - job.held
+                        job.held = held
                     job.done = True
                     self._changed.notify_all()
             # Not held while this thread waits for the lock.
@@ -227,14 +214,14 @@ class BlockJobs:
         with self._changed:
             if job.dropped:
                 return False
-            first = next(iter(self._jobs.values()), None)
-            if job is not first:
-                if self._input_held() + self._held + size > self._max_bytes:
+            more = size - job.held
+            if job is not next(iter(self._jobs.values()), None):
+                if self._held + more > self._max_output:
                     return False
-            elif self._max_block is not None and job.held + size > self._max_block:
+            elif self._max_block is not None and size > self._max_block:
                 return False
-            job.held += size
-            self._held += size
+            job.held += more
+            self._held += more
             return True
 
 
@@ -242,38 +229,55 @@ def block_jobs(config: StreamConfig) -> BlockJobs | None:
     """The jobs for one stream opened with ``config``, or ``None`` when it is decoded
     without threads: they are not asked for, the decoders run in a child process, or the
     source cannot seek or has no known size. A pipe's bytes may not have come yet, and
-    the bytes read of a source of unknown size are the ratio guard's denominator.
+    the bytes read of a source of unknown size are the ratio guard's denominator. Nor
+    with a ``max_decoder_memory`` under ``MIN_MEMORY``.
 
-    The jobs together, their input and output, stay within ``max_decoder_memory``, and
-    so does the output of the block that the reader needs next.
+    The jobs together, their input and output, stay within half of
+    ``max_decoder_memory``, and the output of the block that the reader needs next
+    within all of it.
     """
+    cap = config.decoder_limits.max_decoder_memory
     if (
         config.decode_threads < 2
         or config.process_isolation is ProcessIsolation.NATIVE_DECODERS
         or config.probe_read_bound is not None
         or not config.source_seekable
         or config.compressed_input_size is None
+        or (cap is not None and cap < MIN_MEMORY)
     ):
         return None
-    cap = config.decoder_limits.max_decoder_memory
     return BlockJobs(
         config.decode_threads,
-        MAX_AHEAD_BYTES if cap is None else min(cap, MAX_AHEAD_BYTES),
+        MAX_AHEAD_BYTES if cap is None else min(cap // 2, MAX_AHEAD_BYTES),
         cap,
     )
 
 
 class BlockFinder(Protocol):
-    """Finds a codec's blocks in the bytes read ahead, and gives each to ``jobs``."""
+    """Finds a codec's blocks in the bytes read ahead, and gives each to ``jobs``.
+
+    It keeps none of the input but the last few bytes: a block's comes from ``input``
+    once its end is found."""
 
     jobs: BlockJobs
+    input: InputAhead  # set by the :class:`InputAhead` that holds the finder
 
     def restart(self, offset: int) -> None:
-        """The next byte fed is at ``offset`` in the source. Drops what is held."""
+        """The next byte fed is at ``offset`` in the source. Forgets what it found."""
         ...
 
     def feed(self, data: bytes) -> None:
-        """The source's next bytes. It gets every one, also while it is ``full``."""
+        """The source's next bytes, which ``input`` has by now."""
+        ...
+
+    @property
+    def needs_from(self) -> int | None:
+        """Where the block starts whose end is still to come, for ``input`` to keep;
+        ``None`` when it is in none that could be a job."""
+        ...
+
+    def give_up(self) -> None:
+        """The block at ``needs_from`` is larger than ``input`` may hold."""
         ...
 
     @property
@@ -284,72 +288,106 @@ class BlockFinder(Protocol):
 
 
 class InputAhead:
-    """What a :class:`DecompressorStream` has read of its source and not fed yet.
+    """The input that a :class:`DecompressorStream` read and that is still needed.
 
-    The stream feeds the same pieces in the same order as without it. This only holds
-    them, and shows each to ``finder`` first.
+    Every byte of it is held here once, in the pieces it was read in: what the stream
+    has not fed yet, the blocks the jobs decode, and the block the ``finder`` is in. All
+    of them point into the same pieces. :attr:`held` is that whole, and the stream reads
+    no further ahead once it is ``jobs.max_input``. It still reads what it feeds next,
+    so it is never stuck, and ``held`` is over the limit by one piece at most.
+
+    The stream feeds the same pieces in the same order as without this.
     """
 
     def __init__(self, finder: BlockFinder) -> None:
         self.finder = finder
+        finder.input = self
         self.active = False
         # The source raised on a read ahead: the feed that needs those bytes reads them
         # again, and raises if that fails too.
         self.stopped = False
         self.ended = False
         self._pieces: deque[bytes] = deque()
-        self.held = 0
+        # Source offsets: of the first piece held, of the next one to feed, and of the
+        # next byte to read. ``_next`` is where in ``_pieces`` the one to feed is.
+        self._start = self._fed = self.read_to = 0
+        self._next = 0
 
     def start(self, offset: int) -> None:
+        self._start = self._fed = self.read_to = offset
         self.finder.restart(offset)
         self.active = True
 
     def reset(self) -> None:
         self.active = self.stopped = self.ended = False
         self._pieces.clear()
-        self._hold(-self.held)
+        self._start = self._fed = self.read_to
+        self._next = 0
         self.finder.jobs.clear()
 
     @property
-    def wants_more(self) -> bool:
-        return not (self.stopped or self.ended or self.finder.full)
+    def held(self) -> int:
+        return self.read_to - self._start
 
-    def may_read(self, size: int) -> bool:
-        """Whether the next ``size`` bytes fit, to ask just before they are read. They
-        may not, where ``max_decoder_memory`` is small: then the stream reads what it
-        feeds, and a finder may give up the block it is in (:meth:`pass_by`)."""
-        return self.finder.jobs.expect_input(size)
+    @property
+    def waiting(self) -> bool:
+        """Whether there is something to feed, or the end of the source."""
+        return self._next < len(self._pieces) or self.ended
 
-    def stop(self) -> None:
-        """The read after :meth:`may_read` failed."""
-        self.stopped = True
-        self.finder.jobs.coming = 0
+    def wants(self, size: int) -> bool:
+        """Whether to read up to ``size`` bytes further ahead now."""
+        return not (self.stopped or self.ended or self.finder.full) and (
+            self.held + size <= self.finder.jobs.max_input
+        )
 
     def add(self, piece: bytes) -> None:
-        if piece:
-            self._pieces.append(piece)
-            self._hold(len(piece))
-            self.finder.jobs.coming = len(piece)  # the finder's copy
-            self.finder.feed(piece)
-        else:
+        """The source's next bytes, or ``b""`` at its end."""
+        self.stopped = False
+        if not piece:
             self.ended = True
-        self.finder.jobs.coming = 0
+            return
+        self._pieces.append(piece)
+        self.read_to += len(piece)
+        self.finder.feed(piece)
+        self._drop_unneeded()
+        if self.held > self.finder.jobs.max_input:
+            # Only a read for the decoder itself passes the limit, and that has every
+            # byte before this piece. So the block that is open does not fit, or the one
+            # that this piece ends. Any other job starts where no block does: the
+            # decoder would have taken it by now.
+            self.finder.give_up()
+            self.finder.jobs.drop_all()
+            self._drop_unneeded()
 
-    def pass_by(self, piece: bytes) -> None:
-        """``piece`` was read for the decoder itself, with none held. The finder sees it
-        all the same: it counts its offsets from the bytes it is given."""
-        if piece:
-            self.finder.feed(piece)
-
-    def take(self) -> bytes | None:
-        """The next piece; ``None`` when none is held and the source has to be read."""
-        if not self._pieces:
-            self.stopped = False
-            return b"" if self.ended else None
-        piece = self._pieces.popleft()
-        self._hold(-len(piece))
+    def take(self) -> bytes:
+        """The next piece to feed; ``b""`` at the source's end."""
+        if self._next == len(self._pieces):
+            return b""
+        piece = self._pieces[self._next]
+        self._next += 1
+        self._fed += len(piece)
+        self._drop_unneeded()
         return piece
 
-    def _hold(self, more: int) -> None:
-        self.held += more
-        self.finder.jobs.ahead = self.held
+    def _drop_unneeded(self) -> None:
+        keep = self._fed
+        for needed in (self.finder.jobs.needs_from, self.finder.needs_from):
+            if needed is not None:
+                keep = min(keep, needed)
+        pieces = self._pieces
+        while self._next and self._start + len(pieces[0]) <= keep:
+            self._start += len(pieces.popleft())
+            self._next -= 1
+
+    def between(self, start: int, end: int) -> list[memoryview]:
+        """The bytes from ``start`` to ``end``, which are held, or to the last one read:
+        views of the pieces, which stay as long as these do."""
+        views = []
+        at = self._start
+        for piece in self._pieces:
+            if at >= end:
+                break
+            if at + len(piece) > start:
+                views.append(memoryview(piece)[max(start - at, 0) : end - at])
+            at += len(piece)
+        return views

@@ -10,12 +10,13 @@ import bz2
 import dataclasses
 import functools
 import io
+import itertools
 import random
 import tarfile
 import threading
 import time
 from collections.abc import Callable, Iterator
-from typing import Any
+from typing import Any, cast
 
 import pytest
 
@@ -27,7 +28,12 @@ from archivey.internal.config import AcceleratorMode, StreamConfig
 from archivey.internal.streams import block_ahead, decompressor_stream
 from archivey.internal.streams.block_ahead import BlockJobs, InputAhead, block_jobs
 from archivey.internal.streams.codecs import bzip2_ahead
-from archivey.internal.streams.codecs.bzip2_blocks import BLOCK_MAGIC, find_markers
+from archivey.internal.streams.codecs.bzip2_blocks import (
+    BLOCK_MAGIC,
+    EOS_MAGIC,
+    Bzip2BlockDecompressor,
+    find_markers,
+)
 from archivey.internal.streams.decompressor_stream import DecompressorStream
 from tests.streams_util import NonSeekableBytesIO, insert_bits
 
@@ -65,10 +71,11 @@ KINDS = ["one", "streams", "levels"]
 
 @pytest.fixture
 def taken(monkeypatch: pytest.MonkeyPatch) -> Iterator[list[bool]]:
-    """Read ahead from the first byte, whatever the size. One entry for each block the
-    decoder asked for: whether a thread had decoded it."""
+    """Read ahead from the first byte, whatever the size and the memory limit. One entry
+    for each block the decoder asked for: whether a thread had decoded it."""
     monkeypatch.setattr(decompressor_stream, "START_AFTER", 0)
     monkeypatch.setattr(bzip2_ahead, "_MIN_PACKED", 0)
+    monkeypatch.setattr(block_ahead, "MIN_MEMORY", 0)
     asked: list[bool] = []
     take = BlockJobs.take
 
@@ -144,11 +151,15 @@ def test_a_cut_near_a_marker_is_told_as_without_threads(
     assert errors == {TruncatedError} | ({CorruptionError} if damaged else set())
 
 
-def test_a_cut_file_is_judged_within_the_memory_limit(taken: list[bool]) -> None:
+def test_a_cut_file_is_judged_within_the_memory_limit(
+    taken: list[bool], monkeypatch: pytest.MonkeyPatch
+) -> None:
     """The last block decodes to exactly the limit, and is judged again for the cut."""
-    rng = random.Random(2)
-    # The first block packs to half its size, so a thread takes it within the limit.
-    data = bytes(rng.choices(range(16), k=100_000)) + b"a" * 400_000
+    monkeypatch.setattr(bzip2_ahead, "_CALL", 1 << 16)
+    rng = random.Random(3)
+    # The first block packs to a quarter of its size, so a thread takes it within the
+    # limit.
+    data = bytes(rng.choices(range(4), k=100_000)) + b"a" * 400_000
     data += rng.randbytes(500)
     blob = bz2.compress(data, 1)
     _, second, end = (bit for bit, _, _ in find_markers(blob, 0, len(blob) * 8))
@@ -324,15 +335,15 @@ def test_who_reads_without_threads(why: str, started: list[str]) -> None:
     elif why == "decoders in a child process":
         options["process_isolation"] = ProcessIsolation.NATIVE_DECODERS
     elif why == "a decoder limit":
-        # Every block but the first passes what is left of it.
-        options["decoder_limits"] = DecoderLimits(max_decoder_memory=1 << 20)
+        options["decoder_limits"] = DecoderLimits(
+            max_decoder_memory=block_ahead.MIN_MEMORY - 1
+        )
     with _open(source, 1 if why == "one thread" else 4, **options) as stream:
         out = b""
         while piece := stream.read(1 << 20):
             out += piece
     assert out == DATA * 5
-    if why != "a decoder limit":
-        assert "archivey-decode" not in started
+    assert "archivey-decode" not in started
 
 
 def test_the_blocks_held_stay_within_the_bound(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -386,115 +397,183 @@ def test_small_blocks_are_not_read_far_ahead(before: int) -> None:
     assert one < fetched(4) <= one + bzip2_ahead._MAX_PACKED + 500_000
 
 
-def test_the_input_of_the_jobs_counts_against_the_bound() -> None:
-    """Two jobs of 40 bytes of input under a bound of 100. The second may hold 20 bytes
-    of output while the first is at work, and a third block gets no job."""
-    jobs = BlockJobs(2, 100)
+def test_the_output_of_the_jobs_stays_within_its_own_limit() -> None:
+    """800 bytes: 200 for the input, half of that once more for the decoder's copy of a
+    block, and 500 for the output. The first job alone may pass that."""
+    jobs = BlockJobs(2, 800, 1000)
+    assert jobs.max_input == 200
     both = threading.Barrier(2)
     asked, first_may_end = threading.Event(), threading.Event()
-    allowed: list[bool] = []
+    allowed: dict[str, list[bool]] = {}
 
     def first(reserve: Any) -> bytes:
         both.wait(10)
+        allowed["first"] = [reserve(300)]
+        both.wait(10)
+        assert asked.wait(10)
+        allowed["first"] += [reserve(1000), reserve(1001)]
         assert first_may_end.wait(10)
         return b"1"
 
     def second(reserve: Any) -> bytes:
         both.wait(10)
-        allowed.extend([reserve(90), reserve(20), reserve(1)])
+        both.wait(10)
+        # What a job asks for replaces what it asked for before.
+        allowed["second"] = [reserve(201), reserve(200), reserve(200), reserve(201)]
         asked.set()
         return b"2"
 
-    jobs.add("first", 1, 40, first)
-    jobs.add("second", 2, 40, second)
+    jobs.add("first", 0, 1, first)
+    jobs.add("second", 1, 2, second)
     assert asked.wait(10)
-    assert allowed == [False, True, False]
-    jobs.add("third", 3, 41, second)  # its own input counts too
-    assert jobs.end_of("third") is None
-    jobs.found = 41
-    assert jobs.full
     first_may_end.set()
     assert (jobs.take("first"), jobs.take("second")) == (b"1", b"2")
+    assert allowed == {
+        "first": [True, True, False],
+        "second": [False, True, True, False],
+    }
+    assert jobs._held == 0
 
 
-def test_a_job_counts_the_input_it_keeps() -> None:
-    """It keeps the marker after its block too."""
+@pytest.mark.parametrize("size", [7, 1000, 65_536])
+def test_a_block_decodes_from_the_pieces_it_was_read_in(
+    monkeypatch: pytest.MonkeyPatch, size: int
+) -> None:
+    """Blocks at every bit of a byte, over pieces of any size."""
+    monkeypatch.setattr(bzip2_ahead, "_MIN_PACKED", 0)
+    data = random.Random(6).randbytes(1_200_000)
+    blob = bz2.compress(data, 1)
+    starts = [bit for bit, _, _ in find_markers(blob, 0, len(blob) * 8)]
+    assert len({bit % 8 for bit in starts[:-1]}) >= 5
+    jobs = BlockJobs(3)
+    ahead = InputAhead(bzip2_ahead.Bzip2BlockFinder(jobs))
+    ahead.start(0)
+    for at in range(0, len(blob), size):
+        ahead.add(blob[at : at + size])
+    out = b""
+    for bit, end in itertools.pairwise(starts):
+        assert jobs.end_of((bit, 1)) == end
+        piece = jobs.take((bit, 1))
+        assert piece is not None
+        out += piece
+    assert out == data
+
+
+def test_a_job_holds_no_copy_of_its_input() -> None:
     data = random.Random(4).randbytes(250_000)
     jobs = BlockJobs(2)
-    kept: list[tuple[int, int]] = []
-
-    def add(key: Any, end: int, packed: int, decode: Any) -> None:
-        kept.append((packed, len(decode.args[0])))
-
-    setattr(jobs, "add", add)  # noqa: B010
-    finder = bzip2_ahead.Bzip2BlockFinder(jobs)
-    finder.feed(bz2.compress(data, 1))
-    assert len(kept) > 1
-    assert all(counted == held for counted, held in kept)
-
-
-def test_a_block_is_not_refused_for_the_room_its_own_input_took() -> None:
-    """The input that was coming is in the other counts when the finder gives the block
-    in it to a thread."""
-    jobs = BlockJobs(2, 200)
-    assert jobs.expect_input(60)
-    jobs.ahead = jobs.found = 60
-    jobs.add("block", 1, 60, lambda reserve: b"1")
-    assert jobs.end_of("block") == 1
-    assert jobs.take("block") == b"1"
+    jobs._running = 2  # so none starts
+    ahead = InputAhead(bzip2_ahead.Bzip2BlockFinder(jobs))
+    ahead.start(0)
+    blob = bz2.compress(data, 1)
+    for at in range(0, len(blob), 65_536):
+        ahead.add(blob[at : at + 65_536])
+    assert len(jobs._jobs) >= 2
+    pieces = [id(piece) for piece in ahead._pieces]
+    for job in jobs._jobs.values():
+        views = cast("Any", job.decode).args[0]
+        assert views
+        assert all(id(view.obj) in pieces for view in views)
 
 
-@pytest.mark.parametrize("cap", [1 << 15, 100_000, 200_000, 400_000])
-@pytest.mark.parametrize("small", [True, False])
-def test_the_input_read_ahead_stays_within_a_small_bound(
-    monkeypatch: pytest.MonkeyPatch, cap: int, small: bool
+@pytest.mark.parametrize("what", ["false", "large", "false and large"])
+def test_input_that_no_job_will_take_is_let_go(
+    monkeypatch: pytest.MonkeyPatch, what: str
 ) -> None:
-    """Counted after each piece and each block of input, whether or not it is for a
-    job, and with what a thread could still take."""
-    monkeypatch.setattr(decompressor_stream, "START_AFTER", 0)
+    """A match of the magic inside a block can make a job that the decoder never comes
+    to, and a block can be larger than the input held. Neither may keep the input."""
+    monkeypatch.setattr(bzip2_ahead, "_MIN_PACKED", 0)
+    jobs = BlockJobs(2, 4 * 200_000)
+    finder = bzip2_ahead.Bzip2BlockFinder(jobs)
+    finder.level = 1
+    ahead = InputAhead(finder)
+    ahead.start(0)
+    magic = BLOCK_MAGIC.to_bytes(6, "big")
+    end = EOS_MAGIC.to_bytes(6, "big")
+    head = magic + bytes(50) + end if "false" in what else b""
+    head += b"BZh1" + magic if "large" in what else b""
+    ahead.add(head + bytes(1000))
+    assert ahead.take()
+    assert (jobs.needs_from is not None) is ("false" in what)
+    assert (finder.needs_from is not None) is ("large" in what)
+    for _ in range(100):
+        ahead.add(bytes(10_000))
+        assert ahead.held <= 200_000
+        ahead.take()
+    assert jobs.needs_from is None
+    assert finder.needs_from is None
+    assert ahead.held == 0
+
+
+@pytest.mark.parametrize("cap", [1 << 15, 400_000, 2_000_000, 8_000_000])
+@pytest.mark.parametrize("small", [True, False])
+def test_the_input_held_stays_within_its_limit(
+    taken: list[bool], monkeypatch: pytest.MonkeyPatch, cap: int, small: bool
+) -> None:
+    """Whether or not it is for a job. One piece goes over where none is held, since the
+    decoder needs it."""
+    monkeypatch.setattr(bzip2_ahead, "_CALL", 1 << 16)
     data = random.Random(4).randbytes(2_000_000)
     size = 4096 if small else 500_000
     blob = b"".join(
         bz2.compress(data[at : at + size], 1) for at in range(0, len(data), size)
     )
     held: list[int] = []
-    feed = bzip2_ahead.Bzip2BlockFinder.feed
+    add = InputAhead.add
 
-    def watch(self: Any, piece: bytes) -> None:
-        feed(self, piece)
-        copies = sum(job.packed for job in self.jobs._jobs.values() if not job.done)
-        held.append(self.jobs.ahead + len(self._data) + copies)
+    def watch(self: InputAhead, piece: bytes) -> None:
+        alone = not self.waiting
+        add(self, piece)
+        assert self.held == sum(map(len, self._pieces))
+        limit = self.finder.jobs.max_input
+        assert self.held <= limit or (alone and self.held <= len(piece))
+        held.append(self.held)
 
-    monkeypatch.setattr(bzip2_ahead.Bzip2BlockFinder, "feed", watch)
+    monkeypatch.setattr(InputAhead, "add", watch)
     limits = DecoderLimits(max_decoder_memory=cap)
     want = _outcome(blob, 1, decoder_limits=limits)
     assert _outcome(blob, 4, decoder_limits=limits) == want
-    assert held and max(held) <= cap
+    assert held
+    # A block of 500 kB packs to about 100 kB in each of its parts.
+    assert (True in taken) is (cap >= (400_000 if small else 2_000_000))
 
 
 def test_all_that_is_held_stays_within_the_bound(
     taken: list[bool], monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Input and output, for every byte a job asks for."""
+    """Input, the decoder's own copy of it, and output, for each step of a job."""
+    cap = 4_000_000
+    inputs: list[InputAhead] = []
+    copies: list[int] = []
     peak = 0
-    reserve = BlockJobs._reserve
+    reserve, start = BlockJobs._reserve, InputAhead.start
+    step = Bzip2BlockDecompressor._step
 
     def watch(self: BlockJobs, job: Any, size: int) -> bool:
         nonlocal peak
         with self._changed:
             allowed = reserve(self, job, size)
             if allowed and job is not next(iter(self._jobs.values()), None):
-                # What is coming is counted, and not held yet.
-                held = self._input_held() - self.coming + self._held
-                peak = max(peak, held)
+                peak = max(peak, inputs[-1].held + self._held)
         return allowed
 
+    def note(self: InputAhead, offset: int) -> None:
+        inputs.append(self)
+        start(self, offset)
+
+    def count(self: Bzip2BlockDecompressor) -> bool:
+        copies.append(len(self._input))
+        return step(self)
+
     monkeypatch.setattr(BlockJobs, "_reserve", watch)
-    cap = 600_000
+    monkeypatch.setattr(InputAhead, "start", note)
+    monkeypatch.setattr(Bzip2BlockDecompressor, "_step", count)
     limits = DecoderLimits(max_decoder_memory=cap)
     assert _outcome(_blob("one"), 4, decoder_limits=limits)[:2] == (DATA, None)
     assert True in taken
-    assert 0 < peak <= cap
+    copy = inputs[-1].finder.jobs.max_input // 2
+    assert max(copies) <= copy
+    assert 0 < peak <= cap // 2 - copy
 
 
 class _Fails(io.BytesIO):
@@ -576,16 +655,31 @@ def test_a_read_error_past_the_end_moves_no_trailing_data_report(
     assert True in taken
 
 
+@pytest.mark.parametrize("over", [0, 1])
+def test_a_job_has_no_more_input_than_a_block_can_have(over: int) -> None:
+    jobs = BlockJobs(2)
+    ahead = InputAhead(bzip2_ahead.Bzip2BlockFinder(jobs))
+    ahead.start(0)
+    magic = bytes.fromhex("314159265359")
+    # Markers that lie ``_MAX_PACKED`` bytes apart, and one more.
+    gap = bzip2_ahead._MAX_PACKED - len(magic) + over
+    ahead.add(b"BZh9" + magic + bytes(gap) + magic + bytes(4))
+    assert (jobs.needs_from is None) == bool(over)
+    jobs.clear()
+
+
 def test_a_long_way_without_a_marker_is_not_held() -> None:
     finder = bzip2_ahead.Bzip2BlockFinder(BlockJobs(2))
     piece = bytes(1 << 16)
     for head in (b"", _blob("one")[:60_000], _blob("one")):
-        finder.restart(0)
-        finder.feed(head)
+        ahead = InputAhead(finder)
+        ahead.start(0)
+        ahead.add(head)
         for _ in range(100):
-            finder.feed(piece)
+            ahead.add(piece)
         assert finder.full
-        assert len(finder._data) <= bzip2_ahead._MAX_PACKED + (1 << 17)
+        assert finder.needs_from is None
+        assert len(finder._tail) < 20
 
 
 def test_a_read_error_that_stays_is_raised_after_the_bytes_before_it(
@@ -769,7 +863,7 @@ def test_a_block_over_the_decoder_limit_is_refused_as_without_threads(
     assert cap // 2 < held <= cap
 
 
-def test_the_memory_of_the_jobs_is_the_decoder_limit_when_lower() -> None:
+def test_the_memory_of_the_jobs_is_half_of_the_decoder_limit_when_lower() -> None:
     def bound(limit: int | None) -> int:
         jobs = block_jobs(
             StreamConfig(
@@ -781,10 +875,10 @@ def test_the_memory_of_the_jobs_is_the_decoder_limit_when_lower() -> None:
             )
         )
         assert jobs is not None
-        return jobs._max_bytes
+        return jobs.max_input * 3 // 2 + jobs._max_output
 
     assert bound(None) == bound(1 << 40) == block_ahead.MAX_AHEAD_BYTES
-    assert bound(5 << 20) == 5 << 20
+    assert bound(64 << 20) == 32 << 20
 
 
 @pytest.mark.parametrize(
@@ -811,17 +905,33 @@ def test_which_configs_give_no_jobs(change: dict[str, Any]) -> None:
 def test_input_ahead_gives_the_pieces_back_in_order() -> None:
     class Finder:
         jobs = BlockJobs(2)
+        input: InputAhead
         full = False
+        needs_from: int | None = None
 
         def restart(self, offset: int) -> None: ...
         def feed(self, data: bytes) -> None: ...
+        def give_up(self) -> None: ...
 
-    ahead = InputAhead(Finder())
-    ahead.start(0)
-    ahead.add(b"abc")
-    ahead.add(b"de")
+    finder = Finder()
+    ahead = InputAhead(finder)
+    ahead.start(10)
+    assert not ahead.waiting
+    for piece in (b"abc", b"de", b"fgh"):
+        ahead.add(piece)
+    assert (ahead.held, ahead.read_to) == (8, 18)
+    assert ahead.take() == b"abc"
     assert ahead.held == 5
-    assert (ahead.take(), ahead.take(), ahead.take()) == (b"abc", b"de", None)
+    finder.needs_from = 14
+    assert ahead.take() == b"de"
+    assert ahead.held == 5  # the finder is in a block that starts in it
+    assert b"".join(ahead.between(14, 17)) == b"efg"
+    assert b"".join(ahead.between(14, 99)) == b"efgh"
+    finder.needs_from = None
+    assert ahead.take() == b"fgh"
+    assert ahead.held == 0
+    assert not ahead.waiting
     ahead.add(b"")
-    assert not ahead.wants_more
+    assert ahead.waiting
+    assert not ahead.wants(1)
     assert ahead.take() == b""

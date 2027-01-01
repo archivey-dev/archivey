@@ -2197,17 +2197,13 @@ class DecompressorStream(ReadOnlyIOStream):
         ahead = self._ahead
         try:
             if ahead is not None and self._decoder_pos >= self._ahead_from:
+                if not ahead.active:
+                    ahead.start(self._compressed_read)
+                if not ahead.waiting:
+                    ahead.add(self._inner.read(self._feed_size(self._compressed_read)))
                 self._read_ahead(ahead)
-                held = ahead.take()
-                if held is not None:
-                    return held
-                # The read ahead may have failed at this very byte.
-                self._seek_if_due()
-            want = FEED_SLICE - (self._compressed_read - self._feed_origin) % FEED_SLICE
-            piece = self._inner.read(want)
-            if ahead is not None and ahead.active:
-                ahead.pass_by(piece)
-            return piece
+                return ahead.take()
+            return self._inner.read(self._feed_size(self._compressed_read))
         except BaseException as exc:
             # A stop from ``on_source_read`` on this read, outside any decoder call:
             # kept, so a later read raises it before any bytes already decoded.
@@ -2224,6 +2220,9 @@ class DecompressorStream(ReadOnlyIOStream):
                 ahead.reset()
             raise
 
+    def _feed_size(self, offset: int) -> int:
+        return FEED_SLICE - (offset - self._feed_origin) % FEED_SLICE
+
     def _seek_if_due(self) -> None:
         if self._source_due is not None:
             self._inner.seek(self._source_due)
@@ -2234,21 +2233,15 @@ class DecompressorStream(ReadOnlyIOStream):
 
         A read that raises stops this, and its error is dropped: the feed that comes to
         those bytes reads them again. A stop by the caller is raised at once."""
-        if not ahead.active:
-            ahead.start(self._compressed_read)
-        while ahead.wants_more:
-            at = self._compressed_read + ahead.held
-            want = FEED_SLICE - (at - self._feed_origin) % FEED_SLICE
-            if not ahead.may_read(want):
-                return
+        while ahead.wants(want := self._feed_size(ahead.read_to)):
             try:
                 self._seek_if_due()
                 piece = self._inner.read(want)
             except Exception as exc:
                 if from_source_callback(exc):
                     raise
-                self._source_due = at
-                ahead.stop()
+                self._source_due = ahead.read_to
+                ahead.stopped = True
                 return
             ahead.add(piece)
 

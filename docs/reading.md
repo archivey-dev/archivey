@@ -116,12 +116,13 @@ remote file or is inside another archive, but bzip2 data there does. Deflated ZI
 them either in a ZIP opened with `seekable_members=True` or `use_rapidgzip="on"`.
 
 The threads need up to about 128 MiB more memory for ZIP members and 7z archives, and as much again
-for bzip2 data, plus one more decompressor and about 2 MiB for each thread. If you only
-want some of the members, choose them with `members=`, as names or a function: archivey then
-decompresses only those ahead, and calls the function for all of them before the pass starts. In a
-7z with symlinks, archivey calls the function as it reaches each member instead, unless you
-called `members()` first. A member it leaves out there, or one you skip inside your loop, may have
-been decompressed for nothing.
+for bzip2 data, plus one more decompressor and about 3 MiB for each thread. bzip2 data uses no
+threads when you set `DecoderLimits.max_decoder_memory` below 64 MiB. If you only want some of the
+members, choose them with `members=`, as names or a function: archivey then decompresses only those
+ahead, and calls the function for all of them before the pass starts. In a 7z with symlinks,
+archivey calls the function as it reaches each member instead, unless you called `members()` first.
+A member it leaves out there, or one you skip inside your loop, may have been decompressed for
+nothing.
 
 ### Members that change later
 
