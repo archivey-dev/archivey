@@ -183,8 +183,6 @@ def plan_repair(
             and not member.is_current
             and member.name in current
         ):
-            # Even when the current copy is left out: under its name, the old contents
-            # would look like the current ones.
             older += 1
             print(
                 f"warning: left out an older copy of {name}, which salvage found",
@@ -214,6 +212,20 @@ def plan_repair(
                     left_unlocated += 1
                 continue
         keep.append(member)
+
+    # An archive can also list older copies, which are written as without --salvage. But
+    # without the current copy, the old contents would look like the current ones.
+    written = {member.name for member in keep if member.is_current}
+    stale = current - written
+    for member in keep:
+        if member.name in stale:
+            older += 1
+            print(
+                f"warning: left out an older copy of {escape_member_name(member.name)}, "
+                f"because the current one is left out",
+                file=err,
+            )
+    keep = [member for member in keep if member.name not in stale]
 
     if left_unlocated:
         members = (

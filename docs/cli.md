@@ -435,7 +435,8 @@ them. It leaves these out, with a warning for each:
   so you get a new archive only with `--keep-unchecked`
 - a file whose header is damaged, because its name may be wrong. `--keep-unchecked` writes these too
 - an older copy of a file, such as one that a ZIP still holds after the file was replaced. This one
-  is left out even when the current copy is damaged
+  is left out even when the current copy is damaged. Older copies that the archive itself lists are
+  written, as without `--salvage`, but never without the current one
 
 The last line says how many files were written and left out. The exit code is `1` when the archive
 was damaged, and `0` when nothing was wrong with it. When no file is left, no archive is written.

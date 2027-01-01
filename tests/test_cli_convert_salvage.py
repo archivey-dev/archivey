@@ -326,6 +326,40 @@ def test_an_older_copy_never_stands_in_for_a_damaged_one(
     assert "left out an older copy of a, which salvage found" in err
 
 
+def _listed_twice(ending: str) -> bytes:
+    """An archive that lists an old and a new ``a``, with the new one damaged."""
+    members = [("a", b"old" * 100), ("a", b"new" * 100), ("b", b"kept")]
+    out = io.BytesIO()
+    if ending == "tar":
+        with tarfile.open(fileobj=out, mode="w", format=tarfile.USTAR_FORMAT) as tar:
+            for name, data in members:
+                info = tarfile.TarInfo(name)
+                info.size = len(data)
+                tar.addfile(info, io.BytesIO(data))
+        # The second header's mode, with its checksum as it was.
+        data = bytearray(out.getvalue())
+        data[1024 + 106] ^= 1
+        return bytes(data)
+    with zipfile.ZipFile(out, "w") as archive:
+        archive.writestr(*members[0])
+        with pytest.warns(UserWarning, match="Duplicate name"):
+            archive.writestr(*members[1])
+        archive.writestr(*members[2])
+    return _flip(out.getvalue(), out.getvalue().index(b"new"), 1)
+
+
+@pytest.mark.parametrize("ending", ["zip", "tar"])
+def test_a_listed_older_copy_never_stands_in_for_a_damaged_one(
+    ending: str, tmp_path: Path
+) -> None:
+    source = tmp_path / f"x.{ending}"
+    source.write_bytes(_listed_twice(ending))
+    code, err, files = _convert(source)
+    assert (code, files) == (EXIT_FAIL, {"b": b"kept"})
+    assert "left out a: " in err
+    assert "left out an older copy of a, because the current one is left out" in err
+
+
 def test_a_file_with_a_damaged_header_needs_the_flag(tmp_path: Path) -> None:
     """Its name may be wrong. A hard link to it shares its data, and is left out too."""
     out = io.BytesIO()
