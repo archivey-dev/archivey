@@ -113,6 +113,7 @@ See [Extracting](extracting.md).
 ::: archivey.OnProblem
 ::: archivey.types.MemberFilter
 ::: archivey.paths.sanitize_names
+::: archivey.paths.strip_components
 
 ## Configuration and passwords
 
