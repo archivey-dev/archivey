@@ -756,12 +756,19 @@ def test_looking_for_a_link_counts_as_decoding(
             run(archive)
 
 
+def _pass_whole_or_refused(archive: archivey.ArchiveReader) -> None:
+    for _, stream in archive.stream_members():
+        if stream is not None:
+            with contextlib.suppress(ResourceLimitError):
+                stream.read()
+
+
 @pytest.mark.parametrize("late", [False, True], ids=["sized", "late"])
-@pytest.mark.parametrize("run", _PASSES)
+@pytest.mark.parametrize("run", [_pass_whole_or_refused, _pass_partly, _pass_unread])
 def test_looking_for_a_link_is_held_to_the_ratio(
     run: Callable[[archivey.ArchiveReader], None], late: bool
 ) -> None:
-    """As a caller's read is, whether or not the caller reads."""
+    """Past it, the link has no target and a diagnostic, and the pass goes on."""
     target = "d\\" * 1500 + "x"
     buffer = _reparse_buffer(IO_REPARSE_TAG_SYMLINK, target, target)
 
@@ -774,15 +781,43 @@ def test_looking_for_a_link_is_held_to_the_ratio(
             )
         )
 
-    data = _windows_zip(late=late, members=[("link", buffer)])
+    data = _windows_zip(late=late, members=[("link", buffer), ("after", b"x")])
     with _open_pipe(data, config=config(1000)) as archive:
         run(archive)
         assert _links(archive)[0][2] == target.replace("\\", "/")
-    with (
-        _open_pipe(data, config=config(2)) as archive,
-        pytest.raises(ResourceLimitError, match="max_ratio"),
-    ):
+    with _open_pipe(data, config=config(2)) as archive:
+        if late and run is not _pass_whole_or_refused:
+            # Only decoding it shows where the next member starts.
+            with pytest.raises(ResourceLimitError, match="max_ratio"):
+                run(archive)
+            return
         run(archive)
+        link, after = archive.members_report().members
+    assert (link.type, after.type) == (MemberType.SYMLINK, MemberType.FILE)
+    reasons = [cast("Any", d.context).reason for d in link.diagnostics]
+    if late:
+        # Decoded once, for the caller, who got the error. That decode gave the target.
+        assert (link.link_target, reasons) == (target.replace("\\", "/"), [])
+    else:
+        assert (link.link_target, reasons) == (None, ["target_over_ratio_limit"])
+
+
+@pytest.mark.parametrize("run", [_pass_whole_or_refused, _pass_partly, _pass_unread])
+def test_a_unix_link_past_the_ratio_is_reported(
+    run: Callable[[archivey.ArchiveReader], None],
+) -> None:
+    config = ArchiveyConfig(
+        decoder_limits=DecoderLimits(
+            max_ratio=2, ratio_activation_threshold=1, live_ratio_activation_threshold=1
+        )
+    )
+    data = _unix_zip(zipfile.ZIP_DEFLATED, [("link", b"a" * 4000)])
+    with _open_pipe(data, config=config) as archive:
+        run(archive)
+        _, link, _ = archive.members_report().members
+    assert (link.type, link.link_target) == (MemberType.SYMLINK, None)
+    (diagnostic,) = link.diagnostics
+    assert cast("Any", diagnostic.context).reason == "target_over_ratio_limit"
 
 
 def test_a_provider_is_not_asked_for_a_member_nobody_reads() -> None:
