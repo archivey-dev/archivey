@@ -43,7 +43,8 @@ One run per arm, so the one-point gap is within noise. Both arms found #1889 C12
 Codex found in its round 3 after Opus's round 6 approved the commit before it. The
 proof prompt's two extra half-points are both state left after an interrupt or held by
 bookkeeping. It became the proof pass (step 2 of `review-loop.md` §Second-model
-reviews). These cases are not in `cases.toml`, which replays the skill.
+reviews). These cases were not in `cases.toml`, the
+replay set that has since left the tree.
 
 ## 2026-10-30: batching tool calls and Sonnet subagents, stated in the prompt
 

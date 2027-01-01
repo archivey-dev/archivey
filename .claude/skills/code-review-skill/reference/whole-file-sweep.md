@@ -79,9 +79,9 @@ when recording your own read.
 orphans a marker, post a new marker at the new path that copies the old one's fields
 unchanged — same `pass=`, `date=`, `lines=`, `findings=`, `ids=`, `reviewer=`, `head=` —
 and ends with `moved_from=<old path>`. Its prose names the PR that moved the file and
-says nobody re-read it. Count the file at its new path from then on. Do not
-re-anchor a file whose code was folded into another file: that code is read when the file it
-landed in is, and the old path stays in the orphan list as the record. First used
+says nobody re-read it. Count the file at its new path from then on. Do not re-anchor a
+file whose code was folded into another file: that code is read when the file it landed
+in is, and the old path's marker stays on the hub as the record. First used
 2026-09-25 for the five modules moved under `internal/backends/` and `escaping.py` →
 `terminal.py`.
 

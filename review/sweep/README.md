@@ -16,7 +16,7 @@ pass.
 | The brief handed to each batch agent | [`brief-template.md`](brief-template.md) |
 | What a batch posts, and the `SWEPT` marker shape | [`whole-file-sweep.md`](../../.claude/skills/code-review-skill/reference/whole-file-sweep.md) |
 | What was actually read | The `SWEPT` markers on #315. The first pass over `src/` is complete |
-| How coverage is counted | One path per `**SWEPT**` comment on the hub, newest marker first |
+| How coverage is counted | One path per `**SWEPT**` comment on the hub, newest marker first. The script that counted it, `sweep_coverage.py`, left the tree on 2027-01-01 and is at [`c8dfe5be`](https://github.com/archivey-dev/archivey/blob/c8dfe5be0e608ae367366c9da9d2f88d1c734d3e/scripts/review/sweep_coverage.py) |
 
 ## One `SWEPT` marker per file, findings or not
 
