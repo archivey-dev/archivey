@@ -1438,7 +1438,7 @@ class ZipPipeReader(ZipReader):
 
     @override
     def _with_local_method(
-        self, loc: _ZipLocator, member: ArchiveMember
+        self, loc: _ZipLocator, member: ArchiveMember, *, header_only: bool = False
     ) -> _ZipLocator:
         # ``loc`` is the local header's. With the sizes still to come, the decrypt
         # stages read to where the data ends.

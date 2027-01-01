@@ -61,6 +61,8 @@ HOOKS: Mapping[str, str] = MappingProxyType(
         "_reports_member_read": "Whether a read of the member reports something first.",
         "_report_member_read": "Emit what a read of the member reports before its bytes.",
         "_member_data_is_stream_bytes": "Whether member data is the stream's own bytes.",
+        "_member_header_offset": "Where a member's header is, for header_offset().",
+        "_member_data_layers": "How to get to a member's data, for data_layers().",
         "_will_read": "Tell the source which span is read next.",
         # --- Data passes ------------------------------------------------------------------
         "_iter_with_data": "The (member, stream) pairs behind stream_members().",
@@ -185,6 +187,7 @@ STATE: Mapping[str, str] = MappingProxyType(
         # --- The member walk --------------------------------------------------------------
         "_listed": "The members the walk has listed so far.",
         "_walk_done": "Whether the walk has ended.",
+        "_walk_error": "The damage that ended the walk, or None.",
         "_walk_lock": "The lock every walk step and link finalization holds.",
         "_walk_run_length": "The longest run _iter_members may yield at once.",
     }
