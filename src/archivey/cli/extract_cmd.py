@@ -44,7 +44,7 @@ from archivey.cli.json_output import (
     write_json_line,
 )
 from archivey.cli.logging_config import member_skips_reported_elsewhere
-from archivey.cli.password import resolve_password
+from archivey.cli.password import CliPassword, resolve_password
 from archivey.cli.progress import ProgressCallback, make_progress_callback
 from archivey.cli.smart_dest import SmartDestPlan, UrlName, resolve_smart_dest
 from archivey.cli.sources import (
@@ -56,7 +56,9 @@ from archivey.cli.sources import (
 from archivey.cli.unchecked import unchecked_members, warn_unchecked
 from archivey.config import ArchiveyConfig, PasswordInput
 from archivey.exceptions import ArchiveyError, CorruptionError
+from archivey.paths import strip_components
 from archivey.types import (
+    ArchiveMember,
     ExtractionProgress,
     ExtractionStatus,
     OnProblemStr,
@@ -90,6 +92,34 @@ def _exit_for_outcomes(*, blocked: int, failed: int, hoist_ok: bool) -> int:
     if blocked:
         return EXIT_POLICY
     return EXIT_OK
+
+
+class _StripComponents:
+    """The ``filter=`` of ``--strip-components``, which notes what had no name left:
+    whether anything, and the ids of the members that are not folders."""
+
+    def __init__(self, n: int) -> None:
+        self._strip = strip_components(n)
+        self.skipped_any = False
+        self.left_out: set[int] = set()
+
+    def __call__(self, member: ArchiveMember) -> ArchiveMember | None:
+        stripped = self._strip(member)
+        if stripped is None:
+            self.skipped_any = True
+            if not member.is_dir:
+                self.left_out.add(member.member_id)
+        return stripped
+
+
+def _report_left_out(left_out: set[int], n: int, *, err: TextIO) -> None:
+    """Say how many members ``--strip-components`` skipped. The folders it is there to
+    drop are not counted."""
+    print(
+        f"skipped {len(left_out)} member(s) with no name left after "
+        f"--strip-components {n}",
+        file=err,
+    )
 
 
 def _report_stop(
@@ -131,7 +161,7 @@ def run_extract(
     exact: bool = False,
     policy: str,
     overwrite: str,
-    password: str | None,
+    password: CliPassword,
     track_io: bool,
     config: ArchiveyConfig | None = None,
     hide_progress: bool,
@@ -140,6 +170,7 @@ def run_extract(
     dry_run: bool = False,
     outer: bool = False,
     json_lines: bool = False,
+    strip: int = 0,
     stdin: BinaryIO | None = None,
     out: TextIO | None = None,
     err: TextIO | None = None,
@@ -160,6 +191,7 @@ def run_extract(
     pwd: PasswordInput = resolve_password(password)
     selection = MemberSelection(patterns, exclude, exact=exact)
     pred = selection.predicate
+    stripped = _StripComponents(strip) if strip else None
     policy_enum = from_cli_choice(ExtractionPolicy, policy)
     overwrite_enum = from_cli_choice(OverwritePolicy, overwrite)
     # Without a flag the command tries every member and reports the rest itself (exit 3
@@ -224,7 +256,7 @@ def run_extract(
                 else Path("stdin" if archive == "-" else archive)
             )
             plan = resolve_smart_dest(
-                reader, named, pred=pred, name_typed=archive != "-"
+                reader, named, pred=pred, name_typed=archive != "-", rename=stripped
             )
             if plan.target != Path("."):
                 verb = "would extract" if dry_run else "extracting"
@@ -284,6 +316,7 @@ def run_extract(
                     report = reader.extract_all(
                         target,
                         members=pred,
+                        filter=stripped,
                         policy=policy_enum,
                         overwrite=overwrite_enum,
                         on_progress=on_progress,
@@ -326,6 +359,21 @@ def run_extract(
                     selection.report(err=err, dest_hint=True)
                     return EXIT_FAIL
                 selection.report(err=err, dest_hint=True)
+            if stripped is not None and stripped.skipped_any:
+                if len(report) == 0:
+                    _remove_empty_dirs(missing_dirs)
+                    print(
+                        f"archivey: --strip-components {strip} leaves nothing to "
+                        "extract",
+                        file=err,
+                    )
+                    if json_lines:
+                        print_summary(
+                            ok=False, dest=target, counts=ExtractCounts(0, 0, 0, 0, 0)
+                        )
+                    return EXIT_FAIL
+                if stripped.left_out:
+                    _report_left_out(stripped.left_out, strip, err=err)
             hoist = HoistResult(target)
             if plan.may_hoist and dry_run:
                 # The hoist moves what the extraction wrote; a dry run wrote nothing.
