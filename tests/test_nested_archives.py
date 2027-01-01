@@ -498,8 +498,8 @@ def test_accelerator_on_over_a_forward_only_member_is_refused_cleanly() -> None:
 
 
 def test_auto_reads_a_compressed_tar_from_a_forward_only_member_stream() -> None:
-    """AUTO once picked the bzip2 accelerator for such a stream, which failed at open
-    asking the source for ``tell``."""
+    """No seek demand comes with ``open_pipe()``, so AUTO decodes with the standard
+    library. ``test_codecs.py`` covers a source that gets the demand all the same."""
     leaf = {"a.bin": random.Random(2).randbytes(5000)}
     import bz2
 
