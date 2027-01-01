@@ -795,7 +795,7 @@ class ReaderSource:
         end that are not zero padding are reported as
         ``DiagnosticCode.ARCHIVE_TRAILING_DATA``, a warning by default, as
         archivey's own readers report them, with an
-        :class:`~archivey.diagnostics.ArchiveEofContext` whose ``expected_marker`` is
+        :class:`~archivey.formats.ArchiveEofContext` whose ``expected_marker`` is
         ``"zeros_to_eof"``. The scan reads in bounded chunks.
 
         ``archive_end`` is where the archive ends, for a format that a Windows
