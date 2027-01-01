@@ -88,8 +88,8 @@ listing tells you about a file. The [sections below](#everyday-archives) have th
 | CPIO | Yes | No | No | None, except a sum in the crc variant | No |
 | ar | Yes | No | No | None | No |
 
-From a pipe, a ZIP's members have no type, mode, owner or comment until the last one has been read,
-its links have no target, and `extract_all()` is refused ([more](#reading-from-a-pipe)).
+From a pipe, a ZIP's members have no type, mode, owner, comment or link target until the last one
+has been read, and `extract_all()` is refused ([more](#reading-from-a-pipe)).
 
 "No" under "From a pipe" means that the source must be able to seek.
 `open_pipe(allow_temp_copy=True)` reads those formats too, from [a temporary

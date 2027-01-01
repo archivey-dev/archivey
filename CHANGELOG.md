@@ -13,6 +13,12 @@ line. How to write the entry: see
 
 ## [Unreleased]
 
+### Added
+
+- `archivey.hashing.git_tree_hash(reader)` and `archivey hash --git-tree` compute the
+  tree hash that git gives an archive's files, so you can check that a release archive
+  holds what its tag holds. The module `archivey.hashing` is experimental.
+
 ### Changed
 
 - When the loop over a ZIP from `open_pipe()` ends, symlinks have their `link_target`

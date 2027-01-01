@@ -120,9 +120,9 @@ says why. The ones that every format can give:
 | `resource_unavailable` | The system had no memory or process for it | The same error, while the shortage lasts |
 | `reparse_data_unrecognized` | A Windows link whose data is no link | Nothing: a file is listed as a file with that data. A folder stays a link without a target |
 
-A ZIP read from a pipe also gives `target_not_kept`, for a target that is not one line of
-text ([zip.md](../formats/zip.md) §5). A link whose data the pass went past unread gets
-no report.
+A ZIP read from a pipe also gives `target_not_kept`, for a target that is not one line
+of text ([zip.md](../formats/zip.md) §5). A link whose data the pass went past unread
+gets no report.
 
 The code is in `STRICT`, also for a package that is missing: under `STRICT` every member
 can be vouched for, and this one cannot. Opening the link reads the target again. A
