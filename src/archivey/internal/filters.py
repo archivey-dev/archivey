@@ -587,16 +587,18 @@ def is_extractable_file_name(name: str) -> bool:
     that every extraction policy writes, on every system: nothing the strictest one
     refuses, and no longer than most file systems take (255 bytes). For a name that
     has a safe one to replace it, so a doubtful name is not worth keeping."""
-    if any(char in name for char in "/\\\0") or not name.strip(_DOT_SPACE):
+    if any(char in "/\\\0" or char in _WINDOWS_INVALID_CHARS for char in name):
+        # ``TRUSTED`` does not escape the characters Windows refuses.
+        return False
+    if not name.strip(_DOT_SPACE):
         return False
     try:
-        written = apply_name_policy(
+        apply_name_policy(
             ArchiveMember(type=MemberType.FILE, name=name), ExtractionPolicy.STRICT
         )
     except FilterRejectionError:
         return False
-    # An escape (``<`` as ``%3C``) makes the written name longer.
-    return len(written.name.encode("utf-8")) <= 255
+    return len(name.encode("utf-8")) <= 255
 
 
 def _names_root(name: str) -> bool:

@@ -2053,10 +2053,10 @@ class DosHandler(CodecHandler):
 name. `head` has the file's first `metadata_head` bytes. Return `None` for archivey's own rule.
 
 The result has to be a file name alone, and one that can be extracted under every policy. A name
-with `/`, `\`, `:` or a control character in it, of nothing but dots and spaces, over 255 bytes, or
-that Windows reserves (`CON`) isn't used, and archivey's own rule names the member: a crafted header
-can lead to such a name, and the file still has to open. An exception works as it does in
-`stored_metadata()`.
+with `/`, `\`, one of `:<>"|?*` or a control character in it, of nothing but dots and spaces, over
+255 bytes, or that Windows reserves (`CON`) isn't used, and archivey's own rule names the member: a
+crafted header can lead to such a name, and the file still has to open. An exception works as it
+does in `stored_metadata()`.
 
 ### Seeking to a block
 

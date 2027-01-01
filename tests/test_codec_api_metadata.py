@@ -300,7 +300,7 @@ def test_the_name_a_codec_gives_is_the_one_extracted(
     "answer",
     ["", ".", "..", ". .", "a/b", "/etc/passwd", "a\\b", "a\0b", "a\ud800",
      "caf\udce9", "\x1b[2Jevil", "\x9bevil", "CON", "nul.txt", "a:b", "a\u202eb",
-     "x" * 256, "<" * 100,
+     "x" * 256, "a<b", "a?b*c",
      CorruptionError("damaged header"), ToyError("damaged header")],
 )  # fmt: skip
 def test_a_name_that_is_no_file_name_is_not_used(
@@ -313,7 +313,7 @@ def test_a_name_that_is_no_file_name_is_not_used(
     assert _name(path) == "SETUP.EX_.uncompressed"
 
 
-@pytest.mark.parametrize("answer", [" lead", "trail. ", "a<b", "é" * 127, "CONFIG"])
+@pytest.mark.parametrize("answer", [" lead", "trail. ", "é" * 127, "CONFIG"])
 def test_a_name_every_policy_writes_is_used(
     naming: type[_NamingHandler], tmp_path: Path, answer: str
 ) -> None:

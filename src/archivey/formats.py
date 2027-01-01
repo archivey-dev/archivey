@@ -3694,12 +3694,11 @@ class CodecHandler(ABC):
         it.
 
         The name must be a file name alone, and one that an extraction writes under
-        every policy. One with a separator, ``:`` or a control character in it, of
-        nothing but dots and spaces, over 255 bytes, or that Windows reserves (``CON``)
-        is not used, and archivey's own rule names the member: a crafted header is no
-        error. An exception is treated as :meth:`stored_metadata`'s is. A result that is
-        neither a ``str`` nor ``None``
-        raises ``PluginError``."""
+        every policy. One with a separator, a control character or one of ``:<>"|?*`` in
+        it, of nothing but dots and spaces, over 255 bytes, or that Windows reserves
+        (``CON``) is not used, and archivey's own rule names the member: a crafted
+        header is no error. An exception is treated as :meth:`stored_metadata`'s is. A
+        result that is neither a ``str`` nor ``None`` raises ``PluginError``."""
         del source_name, head
         return None
 
