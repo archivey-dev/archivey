@@ -883,9 +883,7 @@ def test_a_change_stays_seen_by_every_later_read():
         src.read(10)
 
 
-def test_data_span_does_not_fetch_the_data(
-    memfs: Any, monkeypatch: pytest.MonkeyPatch
-):
+def test_data_span_does_not_fetch_the_data(memfs: Any, monkeypatch: pytest.MonkeyPatch):
     """A ZIP member's span needs its local header alone, so the member's data is not
     announced as the next read, as it is before an open."""
     size = 4 << 20
