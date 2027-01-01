@@ -13,7 +13,7 @@ line. How to write the entry: see
 
 ## [Unreleased]
 
-## [0.8.1] - 2026-12-31
+## [0.8.1] - 2027-01-01
 
 A bug-fix release. Nothing in your code needs to change.
 
