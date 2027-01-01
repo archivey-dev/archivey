@@ -156,8 +156,8 @@ every seek point, checksum, warning and error is the ordinary decoder's.
    within `max_decoder_memory` together with that. The ordinary decoder tells
    `BlockJobs` how large its own is before it makes one (`decoder_takes`). If that does
    not fit beside the ones at work, it drops the last of their blocks and waits for the
-   threads to leave them. A block that does not fit is left to the ordinary decoder.
-   A piece is read ahead only when it fits twice, for the finder's copy. Otherwise the
+   threads to leave them. A block that does not fit is left to the ordinary decoder. A
+   piece is read ahead only when it fits twice, for the finder's copy. Otherwise the
    stream reads what it feeds, and the finder gives up a block whose input does not fit.
    This bound is apart from the one for members decoded ahead (§2).
 5. Closing the stream never waits for a thread. A thread ends when no block waits, so a

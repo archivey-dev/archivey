@@ -74,12 +74,12 @@ class BlockJobs(Generic[T]):
 
     ``max_bytes`` bounds what is held for them: their output, their own copy of their
     input, and the input that others hold (``ahead``, ``found``, ``decoding``,
-    ``coming``).
-    :meth:`add` leaves out a block that would pass the bound, with its output where the
-    format says how large that is (``size``). Where it does not say, each is taken to be
-    as large as the largest of the last ones, and a job that would pass the bound all
-    the same gives up, unless it is the first. The reader needs that one next, so it may
-    go on up to ``max_memory``: the ordinary decoder refuses a block that holds more.
+    ``coming``). :meth:`add` leaves out a block that would pass the bound, with its
+    output where the format says how large that is (``size``). Where it does not say,
+    each is taken to be as large as the largest of the last ones, and a job that would
+    pass the bound all the same gives up, unless it is the first. The reader needs that
+    one next, so it may go on up to ``max_memory``: the ordinary decoder refuses a block
+    that holds more.
 
     ``max_memory``, when given, also bounds all of that together with the ``memory`` of
     the decoders at work and of the ordinary one, which its owner tells
