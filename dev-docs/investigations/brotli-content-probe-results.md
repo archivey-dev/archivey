@@ -955,10 +955,11 @@ the ones still missing.
 
 ## 11. Residual after `probe-completeness-gate` (2026-08-25)
 
-Re-ran `scripts/investigations/exploration/probe_residual_census.py` on this image after shipping
-completeness + the chain walk, **and again after raising the completeness output drain
-from 256 bytes to 64 KiB** (review F4; link cap 8, non-seekable `read_at` max offset
-1 MiB unchanged):
+Re-ran
+[`scripts/investigations/exploration/probe_residual_census.py`][probe_residual_census.py]
+on this image after shipping completeness + the chain walk, **and again after raising
+the completeness output drain from 256 bytes to 64 KiB** (review F4; link cap 8,
+non-seekable `read_at` max offset 1 MiB unchanged):
 
 | | count | share of tree |
 | --- | --- | --- |
@@ -980,8 +981,9 @@ still survive both rules by construction.
 After keying `format_unconfirmed` / `PROBE_FORMAT_UNCONFIRMED` on probe-only provenance
 (rather than `GUESS` confidence), the fabrication *count* is unchanged — this change does
 not reject claims — but the honesty channel covers every uncorroborated probe hit.
-Re-ran `scripts/investigations/exploration/probe_residual_census.py` on this image (default roots,
-147 601 files):
+Re-ran
+[`scripts/investigations/exploration/probe_residual_census.py`][probe_residual_census.py]
+on this image (default roots, 147 601 files):
 
 | | count |
 | --- | --- |
@@ -1005,3 +1007,5 @@ Brotli failures now stamp exactly as the `GUESS` class already did.
 - the `format-detection` spec, since replaced by `dev-docs/topics/detection.md` — the
   normative probe requirements
 - RFC 7932 §1.5 (bit order), §9.1 (WBITS), §9.2 (meta-block header)
+
+[probe_residual_census.py]: https://github.com/archivey-dev/archivey/blob/c8dfe5be0e608ae367366c9da9d2f88d1c734d3e/scripts/investigations/exploration/probe_residual_census.py
