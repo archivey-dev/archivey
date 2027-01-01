@@ -151,8 +151,9 @@ every seek point, checksum, warning and error is the ordinary decoder's.
 
 1. A read gives the same bytes, errors, diagnostics and seek points with any
    `decode_threads`. The exception for a source error that does not come back is rule 1
-   of §1. After a read that ended in an error, there can be more seek points with
-   threads: true ones, further on.
+   of §1. After a read that ended in an error, there can be more or fewer seek
+   points with threads, all true: a decoder call that raises gives up those of what it
+   passed.
 2. The source and every callback are used on the thread that reads the stream, never on
    a worker. `on_source_read` can fire for bytes further on. A stop that it raises is
    raised at once.
@@ -170,7 +171,9 @@ every seek point, checksum, warning and error is the ordinary decoder's.
    within `max_decoder_memory` together with that. The ordinary decoder tells
    `BlockJobs` how large its own is before it makes one (`decoder_takes`). If that does
    not fit beside the ones at work, it drops the last of their blocks and waits for the
-   threads to leave them. A block that does not fit is left to the ordinary decoder.
+   threads to leave them. A block that does not fit is left to the ordinary decoder. A
+   piece is read ahead only when it fits twice, for the finder's copy. Otherwise the
+   stream reads what it feeds, and the finder gives up a block whose input does not fit.
    The 128 MiB are shared with the members decoded ahead (§4).
 5. Closing the stream never waits for a thread. A thread ends when no block waits, so a
    stream dropped without a close leaves none behind. An interrupt in a read must not
