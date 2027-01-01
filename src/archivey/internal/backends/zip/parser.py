@@ -41,7 +41,7 @@ import heapq
 import struct
 from collections.abc import Callable, Iterator, Sequence
 from dataclasses import dataclass
-from typing import NamedTuple
+from typing import TYPE_CHECKING, NamedTuple, cast
 
 from archivey.exceptions import (
     CorruptionError,
@@ -64,6 +64,9 @@ from archivey.internal.backends.zip.methods import (
 )
 from archivey.internal.format_provenance import confirm_format
 from archivey.terminal import quoted
+
+if TYPE_CHECKING:
+    from archivey.types import ArchiveMember
 
 #: ``read_at(offset, n)``: up to ``n`` bytes from absolute ``offset``; fewer only at
 #: the end of the source.
@@ -108,8 +111,10 @@ _CENTRAL_HEADER = struct.Struct(_CENTRAL_HEAD + "5H2L")
 #: to ``_CENTRAL_NAME_LEN + 2``.
 _CENTRAL_LENGTHS_AT = struct.calcsize(_CENTRAL_HEAD)
 _CENTRAL_LENGTHS = struct.Struct("<3H")
-#: Positions in a tuple ``_CENTRAL_HEADER`` unpacks (see ``_CentralFields``): the
-#: name's length, the disk the member starts on, and the stored local header offset.
+#: Positions in a tuple ``_CENTRAL_HEADER`` unpacks (see ``CentralFields``): the
+#: compressed size, the name's length, the disk the member starts on, and the stored
+#: local header offset.
+_CENTRAL_COMPRESSED_SIZE = 10
 _CENTRAL_NAME_LEN = 12
 _CENTRAL_DISK = 15
 _CENTRAL_HEADER_OFFSET = 18
@@ -1295,6 +1300,7 @@ class CentralDirectoryWalk:
         local_name_at: Callable[[int], bytes | None] | None = None,
         local_data_start_at: Callable[[int], int | None] | None = None,
         stored_header_at: int | None = None,
+        plain: PlainBuilder | None = None,
     ) -> None:
         self._read_at = read_at
         # Where in the directory the end record's stored offset meets a header
@@ -1318,19 +1324,32 @@ class CentralDirectoryWalk:
             if self._corrects_offsets and end.cd_start >= OFFSET_WRAP
             else None
         )
+        #: Builds the member of a plain record, for :meth:`members_and_entries`. May be
+        #: dropped during a walk: the records after are then all entries.
+        self.plain: PlainBuilder | None = None
+        if self._local_data_start_at is None and not end.disk_starts:
+            # A compressed size that may have wrapped is settled on the entry, and a
+            # part's start is added to its offset.
+            self.plain = plain
         self.findings: list[WalkFinding] = []
         self.entries_read: int | None = None
+
+    def members_and_entries(self) -> Iterator[CentralEntry | ArchiveMember]:
+        """The walk, with the finished member in place of the entry wherever ``plain``
+        builds one from the record: for a listing, which wants no entry of its own for
+        them. Same order, damage and findings as ``iter()``."""
+        return iter(self) if self.plain is None else self._entries(plain=True)
 
     def __iter__(self) -> Iterator[CentralEntry]:
         start_at = self._local_data_start_at
         if start_at is None:
-            yield from self._entries()
+            yield from cast("Iterator[CentralEntry]", self._entries())
             return
         # An entry whose compressed size may have wrapped, held back until the next
         # entry's offset says where its data ends, with where its data starts.
         pending: tuple[CentralEntry, int] | None = None
         try:
-            for entry in self._entries():
+            for entry in cast("Iterator[CentralEntry]", self._entries()):
                 if pending is not None:
                     held, held_start = pending
                     pending = None
@@ -1365,7 +1384,9 @@ class CentralDirectoryWalk:
             entry.compressed_size += gap
             entry.compressed_size_correction = gap
 
-    def _entries(self) -> Iterator[CentralEntry]:
+    def _entries(
+        self, *, plain: bool = False
+    ) -> Iterator[CentralEntry | ArchiveMember]:
         """Yield the directory's entries in order, before any wrapped compressed size
         is settled (``__iter__`` does that).
 
@@ -1376,6 +1397,10 @@ class CentralDirectoryWalk:
         offset wrapped past 4 GiB (``_unwrapped_offset``); and check that the next
         header starts where this entry ends. The end-record findings are added once
         the last entry is out.
+
+        With ``plain``, a record that :attr:`plain` builds a member from skips the steps
+        after the signature search: it is followed by a header or the directory's end,
+        and its offset is not below the members before it, so nothing is corrected.
         """
         end = self._end
         self.findings = []
@@ -1387,11 +1412,12 @@ class CentralDirectoryWalk:
         stored_header_at = self._stored_header_at
         data = b""  # directory bytes from data_start, never past cd_size
         data_start = 0  # directory-relative offset of data[0]
+        data_end = 0  # and of its end
 
         def ensure(pos: int, want_end: int) -> None:
             """Hold the directory bytes up to ``want_end`` (or ``cd_size``), from ``pos``."""
-            nonlocal data, data_start
-            have = data_start + len(data)
+            nonlocal data, data_start, data_end
+            have = data_end
             if want_end <= have or have >= cd_size:
                 return
             # Drop what the walk has passed, then read forward in large pieces.
@@ -1405,6 +1431,7 @@ class CentralDirectoryWalk:
                 pieces.append(piece)
                 have += len(piece)
             data = b"".join(pieces)
+            data_end = have
 
         name_at_offset = self._local_name_at if self._corrects_offsets else None
         # ``base`` modulo 2³², tried once, on the first entry, when ``base`` is past it.
@@ -1430,7 +1457,9 @@ class CentralDirectoryWalk:
         while pos < cd_size and not at_signature_record:
             if pos == stored_header_at:
                 stored_header_at = None
-            ensure(pos, pos + CENTRAL_HEADER_SIZE)
+            # Nearly every record is in ``data`` already: compare before the call.
+            if pos + CENTRAL_HEADER_SIZE > data_end:
+                ensure(pos, pos + CENTRAL_HEADER_SIZE)
             off = pos - data_start
             if len(data) - off < CENTRAL_HEADER_SIZE:
                 raise CorruptionError(
@@ -1458,7 +1487,8 @@ class CentralDirectoryWalk:
                     f"ZIP central directory entry #{index}'s {field} runs "
                     f"{entry_end - cd_size} bytes past the central directory's end"
                 )
-            ensure(pos, entry_end)
+            if entry_end > data_end:
+                ensure(pos, entry_end)
             at = name_at - data_start
             name = data[at : at + name_len]
             at += name_len
@@ -1478,6 +1508,28 @@ class CentralDirectoryWalk:
                     index,
                     base,
                 )
+            elif (
+                plain
+                and not comment_len
+                and wrapped_base is None
+                and (build := self.plain) is not None
+                and (
+                    entry_end == cd_size or data.startswith(sig, entry_end - data_start)
+                )
+            ):
+                offset = fields[_CENTRAL_HEADER_OFFSET] + base
+                if offset >= previous_end or name_at_offset is None:
+                    member = build(fields, name, extra, index, offset)
+                    if member is not None:
+                        previous_end = (
+                            offset
+                            + LOCAL_HEADER_SIZE
+                            + fields[_CENTRAL_COMPRESSED_SIZE]
+                        )
+                        yield member
+                        index += 1
+                        pos = entry_end
+                        continue
 
             entry = _central_entry(fields, name, extra, comment, index=index, base=base)
             if end.disk_starts:
@@ -1865,7 +1917,7 @@ def _count_matches(end: EndRecord, count: int) -> bool:
 #: The fixed header's fields as ``_CENTRAL_HEADER`` unpacks them: signature, made-by
 #: version and host, needed version and host, flags, method, DOS time and date, CRC,
 #: both sizes, the three variable lengths, disk, both attribute fields, header offset.
-_CentralFields = tuple[
+CentralFields = tuple[
     bytes,
     int,
     int,
@@ -1888,7 +1940,13 @@ _CentralFields = tuple[
 ]
 
 
-def _unpack_central(buffer: bytes, offset: int, index: int) -> _CentralFields:
+#: ``build(fields, name, extra, index, offset)``: the member of a central header with no
+#: comment, or ``None`` when it is not plain. ``offset`` is the stored one plus the
+#: directory's base, and is not used when a field defers to a ZIP64 extra field.
+PlainBuilder = Callable[[CentralFields, bytes, bytes, int, int], "ArchiveMember | None"]
+
+
+def _unpack_central(buffer: bytes, offset: int, index: int) -> CentralFields:
     """Unpack the fixed 46 bytes of central directory header ``index`` at ``offset``.
 
     A tuple, not an object: the walk unpacks one per member. ``CorruptionError`` when
@@ -1903,7 +1961,7 @@ def _unpack_central(buffer: bytes, offset: int, index: int) -> _CentralFields:
 
 
 def _central_entry(
-    fields: _CentralFields,
+    fields: CentralFields,
     name: bytes,
     extra: bytes,
     comment: bytes,
@@ -1948,7 +2006,7 @@ def _central_entry(
             disk_start=disk_start,
             index=index,
         )
-    elif extra and _ZIP64_EXTRA_HEADER in extra:
+    elif extra and ZIP64_EXTRA_HEADER in extra:
         # No field defers to a ZIP64 field, so none is read; the reader checks
         # whether one is there anyway. Most blobs that pass the byte test hold a
         # Windows writer's NTFS field, whose attribute tag is 1.
@@ -1979,7 +2037,7 @@ def _central_entry(
 
 #: The bytes a ZIP64 extra field starts with, a cheap test before the walk over the
 #: blob.
-_ZIP64_EXTRA_HEADER = _ZIP_EXTRA_ZIP64.to_bytes(2, "little")
+ZIP64_EXTRA_HEADER = _ZIP_EXTRA_ZIP64.to_bytes(2, "little")
 
 
 def unused_zip64_values(

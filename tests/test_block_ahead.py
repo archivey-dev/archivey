@@ -7,14 +7,18 @@ those of a decode without them. ``dev-docs/topics/decode-ahead.md``.
 from __future__ import annotations
 
 import bz2
+import contextlib
 import dataclasses
 import functools
 import io
 import itertools
+import os
 import random
+import signal
 import tarfile
 import threading
 import time
+import warnings
 from collections.abc import Callable, Iterator
 from typing import Any, cast
 
@@ -24,6 +28,7 @@ import archivey
 from archivey import ArchiveyConfig
 from archivey.config import DecoderLimits, ProcessIsolation
 from archivey.exceptions import ArchiveyError, CorruptionError, TruncatedError
+from archivey.internal.caller_stop import release_left_held
 from archivey.internal.config import AcceleratorMode, StreamConfig
 from archivey.internal.streams import block_ahead, decompressor_stream
 from archivey.internal.streams.block_ahead import BlockJobs, InputAhead, block_jobs
@@ -36,6 +41,7 @@ from archivey.internal.streams.codecs.bzip2_blocks import (
 )
 from archivey.internal.streams.decompressor_stream import DecompressorStream
 from tests.streams_util import NonSeekableBytesIO, insert_bits
+from tests.test_read_after_failure import _in_its_own_thread, _Interrupt, _interrupt_in
 
 
 def _text(size: int, seed: int) -> bytes:
@@ -494,7 +500,7 @@ def test_a_block_decodes_from_the_pieces_it_was_read_in(
 def test_a_job_holds_no_copy_of_its_input() -> None:
     data = random.Random(4).randbytes(250_000)
     jobs = BlockJobs(2)
-    jobs._running = 2  # so none starts
+    jobs._running = {1, 2}  # so none starts
     ahead = InputAhead(bzip2_ahead.Bzip2BlockFinder(jobs))
     ahead.start(0)
     blob = bz2.compress(data, 1)
@@ -798,6 +804,123 @@ def test_an_interrupt_while_reading_ahead_leaves_the_right_bytes(
                     break
                 out += piece
         assert DATA.startswith(out)
+
+
+@_in_its_own_thread
+def test_an_interrupt_on_any_line_costs_no_bytes_and_no_thread(
+    taken: list[bool],
+) -> None:
+    check_interrupts_on_any_line(_blob("one"), DATA)
+    assert any(taken)
+
+
+def check_interrupts_on_any_line(raw: bytes, data: bytes) -> None:
+    """Lines of ``block_ahead`` on the reader's thread. The next read goes on from
+    ``tell()``, and every thread ends."""
+    for line in range(1, 100_000, 9):
+        with _open(raw, 3) as stream:
+            with (
+                _interrupt_in(block_ahead, line) as ran,
+                contextlib.suppress(_Interrupt),
+            ):
+                stream.read(90_000)
+                stream.read(170_000)
+            if ran[0] < line:
+                break
+            at = stream.tell()
+            assert stream.read() == data[at:], line
+    assert line > 100
+    _wait_until(lambda: not _decoding())
+
+
+@pytest.mark.parametrize("after", ["enter", "exit"])
+def test_an_interrupt_beside_the_lock_leaves_no_thread_waiting(
+    after: str, taken: list[bool], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    check_interrupts_beside_the_lock(_blob("one"), DATA, after, monkeypatch)
+    assert any(taken)
+
+
+def check_interrupts_beside_the_lock(
+    raw: bytes, data: bytes, after: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A signal can stop ``Condition`` with its lock taken: before ``with`` knows of it,
+    or before the release. The reader takes it again without a wait, so only the threads
+    show it: they never end."""
+    reader = threading.current_thread()
+    uses = stop_at = interrupted = 0
+    locks: list[threading.Condition] = []
+
+    class Interrupted(threading.Condition):
+        def _use(self) -> None:
+            nonlocal uses
+            if threading.current_thread() is reader:
+                uses += 1
+                if uses == stop_at:
+                    raise KeyboardInterrupt
+
+        def __enter__(self) -> bool:
+            entered = super().__enter__()
+            if after == "enter":
+                self._use()
+            return entered
+
+        def __exit__(self, *args: object) -> None:
+            if after == "exit":
+                self._use()
+            super().__exit__(*args)
+
+    make = BlockJobs.__init__
+
+    def init(self: BlockJobs, *args: Any, **kwargs: Any) -> None:
+        make(self, *args, **kwargs)
+        self._changed = Interrupted()
+        locks.append(self._changed)
+
+    monkeypatch.setattr(BlockJobs, "__init__", init)
+    try:
+        for nth in range(1, 1000):
+            with _open(raw, 3) as stream:
+                uses, stop_at = 0, nth
+                try:
+                    while stream.read(20_000):
+                        pass
+                    stop_at = 0  # The close takes the lock too.
+                    break
+                except KeyboardInterrupt:
+                    at = stream.tell()
+                stop_at = 0
+                assert stream.read() == data[at:], nth
+            interrupted += 1
+            _wait_until(lambda: not _decoding())
+    finally:
+        for lock in locks:  # A failure here must not fail the tests after it.
+            release_left_held(lock)
+    assert interrupted > 5
+
+
+@pytest.mark.skipif(not hasattr(os, "fork"), reason="needs os.fork")
+def test_a_forked_child_reads_on(taken: list[bool]) -> None:
+    check_a_forked_child(_blob("one"), DATA)
+    assert any(taken)
+
+
+def check_a_forked_child(raw: bytes, data: bytes) -> None:
+    with _open(raw, 3) as stream:
+        head = stream.read(100_000)
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore", DeprecationWarning)  # A fork with threads.
+            pid = os.fork()
+        if pid == 0:  # pragma: no cover - runs in the forked process
+            code = 1
+            try:
+                signal.alarm(20)  # Ends a child that hangs.
+                code = 0 if head + stream.read() == data else 2
+            finally:
+                os._exit(code)
+        _, status = os.waitpid(pid, 0)
+        assert status == 0
+        assert head + stream.read() == data
 
 
 def _wait_until(done: Callable[[], bool]) -> None:

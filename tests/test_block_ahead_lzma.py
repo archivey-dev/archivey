@@ -9,6 +9,7 @@ from __future__ import annotations
 import functools
 import io
 import lzma
+import os
 import random
 import struct
 import threading
@@ -30,7 +31,16 @@ from archivey.internal.streams.codecs import (
 )
 from archivey.types import CompressionAlgorithm
 from tests.streams_util import make_lzip_member, make_multi_member_lzip
-from tests.test_block_ahead import _Fails, _open, _outcome, taken
+from tests.test_block_ahead import (
+    _Fails,
+    _open,
+    _outcome,
+    check_a_forked_child,
+    check_interrupts_beside_the_lock,
+    check_interrupts_on_any_line,
+    taken,
+)
+from tests.test_read_after_failure import _in_its_own_thread
 
 # ``taken`` is a fixture.
 from tests.test_salvage_segments_xz import _stream as xz_stream, _text
@@ -647,7 +657,7 @@ def test_a_block_decodes_from_the_pieces_it_was_read_in(kind: str, size: int) ->
 @pytest.mark.parametrize("kind", ["lzip", "xz"])
 def test_a_job_holds_no_copy_of_its_input(kind: str) -> None:
     jobs: BlockJobs[Any] = BlockJobs(2)
-    jobs._running = 2  # so none starts
+    jobs._running = {1, 2}  # so none starts
     ahead = _ahead(kind, jobs)
     blob = _blob(kind)
     for at in range(0, len(blob), 65_536):
@@ -686,3 +696,28 @@ def test_the_input_held_stays_within_its_limit(
     _same(_outcome(blob, 4, decoder_limits=limits), want)
     assert held or cap < 1 << 20
     assert any(taken) == (kind in WITH_JOBS and cap == 1 << 22)
+
+
+@_in_its_own_thread
+@pytest.mark.parametrize("kind", ["lzip", "xz"])
+def test_an_interrupt_on_any_line_costs_no_bytes_and_no_thread(
+    kind: str, taken: list[bool]
+) -> None:
+    check_interrupts_on_any_line(_blob(kind), DATA)
+    assert any(taken)
+
+
+@pytest.mark.parametrize("after", ["enter", "exit"])
+@pytest.mark.parametrize("kind", ["lzip", "xz"])
+def test_an_interrupt_beside_the_lock_leaves_no_thread_waiting(
+    kind: str, after: str, taken: list[bool], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    check_interrupts_beside_the_lock(_blob(kind), DATA, after, monkeypatch)
+    assert any(taken)
+
+
+@pytest.mark.skipif(not hasattr(os, "fork"), reason="needs os.fork")
+@pytest.mark.parametrize("kind", ["lzip", "xz"])
+def test_a_forked_child_reads_on(kind: str, taken: list[bool]) -> None:
+    check_a_forked_child(_blob(kind), DATA)
+    assert any(taken)
