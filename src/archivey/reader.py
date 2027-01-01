@@ -1111,7 +1111,8 @@ class ArchiveReader(ForwardArchiveReader):
         The bytes are as the archive holds them: still compressed
         (``member.compression``) and still encrypted, with what the encryption adds
         around them (a salt, a header, a check value). Two members may give the same
-        span.
+        span, and in a ZIP that lost bytes, or gained some, the spans of two members may
+        overlap.
 
         The offset counts from the first byte of the source, data in front of the
         archive included: a self-extractor's program is part of it. For a file object,

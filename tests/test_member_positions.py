@@ -225,6 +225,22 @@ def test_zip_offset_outside_the_archive() -> None:
                 call("a.txt")
 
 
+def test_zip_span_past_the_end_beside_a_header_offset_past_the_end() -> None:
+    # The other member's offset, past the directory, is no bound for the first.
+    data = bytearray(make_zip())
+    first = data.index(b"PK\1\2")
+    second = data.index(b"PK\1\2", first + 4)
+    struct.pack_into("<I", data, first + 20, 2 * len(data))
+    for _ in range(3):
+        struct.pack_into("<I", data, second + 42, 10 * len(data))
+        second = data.find(b"PK\1\2", second + 4)
+    with open_bytes(bytes(data)) as reader:
+        with pytest.raises(CorruptionError, match="Overlapped entries"):
+            reader.data_span("a.txt")
+        with pytest.raises(CorruptionError):
+            reader.open("a.txt")
+
+
 @pytest.mark.parametrize("seed", range(4))
 def test_damaged_zip_raises_only_archivey_errors(seed: int) -> None:
     """A span that is returned is inside the file, and holds what ``read()`` reads."""
