@@ -305,7 +305,6 @@ class SingleFileReader(BaseArchiveReader):
                     usage=self._usage,
                 )
             ),
-            chosen_codec=chosen,
             source_origin=source.payload_origin,
         )
 
@@ -483,7 +482,14 @@ class SingleFileReader(BaseArchiveReader):
         # Per-codec metadata extraction lives on the codec object (gzip FNAME/mtime, xz/lzip
         # decompressed size); the reader stays codec-agnostic and just supplies the
         # source-reading hooks the extractor may need (the base method is a no-op).
-        self._stream_codec.extract_metadata(self._metadata_context(), member)
+        context = self._metadata_context()
+        if self._codec_config.chosen_codec is not None:
+            # A chosen codec decodes; what the file records stays known without it. Its
+            # own ``stored_metadata`` comes after, so what it reads wins.
+            registered = stream_codec_for_format(self._format.stream)
+            if registered.available(self._metadata_config.excluded_libraries):
+                registered.extract_metadata(context, member)
+        self._stream_codec.extract_metadata(context, member)
         # The data's own checks, which no listing field records: a codec that checks
         # every byte, or one whose frames may each carry a check.
         codec = self._stream_codec
@@ -743,7 +749,8 @@ class SingleFileReader(BaseArchiveReader):
         # and emits the reports recorded here. A crafted file of many tiny xz streams
         # makes the scan expensive, so it runs once. Otherwise a degraded index goes to
         # resolve_collector's throwaway (a WARNING line and nothing else).
-        keep = self._codec_config.seekable
+        # A codec the caller chose makes its own index.
+        keep = self._codec_config.seekable and self._codec_config.chosen_codec is None
         recorder = _IndexReportRecorder() if keep else None
         config = replace(self._metadata_config, collector=recorder)
 

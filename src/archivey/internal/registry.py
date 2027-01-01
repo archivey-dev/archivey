@@ -610,8 +610,10 @@ class BackendRegistry:
         self, stream: StreamFormat, provider: str
     ) -> StreamCodec | None:
         """The codec that ``FormatPolicy(replace={stream: provider})`` decodes with, as
-        :meth:`alternative` answers for a container."""
-        if self.provider_of(stream) == provider:
+        :meth:`alternative` answers for a container. ``None`` too for a type that no
+        codec here has, such as one only an unusable package names: the default lookup
+        says why."""
+        if single_file_codec(stream) is None or self.provider_of(stream) == provider:
             return None
         kept = alternative_codecs().get((stream, provider))
         if kept is not None:

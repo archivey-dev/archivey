@@ -7,6 +7,7 @@ from __future__ import annotations
 import dataclasses
 import gzip
 import io
+import lzma
 import sys
 import tarfile
 import zipfile
@@ -19,6 +20,7 @@ import pytest
 
 from archivey import (
     ArchiveFormat,
+    ArchiveMember,
     ArchiveyConfig,
     FormatPolicy,
     PackageNotInstalledError,
@@ -616,6 +618,84 @@ def test_a_package_decodes_archivey_s_own_file_type(site: Path) -> None:
     assert _read_one(data, isolated) == b"a MARK"
     own = _config(replace={StreamFormat.GZIP: "archivey"})
     assert _read_one(data, own) == b"a mark"
+
+
+def test_a_chosen_codec_keeps_what_the_file_records(site: Path) -> None:
+    _codec_package(site, TRIAL, "gz", b"MARK")
+    _codec_package(site, "archivey-aab", "xz", b"MARK")
+    code = site / "archivey_aab" / "codec.py"
+    code.write_text(
+        code.read_text()
+        .replace("import zlib", "import lzma, zlib")
+        .replace("return Upper()", "return lzma.LZMADecompressor()")
+    )
+    _load()
+    data = io.BytesIO()
+    with gzip.GzipFile("original.txt", "wb", fileobj=data, mtime=1_700_000_000) as file:
+        file.write(b"mark")
+
+    def member(data: bytes, config: ArchiveyConfig | None = None) -> ArchiveMember:
+        with open_archive(io.BytesIO(data), config=config) as reader:
+            return reader.members()[0]
+
+    plain = member(data.getvalue())
+    chosen = member(data.getvalue(), _config(replace={StreamFormat.GZIP: TRIAL}))
+    assert (chosen.raw_name, chosen.modified) == (b"original.txt", plain.modified)
+    assert chosen.modified is not None
+    assert chosen.extra == plain.extra != {}
+    # The size in an xz index too.
+    config = _config(replace={StreamFormat.XZ: "archivey-aab"})
+    assert member(lzma.compress(b"mark"), config).size == 4
+
+
+def test_the_chosen_codec_s_own_metadata_comes_last(site: Path) -> None:
+    _codec_package(site, TRIAL, "gz", b"MARK")
+    code = site / TRIAL.replace("-", "_") / "codec.py"
+    code.write_text(
+        code.read_text()
+        + """
+    metadata_head = 2
+
+    def stored_metadata(self, head):
+        return StoredMetadata(name=b"mine", name_key="trial.name")
+""".replace("StoredMetadata(", "__import__('archivey.formats').formats.StoredMetadata(")
+    )
+    _load()
+    config = _config(replace={StreamFormat.GZIP: TRIAL})
+    data = gzip.compress(b"mark", mtime=1_700_000_000)
+    with open_archive(io.BytesIO(data), config=config) as reader:
+        (member,) = reader.members()
+    assert member.raw_name == b"mine"
+    assert member.extra["trial.name"] == "mine"
+    assert member.modified is not None
+
+
+def test_a_type_only_an_unusable_package_names(site: Path) -> None:
+    _codec_package(site, STABLE, "toz", b"kept")
+    manifest = site / STABLE.replace("-", "_") / "archivey-manifest.toml"
+    manifest.write_text(manifest.read_text().replace('"1.3"', '"1.99"'))
+    _load()
+    raw = ArchiveFormat(ContainerFormat.RAW_STREAM, TOZ)
+    config = _config(replace={TOZ: "archivey-absent"})
+    for asked in (None, config):
+        found = format_availability(raw, config=asked)
+        assert found.support is FormatSupport.NONE
+        assert [m.name for m in found.missing] == [STABLE]
+        with pytest.raises(PackageNotInstalledError, match=STABLE):
+            open_archive(io.BytesIO(TOZ_MAGIC), format=raw, config=asked)
+
+
+def test_a_missing_codec_leaves_detection_as_it_is(site: Path) -> None:
+    config = _config(
+        only=[ContainerFormat.TAR, StreamFormat.GZIP],
+        replace={StreamFormat.GZIP: "archivey-absent"},
+    )
+    data = gzip.compress(_tar())
+    assert detect_format(io.BytesIO(data), config=config).format == (
+        ArchiveFormat.TAR_GZ
+    )
+    with pytest.raises(PackageNotInstalledError, match="archivey-absent"):
+        open_archive(io.BytesIO(data), config=config)
 
 
 def test_a_chosen_codec_leaves_archive_members_alone(site: Path) -> None:

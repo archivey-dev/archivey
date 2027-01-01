@@ -657,6 +657,9 @@ def _probe_inner_container(
         return None
     excluded = workspace.excluded_libraries if workspace is not None else NO_EXCLUSIONS
     chosen = formats._codec_for(stream_format) if formats is not None else None
+    if chosen is not None and not chosen.available(excluded):
+        # The registered codec says what the file is; the read names what is missing.
+        chosen = None
     limit = _inner_probe_input_limit(codec, workspace, excluded, chosen)
     if limit is None:
         return None
