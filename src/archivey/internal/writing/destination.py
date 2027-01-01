@@ -79,7 +79,8 @@ class Destination:
         when the output, a ``what``, cannot be sought."""
 
     def patch(self, data: bytes) -> None:
-        """Replace the first bytes of the output, which were written before."""
+        """Replace the first bytes of the output, which were written before. The next
+        ``write`` goes on at its end."""
         raise NotImplementedError
 
     def commit(self) -> None:
@@ -158,7 +159,13 @@ class StreamDestination(Destination):
     @override
     def patch(self, data: bytes) -> None:
         end = self._stream.tell()
-        self._stream.seek(self._start)
+        try:
+            self._stream.seek(self._start)
+        except OSError as error:
+            raise StreamNotSeekableError(
+                "This stream says that it can seek, but it refused to go back to the "
+                "start of the archive. Write it to a path, or choose ZIP or TAR."
+            ) from error
         _write_all(self._stream, data)
         self._stream.seek(end)
 
@@ -244,8 +251,10 @@ class PathDestination(Destination):
     @override
     def patch(self, data: bytes) -> None:
         assert self._file is not None
+        end = self._file.tell()
         self._file.seek(0)
         self._file.write(data)
+        self._file.seek(end)
 
     @override
     def commit(self) -> None:

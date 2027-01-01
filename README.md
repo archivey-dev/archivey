@@ -4,8 +4,8 @@
 
 archivey is a Python library that lists, reads and safely extracts archives through one
 interface, whatever the format: ZIP, TAR, 7z, RAR, ISO and [many
-more](https://archivey-dev.github.io/archivey/formats/). It can also create ZIP and TAR
-archives, which is new and experimental.
+more](https://archivey-dev.github.io/archivey/formats/). It can also create ZIP, 7z and
+TAR archives, which is new and experimental.
 
 ```python
 import hashlib

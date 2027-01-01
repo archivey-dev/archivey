@@ -28,6 +28,7 @@ from archivey.diagnostics import DiagnosticCode, DiagnosticPolicy
 from archivey.exceptions import DiagnosticRaisedError, StreamNotSeekableError
 from archivey.internal.backends.sevenzip.parser import _Cursor
 from archivey.internal.writing import sevenzip
+from archivey.internal.writing.destination import PathDestination, StreamDestination
 from archivey.types import EXTRA_SPECIAL_FILE_TYPE, TarExtra
 from archivey.writing import ArchiveWriter, create_archive
 from tests.conftest import run_7z
@@ -316,6 +317,13 @@ def test_metadata() -> None:
     assert lost == ("windows_attrs",)
     _, lost = one(whole.replace(windows_attrs=0x80020))
     assert lost == ("windows_attrs",)
+    # A RAR from Windows can hold any bits. Readers take these for a Unix mode.
+    for bits in (0o104777 << 16, 0o104777 << 16 | 0x8000, 0x8000, 0x20000000):
+        read, lost = one(windows.replace(windows_attrs=bits | 0x20))
+        assert read.mode is None and read.is_file, hex(bits)
+        assert read.windows_attrs == (bits | 0x20) & 0x0FFF7FFF
+        assert read.created == WHEN
+        assert lost == ("windows_attrs",)
     old = datetime(1500, 6, 1, tzinfo=UTC)
     read, lost = one(whole.replace(modified=old, comment="note", uid=0, gid=5))
     assert lost == ("uid", "gid", "modified", "comment")
@@ -436,9 +444,28 @@ def test_a_stream_that_cannot_go_back_is_refused(tmp_path: Path) -> None:
     # It says that it can seek. Better now than after the last member.
     with (
         gzip.open(tmp_path / "x.gz", "wb") as stream,
-        pytest.raises(OSError, match="seek"),
+        pytest.raises(StreamNotSeekableError, match="refused to go back") as caught,
     ):
         create_archive(stream, "7z")  # ty: ignore[invalid-argument-type]
+    assert isinstance(caught.value.__cause__, OSError)
+
+
+@pytest.mark.parametrize("kind", ["stream", "path"])
+def test_a_patch_leaves_the_output_at_its_end(kind: str, tmp_path: Path) -> None:
+    path, stream = tmp_path / "x", io.BytesIO()
+    out = (
+        StreamDestination(stream)
+        if kind == "stream"
+        else PathDestination(str(path), replace=False)
+    )
+    out.open()
+    out.allow_patch("7z")
+    out.write(b"....abc")
+    out.patch(b"head")
+    out.write(b"def")
+    out.commit()
+    written = stream.getvalue() if kind == "stream" else path.read_bytes()
+    assert written == b"headabcdef"
 
 
 @pytest.mark.parametrize("last", ["text", "archive"])

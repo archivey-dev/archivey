@@ -54,6 +54,9 @@ _DIRECTORY = 0x10
 _REPARSE_POINT = 0x400
 #: Says that the high 16 bits are a Unix mode, as 7-Zip and p7zip write it.
 _UNIX_EXTENSION = 0x8000
+#: The bits of Windows attributes that no reader takes for a Unix mode. archivey looks
+#: for a file type in the top four, and 7-Zip goes by ``_UNIX_EXTENSION``.
+_NO_MODE = 0xFFFFFFFF & ~(0xF0000000 | _UNIX_EXTENSION)
 _FILE_TYPES: Final = {
     MemberType.FILE: 0o100000,
     MemberType.DIRECTORY: 0o040000,
@@ -199,7 +202,7 @@ class SevenZipWriteBackend(WriteBackend):
         self._owner_reported = False
         out.write(_UNFINISHED)
         # Now and not at the end: some streams, a GzipFile among them, say that they can
-        # seek and then refuse to go back.
+        # seek and then refuse to go back. That shows only once there is output.
         patch(_UNFINISHED)
 
     @override
@@ -227,7 +230,7 @@ class SevenZipWriteBackend(WriteBackend):
         fields += times_before_1601(self, member)
         if member_comment(member):
             fields.append("comment")
-        kept = 0xFFFF if self._has_mode(member) else 0xFFFFFFFF
+        kept = 0xFFFF if self._has_mode(member) else _NO_MODE
         if loses_attributes(member, kept=kept & ~_REPARSE_POINT):
             fields.append("windows_attrs")
         if has_tar_attributes(member):
@@ -242,7 +245,7 @@ class SevenZipWriteBackend(WriteBackend):
     @staticmethod
     def _has_mode(member: ArchiveMember) -> bool:
         """Whether a Unix mode is stored: always, but for a member that has Windows
-        attributes and no mode, which 7-Zip on Windows stores as they are."""
+        attributes and no mode. Those are stored alone, as 7-Zip on Windows does."""
         return (
             member.mode is not None
             or member.windows_attrs is None
@@ -300,7 +303,7 @@ class SevenZipWriteBackend(WriteBackend):
         if member.type is MemberType.DIRECTORY:
             attributes |= _DIRECTORY
         if not self._has_mode(member):
-            return attributes
+            return attributes & _NO_MODE
         mode = member.mode
         if mode is None:
             mode = _DEFAULT_MODES[member.type]

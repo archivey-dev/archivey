@@ -147,7 +147,8 @@ with create_archive("album.7z", block_size=4 * 2**20) as archive:
 
 The last step of writing a 7z is to fill in its first bytes. That works at a path, or in a stream
 that can seek, such as a file you opened with `"wb"`. A pipe can't, so it raises
-`StreamNotSeekableError` before anything is written.
+`StreamNotSeekableError` before anything is written. Python's `GzipFile` says it can seek but
+can't go back: it raises the same error, after the first 32 bytes are written.
 
 `reproducible=True` gives the same bytes for the same files on another machine. Every member gets
 one fixed time, no owner and plain permissions. A different version of the compression library can
