@@ -22,7 +22,7 @@ from archivey.exceptions import (
     raw_message_of,
 )
 from archivey.internal.backends.rar.crypto import RarKdfCache
-from archivey.internal.backends.rar.headers import RarEncryptionInfo
+from archivey.internal.backends.rar.headers import RarEncryptionInfo, archive_index
 from archivey.internal.backends.rar.rar5 import _check_rar5_password
 from archivey.internal.config import KeyDerivationBudget
 from archivey.internal.password import (
@@ -182,7 +182,7 @@ class RarPasswords:
         ``EncryptionError``, marked as unverified data when every candidate failed to
         decode, since a wrong password and damage look the same.
         """
-        found = self._judged.get(id(reference))
+        found = self._judged.get(archive_index(reference))
         if found is not None:
             return found
         try:
@@ -212,12 +212,12 @@ class RarPasswords:
             raise error from exc
         finally:
             cleanup()
-        self._judged[id(reference)] = found
+        self._judged[archive_index(reference)] = found
         if verdict is PasswordConfirmVerdict.CONFIRMED:
-            self._confirmed.add(id(reference))
+            self._confirmed.add(archive_index(reference))
         return found
 
     def confirmed(self, member: ArchiveMember) -> bool:
         """Whether :meth:`judged` confirmed its candidate against ``member``'s CRC, so
         a read of it needs no unverified-read report."""
-        return id(member) in self._confirmed
+        return archive_index(member) in self._confirmed

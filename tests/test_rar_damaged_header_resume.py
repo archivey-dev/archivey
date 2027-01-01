@@ -24,7 +24,7 @@ from archivey.exceptions import (
     DiagnosticRaisedError,
     TruncatedError,
 )
-from archivey.internal.backends.rar.headers import RarArchive
+from archivey.internal.backends.rar.headers import RarArchive, number_members
 from archivey.internal.backends.rar.parser import parse_rar_archive, parse_rar_volumes
 from archivey.internal.diagnostic_contexts import MemberHeaderDamageContext
 from tests.conftest import requires, requires_binary
@@ -1205,9 +1205,10 @@ def test_a_new_solid_group_is_not_behind_an_earlier_groups_encryption() -> None:
             in_new_group,
         ],
     )
+    number_members(reader._archive)
     behind = reader._members_behind_encryption()
     assert behind == {
-        id(m) for m in (after_secret, folder, still_after, stored, damaged)
+        m.index for m in (after_secret, folder, still_after, stored, damaged)
     }
 
 

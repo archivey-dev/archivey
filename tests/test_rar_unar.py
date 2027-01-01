@@ -1127,7 +1127,7 @@ def test_solid_pass_refuses_readable_members_past_the_cap(
 
     def refuse_last(archive: object) -> set[int]:
         payload = [m for m in archive.members if m.is_payload_file()]  # type: ignore[attr-defined]
-        return {id(payload[-1])}
+        return {payload[-1].index}
 
     monkeypatch.setattr(rar_unar, "_rar5_solid_after_empty", refuse_last)
     monkeypatch.setattr(rar_unar, "MAX_SELECTED_ENTRIES", 1)

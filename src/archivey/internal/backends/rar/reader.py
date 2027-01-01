@@ -122,6 +122,7 @@ from archivey.internal.backends.rar.headers import (
     RarParseOptions,
     _Rar3Comment,
     _rar5_redirect_target,
+    archive_index,
     comment_metadata_bytes,
     header_metadata_bytes,
     locale_mapped_escapes,
@@ -638,7 +639,7 @@ class _RestOutputs:
 
     The work stays linear in the archive however many streams are damaged. The
     streams are listed once (``groups``, with ``starts`` their first archive
-    indices and ``index_of`` each parsed member's archive index by ``id``), so a
+    indices), so a
     move scans no member. And a run is copied only when a member is read from
     it, and is sized by ``RarReader._rest_run`` so that the streams a failure
     makes the pass copy again are fewer bytes than the runs read without one
@@ -654,7 +655,6 @@ class _RestOutputs:
 
     groups: list[_PassRun]
     starts: list[int]
-    index_of: dict[int, int]
     blocked_through: int
     run: _PassRun | None = None
     stop: int = 0
@@ -682,8 +682,7 @@ class _FoundPass:
     """How a solid pass reads the members salvage found past damage: runs over
     synthetic archives of whole found solid streams (:class:`_PassRun`), read back
     to back after the original archive's pipe, each found member's offset in that
-    output by ``id`` of its parsed member, and the dictionary cost of reading up
-    to it, by ``id`` of its listed member."""
+    output and the dictionary cost of reading up to it, by archive index."""
 
     runs: list[_PassRun]
     offsets: dict[int, int]
@@ -1262,7 +1261,7 @@ def _plain_unrar_masks(
     name_max: int,
 ) -> dict[int, str]:
     """The members an ``-n`` mask on the original archive selects alone, by
-    ``id(member)``, with the mask text for each.
+    archive index, with the mask text for each.
 
     Empty when any name in the archive is not plain (:func:`_plain_unrar_text`):
     then ``unrar``'s reading of some name is not archivey's, and no mask is trusted
@@ -1315,7 +1314,7 @@ def _plain_unrar_masks(
                 not windows or _windows_plain(text, loose_directories=loose_directories)
             )
         ):
-            plain[id(member)] = text
+            plain[archive_index(member)] = text
     return plain
 
 
@@ -1848,7 +1847,6 @@ class RarReader(BaseArchiveReader):
         # Whether reads may be fed rolling volumes (:meth:`_rolling_ok`).
         self._rolling_volumes: bool | None = None
         self._volume_count = max(source.volume_count, volume_count)
-        self._member_positions: dict[int, int] | None = None
         # The data program, with ``AUTO`` resolved once for the life of this reader.
         # ``RarOptions.unrar_path`` / ``unar_path``: the one binary each program
         # may be, or ``None`` to search ``PATH``. Every spawn passes them on.
@@ -1989,8 +1987,7 @@ class RarReader(BaseArchiveReader):
             )
         # Each compressed member's solid run under unar (``_unar_solid_runs``).
         self._unar_runs: dict[int, SolidRun] | None = None
-        # ``_member_for`` and ``_measured_size``: a pass over members of unknown size.
-        self._members_by_raw: dict[int, ArchiveMember] | None = None
+        # Members of unknown size whose own read failed (``_measured_size``).
         self._unmeasurable: set[int] = set()
         # Built once from the parse, and only when the caller chose unar: it holds the
         # refusals and the pipe layout, and none of it applies to unrar.
@@ -2002,7 +1999,7 @@ class RarReader(BaseArchiveReader):
         self._cost_notes = self._program_copy_notes(source, self._cost_notes)
         # Members an unknown-version member ahead of them keeps from being decoded:
         # by any program in its solid stream, by ``unrar`` in the rest of a solid
-        # archive. Keyed by ``id`` of the parsed member.
+        # archive.
         self._solid_after_undecodable = solid_after_undecodable(self._archive)
         self._check_header_metadata_budget()
         self._archive.comment = self._resolve_rar3_comment(self._archive.comment)
@@ -2019,11 +2016,11 @@ class RarReader(BaseArchiveReader):
         ):
             self._cost_notes = (*self._cost_notes, _NO_DECOMPRESSOR_NOTE)
         # The dictionary memory each member's read costs under the program that will
-        # run it, keyed by ``id(member)``, checked against
+        # run it, by archive index, checked against
         # ``DecoderLimits.max_decoder_memory`` before that program starts. The two
         # programs allocate differently, so each has a rule. Under ``NONE`` nothing runs
         # and nothing consults this.
-        self._dictionary_costs = self._dictionary_cost_map()
+        self._dictionary_costs = self._member_dictionary_costs()
         # SERVICE headers (``CMT``, ``QO``) are not members, so the walk above never
         # reaches them, and a damaged one would otherwise report nothing under any
         # policy.
@@ -2092,7 +2089,8 @@ class RarReader(BaseArchiveReader):
         return notes
 
     def _members_behind_encryption(self) -> set[int]:
-        """Members a solid decode reaches only through an encrypted one, by ``id``.
+        """Members a solid decode reaches only through an encrypted one, by archive
+        index.
 
         That is everything after the first member that is encrypted, or possibly
         encrypted, up to the next member that restarts the decoder
@@ -2106,7 +2104,7 @@ class RarReader(BaseArchiveReader):
                 if _restarts_decoder(info):
                     seen_encrypted = False
                 if seen_encrypted:
-                    behind.add(id(info))
+                    behind.add(info.index)
                 seen_encrypted = (
                     seen_encrypted or info.is_encrypted or info.encryption_unknown
                 )
@@ -2130,16 +2128,18 @@ class RarReader(BaseArchiveReader):
             for member, info in zip(self._members, self._archive.members, strict=True)
         )
 
-    def _dictionary_cost_map(self) -> dict[int, _DictionaryCost]:
-        """Each member's dictionary cost under the chosen program, by ``id(member)``."""
-        if self._unar_policy is not None:
-            return self._unar_dictionary_cost_map()
-        return {
-            id(member): cost
-            for member, cost in zip(
-                self._members, _unrar_dictionary_costs(self._archive), strict=True
-            )
-        }
+    def _member_dictionary_costs(self) -> list[_DictionaryCost]:
+        """Each member's dictionary cost under the chosen program, in archive order.
+
+        Under ``unar`` the count is the declared size (see
+        :func:`unar_dictionary_costs`), so both fields carry it.
+        """
+        if self._unar_policy is None:
+            return _unrar_dictionary_costs(self._archive)
+        return [
+            _DictionaryCost(count, count, declarer)
+            for count, declarer in unar_dictionary_costs(self._archive)
+        ]
 
     def _missing_data_error(
         self, member: ArchiveMember, info: RarMemberInfo
@@ -2472,7 +2472,7 @@ class RarReader(BaseArchiveReader):
             self._archive.has_header_encryption
             or raw.is_encrypted
             or raw.encryption_unknown
-            or id(raw) in self._behind_encryption
+            or raw.index in self._behind_encryption
         )
 
     def _member_data_password(self, member: ArchiveMember) -> str | None:
@@ -2505,7 +2505,7 @@ class RarReader(BaseArchiveReader):
             password = self._unrar_data_password()
         if password is None and (
             raw.is_encrypted
-            or (id(raw) in self._behind_encryption and has_packed_data(raw))
+            or (raw.index in self._behind_encryption and has_packed_data(raw))
         ):
             # ``unrar -p-`` decodes a RAR 1.5-4 member's ciphertext as if it were
             # plain and can write bytes before it fails. The header says the data is
@@ -2925,19 +2925,6 @@ class RarReader(BaseArchiveReader):
                 "with RARLAB unrar."
             )
         return None
-
-    def _unar_dictionary_cost_map(self) -> dict[int, _DictionaryCost]:
-        """Each member's dictionary cost under ``unar``, keyed by ``id(member)``.
-
-        Under ``unar`` the count is the declared size (see
-        :func:`unar_dictionary_costs`), so both fields carry it.
-        """
-        return {
-            id(member): _DictionaryCost(count, count, declarer)
-            for member, (count, declarer) in zip(
-                self._members, unar_dictionary_costs(self._archive), strict=True
-            )
-        }
 
     def _unar_archive_path(self, member: ArchiveMember | None) -> Path:
         """A path ``unar`` can open, in a directory that holds this archive alone
@@ -3386,7 +3373,7 @@ class RarReader(BaseArchiveReader):
         if info.found is None:
             return None
         members = self._archive.members
-        position = self._member_position(member)
+        position = archive_index(member)
         if info.is_stored and not info.file_solid:
             return None
         while True:
@@ -3521,8 +3508,9 @@ class RarReader(BaseArchiveReader):
                 and (source := m.link_target_member) is not None
                 and copies.yields(m)
             ):
-                sources[id(source)] = source
-                counts[id(source)] = counts.get(id(source), 0) + 1
+                key = archive_index(source)
+                sources[key] = source
+                counts[key] = counts.get(key, 0) + 1
         if not sources:
             return None
         keep_source = copies.keep_source
@@ -3547,10 +3535,11 @@ class RarReader(BaseArchiveReader):
                 return None
             # Reaching the source may start the pass's process or decode through
             # it, so the source's dictionary is checked as its own read would be.
-            cost = pass_costs.get(id(source))
+            key = archive_index(source)
+            cost = pass_costs.get(key)
             if cost is not None:
                 self._check_dictionary_memory(source, cost)
-            return sources.open(id(source), advance_past)
+            return sources.open(key, advance_past)
 
         # Not registered: the pass holds the live-stream slot for all of its streams
         # (``_iter_stream_members``).
@@ -3684,11 +3673,11 @@ class RarReader(BaseArchiveReader):
         def _plan_found(
             member: ArchiveMember, raw: RarMemberInfo, size: int | None
         ) -> Callable[[], BinaryIO] | None:
-            offset = None if found_pass is None else found_pass.offsets.get(id(raw))
+            offset = None if found_pass is None else found_pass.offsets.get(raw.index)
             if found_pass is None or offset is None or size is None:
                 # Served as ``open()`` serves it.
                 return None
-            cost = found_pass.costs[id(member)]
+            cost = found_pass.costs[archive_index(member)]
 
             def _from_found() -> BinaryIO:
                 self._check_dictionary_memory(member, cost)
@@ -3724,7 +3713,7 @@ class RarReader(BaseArchiveReader):
             nonlocal rest
             if rest is None:
                 rest = self._rest_outputs()
-            first = rest.index_of[id(raw)]
+            first = raw.index
             position = bisect.bisect_left(rest.starts, first)
             if first <= rest.blocked_through or position == len(rest.groups):
                 return False
@@ -3747,7 +3736,7 @@ class RarReader(BaseArchiveReader):
             nonlocal output_in_doubt
             if rest is None or rest.run is None:
                 return False
-            index = rest.index_of[id(raw)]
+            index = raw.index
             if index < rest.stop:
                 return False
             # ``index >= rest.stop``, the start of ``groups[rest.after]``.
@@ -3760,7 +3749,7 @@ class RarReader(BaseArchiveReader):
         def _from_rest(member: ArchiveMember, offset: int, size: int) -> _OtherOutput:
             outputs = rest
             assert outputs is not None and outputs.run is not None
-            cost = outputs.costs[id(member)]
+            cost = outputs.costs[archive_index(member)]
             run = outputs.run
 
             def _open_rest() -> BinaryIO:
@@ -3809,14 +3798,14 @@ class RarReader(BaseArchiveReader):
                     raise self._unknown_compression_error(member, unknown_version)
 
                 return _refused
-            if id(raw) in self._solid_after_undecodable:
+            if raw.index in self._solid_after_undecodable:
                 # ``unrar p`` stopped at the unknown member, so the pipe holds
                 # nothing for this one. Served as ``open()`` serves it: read by
                 # archivey when stored, refused as unsupported otherwise.
                 return None
             # ``unrar p`` writes every other payload member, in listing order.
             nonlocal pipe_offset, output_in_doubt
-            if output_in_doubt and id(raw) in _run_starts():
+            if output_in_doubt and raw.index in _run_starts():
                 # A member before this one failed its check, and a damaged solid
                 # stream can decode to another length than its headers say: 22
                 # bytes for 1680 were measured. The members left in that stream
@@ -3916,7 +3905,6 @@ class RarReader(BaseArchiveReader):
         window = decoded = 0
         declarer = -1
         for index in range(len(members)) if span is None else span:
-            member = self._members[index]
             info = members[index]
             if index in starts:
                 window = decoded = 0
@@ -3925,7 +3913,7 @@ class RarReader(BaseArchiveReader):
                 if info.dictionary_size > window or declarer < 0:
                     window, declarer = info.dictionary_size, index
                 decoded += info.file_size
-            costs[id(member)] = _DictionaryCost(min(window, decoded), window, declarer)
+            costs[index] = _DictionaryCost(min(window, decoded), window, declarer)
         return costs
 
     def _nonsolid_pass_batches(self) -> list[_NonsolidBatch]:
@@ -3976,7 +3964,7 @@ class RarReader(BaseArchiveReader):
                 and not self._can_direct_read(info)
                 and _data_is_reachable(info)
                 and info.compress_size <= cap
-                and (limit is None or self._dictionary_costs[id(member)].count <= limit)
+                and (limit is None or self._dictionary_costs[index].count <= limit)
                 and self._missing_data_error(member, info) is None
                 and self._cut_data_error(member, info) is None
             ):
@@ -4121,12 +4109,11 @@ class RarReader(BaseArchiveReader):
         for batch in batches:
             offset = 0
             for position, index in enumerate(batch.indices):
-                member = self._members[index]
-                slots[id(member)] = (
+                slots[index] = (
                     batch,
                     position,
                     offset,
-                    self._dictionary_costs[id(member)],
+                    self._dictionary_costs[index],
                 )
                 offset += batch.sizes[position]
         # The batch whose run is open, its block, and the run's cleanup.
@@ -4167,7 +4154,7 @@ class RarReader(BaseArchiveReader):
             return block
 
         def batched_open(member: ArchiveMember) -> MemberStreamParts:
-            batch, position, offset, cost = slots[id(member)]
+            batch, position, offset, cost = slots[archive_index(member)]
             if batch.tainted is None:
                 # Every member of the batch fits the limit (the plan leaves out
                 # those that do not), so this run never needs more than that.
@@ -4211,7 +4198,7 @@ class RarReader(BaseArchiveReader):
         is served from its batch's run, opened on the first read; any other as the base
         pass serves it."""
         batched = self._pass_batched
-        if batched is not None and id(member) in batched[0]:
+        if batched is not None and archive_index(member) in batched[0]:
             return self._lazy_member_stream(member, batched[1], register=False)
         return super()._pass_member_stream(member, open_member)
 
@@ -4258,11 +4245,11 @@ class RarReader(BaseArchiveReader):
                 # Salvage found it past damage: the pass reads it on its own
                 # (``_plan``), so the groups are the default walk's.
                 continue
-            if id(info) in starts or stream_start < 0:
+            if info.index in starts or stream_start < 0:
                 stream_start = index
             if (
                 info.unknown_compression_version() is not None
-                or id(info) in self._solid_after_undecodable
+                or info.index in self._solid_after_undecodable
             ):
                 blocked_through = index
                 continue
@@ -4287,7 +4274,6 @@ class RarReader(BaseArchiveReader):
         return _RestOutputs(
             groups,
             [group.start for group in groups],
-            {id(info): index for index, info in enumerate(self._archive.members)},
             blocked_through,
         )
 
@@ -4362,7 +4348,7 @@ class RarReader(BaseArchiveReader):
             if info.found is None:
                 current = None
                 continue
-            if id(info) in starts:
+            if info.index in starts:
                 current = []
                 streams.append(current)
             elif current is None:
@@ -4389,13 +4375,13 @@ class RarReader(BaseArchiveReader):
                 runs.append(_PassRun(stream[0], packed, size))
             for index in stream:
                 info, member = members[index], listed[index]
-                peak = _larger_cost(peak, self._dictionary_costs[id(member)])
+                peak = _larger_cost(peak, self._dictionary_costs[index])
                 if info.is_payload_file() and member.is_file:
                     assert member.size is not None
                     room, sliced = self._output_room(member, info, member.size)
                     if sliced:
-                        offsets[id(info)] = cursor
-                        costs[id(member)] = peak
+                        offsets[index] = cursor
+                        costs[index] = peak
                     cursor += room
         if not runs:
             return None
@@ -4410,7 +4396,7 @@ class RarReader(BaseArchiveReader):
             return False
         if info.unknown_compression_version() is not None:
             return False
-        if id(info) in self._solid_after_undecodable:
+        if info.index in self._solid_after_undecodable:
             return False
         if not _data_is_reachable(info):
             return False
@@ -4611,7 +4597,7 @@ class RarReader(BaseArchiveReader):
                     and copies.yields(member)
                 ):
                     # Only the copies counted up front count down.
-                    sources.copy_reached(id(member.link_target_member))
+                    sources.copy_reached(archive_index(member.link_target_member))
                 # Not in the pipe; served from its source's bytes, kept as the pipe
                 # passed them, so the solid stream is not decoded again for it.
                 return self._pass_file_copy_stream(
@@ -4644,9 +4630,9 @@ class RarReader(BaseArchiveReader):
                 # by size.
                 assert size is not None
                 offset = slot
-                if sources is not None and sources.is_source(id(member)):
-                    sources.register(id(member), offset, size)
-                cost = pass_costs[id(member)]
+                if sources is not None and sources.is_source(archive_index(member)):
+                    sources.register(archive_index(member), offset, size)
+                cost = pass_costs[archive_index(member)]
 
                 def open_fn() -> BinaryIO:
                     # Checked on the first read, as the spawn is: a pass that skips
@@ -5260,10 +5246,7 @@ class RarReader(BaseArchiveReader):
 
     def _member_for(self, info: RarMemberInfo) -> ArchiveMember:
         """The listed member whose parse record is ``info``."""
-        by_raw = self._members_by_raw
-        if by_raw is None:
-            by_raw = self._members_by_raw = {id(m._raw): m for m in self._members}
-        return by_raw[id(info)]
+        return self._members[info.index]
 
     def _measured_size(self, member: ArchiveMember) -> int | None:
         """``member.size``, read once on its own to fill it in when it is unknown.
@@ -5277,7 +5260,7 @@ class RarReader(BaseArchiveReader):
         ``None`` when the read fails or does not fill the size; that is remembered,
         so a failed member is not read again.
         """
-        if member.size is None and id(member) not in self._unmeasurable:
+        if member.size is None and archive_index(member) not in self._unmeasurable:
             try:
                 with self._lazy_member_stream(member, register=False) as stream:
                     while stream.read(PASSWORD_CONFIRM_CHUNK_BYTES):
@@ -5286,7 +5269,7 @@ class RarReader(BaseArchiveReader):
                 # The caller meets the same error when it reads the member.
                 pass
             if member.size is None:
-                self._unmeasurable.add(id(member))
+                self._unmeasurable.add(archive_index(member))
         return member.size
 
     @override
@@ -5313,10 +5296,10 @@ class RarReader(BaseArchiveReader):
             return SolidRun(None, self._solid_prefix(member), _known_size_floor(member))
         if uses_no_dictionary(raw):
             return None
-        return self._unar_solid_runs().get(id(member))
+        return self._unar_solid_runs().get(archive_index(member))
 
     def _unar_solid_runs(self) -> dict[int, SolidRun]:
-        """Each compressed member's :class:`SolidRun` under ``unar``, by ``id``.
+        """Each compressed member's :class:`SolidRun` under ``unar``, by archive index.
 
         The key is the archive index of the member that starts the solid stream, and
         the offset counts the earlier compressed entries of that stream. Streams are
@@ -5340,7 +5323,7 @@ class RarReader(BaseArchiveReader):
             # the re-decode record only, never a pipe offset.
             size = 0 if _size_left_unknown(raw) else raw.file_size
             if raw.is_payload_file():
-                runs[id(member)] = SolidRun(start, offset, size)
+                runs[index] = SolidRun(start, offset, size)
             offset += size
         self._unar_runs = runs
         return runs
@@ -5362,7 +5345,7 @@ class RarReader(BaseArchiveReader):
         """
         if not self._archive.is_solid:
             return 0
-        start = solid_chain(self._archive.members, self._member_position(target)).start
+        start = solid_chain(self._archive.members, archive_index(target)).start
         prefix = 0
         for member in self._members[start:]:
             raw = member._raw
@@ -5415,7 +5398,7 @@ class RarReader(BaseArchiveReader):
         itself, this is ``UnsupportedFeatureError`` for an unknown version and
         ``CorruptionError`` for damage, raised before any process is spawned.
         """
-        block = self._solid_after_undecodable.get(id(raw))
+        block = self._solid_after_undecodable.get(raw.index)
         if block is None or not (block.same_stream or masked_unrar):
             return None
         refusal = (
@@ -5495,9 +5478,8 @@ class RarReader(BaseArchiveReader):
         """
         costs: dict[int, _DictionaryCost] = {}
         peak = _NO_DICTIONARY
-        for member in self._members:
-            peak = _larger_cost(peak, self._dictionary_costs[id(member)])
-            costs[id(member)] = peak
+        for index, cost in enumerate(self._dictionary_costs):
+            costs[index] = peak = _larger_cost(peak, cost)
         return costs
 
     @override
@@ -5792,7 +5774,7 @@ class RarReader(BaseArchiveReader):
                 )
             )
             self._plain_masks = masks
-        return masks.get(id(member))
+        return masks.get(archive_index(member))
 
     def _unrar_spawner_by_name(
         self, member: ArchiveMember, raw: RarMemberInfo
@@ -5822,7 +5804,9 @@ class RarReader(BaseArchiveReader):
         version_control = raw.is_file_version_history()
         # The mask selects the target alone: only its own decode counts (in a solid
         # archive, its count already covers the stream before it).
-        self._check_dictionary_memory(member, self._dictionary_costs[id(member)])
+        self._check_dictionary_memory(
+            member, self._dictionary_costs[archive_index(member)]
+        )
 
         # Only on spawn, so a stream source is not spooled to disk to reach a refusal.
         def _spawn(data_password: str | None, has_hash: bool) -> BinaryIO:
@@ -5872,7 +5856,9 @@ class RarReader(BaseArchiveReader):
         if self._archive.is_solid:
             return self._solid_synthetic(member, raw)
         # The member alone: no other member's dictionary is decoded.
-        self._check_dictionary_memory(member, self._dictionary_costs[id(member)])
+        self._check_dictionary_memory(
+            member, self._dictionary_costs[archive_index(member)]
+        )
         in_place = self._spool.in_place and self._plain_mask(member) is not None
         if in_place and raw.compress_size > _SYNTHETIC_IN_PLACE_THRESHOLD:
             return None
@@ -5940,14 +5926,6 @@ class RarReader(BaseArchiveReader):
         shared = self._shared
         return [(shared.view(start, length), length) for start, length in parts]
 
-    def _member_position(self, member: ArchiveMember) -> int:
-        """``member``'s index in the member list, which is the parsed list's order."""
-        positions = self._member_positions
-        if positions is None:
-            positions = {id(m): i for i, m in enumerate(self._members)}
-            self._member_positions = positions
-        return positions[id(member)]
-
     def _solid_synthetic(
         self, member: ArchiveMember, raw: RarMemberInfo
     ) -> _SyntheticRead | None:
@@ -5961,7 +5939,7 @@ class RarReader(BaseArchiveReader):
         of reach (a volume missing), or for the fallbacks of
         :meth:`_synthetic_file`.
         """
-        target = self._member_position(member)
+        target = archive_index(member)
         members = self._archive.members
         span = solid_chain(members, target)
         chain = [i for i in span if has_packed_data(members[i])]
@@ -6423,7 +6401,7 @@ class RarReader(BaseArchiveReader):
         if refusal is not None:
             raise self._unar_refused(member, refusal)
         self._check_dictionary_memory(
-            member, self._dictionary_costs[id(member)], program="unar"
+            member, self._dictionary_costs[archive_index(member)], program="unar"
         )
         # ``unar`` answers a wrong password with no output and exit 0.
         # Not for a member of unknown size, which may be empty: its digest judges
@@ -6431,7 +6409,7 @@ class RarReader(BaseArchiveReader):
         empty_means_wrong_password = (
             raw.is_encrypted and member.size is not None and member.size > 0
         )
-        index = policy.entry_index(raw)
+        index = raw.index
 
         def _spawn(data_password: str | None, has_digest: bool) -> BinaryIO:
             data_password = self._unar_password(member, data_password)
@@ -6534,7 +6512,7 @@ class RarReader(BaseArchiveReader):
                 # Not in ``unar``'s run over the original archive; a stored one is
                 # read by archivey, the others are refused (``member_refusal``).
                 return None
-            block = self._solid_after_undecodable.get(id(raw))
+            block = self._solid_after_undecodable.get(raw.index)
             if block is not None and block.same_stream:
                 # Left out of the run (``member_refusal``) and served as ``open()``
                 # serves it, as in the ``unrar`` pass. A member of a later stream

@@ -1822,13 +1822,13 @@ def test_unar_pass_places_members_after_one_of_unknown_size() -> None:
     unknown, *later = [info for info in archive.members if info.is_payload_file()]
     offsets = unar_pipe_offsets(archive)
     policy = UnarRarPolicy(archive)
-    assert id(unknown) not in offsets
+    assert unknown.index not in offsets
     assert policy.solid_pass_offset(unknown) is None
     # The later members' offsets leave out the unknown member's bytes, which the
     # pass adds once it has read that member on its own.
     position = 0
     for info in later:
-        assert offsets[id(info)] == policy.solid_pass_offset(info) == position
+        assert offsets[info.index] == policy.solid_pass_offset(info) == position
         assert policy.solid_pass_unknown_before(info) == 1
         position += info.file_size
     assert policy.solid_pass_unknown == [unknown]
@@ -1848,14 +1848,15 @@ def test_unar_placement_stays_linear_in_members_of_unknown_size() -> None:
             file_redir=None,
             is_hardlink_or_copy=False,
             file_size=1,
+            index=index,
         )
         for index in range(10_000)
     ]
     offsets, before, unknown = rar_unar._place_entries(entries)  # type: ignore[arg-type]
     assert len(unknown) == 5_000
     assert all(isinstance(count, int) for count in before.values())
-    assert before[id(entries[-1])] == 5_000
-    assert offsets[id(entries[-1])] == 4_999
+    assert before[9_999] == 5_000
+    assert offsets[9_999] == 4_999
 
 
 @pytest.mark.parametrize(

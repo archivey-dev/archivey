@@ -1231,12 +1231,12 @@ def test_a_run_of_solid_streams_starts_where_no_later_member_needs_the_ones_befo
         assert isinstance(reader, RarReader)
         members = reader._archive.members
         stored, target = members[3], members[4]
-        assert rs.solid_run_starts(members[:5]) == {id(members[0])}
+        assert rs.solid_run_starts(members[:5]) == {0}
         target.file_solid = False
         assert rs.solid_run_starts(members[:5]) == {
-            id(members[0]),
-            id(stored),
-            id(target),
+            0,
+            stored.index,
+            target.index,
         }
 
 
@@ -1324,11 +1324,10 @@ def test_a_stream_pass_charges_each_member_its_own_run() -> None:
         runs = _run_plan(reader)
         assert runs is not None and len(runs) == 2
         costs = reader._stream_pass_costs(runs)
-        last = reader._members[-1]
-        assert costs[id(last)].declarer >= runs[1].start > 0
-        for index, member in enumerate(reader._members):
+        assert costs[len(members) - 1].declarer >= runs[1].start > 0
+        for index in range(len(members)):
             chain = rs.solid_chain(members, index)
-            assert costs[id(member)] == rr._chain_dictionary_cost(members, chain)
+            assert costs[index] == rr._chain_dictionary_cost(members, chain)
     with open_archive(BytesIO(raw)) as reader:
         assert isinstance(reader, RarReader)
         assert _run_plan(reader) is None
@@ -1656,8 +1655,8 @@ def test_a_member_over_the_dictionary_limit_is_left_out_of_batches(
         assert isinstance(reader, RarReader)
         over = [
             index
-            for index, member in enumerate(reader._members)
-            if reader._dictionary_costs[id(member)].count > 8203
+            for index, cost in enumerate(reader._dictionary_costs)
+            if cost.count > 8203
         ]
         assert over == [2]
         batches = reader._nonsolid_pass_batches()

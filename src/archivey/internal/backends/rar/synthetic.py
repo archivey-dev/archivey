@@ -738,7 +738,7 @@ def solid_chain(members: list[RarMemberInfo], target: int) -> range:
 
 
 def solid_run_starts(members: Iterable[RarMemberInfo]) -> set[int]:
-    """``id``s of the entries a run of whole solid streams may start at: a clear solid
+    """Archive indices of the entries a run of whole solid streams may start at: a clear solid
     flag, and no later member that continues a stream from before the entry.
 
     So a stored member between two compressed ones of a stream starts no run, and one
@@ -750,5 +750,5 @@ def solid_run_starts(members: Iterable[RarMemberInfo]) -> set[int]:
         if not uses_no_dictionary(info):
             continued = info.file_solid
         if not continued and not info.file_solid:
-            starts.add(id(info))
+            starts.add(info.index)
     return starts

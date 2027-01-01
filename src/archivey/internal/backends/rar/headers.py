@@ -67,6 +67,7 @@ from archivey.terminal import quoted
 
 if TYPE_CHECKING:
     from archivey.internal.salvage import HeaderSearch, SalvageState
+    from archivey.types import ArchiveMember
 
 
 class _Readable(Protocol):
@@ -398,6 +399,10 @@ class RarMemberInfo:
     # is not listed, a volume that ended in damage), named for a message. A member
     # whose solid stream runs across them cannot be decoded.
     after_lost: str | None = None
+    # The member's place in ``RarArchive.members``, and so in the reader's list, set
+    # when that list is complete (:func:`number_members`). Every table of facts about
+    # members is keyed by it. -1 before that.
+    index: int = -1
 
     @property
     def header_damaged(self) -> bool:
@@ -529,6 +534,20 @@ class TrailingData(NamedTuple):
     archive_end: int
     #: How far past ``archive_end`` the byte lies.
     offset: int
+
+
+def number_members(archive: RarArchive) -> None:
+    """Set each member's ``index``. Runs once the listing is complete: after the last
+    member of a split set is joined."""
+    for index, info in enumerate(archive.members):
+        info.index = index
+
+
+def archive_index(member: ArchiveMember) -> int:
+    """The archive index of a listed RAR ``member`` (:attr:`RarMemberInfo.index`)."""
+    raw = member._raw
+    assert isinstance(raw, RarMemberInfo)
+    return raw.index
 
 
 def walked_members(members: list[RarMemberInfo]) -> Iterator[RarMemberInfo]:
