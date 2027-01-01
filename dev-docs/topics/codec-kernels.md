@@ -256,6 +256,14 @@ newer one is a fixed kernel: it gives what the next archivey's twin gives, which
 the point of "or newer" over an exact pin. A change to a signature, an attribute name or
 an error class is not a new revision; it is a new `KERNELS` key (design D4).
 
+A new method or attribute on a kernel that is there already (`"zoo_lzw"` and
+`ends_clean` on `lzh`) raises its revision too. So a caller that needs them asks for the
+kernel by its one name, and gets either a kernel that has them or the twin. The cost: an
+older archivey-speedups loses the whole kernel, formats that do not use the addition
+included, until the user updates it. So archivey-speedups is released first, and
+archivey's next release requires that version
+([release checklist](../release-checklist.md) §0).
+
 ### 2.6 PPMd: no twin, pyppmd instead (`streams/codecs/ppmd_codec.py`)
 
 A PPMd decoder in Python would be slow and a second port to keep, and pyppmd is there

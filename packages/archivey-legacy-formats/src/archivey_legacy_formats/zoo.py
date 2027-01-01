@@ -106,7 +106,7 @@ _ALGORITHMS = {
     _LZW: CompressionAlgorithm("lzw"),
     _LZH: CompressionAlgorithm("lzh"),
 }
-# What errors call each packed method, and the decoder's name for it.
+# Each packed method's name in error messages, and the decoder's name for it.
 _PACKED = {_LZW: ("LZW", "zoo_lzw"), _LZH: ("LZH", "-lh5-")}
 
 _SYSTEM_DOS = 1

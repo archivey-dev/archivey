@@ -36,12 +36,14 @@ class ZooLzwDecoder(LhaPushDecoder):
     """Decodes one member of ``size`` bytes, with the push interface of
     :class:`LhaPushDecoder`, and is the Python twin of
     ``archivey_speedups.lzh.Decompressor("zoo_lzw", size)``. It differs from the LHA
-    and ARJ decoders in three ways:
+    and ARJ decoders in four ways:
 
     - the end code ends the stream, not ``size``: data that decodes to more than
       ``size`` bytes is damaged, and what ends before them ends there;
     - a code starts only with all its bits at hand, before and after :meth:`flush`, so
       no zero bytes are read past the input;
+    - input bits are read least significant first, and ``_bits`` holds the unread bits
+      alone;
     - damage raises once the output decoded before it is handed over.
     """
 

@@ -3,9 +3,10 @@
 //! (`lzh_decoder.py` in `archivey_legacy_formats`), which follows lhasa's
 //! `lh_new_decoder.c`; and the older methods, LHarc's `-lh1-`, LArc's `-lzs-` and
 //! `-lz5-` (`lharc_decoder.py`, after lhasa) and ARJ's method 4 (`"arj4"`,
-//! `arj_fast_decoder.py`, after UNARJ); and Zoo's LZW (`"zoo_lzw"`,
-//! `zoo_lzw_decoder.py`), for which see its section below. Same checks, same messages, and the same push
-//! rules, so the two decode the same bytes from the same calls:
+//! `arj_fast_decoder.py`, after UNARJ). Zoo's LZW (`"zoo_lzw"`, `zoo_lzw_decoder.py`)
+//! is here too, with rules of its own: see the Zoo LZW section below. Same checks, same
+//! messages, and the same push rules, so the two decode the same bytes from the same
+//! calls:
 //!
 //! - before the input ends, a block header starts only with `HEADER_BITS` bits of
 //!   input at hand, and a command only with as many as the method's longest reads

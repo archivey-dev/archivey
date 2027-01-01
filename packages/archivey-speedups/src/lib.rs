@@ -54,8 +54,9 @@ pyo3::create_exception!(
 );
 
 /// Each kernel's revision (design D4): raised whenever the kernel's output bytes,
-/// error kinds or messages, or reported state change. A change to a signature,
-/// attribute name or error class takes a new key instead.
+/// error kinds or messages, or reported state change, and when it gains a method or an
+/// attribute. A change to a signature, attribute name or error class takes a new key
+/// instead.
 const KERNELS: &[(&str, u32)] = &[
     ("adc", 1),
     ("arm64", 1),
