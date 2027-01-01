@@ -16,7 +16,7 @@ pass.
 | The brief handed to each batch agent | [`brief-template.md`](brief-template.md) |
 | What a batch posts, and the `SWEPT` marker shape | [`whole-file-sweep.md`](../../.claude/skills/code-review-skill/reference/whole-file-sweep.md) |
 | What was actually read | The `SWEPT` markers on #315. The first pass over `src/` is complete |
-| How coverage is counted | [`scripts/review/sweep_coverage.py`](../../scripts/review/sweep_coverage.py); its docstring has the recipe |
+| How coverage is counted | One path per `**SWEPT**` comment on the hub, newest marker first |
 
 ## One `SWEPT` marker per file, findings or not
 
@@ -43,7 +43,7 @@ threads landed on, the S1 and S2 scope tables, and `main`'s tip on the pass date
 reconstruction reproduces the hand-derived figure for those three passes
 exactly — 16 files, 8 299 lines — which is the check that it is not a fresh guess. What the
 sixteen come to as a share of `src/` has already moved since, because batches ran the same
-day; take that figure from the script.
+day.
 
 Two caveats live in the markers rather than here. The 2026-09-08 pass recorded no head, so
 `head=7ed4879` is inferred from the date; and its file list comes from the paths its findings
@@ -58,9 +58,8 @@ nine commits that rewrote `streamtools/` since that pass are the parcels that fi
 findings the pass produced.
 
 So "swept" decays, and it decays furthest exactly where the follow-up was most thorough. That
-is why a marker records `lines=` as read rather than pointing at the file: it is what lets
-[`sweep_coverage.py`](../../scripts/review/sweep_coverage.py) report a file as drifted instead of
-counting a stale read as current. Run the script for the current drift table.
+is why a marker records `lines=` as read rather than pointing at the file: a
+file whose line count has changed a lot since has drifted, and its read is stale.
 
 **A re-sweep of `streamtools/` is decided, and the answer is not now** (davi, 2026-09-19):
 finish reading the whole codebase and fix what that turns up, then make another pass. Do not
