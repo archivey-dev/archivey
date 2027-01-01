@@ -22,7 +22,7 @@ import pytest
 import archivey
 from archivey import ArchiveyConfig
 from archivey.config import DecoderLimits, ProcessIsolation
-from archivey.exceptions import ArchiveyError
+from archivey.exceptions import ArchiveyError, CorruptionError, TruncatedError
 from archivey.internal.config import AcceleratorMode, StreamConfig
 from archivey.internal.streams import block_ahead, decompressor_stream
 from archivey.internal.streams.block_ahead import BlockJobs, InputAhead, block_jobs
@@ -122,6 +122,48 @@ def _outcome(blob: bytes, threads: int, size: int = 50_000, **kwargs: Any) -> An
             for p in _engine(stream)._seek_points
         ]
     return out, error, warnings, points
+
+
+@pytest.mark.parametrize("damaged", [False, True])
+def test_a_cut_near_a_marker_is_told_as_without_threads(
+    damaged: bool, taken: list[bool]
+) -> None:
+    """A decoder that starts at a block gets the last bits filled up with zeros. They are
+    not in the source, so what it makes of them is no damage: the file is cut short."""
+    blob = _blob("one")
+    markers = [bit for bit, _, _ in find_markers(blob, 0, len(blob) * 8)]
+    assert {bit % 8 for bit in markers[1:-1]} >= {1, 7}
+    errors = set()
+    for bit in markers[-6:]:
+        # From just before the marker to the end of the next block's first fields.
+        for cut in range(bit // 8 - 1, min(bit // 8 + 16, len(blob))):
+            data = bytearray(blob[:cut])
+            if damaged:
+                data[-1] ^= 1 << cut % 8
+            want = _outcome(bytes(data), 1)
+            assert _outcome(bytes(data), 4) == want, (bit, cut)
+            errors.add(want[1][0])
+    assert True in taken
+    assert errors == {TruncatedError} | ({CorruptionError} if damaged else set())
+
+
+def test_a_cut_file_is_judged_within_the_memory_limit(taken: list[bool]) -> None:
+    """The last block decodes to exactly the limit, and is judged again for the cut."""
+    rng = random.Random(2)
+    # The first block packs to half its size, so a thread takes it within the limit.
+    data = bytes(rng.choices(range(16), k=100_000)) + b"a" * 400_000
+    data += rng.randbytes(500)
+    blob = bz2.compress(data, 1)
+    _, second, end = (bit for bit, _, _ in find_markers(blob, 0, len(blob) * 8))
+    assert second % 8
+    first_size = len(bz2.BZ2Decompressor().decompress(blob[: second // 8 + 7]))
+    limits = DecoderLimits(max_decoder_memory=len(data) - first_size)
+    cut = blob[: end // 8 + 1]
+    want = _outcome(cut, 1, decoder_limits=limits)
+    assert len(want[0]) == len(data)
+    assert want[1][0] is TruncatedError
+    assert _outcome(cut, 4, decoder_limits=limits) == want
+    assert True in taken
 
 
 @pytest.mark.parametrize("size", [777, 50_000, -1])
@@ -331,7 +373,7 @@ def test_small_blocks_are_not_read_far_ahead(before: int) -> None:
     read takes a bounded part of the source."""
     rng = random.Random(3)
     large = before * bz2.compress(DATA[:900_000] * 2, 1)
-    small = b"".join(bz2.compress(rng.randbytes(4096)) for _ in range(2500))
+    small = b"".join(bz2.compress(rng.randbytes(4096)) for _ in range(50)) * 50
     blob = large + small
     assert len(small) > 10_000_000
 

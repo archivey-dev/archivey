@@ -142,6 +142,10 @@ def test_parse_number(field: bytes, expected: int) -> None:
         # The leading NUL is skipped, never taken as the end of an empty number.
         b"\x00junk\x00\x00\x00",
         b"\xa012\x00\x00\x00\x00\x00",
+        # Nor is a leading blank, given back when what follows it does not match.
+        b" 5x\x00\x00\x00\x00\x00",
+        b"  x\x00\x00\x00\x00\x00",
+        b"\x00 9\x00\x00\x00\x00\x00",
     ],
 )
 def test_parse_number_refuses_what_is_not_octal(field: bytes) -> None:
@@ -1939,12 +1943,20 @@ def test_each_bad_numeric_field_is_named(field: str, start: int, end: int) -> No
         (b"\x00" + b" " * 10 + b"\x00", None),
         (b"00000000000\x00", 0),
         (b"          0\x00", 0),
+        (b"\t" * 12, None),
+        # The number ends at the NUL or blank: what follows is not read.
+        (b" \x00t" + bytes(9), None),
+        (b" \x00\t" + bytes(9), None),
+        (b"\x00 \x00" + b"7" * 9, None),
+        (b"0\x00t" + bytes(9), 0),
+        (b"\x00\t0" + bytes(9), 0),
+        (b"\x80" + bytes(11), 0),
     ],
 )
 def test_a_mtime_field_with_no_digit_is_none(
     field: bytes, expected: int | None
 ) -> None:
-    """A field of NULs and blanks only means "no time"; an octal zero is the epoch."""
+    """A field no digit is read from means "no time"; an octal zero is the epoch."""
     parsed = parse_header_block(_block(patch=_field(136, 148, field)), 0)
     assert isinstance(parsed, HeaderBlock)
     assert parsed.mtime == expected
@@ -2125,6 +2137,12 @@ _AMBIGUOUS = {
         "f",
         ("field_tail", "size"),
     ),
+    # A letter that also spells a C escape ("t", "n", "v", "f", "r") is a tail too.
+    "a letter after the NUL that ends the size": (
+        _block(patch=_field(124, 136, b"0000000\x00t\x00\x00\x00")),
+        "f",
+        ("field_tail", "size"),
+    ),
     # tar-minefield N14.
     "bytes after the NUL that ends the name": (
         _block(patch=_field(0, 100, b"a\x00b")),
@@ -2177,6 +2195,35 @@ _AMBIGUOUS = {
     "a blank after the NUL that ends the name": (
         _block(patch=_field(0, 100, b"a\x00 ")),
         "a",
+        ("field_tail", "name"),
+    ),
+    # rattler leaves the end of "././@LongLink" behind a short name. Anything else is
+    # a tail: another text, that text one byte off, more bytes after it, the POSIX
+    # magic, which rattler does not write.
+    "another text where rattler leaves its placeholder": (
+        _block(patch=_field(0, 100, b"bin/yt\x00ngLinK"), magic=b"ustar  \x00"),
+        "bin/yt",
+        ("field_tail", "name"),
+    ),
+    "rattler's placeholder one byte off": (
+        _block(patch=_field(0, 100, b"bin/yt\x00gLink"), magic=b"ustar  \x00"),
+        "bin/yt",
+        ("field_tail", "name"),
+    ),
+    "bytes after rattler's placeholder": (
+        _block(patch=_field(0, 100, b"bin/yt\x00ngLink\x00x"), magic=b"ustar  \x00"),
+        "bin/yt",
+        ("field_tail", "name"),
+    ),
+    "rattler's placeholder under the POSIX magic": (
+        _block(patch=_field(0, 100, b"bin/yt\x00ngLink")),
+        "bin/yt",
+        ("field_tail", "name"),
+    ),
+    # It writes no empty name either. An empty name lists as ".".
+    "rattler's placeholder behind an empty name": (
+        _block(patch=_field(0, 100, b"\x00/./@LongLink"), magic=b"ustar  \x00"),
+        ".",
         ("field_tail", "name"),
     ),
     # A reader that takes the whole field lists "dir\x00junk/a".
@@ -2268,6 +2315,24 @@ def test_times_at_the_end_of_the_prefix_are_not_ambiguous(
         names = [m.name for m, _ in ar.stream_members()]
         assert not ar.diagnostics.counts
     assert names == [(prefix + b"/a" if prefix else b"a").decode()]
+
+
+@pytest.mark.parametrize("streaming", [False, True])
+@pytest.mark.parametrize("name", [b"a", b"bin/yt", b"bin/memray", b"elevenbytes"])
+def test_the_placeholder_rattler_leaves_after_a_short_name_is_not_ambiguous(
+    name: bytes, streaming: bool
+) -> None:
+    """rattler, which builds conda packages, puts "././@LongLink" in the name field and
+    then writes the real name and a NUL over its start. Every reader ends the name at
+    that NUL, so nothing is reported."""
+    field = name + b"\x00" + b"././@LongLink"[len(name) + 1 :]
+    data = _block(patch=_field(0, 100, field), magic=b"ustar  \x00") + _END
+    with open_archive(
+        io.BytesIO(data), format=ArchiveFormat.TAR, streaming=streaming
+    ) as ar:
+        names = [m.name for m, _ in ar.stream_members()]
+        assert not ar.diagnostics.counts
+    assert names == [name.decode()]
 
 
 @pytest.mark.parametrize("streaming", [False, True])

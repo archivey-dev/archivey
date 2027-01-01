@@ -9,7 +9,7 @@ states the behaviour and links the row.
 | | |
 | --- | --- |
 | Read | Yes |
-| Write | **Not shipped**, for any format — no `archivey.create`, no writer module ([writing design](../investigations/archive-writing-design.md)) |
+| Write | `archivey.writing.create_archive()`, experimental ([`topics/writing.md`](../topics/writing.md)) |
 | Source | Seekable, in both access modes. A pipe is refused (§6) |
 | Listing cost | `INDEXED` |
 | Access cost | `DIRECT` |
@@ -1150,11 +1150,9 @@ the archive still extracts.
 
 ### 2.5 Write
 
-Not shipped, and not ZIP-specific: no format has a writer. The old `format-zip` spec
-used to specify streaming write via data descriptors and no longer does — the
-requirement went in `2026-09-02-drop-unshipped-write-claims`, to be restored with the
-writing phase rather than edited around. The format-level fact it rested on survives in
-§1: a ZIP records late sizes in a DD, which is why bit 3 exists at all.
+`create_archive()` writes a ZIP, to a pipe too: a ZIP can record a late size in a data
+descriptor (§1). `archivey.writing` is experimental. What it promises and how it works:
+[`topics/writing.md`](../topics/writing.md).
 
 ### 2.6 Salvage mode
 

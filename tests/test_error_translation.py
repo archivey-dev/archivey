@@ -12,6 +12,7 @@ import gzip
 import io
 import re
 import subprocess
+import sys
 import tarfile
 import zipfile
 import zlib
@@ -667,3 +668,61 @@ def test_every_way_in_refuses_a_source_closed_before_the_call(
         archive.writestr("a", b"x")
     with pytest.raises(ArchiveyUsageError, match="source has been closed"):
         call(buffer.getvalue())
+
+
+@requires_for("archivey_compressors", "lz4")
+@pytest.mark.parametrize(
+    ("codec_name", "make_error"),
+    [
+        ("gzip", lambda: zlib.error("Error -4 while decompressing data")),
+        ("zlib", lambda: zlib.error("Error -4 while decompressing data")),
+        ("zstd", lambda: _zstd_error("Allocation error : not enough memory")),
+        (
+            "lz4",
+            lambda: NativeError(
+                "RuntimeError",
+                "LZ4F_decompress failed with code: ERROR_allocation_failed",
+            ),
+        ),
+    ],
+)
+def test_a_library_out_of_memory_is_a_memory_error(
+    codec_name: str, make_error: Callable[[], Exception]
+) -> None:
+    """Not damage: the file may be sound."""
+    from archivey.internal.streams.codecs import Codec, resolve_codec
+
+    codec = resolve_codec(Codec(codec_name))
+    exc = make_error()
+    with pytest.raises(MemoryError):
+        codec.translate(exc)
+
+
+@pytest.mark.skipif(
+    not sys.platform.startswith("linux"), reason="RLIMIT_AS is enforced on Linux"
+)
+def test_a_zstd_window_that_does_not_fit_in_memory_is_a_memory_error() -> None:
+    from archivey.internal.streams.codecs import deps
+
+    if not deps.zstd.available():
+        pytest.skip("requires a zstd library")
+    code = """
+import io, resource
+from archivey import open_stream
+# Loads the library before the limit, under which its import could fail.
+open_stream(io.BytesIO(bytes.fromhex("28b52ffd200109000058")), format="zst").read()
+# One raw block, in a frame that declares a 2 GiB window.
+frame = bytes.fromhex("28b52ffd00a809000058")
+with open("/proc/self/statm") as statm:
+    used = int(statm.read().split()[0]) * resource.getpagesize()
+limit = used + (1 << 30)
+resource.setrlimit(resource.RLIMIT_AS, (limit, limit))
+try:
+    open_stream(io.BytesIO(frame), format="zst").read()
+except MemoryError:
+    print("MemoryError")
+"""
+    done = subprocess.run(
+        [sys.executable, "-c", code], capture_output=True, text=True, check=False
+    )
+    assert done.stdout == "MemoryError\n", done.stderr

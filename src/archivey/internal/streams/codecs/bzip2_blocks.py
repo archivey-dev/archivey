@@ -56,6 +56,8 @@ cap raises ``ResourceLimitError``.
 from __future__ import annotations
 
 import bz2
+import functools
+import itertools
 from collections import deque
 from collections.abc import Callable
 from dataclasses import dataclass, field
@@ -195,6 +197,18 @@ def shifted_bits(data: bytes | bytearray, shift: int, count: int) -> bytes:
     raw = bytes(data[: count + 1]).ljust(count + 1, b"\x00")
     value = (int.from_bytes(raw, "big") << shift) & ((1 << (8 * (count + 1))) - 1)
     return value.to_bytes(count + 1, "big")[:count]
+
+
+@functools.cache
+def _filler_block(shift: int) -> bytes:
+    """The bytes of a small block of its own that ends ``shift`` bits (0 to 7) into the
+    last of them, from right after a stream header."""
+    for size in itertools.count(1):
+        data = bz2.compress(bytes(i * i % 251 for i in range(size)))
+        ((end, _, _),) = find_markers(data, HEADER_BITS + 1, 8 * len(data))
+        if end % 8 == shift:
+            return data[HEADER_BITS // 8 : -(-end // 8)]
+    raise AssertionError
 
 
 class OutputCallbackError(Exception):
@@ -537,7 +551,17 @@ class Bzip2BlockDecompressor:
         if self._input_ended:
             if self._fed >= self._input_end():
                 return False
-            out = self._feed_block_to(self._input_end())
+            block, whole = self._block, (self._input_end() - self._fed) % 8 == 0
+            try:
+                out = self._feed_block_to(self._input_end())
+            except OSError:
+                if whole or block is None or self._refuses_to_the_end(block[0]):
+                    raise
+                # ``bz2`` refused the zeros past the input's end: it is cut short.
+                out = bytearray()
+                self._unit_bit = max(
+                    self._unit_bit or 0, self._input_end() - MARKER_BITS
+                )
         else:
             # A marker not found yet starts at ``_scanned`` or later. A block ends
             # where the next marker starts, so feeding only bits before ``_scanned``
@@ -650,6 +674,38 @@ class Bzip2BlockDecompressor:
                 if getattr(type(made_one), "holds_decoder_child", False):
                     cast("Any", made_one).close()
         return None
+
+    def _refuses_to_the_end(self, start: int) -> bool:
+        """Whether ``bz2`` refuses the input from the block at ``start`` to its end, as
+        it would in a decode from the stream's first byte.
+
+        A decoder that began at a block gets the input shifted to whole bytes, and the
+        last one filled up with zeros that are not in the source. Here a small block of
+        ours comes first instead and ends at the same bit of a byte as ``start``, so
+        nothing is shifted and nothing is added at the end."""
+        first, shift = divmod(start - self._input_bit, 8)
+        data = bytearray(
+            STREAM_HEADER + str(self._level).encode() + _filler_block(shift)
+        )
+        rest = self._input[first:]
+        if shift:
+            low = 0xFF >> shift
+            data[-1] = (data[-1] & ~low & 0xFF) | (rest[0] & low)
+            del rest[0]
+        decomp = self._new_bz2()
+        try:
+            # Not held, so not checked against ``memory_cap``: the filler is not the
+            # source's.
+            piece = decomp.decompress(bytes(data + rest), _DRAIN_CALL)
+            while piece:
+                self._tell_output(len(piece))
+                piece = decomp.decompress(b"", _DRAIN_CALL)
+        except OSError:
+            return True
+        finally:
+            if getattr(type(decomp), "holds_decoder_child", False):
+                cast("Any", decomp).close()
+        return False
 
     def _feed_to(self, bit: int) -> bytearray:
         """Feed ``bz2`` every bit before ``bit`` (in whole bytes from ``_fed``), then

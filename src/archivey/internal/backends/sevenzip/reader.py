@@ -182,6 +182,7 @@ from archivey.internal.password_confirm import (
     run_password_confirm_plan,
 )
 from archivey.internal.pe_resources import ProgramResources
+from archivey.internal.reader_state import refuse_reentered_read
 from archivey.internal.salvage import ARCHIVE_LAYER, HeaderSearch, search_forward
 from archivey.internal.solid_opens import SolidRun
 from archivey.internal.source import ArchiveSource
@@ -1345,7 +1346,11 @@ class SevenZipReader(BaseArchiveReader):
                 archive_name=archive_name,
                 source_format=ArchiveFormat.SEVEN_Z,
             )
-        self._shared = SharedSource(source, wrap_handle=self._seek_handle_wrapper())
+        self._shared = SharedSource(
+            source,
+            wrap_handle=self._seek_handle_wrapper(),
+            refuse_reentry=refuse_reentered_read,
+        )
         # Every offset a 7z archive records is relative to its signature header, so the
         # whole file geometry is rebased once here instead of each seek learning about
         # stubs: ``_view`` is the only thing that knows byte 0 of the archive is not
@@ -3618,6 +3623,10 @@ class SevenZipReader(BaseArchiveReader):
         packed_size = self._archive.pack_sizes[pack_index]
         if folder_unpack_size(folder) != size or packed_size > size + LZMA2_GROWTH:
             return None
+        if size == 0:
+            # The ordinary read does not touch the source for it either. It is also the
+            # one that reports a stored CRC that is not the CRC of nothing.
+            return b"" if _member_crc(member) == 0 else None
         # As every folder decode does first (``_open_folder_stream``).
         self._close_kept_folder()
         start = self._archive.pack_pos + self._archive.pack_positions[pack_index]

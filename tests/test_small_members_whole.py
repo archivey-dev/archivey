@@ -390,6 +390,38 @@ def test_a_source_that_fails_once_is_not_read_again_unasked(
     assert fast == outcome()
 
 
+@pytest.mark.parametrize("how", ["read", "pass"])
+@pytest.mark.parametrize("state", ["closed", "callback-raised"])
+@pytest.mark.parametrize("one_step", [True, False])
+@pytest.mark.parametrize("kind", ["tar", "7z"])
+def test_an_empty_file_does_not_touch_the_source(
+    kind: str, one_step: bool, state: str, how: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    if not one_step:
+        _without(monkeypatch)
+    armed = False
+
+    def on_read(progress: SourceProgress) -> None:
+        if armed:
+            raise ZeroDivisionError
+
+    source = io.BytesIO(_archive(kind, {"a": b"x" * 10, "empty": b"", "b": b"y"}))
+    with open_archive(source, on_source_read=on_read, source_read_step=0) as reader:
+        reader.members()
+        if state == "closed":
+            source.close()
+        else:
+            armed = True
+            with pytest.raises(ZeroDivisionError):
+                reader.read("a")
+        if how == "read":
+            assert reader.read("empty") == b""
+        else:
+            for member, stream in reader.stream_members(["empty"]):
+                assert stream is not None
+                assert (member.name, stream.read()) == ("empty", b"")
+
+
 def _with_listed_name(data: bytes, name: bytes) -> bytes:
     """``data`` with the first directory entry's name, one byte long, replaced."""
     entry, end = data.index(b"PK\x01\x02"), data.index(b"PK\x05\x06")

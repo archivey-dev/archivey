@@ -217,6 +217,21 @@ def test_a_close_that_finds_the_lock_free_runs_and_raises_itself() -> None:
     assert not lock.locked()
 
 
+def test_a_thread_that_waits_for_its_own_handle_lock_is_refused() -> None:
+    from archivey.internal.streams.streamtools import HandleLock
+
+    lock = HandleLock()
+    stream = LockedStream(io.BytesIO(b"abc"), lock)
+    with lock:
+        with pytest.raises(RuntimeError, match="already holds"):
+            stream.read()
+        with pytest.raises(RuntimeError, match="already holds"):
+            lock.acquire()
+        assert not lock.acquire(False)
+        assert lock.held_by_current_thread()
+    assert stream.read() == b"abc"
+
+
 def test_a_half_built_locked_stream_closes_cleanly() -> None:
     """``close`` on a LockedStream whose constructor raised needs its lock."""
     from archivey.internal.streams.streamtools import HandleLock

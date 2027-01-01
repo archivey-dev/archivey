@@ -1668,8 +1668,10 @@ so 8 levels cannot use 8 times the caps:
   nothing for stored bytes, as a plain `.tar` does (maintainer ruling, 2026-11-22:
   bytes not read do not count). The outer walk does not drain that member data
   (`_NestedData.on_demand`), so a plain data.tar's stored bytes are read only when a
-  caller reads them. The view is taken only when the source holds the bytes the ar
-  header gives; otherwise `take()` reads them and raises `TruncatedError` at the cut.
+  caller reads them. The view holds the bytes the ar header gives, or those of them the
+  source has: its length is clamped to the source's size, and nothing is allocated from
+  the stated one. When the source ends inside them, `open_nested` raises
+  `TruncatedError` after the inner archive's members.
 - `max_ratio`: every level is held to the ratio of the outermost archive's compressed
   size (or the bytes taken from it so far, from a pipe), not of its own input, so a nest
   of `n` levels decodes at most `n` times the ratio of the caller's bytes, not the ratio
@@ -1899,9 +1901,10 @@ recursive processing does not exist yet.
 
 PAX xattrs survive only in `extra["tar.pax_headers"]`; ACLs, macOS resource forks and
 NTFS ADS are not read. Promoting them to first-class fields on read is additive.
-Applying them at extraction interacts with the policies. Full fidelity binds when
-writing lands (possibly after 1.0), and must be a day-one decision of the writing design
-([`investigations/archive-writing-design.md`](investigations/archive-writing-design.md)).
+Applying them at extraction interacts with the policies. The experimental writer copies
+a TAR source's pax records for xattrs, ACLs and file flags (`SCHILY.*`,
+`LIBARCHIVE.xattr.*`) into a TAR as they are, and reads none of them from a folder
+([`topics/writing.md`](topics/writing.md)).
 
 ## 6. Index of old register ids
 
