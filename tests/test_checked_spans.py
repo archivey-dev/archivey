@@ -477,7 +477,9 @@ def test_a_walk_over_tiny_xz_chunks_stops(monkeypatch: pytest.MonkeyPatch) -> No
     ],
 )
 def test_a_damaged_frame_is_the_only_one_not_checked(compress, step: int) -> None:
-    """Whatever the size of the reads, each frame counts when its own check passed."""
+    """Whatever the size of the reads, each frame counts when its own check passed.
+    The largest read meets the damage in one call, and the second decode of it must
+    keep the checks before the damage."""
     data = random.Random(3).randbytes(120_000)
     blob = bytearray(compress(data))
     codec = Codec.GZIP if compress is _gzip_members else Codec.ZSTD
