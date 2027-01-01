@@ -68,7 +68,7 @@ LZ4 written without one. Which of those are named depends on how the walk ended:
 | The walk | Named |
 | --- | --- |
 | It is only cut short | None: the bytes up to the cut are right |
-| It met damage | Those from the first member the search found on, and the last one before it, which can hold the damage. With no member found, the last one |
+| It met damage | Those from the first member the search found on, and the member right before it, which can hold the damage. With no member found, the last member. That one is not named when it is a folder, or a file that was not read |
 | It reached the end, and the checksum failed there | All: the damage can be anywhere |
 
 Measured with a 437 kB archive of 58 source files: with 64 bytes damaged, 300 `.tar.gz`
