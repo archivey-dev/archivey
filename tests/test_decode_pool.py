@@ -166,7 +166,7 @@ def test_all_readers_share_the_memory(
     monkeypatch.setattr(POOL, "max_bytes", limit)
     monkeypatch.setattr(decode_ahead, "_STEP", 100_000)
     seen: list[Any] = []
-    for cls in (BlockJobs, DecodeAhead):
+    for cls in (BlockJobs, InputAhead, DecodeAhead):
         init = cls.__init__
 
         def noted(self: Any, *args: Any, _init: Any = init, **kwargs: Any) -> None:
@@ -180,9 +180,9 @@ def test_all_readers_share_the_memory(
         for one in seen:
             if isinstance(one, BlockJobs):
                 with one._changed:
-                    total += one._input_held() + one._expected(0)
+                    total += one._held
             else:
-                total += one._held
+                total += one.held if isinstance(one, InputAhead) else one._held
         return total
 
     opened: list[Any] = []
@@ -206,7 +206,7 @@ def test_all_readers_share_the_memory(
         for one in reversed(opened):
             one.close()
     # Each of the four passes may have two steps of the unit it reads past the bound,
-    # and each stream one piece of its source that the count has not seen yet.
+    # and each stream the piece of its source that it feeds next.
     assert limit // 2 < most <= limit + 4 * 2 * 100_000 + 12 * 65_536
     assert held() == 0
 
@@ -286,26 +286,101 @@ print(os.waitpid(pid, 0)[1])
     assert run.stdout.strip() == "0", run.stderr
 
 
+class _Never:
+    """A finder that finds nothing. It holds the input from ``needs_from`` on."""
+
+    input: InputAhead
+    full = False
+
+    def __init__(self) -> None:
+        self.jobs = BlockJobs[bytes](2)
+        self.needs_from: int | None = None
+
+    def restart(self, offset: int) -> None: ...
+    def feed(self, data: bytes) -> None: ...
+    def end(self) -> None: ...
+    def give_up(self) -> None:
+        self.needs_from = None
+
+
+def test_the_input_held_counts_in_the_pool(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(POOL, "max_bytes", 1000)
+    _wait_until_empty()
+    finder, others = _Never(), Share(POOL)
+    ahead = InputAhead(finder)
+    ahead.start(0)
+    for _ in range(2):
+        assert ahead.wants(100)
+        ahead.add(bytes(100))
+    assert sum(POOL._held.values()) == ahead.held == 200
+    assert ahead.wants(100)  # counted before the read
+    assert sum(POOL._held.values()) == 300
+    ahead.stop()  # the read failed
+    assert sum(POOL._held.values()) == 200
+    ahead.stopped = False
+    others.hold(750)
+    assert not ahead.wants(100)
+    assert ahead.take() and ahead.take()
+    assert sum(POOL._held.values()) == 750
+    # The decoder's own read comes in all the same, and the open block goes.
+    finder.needs_from = 200
+    ahead.add(bytes(300))
+    assert finder.needs_from is None
+    assert ahead.take()
+    assert sum(POOL._held.values()) == 750
+    others.hold(0)
+
+
+def test_the_output_of_the_blocks_counts_in_the_pool(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The first block may go past the pool's limit, and no other."""
+    monkeypatch.setattr(POOL, "max_bytes", 1000)
+    _wait_until_empty()
+    others = Share(POOL)
+    others.hold(700)
+    jobs: BlockJobs[bytes] = BlockJobs(2, 10_000)
+    both = threading.Barrier(2)
+    allowed: dict[int, list[bool]] = {}
+
+    def job(n: int, *sizes: int) -> Any:
+        def decode(reserve: Any) -> bytes:
+            for other in range(2):  # one after the other
+                both.wait(10)
+                if other == n:
+                    allowed[n] = [reserve(size) for size in sizes]
+            both.wait(10)
+            return bytes(100)
+
+        return decode
+
+    jobs.add(0, 0, 1, job(0, 400, 200))
+    jobs.add(1, 1, 2, job(1, 101, 100))
+    assert jobs.take(0) == bytes(100)
+    assert allowed == {0: [True, True], 1: [False, True]}
+    assert sum(POOL._held.values()) == 900  # also the block that was taken
+    assert not jobs.full  # the next one may take 100 more
+    others.hold(701)
+    assert jobs.full
+    assert jobs.end_of(1) == 2
+    assert sum(POOL._held.values()) == 801
+    jobs.clear()
+    assert sum(POOL._held.values()) == 701
+    others.hold(0)
+
+
 def test_the_input_ahead_grows_with_what_was_read() -> None:
     """A read that stops early has fetched at most about twice what it needed."""
 
-    class Never:
-        jobs = BlockJobs[bytes](2)
-        full = False
-
-        def restart(self, offset: int) -> None: ...
-        def feed(self, data: bytes) -> None: ...
-        def end(self) -> None: ...
-
     piece = bytes(1 << 16)
-    ahead = InputAhead(Never())
-    ahead.start(0)
+    finder = _Never()
+    ahead = InputAhead(finder)
+    ahead.start(1000)
     fed = 0
     for _ in range(600):
-        while ahead.wants_more:
+        while ahead.wants(len(piece)):
             ahead.add(piece)
-        assert ahead.held == max(block_ahead._FIRST_AHEAD, fed)
-        got = ahead.take()
-        assert got is not None
-        fed += len(got)
+        limit = finder.jobs.max_input
+        assert ahead.held == min(max(block_ahead._FIRST_AHEAD, fed), limit)
+        fed += len(ahead.take())
     assert fed > 4 * block_ahead._FIRST_AHEAD

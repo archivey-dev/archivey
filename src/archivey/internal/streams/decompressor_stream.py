@@ -2048,10 +2048,7 @@ class DecompressorStream(ReadOnlyIOStream):
         the window in which an error drops the index rather than sticking
         (``_fresh_index_point``, :meth:`_drop_index_at_failed_point`).
         """
-        # Offsets counted from an index point are the index's, not proved.
-        if out.checked and not self._decode_from_index:
-            for start, end in out.checked:
-                self.checked_spans.add(start, end)
+        self._note_checked(out)
         if out.data:
             self._fresh_index_point = None
             if not self._decode_from_index and getattr(
@@ -2073,6 +2070,13 @@ class DecompressorStream(ReadOnlyIOStream):
                 self._spent = KeptError.of(exc)
                 raise
         return out.data
+
+    def _note_checked(self, out: DecodeOut) -> None:
+        """Add the ranges that ``out`` says passed a check (``checked_spans``)."""
+        # Offsets counted from an index point are the index's, not proved.
+        if out.checked and not self._decode_from_index:
+            for start, end in out.checked:
+                self.checked_spans.add(start, end)
 
     def _publish_size(self, size: int) -> None:
         """Record the size a decode reached the end with (the index's, if it resumed at
@@ -2195,17 +2199,13 @@ class DecompressorStream(ReadOnlyIOStream):
             ahead = None
         try:
             if ahead is not None and self._decoder_pos >= self._ahead_from:
+                if not ahead.active:
+                    ahead.start(self._compressed_read)
+                if not ahead.waiting:
+                    ahead.add(self._inner.read(self._feed_size(self._compressed_read)))
                 self._read_ahead(ahead)
-                held = ahead.take()
-                if held is not None:
-                    return held
-                # The read ahead may have failed at this very byte.
-                self._seek_if_due()
-            want = FEED_SLICE - (self._compressed_read - self._feed_origin) % FEED_SLICE
-            piece = self._inner.read(want)
-            if ahead is not None and ahead.active:
-                ahead.pass_by(piece)
-            return piece
+                return ahead.take()
+            return self._inner.read(self._feed_size(self._compressed_read))
         except BaseException as exc:
             # A stop from ``on_source_read`` on this read, outside any decoder call:
             # kept, so a later read raises it before any bytes already decoded.
@@ -2222,6 +2222,9 @@ class DecompressorStream(ReadOnlyIOStream):
                 ahead.reset()
             raise
 
+    def _feed_size(self, offset: int) -> int:
+        return FEED_SLICE - (offset - self._feed_origin) % FEED_SLICE
+
     def _seek_if_due(self) -> None:
         if self._source_due is not None:
             self._inner.seek(self._source_due)
@@ -2232,20 +2235,14 @@ class DecompressorStream(ReadOnlyIOStream):
 
         A read that raises stops this, and its error is dropped: the feed that comes to
         those bytes reads them again. A stop by the caller is raised at once."""
-        if not ahead.active:
-            ahead.start(self._compressed_read)
-        while ahead.wants_more:
-            at = self._compressed_read + ahead.held
-            want = FEED_SLICE - (at - self._feed_origin) % FEED_SLICE
-            if not ahead.may_read(want):
-                return
+        while ahead.wants(want := self._feed_size(ahead.read_to)):
             try:
                 self._seek_if_due()
                 piece = self._inner.read(want)
             except Exception as exc:
                 if from_source_callback(exc):
                     raise
-                self._source_due = at
+                self._source_due = ahead.read_to
                 ahead.stop()
                 return
             ahead.add(piece)
@@ -2534,8 +2531,12 @@ class DecompressorStream(ReadOnlyIOStream):
             if not chunk:
                 return None
             self._compressed_read += len(chunk)
-            return decoder.feed(chunk, max_length).data
-        return decoder.feed(b"", max_length).data
+            out = decoder.feed(chunk, max_length)
+        else:
+            out = decoder.feed(b"", max_length)
+        # The call that raised lost the checks that passed before the error in it.
+        self._note_checked(out)
+        return out.data
 
     def _drop_index_at_failed_point(self, exc: Exception) -> bool:
         """Drop the index when the decoder fails at an index point before any output.

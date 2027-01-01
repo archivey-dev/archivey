@@ -419,9 +419,6 @@ class _LzipState:
         except Exception:
             self.failed = True
             raise
-        finally:
-            if self._ahead is not None:
-                self._ahead.jobs.decoding = len(self._buf)
 
     def flush(self) -> tuple[bytes, list[tuple[int, int]]]:
         try:
@@ -588,7 +585,8 @@ class _LzipState:
             elif self._state == self._TAKEN:
                 size = max_length - len(output) if max_length >= 0 else len(self._ready)
                 output += self._ready[:size]
-                self._ready = self._ready[size:]
+                # An empty rest would keep the whole block.
+                self._ready = self._ready[size:] or memoryview(b"")
                 if not self._ready:
                     self._state = self._NEED_TRAILER
 

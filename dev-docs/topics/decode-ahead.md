@@ -166,28 +166,44 @@ every seek point, checksum, warning and error is the ordinary decoder's.
    Where the blocks are too small for a job, it reads at most a few MiB ahead. It holds
    no more input ahead than 8 MiB, or than the decoder has read since then if that is
    more, so a read that stops early fetches at most about twice what it needed.
-4. The blocks waiting and in work hold at most 128 MiB together, or half of
-   `max_decoder_memory` when that is less. That counts their output and every copy of
-   their input: the one a thread decodes, what the stream read and has not fed yet, and
-   what the finder and the ordinary decoder keep of it. The one exception is the first
-   of them, for bzip2: the reader needs it next, and it may pass the bound by what one
-   block decodes to, up to `max_decoder_memory`. The dictionaries of all decoders stay
-   within `max_decoder_memory` together with that. The ordinary decoder tells
-   `BlockJobs` how large its own is before it makes one (`decoder_takes`). If that does
-   not fit beside the ones at work, it drops the last of their blocks and waits for the
-   threads to leave them. A block that does not fit is left to the ordinary decoder. A
-   piece is read ahead only when it fits twice, for the finder's copy. Otherwise the
-   stream reads what it feeds, and the bzip2 finder gives up a block whose input does
-   not fit. The other two never hold more than a quarter of the bound. The 128 MiB are
-   shared with the members decoded ahead (§4).
+4. What is held for the blocks stays within 128 MiB, or half of `max_decoder_memory`
+   when that is less. Two fixed parts make it up, and neither borrows from the other:
+   - **Input, a quarter.** `InputAhead` holds the input once, in the pieces it was read
+     in, and alone counts it. The stream, the finder and the jobs point into the same
+     pieces. The ordinary decoder can hold the input of the block it waits for once
+     more, so half as much again is kept free for that.
+   - **Output, the rest.** `BlockJobs` alone counts it. An xz or lzip block says how
+     large its output is: it is counted before the job starts, and a block that does not
+     fit gets no job. A bzip2 job asks for room before each step of its decoder. Only
+     the first bzip2 job, whose block the reader needs next, may pass this, up to
+     `max_decoder_memory`. A block that the decoder took counts until the decoder comes
+     to the next one.
+
+   An xz or lzip block gets a job only when two like it fit in each part, or a thread
+   gains nothing. With a `max_decoder_memory` under 64 MiB there are no threads. The
+   128 MiB are shared with the members decoded ahead (§4). Not counted is what a
+   thread's decoder works with, which does not grow with the input: for bzip2 one block
+   of input twice, once shifted to whole bytes (4 MiB at most), one step of output
+   (1 MiB) and `bz2`'s own 4 MiB, and for xz and lzip one step of output (256 KiB).
+
+   The LZMA dictionaries of all decoders stay within `max_decoder_memory` together with
+   that bound. The ordinary decoder tells `BlockJobs` how large its own is before it
+   makes one (`decoder_takes`). If that does not fit beside the ones at work, it drops
+   the last of their blocks and waits for the threads to leave them.
 5. Closing the stream never waits for a thread. A thread ends when no block waits, so a
    stream dropped without a close leaves none behind. An interrupt in a read must not
-   leave the lock of `BlockJobs` held, or its threads would wait for good: every method
-   the reader calls releases it when it raises.
+   leave the threads' lock held either, or they would wait for good: each call of
+   `BlockJobs` on the reader's thread lets go of it (`_on_the_reader`).
+6. A forked child has none of the threads, and a new lock. It decodes the blocks that
+   they had itself, and starts threads for new ones.
 
-`InputAhead` holds what the stream read ahead and shows each piece to the codec's
-`BlockFinder`, which gives `BlockJobs` the blocks it finds. The window is one block for
-each thread, and two once the reader has taken one. After a seek it starts again.
+`InputAhead` shows each piece it holds to the codec's `BlockFinder`, which gives
+`BlockJobs` the blocks it finds. A piece is let go once it was fed and no job and no
+block that is still open needs it. When the input is at its limit, the stream still
+reads what it feeds next, and the block that is open then does not fit: the finder gives
+it up, and the ordinary decoder decodes it. It is the same where other readers hold what
+the pool has (§4). The window is one block for each thread, and two once the reader has
+taken one. After a seek it starts again.
 
 **bzip2.** Nothing gives a block's length, so `Bzip2BlockFinder` scans for the markers
 and takes each block to end at the next one. A marker can also turn up inside a block.
@@ -212,15 +228,17 @@ into the middle of an xz stream, the rest of the file is decoded without threads
 the next seek.
 
 Both formats say how large a block's output is, so a block is decoded ahead only when
-two like it fit into the bound of rule 4, with their input counted twice. That leaves
-out the 192 MiB blocks of `xz -9` and the 64 MiB members of `plzip -9`. It takes the 24
-MiB blocks of `xz -6` when they compress to 20 MiB or less. Data that compresses less is
-stored for the most part, and gains little from threads.
+two like it fit in each part of the bound of rule 4: 16 MiB of input and 40 MiB of
+output for one block, with the default limits. That leaves out the 192 MiB blocks of
+`xz -9` and the 64 MiB members of `plzip -9`. It takes the 24 MiB blocks of `xz -6` when
+they compress to 16 MiB or less. Data that compresses less is stored for the most part,
+and gains little from threads.
 
 **When it is off.** Not for a source that cannot seek or has no known size, not under
-`NATIVE_DECODERS`, not while a format is being detected, not for xz with a format policy
-that refuses one of its filters, since a thread does not look at them, and not where
-rapidgzip decodes the stream, which is several times faster on bzip2 for each core.
+`NATIVE_DECODERS` or a `max_decoder_memory` under 64 MiB, not while a format is being
+detected, not for xz with a format policy that refuses one of its filters, since a
+thread does not look at them, and not where rapidgzip decodes the stream, which is
+several times faster on bzip2 for each core.
 
 ## 4. One pool for the process
 
@@ -236,7 +254,9 @@ thread for each CPU by default, separate limits would multiply. So both ask one
    each pass that waits for the unit it reads, whose own thread is idle then.
 2. **Memory.** What is held for reads to come, decoded data and the input of blocks,
    stays within 128 MiB for the process. What a reader needs next may pass it: two steps
-   of the unit being read, and the first block.
+   of the unit being read, the first block, and the input that the ordinary decoder is
+   fed next. `InputAhead` counts the input there, and `BlockJobs` the output, each in a
+   `Share` of its own.
 3. **Nobody waits for the pool.** A reader that gets no turn or no room decodes on its
    own thread, as with `decode_threads=1`: a unit that is being waited for gets a turn
    in any case, and a block without a thread is the ordinary decoder's.
@@ -255,13 +275,19 @@ is busy.
 | Rule | Test |
 | --- | --- |
 | §3, all | `tests/test_block_ahead.py` (bzip2), `tests/test_block_ahead_lzma.py` |
+| §3, 4, the input | `test_the_input_held_stays_within_its_limit`, `test_a_job_holds_no_copy_of_its_input` (both files), `test_input_that_no_job_will_take_is_let_go` |
+| §3, 4, the output | `test_the_output_of_the_jobs_stays_within_its_own_limit`, `test_a_block_taken_counts_until_the_decoder_comes_to_the_next`, `test_a_block_whose_output_does_not_fit_gets_no_job` |
+| §3, 4, both together | `test_all_that_is_held_stays_within_the_bound`, `test_what_is_allocated_stays_within_the_limit` |
+| §3, 4, the dictionaries | `test_large_dictionaries_together_stay_within_the_limit`, `test_the_ordinary_decoders_dictionary_leaves_less_for_the_threads` |
+| §3, 5, after an interrupt | `test_an_interrupt_beside_the_lock_leaves_no_thread_waiting`, `test_an_interrupt_on_any_line_costs_no_bytes_and_no_thread` (both files) |
+| §3, 6 | `test_a_forked_child_reads_on` (both files) |
 | 1 | `test_a_pass_gives_the_same_bytes`, `test_damage_gives_the_same_errors` and `test_a_pass_that_skips_members_gives_the_same_bytes` in `tests/test_decode_ahead.py` |
 | 1, an error of the source | `test_an_error_of_the_source_that_lasts_is_raised_as_without_threads`, `test_an_error_of_the_source_that_passes_costs_no_bytes`, `test_a_unit_whose_source_raises_goes_serial`, `test_an_error_past_the_selected_members_does_not_reach_the_caller` |
 | 1, beside a member or folder that is not a unit | `test_a_member_that_is_not_ahead_leaves_the_ones_after_it`, `test_a_folder_that_is_not_ahead_opens_as_without_threads` |
 | 1, a damaged folder left out | `test_a_folder_the_pass_leaves_out_can_be_damaged` |
 | 1, when a worker dies | `test_a_worker_that_dies_makes_the_pass_go_serial`, `test_the_window_changes_only_under_the_lock` |
 | 1, after an interrupt | `test_an_interrupt_in_a_read_costs_no_bytes`, and `test_an_interrupt_on_any_line_under_a_pass_member_never_gives_a_wrong_answer` in `tests/test_read_after_failure.py` |
-| 1, in a forked child | `test_a_forked_child_reads_on_without_threads`, and for blocks `test_a_forked_child_reads_on` in `tests/test_block_ahead_lzma.py` |
+| 1, in a forked child | `test_a_forked_child_reads_on_without_threads`, and for blocks `test_a_forked_child_reads_on` |
 | 2 | `test_the_source_is_read_on_the_callers_thread` |
 | 3 | `test_decoded_bytes_held_stay_within_the_limit` |
 | 4 | `test_dictionaries_past_the_memory_limit_together_use_no_threads`, `test_the_memory_limit_lowers_the_thread_count`, `test_dictionaries_of_different_folders_stay_within_the_limit_together`, `test_a_large_dictionary_is_not_held_beside_the_threads_decoders`, `test_a_step_of_a_skipped_unit_counts_as_a_decoder` |

@@ -482,15 +482,19 @@ class FramedDecoder(BaseDecoder):
         self._judged = True
         self._verdict = check.judge(self._head)
 
-    def _end_stream_check(self, output_end: int, unused: bytes) -> None:
-        """Note the verdict on the stream that just ended. A stream shorter than the
-        check's head was judged on bytes past its end, or not at all: one with output
-        counts as without a check. Else its head was all its own, and its verdict
+    def _end_stream_check(
+        self, output_end: int, unused: bytes
+    ) -> list[tuple[int, int]]:
+        """Note the verdict on the stream that just ended, and return the output range
+        that its check covers (``DecodeOut.checked``), if it has one. A stream shorter
+        than the check's head was judged on bytes past its end, or not at all: one with
+        output counts as without a check. Else its head was all its own, and its verdict
         stands. Called at every stream end, in ``feed`` and in ``flush``, so
         the verdict depends neither on how the stream ended nor on where reads fell."""
         check = self._frame_check
         if check is None or not self._judging or self.frame_checks is None:
-            return
+            return []
+        checked: list[tuple[int, int]] = []
         length = self._fed_end - len(unused) - self._stream_comp
         if length < check.head:
             if output_end > self._stream_dec:
@@ -500,8 +504,11 @@ class FramedDecoder(BaseDecoder):
                 self._judge_head()
             if self._verdict is not None:
                 self.frame_checks.note(self._verdict)
+            if self._verdict:
+                checked.append((self._stream_dec, output_end))
         self._head_pending = self._judging = self._judged = False
         self._verdict = None
+        return checked
 
     def _next_stream(self, data: bytes) -> bytes:
         """Resolve ``data`` past a stream's end: the next stream's input, or ``b""``.
@@ -590,6 +597,7 @@ class FramedDecoder(BaseDecoder):
         parts: list[bytes] = []
         got = 0
         points: list[SeekPoint] = []
+        checked: list[tuple[int, int]] = []
         while True:
             if max_length >= 0 and got >= max_length:
                 self._held = data
@@ -636,8 +644,9 @@ class FramedDecoder(BaseDecoder):
                 # Bytes decoded before an error are handed back, not lost with it
                 # (``dev-docs/topics/member-streams.md`` §2): the next feed raises. That
                 # covers a damaged next stream's start too, after an earlier stream's
-                # output.
-                if not got:
+                # output. A check that passed in this call is handed back the same way,
+                # also when its stream's output was handed out before.
+                if not got and not checked:
                     raise
                 self._raise_next = exc
                 break
@@ -656,14 +665,14 @@ class FramedDecoder(BaseDecoder):
             if ended:
                 # lz4 reports no leftover as None rather than b"".
                 data = self._decomp.unused_data or b""
-                self._end_stream_check(self._produced + got, data)
+                checked += self._end_stream_check(self._produced + got, data)
                 self._end_held_blocks(self._produced + got)
                 self._between = True
                 continue
             if self._decomp.needs_input or not produced:
                 break
         self._produced += got
-        return DecodeOut(b"".join(parts), points)
+        return DecodeOut(b"".join(parts), points, checked)
 
     def flush(self) -> DecodeOut:
         # An error held back behind earlier output raises here too, should the input end
@@ -693,8 +702,9 @@ class FramedDecoder(BaseDecoder):
         output = self._drain() if self._told_end else b""
         points = self._block_points(self._produced + len(output))
         self._draining = False
+        checked: list[tuple[int, int]] = []
         if self._decomp.eof:
-            self._end_stream_check(
+            checked = self._end_stream_check(
                 self._produced + len(output), self._decomp.unused_data or b""
             )
             self._end_held_blocks(self._produced + len(output))
@@ -711,7 +721,7 @@ class FramedDecoder(BaseDecoder):
             )
         self._failed = self._failed or self._pending_error is not None
         self._produced += len(output)
-        return DecodeOut(output, points)
+        return DecodeOut(output, points, checked)
 
     def _block_points(self, output_end: int) -> list[SeekPoint]:
         """Seek points at the blocks the decompressor reported since the last call, for

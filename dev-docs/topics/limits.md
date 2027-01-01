@@ -39,7 +39,7 @@ this page describes how it works today and may change.
 | Guarantee | Why |
 | --- | --- |
 | `DecoderLimits.max_decoder_memory` holds for the working memory that an archive declares for a decoder, whatever the format, and `max_key_derivation_rounds` for all password hashing of one reader | A 153-byte 7z file can ask for 4 GiB. Hashing cannot be interrupted |
-| `DecoderLimits.max_ratio` holds for reading as well as extracting, for each member and for the whole archive. Small outputs are not checked | A bomb costs the same in `read()`. Small files compress very well and are harmless |
+| `DecoderLimits.max_ratio` holds for reading as well as extracting, for each member and for the whole archive. Small outputs are not checked | A bomb costs the same in `read()`. Small files compress very well and are harmless. The command line raises it with `--max-ratio` |
 | **archivey does not put member data or a copy of the archive on disk by itself, except where a format needs it, and then within `SpoolLimits`.** `max_bytes` refuses, and `max_seek_bytes` only stops keeping | A temporary folder can be small, or be memory. A copy that a program needs cannot be left out, and kept bytes can always be decoded again |
 | Nothing is left there when the reader is closed | It can be a member's plain text |
 | `extract_all(limits=)` replaces `ExtractionLimits` for that call. No other limit can be changed on an open reader | See [reading members](reading-members.md) |

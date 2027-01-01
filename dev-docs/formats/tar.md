@@ -214,6 +214,22 @@ GNU tar (DR-6) unless a comment there says otherwise. `tar/reader.py` maps each
 is), and owns the end-of-archive policy. Nothing in the walk depends on the
 Python version, so the listing is the same on every supported one.
 
+**Plain headers.** Most headers are plain: a file or a folder under the ustar or GNU
+magic, with a clean ASCII name of at most 100 bytes, an octal size and no extended
+header. `plain_member` (`tar/plain.py`) builds such a member from the 512 bytes alone,
+and `TarWalker.plain_run` takes them until a header is anything else, which
+`next_entry` then reads as always. The short path reports nothing and raises nothing of
+its own. A listing of a plain tar takes them in runs of up to 256
+(`BaseArchiveReader._register_run`); a pass, a streaming walk and a compressed tar take
+one at a time. In a run, headers of a tar that is a file on disk are read by position
+(`os.pread` on the `file_region`), so the listing neither moves nor locks the shared
+stream; on Windows, with `on_source_read`, and for any other source they are read
+through the walk's stream. A salvage walk and a `tar -M` set never use the short path. A
+name that starts with `./`, a ustar `prefix` and a PAX header (which
+`tar --format=pax` and Python's `tarfile.add()` write for every file) are not plain.
+`tests/test_tar_plain_headers.py` compares both paths over every field, so a new field
+or report added to `_to_member` for a plain header fails there.
+
 **What the walker reads.** For a plain tar, the `ArchiveSource` itself. For a compressed
 tar, archivey's own codec stream; a path source goes to the codec as a path, so the codec
 can use an accelerator and a static ratio. A random-access walk reads through a buffered

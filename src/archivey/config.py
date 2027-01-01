@@ -1337,13 +1337,14 @@ class ArchiveyConfig:
     wherever it is read in order: a pass, ``open()``, ``read()`` and
     :func:`~archivey.open_stream`. It starts after the first 1 MiB of a read, so a short
     read or a seek starts no thread. Where ``use_rapidgzip`` picks rapidgzip for the
-    stream, that decodes it instead.
+    stream, that decodes it instead, and with a
+    :attr:`DecoderLimits.max_decoder_memory` under 64 MiB no thread does.
 
     The whole program shares the threads and the memory. A thread starts on a part only
     while fewer than ``decode_threads`` are at work for all archives and streams
     together, and everything decoded ahead, with the input of a stream's blocks, stays
     within about 128 MiB. A read that gets no thread decodes its data itself. Each
-    thread adds one more decoder and about 2 MiB of compressed data; the threads' LZMA
+    thread adds one more decoder and about 3 MiB of data it works on; the threads' LZMA
     dictionaries together stay within :attr:`DecoderLimits.max_decoder_memory`, with
     fewer threads if need be. Members left out with ``members=`` are not decoded ahead:
     a predicate is then asked about every member at the start of ``stream_members()``.

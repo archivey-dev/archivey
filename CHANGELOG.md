@@ -22,6 +22,19 @@ line. How to write the entry: see
 - `archivey.hashing.git_tree_hash(reader)` and `archivey hash --git-tree` compute the
   tree hash that git gives an archive's files, so you can check that a release archive
   holds what its tag holds. The module `archivey.hashing` is experimental.
+- An AppImage opens as the SquashFS image inside it. A SquashFS image is found behind a
+  program, a script or other bytes, as a ZIP or 7z is.
+- A Mac disk or volume with no DMG wrapper opens as a DMG does: a read-write `.dmg`
+  (`hdiutil` UDRW), encrypted or not, and a copy of a disk or of an HFS+ or APFS
+  partition.
+- `extract_all(dest, filter=strip_components(1))` drops the first folder of each path,
+  as `tar --strip-components` does. `strip_components` is in `archivey.paths`, and the
+  command has `archivey extract --strip-components N`.
+- `--password-file PATH`, on every command that reads an archive, takes the password
+  from a file, where it is not visible in the process list. With several lines, each is
+  tried.
+- `--max-ratio N`, on the same commands, raises the limit on how far data may expand, or
+  removes it with `none`. A file of zeros, such as a blank disk image, needs that.
 
 ### Changed
 
@@ -31,10 +44,24 @@ line. How to write the entry: see
   your file is made again, and an error that does not come back is not raised. It takes
   up to about 128 MiB more memory for the whole program. `decode_threads=2` sets how
   many threads at most, and `decode_threads=1` turns them off.
-- The same threads decompress bzip2 data, such as a `.tar.bz2`, without rapidgzip:
+- In a `.tar.gz`, `.tar.zst` or `.tar.lz4` made of several parts with a checksum each
+  (as `bgzip` and `pzstd` write), `member.verified` is `CHECKSUM` as soon as the parts
+  that hold the file have passed, not only at the end of the archive. Files before
+  damage stay confirmed.
+
+### Performance
+
+- The decoding threads also decompress bzip2 data, such as a `.tar.bz2`, without rapidgzip:
   almost three times faster on four cores. The same goes for xz and lzip files written
   in blocks, as `xz -T0` and `plzip` write them. It works for `open()`, `read()` and
   `open_stream()` too.
+- Listing an uncompressed TAR file takes about a fifth of the time: 9 ms instead of 48
+  for 1,000 files packed by GNU `tar`. It does not change for a TAR that stores each
+  file's exact times (`tar --format=pax`, Python's `tarfile.add()`).
+- Listing a ZIP after reading `reader.info` takes about a quarter less time: the ZIP's
+  index is read once instead of twice.
+- Extracting many small files takes about a quarter less time: 1,000 files of 1 KB from
+  a ZIP went from 0.22 s to 0.16 s on one machine.
 
 ## [0.8.1] - 2027-01-01
 

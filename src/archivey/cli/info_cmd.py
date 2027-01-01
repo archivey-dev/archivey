@@ -25,7 +25,7 @@ from archivey.cli.format import (
     probe_content_hint,
 )
 from archivey.cli.json_output import archive_record, write_json_line
-from archivey.cli.password import resolve_password
+from archivey.cli.password import CliPassword, resolve_password
 from archivey.cli.progress import make_progress_callback
 from archivey.cli.sources import is_remote, resolve_archive, url_label
 from archivey.config import ArchiveyConfig, PasswordInput
@@ -108,7 +108,7 @@ def _can_reread(path: str) -> bool:
 def run_info(
     *,
     archive: str,
-    password: str | None,
+    password: CliPassword,
     track_io: bool,
     verbose: bool,
     hide_progress: bool = False,
