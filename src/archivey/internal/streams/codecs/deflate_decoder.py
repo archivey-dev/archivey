@@ -594,9 +594,14 @@ class GzipDecoder(_PlacedSnapshots, _KeepsOutputBeforeErrors):
             # on its own). A failed CRC-32/ISIZE check is a StreamChecksumError.
             try:
                 produced = self._inflate_step(data, limit, gzip_error)
-            except Exception:
+            except Exception as exc:
                 self._failed = True
-                raise
+                if not output and not checked:
+                    raise
+                # An earlier member's output and passed check are handed back first, as
+                # ``FramedDecoder.feed`` does. A pipe cannot decode them again.
+                self._raise_next = exc
+                break
             if produced:
                 if self._pending_point is not None:
                     points.append(self._pending_point)
@@ -644,6 +649,9 @@ class GzipDecoder(_PlacedSnapshots, _KeepsOutputBeforeErrors):
         # of three cases.
         fed = self.feed(b"")
         out = fed.data
+        if self._raise_next is not None:
+            # The stream asks for nothing after a flush but ``pending_error``.
+            self._pending_error = self._raise_next
         if self._pending_error is not None or self._finished:
             return DecodeOut(out, checked=fed.checked)
         if not self._between_members:

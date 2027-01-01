@@ -260,9 +260,16 @@ Until it passes, each member's `verified` stays where its own reads left it, usu
   member, and zstd or LZ4 frame with a content checksum has a check of its own, so a
   file whose data lies in blocks that passed is `CHECKSUM` once the decode is past them.
   Bytes decoded from a restart point the file's index named do not count, nor do bytes
-  an accelerator decoded. If damage then keeps the whole check from passing,
-  `verify_all()` still returns those files as failures: only the whole check shows that
-  no block is missing.
+  an accelerator decoded, for gzip or bzip2. If damage then keeps the decode from
+  reaching a good end, `verify_all()` still returns those files as failures, because a
+  block can be missing. One bzip2 or xz stream says at its end whether one is. Nothing
+  says it for a sequence of gzip members, zstd or LZ4 frames, bzip3 blocks, or joined
+  bzip2 or xz streams: with a whole one missing and a valid TAR left, `verify_all()`
+  finds nothing.
+- **A check counts as soon as it passes, also when the same decoder call then meets
+  damage.** `GzipDecoder.feed` and `FramedDecoder.feed` hand back the output and the
+  checks before the error, and raise it on the next call. A pipe cannot decode them
+  again.
 - **7z folders.** A folder can store one CRC for its whole unpacked stream and none per
   file.
   - With one file in the folder and no CRC of its own, the folder CRC covers exactly that
