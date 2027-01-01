@@ -164,10 +164,12 @@ runs the probes of the containers read inside a stream (binary CPIO, a sequentia
 plugin), not an indexed format's. A hit reports the combination (`TAR_GZ`, and so on) as
 `PROBABLE` / `content_probe`. A probe's weak match (`GUESS`) the name does not raise is
 no hit: the source stays the compressor, which surely opens, rather than a guessed
-container that may not. No inner container's probe answers `GUESS` today; revisit this
-rule when one does, ours or a third party's. It reads at most 1 MiB of compressed input
-and draws on the same decode allowance as the content probes (§4.1). A trailer hit is
-not a compressor, so it is not offered.
+container that may not. A name that says compressed TAR, over a first decoded block of
+zeros, gives that format as `GUESS` / `extension`: it is what an empty tar is, and what
+the same bytes uncompressed get from step 8 (ADR 0015). No inner container's probe
+answers `GUESS` today; revisit this rule when one does, ours or a third party's. It
+reads at most 1 MiB of compressed input and draws on the same decode allowance as the
+content probes (§4.1). A trailer hit is not a compressor, so it is not offered.
 
 The tables that drive steps 1, 2, 4, 5 and 6 come from the backends and the codec
 descriptors as data: `MAGIC`, `TRAILER`, `EXTENSIONS`, `SFX_MAGIC`, `SFX_HIT_VALIDATOR`,
@@ -395,7 +397,8 @@ refuses a file, so the bytes did not confirm the choice. Two things follow from 
 - A read that fails on an extension-only format sets `format_unconfirmed=True`, names the
   extension in its message, and emits `EXTENSION_FORMAT_UNCONFIRMED`. Without the stamp, a
   zero-filled `backup.gz` would fail as an ordinary corrupt gzip, which tells the caller the
-  wrong thing about the file.
+  wrong thing about the file. In an empty `.tar.gz` the content does show the gzip, so a
+  failure there doubts only the TAR inside.
 - A listing that completes with zero members also emits `EXTENSION_FORMAT_UNCONFIRMED`. 32
   KiB of zeros named `z.tar` opens as an empty TAR, and without that diagnostic nothing
   would say that the bytes never confirmed it. The open is not refused, because an empty tar

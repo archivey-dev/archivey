@@ -143,6 +143,13 @@ class FormatInfo:
     means the region runs to the end of the source, and is also the answer when the
     total size of the source is not known."""
 
+    # With ``detected_by="extension"`` on a compressed container: the content did show
+    # the compressor, and only the container inside rests on the name (an empty
+    # ``.tar.gz``). The reader words a later failure by it.
+    _compressor_confirmed: bool = field(
+        default=False, compare=False, repr=False, kw_only=True
+    )
+
     @property
     def provider(self) -> str | None:
         """The distribution that ships the code for ``format``: ``"archivey"`` for a

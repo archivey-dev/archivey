@@ -20,6 +20,9 @@ line. How to write the entry: see
 - A Mac disk or volume with no DMG wrapper opens as a DMG does: a read-write `.dmg`
   (`hdiutil` UDRW), encrypted or not, and a copy of a disk or of an HFS+ or APFS
   partition.
+- `archivey.hashing.git_tree_hash(reader)` and `archivey hash --git-tree` compute the
+  tree hash that git gives an archive's files, so you can check that a release archive
+  holds what its tag holds. The module `archivey.hashing` is experimental.
 
 ## [0.8.1] - 2027-01-01
 

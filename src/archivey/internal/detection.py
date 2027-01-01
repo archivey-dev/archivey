@@ -584,9 +584,9 @@ def _probe_inner_container(
     always_probe: bool = False,
     formats: FormatPolicy | None = None,
     name: str | None = None,
-) -> ArchiveFormat | None:
-    """The container decompressing the source yields, as its uncompressed format, or
-    ``None``.
+) -> tuple[ArchiveFormat, DetectedBy] | None:
+    """The container decompressing the source yields, as its uncompressed format, and
+    what showed it, or ``None``.
 
     The codec layer decodes the compressed source and the first 512 decoded bytes are
     matched against the registry's inner-container magic (``ReadBackend.INNER_MAGIC``):
@@ -601,9 +601,11 @@ def _probe_inner_container(
     that container, or when ``always_probe`` is set: the same rule :func:`_probe_named`
     keeps for an uncompressed source. So a tarball, or a plugin's sequential archive,
     wrapped in the compressor is found the same way, and a plugin cannot make the probe
-    decode more. The decoder reads from a bounded, non-consuming view of the source
-    (:class:`_BoundedPeekReader` over ``peek_more``), so it pulls exactly as much
-    compressed input as it needs to decode those 512 bytes and no more.
+    decode more. Those are ``"content_probe"``. An empty tar is zeros alone, so nothing
+    in it can match: when ``named`` is TAR and the first decoded block is all zeros, the
+    answer is TAR, ``"extension"``. The decoder reads from a bounded, non-consuming view
+    of the source (:class:`_BoundedPeekReader` over ``peek_more``), so it pulls exactly
+    as much compressed input as it needs to decode those 512 bytes and no more.
 
     Accelerators are forced ``OFF`` on both paths: a declared seek demand must not flip
     AUTO rapidgzip / IndexedBzip2File on for a short detection peek. The decoder is held
@@ -700,6 +702,10 @@ def _probe_inner_container(
             else ProcessIsolation.KNOWN_CRASHES
         ),
     )
+    detected_by: DetectedBy = "content_probe"
+    if found is None and named == ArchiveFormat.TAR and _starts_with_zero_block(head):
+        # What the same bytes named ``.tar`` are (ADR 0015).
+        found, detected_by = named, "extension"
     if workspace is not None:
         # Charged whenever this returns: a decode that ran and then failed did the work
         # too. The source error raised above ends the detection, so nothing reads the
@@ -712,7 +718,13 @@ def _probe_inner_container(
             workspace.record_skip("inner_tar", TierSkipReason.CAPABILITY_UNAVAILABLE)
         elif found is None and source.hit_limit:
             workspace.record_skip("inner_tar", TierSkipReason.BUDGET_EXHAUSTED)
-    return found
+    return None if found is None else (found, detected_by)
+
+
+def _starts_with_zero_block(head: bytes) -> bool:
+    """Whether ``head`` is one whole 512-byte tar block of zeros: the end marker, which
+    is the first thing in a tar with no members."""
+    return len(head) == INNER_CONTAINER_PROBE_BYTES and not any(head)
 
 
 def _inner_probe_input_limit(
@@ -1270,9 +1282,10 @@ def _resolve_single_file_or_tar(
     A ``RAW_STREAM`` compressor (``.gz``/``.bz2``/``.xz``/…) is probed for an inner
     container (:func:`_probe_inner_container`); on a hit it becomes ``(TAR, <stream>)``
     (e.g. ``TAR_GZ``), or ``(<plugin container>, <stream>)``, reported as ``PROBABLE`` /
-    ``content_probe`` (the inner test is structural, weaker than an exact magic). A
-    container probe's ``GUESS`` the extension does not raise is no hit: it stays the
-    compressor it surely is.
+    ``content_probe`` (the inner test is structural, weaker than an exact magic). An
+    empty tar, which only its name tells from a file of zeros, is ``GUESS`` /
+    ``extension``, as it is uncompressed. A container probe's ``GUESS`` the extension
+    does not raise is no hit: it stays the compressor it surely is.
     An inner-container upgrade is corroboration for a probe hit — two independent signals
     had to hold — so ``corroborated`` is set. Otherwise a matching extension (same stream
     format) is the corroborating signal. ``peek_more`` gives the probe a bounded,
@@ -1298,11 +1311,17 @@ def _resolve_single_file_or_tar(
         else None
     )
     if inner is not None:
+        container, detected_by = inner
+        combined = ArchiveFormat(container.container, fmt.stream)
+        if detected_by == "extension":
+            return FormatInfo(
+                combined,
+                DetectionConfidence.GUESS,
+                detected_by,
+                _compressor_confirmed=True,
+            )
         return FormatInfo(
-            ArchiveFormat(inner.container, fmt.stream),
-            DetectionConfidence.PROBABLE,
-            "content_probe",
-            corroborated=True,
+            combined, DetectionConfidence.PROBABLE, detected_by, corroborated=True
         )
     if (
         workspace is not None
