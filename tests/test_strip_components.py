@@ -185,7 +185,10 @@ def test_a_file_with_nothing_left_is_reported(
     # README, not the folder the option is there to drop.
     assert "skipped 1 member(s) with no name left" in captured.err
     records = [json.loads(line) for line in captured.out.splitlines()]
-    assert [r["path"] for r in records[:-1]] == ["out/a.txt", "out/src/b.py"]
+    assert [Path(r["path"]).as_posix() for r in records[:-1]] == [
+        "out/a.txt",
+        "out/src/b.py",
+    ]
 
 
 @pytest.mark.parametrize("dest", [[], ["-d", "out"]])
@@ -236,7 +239,10 @@ def test_a_dry_run_shows_the_new_places(
     argv = ["x", "p.tar.gz", "--strip-components", "1", "--dry-run", "--json"]
     assert main(argv) == EXIT_OK
     records = [json.loads(line) for line in capsys.readouterr().out.splitlines()]
-    assert [r["path"] for r in records[:-1]] == ["p/a.txt", "p/src/b.py"]
+    assert [Path(r["path"]).as_posix() for r in records[:-1]] == [
+        "p/a.txt",
+        "p/src/b.py",
+    ]
     assert _names(tmp_path) == ["p.tar.gz"]
 
 
