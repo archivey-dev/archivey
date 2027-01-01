@@ -10,10 +10,13 @@ that can seek.
 
 from __future__ import annotations
 
+import gzip
 import io
 import json
 import os
+import random
 import sys
+import tarfile
 from pathlib import Path
 
 import pytest
@@ -21,6 +24,7 @@ import pytest
 from archivey.cli.exit_codes import EXIT_FAIL, EXIT_OK, EXIT_USAGE
 from archivey.cli.main import main
 from tests.sevenzip_salvage_util import source_files, write_7z
+from tests.test_sevenzip_verification_levels import _copy_folder
 from tests.test_tar_salvage import _build, _zeroed
 
 FOUND = "(found by salvage)"
@@ -260,3 +264,157 @@ def test_salvage_lists_and_extracts_the_segments_of_a_damaged_bz2(
     assert code == EXIT_FAIL
     [segment] = dest.rglob("data.txt.segment-0002")
     assert DATA.endswith(segment.read_bytes())
+
+
+def _text(size: int, seed: int) -> bytes:
+    """Words in random order, which deflate compresses to long runs of short codes."""
+    rng = random.Random(seed)
+    words = [bytes(rng.choices(range(97, 123), k=6)) for _ in range(400)]
+    return b" ".join(rng.choices(words, k=size // 7))
+
+
+def _tar(files: dict[str, bytes], mode: str) -> bytes:
+    out = io.BytesIO()
+    with tarfile.open(fileobj=out, mode=mode) as tar:  # type: ignore[call-overload]
+        for name, data in files.items():
+            info = tarfile.TarInfo(name)
+            info.size = len(data)
+            tar.addfile(info, io.BytesIO(data))
+    return out.getvalue()
+
+
+TEXTS = {f"dir/file{i:02}.txt": _text(6000 + 400 * i, i) for i in range(16)}
+MAY_BE_WRONG = "warning: may have wrong contents: "
+
+
+def _extract(archive: Path, dest: Path, *options: str) -> tuple[int, str, set[str]]:
+    """The exit code, what was printed, and the files whose contents differ."""
+    code, _, err = _run(["extract", str(archive), "-d", str(dest), *options])
+    return (
+        code,
+        err,
+        {
+            name
+            for name, data in TEXTS.items()
+            if (dest / name).exists() and (dest / name).read_bytes() != data
+        },
+    )
+
+
+def _named(err: str) -> set[str]:
+    return {
+        line.removeprefix(MAY_BE_WRONG)
+        for line in err.splitlines()
+        if line.startswith(MAY_BE_WRONG)
+    }
+
+
+def test_extract_salvage_names_every_file_that_damage_made_wrong(
+    tmp_path: Path,
+) -> None:
+    """Deflate decodes on past the damage, so these files are wrong and raise nothing."""
+    data = _tar(TEXTS, "w:gz")
+    rng = random.Random(1)
+    path = tmp_path / "x.tar.gz"
+    seen_wrong = 0
+    for trial in range(8):
+        raw = bytearray(data)
+        at = rng.randrange(len(raw) // 5, len(raw) * 4 // 5)
+        raw[at : at + 64] = bytes(b ^ 0xA5 for b in raw[at : at + 64])
+        path.write_bytes(raw)
+        code, err, wrong = _extract(path, tmp_path / f"out{trial}", "--salvage")
+        assert code == EXIT_FAIL
+        if "any of " in err:
+            continue
+        assert wrong <= _named(err)
+        # The files well before the damage are right, and not named.
+        assert next(iter(TEXTS)) not in _named(err)
+        seen_wrong += len(wrong)
+    assert seen_wrong
+
+
+def test_extract_salvage_names_wrong_files_past_a_second_damage(tmp_path: Path) -> None:
+    """Salvage goes on with the gzip members past the first damage. No checksum covers
+    the files there any more, and one that the second damage made wrong is named."""
+    data = _tar(TEXTS, "w")
+    step = 20_000
+    whole = b"".join(
+        gzip.compress(data[i : i + step]) for i in range(0, len(data), step)
+    )
+    path = tmp_path / "x.tar.gz"
+    rng = random.Random(1)
+    seen_wrong = 0
+    for trial in range(12):
+        raw = bytearray(whole)
+        half = len(raw) // 2
+        for at in (rng.randrange(half // 2, half), rng.randrange(half, half * 8 // 5)):
+            raw[at : at + 64] = bytes(b ^ 0xA5 for b in raw[at : at + 64])
+        path.write_bytes(raw)
+        dest = tmp_path / f"out{trial}"
+        _, err, differ = _extract(path, dest, "--salvage")
+        if "any of " in err:
+            continue
+        # A file that was cut short is reported as damaged instead.
+        wrong = {n for n in differ if (dest / n).stat().st_size == len(TEXTS[n])}
+        assert wrong <= _named(err)
+        seen_wrong += len(wrong)
+    assert seen_wrong
+
+
+def test_extract_salvage_says_when_any_file_may_be_wrong(tmp_path: Path) -> None:
+    """Only the checksum at the end fails, which does not say where the damage is."""
+    raw = bytearray(_tar(TEXTS, "w:gz"))
+    raw[-8] ^= 1
+    path = tmp_path / "x.tar.gz"
+    path.write_bytes(raw)
+    code, err, _ = _extract(path, tmp_path / "out", "--salvage")
+    assert code == EXIT_FAIL
+    assert f"warning: any of {len(TEXTS)} files may have wrong contents" in err
+    assert not _named(err)
+
+
+@pytest.mark.parametrize("mode", ["w:gz", "w:xz", "w:bz2", "w"])
+def test_extract_salvage_trusts_the_files_before_a_cut(
+    mode: str, tmp_path: Path
+) -> None:
+    data = _tar(TEXTS, mode)
+    path = tmp_path / "x.tar"
+    path.write_bytes(data[: len(data) * 7 // 10])
+    code, err, _ = _extract(path, tmp_path / "out", "--salvage")
+    assert code == EXIT_FAIL
+    assert "wrong contents" not in err
+
+
+def test_extract_without_salvage_and_without_damage_warns_of_nothing(
+    tmp_path: Path,
+) -> None:
+    path = tmp_path / "x.tar.gz"
+    path.write_bytes(_tar(TEXTS, "w:gz"))
+    code, err, wrong = _extract(path, tmp_path / "whole", "--salvage")
+    assert (code, wrong) == (EXIT_OK, set())
+    assert "wrong contents" not in err
+    raw = bytearray(path.read_bytes())
+    raw[-8] ^= 1
+    path.write_bytes(raw)
+    code, err, _ = _extract(path, tmp_path / "plain")
+    assert code == EXIT_FAIL
+    assert "wrong contents" not in err
+
+
+def test_extract_salvage_warns_only_of_files_it_wrote(tmp_path: Path) -> None:
+    raw = bytearray(_tar(TEXTS, "w:gz"))
+    raw[-8] ^= 1
+    path = tmp_path / "x.tar.gz"
+    path.write_bytes(raw)
+    _, err, _ = _extract(path, tmp_path / "out", "--salvage", max(TEXTS))
+    assert "warning: the one file may have wrong contents" in err
+
+
+def test_extract_salvage_warns_when_a_7z_folder_checksum_fails(tmp_path: Path) -> None:
+    """The last file's read fails, and the ones before it share the checksum."""
+    path = tmp_path / "x.7z"
+    files = {"a": b"first", "b": b"second", "c": b"third"}
+    path.write_bytes(_copy_folder(files, folder_crc=1))
+    code, err, _ = _extract(path, tmp_path / "out", "--salvage")
+    assert code == EXIT_FAIL
+    assert "warning: any of 2 files may have wrong contents" in err

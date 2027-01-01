@@ -53,10 +53,12 @@ from archivey.cli.sources import (
     resolve_archive,
     url_file_name,
 )
+from archivey.cli.unchecked import unchecked_members, warn_unchecked
 from archivey.config import ArchiveyConfig, PasswordInput
-from archivey.exceptions import ArchiveyError
+from archivey.exceptions import ArchiveyError, CorruptionError
 from archivey.types import (
     ExtractionProgress,
+    ExtractionStatus,
     OnProblemStr,
     OverwritePolicy,
 )
@@ -261,6 +263,10 @@ def run_extract(
                 out,
             )
 
+        def warn_of_unchecked(*, failed: bool) -> None:
+            if config is not None and config.salvage is not None:
+                warn_unchecked(unchecked_members(reader, found, failed=failed), err=err)
+
         # The directories the extraction may create; removed again when it turns
         # out the patterns selected nothing.
         missing_dirs = _missing_dirs(target)
@@ -304,6 +310,7 @@ def run_extract(
                     dry_run=dry_run,
                     err=err,
                 )
+                warn_of_unchecked(failed=isinstance(exc, CorruptionError))
                 if json_lines:
                     print_summary(ok=False, dest=target, counts=None, error=exc)
                 return EXIT_FAIL
@@ -327,6 +334,9 @@ def run_extract(
                 hoist = maybe_hoist_single_root(
                     target, overwrite=overwrite_enum, err=err
                 )
+            warn_of_unchecked(
+                failed=any(r.status is ExtractionStatus.FAILED for r in report)
+            )
             counts = report_extraction(
                 report,
                 target=target,

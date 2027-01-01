@@ -411,6 +411,13 @@ much comes back depends on the tool that wrote the file:
 | `.zst` | Several frames: `pzstd` | `zstd` |
 | `.lz4` | `lz4`, at the next block | `lz4 -BD` |
 
+In a `.tar.gz`, or any TAR or CPIO compressed as a whole, a file past the damage can come out with
+wrong contents and no error, because the only checksum is at the end of the archive.
+`extract --salvage` still writes these files, and prints a warning for each. When that checksum is
+all that fails, nothing says where the damage is, so one warning covers every file. In rare cases, a
+file that gets no warning is wrong too, because the damage showed only later. A plain `.tar` has no
+checksum for its files, so damage inside one never shows, with any tool.
+
 A RAR archive can hold a recovery record, which archivey doesn't use. If you have RARLAB's tools,
 run `rar r damaged.rar` or WinRAR's repair first, and use `--salvage` on what that can't fix.
 
