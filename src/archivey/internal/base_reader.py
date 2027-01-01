@@ -1396,9 +1396,9 @@ class BaseArchiveReader(ArchiveReader):
         A backend with an index to read ahead in may yield a run of plain members as one
         list, of at most ``_walk_run_length`` (read before each run), which costs less
         per member. Plain means a file or directory about which the backend emits
-        nothing, building the run included, and that is current and no link. A run is
-        registered without :meth:`_register_member`, so a backend that overrides that
-        one must not yield runs.
+        nothing, building the run included, and that is current and no link. A run of
+        more than one is registered without :meth:`_register_member`, so a backend whose
+        override does more than the base for a plain member must yield one at a time.
 
         The base calls this once per reader for a walk that completes, and every listing
         method and pass reads what it yielded (see ``_pull_member``), so a member is typed
