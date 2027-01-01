@@ -23,7 +23,7 @@ Names that 0.8 deprecated:
 | `open_archive(pipe=False)` | `open_archive()` |
 | the 40 context classes in `archivey.diagnostics`, such as `ScanRaceContext` | the fields of `diagnostic.context`, without the class |
 | the same in a plugin: the 14 classes it may create, and `raw_name_to_base64` | the same names in `archivey.formats` |
-| `archivey.diagnostics.format_path_name` | `str(path)` |
+| `archivey.diagnostics.format_path_name` | `None if path is None else str(path)` |
 | `archivey.diagnostics.validate_code_context` | nothing |
 | `archivey.types.EXTRA_RAR_EXTRACT_VERSION` | `RarExtra.EXTRACT_VERSION` |
 
