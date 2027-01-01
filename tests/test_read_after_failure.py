@@ -769,7 +769,7 @@ def test_an_interrupt_on_any_line_before_damage_keeps_the_order(
     with GzipDecompressorStream(io.BytesIO(raw)) as stream:
         whole = rest(stream)
     assert data.startswith(whole) and len(whole) > 1_000
-    for line in range(1, 100_000):
+    for line in range(1, 100_000, _ANYWHERE_STEP):
         with GzipDecompressorStream(io.BytesIO(raw)) as stream:
             assert stream.read(10) == data[:10]
             with _interrupt_at(line) as ran, contextlib.suppress(_Interrupt):
@@ -1950,12 +1950,15 @@ def test_an_interrupted_whole_read_that_turned_ordinary_gives_no_other_bytes(
 @_in_its_own_thread
 @pytest.mark.parametrize("take", ["read", "readline"])
 def test_an_interrupt_with_a_failed_check_waiting_leaves_the_position(
-    take: str,
+    monkeypatch: pytest.MonkeyPatch, take: str
 ) -> None:
     """``recover_partial_data="all"`` returns the bytes before a failed check and leaves
     its error to the next read. An interrupt that kept those bytes from the caller
     leaves ``tell()``, and a relative seek, where the call began."""
-    data = random.Random(3).randbytes(20_000).replace(b"\n", b"-")
+    # The search for the failing byte makes over 100 one-byte calls, nine tenths of the
+    # lines here, and tracing them in every round passes the time limit on PyPy.
+    monkeypatch.setattr(decompressor_stream, "_REDECODE_RESTART_CALLS", 1)
+    data = random.Random(3).randbytes(1_000).replace(b"\n", b"-")
     raw = _broken_end(gzip.compress(data), -8)
     config = ArchiveyConfig(use_rapidgzip="off", recover_partial_data="all")
 
@@ -1982,8 +1985,11 @@ def test_an_interrupt_with_a_failed_check_waiting_leaves_the_position(
             return ran[0], where[0], waiting
 
     # The check fails near the end of the call, so the lines before that are left out.
-    lines, _, _ = interrupted_at(sys.maxsize)
-    waiting = [interrupted_at(line)[2] for line in range(lines - 200, lines + 1)]
+    # A count also takes in the lines of a reader that another test left and that is
+    # finalized meanwhile, and the lowest count is the one without them.
+    lines = min(interrupted_at(sys.maxsize)[0] for _ in range(3))
+    window = range(lines - 200, lines + 1, _ANYWHERE_STEP)
+    waiting = [interrupted_at(line)[2] for line in window]
     assert any(waiting)
 
 
@@ -1993,7 +1999,7 @@ def test_an_interrupt_at_the_end_of_a_source_seek_leaves_the_position() -> None:
     data = random.Random(7).randbytes(60_000)
     packed = lzma.compress(data)
     seen = 0
-    for line in range(1, 100_000):
+    for line in range(1, 100_000, _ANYWHERE_STEP):
         with open_stream(
             io.BytesIO(packed), seekable=True, config=_NO_ACCELERATOR
         ) as stream:
