@@ -194,7 +194,8 @@ jobs:
         include:
           # No leg of this matrix measures coverage: nothing read the report (no upload
           # and no threshold, see CONTRIBUTING.md), and on 3.15 tracing made the same
-          # tests take about five times as long (6 s against 29 s for two test files, 4 workers, 2027-01-01).
+          # tests take about five times as long (6 s against 29 s for two test files, 4
+          # workers, 2027-01-01).
           - { os: ubuntu-latest, python-version: "3.15", install: all }
 
     steps: &test-steps
