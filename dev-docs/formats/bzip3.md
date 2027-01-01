@@ -75,13 +75,13 @@ been checked against.
    decoded size in `0..block_size`. A literal block holds at most 64 bytes and decodes to its
    own length. Any other block is at least 9 bytes plus 4 for each size its model byte names.
 3. **After decoding.** The output length must match the block header's decoded size. The
-   0.1.10 binding always returns exactly that size, so what refuses a forged decoded size
-   today is libbzip3's CRC-32, which covers that many bytes; the length check holds if a
+   binding always returns exactly that size, so what refuses a forged decoded size is
+   libbzip3, from the version `bzip3` 0.1.11 bundles (§4); the length check holds if a
    later binding stops slicing to it.
 4. **End of input.** Inside the header or a block is `TruncatedError` (the decompressor's
    `end_input` raises `EOFError`, which the stream layer turns into it).
 
-Why archivey frames it rather than the binding: `bzip3` 0.1.10's `BZ3Decompressor` copies a
+Why archivey frames it rather than the binding: `bzip3`'s `BZ3Decompressor` copies a
 negative compressed size to `memcpy` as a huge length, and for a literal block returns as many
 bytes of its buffer as the header declares, whatever the block held (stale data from the
 previous block). Both are refused at step 2 before the binding sees them.
@@ -122,11 +122,12 @@ is: a block size whose decoder is over the cap is "can't tell" too, reported as
 
 ## 3. Packaging
 
-`[bzip3]` installs `bzip3>=0.1.10`. That release publishes wheels for CPython 3.11 to 3.14 on
-Linux and Windows only, with no source distribution, so the extra cannot install on macOS, on
-PyPy or on 3.15. That is why it is not in `[recommended]` (which must install everywhere) or
-`[all]`. The dev group pins it with the same markers, so the macOS and PyPy jobs run the
-suite without it and the tests that need it skip.
+`[bzip3]` installs `bzip3>=0.1.11` (the floor is a security one, §4). That release
+publishes wheels for CPython 3.11 to 3.15 on Linux, macOS and Windows, with no source
+distribution, so the extra cannot install on PyPy or free-threaded 3.13. That is why it
+is not in `[recommended]` (which must install everywhere) or `[all]`. The dev group pins
+it with the same markers, so the PyPy jobs run the suite without it and the tests that
+need it skip.
 
 ## 4. Threat surface
 
@@ -137,6 +138,12 @@ on crafted blocks). archivey's answer, ruled by davi when the format was added:
   the parent imports `bz3` only under `NONE`.
 - Every size libbzip3 would trust is range-checked first (§2).
 - The block size is checked against the decoder memory cap before allocation.
+- `bzip3` is at least 0.1.11. In 0.1.10 (libbzip3 1.5.3), a block that goes through LZP and
+  not RLE could hold less than its header declares: libbzip3 checked the CRC over what the
+  block held and returned that size, and the binding ignored it and returned the declared
+  size, so the rest was uninitialized memory. A child process does not help there. archivey
+  cannot see it from outside, as the LZP output size is known only after decoding. 0.1.11
+  bundles a libbzip3 that refuses such a block.
 
 ## 5. Sharp edges
 

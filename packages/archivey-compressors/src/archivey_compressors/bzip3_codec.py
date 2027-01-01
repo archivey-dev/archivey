@@ -289,9 +289,10 @@ class Bzip3Decompressor:
             self._native = self._open_native()
             self._call_native(BZIP3_MAGIC + self._block_size.to_bytes(4, "little"))
         out = self._call_native(block)
-        # bzip3 0.1.10's binding returns exactly the header's decoded size, and
-        # libbzip3's CRC-32 over that many bytes is what refuses a wrong one. This
-        # check holds if a later binding stops slicing to the header's size.
+        # The binding returns exactly the header's decoded size, whatever the block
+        # held, so libbzip3 is what refuses a wrong one, since the version bzip3 0.1.11
+        # bundles (``dev-docs/formats/bzip3.md`` §4). This check holds if a later
+        # binding stops slicing to the header's size.
         if len(out) != decoded:
             raise CorruptionError(
                 f"bzip3 block decoded to {len(out)} bytes, not the {decoded} its header "
