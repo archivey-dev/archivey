@@ -272,10 +272,12 @@ Whether a release can be a patch follows
   to mypy, and prose there makes the file unparseable in the consumer's own run.
   `tests/test_no_stray_type_comments.py` is what keeps that true.
 - **Coverage is a local report, never a gate.** A plain `pytest` run prints it
-  (`pytest-cov`); there is no `fail_under` threshold, and every CI leg passes `--no-cov`,
-  because nobody read CI's report and tracing multiplied the run time. Pass `--no-cov`
-  yourself when you do not need it. Aim for meaningful coverage through the tests
-  below, not a number.
+  (`pytest-cov`); there is no `fail_under` threshold, and CI's test legs pass
+  `--no-cov`, because nobody read the report and tracing multiplied the run time. The
+  heap-corruption soak keeps coverage on to repeat the setup of the recorded crashes,
+  and the small benchmark-gate step keeps it so that a broken coverage setup still fails
+  somewhere. Pass `--no-cov` yourself when you do not need it. Aim for meaningful
+  coverage through the tests below, not a number.
 - **Zero-dependency core.** The core (incl. native 7z read + RAR metadata) imports no
   third-party packages. Everything else is an optional extra (see
   `dev-docs/topics/packaging.md`). Don't add a runtime dependency to the

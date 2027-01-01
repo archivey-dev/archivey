@@ -169,9 +169,10 @@ jobs:
     runs-on: ${{ github.event_name == 'merge_group' && matrix.os == 'ubuntu-latest' && 'ubuntu-26.04' || matrix.os }}
     # Backstop for a hang outside a test (install/sync). A hung *test* fails much sooner via
     # pytest's per-test --timeout; this just bounds the whole job so it can't run for hours.
-    # 30: on 2026-12-10 the ubuntu 3.15 [all] coverage leg's test step took 16m58s on a
-    # slow runner (13 to 16 minutes for the whole job on the runs before), and the job hit
-    # a 20-minute limit in the property-safety step after every test had passed.
+    # 30: on 2026-12-10 the ubuntu 3.15 [all] leg, which then measured coverage, took
+    # 16m58s for its test step on a slow runner (13 to 16 minutes for the whole job on the
+    # runs before), and the job hit a 20-minute limit in the property-safety step after
+    # every test had passed.
     timeout-minutes: 30
     # The full-suite pytest steps below run on all cores (`-n auto`, pytest-xdist): 4
     # vCPUs on Linux and Windows, 3 on macOS. Measured 2026-10-02 on 4 cores, 3.11: 13m15s
@@ -191,9 +192,9 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          # No leg measures coverage: nothing read the report (no upload and no threshold,
-          # see CONTRIBUTING.md), and on 3.15 tracing made the same tests take about five
-          # times as long (6 s against 29 s for two test files, 4 workers, 2027-01-01).
+          # No leg of this matrix measures coverage: nothing read the report (no upload
+          # and no threshold, see CONTRIBUTING.md), and on 3.15 tracing made the same
+          # tests take about five times as long (6 s against 29 s for two test files, 4 workers, 2027-01-01).
           - { os: ubuntu-latest, python-version: "3.15", install: all }
 
     steps: &test-steps
