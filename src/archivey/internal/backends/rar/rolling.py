@@ -134,11 +134,11 @@ def _part_rar5(raw: bytes, data_size: int, before: bool, after: bool) -> bytes:
     fields = raw[at.fields_at : extra_at]
     extra = raw[extra_at:]
     if after:
+        # The fields read here have to end before the extra area, or the header would
+        # be put together from bytes that are counted twice.
+        if extra_at < (at.unpacked_at if at.crc_at is None else at.crc_at + 4):
+            raise CorruptionError("The RAR5 header's extra area overlaps its fields")
         if at.crc_at is not None:
-            if extra_at < at.crc_at + 4:
-                raise CorruptionError(
-                    "The RAR5 header's extra area overlaps its fields"
-                )
             fields = (
                 _vint(at.fflags & ~_RAR5_FILE_HAS_CRC32)
                 + raw[at.unpacked_at : at.crc_at]

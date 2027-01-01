@@ -26,6 +26,7 @@ from archivey import ArchiveyConfig, open_archive
 from archivey.config import RarOptions, SpoolLimits
 from archivey.exceptions import (
     ArchiveyError,
+    CorruptionError,
     ReadError,
     ResourceLimitError,
     ResourceUnavailableError,
@@ -332,6 +333,23 @@ def test_a_byte_of_padding_ends_a_split_parts_extra_area(hashed: bool) -> None:
     first = rl.part_header(5, header, data_size=4, before=False, after=True)
     assert first.endswith(time + b"\x00")
     assert rs.parse_stored_header(5, first).split
+
+
+@pytest.mark.parametrize("has_crc", [True, False], ids=["crc32", "no-crc32"])
+def test_an_extra_area_over_the_fields_is_refused_when_a_part_drops_them(
+    has_crc: bool,
+) -> None:
+    """A damaged RAR5 header can declare an extra area that reaches back over its own
+    fields. A part split after rewrites those fields, so it is refused."""
+    fields = rs._vint(4 if has_crc else 0) + rs._vint(10) + rs._vint(0x20)
+    if has_crc:
+        fields += bytes(4)
+    fields += rs._vint(0) + rs._vint(1) + rs._vint(1) + b"m"
+    header = rs.rar5_file_block(
+        2, 0x3, extra_size=len(fields), data_size=10, rest=fields
+    )
+    with pytest.raises(CorruptionError, match="extra area overlaps its fields"):
+        rl.part_header(5, header, data_size=4, before=False, after=True)
 
 
 # --- The feeder --------------------------------------------------------------------
