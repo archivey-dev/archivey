@@ -26,6 +26,11 @@ line. How to write the entry: see
 - `archivey.hashing.git_tree_hash(reader)` and `archivey hash --git-tree` compute the
   tree hash that git gives an archive's files, so you can check that a release archive
   holds what its tag holds. The module `archivey.hashing` is experimental.
+- An AppImage opens as the SquashFS image inside it. A SquashFS image is found behind a
+  program, a script or other bytes, as a ZIP or 7z is.
+- A Mac disk or volume with no DMG wrapper opens as a DMG does: a read-write `.dmg`
+  (`hdiutil` UDRW), encrypted or not, and a copy of a disk or of an HFS+ or APFS
+  partition.
 - `extract_all(dest, filter=strip_components(1))` drops the first folder of each path,
   as `tar --strip-components` does. `strip_components` is in `archivey.paths`, and the
   command has `archivey extract --strip-components N`.

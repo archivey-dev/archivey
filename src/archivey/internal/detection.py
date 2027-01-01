@@ -77,10 +77,11 @@ judge arbitrary bytes will sometimes say yes:
   its byte sum and whose numeric fields must parse). It is ``PROBABLE`` /
   ``content_probe``, and it runs on every source, named or not: the check is arithmetic
   over the peeked window, and a scan of 200 333 local files found no block that passed
-  it outside a real tar. The inner-TAR probe accepts it too, so a gzipped v7 tar is
-  ``TAR_GZ``. Stream codecs declare one too (``StreamCodec.header_check``: uuencode's
-  ``begin`` line, base64 lines that decode to a known magic); their hit is probed for
-  an inner TAR like any compressor's.
+  it outside a real tar. A Mac's raw disk or volume has a check too, so that it comes
+  after a DMG's trailer and an ISO's far magic. The inner-TAR probe accepts it too, so a
+  gzipped v7 tar is ``TAR_GZ``. Stream codecs declare one too
+  (``StreamCodec.header_check``: uuencode's ``begin`` line, base64 lines that decode to
+  a known magic); their hit is probed for an inner TAR like any compressor's.
 """
 
 from __future__ import annotations
@@ -210,10 +211,14 @@ if TYPE_CHECKING:
 # sequential plugin's magic within them, so a plugin cannot make the probe decode more.
 INNER_CONTAINER_PROBE_BYTES = 512
 
-# The window a self-checking header needs: every check today reads one 512-byte block
-# (``ReadBackend.HEADER_CHECKS``). A shorter prefix budget turns the step off, and the
-# receipt says so.
-HEADER_CHECK_BYTES = 512
+# The window the self-checking headers need (``ReadBackend.HEADER_CHECKS``): the largest
+# is ``hint_checks.apple_disk``'s, which reads a partition map in the first 4 KiB. With
+# a shorter prefix budget the checks see less, and the receipt says so.
+HEADER_CHECK_BYTES = 4096
+
+# The smallest ``max_prefix_bytes`` that content probes run with on a longer source: a
+# decoder handed less finds nothing to refuse.
+CONTENT_PROBE_BYTES = 512
 
 # Upper bound on compressed input the inner-container probe reads from the source when
 # the peeked detection prefix is too short. bzip2 is block-transform (BWT) based: it emits no output
@@ -2762,7 +2767,7 @@ def _content_probes(
         workspace,
         "content_probe",
         enabled=prefix_budget > 0,
-        covered=prefix_budget >= HEADER_CHECK_BYTES or whole_source,
+        covered=prefix_budget >= CONTENT_PROBE_BYTES or whole_source,
     ):
         return None
 
