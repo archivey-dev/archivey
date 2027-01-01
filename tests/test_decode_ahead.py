@@ -287,6 +287,41 @@ def test_an_interrupted_pass_leaves_the_next_ones_threads_alone(
 
 
 @_in_its_own_thread
+@pytest.mark.parametrize("build", [_zip, _folders_7z])
+def test_an_open_after_an_interrupted_close_of_a_pass_starts_at_the_first_byte(
+    build: Callable[[], bytes],
+) -> None:
+    """The caller keeps the exception, whose traceback keeps the pass's own iterator
+    alive. So nothing has cleaned up what the pass decoded ahead."""
+    data = build()
+    opens = 0
+    for line in itertools.count(1):
+        with open_archive(io.BytesIO(data), config=_THREADED) as reader:
+            members = cast("Any", reader.stream_members())
+            member, stream = next(members)
+            assert stream is not None
+            assert stream.read(1000)
+            own, kept = cast("Any", reader)._ahead, None
+            with _interrupt_in(base_reader, line) as ran:
+                try:
+                    members.close()
+                except _Interrupt as e:
+                    kept = e
+            if ran[0] < line:
+                break
+            # Refused when the interrupt came before the pass gave its token back.
+            with (
+                contextlib.suppress(ArchiveyUsageError),
+                reader.open(member.name) as opened,
+            ):
+                assert opened.read(1000) == _FILES[member.name][:1000], line
+                opens += 1
+            del kept
+            own.stop()
+    assert opens > 10
+
+
+@_in_its_own_thread
 @pytest.mark.parametrize("module", ["base", "format", "threads"])
 @pytest.mark.parametrize("build", [_zip, _folders_7z])
 def test_an_interrupt_on_any_line_as_a_pass_closes_leaves_no_thread(
