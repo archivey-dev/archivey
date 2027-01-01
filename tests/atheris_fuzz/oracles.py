@@ -58,7 +58,12 @@ from archivey.detection_cost import BALANCED_BUDGET
 from archivey.diagnostics import DiagnosticPolicy
 from archivey.types import ExtractionPolicyStr
 from tests.atheris_fuzz.targets import _FUZZ_DECODER_LIMITS, _PASSWORD_CANDIDATES
-from tests.streams_util import ShortReadBytesIO, ShortReadNonSeekable, open_mode
+from tests.streams_util import (
+    ShortReadBytesIO,
+    ShortReadNonSeekable,
+    open_archive_or_pipe,
+    open_mode,
+)
 
 _CONFIG = ArchiveyConfig(
     detection_budget=BALANCED_BUDGET,
@@ -178,7 +183,7 @@ def _listing_forward(
 ) -> tuple[list[Row], bool]:
     seen: list[tuple[Any, str | None]] = []
     total = 0
-    with open_archive(
+    with open_archive_or_pipe(
         source,
         config=config,
         password=_password(container),

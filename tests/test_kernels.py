@@ -91,7 +91,11 @@ from tests.bcj2_util import bcj2_encode
 from tests.cab_util import CabFile, CabFolder, LzxEncoder, write_cab
 from tests.conftest import CPYTHON, has_package, requires
 from tests.lha_util import Member, archive
-from tests.streams_util import NonSeekableBytesIO, make_unix_compress
+from tests.streams_util import (
+    NonSeekableBytesIO,
+    make_unix_compress,
+    open_archive_or_pipe,
+)
 from tests.test_zip_native_codecs import _build_minimal_zip as build_minimal_zip
 from tests.zipcrypto import build_stored_zipcrypto_zip, build_zipcrypto_zip
 
@@ -1543,7 +1547,7 @@ def _read_brotli(
     """The data of a ``.br``, the libraries that decoded it, and the count of the bytes
     after its end (0: none reported)."""
     source = NonSeekableBytesIO(data) if pipe else io.BytesIO(data)
-    with open_archive(source, format="br", config=config, pipe=pipe) as reader:
+    with open_archive_or_pipe(source, format="br", config=config, pipe=pipe) as reader:
         parts = [s.read() for _, s in reader.stream_members() if s is not None]
         libraries = [u.name for u in reader.backends_used if u.kind == "library"]
         after = reader.diagnostics.counts.get(DiagnosticCode.ARCHIVE_TRAILING_DATA, 0)

@@ -33,6 +33,7 @@ from archivey import (
     UnsupportedFeatureError,
     detect_format,
     open_archive,
+    open_pipe,
     open_stream,
 )
 from archivey.config import DecoderLimits, ProcessIsolation
@@ -537,7 +538,7 @@ def test_a_damaged_extra_field_hides_no_stored_metadata(size: int) -> None:
     # The field's first byte: after the header and the field's length.
     data[len(make_lzop(b"", name=b"orig.txt"))] ^= 0xFF
     source = io.BytesIO(bytes(data))
-    with open_archive(source, format="lzo", pipe=True) as reader:
+    with open_pipe(source, format="lzo") as reader:
         for member, stream in reader.stream_members():
             assert member.raw_name == b"orig.txt"
             assert member.modified is not None

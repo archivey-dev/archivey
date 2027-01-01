@@ -5436,7 +5436,6 @@ class BaseArchiveReader(ArchiveReader):
             function="open_nested",
             format=format,
             streaming=streaming,
-            pipe=False,
             seekable_members=seekable_members,
             concurrent_operations=concurrent_operations,
             config=config,

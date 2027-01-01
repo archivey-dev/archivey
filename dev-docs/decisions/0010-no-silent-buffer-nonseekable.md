@@ -33,7 +33,7 @@ The maintainer moved pipe reading to a function of its own, `open_pipe()`, when 
 whether archivey should copy a pipe to disk so that 7z, ISO and the other formats that
 need to seek could be read from one. An option for that copy may be added to
 `open_pipe()` if callers need it; it is less important than the move, and nothing copies
-a pipe until then. `open_archive(pipe=)` is deprecated in 0.8.0 and goes in 0.9.0.
+a pipe until then. `open_archive(pipe=)` was deprecated in 0.8.0 and removed in 0.9.0.
 
 ## Update (2026-12-26)
 
