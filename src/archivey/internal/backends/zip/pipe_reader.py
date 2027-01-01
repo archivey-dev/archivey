@@ -906,10 +906,7 @@ class ZipPipeReader(ZipReader):
             if data.failed is None:
                 # Held to the limits as a caller's read is, from where that one stopped.
                 rest = self._track_decompressed(cast("BinaryIO", decoder))
-                check = self._member_ratio_check(member, counted_as=member)
-                if check is not None:
-                    check.attach(rest, at=decoder.size)
-                    rest = cast("BinaryIO", check)
+                rest = self._ratio_checked(member, rest, at=decoder.size)
                 while rest.read(_READ_CHUNK):
                     pass
         except CorruptionError:
@@ -931,6 +928,17 @@ class ZipPipeReader(ZipReader):
                 "and its size comes after it, so where the next member starts is not "
                 f"known. {_COPY_HINT}, by its index"
             )
+
+    def _ratio_checked(
+        self, member: ArchiveMember, stream: BinaryIO, *, at: int
+    ) -> BinaryIO:
+        """``stream``, which has given ``at`` bytes of ``member``, held to the
+        decompression ratio as a caller's read is."""
+        check = self._member_ratio_check(member, counted_as=member)
+        if check is None:
+            return stream
+        check.attach(stream, at=at)
+        return cast("BinaryIO", check)
 
     def _link_data(
         self, member: ArchiveMember, data: _EntryData, header: LocalHeader
@@ -1033,6 +1041,7 @@ class ZipPipeReader(ZipReader):
                 content = stream.read(REPARSE_HEADER_BYTES)
                 if not self._may_be_link(size, content[:REPARSE_HEADER_BYTES]):
                     return _NO_LINK_DATA
+                stream = self._ratio_checked(member, stream, at=len(content))
                 while len(content) <= size and (
                     piece := stream.read(size + 1 - len(content))
                 ):
