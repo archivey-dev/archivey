@@ -2224,13 +2224,10 @@ class SevenZipReader(BaseArchiveReader):
         # Without the link targets when the pass takes every member: it reads them
         # through its own decode, where a listing would decode their folders once more.
         # A selection can end the pass early, with links it never reached. A policy
-        # that raises for an unreadable target must raise before anything is written.
-        if (
-            self._streaming
-            or selected
-            or DiagnosticCode.SYMLINK_TARGET_UNAVAILABLE
-            in self._config.diagnostic_policy.raise_on
-        ):
+        # that raises must do so before anything is written, and reading a target can
+        # emit several codes (unreadable, or a control character in it), so any raising
+        # policy lists first.
+        if self._streaming or selected or self._config.diagnostic_policy.raise_on:
             super()._list_before_extraction(selected=selected)
         else:
             self._ensure_walked()

@@ -35,6 +35,7 @@ from archivey.exceptions import (
     TruncatedError,
 )
 from archivey.internal import base_reader, link_target_data
+from archivey.internal.backends.sevenzip import reader as sevenzip_reader
 from archivey.internal.base_reader import BaseArchiveReader
 from archivey.internal.measurement import enable_measurement
 from archivey.reader import ArchiveReader
@@ -842,6 +843,7 @@ def test_7z_nonsolid_decodes_each_link_folder_once(streaming: bool) -> None:
         assert _decoded(reader) == 3 * len("b.txt")
 
 
+_DISGUISED = "x\u202etxt.exe".encode()
 _NO_LINK_READS = ArchiveyConfig(read_link_targets=False)
 
 
@@ -907,6 +909,24 @@ def test_7z_strict_extraction_refuses_an_unreadable_target_before_writing(
     config = ArchiveyConfig(diagnostic_policy=DiagnosticPolicy.STRICT)
     with (
         open_archive(_LINKS_SOLID, config=config) as reader,
+        pytest.raises(DiagnosticRaisedError),
+    ):
+        reader.extract_all(tmp_path)
+    assert list(tmp_path.iterdir()) == []
+
+
+def test_7z_policy_raising_for_a_disguised_target_refuses_before_writing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Reading a target emits more codes than the one for an unreadable target."""
+    monkeypatch.setattr(
+        sevenzip_reader, "read_bounded_link_data", lambda *_, **__: _DISGUISED
+    )
+    policy = DiagnosticPolicy(raise_on={DiagnosticCode.MEMBER_NAME_BIDI_CONTROL})
+    with (
+        open_archive(
+            _LINKS_SOLID, config=ArchiveyConfig(diagnostic_policy=policy)
+        ) as reader,
         pytest.raises(DiagnosticRaisedError),
     ):
         reader.extract_all(tmp_path)

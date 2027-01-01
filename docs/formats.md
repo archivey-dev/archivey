@@ -215,8 +215,8 @@ that confirmed the password.
 
 A symlink's target is stored with the file data, so listing an archive with symlinks decodes each
 block up to its last link. `extract_all()` on the whole archive reads the targets as it goes and
-decodes each block once. If you call `members()` first, pass `members=`, or use
-`DiagnosticPolicy.STRICT`, the blocks with links are decoded a second time.
+decodes each block once. If you call `members()` first, pass `members=`, or use a policy that
+raises, such as `DiagnosticPolicy.STRICT`, the blocks with links are decoded a second time.
 `ArchiveyConfig(read_link_targets=False)` avoids that, and leaves `link_target` as `None` until
 something reads the link.
 

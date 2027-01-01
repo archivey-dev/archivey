@@ -3743,8 +3743,9 @@ class BaseArchiveReader(ArchiveReader):
         written, as ``members()`` raises it. The members before it are written, as a
         streaming pass writes them (DR-5).
 
-        ``selected``: the call has a ``members=`` selection. 7z then lists in full, and
-        otherwise leaves the link targets to the pass.
+        ``selected``: the call has a ``members=`` selection, so the pass may end before
+        the last member. Without one, an override may leave to the pass what the pass
+        reads anyway (7z: link targets).
         """
         if not self._streaming and (
             self._walk_done or not self._pass_reads_through_walk()
