@@ -23,7 +23,7 @@ from archivey.cli.format import (
     escape_member_name,
     format_error_detail,
 )
-from archivey.cli.password import resolve_password
+from archivey.cli.password import CliPassword, resolve_password
 from archivey.cli.progress import ProgressCallback, make_progress_callback
 from archivey.cli.sources import (
     http_error_type,
@@ -63,7 +63,7 @@ def run_cat(
     exact: bool = False,
     outer: bool,
     verbose: bool,
-    password: str | None,
+    password: CliPassword,
     track_io: bool,
     sink: BinaryIO,
     stdin: BinaryIO | None = None,
@@ -171,7 +171,7 @@ def _cat_members(
     exclude: list[str],
     exact: bool,
     verbose: bool,
-    password: str | None,
+    password: CliPassword,
     track_io: bool,
     sink: BinaryIO,
     stdin: BinaryIO | None,

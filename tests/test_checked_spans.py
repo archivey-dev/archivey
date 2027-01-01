@@ -2,7 +2,7 @@
 the codec cover their data (``checked_spans``), not only when a walk reaches the
 stream's end.
 
-``dev-docs/topics/verification.md`` §2.5 (the `.tar.bz2` and `.tar.xz` rows).
+``dev-docs/topics/verification.md`` §2.5 ("can prove files before its end").
 """
 
 from __future__ import annotations
@@ -23,12 +23,13 @@ import pytest
 import archivey
 from archivey.exceptions import CorruptionError
 from archivey.internal.config import AcceleratorMode, StreamConfig
-from archivey.internal.streams import checked_spans
+from archivey.internal.streams import checked_spans, decompressor_stream
 from archivey.internal.streams.checked_spans import CheckedSpans
 from archivey.internal.streams.codecs import Codec, open_codec_stream
+from archivey.internal.streams.codecs.deflate_decoder import GzipDecoder
 from archivey.internal.streams.decompressor_stream import DecompressorStream
 from archivey.types import Verification
-from tests.conftest import requires, requires_binary
+from tests.conftest import requires, requires_binary, requires_zstd, zstd_backend
 from tests.streams_util import NonSeekableBytesIO, open_archive_or_pipe, open_mode
 
 
@@ -199,14 +200,47 @@ def _xz_streams(data: bytes) -> bytes:
     )
 
 
+def _gzip_members(data: bytes) -> bytes:
+    """``data`` as gzip members of 50 kB each, as ``bgzip`` and ``cat a.gz b.gz`` do."""
+    step = 50_000
+    return b"".join(
+        gzip.compress(data[i : i + step]) for i in range(0, len(data), step)
+    )
+
+
+def _zstd_frames(data: bytes, *, checksum: bool = True) -> bytes:
+    """``data`` as zstd frames of 50 kB each, as ``pzstd`` does."""
+    zstd = zstd_backend()
+    options = {zstd.CompressionParameter.checksum_flag: int(checksum)}
+    step = 50_000
+    return b"".join(
+        zstd.compress(data[i : i + step], options=options)
+        for i in range(0, len(data), step)
+    )
+
+
+def _lz4_frames(data: bytes, *, checksum: bool = True) -> bytes:
+    """``data`` as LZ4 frames of 50 kB each."""
+    import lz4.frame
+
+    step = 50_000
+    return b"".join(
+        lz4.frame.compress(data[i : i + step], content_checksum=checksum)
+        for i in range(0, len(data), step)
+    )
+
+
 @pytest.mark.parametrize(
     "compress",
     [
         pytest.param(_xz_blocks, id="xz-blocks", marks=requires_binary("xz")),
         pytest.param(_xz_streams, id="xz-streams"),
+        pytest.param(_gzip_members, id="gzip-members"),
+        pytest.param(_zstd_frames, id="zstd-frames", marks=requires_zstd()),
+        pytest.param(_lz4_frames, id="lz4-frames", marks=requires("lz4")),
     ],
 )
-def test_an_xz_member_is_checksum_verified_once_its_blocks_pass(compress) -> None:
+def test_a_member_is_checksum_verified_once_later_checks_pass(compress) -> None:
     levels = _levels_while_streaming(compress(_tar()))
     names = [name for name, _ in _members()]
     # A block is checked once the decode is past its end, so the files in the last
@@ -225,6 +259,16 @@ def test_an_xz_member_is_checksum_verified_once_its_blocks_pass(compress) -> Non
             id="xz-no-check",
             marks=requires_binary("xz"),
         ),
+        pytest.param(
+            lambda: _zstd_frames(_tar(), checksum=False),
+            id="zstd-no-check",
+            marks=requires_zstd(),
+        ),
+        pytest.param(
+            lambda: _lz4_frames(_tar(), checksum=False),
+            id="lz4-no-check",
+            marks=requires("lz4"),
+        ),
     ],
 )
 def test_without_block_checks_nothing_rises_before_the_end(blob) -> None:
@@ -237,6 +281,9 @@ def test_without_block_checks_nothing_rises_before_the_end(blob) -> None:
     [
         pytest.param(lambda data: bz2.compress(data, 1), id="bzip2"),
         pytest.param(_xz_blocks, id="xz-blocks", marks=requires_binary("xz")),
+        pytest.param(_gzip_members, id="gzip-members"),
+        pytest.param(_zstd_frames, id="zstd-frames", marks=requires_zstd()),
+        pytest.param(_lz4_frames, id="lz4-frames", marks=requires("lz4")),
     ],
 )
 def test_the_members_before_a_damaged_block_are_checksum_verified(compress) -> None:
@@ -420,3 +467,89 @@ def test_a_walk_over_tiny_xz_chunks_stops(monkeypatch: pytest.MonkeyPatch) -> No
     with open_codec_stream(Codec.XZ, io.BytesIO(blob)) as stream:
         assert stream.read() == data
     assert steps < 1000
+
+
+@pytest.mark.parametrize("step", [1, 7000, 1 << 20])
+@pytest.mark.parametrize(
+    "compress",
+    [
+        pytest.param(_gzip_members, id="gzip"),
+        pytest.param(_zstd_frames, id="zstd", marks=requires_zstd()),
+    ],
+)
+def test_a_damaged_frame_is_the_only_one_not_checked(compress, step: int) -> None:
+    """Whatever the size of the reads, each frame counts when its own check passed.
+    The largest read meets the damage in one call, and the second decode of it must
+    keep the checks before the damage."""
+    data = random.Random(3).randbytes(120_000)
+    blob = bytearray(compress(data))
+    codec = Codec.GZIP if compress is _gzip_members else Codec.ZSTD
+    blob[len(blob) - 30] ^= 0xFF  # in the third frame
+    stream = open_codec_stream(codec, io.BytesIO(bytes(blob)), config=StreamConfig())
+    spans = checked_spans.find_checked_spans(stream)
+    assert spans is not None
+    with pytest.raises(CorruptionError):
+        # A few small reads only: the whole file byte by byte is slow.
+        stream.read(49_900)
+        for _ in range(200):
+            stream.read(step)
+        while stream.read(1 << 20):
+            pass
+    assert spans.covers(0, 100_000)
+    assert not spans.covers(0, 100_001)
+
+
+@pytest.mark.parametrize(
+    ("codec", "compress"),
+    [
+        pytest.param(Codec.GZIP, gzip.compress, id="gzip"),
+        pytest.param(Codec.ZSTD, _zstd_frames, id="zstd", marks=requires_zstd()),
+        pytest.param(Codec.LZ4, _lz4_frames, id="lz4", marks=requires("lz4")),
+    ],
+)
+def test_a_pipe_keeps_the_check_that_passed_in_the_call_that_fails(
+    codec: Codec, compress, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The first frame's output is read before the end of its checksum comes. That end
+    and a damaged frame then reach the decoder in one call."""
+    data = random.Random(3).randbytes(50_000)
+    good = compress(data)
+    bad = bytearray(compress(b"x"))
+    bad[-5 if codec is Codec.GZIP else -1] ^= 0xFF
+    monkeypatch.setattr(decompressor_stream, "FEED_SLICE", len(good) - 1)
+    source = NonSeekableBytesIO(good + bad)
+    with open_codec_stream(codec, source, config=StreamConfig()) as stream:
+        spans = checked_spans.find_checked_spans(stream)
+        assert spans is not None
+        assert stream.read(50_000) == data
+        assert not spans.covers(0, 1)
+        with pytest.raises(CorruptionError):
+            while stream.read(50_000):
+                pass
+        assert spans.covers(0, 50_000)
+        assert not spans.covers(0, 50_001)
+
+
+def test_a_pipe_gives_the_output_of_a_member_before_a_damaged_one() -> None:
+    """Both members reach the decoder in one call, and the pipe cannot go back."""
+    data = random.Random(3).randbytes(5_000)
+    bad = bytearray(gzip.compress(b""))
+    bad[-5] ^= 0xFF
+    source = NonSeekableBytesIO(gzip.compress(data) + bad)
+    with open_codec_stream(Codec.GZIP, source, config=StreamConfig()) as stream:
+        assert stream.read(50_000) == data
+        with pytest.raises(CorruptionError):
+            stream.read(1)
+
+
+def test_a_flush_gives_the_member_before_a_damaged_one() -> None:
+    """The input that a bounded call left over holds the end of the good member too."""
+    data = random.Random(3).randbytes(5_000)
+    bad = bytearray(gzip.compress(b""))
+    bad[-5] ^= 0xFF
+    decoder = GzipDecoder()
+    first = decoder.feed(gzip.compress(data) + bad, 100)
+    rest = decoder.flush()
+    assert first.data + rest.data == data
+    assert list(rest.checked) == [(0, 5_000)]
+    assert isinstance(decoder.pending_error, CorruptionError)

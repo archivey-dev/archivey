@@ -41,6 +41,7 @@ follows the same rules. The maintainer approved the design of `hash` on the same
 | Without `-d`, `extract` never replaces or deletes something in the current directory, whatever `--overwrite` says. The exception is a single compressed file: `--overwrite replace` on `notes.txt.gz` replaces `notes.txt`, as `gunzip -f` does | The user did not choose the place. For a compressed file the name comes from the one that was typed. From stdin nobody typed one, so an existing `data` is not replaced |
 | A folder that the command makes for the files is always new | Files from two archives must not mix because of a name |
 | Without `--password`, the password of an encrypted archive is asked for without showing it, when there is a terminal to ask on | It would stay on the screen |
+| `--password-file` tries each line in order, and no message shows one | A script needs a way that the process list does not show. `password=` takes a list, so a file can give one |
 | A URL is printed without its `user:password@` part, and an `http` or `https` one without its query and fragment | A signed address is a secret, and terminals are logged |
 | `archivey list FILE` and `archivey ./FILE` always reach a file, also when its name is a command | New commands may be added in a minor release |
 
@@ -68,6 +69,13 @@ Every command opens its archives with `decode_threads="auto"`, where the library
 default is 1 ([decoding ahead](decode-ahead.md)). The command has its process to itself,
 and nobody would find a flag for it. The maintainer chose this on 2026-12-26.
 
+`--password-file` takes off only the line ending, and skips an empty line. A line of
+spaces is a password, since the file format has no other way to say it. The lines go to
+the library as bytes, because an old archive's password need not be UTF-8. `--max-ratio`
+is the one limit of the reader with an option: a blank file crosses it in an honest
+archive, and the others have to be crossed on purpose. The library's error names
+`DecoderLimits.max_ratio`, and the command writes the option in its place.
+
 `-` is stdin for every command. A redirect from a file can seek and opens as the file it
 is. `extract` calls the new folder `stdin`, and every command calls a single compressed
 file that stores no name `data`, since those names can come from nowhere else.
@@ -84,6 +92,9 @@ appears.
 | Has an index, and several entries at the top | `./<archive name>/` |
 | A single compressed file | The current directory. From stdin, when `data` is taken there: `./stdin/`, as below |
 | Has no index (TAR, a pipe) | `./<archive name>/`, and one entry alone is then moved up |
+
+With `--strip-components` the table goes by the names that are left. Without the
+wrapping folder the files are several entries again, so they go into a new folder.
 
 The second way, *wrap and then move up*, is also used with an index when it is not clear
 that writing to the current directory is safe: the one name is taken there, the archive
@@ -174,6 +185,7 @@ Errors of the transport (`OSError`, `aiohttp.ClientError`, a missing backend) ex
 ## 6. Where the tests are
 
 `test_cli.py` and the `test_cli_*.py` files: `extract_smart_dest` for §2, `error_output`
-`json` and `hash` for §3, `urls` for §4, `uses_public_api` for §5.
+`json` and `hash` for §3, `reading_options` for the options of §1, `urls` for §4,
+`uses_public_api` for §5. `test_strip_components.py` has that option and its function.
 `test_hashing.py` compares `hash --git-tree` and `git_tree_hash()` with real git.
 `test_extraction_dry_run.py` compares `--dry-run` with the real run.

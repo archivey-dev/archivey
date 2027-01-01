@@ -3840,11 +3840,11 @@ def test_a_fill_failure_before_the_copy_is_the_links_own(
         fill = ExtractionCoordinator._fill_held_sources
         refuse: list[bool] = []
 
-        def refusing_temp(self: ExtractionCoordinator, parent: Path) -> object:
+        def refusing_temp(self: ExtractionCoordinator, beside: Path) -> object:
             if refuse == [True]:
                 refuse.append(False)
-                raise PermissionError(errno.EACCES, "temp refused", str(parent))
-            return new_temp(self, parent)
+                raise PermissionError(errno.EACCES, "temp refused", str(beside))
+            return new_temp(self, beside)
 
         def filling(self: ExtractionCoordinator, *args: object) -> None:
             refuse.append(True)
@@ -4111,8 +4111,8 @@ def test_orphan_link_whose_temp_file_is_refused_fails_alone(
     dest = tmp_path / "out"
     open_new_file = extraction_module._open_new_file
 
-    def refuse_in_ro(path: Path, mode: int) -> int:
-        if path.parent.name == "ro":
+    def refuse_in_ro(path: Path | str, mode: int) -> int:
+        if Path(path).parent.name == "ro":
             raise PermissionError(errno.EACCES, "Permission denied", str(path))
         return open_new_file(path, mode)
 
@@ -6636,13 +6636,13 @@ def test_rename_resumes_the_counter_instead_of_rescanning(
     collision key per probe: about 2000 here, and hours for an archive of a few hundred
     KB. Resuming from the last ``N`` keeps it to one probe per member.
     """
-    import archivey.internal.extraction as extraction_mod
+    from archivey.internal import run_paths
 
     names = [f"{v}.txt" for v in _case_variants("abcdef")]
     archive = _tar_bytes([("file", n, n.encode()) for n in names])
 
     probes = 0
-    real_collision_key = extraction_mod.collision_key
+    real_collision_key = run_paths.collision_key
 
     def counting_collision_key(name: str, policy: ExtractionPolicy) -> str:
         nonlocal probes
@@ -6650,7 +6650,7 @@ def test_rename_resumes_the_counter_instead_of_rescanning(
             probes += 1
         return real_collision_key(name, policy)
 
-    monkeypatch.setattr(extraction_mod, "collision_key", counting_collision_key)
+    monkeypatch.setattr(run_paths, "collision_key", counting_collision_key)
     dest = tmp_path / "out"
     report = open_and_extract(
         io.BytesIO(archive), dest, overwrite=OverwritePolicy.RENAME
@@ -9616,8 +9616,8 @@ def test_a_taken_temp_name_moves_on_to_the_next(
     open_new_file = extraction_module._open_new_file
     tried: list[str] = []
 
-    def first_name_taken(path: Path, mode: int) -> int:
-        tried.append(path.name)
+    def first_name_taken(path: Path | str, mode: int) -> int:
+        tried.append(os.path.basename(path))
         if len(tried) == 1:
             raise FileExistsError(errno.EEXIST, "File exists", str(path))
         return open_new_file(path, mode)

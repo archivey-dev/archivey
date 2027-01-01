@@ -39,9 +39,17 @@ def test_open_archive_returns_an_archive_reader(tmp_path) -> None:
         assert isinstance(ar, archivey.ArchiveReader)
 
 
-# The four methods a streaming reader refuses at run time, which the narrower
+# The methods a streaming reader refuses at run time, which the narrower
 # ``ForwardArchiveReader`` type leaves out so a type checker refuses them too.
-_RANDOM_ACCESS_METHODS = {"members", "get", "open", "open_nested", "read"}
+_RANDOM_ACCESS_METHODS = {
+    "members",
+    "get",
+    "open",
+    "open_nested",
+    "read",
+    "header_offset",
+    "data_layers",
+}
 
 
 def test_forward_reader_type_leaves_out_exactly_the_random_access_methods() -> None:
@@ -522,6 +530,7 @@ def test_no_public_name_reports_an_internal_module() -> None:
         (archivey.core.list_known_formats, "archivey.core"),
         (archivey.core.list_supported_formats, "archivey.core"),
         (archivey.paths.sanitize_names, "archivey.paths"),
+        (archivey.paths.strip_components, "archivey.paths"),
         (archivey.formats.collision_key, "archivey.formats"),
         (archivey.formats.str_retained_bytes, "archivey.formats"),
         (archivey.detect_format, "archivey"),
