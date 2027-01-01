@@ -491,8 +491,8 @@ def test_no_archive_when_the_writer_would_refuse_the_last_file(
     assert "no file is left to write" in err
 
 
-def _to_stdout(source: Path, format: str) -> tuple[int, bytes, str]:
-    argv = ["-m", "archivey", "convert", str(source), "-", "--salvage"]
+def _to_stdout(source: Path, format: str, *options: str) -> tuple[int, bytes, str]:
+    argv = ["-m", "archivey", "convert", str(source), "-", "--salvage", *options]
     done = subprocess.run(
         [sys.executable, *argv, "--format", format],
         capture_output=True,
@@ -539,6 +539,10 @@ def test_stop_on_error_stops_for_a_tar_without_its_end(tmp_path: Path) -> None:
     source.write_bytes(data[:1024])
     code, err, files = _convert(source, "--stop-on-error")
     assert (code, files) == (EXIT_FAIL, None)
-    assert "seems damaged or cut short" in err
+    assert "seems damaged or cut short. No archive was written" in err
+    # What went to standard output stays there.
+    code, _, err = _to_stdout(source, "zip", "--stop-on-error")
+    assert code == EXIT_FAIL
+    assert "Throw away what was written" in err
     source.write_bytes(data)
     assert _convert(source, "--stop-on-error")[0] == EXIT_OK
