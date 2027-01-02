@@ -739,10 +739,11 @@ jobs:
     needs: scope
     if: ${{ !cancelled() && github.event_name != 'pull_request' && needs.scope.outputs.lowest != 'false' }}
     runs-on: ${{ github.event_name == 'merge_group' && matrix.os == 'ubuntu-latest' && 'ubuntu-26.04' || matrix.os }}
-    # 30, as in `test`: on 2026-12-22 installing p7zip took 3 minutes and the tests
+    # On 2026-12-22 installing p7zip took 3 minutes and the tests
     # ran slowly, so a 20-minute limit cut the main test step off at 93%, with no
-    # failure up to there. The runs before took 14 to 19 minutes.
-    timeout-minutes: 30
+    # failure up to there. The runs before took 14 to 19 minutes. 45 since 2027-01-02:
+    # the three daily runs up to then took 23 to 30 minutes.
+    timeout-minutes: 45
     env: *test-env
     strategy:
       fail-fast: false
@@ -804,8 +805,10 @@ jobs:
     runs-on: ${{ matrix.os }}
     # macOS: see `test-queue`. Linux had grown to 18m55s of its old 20 minutes by
     # 2026-12-22. 55 for Windows: from 2026-12-26 to 28 its legs took 25 to 39 minutes,
-    # and a 40-minute limit cut one off after its main test step had passed.
-    timeout-minutes: ${{ matrix.os == 'windows-latest' && 55 || matrix.os == 'macos-latest' && 35 || 30 }}
+    # and a 40-minute limit cut one off after its main test step had passed. 45 for
+    # Linux, as in `test`: its [all] legs took 20 to 27 minutes on 2026-12-31 to
+    # 2027-01-02, and a 30-minute limit cut one off after its main test step had passed.
+    timeout-minutes: ${{ matrix.os == 'windows-latest' && 55 || matrix.os == 'macos-latest' && 35 || 45 }}
     # Prerelease legs (matrix.prerelease) report but cannot fail the run: a CPython
     # release candidate, or a dependency with no wheel for it yet, is not a regression.
     # A row without the key compares null to true, which GitHub evaluates as false, so
