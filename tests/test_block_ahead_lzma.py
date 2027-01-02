@@ -44,14 +44,15 @@ from tests.test_block_ahead import (
     check_a_forked_child,
     check_interrupts_beside_the_lock,
     check_interrupts_on_any_line,
+    no_thread_from_before,
     taken,
 )
 from tests.test_read_after_failure import _in_its_own_thread
 
-# ``taken`` is a fixture.
+# Both are fixtures.
 from tests.test_salvage_segments_xz import _stream as xz_stream, _text
 
-__all__ = ["taken"]
+__all__ = ["no_thread_from_before", "taken"]
 
 DATA = _text(900_000, 5)
 

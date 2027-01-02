@@ -26,7 +26,7 @@ from archivey.internal.streams.codecs import bzip2_ahead, lzip_ahead
 from archivey.internal.streams.decode_ahead import DecodeAhead, InflateAhead
 from archivey.internal.streams.decode_pool import POOL, DecodePool, Share
 from tests.streams_util import make_multi_member_lzip
-from tests.test_block_ahead import _wait_until
+from tests.test_block_ahead import _wait_until, _wait_until_begun
 
 _MIB = 1 << 20
 
@@ -357,6 +357,7 @@ def test_the_output_of_the_blocks_counts_in_the_pool(
 
     jobs.add(0, 0, 1, job(0, 400, 200))
     jobs.add(1, 1, 2, job(1, 101, 100))
+    _wait_until_begun(jobs, 0)
     assert jobs.take(0) == bytes(100)
     assert allowed == {0: [False, True], 1: [False, True]}
     assert sum(POOL._held.values()) == 900  # also the block that was taken

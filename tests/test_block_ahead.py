@@ -79,14 +79,18 @@ def _blob(kind: str) -> bytes:
 KINDS = ["one", "streams", "levels"]
 
 
+@pytest.fixture(autouse=True)
+def no_thread_from_before() -> None:
+    """One that still ends the last test's block would count against this one."""
+    _wait_until(lambda: not POOL._running)
+
+
 @pytest.fixture
 def taken(monkeypatch: pytest.MonkeyPatch) -> Iterator[list[bool]]:
     """Read ahead from the first byte, whatever the size and the memory limit. One entry
     for each block the decoder asked for: whether a thread had decoded it."""
     monkeypatch.setattr(decompressor_stream, "START_AFTER", 0)
     monkeypatch.setattr(bzip2_ahead, "_MIN_PACKED", 0)
-    # The threads of the test before can be in their last step.
-    _wait_until(lambda: not POOL._running)
     monkeypatch.setattr(block_ahead, "MIN_MEMORY", 0)
     asked: list[bool] = []
     take = BlockJobs.take
