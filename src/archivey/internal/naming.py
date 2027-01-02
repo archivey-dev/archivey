@@ -263,6 +263,12 @@ COMPRESSED_TAR_SHORT_SUFFIXES: dict[str, StreamFormat] = {
 }
 
 
+def archive_file_name(archive_name: str | None) -> str | None:
+    """The file name in the archive source path, or ``None`` when it holds none."""
+    base = os.path.basename((archive_name or "").rstrip("/"))
+    return base if base and base not in {".", ".."} else None
+
+
 def infer_member_name_from_archive(
     archive_name: str | None,
     *,
@@ -291,10 +297,8 @@ def infer_member_name_from_archive(
     depend on the policy: ``\"....gz\"`` presents ``\"....gz.uncompressed\"`` under
     every policy, even though ``TRUSTED`` would write ``\"...\"``.
     """
-    if archive_name is None:
-        return "data"
-    base = os.path.basename(archive_name.rstrip("/"))
-    if not base or base in {".", ".."}:
+    base = archive_file_name(archive_name)
+    if base is None:
         return "data"
 
     if strip_suffix_re is not None:

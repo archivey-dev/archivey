@@ -1985,7 +1985,8 @@ def test_an_interrupted_whole_read_that_turned_ordinary_gives_no_other_bytes(
         use_rapidgzip="off", decoder_limits=DecoderLimits(max_ratio=None)
     )
     refused = 0
-    for line in range(1, 100_000, _ANYWHERE_STEP):
+    # Every line on PyPy too: the walk is short, and few of its lines refuse.
+    for line in range(1, 100_000):
         with open_archive(io.BytesIO(packed.getvalue()), config=config) as reader:
             _, stream = next(walk := reader.stream_members())
             assert stream is not None
@@ -4358,3 +4359,48 @@ def test_a_sized_read_of_blocks_tells_an_error_that_is_not_damage_at_once(
     with pytest.raises(type(error)):
         stream.read(1000)
     assert stream.tell() == 0
+
+
+class _OneFailedSeek(io.BytesIO):
+    """Raises at the next seek to ``at``, once."""
+
+    at: int | None = None
+
+    def seek(self, offset: int, whence: int = 0) -> int:
+        if (offset, whence) == (self.at, 0):
+            self.at = None
+            raise OSError("once")
+        return super().seek(offset, whence)
+
+
+@pytest.mark.parametrize(
+    "compress",
+    [
+        pytest.param(lzma.compress, id="xz"),
+        pytest.param(lambda data: make_multi_member_lzip([data]), id="lzip"),
+    ],
+)
+def test_trailing_data_is_reported_at_its_place_after_a_failed_seek(
+    compress: Callable[[bytes], bytes],
+) -> None:
+    # The first read feeds the rest of the stream and some of what follows it. The scan
+    # for the size then leaves the source elsewhere, and no later read feeds anything.
+    # The stream is larger than the buffer over the source (128 KiB since Python 3.15),
+    # so that the seek back reaches the source.
+    data = random.Random(1).randbytes(300_000)
+    blob = compress(data)
+    source = _OneFailedSeek(blob + b"other" * 100_000)
+    told: list[Any] = []
+    with open_stream(
+        source,
+        seekable=True,
+        config=ArchiveyConfig(use_rapidgzip="off"),
+        on_diagnostic=lambda diagnostic: told.append(diagnostic.context),
+    ) as stream:
+        assert stream.read(len(data) - 10) == data[:-10]
+        step = decompressor_stream.FEED_SLICE
+        source.at = (len(blob) // step + 1) * step
+        with pytest.raises(OSError, match="once"):
+            stream.seek(0, io.SEEK_END)
+        assert stream.read() == data[-10:]
+    assert [context.observed_bytes for context in told] == [len(blob)]

@@ -1320,9 +1320,9 @@ class ArchiveyConfig:
     """
 
     decode_threads: int | Literal["auto"] = 1
-    """How many threads decode a pass's data ahead of it. ``1``, the default, decodes
-    on the calling thread alone. ``"auto"`` is one for each CPU the process may run on;
-    a container's CPU quota is not seen, so give a number there.
+    """How many threads decode data ahead of the code that reads it. ``1``, the
+    default, decodes on the calling thread alone. ``"auto"`` is one for each CPU the
+    process may run on; a container's CPU quota is not seen, so give a number there.
 
     With more, ``stream_members()``, ``extract_all()`` and ``verify_all()`` decode the
     next independent parts of the archive while your code handles this one: large
@@ -1330,20 +1330,29 @@ class ArchiveyConfig:
     split at its restart points. The order, the bytes and the errors are the same, and
     every callback still runs on the thread that reads the pass. A read of your file
     that fails for a thread is made again, so an error that does not come back is not
-    raised. ``open()`` and ``read()`` do not use it.
+    raised.
 
-    It holds up to about 128 MiB of decoded data, and for each thread one more decoder
-    and about 2 MiB of compressed data; the threads' LZMA dictionaries together stay
+    One long bzip2 stream is decoded on the threads too, block by block, wherever it is
+    read in order: a pass, ``open()``, ``read()`` and :func:`~archivey.open_stream`. It
+    starts after the first 1 MiB of a read, so a short read or a seek starts no thread.
+    Where ``use_rapidgzip`` picks rapidgzip for the stream, that decodes it instead,
+    and with a :attr:`DecoderLimits.max_decoder_memory` under 96 MiB no thread does.
+
+    It holds up to about 128 MiB of decoded data for the members decoded ahead, and as
+    much again for the blocks of a bzip2 stream. Each thread adds one more decoder and
+    about 3 MiB of data it works on; the threads' LZMA dictionaries together stay
     within :attr:`DecoderLimits.max_decoder_memory`, with fewer threads if need be.
     Members left out with ``members=`` are not decoded ahead: a predicate is then asked
     about every member at the start of ``stream_members()``. In a 7z with links whose
     targets are not read yet it is asked as each member comes, and a member it leaves
     out may have been decoded already, as one skipped in the caller's loop may.
 
-    It is ignored for other data, for a pipe or another source that cannot seek or whose
-    size is unknown, for archives read from a remote file or from inside another
-    archive, with ``process_isolation=ProcessIsolation.NATIVE_DECODERS``, and for a ZIP
-    opened with ``seekable_members=True`` or ``use_rapidgzip=AcceleratorMode.ON``.
+    It is ignored for other data and for a pipe or another source that cannot seek or
+    whose size is unknown, and with
+    ``process_isolation=ProcessIsolation.NATIVE_DECODERS``. ZIP members and 7z blocks
+    are not decoded ahead for archives read from a remote file or from inside another
+    archive, nor for a ZIP opened with ``seekable_members=True`` or
+    ``use_rapidgzip=AcceleratorMode.ON``.
     """
 
     _on_diagnostic: OnDiagnostic | None = field(default=None, repr=False)

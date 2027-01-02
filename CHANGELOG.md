@@ -62,6 +62,9 @@ Names that 0.8 deprecated:
 
 ### Changed
 
+- A compressed file whose method archivey doesn't support, such as a zstd file that
+  needs a dictionary, opens and can be listed. The `UnsupportedFeatureError` comes when
+  you read it, as for a member of a ZIP. Before, `open_archive()` raised it.
 - In a `.tar.gz`, `.tar.zst` or `.tar.lz4` made of several parts with a checksum each
   (as `bgzip` and `pzstd` write), `member.verified` is `CHECKSUM` as soon as the parts
   that hold the file have passed, not only at the end of the archive. Files before
@@ -73,12 +76,21 @@ Names that 0.8 deprecated:
 - `archivey extract --salvage` warns about each file that may have wrong contents, such
   as those past the damage in a `.tar.gz`, where nothing else shows it
   ([Reading a damaged archive](docs/cli.md#reading-a-damaged-archive)).
+- `archivey convert --salvage` writes every file of a damaged archive that can be read
+  whole into a new archive, and names the ones it leaves out. Before, most damage
+  stopped it ([Making a new archive from a damaged
+  one](docs/cli.md#making-a-new-archive-from-a-damaged-one)).
 
 ### Performance
 
+- `decode_threads` also decompresses bzip2 data on several threads, such as a
+  `.tar.bz2`, without rapidgzip: almost three times faster on four cores. It works for
+  `open()`, `read()` and `open_stream()` too. The `archivey` command uses it.
 - Listing an uncompressed TAR file takes about a fifth of the time: 9 ms instead of 48
   for 1,000 files packed by GNU `tar`. It does not change for a TAR that stores each
   file's exact times (`tar --format=pax`, Python's `tarfile.add()`).
+- Extracting a whole 7z that holds symlinks decodes it once instead of twice, when the
+  call has no `filter=`.
 - Listing a ZIP after reading `reader.info` takes about a quarter less time: the ZIP's
   index is read once instead of twice.
 - Extracting many small files takes about a quarter less time: 1,000 files of 1 KB from
@@ -102,6 +114,15 @@ Names that 0.8 deprecated:
   `--reader dwarfs=package-name`. A package can also read archivey's own formats this
   way. For a compressed file type, the key is a `StreamFormat`:
   `replace={StreamFormat.GZIP: "package-name"}`. The plugin interface version is 1.3.
+- `CodecHandler.member_name()` lets a compression format name the file inside, for
+  formats that don't add an extension: `SETUP.EX_` holds `SETUP.EXE`.
+- `ReaderContext.set_filetime()` sets a time from a Windows FILETIME, and `TimeField`
+  includes `"ctime"`.
+- `register_format()` and `register_codec()` raise `ArchiveyUsageError` for a signature
+  that another format has. Before, the format registered first was the one found,
+  without a word. Installed packages were refused already.
+- `archivey.testing.FormatSample(cut_noticed=False)` is for a format that can't tell
+  that a file was cut.
 
 ## [0.8.1] - 2027-01-01
 

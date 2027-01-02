@@ -34,6 +34,8 @@ from archivey.exceptions import (
     ResourceLimitError,
     TruncatedError,
 )
+from archivey.internal import base_reader, link_target_data
+from archivey.internal.backends.sevenzip import reader as sevenzip_reader
 from archivey.internal.base_reader import BaseArchiveReader
 from archivey.internal.measurement import enable_measurement
 from archivey.reader import ArchiveReader
@@ -354,16 +356,18 @@ def _normalizing(monkeypatch: pytest.MonkeyPatch, module: str) -> None:
         return "n_" + original(name, *args, **kwargs)  # type: ignore[arg-type]
 
     monkeypatch.setattr(backend, "normalize_member_name", renamed)
-    if module == "backends.zip.reader":
+    if module == "backends.zip.members":
         # A plain entry's name needs no normalizing, so it would not ask.
-        monkeypatch.setattr(backend, "_plain_member", lambda *args: None)
+        monkeypatch.setattr(
+            "archivey.internal.backends.zip.reader._plain_member", lambda *args: None
+        )
 
 
 @requires_for("archivey_disk_images", "iso")
 @pytest.mark.parametrize(
     ("kind", "module"),
     [
-        pytest.param("zip", "backends.zip.reader", id="zip"),
+        pytest.param("zip", "backends.zip.members", id="zip"),
         # ISO is read through archivey.formats: the adapter normalizes its names.
         pytest.param("iso", "format_adapter", id="iso", marks=requires("pycdlib")),
         pytest.param("7z", "backends.sevenzip.reader", id="7z"),
@@ -841,6 +845,7 @@ def test_7z_nonsolid_decodes_each_link_folder_once(streaming: bool) -> None:
         assert _decoded(reader) == 3 * len("b.txt")
 
 
+_DISGUISED = "x\u202etxt.exe".encode()
 _NO_LINK_READS = ArchiveyConfig(read_link_targets=False)
 
 
@@ -874,6 +879,127 @@ def test_7z_extract_all_without_link_reads_decodes_each_folder_once(
     for name, target in _EXPECTED_TARGETS.items():
         assert statuses[name] is ExtractionStatus.EXTRACTED
         assert os.readlink(tmp_path / name) == target
+
+
+def test_7z_extract_all_decodes_each_folder_once(tmp_path: Path) -> None:
+    with enable_measurement(), open_archive(_LINKS_SOLID) as reader:
+        report = reader.extract_all(tmp_path)
+        assert _link_targets(reader.members()) == _EXPECTED_TARGETS
+        assert _decoded(reader) == _FOLDER_SIZE
+    links = [r.member for r in report.results if r.member.type is MemberType.SYMLINK]
+    assert all(link.link_target_member is not None for link in links)
+    for name, target in _EXPECTED_TARGETS.items():
+        assert os.readlink(tmp_path / name) == target
+
+
+def test_7z_extraction_filter_sees_each_link_resolved(tmp_path: Path) -> None:
+    """Also a link to a later member, which only a full listing resolves."""
+    seen: dict[str, tuple[str | None, str | None]] = {}
+
+    def note(member: ArchiveMember) -> ArchiveMember:
+        if member.type is MemberType.SYMLINK:
+            found = member.link_target_member
+            seen[member.name] = (member.link_target, found and found.name)
+        return member
+
+    with open_archive(_LINKS_SOLID) as reader:
+        reader.extract_all(tmp_path, filter=note)
+    assert seen == {
+        name: (target, f"tree/{target}") for name, target in _EXPECTED_TARGETS.items()
+    }
+
+
+def test_7z_extraction_that_skips_the_files_keeps_the_listing_decode_cap(
+    tmp_path: Path,
+) -> None:
+    config = ArchiveyConfig(listing_limits=ListingLimits(max_decoded_bytes=279))
+    with (
+        open_archive(_LINKS_SOLID, config=config) as reader,
+        pytest.raises(ResourceLimitError),
+    ):
+        reader.extract_all(tmp_path, filter=lambda m: None if m.is_file else m)
+    assert list(tmp_path.iterdir()) == []
+
+
+def test_7z_extraction_counts_what_it_decodes_only_for_links(tmp_path: Path) -> None:
+    """Files that exist already are not read, so the decode over them is the
+    listing's; the files that an extraction reads are the caller's."""
+    config = ArchiveyConfig(listing_limits=ListingLimits(max_decoded_bytes=1000))
+    with open_archive(_LINKS_SOLID, config=config) as reader:
+        reader.extract_all(tmp_path)
+    with open_archive(_LINKS_SOLID, config=config) as reader:
+        with pytest.raises(ResourceLimitError):
+            reader.extract_all(tmp_path, overwrite="skip")
+        with pytest.raises(ResourceLimitError):
+            reader.members()
+
+
+def test_7z_strict_extraction_refuses_an_unreadable_target_before_writing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A policy that raises for the target still lists the targets first."""
+    monkeypatch.setattr(base_reader, "MAX_LINK_TARGET_BYTES", 1)
+    monkeypatch.setattr(link_target_data, "MAX_LINK_TARGET_BYTES", 1)
+    config = ArchiveyConfig(diagnostic_policy=DiagnosticPolicy.STRICT)
+    with (
+        open_archive(_LINKS_SOLID, config=config) as reader,
+        pytest.raises(DiagnosticRaisedError),
+    ):
+        reader.extract_all(tmp_path)
+    assert list(tmp_path.iterdir()) == []
+
+
+def test_7z_policy_raising_for_a_disguised_target_refuses_before_writing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Reading a target emits more codes than the one for an unreadable target."""
+    monkeypatch.setattr(
+        sevenzip_reader, "read_bounded_link_data", lambda *_, **__: _DISGUISED
+    )
+    policy = DiagnosticPolicy(raise_on={DiagnosticCode.MEMBER_NAME_BIDI_CONTROL})
+    with (
+        open_archive(
+            _LINKS_SOLID, config=ArchiveyConfig(diagnostic_policy=policy)
+        ) as reader,
+        pytest.raises(DiagnosticRaisedError),
+    ):
+        reader.extract_all(tmp_path)
+    assert list(tmp_path.iterdir()) == []
+
+
+def test_7z_extract_all_refuses_at_the_link_whose_target_crosses_the_limit(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A non-ASCII target weighs more than its bytes, which are charged first."""
+    target = ("\u00e9" * 150).encode()
+    monkeypatch.setattr(
+        sevenzip_reader, "read_bounded_link_data", lambda *_, **__: target
+    )
+    with open_archive(_LINKS_SOLID, config=_NO_LINK_READS) as reader:
+        names = [m.name for m in reader.members()]
+        assert isinstance(reader, BaseArchiveReader)
+        weight = reader._listing_tracker.metadata_bytes
+    limits = ListingLimits(max_metadata_bytes=weight + len(target) + 100)
+    with open_archive(
+        _LINKS_SOLID, config=ArchiveyConfig(listing_limits=limits)
+    ) as reader:
+        with pytest.raises(ResourceLimitError):
+            reader.extract_all(tmp_path)
+        with pytest.raises(ResourceLimitError):
+            reader.members()
+    first_link = min(names.index(name) for name in _EXPECTED_TARGETS)
+    later = [name for name in names[first_link:] if not name.endswith("/")]
+    assert any(name not in _EXPECTED_TARGETS for name in later)
+    assert not any(os.path.lexists(tmp_path / name) for name in later)
+
+
+def test_7z_extract_all_of_a_selection_resolves_every_link(tmp_path: Path) -> None:
+    """A selection can end the pass early, so the targets are listed first."""
+    with open_archive(_LINKS_SOLID) as reader:
+        report = reader.extract_all(tmp_path, members=["tree/a_link"])
+    (result,) = report.results
+    assert result.member.link_target == "b.txt"
+    assert result.member.link_target_member is not None
 
 
 @pytest.mark.parametrize("streaming", _MODES)
