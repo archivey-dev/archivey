@@ -324,8 +324,10 @@ A compressed TAR, CPIO or ar archive, such as a `.tar.gz`, `.cpio.xz` or `.a.bz2
 checksum for the whole compressed stream, checked at its end. Its files have `verifiable` at
 `CHECKSUM`, and a file you read to its end is at `LENGTH` until then. Once something reads the
 archive to its end and that checksum matches, every file in it reaches `CHECKSUM`, whether or not
-you read it, except a sparse TAR file, whose holes are not stored bytes: listing the archive does
-that, and so does a `stream_members()` pass that runs to the end. When that read finds the
+you read it: listing the archive does that, and so does a `stream_members()` pass that runs to the
+end. Two kinds of file reach it only through a read of their own: a sparse TAR file, whose holes are
+not stored bytes, and a file in a CPIO of the `crc` variant, which has a checksum of its own that
+can fail when the other one passes. When the read to the archive's end finds the
 stream carries no checksum (an `.xz` written with no check), the `verifiable` of the files in it
 falls to `LENGTH`, since no read can do better; a file that an earlier stream's checks already
 covered keeps `CHECKSUM` (below). Damage never lowers it: when the checksum fails, or the

@@ -13,6 +13,7 @@ expected when that header lies past the lost bytes.
 from __future__ import annotations
 
 import bz2
+import gzip
 import io
 import random
 from pathlib import Path
@@ -30,9 +31,10 @@ from archivey.internal.diagnostic_contexts import (
 from archivey.internal.streams.codecs.bzip2_blocks import BLOCK_MAGIC, find_markers
 from archivey.types import StreamFormat, Verification
 from tests.ar_samples import archive_with_offsets as _ar
-from tests.cpio_samples import archive_with_offsets as _cpio
+from tests.cpio_samples import archive_with_offsets as _cpio, cpio
 from tests.salvage_util import salvage_kwargs
 
+CPIO_GZ = ArchiveFormat(CPIO.container, StreamFormat.GZIP)
 CPIO_BZ2 = ArchiveFormat(CPIO.container, StreamFormat.BZIP2)
 CPIO_XZ = ArchiveFormat(CPIO.container, StreamFormat.XZ)
 AR_BZ2 = ArchiveFormat(AR.container, StreamFormat.BZIP2)
@@ -631,3 +633,31 @@ def test_files_the_blocks_before_damage_raised_are_still_failures(
     assert len(raised) > 50
     failed = {id(m) for m, _error in report.failures}
     assert {id(m) for m in files} <= failed
+
+
+@pytest.mark.parametrize(
+    ("streaming", "list_first"), [(False, False), (False, True), (True, False)]
+)
+@pytest.mark.parametrize("codec", ["gz", "bz2"])
+def test_a_files_own_sum_is_checked_though_the_codecs_checks_pass(
+    codec: str, streaming: bool, list_first: bool
+) -> None:
+    # The codec's checks cover the bytes that were compressed. A CRC CPIO's own sum
+    # shows that those were wrong already, so passing the first must not leave the
+    # second unread.
+    raw, _offsets = cpio("crc", [("a", b"first data"), ("b", b"second data")])
+    at = raw.index(b"first data")
+    raw = raw[:at] + b"F" + raw[at + 1 :]
+    if codec == "gz":
+        data, fmt = gzip.compress(raw), CPIO_GZ
+    else:
+        data, fmt = bz2.compress(raw), CPIO_BZ2
+    with open_archive(io.BytesIO(data), format=fmt, streaming=streaming) as reader:
+        if list_first:
+            reader.members_report()
+        report = reader.verify_all()
+        by_name = {m.name: m for m in reader.members_report().members}
+    assert [m.name for m, _error in report.failures] == ["a"]
+    assert "cpio-crc" in str(report.failures[0][1])
+    assert by_name["a"].verified is not Verification.CHECKSUM
+    assert by_name["b"].verified is Verification.CHECKSUM

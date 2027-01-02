@@ -101,6 +101,13 @@ Names that 0.8 deprecated:
   0.064 s to 0.005 s. LHA and ARJ need that version too: with an older one they decode
   in Python.
 
+### Fixed
+
+- In a compressed CPIO of the `crc` variant, `verify_all()` checks each file's own
+  checksum even after the archive was listed. Before, listing it first made
+  `verify_all()` skip them, so it missed a file that was damaged before the archive was
+  compressed.
+
 ### Plugins
 
 - Two installed packages can read the same format. A package whose manifest says

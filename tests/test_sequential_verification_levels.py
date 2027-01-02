@@ -3,7 +3,8 @@
 ``verification-level-redesign``, task 3.3, for the formats the format adapter walks
 (``SequentialReaderAdapter``): once the walk reads the archive to the codec's end and
 its checksum (a gzip trailer, a bzip2 stream CRC, an xz check) matches, every file
-whose data is a slice of the decoded bytes is ``CHECKSUM``, read or not. Before that a
+whose data is a slice of the decoded bytes is ``CHECKSUM``, read or not, unless it has a
+digest of its own, which only its own read checks. Before that a
 file read to its end is ``LENGTH``, unless the checks of the blocks it lies in have
 passed (``packages/archivey-package-formats/tests/test_salvage_cpio_ar_segments.py``).
 TAR has the same rule in its own reader (``tests/test_tar_verification_levels.py``).
@@ -211,10 +212,11 @@ def test_a_layer_the_reader_decompresses_is_left_to_its_own_reads() -> None:
         _DrainedRpmish, ContainerFormat("toys-rpmish"), build_rpmish(), streaming=True
     )
     files = {m.name: (m.verified, m.verifiable) for m in members if m.is_file}
-    # docs/a.txt is stored before the switch; b.bin and empty sit in the inner stream,
-    # whose own digests they still reach when read.
-    inner = (Verification.UNLOCKED, Verification.CHECKSUM)
-    assert files == {"docs/a.txt": _CHECKED, "b.bin": inner, "empty": inner}
+    # b.bin and empty sit in the inner stream. docs/a.txt is stored before the switch,
+    # in the outer codec's own bytes, but has a digest of its own, as they do: that one
+    # can fail on data the codec's checksum passes, so only a read raises any of them.
+    unread = (Verification.UNLOCKED, Verification.CHECKSUM)
+    assert files == dict.fromkeys(("docs/a.txt", "b.bin", "empty"), unread)
 
 
 @pytest.mark.parametrize("streaming", [False, True])

@@ -3896,11 +3896,16 @@ class SequentialReaderAdapter(_PluginAdapter):
 
     def _codec_bytes(self, member: ArchiveMember) -> _Span | None:
         """The place of ``member``'s data in the outer codec's decoded bytes, when it is
-        a file whose data is a slice of them."""
+        a file whose data is a slice of them and the codec's checks are all that cover
+        it. A digest of the member's own can fail on data the codec's checks pass (the
+        archive was damaged before it was compressed), so such a member is left to its
+        own reads, which run the digest."""
         record = member._raw
         if (
             not isinstance(record, _Span)
             or record.decoded is not None
+            or record.expected
+            or record.custom
             or not member.is_file
         ):
             return None

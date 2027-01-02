@@ -237,11 +237,13 @@ Until it passes, each member's `verified` stays where its own reads left it, usu
   reaches the codec's end and its checksum matched over a decode from the start with no
   gap, every file member reaches `CHECKSUM` (`base_reader.py`
   `_raise_members_the_codec_checked`). A sparse TAR member is left
-  to its own reads, because its holes are not stored bytes. A file is marked only while
-  the codec can still check its content, so an `.xz` whose first stream has no check
-  marks nothing. A walk that finds a later frame with no check drops the marked files
-  to `LENGTH`. Damage does not: a walk that damage ends before the codec's end, or that
-  ends without running a check the codec has, keeps their ceiling and hands them to
+  to its own reads, because its holes are not stored bytes, and so is a member with a
+  digest of its own (a CRC CPIO's sum): the codec's checks pass on data that was wrong
+  before it was compressed, and only the member's digest shows that. A file is marked
+  only while the codec can still check its content, so an `.xz` whose first stream has
+  no check marks nothing. A walk that finds a later frame with no check drops the marked
+  files to `LENGTH`. Damage does not: a walk that damage ends before the codec's end, or
+  that ends without running a check the codec has, keeps their ceiling and hands them to
   every later `verify_all()` as failures (`_note_spanning_unreachable`, a
   `SpanningCheckError` whose cause is the damage). The note lasts as long as the
   reader, since a random-access listing is walked once, and leaves only when the check
