@@ -136,6 +136,7 @@ from archivey.internal.backends.rar.headers import (
 )
 from archivey.internal.backends.rar.parser import parse_rar_archive, parse_rar_volumes
 from archivey.internal.backends.rar.passes import (
+    RUN_BYTES,
     NonsolidBatches,
     UnarSolidPass,
     UnrarSolidPass,
@@ -592,7 +593,8 @@ _CONFIRM_CHUNK_BYTES = 64 * 1024
 # archive with an include mask rather than copied into a synthetic archive
 # (openspec ``rar-synthetic-archives``, D1): copying 200 MiB took twice as long as
 # decoding it. Below it the copy is cheaper than ``unrar``'s walk of every header.
-_SYNTHETIC_IN_PLACE_THRESHOLD = 64 * 1024 * 1024
+# The cap on a run of several members is the same size, for the same copy.
+_SYNTHETIC_IN_PLACE_THRESHOLD = RUN_BYTES
 # The size of one rolling volume (``rar.rolling``). A copy over
 # ``_SYNTHETIC_IN_PLACE_THRESHOLD`` packed bytes, or one over the spool limit, is fed
 # to ``unrar`` this many bytes at a time instead, so only one volume is on disk.
