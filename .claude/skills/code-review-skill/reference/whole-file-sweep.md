@@ -21,9 +21,8 @@ anything**:
   Never put the `SWEPT` line in a review body, a finding, or a reply. A file with findings
   therefore gets its findings *and* a marker comment, which is the point: the marker says
   the file was read end to end, and the findings say what was in it. Keeping markers in one
-  comment type is what makes the whole set fetchable in one call — the counting command in
-  [`scripts/review/sweep_coverage.py`](../../../../scripts/review/sweep_coverage.py) reads the issue
-  comments and nothing else.
+  comment type is what makes the whole set fetchable in one call: a listing of the hub's
+  issue comments, filtered on `**SWEPT**`, is the coverage.
 - Its **first line** is the marker, in exactly this shape:
 
   ```
@@ -57,9 +56,8 @@ anything**:
   `pass=` value.
 - **One marker per file per pass**, and a batch posts each file's marker once. Re-sweeping
   a file in a later batch posts a **new** marker rather than editing the old one: the newest
-  wins and the older stays as the record of what was true then. `sweep_coverage.py` counts a
-  path once however many markers it carries, so a slip cannot inflate the figure — it warns
-  instead when one path carries two markers from the same pass.
+  wins and the older stays as the record of what was true then. Count a path once
+  however many markers it carries, so a slip cannot inflate the figure.
 
 `lines=` is recorded as read, not looked up later, because coverage decays: the first
 backfill showed seven of nine files from the 2026-09-08 pass more than 10% away from the
@@ -78,13 +76,12 @@ reviewing host is not recorded writes `reviewer=unknown`. Do not reach for any o
 when recording your own read.
 
 **A file that moved gets a re-anchor marker, not a re-read.** When a rename or a move
-orphans a marker (`sweep_coverage.py` reports the old path and stops counting it), post a
-new marker at the new path that copies the old one's fields unchanged — same `pass=`,
-`date=`, `lines=`, `findings=`, `ids=`, `reviewer=`, `head=` — and ends with
-`moved_from=<old path>`. Its prose names the PR that moved the file and says nobody re-read
-it. The counter then counts the file at its new path and stops reporting the old one. Do not
-re-anchor a file whose code was folded into another file: that code is read when the file it
-landed in is, and the old path stays in the orphan list as the record. First used
+orphans a marker, post a new marker at the new path that copies the old one's fields
+unchanged — same `pass=`, `date=`, `lines=`, `findings=`, `ids=`, `reviewer=`, `head=` —
+and ends with `moved_from=<old path>`. Its prose names the PR that moved the file and
+says nobody re-read it. Count the file at its new path from then on. Do not re-anchor a
+file whose code was folded into another file: that code is read when the file it landed
+in is, and the old path's marker stays on the hub as the record. First used
 2026-09-25 for the five modules moved under `internal/backends/` and `escaping.py` →
 `terminal.py`.
 
@@ -101,8 +98,7 @@ the "Open every comment with a header" opener (`SKILL.md` §6) rather than sitti
 — a sweep marker comment has no round and no verdict, and the marker line already carries
 the reviewer and the head. Attribution and footer rules are unchanged.
 
-Coverage is counted from these markers, never from thread counts, by
-`scripts/review/sweep_coverage.py` (its docstring has the recipe).
+Coverage is counted from these markers, never from thread counts.
 
 ## Sweeping a doc rather than code
 

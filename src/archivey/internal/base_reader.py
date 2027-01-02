@@ -4336,6 +4336,13 @@ class BaseArchiveReader(ArchiveReader):
         else:
             index[member.name] = [held, member]
 
+    def _reindex_names(self) -> None:
+        """Build ``_listed_by_name`` again from ``_listed``, for a reader that replaced
+        or renamed listed members when the walk ended."""
+        self._listed_by_name = {}
+        for member in self._listed:
+            self._index_member_name(member)
+
     def _listed_named(self, name: str) -> Sequence[ArchiveMember]:
         """The members listed so far under exactly ``name``, in listing order.
 
