@@ -25,7 +25,7 @@ import struct
 import uuid
 import zlib
 from collections.abc import Callable, Mapping, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any
 
@@ -593,22 +593,31 @@ def write_apm(
     partitions: Sequence[Partition],
     *,
     patch_map: Callable[[int, bytearray], None] | None = None,
+    block: int = SECTOR,
 ) -> Disk:
-    """An Apple Partition Map disk: driver descriptor at sector 0, the map entries from
-    sector 1 (the map's own entry first), then each partition."""
+    """An Apple Partition Map disk: driver descriptor at block 0, the map entries from
+    block 1 (the map's own entry first), then each partition. ``block`` is the block
+    size of the map, 2048 on a CD."""
+    per_block = block // SECTOR
+    partitions = [
+        p
+        if isinstance(p.data, Zeros)
+        else replace(p, data=p.data + bytes(-len(p.data) % block))
+        for p in partitions
+    ]
     n_entries = len(partitions) + 1
-    map_sectors = max(63, n_entries)
+    map_blocks = max(63, n_entries)
     starts = []
-    pos = 1 + map_sectors
+    pos = 1 + map_blocks
     for p in partitions:
         starts.append(pos)
-        pos += p.sectors
+        pos += p.sectors // per_block
     total = pos
-    ddm = bytearray(SECTOR)
-    struct.pack_into(">2sHI", ddm, 0, b"ER", SECTOR, total)
+    ddm = bytearray(block)
+    struct.pack_into(">2sHI", ddm, 0, b"ER", block, total)
 
     def entry(index: int, start: int, count: int, name: str, kind: str) -> bytearray:
-        e = bytearray(SECTOR)
+        e = bytearray(block)
         struct.pack_into(
             ">2sHIII32s32sIII",
             e,
@@ -628,14 +637,15 @@ def write_apm(
             patch_map(index, e)
         return e
 
-    pmap = entry(0, 1, map_sectors, "Apple", "Apple_partition_map")
+    pmap = entry(0, 1, map_blocks, "Apple", "Apple_partition_map")
     for i, (p, start) in enumerate(zip(partitions, starts, strict=True)):
-        pmap += entry(i + 1, start, p.sectors, p.name, p.apm_type)
-    pmap += bytes((map_sectors - n_entries) * SECTOR)
+        pmap += entry(i + 1, start, p.sectors // per_block, p.name, p.apm_type)
+    pmap += bytes((map_blocks - n_entries) * block)
+    starts = [start * per_block for start in starts]
     segments: list[bytes | Zeros] = [bytes(ddm), bytes(pmap)]
     tables = [
-        Table("Driver Descriptor Map (DDM : 0)", 0, 1),
-        Table("Apple (Apple_partition_map : 1)", 1, map_sectors),
+        Table("Driver Descriptor Map (DDM : 0)", 0, per_block),
+        Table("Apple (Apple_partition_map : 1)", per_block, map_blocks * per_block),
     ]
     for i, (p, start) in enumerate(zip(partitions, starts, strict=True)):
         segments.append(p.data)

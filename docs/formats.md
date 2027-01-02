@@ -403,8 +403,8 @@ install alone. gzip, xz and LZMA images need nothing more. Zstandard[\*](#overvi
 and LZO images need `[recommended]`. Members are read directly. `ArchiveInfo.extra`
 names the compressor (`"squashfs.compressor"`) and the block size (`"squashfs.block_size"`).
 
-- **Supported:** SquashFS 4.0, written since 2009. Files, folders, symlinks, hard links, sparse
-  files (`is_sparse`), and devices, FIFOs and sockets (`OTHER`).
+- **Supported:** SquashFS 4.0, written since 2009, alone or inside an AppImage. Files, folders,
+  symlinks, hard links, sparse files (`is_sparse`), and devices, FIFOs and sockets (`OTHER`).
 - **Not supported:** SquashFS 3 and older, which raise `UnsupportedFeatureError`. Extended
   attributes are not read.
 - **Damage:** SquashFS stores no checksums of its own. A damaged block is caught when it doesn't
@@ -426,9 +426,11 @@ An uncompressed image of an ISO 9660 disk is read as that ISO.
   (UDCO) and uncompressed (UDRO). Files that macOS stores compressed (decmpfs) read as their
   contents. Images encrypted with a password (`hdiutil create -encryption`), with `password=` and
   the `[recommended]` extra; without a password, opening one raises `EncryptionError`.
-- **Not supported:** a `.dmg` that is a raw disk (`hdiutil` UDRW, which has no UDIF trailer) is not
-  recognised as a disk image; an encrypted one is, and with its password raises
-  `UnsupportedFeatureError`. Segmented images, images encrypted before macOS 10.5 or locked by a
+- **Raw disks and volumes:** a read-write `.dmg` (`hdiutil` UDRW), a copy of a whole disk or of one
+  HFS+ or APFS partition reads the same way, whatever its name is. Two kinds of disk copy aren't
+  recognised and need `format="dmg"`: one whose Apple partition map has 4096-byte blocks, and one
+  whose first GPT is damaged, which is then read by the backup GPT at its end.
+- **Not supported:** segmented images, and images encrypted before macOS 10.5 or locked by a
   certificate raise `UnsupportedFeatureError`. HFS+ volumes whose journal still holds changes,
   APFS volumes encrypted by APFS itself or sealed (macOS system volumes), and APFS Fusion
   containers raise it too when nothing else in the image can be read; beside a volume archivey
@@ -840,9 +842,12 @@ Some formats behave differently from a pipe:
 - **TAR** reads up to 1 MiB past the end of the archive (4 MiB through gzip, bzip2, xz, zstd, LZ4,
   lzip or zlib) to check for trailing data, so the listing ends only when the sender closes the
   pipe.
-- **ZIP** members are complete only after the loop, and links have no `link_target` even then. A
-  name written with backslashes becomes one with `/` at that point too. The index at the end must
-  agree with what was read: one that leaves out, renames or contradicts a member raises
+- **ZIP** members are complete only after the loop. A Windows symlink then has its `link_target`,
+  unless its data is damaged. If it's encrypted, or compressed with something other than Deflate, it
+  may need you to read its data in the loop. A deflated one has no target with `use_rapidgzip=ON`,
+  which can't read it from a pipe. A Unix symlink never gets one: its target is the data the loop
+  gave you. A name written with backslashes becomes one with `/` at that point too. The index at the
+  end must agree with what was read: one that leaves out, renames or contradicts a member raises
   `CorruptionError` at the end of the loop, where a file is read by its index. Of several passwords,
   the first that passes the member's quick check is used. A member whose size comes after its data
   can't be read when it uses WinZip AES, PPMd, Shrink, Reduce or Implode, or LZMA with no end
@@ -863,13 +868,14 @@ Some formats behave differently from a pipe:
 A self-extracting archive is a program with an archive stored after it, or for some Windows
 installers inside it. Archivey reads the archive and never runs the program. It finds:
 
-- a ZIP, 7z, RAR, LHA, ARJ or CAB behind a Windows, Linux or macOS program;
+- a ZIP, 7z, RAR, LHA, ARJ, CAB or SquashFS behind a Windows, Linux or macOS program. An AppImage
+  is a Linux program with a SquashFS image after it, so its files can be listed and extracted;
 - the cabinet inside a Windows installer, such as one made with IExpress, and the first cabinet of
   a WiX bundle, which holds its setup screens;
 - the DOS, Windows, Amiga, Atari and X68000 self-extractors of LHA, and ARJ's own;
-- a ZIP, 7z, RAR, LHA, ARJ or CAB behind a `#!` launcher, such as a Python zipapp (`.pyz`), and a
-  compressed TAR behind a shell-script installer, such as CMake's CPack `.sh`;
-- a ZIP, 7z, RAR, LHA, ARJ or CAB behind any other bytes, such as an image, within the first 2 MiB.
+- any of those behind a `#!` launcher, such as a Python zipapp (`.pyz`), and a compressed TAR behind
+  a shell-script installer, such as CMake's CPack `.sh`;
+- any of those behind other bytes, such as an image, within the first 2 MiB.
 
 `FormatInfo.prefixed` is `True`, and `payload_offset` says where the archive starts. A signed
 Windows program's signature isn't reported as data after the archive. makeself `.run` installers

@@ -285,6 +285,41 @@ def parse_koly(raw: bytes, at: int) -> Koly | None:
 _CRC_POLY = 0xEDB88320
 
 
+def starts_a_disk(source: ReaderSource) -> bool:
+    """Whether ``source`` starts as a disk with a partition map, or as an HFS+, HFSX or
+    APFS volume, does. For a file with no ``koly`` block.
+
+    Looser than archivey's ``hint_checks.apple_disk`` on purpose: ``format=`` or a
+    decrypted image is already the caller's claim, and the partition layer then names
+    what it finds. So a disk whose primary GPT is lost is known by the backup in its
+    last sector, which archivey does not look for."""
+    head = source.read_at(0, 4098)
+    if (
+        head[1024:1028] in (b"H+\0\4", b"HX\0\5")
+        or head[32:36] == b"NXSB"
+        or head[512:520] == b"EFI PART"
+    ):
+        return True
+    if head[:2] == b"ER":
+        block = apm_block_size(head)
+        return head[block : block + 2] == b"PM"
+    last = _size_of(source) // SECTOR - 1
+    return last > 0 and source.read_at(last * SECTOR, 8) == b"EFI PART"
+
+
+def apm_block_size(head: bytes) -> int:
+    """The block size an Apple partition map's driver descriptor declares."""
+    size = int.from_bytes(head[2:4], "big")
+    return size if size in (512, 1024, 2048, 4096) else SECTOR
+
+
+def _size_of(source: ReaderSource) -> int:
+    if source.size is not None:
+        return source.size
+    with source.view(0) as whole:
+        return whole.seek(0, io.SEEK_END)
+
+
 def _gf2_times(matrix: list[int], vector: int) -> int:
     """``matrix`` (32 columns over GF(2)) applied to the 32-bit ``vector``."""
     out = 0
@@ -413,6 +448,10 @@ class UdifImage:
     each ``mish`` table and run. A run's stored range is checked against the data fork
     at open, and its decode is bounded before any byte of it is read
     (:meth:`_decode_run`). ``read`` serves the disk's bytes.
+
+    A file with no ``koly`` block that starts as a disk or a volume does is that disk
+    itself (``hdiutil``'s UDRW, or a copy of a partition): ``koly`` is ``None``, and
+    one raw run covers the file.
     """
 
     def __init__(self, source: ReaderSource, context: ReaderContext) -> None:
@@ -437,12 +476,29 @@ class UdifImage:
         self.listing_refused = False
         # Whether served zeros count against the budget (only inside ``budget()``).
         self._count_zeros = False
-        size = source.size
-        if size is None:
-            with source.view(0) as whole:
-                size = whole.seek(0, io.SEEK_END)
-        self.file_size = size
+        self.file_size = size = _size_of(source)
+        # One packed value per run in each array, sorted by start sector.
+        self._kind = array("I")
+        self._start = array("Q")  # first sector on the disk
+        self._count = array("Q")  # sectors
+        self._offset = array("Q")  # where its stored bytes start in the file
+        self._length = array("Q")  # how many bytes it stores
+        self.tables: list[UdifTable] = []
+        self.plist_checksums: list[int | None] = []
+        self.run_codecs: set[str] = set()
+        self.code_signature = False
+        self._cache: OrderedDict[int, bytes] = OrderedDict()
+        # The member read running on each thread (:meth:`member_reads`), if any.
+        self._reading = threading.local()
+        # The pass over the members in listing order that member reads are part of,
+        # while they come in that order (:meth:`member_reads`).
+        self._pass: _PassRead | None = None
+        # The bytes of the runs member reads have decoded again (:meth:`_charge_again`).
+        self._again = 0
         self.koly = koly = self._find_koly(size)
+        if koly is None:
+            self._open_raw_disk(size)
+            return
         if koly.segment_count > 1:
             raise UnsupportedFeatureError(
                 f"segmented UDIF images ({koly.segment_count} segments) are not "
@@ -460,28 +516,31 @@ class UdifImage:
             )
         self.sector_count = koly.sector_count
         self.disk_size = koly.sector_count * SECTOR
-        # One packed value per run in each array, sorted by start sector.
-        self._kind = array("I")
-        self._start = array("Q")  # first sector on the disk
-        self._count = array("Q")  # sectors
-        self._offset = array("Q")  # where its stored bytes start in the file
-        self._length = array("Q")  # how many bytes it stores
-        self.tables: list[UdifTable] = []
-        self.run_codecs: set[str] = set()
         self._load_tables(self._read_plist(koly))
-        self._cache: OrderedDict[int, bytes] = OrderedDict()
-        # The member read running on each thread (:meth:`member_reads`), if any.
-        self._reading = threading.local()
-        # The pass over the members in listing order that member reads are part of,
-        # while they come in that order (:meth:`member_reads`).
-        self._pass: _PassRead | None = None
-        # The bytes of the runs member reads have decoded again (:meth:`_charge_again`).
-        self._again = 0
 
     # ── The koly block and the file's ranges ─────────────────────────────────────────
 
-    def _find_koly(self, size: int) -> Koly:
-        """The ``koly`` block: the last 512 bytes, or, on an old image, the first."""
+    def _open_raw_disk(self, size: int) -> None:
+        """Serve the file as the disk: one raw run over its whole sectors, in a table
+        with no checksum, since nothing stores one.
+
+        A last part of a sector is no part of the disk, and is reported unless it is
+        zeros. Whole sectors past the volume or the map's end are disk, as they are in
+        a UDIF image, and are not reported."""
+        self.sector_count = min(size // SECTOR, _MAX_SECTORS)
+        self.disk_size = self.sector_count * SECTOR
+        if self.disk_size < size:
+            self._report_gap(self.disk_size, size)
+        self._kind.append(RAW)
+        self._start.append(0)
+        self._count.append(self.sector_count)
+        self._offset.append(0)
+        self._length.append(self.disk_size)
+        self.tables.append(UdifTable("whole disk", 0, self.sector_count, None, 0, 1))
+
+    def _find_koly(self, size: int) -> Koly | None:
+        """The ``koly`` block: the last 512 bytes, or, on an old image, the first.
+        ``None`` when there is none and the file is a disk itself."""
         if size >= KOLY_SIZE:
             at = size - KOLY_SIZE
             koly = parse_koly(self._source.read_exact(at, KOLY_SIZE), at)
@@ -490,6 +549,8 @@ class UdifImage:
             koly = parse_koly(self._source.read_exact(0, KOLY_SIZE), 0)
             if koly is not None:
                 return koly
+        if starts_a_disk(self._source):
+            return None
         raise CorruptionError("no UDIF koly block at the end or the start of the file")
 
     def _check_ranges(self, koly: Koly, size: int) -> None:
@@ -523,7 +584,6 @@ class UdifImage:
                 if _overlap(a_start, a_end, b_start, b_end):
                     raise CorruptionError(f"the UDIF {first} overlaps the {second}")
         covered = [fork, plist, koly_range]
-        self.code_signature = False
         if koly.code_signature_offset or koly.code_signature_length:
             blob = (
                 koly.code_signature_offset,
@@ -568,11 +628,16 @@ class UdifImage:
         )
         if found is None:
             return
+        what = (
+            "Raw disk image holds {} bytes at offset {} after its last whole sector"
+            if self.koly is None
+            else "UDIF image holds {} bytes at offset {} that no structure its koly "
+            "block declares covers"
+        ).format(end - start, start)
         self._context.report(
             DiagnosticCode.ARCHIVE_TRAILING_DATA,
             (
-                f"UDIF image holds {end - start} bytes at offset {start} that no "
-                f"structure its koly block declares covers, with a non-zero byte at "
+                f"{what}, with a non-zero byte at "
                 f"offset {found}. The listing does not account for them."
             ),
             ArchiveEofContext(
@@ -702,8 +767,10 @@ class UdifImage:
     ) -> None:
         """Check one table's runs and append them to the run arrays."""
         (runs,) = struct.unpack_from(">I", data, _MISH.size - 4)
-        fork_start = self.koly.data_fork_offset
-        fork_end = fork_start + self.koly.data_fork_length
+        koly = self.koly
+        assert koly is not None  # a raw disk has no table to load
+        fork_start = koly.data_fork_offset
+        fork_end = fork_start + koly.data_fork_length
         table_end = first + count
         previous_end = first
         ended = False
@@ -1148,8 +1215,10 @@ class UdifImage:
     def data_fork_crc(self, checkpoint: Callable[[], None] | None = None) -> int:
         """The CRC-32 of the data fork's stored bytes, read in slices.
         ``checkpoint()`` runs before each slice, and may raise to stop."""
+        koly = self.koly
+        assert koly is not None  # a raw disk stores no checksum to compare with
         crc = 0
-        start, length = self.koly.data_fork_offset, self.koly.data_fork_length
+        start, length = koly.data_fork_offset, koly.data_fork_length
         for at in range(0, length, CHECK_SLICE):
             if checkpoint is not None:
                 checkpoint()
@@ -1230,3 +1299,24 @@ class UdifSource(RangeSource):
                 f"offset {offset}"
             )
         return data
+
+
+def check_volume_fits(
+    source: ReaderSource, what: str, blocks: int, block_size: int
+) -> None:
+    """Refuse a volume that declares more bytes than ``source``, its partition, holds.
+    On a raw disk with no partition map the partition is the file, so the file is cut
+    short."""
+    size = source.size or 0
+    if blocks * block_size <= size:
+        return
+    declared = f"the {what} declares {blocks} blocks of {block_size} bytes"
+    if (
+        isinstance(source, UdifSource)
+        and source.image.koly is None
+        and source.start == 0
+        and source.length == source.image.disk_size
+    ):
+        end = source.image.file_size  # not ``size``, which is in whole sectors
+        raise TruncatedError(f"{declared}, but the disk image ends at byte {end}")
+    raise CorruptionError(f"{declared}, more than its {size}-byte partition")

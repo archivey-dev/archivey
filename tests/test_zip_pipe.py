@@ -29,21 +29,38 @@ from archivey import (
     ArchiveyUsageError,
     CorruptionError,
     DiagnosticCode,
+    DiagnosticPolicy,
     EncryptionError,
     MemberType,
     ResourceLimitError,
     TruncatedError,
     UnsupportedFeatureError,
 )
-from archivey.config import DecoderLimits, FormatPolicy, ListingLimits
+from archivey.config import (
+    AcceleratorMode,
+    DecoderLimits,
+    FormatPolicy,
+    ListingLimits,
+)
 from archivey.cost import StreamCapability
-from archivey.exceptions import StreamNotSeekableError
-from archivey.internal.backends.zip.pipe_reader import _FROM_INDEX, _LateCheck
+from archivey.exceptions import DiagnosticRaisedError, StreamNotSeekableError
+from archivey.internal.backends.zip import pipe_reader
+from archivey.internal.backends.zip.pipe_reader import (
+    _FROM_INDEX,
+    ZipPipeReader,
+    _LateCheck,
+)
 from archivey.internal.bomb_tracker import AlwaysStopResourceLimitError
+from archivey.internal.windows_reparse import (
+    FILE_ATTRIBUTE_REPARSE_POINT,
+    IO_REPARSE_TAG_MOUNT_POINT,
+    IO_REPARSE_TAG_SYMLINK,
+)
 from archivey.types import CompressionAlgorithm, Verification
 from tests.conftest import requires
 from tests.memory_util import traced_peak
 from tests.streams_util import NonSeekableBytesIO
+from tests.test_windows_reparse import _JUNCTION_DIR, _reparse_buffer
 from tests.zip_aes_fixture import build_aes_zip
 from tests.zip_descriptors import with_data_descriptor, without_descriptor_signatures
 from tests.zipcrypto import (
@@ -343,6 +360,440 @@ def test_the_loops_members_are_completed_when_it_ends() -> None:
         listed = archive.members_report().members
     assert all(a is b for a, b in zip(kept, listed, strict=True))
     assert all(type(member) is ArchiveMember for member in kept)
+
+
+_AES = requires("cryptography")
+
+
+# --- Windows links --------------------------------------------------------------------
+
+_BUFFER = _reparse_buffer(IO_REPARSE_TAG_SYMLINK, "dir\\a.txt", "dir\\a.txt")
+_JUNCTION = _reparse_buffer(IO_REPARSE_TAG_MOUNT_POINT, "\\??\\C:\\t", "C:\\t")
+_CUT_BUFFER = _BUFFER[:30]
+
+
+def _dos_entry(name: str, attributes: int, **fields: Any) -> zipfile.ZipInfo:
+    info = zipfile.ZipInfo(name, date_time=(2026, 1, 2, 3, 4, 6))
+    info.create_system = 0
+    info.external_attr = attributes
+    for field, value in fields.items():
+        setattr(info, field, value)
+    return info
+
+
+def _windows_zip(
+    method: int = zipfile.ZIP_DEFLATED,
+    *,
+    late: bool = False,
+    members: list[tuple[str, bytes]] | None = None,
+) -> bytes:
+    """Members the index marks as Windows links, and two it does not. The names say what
+    the data is."""
+    out = io.BytesIO()
+    with zipfile.ZipFile(_PipeOut(out) if late else out, "w", method) as archive:
+        for name, data in members or [
+            ("dir/a.txt", b"hello\n" * 50),
+            ("link", _BUFFER),
+            ("junction", _JUNCTION),
+            ("cut", _CUT_BUFFER),
+            ("padded", _BUFFER + b"x"),
+            ("text", b"text of a file\n" * 9),
+            ("long", LONG),
+            ("short", b"abc"),
+            ("nothing", b""),
+            ("nothing/", b""),
+        ]:
+            info = _dos_entry(name, FILE_ATTRIBUTE_REPARSE_POINT, compress_type=method)
+            if name == "dir/a.txt":
+                info.external_attr = 0x20
+            archive.writestr(info, data)
+        if members is None:
+            archive.writestr(_dos_entry("a file", 0x20, compress_type=method), _BUFFER)
+    return out.getvalue()
+
+
+def _links(archive: archivey.ArchiveReader) -> list[object]:
+    report = archive.members_report()
+    assert report.error is None
+    return [
+        (
+            m.name,
+            m.type,
+            m.link_target,
+            m.link_target_member and m.link_target_member.name,
+            m.link_target_unrecorded,
+            m.is_junction,
+            m.is_reparse_point,
+            m.size,
+            [d.code for d in m.diagnostics],
+        )
+        for m in report.members
+    ]
+
+
+def _pass_whole(archive: archivey.ArchiveReader) -> None:
+    for _ in _read(archive):
+        pass
+
+
+def _pass_partly(archive: archivey.ArchiveReader) -> None:
+    for _, stream in archive.stream_members():
+        if stream is not None:
+            stream.read(3)
+
+
+def _pass_unread(archive: archivey.ArchiveReader) -> None:
+    for _ in archive.stream_members():
+        pass
+
+
+def _pass_members(archive: archivey.ArchiveReader) -> None:
+    for _ in archive:
+        pass
+
+
+_PASSES = [_pass_whole, _pass_partly, _pass_unread, _pass_members]
+
+
+@pytest.mark.parametrize("run", _PASSES)
+@pytest.mark.parametrize("late", [False, True], ids=["sized", "late"])
+@pytest.mark.parametrize("method", METHODS)
+def test_windows_links_match_the_file_read(
+    method: int, late: bool, run: Callable[[archivey.ArchiveReader], None]
+) -> None:
+    if (
+        not late
+        and method in (zipfile.ZIP_BZIP2, zipfile.ZIP_LZMA)
+        and run is not _pass_whole
+    ):
+        pytest.skip("not decoded for this: test_a_slow_method_is_decoded_once")
+    data = _windows_zip(method, late=late)
+    with archivey.open_archive(io.BytesIO(data)) as archive:
+        listed = _links(archive)
+    with _open_pipe(data) as archive:
+        run(archive)
+        found = _links(archive)
+        members = archive.members_report().members
+    assert found == listed
+    by_name = {member.name: member for member in members}
+    link = by_name["link"]
+    assert (link.type, link.link_target) == (MemberType.SYMLINK, "dir/a.txt")
+    # The listed member itself, not the pass's own copy of it.
+    assert link.link_target_member is by_name["dir/a.txt"]
+    assert by_name["text"].type is by_name["a file"].type is MemberType.FILE
+
+
+@pytest.mark.parametrize("run", _PASSES)
+def test_a_slow_method_is_decoded_once(
+    run: Callable[[archivey.ArchiveReader], None], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The check for a Windows link opens no decoder of its own for these."""
+    opened: list[str] = []
+    real = ZipPipeReader._open_member
+
+    def counting(self: ZipPipeReader, member: ArchiveMember) -> Any:
+        opened.append(member.name)
+        return real(self, member)
+
+    monkeypatch.setattr(ZipPipeReader, "_open_member", counting)
+    data = _windows_zip(
+        zipfile.ZIP_BZIP2, members=[("text", b"text" * 99), ("link", _BUFFER)]
+    )
+    with _open_pipe(data) as archive:
+        run(archive)
+        _, link = archive.members_report().members
+    reads = run in (_pass_whole, _pass_partly)
+    assert opened == (["text", "link"] if reads else [])
+    assert link.link_target == ("dir/a.txt" if run is _pass_whole else None)
+
+
+def _encrypted(kind: str, content: bytes) -> bytes:
+    """One encrypted member that the index marks as a Windows link."""
+    if kind == "zipcrypto":
+        data = bytearray(build_zipcrypto_zip(b"right", b"stub", content))
+    else:
+        version = 1 if kind == "ae1" else 2
+        data = bytearray(
+            build_aes_zip(
+                [(b"stub", content)], password=b"right", vendor_version=version
+            )
+        )
+    entry = data.rindex(b"PK\x01\x02")
+    data[entry + 5] = 0  # made on DOS
+    data[entry + 38 : entry + 42] = struct.pack("<I", FILE_ATTRIBUTE_REPARSE_POINT)
+    return bytes(data)
+
+
+_KINDS = [
+    "zipcrypto",
+    pytest.param("ae1", marks=_AES),
+    pytest.param("ae2", marks=_AES),
+]
+
+
+@pytest.mark.parametrize("read", [False, True])
+@pytest.mark.parametrize("kind", _KINDS)
+def test_an_encrypted_windows_link_has_its_target_when_it_was_read(
+    kind: str, read: bool
+) -> None:
+    with _open_pipe(_encrypted(kind, _BUFFER), password=b"right") as archive:
+        (_pass_whole if read else _pass_unread)(archive)
+        (link,) = archive.members_report().members
+    assert link.type is MemberType.SYMLINK
+    assert link.link_target == ("dir/a.txt" if read else None)
+
+
+@pytest.mark.parametrize("content", [b"abc", b"text" * 30, bytes(70_000)], ids=len)
+@pytest.mark.parametrize("kind", _KINDS)
+def test_an_encrypted_file_only_marked_as_a_link_is_a_file_once_read(
+    kind: str, content: bytes
+) -> None:
+    data = _encrypted(kind, content)
+    with archivey.open_archive(io.BytesIO(data), password=b"right") as archive:
+        listed = _links(archive)
+    with _open_pipe(data, password=b"right") as archive:
+        _pass_whole(archive)
+        assert _links(archive) == listed
+        assert archive.members_report().members[0].type is MemberType.FILE
+    with _open_pipe(data, password=b"right") as archive:
+        _pass_unread(archive)
+        assert archive.members_report().members[0].type is MemberType.SYMLINK
+
+
+@requires("rapidgzip")
+def test_a_deflated_link_has_no_target_when_rapidgzip_is_asked_for(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """rapidgzip needs a seekable source, so the caller's read raises, and the pass does
+    not decode the member with another decoder behind the caller's back."""
+    monkeypatch.setattr(pipe_reader, "_Inflating", None)
+    config = ArchiveyConfig(use_rapidgzip=AcceleratorMode.ON)
+    data = _windows_zip(members=[("link", _BUFFER)])
+    with _open_pipe(data, config=config) as archive:
+        _pass_unread(archive)
+        (link,) = archive.members_report().members
+    assert link.type is MemberType.SYMLINK
+    assert link.link_target is None
+    with (
+        _open_pipe(data, config=config) as archive,
+        pytest.raises(StreamNotSeekableError, match="use_rapidgzip"),
+    ):
+        _pass_whole(archive)
+
+
+def test_a_real_windows_archive() -> None:
+    path = _JUNCTION_DIR / "junction_7zip_snl.zip"
+    with archivey.open_archive(path) as archive:
+        listed = _links(archive)
+    with _open_pipe(path.read_bytes()) as archive:
+        _pass_unread(archive)
+        assert _links(archive) == listed
+
+
+def test_a_link_to_a_name_only_the_index_spells_with_slashes() -> None:
+    out = io.BytesIO()
+    with zipfile.ZipFile(out, "w") as archive:
+        archive.writestr(_dos_entry("dir/a.txt", 0x20), b"hello")
+        archive.writestr(_dos_entry("link", FILE_ATTRIBUTE_REPARSE_POINT), _BUFFER)
+    with _open_pipe(out.getvalue().replace(b"dir/a.txt", b"dir\\a.txt")) as pipe:
+        _pass_unread(pipe)
+        file, link = pipe.members_report().members
+    assert file.name == "dir/a.txt"
+    assert link.link_target_member is file
+
+
+def test_windows_links_stay_unread_when_the_config_says_so() -> None:
+    config = ArchiveyConfig(read_link_targets=False)
+    with _open_pipe(_windows_zip(), config=config) as archive:
+        _pass_whole(archive)
+        by_name = {m.name: m for m in archive.members_report().members}
+    assert by_name["link"].link_target is None
+    assert by_name["text"].type is MemberType.SYMLINK
+    # The index alone says that these have no target.
+    assert by_name["nothing"].link_target_unrecorded
+
+
+@pytest.mark.parametrize("read", [False, True])
+def test_a_damaged_windows_link_has_no_target(read: bool) -> None:
+    data = _windows_zip(
+        zipfile.ZIP_STORED, members=[("link", _BUFFER), ("link2", _JUNCTION)]
+    )
+    data = data.replace("a.txt".encode("utf-16-le"), "b.txt".encode("utf-16-le"))
+    with _open_pipe(data) as archive:
+        for _, stream in archive.stream_members():
+            if read and stream is not None:
+                with contextlib.suppress(CorruptionError):
+                    stream.read()
+        damaged, whole = archive.members_report().members
+    assert (damaged.type, damaged.link_target) == (MemberType.SYMLINK, None)
+    assert whole.link_target == "C:/t"
+
+
+_SPOILT = [("whole", _BUFFER), ("link", _BUFFER)]
+
+
+@pytest.mark.parametrize("read", [False, True])
+@pytest.mark.parametrize(
+    "method", [zipfile.ZIP_STORED, zipfile.ZIP_DEFLATED, zipfile.ZIP_BZIP2]
+)
+def test_a_link_with_a_damaged_local_signature_has_no_target(
+    method: int, read: bool
+) -> None:
+    data = _windows_zip(method, members=_SPOILT)
+    _assert_no_target_as_from_a_file(data, at=data.index(b"PK", 4) + 1, read=read)
+
+
+@pytest.mark.parametrize("method", [zipfile.ZIP_BZIP2, zipfile.ZIP_LZMA])
+def test_a_link_with_damage_after_its_content_has_no_target(method: int) -> None:
+    """The decoder gives every byte of the content, and then fails."""
+    data = _windows_zip(method, members=_SPOILT)
+    _assert_no_target_as_from_a_file(data, at=data.index(b"PK\x01\x02") - 3, read=True)
+
+
+def _assert_no_target_as_from_a_file(data: bytes, *, at: int, read: bool) -> None:
+    """Damage the byte ``at`` of ``data``, in the second of its two links."""
+    damaged = bytearray(data)
+    damaged[at] ^= 0x10
+    with archivey.open_archive(io.BytesIO(damaged)) as archive:
+        listed = archive.members()[1]
+    with _open_pipe(bytes(damaged)) as archive:
+        for member, stream in archive.stream_members():
+            if read:
+                assert stream is not None
+                with (
+                    pytest.raises(CorruptionError)
+                    if member.name == "link"
+                    else contextlib.nullcontext()
+                ):
+                    stream.read()
+        report = archive.members_report()
+    assert report.error is None
+    whole, link = report.members
+    for member in (listed, link):
+        assert (member.type, member.link_target) == (MemberType.SYMLINK, None)
+    if read:
+        assert whole.link_target == "dir/a.txt"
+
+
+@pytest.mark.parametrize("run", _PASSES)
+def test_possible_links_count_as_metadata(
+    run: Callable[[archivey.ArchiveReader], None],
+) -> None:
+    """Data that can be a link is held to the listing limit while it is kept, and other
+    data is not kept at all."""
+    target = "d\\" * 1500 + "x"
+    buffer = _reparse_buffer(IO_REPARSE_TAG_SYMLINK, target, target)
+    config = ArchiveyConfig(listing_limits=ListingLimits(max_metadata_bytes=100_000))
+    many = [(f"{i}", b"text" * 1500) for i in range(40)]
+    with _open_pipe(_windows_zip(members=many), config=config) as archive:
+        run(archive)
+    links = [(f"{i}", buffer) for i in range(40)]
+    with (
+        _open_pipe(_windows_zip(members=links), config=config) as archive,
+        pytest.raises(ResourceLimitError, match="can be a Windows link"),
+    ):
+        run(archive)
+
+
+@pytest.mark.parametrize("run", _PASSES)
+def test_looking_for_a_link_counts_as_decoding(
+    run: Callable[[archivey.ArchiveReader], None],
+) -> None:
+    """A deflated member decoded for its link target counts toward the limits, and one
+    that the caller reads whole is decoded, and counted, once."""
+    target = "d\\" * 1500 + "x"
+    buffer = _reparse_buffer(IO_REPARSE_TAG_SYMLINK, target, target)
+    data = _windows_zip(members=[("link", buffer), ("file", b"text" * 1000)])
+    again = {_pass_whole: 0, _pass_partly: 3}.get(run, 0)
+    # Eight bytes tell that the second member is no link.
+    total = len(buffer) + again + (4000 if run is _pass_whole else 8 + again)
+    for make in (
+        lambda cap: ArchiveyConfig(
+            decoder_limits=DecoderLimits(max_nest_decoded_bytes=cap)
+        ),
+        lambda cap: ArchiveyConfig(listing_limits=ListingLimits(max_decoded_bytes=cap)),
+    ):
+        with _open_pipe(data, config=make(total)) as archive:
+            run(archive)
+            link, _ = archive.members_report().members
+            assert link.link_target == target.replace("\\", "/")
+        if run is _pass_whole and make(1).listing_limits.max_decoded_bytes == 1:
+            continue  # the caller's own reads are not the listing's
+        with (
+            _open_pipe(data, config=make(len(buffer) - 1)) as archive,
+            pytest.raises(ResourceLimitError, match="decoded_bytes"),
+        ):
+            run(archive)
+
+
+def _pass_whole_or_refused(archive: archivey.ArchiveReader) -> None:
+    for _, stream in archive.stream_members():
+        if stream is not None:
+            with contextlib.suppress(ResourceLimitError):
+                stream.read()
+
+
+@pytest.mark.parametrize("late", [False, True], ids=["sized", "late"])
+@pytest.mark.parametrize("run", [_pass_whole_or_refused, _pass_partly, _pass_unread])
+def test_looking_for_a_link_is_held_to_the_ratio(
+    run: Callable[[archivey.ArchiveReader], None], late: bool
+) -> None:
+    """Past it, the link has no target and a diagnostic, and the pass goes on."""
+    target = "d\\" * 1500 + "x"
+    buffer = _reparse_buffer(IO_REPARSE_TAG_SYMLINK, target, target)
+
+    def config(max_ratio: float) -> ArchiveyConfig:
+        return ArchiveyConfig(
+            decoder_limits=DecoderLimits(
+                max_ratio=max_ratio,
+                ratio_activation_threshold=1,
+                live_ratio_activation_threshold=1,
+            )
+        )
+
+    data = _windows_zip(late=late, members=[("link", buffer), ("after", b"x")])
+    with _open_pipe(data, config=config(1000)) as archive:
+        run(archive)
+        assert _links(archive)[0][2] == target.replace("\\", "/")
+    with _open_pipe(data, config=config(2)) as archive:
+        if late and run is not _pass_whole_or_refused:
+            # Only decoding it shows where the next member starts.
+            with pytest.raises(ResourceLimitError, match="max_ratio"):
+                run(archive)
+            return
+        run(archive)
+        link, after = archive.members_report().members
+    assert (link.type, after.type) == (MemberType.SYMLINK, MemberType.FILE)
+    reasons = [cast("Any", d.context).reason for d in link.diagnostics]
+    if late:
+        # Decoded once, for the caller, who got the error. That decode gave the target.
+        assert (link.link_target, reasons) == (target.replace("\\", "/"), [])
+    else:
+        assert (link.link_target, reasons) == (None, ["target_over_ratio_limit"])
+
+
+def test_a_provider_is_not_asked_for_a_member_nobody_reads() -> None:
+    asked = []
+
+    def provider(request: object) -> bytes:
+        asked.append(request)
+        return b"right"
+
+    data = build_zipcrypto_zip(b"right", b"a.txt", _BUFFER)
+    with _open_pipe(data, password=provider) as archive:
+        _pass_unread(archive)
+        assert archive.members_report().error is None
+    assert asked == []
+
+
+def test_a_strict_policy_refuses_a_windows_link_with_no_target() -> None:
+    data = _windows_zip(members=[("text", b"text of a file")])
+    config = ArchiveyConfig(diagnostic_policy=DiagnosticPolicy.STRICT)
+    with _open_pipe(data, config=config) as archive:
+        with pytest.raises(DiagnosticRaisedError):
+            _pass_unread(archive)
+        with pytest.raises(ArchiveyError):
+            archive.members_report()
 
 
 # --- What is unknown raises -----------------------------------------------------------
@@ -1016,7 +1467,6 @@ def test_bytes_after_the_members_are_held_up_to_the_listing_limits() -> None:
 
 # --- Passwords --------------------------------------------------------------------------
 
-_AES = requires("cryptography")
 _TEXT = b"secret text " * 40
 _ENCRYPTED = [
     pytest.param(
@@ -1266,6 +1716,7 @@ def test_a_late_member_past_4_gib_that_ends_early(
     class Data:
         low_size_only = low_only
         unproven = True
+        link_scan = None
         decoder: Any = None
 
         def finish(self) -> Any:

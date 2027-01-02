@@ -326,18 +326,24 @@ To list in data order the walk holds the directory's entries until it ends, and 
 each member from its entry in offset order, freeing the entry as it goes. The text it
 holds (names, extra fields and comments) is weighed against
 `ListingLimits.max_metadata_bytes` as it arrives: an extra field the listing does not
-keep still costs memory while it is held. The index pass stops at the same entry, so
-`member_count` is unknown after that stop whichever is read first, and the members
-before it keep the same bounds. When the walk stops early on a directory out of data
-order (a limit reached while the members are listed), a copy of a name the listing never
-kept supersedes none of the kept ones.
+keep still costs memory while it is held. A plain member the walk builds itself holds
+its name twice. It builds members only while the second names fit in the limit beside
+the text read and the rest of the directory's declared size, so what it holds, for a
+listing or for the count, passes the limit by one name at most. The index pass stops at
+the same entry, so `member_count` is unknown after that stop whichever is read first,
+and the members before it keep the same bounds. When the walk stops early on a directory
+out of data order (a limit reached while the members are listed), a copy of a name the
+listing never kept supersedes none of the kept ones.
 
 The walk records each entry's local-header offset for the overlap guard (§4) and counts
 the entries for `member_count`. Every member open comes after that walk has ended: a
 streaming pass over a seekable source walks the whole directory before its first
 member's data, so it reads the directory once and then moves forward only. Only
-`info.member_count` read before the listing runs one index pass over the directory
-instead. Both walks charge `ListingLimits.max_members` in every mode, because each keeps
+`info.member_count` read before the listing runs an index pass over the directory
+instead. The first listing then takes what that pass read. It reads the directory again
+when the directory was damaged, stopped at a limit, or is large (over 32,768 entries, or
+4 MiB of names, extra fields and comments), and always in salvage mode. Both walks
+charge `ListingLimits.max_members` in every mode, because each keeps
 an offset per entry; an end record that declares more entries than the limit, in a
 directory large enough to hold them (46 bytes each), is refused at open. A count the
 directory cannot hold is a wrong field: the walk charges the entries really there, and
@@ -450,13 +456,17 @@ rule is a promise.
 
 Nearly every entry is plain: a file or folder with a clean ASCII name, stored or
 deflated, with no comment or encryption, and no extra field but the two that `zip`
-writes. The listing builds its member directly (`_plain_member`) and registers such
-members in runs of up to 256 (`BaseArchiveReader._register_run`). Any other entry goes
-through `_to_member`, and so does the whole directory when it is out of data order. The
-short path reports nothing. A run with a repeated name, or close to a listing limit, is
-registered member by member. `tests/test_zip_plain_entries.py` compares both paths over
-every field, so a new field or report added to `_to_member` for plain entries fails
-there.
+writes. The walk builds its member straight from the unpacked record (`_plain_member`,
+called by `CentralDirectoryWalk.members_and_entries`), with no `CentralEntry` between.
+It does so only where it corrects nothing: another record or the directory's end
+follows, the offset is not below the data of the entries before it, and the archive has
+no parts and no compressed size that may have wrapped. Any other entry goes through
+`_to_member`, and so does every entry of a salvage listing. The listing registers plain
+members in runs of up to 256 (`BaseArchiveReader._register_run`), or one by one when the
+directory is out of data order. The short path reports nothing. A run with a repeated
+name, or close to a listing limit, is registered member by member.
+`tests/test_zip_plain_entries.py` compares both paths over every field, so a new field
+or report added to `_to_member` for plain entries fails there.
 
 #### How the walk applies the directory rules
 
@@ -1481,7 +1491,7 @@ ZIP-specific only. General extraction and name hazards are §2.4.
   an overlap guard and raised as `CorruptionError`. The guard was stdlib's: each
   entry's data must end before the next local header in file order, or before the
   central directory. The bounds come from the offsets the listing walk records
-  (`_DataBounds`, one sorted array), or from one index pass when `member_count` is
+  (`_DataBounds`, one sorted array), or from an index pass when `member_count` is
   read first (§2.2). Of two entries over one local header, the first in directory order reads
   and the later one is refused. stdlib raised on 3.11, on 3.12 before 3.12.10 and on
   3.13 before 3.13.3; 3.12.10+, 3.13.3+ and 3.14 warn and read both. archivey keeps
@@ -1512,7 +1522,8 @@ ours.
 | --- | --- | --- |
 | From a pipe, a member's `type`, `mode`, owner, comment, link target and `is_current` raise `ArchiveyUsageError` until the directory has been read, and are then filled in on the same object. `extract_all()` raises `StreamNotSeekableError` | **format** | The index is at the end (§1), and only it says which members are links, what their permissions are, and which copy of a name is current (§6) |
 | From a pipe, a directory that leaves out, renames or contradicts a member already handed out ends the pass with `CorruptionError`, and the fields stay unknown. The names, methods, encryption, CRC-32 and sizes are compared. Strong encryption in one header only is a contradiction too, although a file read of a member that only its local header marks so goes by the directory and reads. A size must be the same number, except in the entries of macOS Archive Utility, which keep its low 32 bits (§2.2, Size rules). The times are not compared: those of the directory replace them, since honest writers put more of them in one header than in the other. A file read goes by the directory and reports the difference | **archivey** | The caller has already used what the local headers said, so a corrected listing would hide it |
-| From a pipe, of several passwords the first that passes the member's quick check is used; link targets are not kept; a member with its sizes after the data is refused when read if it is WinZip AES, PPMd, Shrink, Reduce or Implode, or LZMA without its end-marker flag | **archivey** | Each needs the data twice, or its size first |
+| From a pipe, of several passwords the first that passes the member's quick check is used; a member with its sizes after the data is refused when read if it is WinZip AES, PPMd, Shrink, Reduce or Implode, or LZMA without its end-marker flag | **archivey** | Each needs the data twice, or its size first |
+| From a pipe, a Windows link has its `link_target` and `is_junction` once the directory has been read, and a member that only the attribute bit calls a link becomes a file, as in a file read, whether or not the caller read its data. An encrypted member, or one with its sizes in front in a method other than Stored and Deflate, needs the caller to have read it to its end. A deflated one under `use_rapidgzip=ON` has no target, as rapidgzip cannot read from a pipe. Without that, or with damaged data, a link has no target, and nothing reports it. One whose data is past `max_ratio` has none either, and is reported as `target_over_ratio_limit`. If its sizes come after its data, it has to be decoded to find its end, so it raises instead: from the caller's read, or from the pass if nobody read it. A Unix symlink has no `link_target` | **archivey** | Every member's data is checked as it passes for a reparse buffer, which names its kind and length in its first 8 bytes, and only what can be one is kept, within `max_metadata_bytes` (maintainer, 2026-12-31). A member nobody reads is not decrypted for this, which could ask for a password, nor opened with a slower decoder, which made a pass over small bzip2 members about four times as long. Nothing tells a Unix target from a small text file |
 | From a pipe, a compressed, unencrypted bit-3 member is decoded to its end even when nobody reads it. When the decoder does not end where the descriptor was found, or cannot run, the pass ends with an error and no later member is handed out | **archivey** | Content that DEFLATE stores as it is can hold a descriptor that fits and a whole member after it. Taken on the descriptor alone, an honest archive would hand out the planted member. A file read fails the damaged member alone |
 | From a pipe, a STORED bit-3 member's content can still plant a member: the loop hands it out, and the pass then ends with `CorruptionError` | **format** | Such a member has no decoder, and its CRC-32 can be planted with the rest, so only the directory tells the two ends apart |
 | A name whose UTF-8 flag is set over bytes that are not UTF-8 decodes as an unflagged name, with `MEMBER_NAME_FALLBACK_ENCODING` and `MEMBER_NAME_ENCODING_MISMATCH` | **archivey** | The bytes refute the flag, so it cannot be honoured; reading the name as unflagged keeps every other member and the name itself, where refusing cost at least the rest of the listing. The context's `fallback_encoding` is the codec used (§2.2). `DiagnosticPolicy.STRICT` refuses it through `MEMBER_NAME_ENCODING_MISMATCH`: the header contradicts itself, and no writer is known to make the shape (davi, 2026-11-27) |
@@ -1629,7 +1640,7 @@ not move.
 | Windows reparse points: a file symlink's buffer decoded, a directory one's absent data, a stored junction buffer setting the flag |
 | Duplicate names read independently |
 | Overlapping-entry bomb; entries sharing a local header read once; a refused entry reports no name difference |
-| A damaged directory lists up to the damage, then the local headers past it; version needed above 6.3 reads; trailing bytes reported; one walk for listing then opening, one index pass when `member_count` comes first, a seekable streaming pass reads the directory then forward only; a listed member keeps no extra field |
+| A damaged directory lists up to the damage, then the local headers past it; version needed above 6.3 reads; trailing bytes reported; one walk for listing then opening, also when `member_count` comes first, a seekable streaming pass reads the directory then forward only; a listed member keeps no extra field |
 | `max_members` refused at open from the declared count, charged by the walk when the count lies |
 | The parser against stdlib on every fixture, ZIP64, stubs, disk fields |
 | A member's input ends with its stream: LZMA without an end marker and PPMd with junk or a declared size short of their data, DEFLATE and bzip2 with junk or a second stream, accelerators off and on, are `CorruptionError`; one zero byte after marker-less LZMA reads; a Zstd member reads every frame |

@@ -548,6 +548,8 @@ NOT_RELEASE_GATES = {
     "dmg-macos.yml": "it checks the DMG test writer and reader against Apple's tools; "
     "a new check, so it starts outside the gates until its runs have been green",
     "review-tally.yml": "counts review findings into a job summary; it tests nothing",
+    "real-archives.yml": "a difference goes in an issue and never turns it red; a red "
+    "run means package servers were down or the check broke",
 }
 
 

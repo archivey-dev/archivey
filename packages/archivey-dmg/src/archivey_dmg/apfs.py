@@ -42,6 +42,7 @@ from archivey.exceptions import (
 )
 from archivey.formats import ReaderContext, ReaderSource
 from archivey.terminal import quoted
+from archivey_dmg.udif import check_volume_fits
 
 _OBJECT = struct.Struct("<QQQII")  # checksum, oid, xid, type, subtype
 _NODE = struct.Struct("<HHIHH")  # flags, level, keys, table offset, table length
@@ -705,12 +706,7 @@ class ApfsContainer:
             raise CorruptionError("the APFS container superblock at block 0 is damaged")
         first = _superblock(head)
         _refuse_container(first.incompatible)
-        partition = source.size or 0
-        if first.block_count * block_size > partition:
-            raise CorruptionError(
-                f"the APFS container declares {first.block_count} blocks of "
-                f"{block_size} bytes, more than its {partition}-byte partition"
-            )
+        check_volume_fits(source, "APFS container", first.block_count, block_size)
         if first.desc_blocks & 0x80000000:
             raise UnsupportedFeatureError(
                 "APFS containers whose checkpoint area is not contiguous are not "

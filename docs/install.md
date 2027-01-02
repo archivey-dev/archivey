@@ -44,8 +44,8 @@ install. The next section covers it.
 
 `.bz3` files need `pip install "archivey[bzip3]"`, which installs `archivey-compressors` and the
 `bzip3` package. `bzip3` is kept out of `[recommended]` and `[all]` for two reasons. The `bzip3`
-package publishes wheels only for CPython 3.11 to 3.14 on Linux and Windows, and no source package,
-so the extra doesn't install on macOS, on PyPy or on Python 3.15. And libbzip3 is young: its 2023
+package publishes wheels only for CPython, and no source package, so the extra doesn't install on
+PyPy or on free-threaded Python 3.13. And libbzip3 is young: its 2023
 releases fixed several memory-safety bugs, so archivey decodes `.bz3` data in a child process unless
 you set `process_isolation=ProcessIsolation.NONE` ([Decoders in a child
 process](security.md#decoders-in-a-child-process)).

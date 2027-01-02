@@ -120,6 +120,9 @@ says why. The ones that every format can give:
 | `resource_unavailable` | The system had no memory or process for it | The same error, while the shortage lasts |
 | `reparse_data_unrecognized` | A Windows link whose data is no link | Nothing: a file is listed as a file with that data. A folder stays a link without a target |
 
+A ZIP read from a pipe also gives `target_over_ratio_limit`, for a Windows link whose
+data is past `max_ratio` ([zip.md](../formats/zip.md) §5).
+
 The code is in `STRICT`, also for a package that is missing: under `STRICT` every member
 can be vouched for, and this one cannot. Opening the link reads the target again. A
 one-pass read reports it at the link, before it gives the link out, so a pass left early
@@ -166,6 +169,14 @@ to seek is in [`seeking.md`](seeking.md).
 
 ## 4. Decisions
 
+- **A name in a selection means every member with that name**, while `get()` gives one.
+  A selection answers "does this one belong", and leaving out the earlier copies
+  without a word would surprise a caller who reads or extracts them.
+- **A pass hands out a member before its link is resolved**, when the target comes
+  later. Rejected: holding such members back to the end, which changes the order and
+  keeps them in memory. `scan_members()` finishes the pass for who needs them resolved.
+- **The config is an argument, never ambient.** Rejected: a context variable, which a
+  worker thread does not see and which nobody finds at the call.
 - **`get()`, not `reader["name"]`.** Names repeat, and Python calls the container
   methods by itself.
 - **Following by name for symlinks, by order for hard links**

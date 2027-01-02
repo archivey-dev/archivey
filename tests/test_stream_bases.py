@@ -608,9 +608,12 @@ def test_readonly_stream_resume_offset_inventory() -> None:
         zip_aes.WinZipAesDecryptStream,
         zipcrypto.ZipCryptoDecryptStream,
         # A ZIP member read from a pipe: its stored bytes, and the check of its decoded
-        # data against sizes that come after it. Both only read forward.
+        # data against sizes that come after it, or its data looked at for a Windows
+        # link's target. All only read forward.
         zip_pipe_reader._EntryStream,
         zip_pipe_reader._LateCheck,
+        zip_pipe_reader._Inflating,
+        zip_pipe_reader._Scanned,
         zip_pipe_reader._Lent,
         detection._BoundedPeekReader,
         # Under a solid RAR pass's SolidBlockReader, which only reads forward.

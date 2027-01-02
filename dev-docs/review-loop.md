@@ -149,7 +149,7 @@ Opus pass after them raised 4 blocking and about 30 important, nearly all fixed.
 in front only delayed Opus by a round. (Sonnet then re-read the fixes until 2026-11-11;
 it did catch a regression one fix introduced, at about a twentieth of an Opus round's
 cost.) Before that, Opus reviewed every round until 2026-10-29, and on the
-[review-eval](review-eval/README.md) set Sonnet caught as many of the bugs the loop had
+[review-eval](review-eval/results.md) set Sonnet caught as many of the bugs the loop had
 missed, at about an eighth of the cost; the day of live rounds showed that it reads far
 less deeply on a first look.
 
@@ -593,9 +593,9 @@ assistant, answers only people.
 - **Reaching the maintainer.** The workflow puts the question on the pull request.
   Carrying it into the project chat, in plain language and one at a time, is a separate
   hop and not GitHub's to make.
-- **Measuring the reviewer.** After changing the review skill, the prompt
-  (`.github/review-loop-prompt.md`) or the model, rerun the bugs the loop missed ([`review-eval/`](review-eval/README.md))
-  and add the score to its results.
+- **Measuring the reviewer.** No tool replays the bugs the loop missed any more. The
+  comparisons made with one are in [`review-eval/results.md`](review-eval/results.md),
+  which names the commit that holds the tool.
 - **Counting what it found.** `review-tally.yml` runs `scripts/review/review_tally.py` each
   Monday over the week's merged pull requests: rounds per pull request, findings by
   severity and by who raised them (the Opus pass or a later round), each finding's

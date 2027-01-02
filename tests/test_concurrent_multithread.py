@@ -578,7 +578,14 @@ def test_members_report_if_available_during_concurrent_materialization(
 
     def held_iter():
         scan_calls["n"] += 1
-        for i, member in enumerate(original_iter()):
+        # One at a time: a listing takes plain members in runs, and this one fits in
+        # one.
+        members = (
+            member
+            for item in original_iter()
+            for member in (item if isinstance(item, list) else [item])
+        )
+        for i, member in enumerate(members):
             if i == 4:
                 # Hold with half the members already registered, so a partial
                 # publication would have something visible to leak.

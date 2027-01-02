@@ -19,11 +19,12 @@ the format.
 | Listing cost | The open reads the `koly` block, the property list and its run tables, the partition map, a 4 KiB probe of each partition, each HFS+ volume header (plus two 512-byte journal reads) and each APFS container's block 0; the first listing walks each HFS+ catalog twice and the attributes tree once, and for APFS scans the checkpoint ring, reads the object maps whole and walks each filesystem tree once |
 | Contract | [Guarantees](#guarantees) below |
 | Dependencies | None beside archivey. ADC, LZFSE and LZVN are decoded in Python, or all three by the `archivey-speedups` kernels when that package is installed (same bytes and errors); zlib, bzip2 and xz through `ReaderContext.decompress`. An encrypted image needs `cryptography` (the `[recommended]` extra) |
-| Refuses | Version 1 encrypted images (`cdsaencr`), encrypted images locked only by a certificate or keychain key, encrypted read-write (raw disk) images, segmented images, images with no property list, HFS wrappers, HFS+ volumes whose journal may hold changes, APFS Fusion and prerelease-layout containers, encrypted and sealed APFS volumes, unknown run types (at read), directory hard links (at read) |
-| `format=` | `format="dmg"` opens a file as UDIF; one with no `koly` block is `CorruptionError` |
+| Refuses | Version 1 encrypted images (`cdsaencr`), encrypted images locked only by a certificate or keychain key, segmented images, images with no property list, HFS wrappers, HFS+ volumes whose journal may hold changes, APFS Fusion and prerelease-layout containers, encrypted and sealed APFS volumes, unknown run types (at read), directory hard links (at read) |
+| `format=` | `format="dmg"` opens a file as UDIF, or as a raw disk when it has no `koly` block and starts as a disk does; any other file is `CorruptionError` |
 
 The `.dmg` suffix is not registered: many files with that name are raw disks
-(`hdiutil` UDRW) or renamed zips. The `koly` block is the claim.
+(`hdiutil` UDRW) or renamed zips. The `koly` block is the claim, or, for a raw disk or
+volume, its first 4 KiB ([Raw disks and volumes](#raw-disks-and-volumes)).
 
 ## Guarantees
 
@@ -44,6 +45,7 @@ repeated here.
 | --- | --- |
 | The source must be able to seek | The run tables are at the end of the image, and the filesystem anywhere in it |
 | Opening does a bounded amount of work, whatever the image's size ([Open bound rules](#open-bound-rules)) | An image of a few KB can declare a disk of many TB (DR-9) |
+| A raw disk or volume, with no `koly` block, reads as the same disk in a UDIF image: an HFS+, HFSX or APFS volume, or a GPT or Apple partition map that names a partition as one. It is detected whatever its name is, except a disk whose Apple map has 4096-byte blocks or whose primary GPT is lost, which needs `format="dmg"` ([Raw disks and volumes](#raw-disks-and-volumes)). `format_version` is `None` | `hdiutil` writes a read-write `.dmg` (UDRW) so, and `dd` copies a partition so. A Mac mounts both |
 | An encrypted image opens with its password, and then reads as an unencrypted one ([Encrypted image rules](#encrypted-image-rules)) | A caller handles it as any encrypted archive |
 | A segmented image, an image with no property list, a version 1 encrypted image (`cdsaencr`), an encrypted image with no password entry (only a certificate or keychain key), and an image with no HFS+ or APFS volume raise `UnsupportedFeatureError`, which names what was found | "Needs another tool" and "broken" are different answers (DR-4) |
 | Non-zero bytes that no structure of the image covers are reported as `ARCHIVE_TRAILING_DATA`. A code signature is a structure, and it is not verified | Every signed image has one, so a report would be noise (DR-3) |
@@ -119,7 +121,8 @@ promise.
    a wrong password.
 2. A password is right when it decrypts the image's `koly` block, or, when there is
    none, when the unwrapped key ends in the mark `CKIE`. An image that opens by the mark
-   alone is a read-write image and raises `UnsupportedFeatureError`.
+   alone is a read-write image, whose data is a raw disk. Data that does not start as a
+   disk or a volume does raises `UnsupportedFeatureError`.
 3. The image and each member have `is_encrypted`, and `extra["dmg.encryption"]` names
    the cipher: `"AES-128"`, `"AES-192"` or `"AES-256"`.
 4. Every length in the header is checked before anything is read by it, and before a
@@ -179,7 +182,7 @@ fixture, the mark `CKIE\0`. A password is `CONFIRMED` when the padding is right 
 the decrypted image has a `koly` block in its last 512 bytes or, as an old layout
 does, its first 512 (where the unencrypted reader looks), or, with no `koly`, when the
 mark is there; a password that confirms by the mark alone unlocks a read-write
-image, which is refused by name.
+image, which is read as a raw disk (§3).
 
 Block `n` of the image (block size bytes from `data offset + n * block size`) is
 AES-CBC with the IV `HMAC-SHA1(hmac_key, n as a big-endian u32)[:16]`. The last block
@@ -604,10 +607,44 @@ Not shipped.
 ## 3. In the wild
 
 `hdiutil` writes UDZO (zlib), UDBZ (bzip2), ULFO (LZFSE), ULMO (xz), UDRO (raw) and, in
-old images, UDCO (ADC). UDRW is a raw disk with no `koly` block, which is not UDIF and
-is not read (a raw GPT disk reader would reuse `disk_partitions.py` and `hfsplus.py`).
+old images, UDCO (ADC). UDRW is a raw disk with no `koly` block, which is not UDIF.
 Every image measured holds one HFS+ or one APFS volume in a GPT; two of the 41 corpus
 images had no partition map. `hdiutil` marks every file with `com.apple.provenance`.
+
+### Raw disks and volumes
+
+archivey itself recognises one (`hint_checks.apple_disk`), from the first 4 KiB: the
+volume signature and a block size that the filesystem has, or a map entry whose type is
+HFS+ or APFS. It is a check of the first block and not a signature in the table, for its
+place in the order ([detection §2.5](../topics/detection.md#25-self-checking-headers)).
+An uncompressed UDIF image of a volume with no map starts as the volume does, and its
+trailer must win. A disc made for a Mac and a PC has an Apple map in front of its ISO
+9660 volume, and is read as the ISO. A disk whose map names no such partition, such as a
+Linux one, is not claimed, since nothing in it would be read. The first 4 KiB sets two
+limits. An Apple map that goes on past them with no Mac partition named so far is
+claimed (a CD's 2048-byte blocks leave one entry in the window, and an old disk lists
+several drivers first), and the package then says what the disk holds. A map of
+4096-byte blocks, and a disk whose primary GPT is lost, are not recognised: with
+`format="dmg"` the package reads the first by its map and the second by the backup GPT
+in its last sector. An encrypted image needs no `format=` for either, since its own
+signature names it.
+
+`UdifImage` serves such a file as one raw run over the whole disk, in a table with no
+checksum. So every rule for volumes holds, and `verify_all()` has no checksum to compare
+with. A file cut short is `TruncatedError`: a partition map whose usable sectors or
+entries lie past the end of the file, or, with no map, a volume that declares more
+blocks than the file holds. When only a GPT's backup is cut off, the partitions are
+whole, so that is reported and they are read. Any other map that cannot be used is
+`CorruptionError`, because the one table says nothing about partitions. Only when the
+disk's first sector starts a volume is the map reported and the volume read: an old map
+can stay in the unused first sectors of a volume. Non-zero bytes after the last whole
+sector are reported as `ARCHIVE_TRAILING_DATA`. Whole sectors after the end of the
+volume or the map are part of the disk and are not reported, the same as in a UDIF
+image: a copy of a partition often holds old data past its volume. So an uncompressed
+UDIF image of a volume with junk appended, whose `koly` block is no longer last, opens
+as a raw disk with the right members. Its property list has any length, so the file
+seldom ends at a whole sector, and then the report above is made. When it does end at
+one, nothing is reported.
 
 ## 4. Threat surface
 
@@ -636,12 +673,12 @@ one encrypted image.
 
 | What you see | Where | More |
 | --- | --- | --- |
-| A `.dmg` that opens as a zip or not at all | **format** | No `koly` block: a raw disk (UDRW) or another format renamed (§3) |
+| A `.dmg` that opens as a zip or not at all | **format** | No `koly` block: another format renamed, or a raw disk with no Mac partition (§3) |
 | A `.dmg` from a stream opens as bzip2 or xz, or not at all | **archivey** | A seekable stream with no cheap size is not seeked to its end, so the `koly` block is not seen; pass `format="dmg"` |
 | `encrypted APFS volume` or `sealed APFS volume` | **archivey** | Native APFS encryption and sealed (system) volumes are not read |
 | `café.txt` composed on APFS, decomposed on HFS+ | **format** | Both store the name as written; HFS+ stores it decomposed |
 | `the disk image is encrypted: pass password= to read it` | **format** | An `hdiutil -encryption` image (§2.1.1); a wrong password is `Wrong password for the disk image` |
-| `read-write (raw disk) image` after the right password | **archivey** | An encrypted UDRW image: the decrypted data is a raw disk, which is not read (§3) |
+| `does not start as a disk` after the right password | **archivey** | The decrypted data has no `koly` block and is no raw disk or volume (§3) |
 | `version 1 (cdsaencr)` | **archivey** | Pre-10.5 encrypted images are not read |
 | A hard link lists as `HARDLINK`, not two files | **archivey** | Links point backward (§2.2); 7-Zip writes both as empty files |
 | `com.apple.provenance` on every member's `extra["dmg.xattrs"]` | **format** | `hdiutil` adds it |
@@ -692,8 +729,7 @@ Choices made in Part G:
 - **Block sizes 512 and 4096 are read.** The fixtures use 512; the plan expected 4096
   only, as vfdecrypt describes.
 - **A password is confirmed by the `koly` block, else by the `CKIE` mark**, so the
-  right password on an encrypted read-write image gets its own refusal rather than
-  "wrong password".
+  right password on an encrypted read-write image opens it rather than being "wrong".
 
 Choices made after the sweep:
 

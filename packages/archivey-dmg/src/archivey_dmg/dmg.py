@@ -78,6 +78,7 @@ from archivey_dmg.udif import (
     UdifSource,
     crc32_value,
     detail_of,
+    starts_a_disk,
 )
 
 if TYPE_CHECKING:
@@ -164,7 +165,7 @@ _READABLE = (partitions.HFS, partitions.HFSX, partitions.APFS)
 
 
 class DmgReader(IndexedReader[FileData | ApfsData | None]):
-    """One open UDIF image."""
+    """One open disk image: UDIF, or a raw disk or volume."""
 
     def __init__(
         self,
@@ -859,6 +860,7 @@ class DmgReader(IndexedReader[FileData | ApfsData | None]):
         CRC-32s in property-list order, checked only when every table has one)."""
         image = self._image
         koly = image.koly
+        assert koly is not None  # a raw disk has no checksum, so no pass
         master = crc32_value(koly.master_checksum)
         checksums = image.plist_checksums
         if master is not None and all(c is not None for c in checksums):
@@ -914,7 +916,8 @@ class DmgReader(IndexedReader[FileData | ApfsData | None]):
         if len(labels) == 1:
             extra[DmgExtra.VOLUME_NAME] = labels[0]
         return ReaderArchiveInfo(
-            format_version="UDIF 4",  # the koly signature holds version 4
+            # The koly signature holds version 4. A raw disk has none.
+            format_version=None if self._image.koly is None else "UDIF 4",
             is_encrypted=self._encrypted,
             extra=extra,
         )
@@ -957,15 +960,17 @@ def _open_encrypted(
     def then(
         keys: encrypted_image.ImageKeys, verdict: PasswordConfirmVerdict
     ) -> DmgReader:
-        if not keys.has_koly:
-            raise UnsupportedFeatureError(
-                "The encrypted DMG disk image has no koly block at the end of its "
-                "decrypted data: it holds a read-write (raw disk) image, which "
-                "archivey does not read, or its last block is damaged."
-            )
         image = encrypted_image.EncryptedDmgSource(
             source, header, keys, unlocker.ciphers
         )
+        # A read-write (UDRW) image is the raw disk, encrypted.
+        if not keys.has_koly and not starts_a_disk(image):
+            raise UnsupportedFeatureError(
+                "The encrypted DMG disk image has no koly block at the end of its "
+                "decrypted data, and that data does not start as a disk with a "
+                "partition map or an HFS+ or APFS volume does: it holds something "
+                "archivey does not read, or it is damaged."
+            )
         return DmgReader(image, context, encryption=f"AES-{header.key_size * 8}")
 
     return NeedsPassword("the disk image", unlocker.check, then=then)
@@ -986,7 +991,8 @@ def _refuse_unreadable(found: list[tuple[partitions.Candidate, str | None]]) -> 
 
 
 class DmgHandler(IndexedFormatHandler):
-    """UDIF disk images (``.dmg``) holding HFS+, HFSX or APFS volumes."""
+    """UDIF disk images (``.dmg``) holding HFS+, HFSX or APFS volumes, and raw disks or
+    volumes, which archivey itself recognises (``internal/hint_checks.py``)."""
 
     format = DMG
     extra_keys = (
