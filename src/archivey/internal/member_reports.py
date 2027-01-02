@@ -245,7 +245,8 @@ class MemberReports:
         failed, and an integrity code there would have a strict policy refuse an
         archive over a setting the caller chose. A read the caller then asks for
         (``extract_all`` on an accepted link, ``open()`` following one) does look, and
-        reports here like any other.
+        reports here like any other. Likewise a ZIP read from a pipe says nothing of a
+        link whose data went past unread (``ZipPipeReader._link_data``).
 
         ``target_in_archive`` says whether the archive carries a target this reader
         could not reach — compressed, split across volumes, encrypted — as against

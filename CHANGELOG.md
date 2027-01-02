@@ -70,6 +70,9 @@ Names that 0.8 deprecated:
   that hold the file have passed, not only at the end of the archive. Files before
   damage stay confirmed. Compressed CPIO and ar archives do the same, in `.cpio.bz2`
   and `.cpio.xz` too.
+- When the loop over a ZIP from `open_pipe()` ends, symlinks have their `link_target`
+  too, not only the `type`. If the ZIP holds so much text in small files that a target
+  could not be kept in memory, the loop ends with `ResourceLimitError`.
 - **Breaking:** `archivey extract` without `-d` no longer merges an archive's single top
   folder into a folder of the same name. A folder or file at the top whose name is
   taken, `data` from `extract -` included, gets a free name, such as `proj (1)/`,
