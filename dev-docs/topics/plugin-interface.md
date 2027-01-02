@@ -21,8 +21,8 @@ package is found is on a page of its own, [`plugin-packages.md`](plugin-packages
 | **A plugin's own code is trusted.** It runs in the caller's process, and no limit of archivey covers what its parser does by itself. `FormatPolicy(providers=)` chooses whose code runs | archivey can check only what it is handed |
 | `password=` works as for a built-in format: the same order of passwords, the same errors, and one prompt for each part. A plugin that takes no passwords is named in a `PASSWORD_ARGUMENT_UNUSED` report when a password is given. A callback given as `password=` is not called, and not reported | The user is asked in the same way, whoever wrote the reader |
 | An archive read inside another by `open_nested` has no limits of its own. Its members, memory and decoded bytes count with those of the archive that the caller opened, its reports go to that archive's reader, and it may be at most 8 levels below the outermost one | Nesting must not be a way around a limit |
-| `FormatPolicy(replace=)` changes one call and is checked when the policy is built. Detection stays archivey's own | A replacement is something the caller asked for by name |
-| `format_info.provider` says who ships the reader, and it is `None` for a plugin that was registered without a name. For a replaced format it stays archivey's | A program can show it, or decide on it |
+| `FormatPolicy(replace=)` changes one call. A handler class is checked when the policy is built. A package given by name is looked up when a file of the format is opened, and one that cannot read it raises `PackageNotInstalledError` and never falls back. Detection stays archivey's own | A replacement is something the caller asked for by name |
+| `format_info.provider` says who ships the reader, and it is `None` for a plugin that was registered without a name. For a replaced format it stays that of the reader used without `replace=`, which for ZIP is archivey's | A program can show it, or decide on it |
 
 **For the author of a plugin**
 

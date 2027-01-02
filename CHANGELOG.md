@@ -66,6 +66,14 @@ line. How to write the entry: see
 - Extracting many small files takes about a quarter less time: 1,000 files of 1 KB from
   a ZIP went from 0.22 s to 0.16 s on one machine.
 
+### Plugins
+
+- Two installed packages can read the same format. A package whose manifest says
+  `experimental = true` never becomes the default over another one, and a call chooses
+  it with `FormatPolicy(replace={ContainerFormat("dwarfs"): "package-name"})` or
+  `--reader dwarfs=package-name`. A package can also read archivey's own archive formats
+  this way. The plugin interface version is 1.3.
+
 ## [0.8.1] - 2027-01-01
 
 A bug-fix release. Nothing in your code needs to change.

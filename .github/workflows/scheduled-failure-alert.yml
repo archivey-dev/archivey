@@ -27,6 +27,7 @@ on:
       - PPMd native stress
       - fsspec consumers
       - DMG against hdiutil
+      - Real archives
     types: [completed]
 
 permissions:

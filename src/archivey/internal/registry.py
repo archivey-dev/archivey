@@ -28,8 +28,9 @@ Who reads it: ``detection`` builds its tables from the detection methods (magic,
 extensions, content probes), and ``open_archive`` asks
 :meth:`BackendRegistry.reader_for_format` for the backend class of the format it
 settled on. A call's ``FormatPolicy`` can name a plugin that replaces a built-in
-container; that plugin's backend (``format_adapter.replacement_backend``) is answered
-in place of the registered one and is never registered itself.
+container, or an installed package that reads a format beside the registered reader
+(:meth:`BackendRegistry.add_alternative`); that backend is answered in place of the
+registered one, and detection never sees it.
 """
 
 from __future__ import annotations
@@ -110,7 +111,6 @@ from archivey.types import (
 
 if TYPE_CHECKING:
     from archivey.format_policy import FormatPolicy
-    from archivey.formats import FormatHandler
 
 T = TypeVar("T")
 
@@ -258,6 +258,9 @@ class BackendRegistry:
         # ``magic_entries``). Detection also tries a plugin format's signatures in a
         # later tier of its own, so a built-in signal wins either way.
         self._plugin_classes: list[type[ReadBackend]] = []
+        # What an installed package reads beside the registered reader of the format,
+        # by container and package (``FormatPolicy.replace``).
+        self._alternatives: dict[tuple[ContainerFormat, str], type[ReadBackend]] = {}
         # The backend of each container in ``format_table.HINTED_FORMATS``: a stand-in
         # that reads nothing, until the package the table names registers its own.
         # Either one is in ``_reader_classes``, so its signatures and extensions, which
@@ -488,7 +491,8 @@ class BackendRegistry:
         ``speedups``."""
         from archivey.internal.codec_adapter import PluginCodec
 
-        names = [n for cls in self.plugin_backends() for n in cls.REQUIRED_MODULES]
+        backends = (*self.plugin_backends(), *self._alternatives.values())
+        names = [n for cls in backends for n in cls.REQUIRED_MODULES]
         for codec in stream_codecs():
             # archivey's own codecs of this shape too: their packages have constants.
             if isinstance(codec, PluginCodec):
@@ -566,6 +570,39 @@ class BackendRegistry:
             self._readers[fmt] = backend_cls
         self._tables_changed()
 
+    def add_alternative(self, provider: str, backend_cls: type[ReadBackend]) -> None:
+        """Keep the backend of ``provider`` for a format that another reader has. Only a
+        call whose ``FormatPolicy.replace`` names the package reads with it."""
+        self._alternatives[backend_cls.FORMATS[0].container, provider] = backend_cls
+        self._tables_changed()
+
+    def alternative(
+        self, fmt: ArchiveFormat, provider: str
+    ) -> type[ReadBackend] | None:
+        """The backend that reads ``fmt`` under ``FormatPolicy(replace={fmt.container:
+        provider})``: ``None`` when the registered reader is that package's own, and for
+        a stream pair that no reader has (:meth:`_backend_for`), which naming a package
+        does not add. For a package that cannot read the format here, a stand-in whose
+        open says why."""
+        container = fmt.container
+        if (
+            fmt.stream is not StreamFormat.UNCOMPRESSED
+            and self._backend_for(fmt) is None
+        ):
+            return None
+        if self.provider_of(container) == provider:
+            return None
+        kept = self._alternatives.get((container, provider))
+        if kept is not None:
+            return kept
+        # Imported here: the plugin adapter imports this module.
+        from archivey.internal.format_adapter import missing_alternative
+
+        default = self._readers.get(ArchiveFormat(container))
+        return missing_alternative(
+            container, provider, default is not None and default.STREAM_PAIRS
+        )
+
     def plugin_backends(self) -> tuple[type[ReadBackend], ...]:
         """The backends of the formats archivey does not read itself: the hinted ones,
         a stand-in included, then those :meth:`register_plugin_backend` registered."""
@@ -580,6 +617,7 @@ class BackendRegistry:
         hinted_codecs = dict(self._hinted_codecs)
         method_packages = dict(self._method_packages)
         plugin_classes = list(self._plugin_classes)
+        alternatives = dict(self._alternatives)
         providers = dict(self._providers)
 
         def restore() -> None:
@@ -589,6 +627,7 @@ class BackendRegistry:
             self._hinted_codecs = dict(hinted_codecs)
             self._method_packages = dict(method_packages)
             self._plugin_classes = list(plugin_classes)
+            self._alternatives = dict(alternatives)
             self._providers = dict(providers)
             self._tables_changed()
 
@@ -916,7 +955,7 @@ class BackendRegistry:
         *,
         check_programs: bool = False,
         excluded: LibrariesOff = NO_EXCLUSIONS,
-        replacement: type[FormatHandler] | None = None,
+        replacement: type[ReadBackend] | None = None,
         config: ArchiveyConfig = DEFAULT_ARCHIVEY_CONFIG,
     ) -> FormatAvailability:
         """Compute the tri-state support of ``fmt`` compositionally
@@ -934,12 +973,9 @@ class BackendRegistry:
         program to run (``RarOptions.unrar_path``).
         """
         if replacement is not None:
-            # Imported here: the plugin adapter imports this module.
-            from archivey.internal.format_adapter import replacement_backend
-
             return self._backend_availability(
                 fmt,
-                replacement_backend(replacement),
+                replacement,
                 check_programs=check_programs,
                 member_codecs=False,
                 excluded=excluded,
@@ -1140,7 +1176,7 @@ class BackendRegistry:
         self,
         fmt: ArchiveFormat,
         *,
-        replacement: type[FormatHandler] | None = None,
+        replacement: type[ReadBackend] | None = None,
         excluded: LibrariesOff = NO_EXCLUSIONS,
     ) -> type[ReadBackend]:
         """The backend class that opens ``fmt``: ``replacement``'s, else the registered
@@ -1156,7 +1192,7 @@ class BackendRegistry:
         """
         if replacement is not None:
             # Imported here: the plugin adapter imports this module.
-            from archivey.internal.format_adapter import replacement_backend
+            from archivey.internal.format_adapter import replacement_name
 
             availability = self.format_availability(
                 fmt, excluded=excluded, replacement=replacement
@@ -1166,13 +1202,14 @@ class BackendRegistry:
                     f"{m.name} ({m.advice})" for m in availability.missing
                 )
                 raise PackageNotInstalledError(
-                    f"Format {fmt.display_name} is read by {replacement.__name__} "
+                    f"Format {fmt.display_name} is read by "
+                    f"{replacement_name(replacement)} "
                     f"(ArchiveyConfig.formats.replace), which is not available: "
                     f"missing {hints}",
                     missing=availability.missing,
                     source_format=fmt,
                 )
-            return replacement_backend(replacement)
+            return replacement
         backend = self._backend_for(fmt)
         if backend is not None:
             # What :meth:`format_availability` answers beside this (the missing member
