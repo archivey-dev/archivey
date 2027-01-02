@@ -36,7 +36,7 @@ from archivey.exceptions import (
 from archivey.internal import kernels, password as password_module, password_confirm
 from archivey.internal.backends.zip import (
     passwords as zip_passwords,
-    reader as zip_reader,
+    shared_reader as zip_shared_reader,
     zipcrypto,
 )
 from archivey.internal.diagnostic_contexts import SymlinkTargetContext
@@ -365,13 +365,13 @@ def test_stored_confirm_reads_through_the_validated_local_header(
     )
     blob[30] ^= 0x01  # local-header name no longer matches the central directory
     passes: list[int] = []
-    original = zip_reader.parallel_plaintext_crc32
+    original = zip_shared_reader.parallel_plaintext_crc32
 
     def counting(*args: Any, **kwargs: Any) -> list[tuple[bytes, int]]:
         passes.append(1)
         return original(*args, **kwargs)
 
-    monkeypatch.setattr(zip_reader, "parallel_plaintext_crc32", counting)
+    monkeypatch.setattr(zip_shared_reader, "parallel_plaintext_crc32", counting)
     with (
         open_archive(
             io.BytesIO(blob),
@@ -396,13 +396,13 @@ def test_stored_confirm_refuses_an_overlapped_member_before_any_pass(
     compress_size = int.from_bytes(blob[cd + 20 : cd + 24], "little")
     blob[cd + 20 : cd + 24] = (compress_size + 64).to_bytes(4, "little")
     passes: list[int] = []
-    original = zip_reader.parallel_plaintext_crc32
+    original = zip_shared_reader.parallel_plaintext_crc32
 
     def counting(*args: Any, **kwargs: Any) -> list[tuple[bytes, int]]:
         passes.append(1)
         return original(*args, **kwargs)
 
-    monkeypatch.setattr(zip_reader, "parallel_plaintext_crc32", counting)
+    monkeypatch.setattr(zip_shared_reader, "parallel_plaintext_crc32", counting)
     with (
         open_archive(io.BytesIO(blob), password=[b"also-wrong", RIGHT]) as ar,
         raises_corruption_not_truncation(match="Overlapped entries"),
@@ -513,7 +513,7 @@ def test_confirmed_winner_is_reopened_fresh(monkeypatch: pytest.MonkeyPatch) -> 
     blob = build_zipcrypto_zip(RIGHT, NAME.encode(), DATA)
     collider = find_check_byte_collision(blob, NAME, RIGHT)
 
-    original = zip_reader.keys_after_header
+    original = zip_shared_reader.keys_after_header
     tried: list[bytes] = []
 
     def tracking_keys(
@@ -523,7 +523,7 @@ def test_confirmed_winner_is_reopened_fresh(monkeypatch: pytest.MonkeyPatch) -> 
         tried.append(password)
         return original(password, header, *args)
 
-    monkeypatch.setattr(zip_reader, "keys_after_header", tracking_keys)
+    monkeypatch.setattr(zip_shared_reader, "keys_after_header", tracking_keys)
     with open_archive(io.BytesIO(blob), password=[collider, RIGHT]) as ar:
         assert ar.read(NAME) == DATA
 
@@ -599,7 +599,7 @@ def test_stored_zipcrypto_provider_repeat_terminates(
     wrong = find_check_byte_collision(blob, name.decode(), password)
     asks: list[int] = []
     crc_calls = 0
-    original = zip_reader.parallel_plaintext_crc32
+    original = zip_shared_reader.parallel_plaintext_crc32
 
     def counting_crc(
         passwords: list[bytes],
@@ -611,7 +611,7 @@ def test_stored_zipcrypto_provider_repeat_terminates(
         crc_calls += 1
         return original(passwords, header_ciphertext, body, **kwargs)
 
-    monkeypatch.setattr(zip_reader, "parallel_plaintext_crc32", counting_crc)
+    monkeypatch.setattr(zip_shared_reader, "parallel_plaintext_crc32", counting_crc)
 
     def provider(request: PasswordRequest) -> bytes:
         asks.append(request.attempt)
@@ -699,7 +699,7 @@ def test_wrong_key_rejected_within_tight_prefix_bound(
 ) -> None:
     """Even a 4 KiB confirmation bound rejects colliding wrong keys (≪ 64 KiB)."""
     monkeypatch.setattr(password_confirm, "PASSWORD_CONFIRM_PREFIX_BYTES", 4 * 1024)
-    monkeypatch.setattr(zip_reader, "PASSWORD_CONFIRM_PREFIX_BYTES", 4 * 1024)
+    monkeypatch.setattr(zip_shared_reader, "PASSWORD_CONFIRM_PREFIX_BYTES", 4 * 1024)
     monkeypatch.setattr(zip_passwords, "PASSWORD_CONFIRM_PREFIX_BYTES", 4 * 1024)
     blob = build_zipcrypto_zip(RIGHT, NAME.encode(), DATA * 64, compression=compression)
     collider = find_check_byte_collision(blob, NAME, RIGHT)
@@ -734,14 +734,14 @@ def test_large_compressed_confirmation_is_bounded(
     monkeypatch.setattr(tempfile, "SpooledTemporaryFile", tracking_temp)
 
     bytes_read = {"n": 0}
-    original_exact = zip_reader.read_exact
+    original_exact = zip_shared_reader.read_exact
 
     def counting_exact(stream: Any, n: int) -> bytes:
         data = original_exact(stream, n)
         bytes_read["n"] = max(bytes_read["n"], len(data))
         return data
 
-    monkeypatch.setattr(zip_reader, "read_exact", counting_exact)
+    monkeypatch.setattr(zip_shared_reader, "read_exact", counting_exact)
 
     assert _read_member(blob, [collider, RIGHT]) == plaintext
     assert created_temps == []
@@ -768,7 +768,7 @@ def test_stored_uses_shared_crc_pass(monkeypatch: pytest.MonkeyPatch) -> None:
         return original(*args, **kwargs)
 
     monkeypatch.setattr(zipcrypto, "parallel_plaintext_crc32", counting_crc)
-    monkeypatch.setattr(zip_reader, "parallel_plaintext_crc32", counting_crc)
+    monkeypatch.setattr(zip_shared_reader, "parallel_plaintext_crc32", counting_crc)
 
     assert _read_member(blob, [collider, RIGHT]) == plaintext
     assert crc_calls["n"] == 1
@@ -792,7 +792,7 @@ def test_stored_crc_match_ties_resolve_by_candidate_order(
         return [(p, expected) for p in passwords]
 
     monkeypatch.setattr(zipcrypto, "parallel_plaintext_crc32", fake_crc)
-    monkeypatch.setattr(zip_reader, "parallel_plaintext_crc32", fake_crc)
+    monkeypatch.setattr(zip_shared_reader, "parallel_plaintext_crc32", fake_crc)
 
     with open_archive(
         io.BytesIO(blob), password=[colliders[0], colliders[1], RIGHT]
@@ -850,7 +850,7 @@ def test_corruption_beyond_prefix_fails_caller_read_as_corruption(
 
     # Tight bound so confirmation only sees the good prefix.
     monkeypatch.setattr(password_confirm, "PASSWORD_CONFIRM_PREFIX_BYTES", 4096)
-    monkeypatch.setattr(zip_reader, "PASSWORD_CONFIRM_PREFIX_BYTES", 4096)
+    monkeypatch.setattr(zip_shared_reader, "PASSWORD_CONFIRM_PREFIX_BYTES", 4096)
     monkeypatch.setattr(zip_passwords, "PASSWORD_CONFIRM_PREFIX_BYTES", 4096)
 
     with open_archive(io.BytesIO(bytes(blob)), password=[RIGHT, b"also-wrong"]) as ar:
@@ -881,7 +881,7 @@ def test_a_seek_past_the_prefix_leaves_a_lone_zipcrypto_password_unconfirmed(
     unconfirmed and late damage is the ambiguous ``EncryptionError``; a list
     confirmed at open and raises what the codec raises."""
     monkeypatch.setattr(password_confirm, "PASSWORD_CONFIRM_PREFIX_BYTES", 4096)
-    monkeypatch.setattr(zip_reader, "PASSWORD_CONFIRM_PREFIX_BYTES", 4096)
+    monkeypatch.setattr(zip_shared_reader, "PASSWORD_CONFIRM_PREFIX_BYTES", 4096)
     monkeypatch.setattr(zip_passwords, "PASSWORD_CONFIRM_PREFIX_BYTES", 4096)
     blob = _damaged_zipcrypto(zipfile.ZIP_DEFLATED, "late")
     for password, expected in (
@@ -929,7 +929,7 @@ def test_a_damaged_zipcrypto_member_raises_by_what_was_decoded_not_by_password_c
     is the ``EncryptionError`` that names both causes. One password or a list gives
     the same type."""
     monkeypatch.setattr(password_confirm, "PASSWORD_CONFIRM_PREFIX_BYTES", 4096)
-    monkeypatch.setattr(zip_reader, "PASSWORD_CONFIRM_PREFIX_BYTES", 4096)
+    monkeypatch.setattr(zip_shared_reader, "PASSWORD_CONFIRM_PREFIX_BYTES", 4096)
     monkeypatch.setattr(zip_passwords, "PASSWORD_CONFIRM_PREFIX_BYTES", 4096)
     blob = _damaged_zipcrypto(compression, where)
     password: bytes | list[bytes] = passwords[0] if len(passwords) == 1 else passwords
