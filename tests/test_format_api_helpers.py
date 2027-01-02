@@ -10,7 +10,7 @@ from typing import Any
 import pytest
 
 from archivey import ArchiveMember, ArchiveyConfig, DiagnosticCode, MemberType
-from archivey.formats import ReaderContext, unix_member_type
+from archivey.formats import ReaderContext, TimeField, unix_member_type
 from archivey.internal.diagnostic_contexts import MemberTimestampContext
 
 
@@ -148,3 +148,36 @@ def test_an_impossible_dos_time_is_reported_and_left_unset() -> None:
     ((code, _, details, _),) = reports
     assert code is DiagnosticCode.MEMBER_TIMESTAMP_INVALID
     assert details.value_repr == "0x01e10000"
+
+
+@pytest.mark.parametrize("field", ["modified", "accessed", "created", "ctime"])
+def test_a_filetime_sets_a_utc_time(field: TimeField) -> None:
+    context, reports = _context()
+    member = _member()
+    # 116444736000000000 ticks is 1970; 100 ns ticks are cut to the microsecond.
+    ticks = 116_444_736_000_000_000 + 12_345_679
+    context.set_filetime(member, field, ticks, source="wim")
+    assert getattr(member, field) == datetime(1970, 1, 1, 0, 0, 1, 234567, tzinfo=UTC)
+    assert reports == []
+
+
+def test_a_zero_filetime_is_no_time_and_one_past_year_9999_is_reported() -> None:
+    context, reports = _context()
+    member = _member()
+    context.set_filetime(member, "modified", 0, source="wim")
+    assert (member.modified, reports) == (None, [])
+    context.set_filetime(member, "modified", 2**64 - 1, source="wim")
+    assert member.modified is None
+    ((code, _, details, _),) = reports
+    assert code is DiagnosticCode.MEMBER_TIMESTAMP_INVALID
+    assert (details.source, details.value_repr) == ("wim", str(2**64 - 1))
+
+
+def test_a_negative_filetime_is_reported_and_left_unset() -> None:
+    context, reports = _context()
+    member = _member()
+    context.set_filetime(member, "modified", -1, source="wim")
+    assert member.modified is None
+    ((code, _, details, _),) = reports
+    assert code is DiagnosticCode.MEMBER_TIMESTAMP_INVALID
+    assert details.value_repr == "-1"

@@ -62,6 +62,9 @@ Names that 0.8 deprecated:
 
 ### Changed
 
+- A compressed file whose method archivey doesn't support, such as a zstd file that
+  needs a dictionary, opens and can be listed. The `UnsupportedFeatureError` comes when
+  you read it, as for a member of a ZIP. Before, `open_archive()` raised it.
 - In a `.tar.gz`, `.tar.zst` or `.tar.lz4` made of several parts with a checksum each
   (as `bgzip` and `pzstd` write), `member.verified` is `CHECKSUM` as soon as the parts
   that hold the file have passed, not only at the end of the archive. Files before
@@ -100,6 +103,15 @@ Names that 0.8 deprecated:
   `--reader dwarfs=package-name`. A package can also read archivey's own formats this
   way. For a compressed file type, the key is a `StreamFormat`:
   `replace={StreamFormat.GZIP: "package-name"}`. The plugin interface version is 1.3.
+- `CodecHandler.member_name()` lets a compression format name the file inside, for
+  formats that don't add an extension: `SETUP.EX_` holds `SETUP.EXE`.
+- `ReaderContext.set_filetime()` sets a time from a Windows FILETIME, and `TimeField`
+  includes `"ctime"`.
+- `register_format()` and `register_codec()` raise `ArchiveyUsageError` for a signature
+  that another format has. Before, the format registered first was the one found,
+  without a word. Installed packages were refused already.
+- `archivey.testing.FormatSample(cut_noticed=False)` is for a format that can't tell
+  that a file was cut.
 
 ## [0.8.1] - 2027-01-01
 
