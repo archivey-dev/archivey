@@ -132,7 +132,7 @@ ATTEMPT_MARKER = "<!-- archivey-review-attempt"
 _FIELD = re.compile(r"(\w+)=(\S+)")
 
 #: How many of a round's posts missed the posting shape (`scripts/review/review_shape.py`).
-#: On the round marker only when some did; `scripts/review/review_tally.py` counts them.
+#: On the round marker only when some did.
 SHAPE_FIELD = "shape"
 
 #: What a round's verdict says about whether another round is wanted.
@@ -721,8 +721,8 @@ def finish(event: dict) -> Finish:
     shape = [str(miss) for miss in event.get("shape") or []]
     misshapen = (
         "\n\n**Posting shape.** The review's posts miss the shape "
-        "`code-review-skill` §3 and §6 ask for, which the fixes and the weekly tally "
-        "read by. It is a reviewer defect, to fix in the skill or the prompt, not on "
+        "`code-review-skill` §3 and §6 ask for, which the fixes read by. "
+        "It is a reviewer defect, to fix in the skill or the prompt, not on "
         "this pull request, and it does not change the verdict:\n\n"
         + "\n".join(f"- {miss}" for miss in shape)
         if shape

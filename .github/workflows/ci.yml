@@ -25,7 +25,7 @@ on:
     # LICENSE (test_cli_companion_package) and review/problem-catalogue/
     # (test_review_problem_catalogue). Add a path there when a test starts reading
     # another doc file. scripts/tests/test_ci_doc_paths.py checks that the re-includes
-    # come after every `!` entry, and that atheris-fuzz.yml (nightly and dispatched only)
+    # come after every `!` entry, and that atheris-fuzz.yml (dispatched only)
     # has no pull_request trigger of its own.
     # Two cases skip this workflow although code changed, both from GitHub's filter: a
     # rename is seen under its new name only, so moving code into docs/ alone skips it;
@@ -92,7 +92,7 @@ on:
 # on the 3.16 prerelease, which is allowed to fail), 3.15t core-only, the distribution unar
 # packages, PyPy's core-only suite, the newest dependency releases (`test-newest`), the
 # minimum versions whatever changed, and the link parity soak (`link-parity-soak`). The
-# Atheris fuzz runs nightly in atheris-fuzz.yml, not here. The split exists because the
+# Atheris fuzz runs in atheris-fuzz.yml on a dispatch, not here. The split exists because the
 # organization's runners are shared (20 jobs at once, 5 of them macOS): full runs on every
 # push kept the queue's runs waiting for a runner until they timed out (2026-10-29).
 # Dispatch this workflow on a branch to run everything before queueing.
@@ -1243,8 +1243,8 @@ jobs:
   # each one's time). A failure in the first part still runs the second (`!cancelled()`).
   #
   # 1. Benchmark gate = **structural only** (seek baselines + solid decode-once).
-  #    Wall-time ratios are noisy on shared runners; they run separately, non-blocking,
-  #    as a change-guarded scheduled job — see `.github/workflows/benchmark-wall.yml`.
+  #    Wall-time ratios are noisy on shared runners; they run separately, on a
+  #    dispatch (`.github/workflows/benchmark-wall.yml`).
   # 2. archivey's LZO decoders against liblzo2 through python-lzo, a test oracle only
   #    (GPL, no Linux wheels; archivey decodes LZO1X with compress-utils or in Python).
   #    python-lzo goes in after the benchmark, so the benchmark measures the
