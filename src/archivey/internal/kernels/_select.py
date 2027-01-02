@@ -57,7 +57,7 @@ MIN_REVISIONS: dict[str, int] = {
     "crc16_arc": 1,
     "crc32c": 1,
     "lzfse": 1,
-    "lzh": 2,
+    "lzh": 3,
     "zip_legacy": 2,
     "lzo1x": 1,
     "lzvn": 1,

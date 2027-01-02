@@ -324,8 +324,6 @@ class ZipReader(ZipReaderBase):
         # A PE program's resources, when the archive may be stored as one: bytes
         # after that resource belong to the program (``_report_trailing_data``).
         self._program_resources = program_resources
-        # The members decoded ahead of the pass that runs, if any (``_iter_with_data``).
-        self._ahead: DecodeAhead | None = None
         self._open_index(source, start_offset, end_offset)
 
     def _open_index(
@@ -1796,8 +1794,24 @@ class ZipReader(ZipReaderBase):
         try:
             yield from super()._iter_with_data(copies)
         finally:
-            self._ahead = None
+            # Forgotten last: whatever an interrupt leaves here is stopped later.
             ahead.close()
+            # Not a later pass's: this can run once that one has begun.
+            if self._ahead is ahead:
+                self._ahead = None
+
+    @override
+    def _pass_member_stream(
+        self,
+        member: ArchiveMember,
+        open_member: Callable[[ArchiveMember], MemberStreamParts] | None = None,
+    ) -> ArchiveStreamImpl:
+        ahead = self._ahead
+        if ahead is not None and open_member is None:
+            # Given to the pass's own streams and no others: a member it decodes ahead
+            # goes on from where the pass stands, and not from its first byte.
+            open_member = partial(self._open_member_over, ahead=ahead)
+        return super()._pass_member_stream(member, open_member)
 
     @override
     def _decode_ahead_threads(self) -> int:
@@ -2019,6 +2033,13 @@ class ZipReader(ZipReaderBase):
 
     @override
     def _open_member(self, member: ArchiveMember) -> MemberStreamParts:
+        return self._open_member_over(member, None)
+
+    def _open_member_over(
+        self, member: ArchiveMember, ahead: DecodeAhead | None
+    ) -> MemberStreamParts:
+        """:meth:`_open_member`, over what ``ahead`` decoded of it, for the streams of
+        the pass that has ``ahead`` (:meth:`_pass_member_stream`)."""
         # The member carries its own locator (`_raw`), so data access needs no name/id
         # map, and a duplicate member name can't resolve to the wrong entry.
         loc = member._raw
@@ -2036,7 +2057,6 @@ class ZipReader(ZipReaderBase):
         fast = self._speculative_small_member(loc, member)
         if fast is not None:
             return fast
-        ahead = self._ahead
         # Asked before the open, which can set what the answer depends on.
         if ahead is None or not self._decodes_ahead(loc, member):
             return self._open_codec_member(loc, member)
