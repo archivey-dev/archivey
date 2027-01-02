@@ -2,7 +2,7 @@
 
 archivey-speedups has its own version and its own releases, tagged `speedups-vX.Y.Z`.
 
-## Unreleased
+## 0.3.0 - 2027-01-02
 
 - `lzh.Decompressor` decodes the LZW of Zoo archives, as the method `"zoo_lzw"`. Zoo's
   LZH is LHA's `-lh5-`.
