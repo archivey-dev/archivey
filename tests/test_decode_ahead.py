@@ -378,8 +378,14 @@ def test_a_call_claim_that_an_interrupt_kept_leaves_no_thread(
     _wait_until(lambda: not _threads())
     ref = weakref.ref(reader)
     del reader, members, stream
-    gc.collect()
-    wait_for_finalizer(lambda: ref() is None)
+
+    def collected() -> bool:
+        # PyPy lets go of one object with a finalizer at each collection, and the reader
+        # is at the end of a chain of them.
+        gc.collect()
+        return ref() is None
+
+    wait_for_finalizer(collected)
     assert ref() is None
 
 

@@ -197,15 +197,20 @@ class DecodeAhead:
             self._open_more()
             while True:
                 self._feed()
+                data = None
+                # No ``return`` in the ``with``. After a second way out of one, PyPy
+                # 7.3.23 crashes when an interrupt lands in the lock's ``__exit__``.
                 with self._ready:
                     if head.out:
-                        return self._take(head, n)
-                    if head.done:
-                        return b""
-                    if head.failed or self._broken:
+                        data = self._take(head, n)
+                    elif head.done:
+                        data = b""
+                    elif head.failed or self._broken:
                         raise AheadFailed
-                    if not any(self._hungry(active) for active in self._window):
+                    elif not any(self._hungry(active) for active in self._window):
                         self._ready.wait()
+                if data is not None:
+                    return data
         except BaseException:
             release_left_held(self._ready)
             raise
