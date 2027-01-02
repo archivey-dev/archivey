@@ -183,9 +183,10 @@ and the other documentation checks live in `docs-checks.yml`, which always runs.
 list of documentation paths is the `pull_request: paths:` filter in `ci.yml`; if a test
 starts reading a doc file, re-include that file there, as `docs/api.md` is, or a change
 to it will skip the test that reads it. `scripts/tests/test_ci_doc_paths.py` checks that
-the re-includes come after every `!` entry. Branch protection on `main` requires no
-status checks today. If one is added, it must come from a workflow that runs on every
-pull request, because a filtered workflow reports no check at all and the PR would wait
+the re-includes come after every `!` entry. The ruleset of `main` requires the checks in
+`REQUIRED_CHECKS` (`scripts/review/review_prep.py`): `CI gate` and `Docs build`. Both
+come from workflows that run on every pull request. A new required check must too,
+because a filtered workflow reports no check at all and the PR would wait
 on it forever.
 
 ## Pull request titles

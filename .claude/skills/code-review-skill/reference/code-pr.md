@@ -261,12 +261,8 @@ best current description of it, not holy writ. There are no spec files
 
 - [ ] When a rule changes, its handbook page, the matching user docs and a test change
   in the **same** PR. Bugfixes, refactors, tests and tooling usually change no rule
-- [ ] A new case under an existing guarantee comes as a test, not a new row or a change
-  folder
-- [ ] A PR that moves the delta specs of an open change to a page maps **every**
-  requirement and scenario to a row, a test or a drop with its reason
-  (`dev-docs/formats/README.md` §"Moving spec requirements to a page"). Sample the map
-  against the deltas
+- [ ] A new case under an existing guarantee comes as a test, not a new row or a design
+  page
 - [ ] Each new or changed guarantee cites its basis: a maintainer ruling, an earlier PR,
   a design note, or the rule or DR that implies it. Open the citation: it must
   state this guarantee. A ruling names who decided, when and where (a message, a review

@@ -47,9 +47,9 @@ Run every proposal — and every contract-moving code change — past these:
 
 - [ ] **Scope right-sized (§Coding and contract checks):** does this actually need a
   design page, or is it a bugfix/refactor that moves no contract?
-- [ ] **Rules That Change is complete and falsifiable:** each rule names its handbook
-  page or user doc and reads as testable behaviour, not aspiration — a reviewer could
-  write the assertion.
+- [ ] **The list of rules that change is complete and falsifiable:** each rule names its
+  handbook page or user doc and reads as testable behaviour, not aspiration — a reviewer
+  could write the assertion.
 - [ ] **Cross-format parity considered:** the parity hot spots in §No surprises are
   addressed where the change spans backends.
 - [ ] **Error / edge / hostile paths specified**, not just the happy path (§Testing,
@@ -58,8 +58,8 @@ Run every proposal — and every contract-moving code change — past these:
   not just the *what*.
 - [ ] **A revision that shortened or moved text kept its guards** (`code-pr.md` §Text
   that shrinks or moves keeps its guards).
-- [ ] **Docs move together:** if the contract moves, the tasks include the handbook
-  page, the user docs and the tests (§Coding and contract checks).
+- [ ] **Docs move together:** if the contract moves, the plan's steps include the
+  handbook page, the user docs and the tests (§Coding and contract checks).
 - [ ] **Pause-and-ask** on conflicts with the handbook / docs / VISION — surface, don't
   silently reconcile (§Coding and contract checks).
 - [ ] **Names of public types are settled here, not after implementation.** If a proposal

@@ -1,8 +1,7 @@
-name: Docs & specs
+name: Docs checks
 
-# The checks that must also run on documentation-only pull requests, which ci.yml's
-# path filter skips: the docs site build, and the tracker-URL and line-width checks. Moved out of ci.yml
-# for that reason; same triggers and job names as before.
+# The checks that must also run on documentation-only pull requests, which ci.yml's path
+# filter skips: the docs site build, tracker URLs and line width.
 on:
   push:
     branches: [main]
