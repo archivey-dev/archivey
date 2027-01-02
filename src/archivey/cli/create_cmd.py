@@ -543,9 +543,9 @@ def run_convert(
             return made
 
         if repairs and _is_special(output):
-            # Opened here, because the library would write to it at once. And before the
-            # plan, which can find nothing to write: whoever reads a named pipe waits
-            # until it was opened and closed.
+            # Opened here, because the library would write to it at once.
+            # And before the plan, which can find nothing to write: whoever reads a named
+            # pipe waits until it was opened and closed.
             dest = opened.enter_context(open(output, "wb"))
         if repairs and (output == "-" or _is_special(output)):
             # Before the output is begun, as above. At a path, a file that is in the way

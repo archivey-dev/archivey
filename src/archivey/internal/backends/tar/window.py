@@ -1,8 +1,8 @@
 """The stream a TAR walk reads through when it has to look ahead or go back.
 
 :class:`Window` keeps bytes around where the walk reads, over a codec stream or a
-forward-only one; :class:`FileWindow` does the same over a plain file and reads only
-what it is asked for. :class:`ReplayStream` serves bytes a walk had read past.
+forward-only one; :class:`FileWindow` does the same over a plain file and reads only what
+it is asked for. :class:`ReplayStream` serves bytes a walk had read past.
 """
 
 from __future__ import annotations

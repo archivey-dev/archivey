@@ -43,12 +43,12 @@ def parse_number(field: bytes) -> int:
 
     Octal is read the way GNU tar 1.35 reads it (``from_header``): one leading NUL is
     skipped (an old writer of unknown vintage put one there when the previous field
-    overflowed), then leading blanks, then octal digits up to the first byte that is not
-    one. That byte must be a NUL or a blank, or the end of the field; whatever follows
-    it is ignored, as GNU tar ignores it (``tarfile`` too, after a NUL). A field with no
-    digits is 0, as ``tarfile`` reads it (GNU tar reports a field of only blanks and
-    reads it as -1). Base-256 is flagged by the first byte: ``0x80`` positive, ``0xFF``
-    negative (two's complement over the field).
+    overflowed), then leading blanks, then octal digits up to the first byte that is
+    not one. That byte must be a NUL or a blank, or the end of the field; whatever
+    follows it is ignored, as GNU tar ignores it (``tarfile`` too, after a NUL). A
+    field with no digits is 0, as ``tarfile`` reads it (GNU tar reports a field of
+    only blanks and reads it as -1). Base-256 is flagged by the first byte: ``0x80`` positive,
+    ``0xFF`` negative (two's complement over the field).
 
     Every field, the checksum included, is read this way: GNU tar reads the checksum
     with the same function, and the checksum itself is what guards the header.
