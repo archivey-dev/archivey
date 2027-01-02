@@ -61,12 +61,12 @@ line. How to write the entry: see
 - Listing an uncompressed TAR file takes about a fifth of the time: 9 ms instead of 48
   for 1,000 files packed by GNU `tar`. It does not change for a TAR that stores each
   file's exact times (`tar --format=pax`, Python's `tarfile.add()`).
+- Extracting a whole 7z that holds symlinks decodes it once instead of twice, when the
+  call has no `filter=`.
 - Listing a ZIP after reading `reader.info` takes about a quarter less time: the ZIP's
   index is read once instead of twice.
 - Extracting many small files takes about a quarter less time: 1,000 files of 1 KB from
   a ZIP went from 0.22 s to 0.16 s on one machine.
-- Extracting a whole 7z that holds symlinks decodes it once instead of twice, when the
-  call has no `filter=`.
 
 ### Plugins
 
