@@ -240,6 +240,9 @@ _FILE_TYPES = frozenset((b"0", b"\x00", b"7", b"S"))
 # further past what the listing needs, so listing costs and source reads would differ
 # by Python version.
 _WALK_BUFFER = 8 * 1024
+# What became of the members after a header that ended the walk, when nothing searched
+# past it (``_emit_eof_marker``'s ``past_damage``).
+_NOT_LISTED = "so the members after it are not listed."
 # How many of the other fields one MEMBER_HEADER_AMBIGUOUS report names; it counts
 # the rest. A PAX header can hold a shape for thousands of keys.
 _AMBIGUOUS_FIELDS_NAMED = 3
@@ -1045,7 +1048,7 @@ class TarReader(BaseArchiveReader):
         the total never exceeds it (only a link target read on request is weighed
         without enforcing, and a TAR link's target is in its header). During the
         second salvage pass what the first pass keeps past the header being parsed
-        is dropped to make room for it before its bytes are read (``_make_room``),
+        is dropped to make room for it before its bytes are read (``TarSalvage._make_room``),
         so the total stays within the cap there too.
         """
         cap = self._config.listing_limits.max_metadata_bytes
@@ -1370,7 +1373,7 @@ class TarReader(BaseArchiveReader):
         *,
         last_member: ArchiveMember | None,
         member_count: int,
-        past_damage: str = "so the members after it are not listed.",
+        past_damage: str = _NOT_LISTED,
     ) -> None:
         """Check the end-of-archive marker from where the walk stopped.
 
@@ -1743,7 +1746,7 @@ class TarReader(BaseArchiveReader):
         *,
         observed_bytes: int,
         rejected: TarEnd | None = None,
-        past_damage: str = "",
+        past_damage: str = _NOT_LISTED,
     ) -> None:
         """Report a missing or damaged two-zero-block end-of-archive marker.
 
