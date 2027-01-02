@@ -882,8 +882,8 @@ def test_container_optional_codecs_match_method_tables() -> None:
     # one of archivey's own packages declares nothing once that is installed.
     from archivey.internal.backends.sevenzip.methods import _METHODS
     from archivey.internal.backends.zip.methods import _ZIP_METHOD_CODECS
-    from archivey.internal.format_adapter import _PLUGIN_CODECS
     from archivey.internal.format_table import CORE_CODECS, container_optional_codecs
+    from archivey.internal.plugin_codecs import PLUGIN_CODECS
     from archivey.internal.streams.codecs.registry import (
         codec_for_stream_format,
         codec_requirement,
@@ -914,7 +914,7 @@ def test_container_optional_codecs_match_method_tables() -> None:
 
         used[ContainerFormat("squashfs")] = {
             # An LZ4 method in a block call is one raw block.
-            Codec.LZ4_BLOCK if d == CompressionAlgorithm("lz4") else _PLUGIN_CODECS[d]
+            Codec.LZ4_BLOCK if d == CompressionAlgorithm("lz4") else PLUGIN_CODECS[d]
             for d in squashfs._DECODED_AS.values()
             if isinstance(d, CompressionAlgorithm)
         }

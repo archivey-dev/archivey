@@ -37,7 +37,7 @@ from archivey.exceptions import (
     StreamNotSeekableError,
     UnsupportedFeatureError,
 )
-from archivey.internal import format_adapter
+from archivey.internal import plugin_nests
 from archivey.internal.block_inflate import inflate_block
 from archivey.types import CompressionAlgorithm, Verification
 from tests import xar_util
@@ -598,13 +598,13 @@ def test_an_in_order_pass_reads_each_payload_once(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
     opened: list[object] = []
-    original = format_adapter._PluginAdapter._nested_spans
+    original = plugin_nests.PluginNests._spans
 
     def counting(self: object, *args: object, **kwargs: object) -> object:
         opened.append(args[2])
         return original(self, *args, **kwargs)  # type: ignore[arg-type]
 
-    monkeypatch.setattr(format_adapter._PluginAdapter, "_nested_spans", counting)
+    monkeypatch.setattr(plugin_nests.PluginNests, "_spans", counting)
     blob = _product(_component(), _component())
     with open_archive(io.BytesIO(blob)) as archive:
         archive.members()

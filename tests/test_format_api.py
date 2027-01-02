@@ -1634,10 +1634,10 @@ def test_decompress_passes_sizes_to_the_codec(
 ) -> None:
     """Each call gets the member's sizes, which the accelerators choose by, as ZIP
     gives them per member."""
-    from archivey.internal import format_adapter
+    from archivey.internal import plugin_codecs
 
     seen: list[tuple[int | None, int | None]] = []
-    real = format_adapter.open_codec_stream
+    real = plugin_codecs.open_codec_stream
 
     def spy(*args: object, config: object, **kwargs: object) -> object:
         seen.append(
@@ -1648,7 +1648,7 @@ def test_decompress_passes_sizes_to_the_codec(
         )
         return real(*args, config=config, **kwargs)  # type: ignore[arg-type]
 
-    monkeypatch.setattr(format_adapter, "open_codec_stream", spy)
+    monkeypatch.setattr(plugin_codecs, "open_codec_stream", spy)
     stored = _raw_deflate(_PLAIN)
     register_format(_compressed_plugin(CompressionAlgorithm.DEFLATE))
     with open_archive(_compressed_archive(tmp_path, stored)) as reader:
@@ -1781,7 +1781,7 @@ _ONE_STREAM_PARAMS = [
 
 
 def test_the_one_stream_list_is_the_tested_list() -> None:
-    from archivey.internal.format_adapter import _ONE_STREAM_FORMATS
+    from archivey.internal.plugin_codecs import _ONE_STREAM_FORMATS
 
     tested = {
         p if isinstance(p, StreamFormat) else p.values[0] for p in _ONE_STREAM_PARAMS
@@ -1936,13 +1936,13 @@ def test_a_raw_stream_reads_whole_lengths(
 
 def test_only_streams_that_may_read_short_are_wrapped() -> None:
     """A buffered stream and archivey's own streams already return whole reads."""
-    from archivey.internal import format_adapter
+    from archivey.internal import plugin_streams
     from archivey.internal.streams.streamtools import SharedSource
 
-    assert format_adapter._reads_full(io.BytesIO())
+    assert plugin_streams.reads_full(io.BytesIO())
     with SharedSource(io.BytesIO(b"abc")).view(0, 3) as view:
-        assert format_adapter._reads_full(view)
-    assert not format_adapter._reads_full(_Trickle(b""))
+        assert plugin_streams.reads_full(view)
+    assert not plugin_streams.reads_full(_Trickle(b""))
 
 
 def test_block_stream_decodes_only_the_blocks_it_reads() -> None:

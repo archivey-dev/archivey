@@ -29,7 +29,7 @@ from archivey.formats import (
     read_at_stream,
     resolve_seek,
 )
-from archivey.internal import format_adapter
+from archivey.internal import plugin_streams
 from archivey.internal.streams import helper_streams
 from archivey.internal.streams.helper_streams import DecoderStream
 from archivey.internal.streams.streamtools import binaryio
@@ -453,10 +453,10 @@ def test_the_bytes_of_a_failed_check_come_through_archiveys_wrappers(wrap: Any) 
     """A plugin's ``decoder_stream()`` gives them at ``recover_partial_data=ALL``
     however it is wrapped."""
     for returned in (False, True):
-        checks = format_adapter._FailedChecks()
+        checks = plugin_streams.FailedChecks()
         fails = _Stored(StreamChecksumError("sum"))
         inner = decoder_stream(_FourAtATime(b"aaaabbbb"), fails)
-        stream = format_adapter._full_count(wrap(inner), checks)
+        stream = plugin_streams.full_count(wrap(inner), checks)
         if returned:
             checks.return_failed()
             assert stream.read(8) == b"aaaa"
@@ -941,7 +941,7 @@ def test_resolve_seek_follows_bytesio() -> None:
 
 
 def test_only_the_helpers_that_read_full_skip_the_full_count_wrapper() -> None:
-    """``format_adapter`` puts no ``FullCountStream`` over a stream of archivey's own.
+    """``plugin_streams`` puts no ``FullCountStream`` over a stream of archivey's own.
     So each helper's result either returns ``n`` bytes unless it ends (the tests
     above), or is not taken at its word."""
     full = [
@@ -956,5 +956,5 @@ def test_only_the_helpers_that_read_full_skip_the_full_count_wrapper() -> None:
         _Pieces(b""),
         _Counting(io.BytesIO()),
     ]
-    assert all(format_adapter._reads_full(stream) for stream in full)
-    assert not any(format_adapter._reads_full(stream) for stream in short)
+    assert all(plugin_streams.reads_full(stream) for stream in full)
+    assert not any(plugin_streams.reads_full(stream) for stream in short)

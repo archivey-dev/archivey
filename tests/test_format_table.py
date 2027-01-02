@@ -165,7 +165,7 @@ def _method_codec_pairs() -> set[tuple[CompressionAlgorithm, Codec]]:
         _ZIP_COMPRESSION_ALGOS,
         _ZIP_METHOD_CODECS,
     )
-    from archivey.internal.format_adapter import _PLUGIN_CODECS
+    from archivey.internal.plugin_codecs import PLUGIN_CODECS
 
     pairs = {
         (_ZIP_COMPRESSION_ALGOS[i], codec)
@@ -173,7 +173,7 @@ def _method_codec_pairs() -> set[tuple[CompressionAlgorithm, Codec]]:
         if i in _ZIP_COMPRESSION_ALGOS
     }
     pairs |= {(m.algorithm, m.codec) for m in _METHODS if m.codec is not None}
-    pairs |= set(_PLUGIN_CODECS.items())
+    pairs |= set(PLUGIN_CODECS.items())
     pairs.add((CompressionAlgorithm("lz4"), Codec.LZ4_BLOCK))
     return pairs
 

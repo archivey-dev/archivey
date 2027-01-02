@@ -1852,7 +1852,7 @@ class _XzState:
         liblzma reads the dictionary itself and refuses one over its ``memlimit``
         (:func:`new_capped_decompressor`), but archivey never sees the number. The
         decoders of a nest of archives share ``max_decoder_memory``
-        (``_PluginAdapter._nested_config``), and an archive inside this stream's
+        (``PluginNests._config``), and an archive inside this stream's
         output gets the cap less what this decoder declared. Only the first block of
         each stream is read: xz writes one dictionary for every block of a stream.
         """

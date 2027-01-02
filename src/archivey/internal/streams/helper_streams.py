@@ -7,7 +7,7 @@ xz index walk), so a plugin and core share one implementation of each.
 :class:`ReadAtStream` and :class:`DecoderStream` keep the full-count rule of archivey's
 streams: ``read(n)`` returns ``n`` bytes unless the stream ends.
 :class:`PrefixedStream` does not, on purpose, and the plugin adapter knows
-(``format_adapter._type_reads_full``).
+(``plugin_streams._type_reads_full``).
 """
 
 from __future__ import annotations

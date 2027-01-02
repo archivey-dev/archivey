@@ -8,7 +8,8 @@ class must I know to read a backend".
 
 The check reads syntax, not live classes: it sees ``self.<name>`` and
 ``super().<name>`` inside a reader class, and the methods and class attributes the class
-defines. A reader that reaches a base name some other way (``getattr``, another
+defines, and the same through the field of a class that does part of a reader's work
+(``_PARTS``). A reader that reaches a base name some other way (``getattr``, another
 variable bound to the reader) is not seen.
 """
 
@@ -26,6 +27,8 @@ from archivey.internal import backend_contract
 _REPO = Path(__file__).resolve().parent.parent
 _BASE_FILE = _REPO / "src" / "archivey" / "internal" / "base_reader.py"
 _BASE = "BaseArchiveReader"
+# A class that does part of a reader's work, and the field it holds the reader in.
+_PARTS = {"PluginNests": "_outer"}
 _HOW = (
     "Either use a listed name, or add this one to "
     "archivey/internal/backend_contract.py with a line saying what it is for."
@@ -87,6 +90,17 @@ def _on_self(node: ast.AST) -> bool:
     )
 
 
+def _on_reader_of(part: str, node: ast.AST) -> bool:
+    """Whether ``node`` is ``self.<field>.<name>``, ``field`` being where ``part``
+    holds its reader."""
+    return (
+        isinstance(node, ast.Attribute)
+        and _on_self(node.value)
+        and isinstance(node.value, ast.Attribute)
+        and node.value.attr == _PARTS[part]
+    )
+
+
 def _on_super(node: ast.AST) -> bool:
     """Whether ``node`` is ``super().<name>``."""
     return (
@@ -104,6 +118,16 @@ def _base_name_of(base: ast.expr) -> str:
     if isinstance(base, ast.Attribute):
         return base.attr
     return base.id if isinstance(base, ast.Name) else ""
+
+
+def _part_classes() -> list[ast.ClassDef]:
+    """The classes of :data:`_PARTS`."""
+    return [
+        node
+        for path in _source_files()
+        for node in ast.parse(path.read_text(encoding="utf-8")).body
+        if isinstance(node, ast.ClassDef) and node.name in _PARTS
+    ]
 
 
 def _reader_classes() -> list[ast.ClassDef]:
@@ -141,6 +165,11 @@ class _Uses:
         self.readers = _reader_classes()
         for cls in self.readers:
             self._scan(cls)
+        self.parts = _part_classes()
+        for cls in self.parts:
+            for node in ast.walk(cls):
+                if _on_reader_of(cls.name, node):
+                    self._note_use(node, cls.name)
 
     def _scan(self, cls: ast.ClassDef) -> None:
         for node in cls.body:
@@ -153,15 +182,17 @@ class _Uses:
             elif name in self.base_attributes:
                 self.flagged[name].add(cls.name)
         for node in ast.walk(cls):
-            if not (_on_self(node) or _on_super(node)):
-                continue
-            assert isinstance(node, ast.Attribute)
-            if node.attr in self.base_methods:
-                self.called[node.attr].add(cls.name)
-            elif node.attr in self.base_attributes:
-                self.read[node.attr].add(cls.name)
-                if isinstance(node.ctx, ast.Store):
-                    self.assigned[node.attr].add(cls.name)
+            if _on_self(node) or _on_super(node):
+                self._note_use(node, cls.name)
+
+    def _note_use(self, node: ast.AST, user: str) -> None:
+        assert isinstance(node, ast.Attribute)
+        if node.attr in self.base_methods:
+            self.called[node.attr].add(user)
+        elif node.attr in self.base_attributes:
+            self.read[node.attr].add(user)
+            if isinstance(node.ctx, ast.Store):
+                self.assigned[node.attr].add(user)
 
 
 @pytest.fixture(scope="module")
@@ -178,6 +209,8 @@ def test_the_readers_are_found(uses: _Uses) -> None:
     names = {cls.name for cls in uses.readers}
     assert {"ZipReader", "TarReader", "RarReader", "SevenZipReader"} <= names
     assert {"IndexedReaderAdapter", "SequentialReaderAdapter"} <= names
+    assert {cls.name for cls in uses.parts} == set(_PARTS)
+    assert "PluginNests" in uses.read["_nest_level"]
 
 
 def test_the_scan_sees_each_kind_of_use() -> None:

@@ -2022,7 +2022,7 @@ class ReaderContext:
         before anything reads it: what was read already is not returned. A span whose
         data :meth:`open_nested` did not make raises ``PluginError``.
         """
-        from archivey.internal.format_adapter import read_nested
+        from archivey.internal.plugin_nests import read_nested
 
         return read_nested(span)
 

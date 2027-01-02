@@ -1621,15 +1621,15 @@ def test_a_provider_call_puts_the_step_state_back(toyw: None, tmp_path: Path) ->
         assert lock is not None
         with lock:
             reader._walk_step = "this step"
-            reader._reopening = ("this", "step")
+            reader._nests.reopening = ("this", "step")
             with reader._unguarded():
                 # Another thread's step, ending: its ``finally`` clears them.
                 reader._walk_step = None
-                reader._reopening = None
+                reader._nests.reopening = None
             assert reader._walk_step == "this step"
-            assert reader._reopening == ("this", "step")
+            assert reader._nests.reopening == ("this", "step")
             reader._walk_step = None
-            reader._reopening = None
+            reader._nests.reopening = None
 
 
 # --- the rest of the spec rows -----------------------------------------------------------

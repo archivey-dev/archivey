@@ -16,7 +16,7 @@ OpenRequest` says which:
   - its ratio guards divide by the outermost archive's compressed bytes
     (``BaseArchiveReader._trusted_source_size`` and ``_live_consumed``);
   - its ``max_decoder_memory`` is what the outer levels left
-    (``_PluginAdapter._nested_config``).
+    (``PluginNests._config``).
 
 - **Caller nesting** (``open_archive(..., parent=reader)``): ``parent``.
   The reader keeps every limit it would have on its own.

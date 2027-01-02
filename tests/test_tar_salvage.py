@@ -1791,7 +1791,7 @@ def test_a_big_read_in_a_cut_archive_gives_every_byte_before_the_cut(wrap: str) 
 def test_an_archive_cut_between_two_members_of_its_tar_is_truncated(wrap: str) -> None:
     """Every cut raises, also one the tar's reader alone sees no error at: between two
     members, or after the end-of-archive marker. The ``deb`` cases fail when
-    ``_nested_spans`` does not call ``_TakenView.check_whole``. The makeself ones raise
+    ``PluginNests._spans`` does not call ``_TakenView.check_whole``. The makeself ones raise
     without it too: its walk reads on after the last payload."""
     tar = _build(6, seed=3, max_size=3000)
     source, _ = _cut_nested(wrap, tar.data, 1)

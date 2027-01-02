@@ -1,7 +1,7 @@
 """Member streams return full counts (ADR 0014).
 
 archivey takes a short read from one of its own streams as the member's end
-(``format_adapter._reads_full`` trusts every class in an ``archivey.`` module). So a
+(``plugin_streams.reads_full`` trusts every class in an ``archivey.`` module). So a
 member stream that stops a read at an internal block boundary hands the caller a cut
 file with no error: ``read(member.size)`` returns the first block. CAB's member stream
 did this at each data block, and ISO's zisofs stream at each zisofs block.
