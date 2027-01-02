@@ -380,12 +380,10 @@ class UnarOutputStream(ProcessOutputStream):
     ) -> None:
         self._has_verifiable_digest = has_verifiable_digest
         self._empty_means_wrong_password = empty_means_wrong_password
-        self._saw_eof = False
         super().__init__(stdout, proc)
 
     @override
     def _at_eof(self) -> None:
-        self._saw_eof = True
         if self._empty_means_wrong_password and self._bytes_read == 0:
             # This is the verdict; the exit status that follows (2 when no password was
             # given, 0 for a wrong one) must not replace it.
@@ -398,9 +396,7 @@ class UnarOutputStream(ProcessOutputStream):
 
     @override
     def _raise_for_returncode(self, rc: int) -> None:
-        # A status before end of file is archivey's doing: it closed the pipe on a
-        # program that was still writing.
-        if rc == 0 or not self._saw_eof:
+        if rc == 0:
             return
         if rc < 0:
             # Checked before the digest: a program ended by a signal leaves the

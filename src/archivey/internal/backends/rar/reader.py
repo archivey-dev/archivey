@@ -1070,12 +1070,11 @@ def _plain_unrar_masks(
 class _UnrarOwnedStream(ProcessOutputStream):
     """Stdout wrapper that terminates the owning ``unrar`` process on close.
 
-    On close it maps ``unrar``'s exit code (RARLAB) to a typed error so a corrupt,
-    truncated, or wrong-password member surfaces honestly instead of a silent short
-    read. When *we* terminate the process (early close / teardown) the return code
-    is negative and no error is raised. A signal that ends ``unrar`` after it closed
-    its output came from elsewhere (or was a crash), and maps to
-    ``ResourceLimitError`` / ``ReadError`` (:func:`signal_exit_error`), never to a
+    At end of file it maps ``unrar``'s exit code (RARLAB) to a typed error so a
+    corrupt, truncated, or wrong-password member surfaces honestly instead of a silent
+    short read. A close before that raises nothing about the data. A signal that ends
+    ``unrar`` after it closed its output came from elsewhere (or was a crash), and maps
+    to ``ResourceLimitError`` / ``ReadError`` (:func:`signal_exit_error`), never to a
     truncation the digest check would otherwise report. ``named_member``
     distinguishes a per-member open (``-n`` mask) — where "no files matched" (code 10)
     means the member could not be read — from the solid ALL-pipe, where an empty match
@@ -1100,10 +1099,8 @@ class _UnrarOwnedStream(ProcessOutputStream):
     A run that does not hold that member ignores the code too, which loses nothing: each
     member of a pass is still checked against its own length and digest.
 
-    Exit mapping runs on the **empty/completing read** when the process has already
-    exited (ADR 0014 eager-finalize parity), so ``archive.read()`` / a completing
-    ``read()`` see ``EncryptionError`` on the read path rather than only from
-    ``close()``. ``close()`` still maps if the empty-read path never ran (early stop).
+    The mapping runs on the read at end of file, or on close when ``unrar`` exited only
+    after that read (:class:`ProcessOutputStream`).
     """
 
     def __init__(
@@ -1120,13 +1117,7 @@ class _UnrarOwnedStream(ProcessOutputStream):
         self._holds_undecryptable = holds_undecryptable
         self._has_verifiable_hash = has_verifiable_hash
         self._password_in_doubt = password_in_doubt
-        self._saw_eof = False
         super().__init__(stdout, proc)
-
-    @override
-    def _at_eof(self) -> None:
-        self._saw_eof = True
-        super()._at_eof()
 
     @override
     def tell(self, /) -> int:
@@ -1143,15 +1134,12 @@ class _UnrarOwnedStream(ProcessOutputStream):
         # error, 8 out of memory, 10 no files matched, 255 user break. Codes 0 (success)
         # and 1 (warning) pass.
         if rc < 0:
-            # A signal. Before end of file it is archivey's doing: close stopped a
-            # program that was still writing, or the pipe it closed ended it. After
-            # end of file something else ended unrar (the out-of-memory killer, an
-            # operator) or it crashed; either way the pipe was cut short, and the
-            # digest check below would call that a truncated archive.
-            if self._saw_eof:
-                raise signal_exit_error("unrar", rc)
-            return
-        if rc == 255 and self._saw_eof:
+            # A signal, and not archivey's (close maps no program that it stopped):
+            # something else ended unrar (the out-of-memory killer, an operator) or it
+            # crashed. Either way the pipe was cut short, and the digest check below
+            # would call that a truncated archive.
+            raise signal_exit_error("unrar", rc)
+        if rc == 255:
             # ``USER_BREAK``: unrar catches SIGINT and SIGTERM and exits 255, so a
             # stop from outside arrives as this code rather than as a signal.
             raise ReadError(
@@ -1159,8 +1147,7 @@ class _UnrarOwnedStream(ProcessOutputStream):
                 "data; the archive may be valid, so try reading it again."
             )
         if rc == 8:
-            # ``RARX_MEMORY``: it could not allocate, most often the dictionary. Never
-            # archivey's doing, so it counts before end of file too.
+            # ``RARX_MEMORY``: it could not allocate, most often the dictionary.
             raise ResourceUnavailableError(
                 "unrar ran out of memory (exit 8) while reading data; the archive may be "
                 "valid, so read it again with more memory available."

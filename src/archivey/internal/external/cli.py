@@ -484,9 +484,11 @@ class ProcessOutputStream(DelegatingStream):
     """A program's stdout that owns the program: close stops and reaps it.
 
     ``_raise_for_returncode`` maps the exit status once: on the read at end of file
-    (``_at_eof``) if the program has exited by then, else on close. A program that close
-    has to stop is not mapped: its status reports archivey's signal. ``read(0)`` is not
-    end of file. The stream owns the program from the ``try`` in ``__init__`` on: a
+    (``_at_eof``) if the program has exited by then, else on close. ``read(0)`` is not
+    end of file. Close maps nothing for a caller who did not read to the end: that
+    caller gets no verdict on the data, and whether the program has exited by then is
+    chance. Nor does it map a program it has to stop, whose status reports archivey's
+    signal. The stream owns the program from the ``try`` in ``__init__`` on: a
     raise from there stops the program first. A subclass's own assignments before
     ``super().__init__`` run before that, so they must not raise.
     """
@@ -504,6 +506,7 @@ class ProcessOutputStream(DelegatingStream):
         # can raise. A subclass assigns its own fields before it calls this.
         self._proc = proc
         self._bytes_read = 0
+        self._saw_eof = False
         self._exit_checked = False
         # The error the exit status mapped to, raised again (a fresh copy) by every
         # later read at end of file: a retry after it must not see a clean end.
@@ -519,6 +522,7 @@ class ProcessOutputStream(DelegatingStream):
         data = super().read(n)
         self._bytes_read += len(data)
         if not data and n != 0:
+            self._saw_eof = True
             self._at_eof()
         return data
 
@@ -562,10 +566,12 @@ class ProcessOutputStream(DelegatingStream):
             # BaseException: close must reap the program even on KeyboardInterrupt.
             except BaseException as exc:  # noqa: BLE001
                 close_error = exc
-            if terminate_process(self._proc):
+            if terminate_process(self._proc) or not self._saw_eof:
                 # archivey sent the signal: the status reports that, not the program.
                 # This includes a program that closed its stdout but was slower to exit
-                # than ``_EOF_EXIT_WAIT``, whose output was read in full.
+                # than ``_EOF_EXIT_WAIT``, whose output was read in full. Before end of
+                # file the program may have ended by itself, but nobody asked for the
+                # data that its status is about.
                 self._exit_checked = True
         finally:
             try:
@@ -582,7 +588,8 @@ class ProcessOutputStream(DelegatingStream):
                 # Marks this stream closed, also when stopping the program raised;
                 # _SUBCLASS_CLOSES_INNER keeps it from closing inner.
                 super().close()
-        # Map the status now if no read at end of file mapped it.
+        # Map the status now if the read at end of file could not: the program exited
+        # after it.
         try:
             self._check_exit(wait_timeout=None)
         # BaseException: chain onto inner.close()'s error, do not replace it.

@@ -65,8 +65,9 @@ asked for a verdict at all.
   the short read that reaches the damage would be withheld, dropping the prefix of a
   cut member. Each member stream over those views keeps the rule. Reopen this if a
   stream a caller reads is ever built with the flag off.
-- `close()` never raises a content error (target contract; best-effort on a few
-  backends today).
+- `close()` never raises a content error. One exception: a caller read to the end, and
+  `unrar` or `unar` exited only after that read gave up waiting for it (1 second). Then
+  the close reports the exit status, which is the only verdict that caller gets.
 
 A caller who needs a verdict reads the member to its end, which checks it after any
 seeks, and reads `stream.verified` to see which checks ran (`verification-level`).

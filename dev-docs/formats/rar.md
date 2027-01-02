@@ -1681,18 +1681,18 @@ two signals:
 | exit 2 or 3, some bytes out, no hash, password that nothing confirmed | `EncryptionError` | It names both causes, as a digest mismatch does |
 | exit 2 or 3 | `CorruptionError` | **Only when archivey has no hash of its own.** A member with a CRC32 or BLAKE2sp is verified here, and that check is authoritative — `unrar`'s code is suppressed to avoid legacy-format false positives |
 | exit 10, named open | `CorruptionError` | "no files matched" — **also suppressed** when archivey has a hash, and the read then fails from the fused length check as `TruncatedError` instead, which is the observable difference |
-| exit 8 | `ResourceUnavailableError` | `unrar` could not allocate, most often the dictionary: no verdict on the data, so it holds with or without a hash, and on a close before end of file |
+| exit 8 | `ResourceUnavailableError` | `unrar` could not allocate, most often the dictionary: no verdict on the data, so it holds with or without a hash |
 | exit 0 or 1 | pass | |
 | 255 after end of file | `ReadError` | `unrar` caught SIGINT or SIGTERM: something outside archivey stopped it |
-| negative (a signal) before end of file | pass | archivey terminated the process on an early close |
+| any, on a close before end of file | pass | The caller stopped early and gets no verdict, and whether `unrar` has exited by then is chance |
 | negative (a signal) after end of file | `ResourceUnavailableError` for SIGKILL, else `ReadError` | Something outside ended `unrar`, or it crashed (`signal_exit_error`) |
 
-Mapping runs on the completing (empty) read as well as on close, so a fault surfaces from
-`read()` rather than only from `close()`. Independently of the exit code, every RAR member
-read is bounded by its declared size and checked against its digest in one fused stage:
-over-long is `CorruptionError` at the boundary, short is `TruncatedError`. That is what
-covers the members `unrar`'s exit code cannot speak for — a hash-less member, a partial read,
-or an empty stream that reaches EOF cleanly.
+Mapping runs on the completing (empty) read, so a fault surfaces from `read()`. `close()`
+maps only when that read ran and `unrar` exited after it. Independently of the exit code,
+every RAR member read is bounded by its declared size and checked against its digest in
+one fused stage: over-long is `CorruptionError` at the boundary, short is
+`TruncatedError`. That is what covers the members `unrar`'s exit code cannot speak for — a
+hash-less member, a partial read, or an empty stream that reaches EOF cleanly.
 
 **Without the binary**, a compressed read, or an encrypted one archivey does not decrypt
 (above), raises `PackageNotInstalledError` naming RARLAB `unrar` or `rar` and naming
