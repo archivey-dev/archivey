@@ -672,6 +672,25 @@ def test_a_block_whose_output_does_not_fit_gets_no_job() -> None:
     assert jobs._held == 0
 
 
+def test_a_block_that_no_thread_began_counts_no_output_once_it_is_taken() -> None:
+    """The decoder decodes it then, and what it holds for that is its own."""
+    jobs = BlockJobs[bytes](1, 1000)
+    begun, go_on = threading.Event(), threading.Event()
+
+    def decode(reserve: Any) -> None:
+        begun.set()
+        assert go_on.wait(10)
+
+    jobs.add(0, 0, 0, decode, size=100)
+    assert begun.wait(10)
+    jobs.add(1, 1, 1, lambda reserve: bytes(300), size=300)
+    assert jobs._held == 400
+    assert jobs.take(1) is None
+    assert jobs._held == 100  # the one that the thread is in
+    go_on.set()
+    _wait_until(lambda: not jobs._held)
+
+
 def _ahead(kind: str, jobs: BlockJobs[Any]) -> InputAhead:
     """The input of ``_blob(kind)`` read ahead from the first block on."""
     if kind == "lzip":
