@@ -55,12 +55,13 @@ from archivey.internal.backends.rar.headers import (
     RAR_ID,
     RarArchive,
     RarMemberInfo,
+    RarParseOptions,
 )
 from archivey.internal.backends.rar.parser import parse_rar_archive, parse_rar_volumes
 from archivey.internal.backends.rar.rar3 import _decode_rar3_unicode_name
 from archivey.internal.backends.rar.rar5 import load_vint
 from archivey.internal.diagnostic_contexts import MemberHeaderRecordContext
-from archivey.internal.external.cli import terminate_process
+from archivey.internal.external.cli import Banner, terminate_process
 from archivey.internal.password_confirm import (
     PASSWORD_CONFIRM_PREFIX_BYTES,
     PasswordConfirmVerdict,
@@ -3713,7 +3714,7 @@ def test_rar_reader_masks_hostile_unix_mode() -> None:
 
 
 def _clear_unrar_cache(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(rar_unrar, "_cached_unrar", {})
+    monkeypatch.setattr(rar_unrar._unrar_finder, "_cache", {})
 
 
 def _stub_which_rarlab(
@@ -3744,13 +3745,13 @@ def _stub_which_unrar(monkeypatch: pytest.MonkeyPatch, path: Path) -> None:
     _stub_which_rarlab(monkeypatch, {"unrar": path})
 
 
-def _accepted_unrar_banner(_path: str = "") -> rar_unrar._UnrarBanner:
+def _accepted_unrar_banner(_path: str = "") -> Banner:
     """Stand-in for a RARLAB probe that meets the 6.0 floor."""
-    return rar_unrar._UnrarBanner(is_rarlab=True, version=(7, 0))
+    return Banner(identified=True, version=(7, 0))
 
 
-def _lookalike_unrar_banner(_path: str = "") -> rar_unrar._UnrarBanner:
-    return rar_unrar._UnrarBanner(is_rarlab=False, version=None)
+def _lookalike_unrar_banner(_path: str = "") -> Banner:
+    return Banner(identified=False, version=None)
 
 
 def _stub_unrar_banner(
@@ -3774,7 +3775,7 @@ def _stub_unrar_banner(
             argv, 0, stdout=banner.encode("utf-8"), stderr=b""
         )
 
-    monkeypatch.setattr(rar_unrar.subprocess, "run", run)
+    monkeypatch.setattr(subprocess, "run", run)
     return runs
 
 
@@ -3802,12 +3803,12 @@ def test_non_rarlab_unrar_negative_probe_is_cached(
 
     probes = 0
 
-    def count_probe(_path: str) -> rar_unrar._UnrarBanner:
+    def count_probe(_path: str) -> Banner:
         nonlocal probes
         probes += 1
         return _lookalike_unrar_banner()
 
-    monkeypatch.setattr(rar_unrar, "_is_rarlab_unrar", count_probe)
+    monkeypatch.setattr(rar_unrar._unrar_finder, "_probe", count_probe)
     for _ in range(2):
         with pytest.raises(PackageNotInstalledError, match="RARLAB"):
             rar_unrar.find_rarlab_unrar()
@@ -3882,7 +3883,7 @@ def test_unrar_marks_follow_archiveys_rule(
             argv, 0, stdout=banner.encode("utf-8"), stderr=b""
         )
 
-    monkeypatch.setattr(rar_unrar.subprocess, "run", run)
+    monkeypatch.setattr(subprocess, "run", run)
     data_mark = requires_binary("unrar")
     assert data_mark.args == (data_skips,), data_mark.kwargs["reason"]
     cli_mark = requires_unrar_cli()
@@ -3918,13 +3919,13 @@ def test_missing_unrar_is_not_searched_again_and_does_not_probe(
         which_calls += 1
         return which(command, path=path, **kwargs)
 
-    def count_probe(path: str) -> rar_unrar._UnrarBanner:
+    def count_probe(path: str) -> Banner:
         nonlocal probe_calls
         probe_calls += 1
         return _lookalike_unrar_banner()
 
     monkeypatch.setattr(shutil, "which", count_which)
-    monkeypatch.setattr(rar_unrar, "_is_rarlab_unrar", count_probe)
+    monkeypatch.setattr(rar_unrar._unrar_finder, "_probe", count_probe)
     with pytest.raises(PackageNotInstalledError, match="RARLAB"):
         rar_unrar.find_rarlab_unrar()
     assert which_calls == 4  # unrar and rar: a miss and its confirmation each
@@ -3996,14 +3997,14 @@ def test_transient_probe_oserror_is_not_cached(
 
     calls = 0
 
-    def flaky(_path: str) -> rar_unrar._UnrarBanner:
+    def flaky(_path: str) -> Banner:
         nonlocal calls
         calls += 1
         if calls == 1:
             raise OSError(errno.EMFILE, "Too many open files")
         return _accepted_unrar_banner()
 
-    monkeypatch.setattr(rar_unrar, "_is_rarlab_unrar", flaky)
+    monkeypatch.setattr(rar_unrar._unrar_finder, "_probe", flaky)
     with pytest.raises(PackageNotInstalledError, match="RARLAB"):
         rar_unrar.find_rarlab_unrar()
     assert rar_unrar.find_rarlab_unrar() == os.path.abspath(str(fake))
@@ -4050,12 +4051,12 @@ def test_replaced_cached_unrar_is_reprobed(
 
     probes = 0
 
-    def count_probe(_path: str) -> rar_unrar._UnrarBanner:
+    def count_probe(_path: str) -> Banner:
         nonlocal probes
         probes += 1
         return _accepted_unrar_banner()
 
-    monkeypatch.setattr(rar_unrar, "_is_rarlab_unrar", count_probe)
+    monkeypatch.setattr(rar_unrar._unrar_finder, "_probe", count_probe)
     assert rar_unrar.find_rarlab_unrar() == os.path.abspath(str(fake))
     fake.write_bytes(b"bbbb")
     assert rar_unrar.find_rarlab_unrar() == os.path.abspath(str(fake))
@@ -4072,7 +4073,7 @@ def test_deleted_cached_unrar_is_not_returned(
     _stub_which_unrar(monkeypatch, fake)
     # A shell script is not a Win32 executable; this test pins cache
     # invalidation, not banner sniffing.
-    monkeypatch.setattr(rar_unrar, "_is_rarlab_unrar", _accepted_unrar_banner)
+    monkeypatch.setattr(rar_unrar._unrar_finder, "_probe", _accepted_unrar_banner)
 
     assert rar_unrar.find_rarlab_unrar() == os.path.abspath(str(fake))
     fake.unlink()
@@ -4104,7 +4105,7 @@ def test_parse_unrar_banner_accepts_rarlab_floor(
     banner: str, version: tuple[int, int]
 ) -> None:
     parsed = rar_unrar._parse_unrar_banner(banner)
-    assert parsed.is_rarlab is True
+    assert parsed.identified is True
     assert parsed.version == version
 
 
@@ -4112,13 +4113,13 @@ def test_parse_unrar_banner_version_on_the_next_line_is_not_read() -> None:
     # The gap is ``[ \t]+``: a ``RAR`` token at the end of one line does not take a
     # version from the start of the next.
     parsed = rar_unrar._parse_unrar_banner("UNRAR\n7.00 (RARLAB) Alexander Roshal")
-    assert parsed.is_rarlab is True
+    assert parsed.identified is True
     assert parsed.version is None
 
 
 def test_parse_unrar_banner_old_rarlab_is_still_rarlab() -> None:
     parsed = rar_unrar._parse_unrar_banner(_RARLAB_BANNER.format(version="6.24"))
-    assert parsed.is_rarlab is True
+    assert parsed.identified is True
     assert parsed.version == (6, 24)
 
 
@@ -4126,7 +4127,7 @@ def test_parse_unrar_banner_unparseable_rarlab() -> None:
     parsed = rar_unrar._parse_unrar_banner(
         "UNRAR freeware      Copyright (c) 1993-2024 Alexander Roshal"
     )
-    assert parsed.is_rarlab is True
+    assert parsed.identified is True
     assert parsed.version is None
 
 
@@ -4135,33 +4136,33 @@ def test_parse_unrar_banner_overlong_digits_are_unparseable() -> None:
     parsed = rar_unrar._parse_unrar_banner(
         _RARLAB_BANNER.format(version="9" * 5000 + ".0")
     )
-    assert parsed.is_rarlab is True
+    assert parsed.identified is True
     assert parsed.version is None
 
 
 def test_parse_unrar_banner_lookalike_is_not_rarlab() -> None:
     parsed = rar_unrar._parse_unrar_banner("unrar-free fake")
-    assert parsed.is_rarlab is False
+    assert parsed.identified is False
     assert parsed.version is None
 
 
 def test_parse_unrar_banner_version_without_vendor_is_not_rarlab() -> None:
     """A version token is not enough: too-old applies only to genuine RARLAB."""
     parsed = rar_unrar._parse_unrar_banner("UNRAR 6.24 freeware")
-    assert parsed.is_rarlab is False
+    assert parsed.identified is False
     assert parsed.version is None
 
 
 def test_parse_unrar_banner_accepts_rarlab_writer() -> None:
     parsed = rar_unrar._parse_unrar_banner(_RARLAB_RAR_BANNER.format(version="7.00"))
-    assert parsed.is_rarlab is True
+    assert parsed.identified is True
     assert parsed.version == (7, 0)
 
 
 def test_parse_unrar_banner_rar_token_does_not_match_inside_unrar() -> None:
     """``RAR x.yy`` must not fire on the ``RAR`` suffix of ``UNRAR x.yy``."""
     parsed = rar_unrar._parse_unrar_banner(_RARLAB_BANNER.format(version="7.00"))
-    assert parsed.is_rarlab is True
+    assert parsed.identified is True
     assert parsed.version == (7, 0)
     assert (
         rar_unrar._RAR_VERSION_RE.search(_RARLAB_BANNER.format(version="7.00")) is None
@@ -4170,7 +4171,7 @@ def test_parse_unrar_banner_rar_token_does_not_match_inside_unrar() -> None:
 
 def test_parse_unrar_banner_writer_version_without_vendor_is_not_rarlab() -> None:
     parsed = rar_unrar._parse_unrar_banner("RAR 7.00 Trial version")
-    assert parsed.is_rarlab is False
+    assert parsed.identified is False
     assert parsed.version is None
 
 
@@ -4192,8 +4193,8 @@ def test_rarlab_unrar_at_or_above_floor_is_accepted(
         assert Path(rar_unrar.find_rarlab_unrar()) == Path(os.path.abspath(str(fake)))
     assert runs == [1]
     key = os.path.abspath(str(fake))
-    cached = rar_unrar._cached_unrar[key]
-    assert cached.banner.is_rarlab is True
+    cached = rar_unrar._unrar_finder._cache[key]
+    assert cached.banner.identified is True
     major, minor = (int(p) for p in version_text.split("."))
     assert cached.banner.version == (major, minor)
 
@@ -4220,8 +4221,8 @@ def test_rarlab_unrar_below_floor_is_rejected_and_cached(
 
     assert runs == [1]
     key = os.path.abspath(str(fake))
-    cached = rar_unrar._cached_unrar[key]
-    assert cached.banner.is_rarlab is True
+    cached = rar_unrar._unrar_finder._cache[key]
+    assert cached.banner.identified is True
     assert cached.banner.version == (5, 91)
 
 
@@ -4252,8 +4253,8 @@ def test_unparseable_rarlab_banner_is_rejected_and_cached(
 
     assert runs == [1]
     key = os.path.abspath(str(fake))
-    cached = rar_unrar._cached_unrar[key]
-    assert cached.banner.is_rarlab is True
+    cached = rar_unrar._unrar_finder._cache[key]
+    assert cached.banner.identified is True
     assert cached.banner.version is None
 
 
@@ -4307,7 +4308,7 @@ def test_rarlab_rar_is_accepted_when_unrar_is_missing(
             stderr=b"",
         )
 
-    monkeypatch.setattr(rar_unrar.subprocess, "run", run)
+    monkeypatch.setattr(subprocess, "run", run)
     assert Path(rar_unrar.find_rarlab_unrar()) == Path(os.path.abspath(str(fake)))
     assert probed == [os.path.abspath(str(fake))]
 
@@ -4343,7 +4344,7 @@ def test_rarlab_unrar_is_preferred_when_rar_is_also_present(
             stderr=b"",
         )
 
-    monkeypatch.setattr(rar_unrar.subprocess, "run", run)
+    monkeypatch.setattr(subprocess, "run", run)
     assert Path(rar_unrar.find_rarlab_unrar()) == Path(os.path.abspath(str(unrar)))
     assert probed == [os.path.abspath(str(unrar))]
 
@@ -4377,7 +4378,7 @@ def test_lookalike_unrar_does_not_hide_rarlab_rar(
             stderr=b"",
         )
 
-    monkeypatch.setattr(rar_unrar.subprocess, "run", run)
+    monkeypatch.setattr(subprocess, "run", run)
     assert Path(rar_unrar.find_rarlab_unrar()) == Path(os.path.abspath(str(rar)))
 
 
@@ -4454,7 +4455,7 @@ def test_rarrc_cannot_break_probe_or_spawn(
         spawn_argv.append(list(cmd))
         return _FakeProc()
 
-    monkeypatch.setattr(rar_unrar.subprocess, "run", run)
+    monkeypatch.setattr(subprocess, "run", run)
     monkeypatch.setattr(rar_unrar.subprocess, "Popen", popen)
     assert Path(rar_unrar.find_rarlab_unrar()) == Path(os.path.abspath(str(fake)))
     assert probe_argv == [[str(fake), rar_unrar._RAR_DISABLE_CONFIG]]
@@ -4502,7 +4503,7 @@ def test_lookalike_unrar_and_rarlab_rar_both_cached(
             stderr=b"",
         )
 
-    monkeypatch.setattr(rar_unrar.subprocess, "run", run)
+    monkeypatch.setattr(subprocess, "run", run)
     for _ in range(2):
         assert Path(rar_unrar.find_rarlab_unrar()) == Path(os.path.abspath(str(rar)))
     assert probed == [os.path.abspath(str(unrar)), os.path.abspath(str(rar))]
@@ -4576,7 +4577,7 @@ def test_floor_refusal_lists_both_binaries(
             stderr=b"",
         )
 
-    monkeypatch.setattr(rar_unrar.subprocess, "run", run)
+    monkeypatch.setattr(subprocess, "run", run)
     with pytest.raises(PackageNotInstalledError, match="6.0") as info:
         rar_unrar.find_rarlab_unrar()
     msg = str(info.value)
@@ -4661,29 +4662,29 @@ def test_rar_parser_max_members_at_parse() -> None:
         n = len(parse_rar_archive(fh).members)
     assert n > 2
     with path.open("rb") as fh:
-        assert len(parse_rar_archive(fh, max_members=n).members) == n
+        assert (
+            len(parse_rar_archive(fh, options=RarParseOptions(max_members=n)).members)
+            == n
+        )
     with path.open("rb") as fh, pytest.raises(ResourceLimitError, match="max_members"):
-        parse_rar_archive(fh, max_members=2)
+        parse_rar_archive(fh, options=RarParseOptions(max_members=2))
     with path.open("rb") as fh:
         # None is ListingLimits.UNLIMITED: no count bound.
-        assert len(parse_rar_archive(fh, max_members=None).members) == n
+        assert (
+            len(
+                parse_rar_archive(fh, options=RarParseOptions(max_members=None)).members
+            )
+            == n
+        )
 
 
 def test_rar_parser_omitted_max_members_matches_listing_limits_default() -> None:
     """Direct callers that omit max_members get ListingLimits()'s default, not None."""
     # Default is bound at def time; monkeypatching ListingLimits cannot exercise it.
-    from inspect import signature
-
     from archivey.internal.backends.rar.headers import _DEFAULT_MAX_MEMBERS
-    from archivey.internal.backends.rar.parser import parse_rar_volumes
 
     assert _DEFAULT_MAX_MEMBERS == ListingLimits().max_members
-    assert signature(parse_rar_archive).parameters["max_members"].default == (
-        _DEFAULT_MAX_MEMBERS
-    )
-    assert signature(parse_rar_volumes).parameters["max_members"].default == (
-        _DEFAULT_MAX_MEMBERS
-    )
+    assert RarParseOptions().max_members == _DEFAULT_MAX_MEMBERS
 
 
 @pytest.mark.parametrize(

@@ -1,60 +1,32 @@
 """The files a RAR reader hands ``unrar`` or ``unar``, and the spool budget for them.
 
 ``unrar`` and ``unar`` read only files, and find later volumes by name beside the
-first. :class:`RarSpool` owns what that takes: the volume set as this reader found
-it, the links and copies made so a program reads exactly those volumes, the copy of
-a stream source, and the one spool budget every copy of the reader is charged to
-(the synthetic archives of :mod:`.synthetic` too). Its lock guards each
-check-then-write here and the reader's synthetic-archive state, so close cannot
-unlink while a copy is still landing.
+first. :class:`RarSpool` owns what that takes: the links and copies made so a program
+reads exactly the volumes of :mod:`.volume_set`, the copy of a stream source, and the
+one spool budget every copy of the reader is charged to (the synthetic archives of
+:mod:`.synthetic` too). Its lock guards each check-then-write here and the reader's
+synthetic-archive state, so close cannot unlink while a copy is still landing.
 """
 
 from __future__ import annotations
 
-import itertools
 import os
 import shutil
 import tempfile
 import threading
-from collections.abc import Callable
 from pathlib import Path
-from typing import BinaryIO
 
 from archivey.config import ArchiveyConfig, RarDecompressor
 from archivey.internal.backends.rar.unrar import unrar_needs_staged_name
-from archivey.internal.reader_state import refuse_reentered_read
+from archivey.internal.backends.rar.volume_set import RarVolumeSet
 from archivey.internal.resource_usage import ResourceUsageRecorder
 from archivey.internal.source import ArchiveSource
 from archivey.internal.spool import SpoolBudget
-from archivey.internal.streams.streamtools import SharedSource
 from archivey.internal.volumes import (
-    ConcatenatedFile,
-    discover_volume_siblings,
     next_rar_volume_name,
     rar_volume_name,
-    rar_volume_number,
 )
 from archivey.types import ArchiveFormat
-
-
-def _gapped_volume_numbers(paths: list[Path]) -> list[int] | None:
-    """Each volume's number in its set, when the names leave a gap; else ``None``.
-
-    Discovery returns the volumes present in order (``discover_volume_siblings``).
-    A set whose names number it ``1..N`` needs no numbers; one missing volume 1 or
-    a middle volume does, so the parse checks each volume against its own number and
-    the reader knows where the gaps are. Names that do not number the set, or not
-    in increasing order, leave it as given.
-    """
-    numbers = [rar_volume_number(path.name) for path in paths]
-    if any(number is None for number in numbers):
-        return None
-    known = [number for number in numbers if number is not None]
-    if any(later <= earlier for earlier, later in itertools.pairwise(known)):
-        return None
-    if known == list(range(1, len(known) + 1)):
-        return None
-    return known
 
 
 def _unrar_finds_exactly(
@@ -110,56 +82,35 @@ def _link_file(src: Path, dest: Path) -> None:
 
 
 class RarSpool:
-    """The volume set of one RAR reader, the files its programs read, and its budget.
+    """The files one RAR reader's programs read, made from its volume set, and the
+    budget for them.
 
-    Made empty with the reader; :meth:`open_shared` fills in the volumes before the
-    parse, and the reader sets :attr:`old_numbering` from the parse. Everything else
-    is made on the first read that needs it and removed by :meth:`discard_files`.
+    Every file is made on the first read that needs it and removed by
+    :meth:`discard_files`.
     """
 
     def __init__(
         self,
         *,
         source: ArchiveSource,
+        volumes: RarVolumeSet,
         config: ArchiveyConfig,
         archive_name: str | None,
         decompressor: RarDecompressor,
         usage: ResourceUsageRecorder,
     ) -> None:
         self._source = source
+        self._volumes = volumes
         self._config = config
         self._archive_name = archive_name
         self._decompressor = decompressor
         self._usage = usage
-        # The source this reader parses, made by :meth:`open_shared`.
-        self.shared: SharedSource | None = None
-        # Where the RAR starts in the copy a program reads: detection's payload offset
-        # for a lone self-extracting file, 0 for a volume set (see
-        # :meth:`open_shared`).
-        self.origin = 0
-        # Where volume 1's parse starts, for a discovered set whose first volume has
-        # a prefix; 0 otherwise.
-        self.volume0_parse_origin = 0
-        # Whether the set names its volumes under the RAR 1.5-2.x scheme
-        # (``name.rar``, ``name.r00`` ...), from the parse.
-        self.old_numbering = False
-        self.paths: list[Path] = []
-        # Each discovered volume's 1-based number in its set, read from its name,
-        # when the set has a gap: volume 1 missing, or one in the middle. ``None``
-        # for a set numbered 1..N, which is every set but those. See
-        # :meth:`segment_start`.
-        self.numbers: list[int] | None = None
-        # A lone path whose name numbers it as a later volume (``x.part3.rar``).
-        self.lone_number: int | None = None
-        # Stream volumes, kept unmaterialized until unrar actually needs files.
-        self.stream_items: list[Path | BinaryIO] = []
         # Volume files (explicit or discovered) that unrar would not find by name from
         # the first one (:meth:`choose_unrar_paths`), linked into a temp directory on
         # the first read that needs it.
         self._stage = False
         self._temp_path: Path | None = None
         self._temp_dir: Path | None = None
-        self._owned_concat: ConcatenatedFile | None = None
         self._archive_path: Path | None = None
         # unar's private directory (:meth:`unar_path`) and the path in it that unar
         # is handed. The directory is removed on close.
@@ -173,96 +124,6 @@ class RarSpool:
         # The one spool allowance for this reader's copies, made on the first copy
         # (:meth:`budget`) and kept, so a refused copy is not retried.
         self._budget: SpoolBudget | None = None
-
-    def open_shared(
-        self,
-        wrap: Callable[[BinaryIO], BinaryIO] | None,
-        origin: int,
-    ) -> tuple[SharedSource, int | None]:
-        """Build the source the parse reads, discovering the volumes as needed.
-
-        Returns it and the number of volumes the set has, or ``None`` when the
-        source does not say. ``origin`` is where the RAR starts in the source;
-        :attr:`origin` keeps it for a lone archive. ConcatenatedFile and parser
-        ``tell()`` offsets are file-absolute (each volume contributes its full size,
-        stub included), so stored reads must not also shift by the origin; that is
-        why a discovered multi-volume set zeroes it after copying it to
-        :attr:`volume0_parse_origin`.
-        """
-        shared, count = self._open_shared(wrap)
-        self.shared = shared
-        self.origin = origin
-        if origin and self.set_size() > 1:
-            self.volume0_parse_origin = origin
-            self.origin = 0
-        return shared, count
-
-    def _open_shared(
-        self, wrap: Callable[[BinaryIO], BinaryIO] | None
-    ) -> tuple[SharedSource, int | None]:
-        source = self._source
-        path = source.path
-        if path is not None:
-            siblings = (
-                discover_volume_siblings(path)
-                if self._config.discover_volumes
-                else None
-            )
-            if siblings is not None and len(siblings) > 1:
-                # The source reads volume 1 only; ``unrar`` walks the set on disk, and
-                # the header walk reads across it through a join this reader builds.
-                # That join is the one source-level object a backend still opens and
-                # closes itself, because the boundary hands RAR volume 1's path.
-                self.paths = siblings
-                source.note_volumes(siblings)
-                self._archive_path = siblings[0]
-                self.numbers = _gapped_volume_numbers(siblings)
-                concat = ConcatenatedFile(siblings)
-                self._owned_concat = concat
-                return SharedSource(
-                    concat, wrap_handle=wrap, refuse_reentry=refuse_reentered_read
-                ), len(siblings)
-            self.paths = [path]
-            self._archive_path = path
-            number = rar_volume_number(path.name)
-            if number is not None and number > 1:
-                # Possibly a later volume with none of its set beside it; only the
-                # parse can tell (``RarReader._parse_archive``).
-                self.lone_number = number
-            return SharedSource(
-                source, wrap_handle=wrap, refuse_reentry=refuse_reentered_read
-            ), None
-
-        joined = source.joined
-        # A RAR file cut into byte slices (``x.rar.part1`` …) is one RAR file once
-        # joined, read as a stream below; only RAR's own volumes are a set here.
-        if isinstance(joined, ConcatenatedFile) and not source.is_byte_slices:
-            paths = source.volume_paths
-            if paths:
-                # An explicit list of volume files is used as given, in the order
-                # given. Whether unrar may read them in place is decided after the
-                # parse (:meth:`choose_unrar_paths`).
-                self.paths = paths
-                self._archive_path = paths[0]
-                return SharedSource(
-                    source, wrap_handle=wrap, refuse_reentry=refuse_reentered_read
-                ), len(paths)
-            # Stream volumes: parse from the originals; copy for unrar only when
-            # a member actually needs one (:meth:`ensure_archive_path`).
-            items = joined.volume_items
-            self.stream_items = items
-            return SharedSource(
-                source, wrap_handle=wrap, refuse_reentry=refuse_reentered_read
-            ), len(items)
-
-        # Single non-path stream — materialize later when unrar is needed.
-        return SharedSource(
-            source, wrap_handle=wrap, refuse_reentry=refuse_reentered_read
-        ), None
-
-    def _shared_source(self) -> SharedSource:
-        assert self.shared is not None
-        return self.shared
 
     def choose_unrar_paths(self, *, is_volume: bool) -> None:
         """Stage the volume files unless unrar, handed the first, reads exactly them.
@@ -286,47 +147,27 @@ class RarSpool:
         never reaches unrar. On Windows unrar gets the whole path, so the whole
         path counts.
         """
-        if self._archive_path is None or self._stage:
+        paths = self._volumes.paths
+        if not paths:
             return
         if (
-            not any(unrar_needs_staged_name(path) for path in self.paths)
-            and self.numbers is None
+            not any(unrar_needs_staged_name(path) for path in paths)
+            and self._volumes.numbers is None
             and _unrar_finds_exactly(
-                self.paths, is_volume=is_volume, old_numbering=self.old_numbering
+                paths, is_volume=is_volume, old_numbering=self._volumes.old_numbering
             )
         ):
+            self._archive_path = paths[0]
             return
-        self._archive_path = None
         self._stage = True
 
-    def numbers_or_default(self) -> list[int]:
-        """Each volume's number in its set: :attr:`numbers`, or ``1..N``."""
-        if self.numbers is not None:
-            return self.numbers
-        return list(range(1, len(self.paths) + 1))
-
-    def segment_start(self, volume_index: int) -> int | None:
-        """The first volume of the unbroken run that holds volume ``volume_index``.
-
-        ``volume_index`` counts from 0, as a member's header records it. ``None``
-        for a set with no gap. ``unrar`` finds later volumes by name from the one it
-        is given and stops at the first that is missing, so a member past a gap is
-        read from the first volume after that gap; that is how ``unrar`` itself
-        reads such a set, opened there (measured on 7.00).
-        """
-        numbers = self.numbers
-        if numbers is None:
-            return None
-        number = volume_index + 1
-        start = number
-        present = set(numbers)
-        while start - 1 in present:
-            start -= 1
-        return start
-
-    def set_size(self) -> int:
-        """Volumes in this set, whether or not they are files yet."""
-        return max(len(self.paths), len(self.stream_items))
+    @property
+    def in_place(self) -> bool:
+        """Whether ``unrar`` can read the archive with no further copy of it: it is
+        files, or the copies of a set of streams are already written."""
+        if self._volumes.stream_items:
+            return self._archive_path is not None
+        return bool(self._volumes.paths)
 
     def unrar_path_for(self, volume_index: int) -> Path:
         """The volume ``unrar`` is pointed at to read a member whose header is in
@@ -337,12 +178,12 @@ class RarSpool:
         each volume's own number so ``unrar`` stops at the next gap.
         """
         path = self.ensure_archive_path()
-        start = self.segment_start(volume_index)
-        numbers = self.numbers
+        start = self._volumes.segment_start(volume_index)
+        numbers = self._volumes.numbers
         if start is None or numbers is None or start == numbers[0]:
             return path
         return path.parent / rar_volume_name(
-            "archive", start, old_numbering=self.old_numbering
+            "archive", start, old_numbering=self._volumes.old_numbering
         )
 
     def ensure_archive_path(self) -> Path:
@@ -358,7 +199,7 @@ class RarSpool:
         with self.lock:
             if self._archive_path is not None:
                 return self._archive_path
-            if self.stream_items:
+            if self._volumes.stream_items:
                 # Stream volumes: unrar needs sibling files on disk, so the whole set
                 # is written, not just the volume holding this member. Nothing before
                 # this point needed them — the listing was parsed from the originals.
@@ -374,7 +215,7 @@ class RarSpool:
             # Checked before mkstemp, so a refused archive leaves no temp file. With
             # no size known this still refuses a retry after an earlier refusal.
             budget.check_total(self.copy_size())
-            path = self.spool_from(self.origin, budget)
+            path = self.spool_from(self._volumes.origin, budget)
             self._temp_path = path
             self._archive_path = path
             return path
@@ -394,13 +235,13 @@ class RarSpool:
         Stream items are copied through a :class:`SharedSource` view rather than
         read directly, so the copy takes the same lock every other read of these
         volumes takes. ``Path`` items are copied by the filesystem: they are not
-        shared state. Assignments to ``_archive_path`` / ``paths`` / ``_temp_dir``
+        shared state. Assignments to ``_archive_path`` / ``_temp_dir``
         are a different lock: the caller (:meth:`ensure_archive_path`) holds
         :attr:`lock` across this method so two concurrent opens cannot each copy
         and leave the loser's directory behind on ``close()``.
         """
-        items = self.stream_items
-        ranges = self.stream_volume_ranges()
+        items = self._volumes.stream_items
+        ranges = self._volumes.stream_volume_ranges()
         budget = self.budget("every volume of the stream source")
         # The whole set is one copy, so the limit weighs the total. The joined source
         # already knows every volume's size, so an oversized set is refused here,
@@ -414,7 +255,7 @@ class RarSpool:
                 # A fixed stem, not the source's name: that can hold ``*`` or ``?``,
                 # which unrar expands in the archive name (unrar_expands_wildcards).
                 dest = temp_dir / rar_volume_name(
-                    "archive", index, old_numbering=self.old_numbering
+                    "archive", index, old_numbering=self._volumes.old_numbering
                 )
                 # A file volume goes through the budget too, not ``shutil.copy2``:
                 # its size was read when the set was joined, and a file that grew
@@ -424,7 +265,7 @@ class RarSpool:
                         budget.copy(src, out)
                 else:
                     start, size = ranges[index - 1]
-                    view = self._shared_source().view(start, size)
+                    view = self._volumes.shared.view(start, size)
                     try:
                         with dest.open("wb") as out:
                             budget.copy(view, out)
@@ -435,7 +276,6 @@ class RarSpool:
             shutil.rmtree(temp_dir, ignore_errors=True)
             self._temp_dir = None
             raise
-        self.paths = paths
         self._archive_path = paths[0]
 
     def _stage_explicit_volumes(self) -> None:
@@ -452,12 +292,14 @@ class RarSpool:
         self._temp_dir = temp_dir
         names = [
             temp_dir
-            / rar_volume_name("archive", number, old_numbering=self.old_numbering)
-            for number in self.numbers_or_default()
+            / rar_volume_name(
+                "archive", number, old_numbering=self._volumes.old_numbering
+            )
+            for number in self._volumes.numbers_or_default()
         ]
         try:
             self._link_volumes(
-                self.paths,
+                self._volumes.paths,
                 names,
                 "each volume the system would not link beside the others",
             )
@@ -540,12 +382,12 @@ class RarSpool:
     def unar_copy_size(self, sfx_offset: int) -> int | None:
         """Bytes :meth:`unar_path` copies from where the RAR starts, if known.
 
-        ``sfx_offset`` is the stub the parser skipped past after :attr:`origin`.
+        ``sfx_offset`` is the stub the parser skipped past after the set's ``origin``.
         """
-        size = self._shared_source().size
+        size = self._volumes.shared.size
         if size is None:
             return None
-        return max(size - self.origin - sfx_offset, 0)
+        return max(size - self._volumes.origin - sfx_offset, 0)
 
     def copy_size(self) -> int | None:
         """Bytes the copy for ``unrar`` would write, or ``None`` when not known.
@@ -553,20 +395,12 @@ class RarSpool:
         Stream volumes copy every volume whole, and the joined source measured each
         one. A single stream copies from the origin to the end of the source.
         """
-        if self.stream_items:
-            return sum(size for _, size in self.stream_volume_ranges())
-        source_size = self._shared_source().size
+        if self._volumes.stream_items:
+            return sum(size for _, size in self._volumes.stream_volume_ranges())
+        source_size = self._volumes.shared.size
         if source_size is None:
             return None
-        return max(source_size - self.origin, 0)
-
-    def stream_volume_ranges(self) -> list[tuple[int, int]]:
-        """``(start, size)`` per volume in the concatenated space this reader reads."""
-        joined = self._source.joined
-        assert isinstance(joined, ConcatenatedFile), (
-            "stream volumes only come from a joined source"
-        )
-        return joined.volume_ranges
+        return max(source_size - self._volumes.origin, 0)
 
     def spool_from(
         self,
@@ -590,7 +424,7 @@ class RarSpool:
                 # does not look past a prefix sees a plain RAR at byte 0. ``unrar``
                 # skips a stub itself, so its path source is passed as is and only
                 # a stream comes here; ``unar`` also sends a prefixed path source.
-                view = self._shared_source().view(start)
+                view = self._volumes.shared.view(start)
                 try:
                     # The budget stops the copy at the limit when the size checked
                     # before was not known, or was wrong. It reads in 1 MiB chunks,
@@ -627,22 +461,22 @@ class RarSpool:
         ``unar`` also does not look for a RAR after a prefix, whether that is an SFX
         stub or anything else; it reports an unknown format and writes nothing. A
         single prefixed archive is therefore copied once into that directory from
-        where the RAR starts: :attr:`origin` plus ``sfx_offset``, the stub the
+        where the RAR starts: the set's ``origin`` plus ``sfx_offset``, the stub the
         parser skipped past. The caller refuses a prefixed multi-volume set first
         (``RarReader._unar_path_refusal``): every volume would need copying under
         its sibling name, and ``unrar`` reads that set in place.
         """
-        start = self.origin + sfx_offset
+        start = self._volumes.origin + sfx_offset
         if self._unar_path is not None:
             return self._unar_path
-        if start == 0 and self.stream_items:
+        if start == 0 and self._volumes.stream_items:
             # Stream volumes are already written to a directory of their own, holding
             # the set and nothing else.
             return self.ensure_archive_path()
         # A path source's files are linked. A single stream source has none: it is
         # copied once, straight into the private directory, by the branch below, so
         # no temp copy of it is made first and then copied again.
-        volumes = self.paths if start == 0 else []
+        volumes = self._volumes.paths if start == 0 else []
         with self.lock:
             if self._unar_path is not None:
                 return self._unar_path
@@ -677,8 +511,10 @@ class RarSpool:
             names = ["archive.rar"]
         else:
             names = [
-                rar_volume_name("archive", number, old_numbering=self.old_numbering)
-                for number in self.numbers_or_default()
+                rar_volume_name(
+                    "archive", number, old_numbering=self._volumes.old_numbering
+                )
+                for number in self._volumes.numbers_or_default()
             ]
         self._link_volumes(
             volumes,
@@ -708,17 +544,11 @@ class RarSpool:
                     budget.copy(src, out)
 
     def discard_files(self) -> None:
-        """Close the volume join and remove every copy and link; under :attr:`lock`.
+        """Remove every copy and link; under :attr:`lock`.
 
         The caller holds the lock, so a copy still landing finishes first and is
         then removed. The caller's own files are never touched.
         """
-        if self._owned_concat is not None:
-            try:
-                self._owned_concat.close()
-            except OSError:
-                pass
-            self._owned_concat = None
         if self._temp_path is not None:
             try:
                 self._temp_path.unlink(missing_ok=True)
