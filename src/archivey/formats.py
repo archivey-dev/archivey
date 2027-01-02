@@ -1372,7 +1372,7 @@ class _TakenView(io.BufferedIOBase):
     Its reads are full-count, as the shared view under it is over the archive's
     source, so the inner reader's source takes it as it is: a ``BufferedReader``
     in front would read a whole buffer (128 KiB from Python 3.15) at each of a
-    salvage walk's seeks (``_FileWindow``)."""
+    salvage walk's seeks (``FileWindow``)."""
 
     # What close() reads, set before __init__ runs.
     _view: BinaryIO | None = None
