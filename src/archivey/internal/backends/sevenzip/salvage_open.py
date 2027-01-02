@@ -60,7 +60,6 @@ from archivey.internal.diagnostics_collector import DiagnosticCollector
 from archivey.internal.logs import backends as backends_logger
 from archivey.internal.resource_usage import ResourceUsageRecorder
 from archivey.internal.salvage import (
-    ARCHIVE_LAYER,
     HeaderSearch,
     SalvageState,
     search_forward,
@@ -431,9 +430,7 @@ class SalvageOpen:
         found.lost_files = len(archive.files) - len(kept)
         archive.files = kept
         if first > source_start:
-            self._state.record_region(
-                layer=ARCHIVE_LAYER, offset=source_start, length=first - source_start
-            )
+            self._state.record_region(offset=source_start, length=first - source_start)
 
     def _walk_packed_area(self) -> None:
         """With no usable end header, walk the packed area. A header copy the
