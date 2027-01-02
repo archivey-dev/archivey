@@ -113,6 +113,7 @@ HELPERS: Mapping[str, str] = MappingProxyType(
         # --- Listing ----------------------------------------------------------------------
         "_listing_work": "Count a block's decodes and emits as the listing's.",
         "_listed_named": "The members listed so far under one name.",
+        "_reindex_names": "Index the names again, after listed members were replaced.",
         "_own_member": "The listed object a member or its replace() copy stands for.",
         "_record_once": "Run listing work so a repeat emits nothing twice.",
         "_watch_provider_of": "Guard the walk against re-entry from given passwords.",
@@ -190,9 +191,11 @@ STATE: Mapping[str, str] = MappingProxyType(
         "_walk_error": "The damage that ended the walk, or None.",
         "_walk_lock": "The lock every walk step and link finalization holds.",
         "_walk_run_length": "The longest run _iter_members may yield at once.",
+        # --- Data passes ------------------------------------------------------------------
+        "_ahead": "What decodes ahead of the pass that runs, or None.",
     }
 )
 
 SETTABLE_STATE: frozenset[str] = frozenset(
-    {"_source", "_handle_lock", "_info_snapshot"}
+    {"_source", "_handle_lock", "_info_snapshot", "_ahead"}
 )
