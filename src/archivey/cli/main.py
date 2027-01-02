@@ -400,7 +400,8 @@ def _common_parent(
         else (
             "read past damage: search for the next header the format accepts and "
             "list what it finds there, marked 'found by salvage'; extract keeps the "
-            "bytes of a member whose data fails part-way (needs a file that can "
+            "bytes of a member whose data fails part-way, and convert writes the "
+            "members that can be read whole (needs a file that can "
             "seek; never use it to decide whether an archive is safe)"
         ),
     )
@@ -677,6 +678,7 @@ def _run_convert(args: argparse.Namespace, common: _Common) -> int:
         stdin=common["stdin"],
         password=common["password"],
         max_size=args.max_size,
+        keep_unchecked=args.keep_unchecked,
         track_io=common["track_io"],
         hide_progress=common["hide_progress"],
         config=common["config"],
@@ -1085,6 +1087,14 @@ def _add_convert_verb(
         help=(
             "stop when the members hold more than this together, such as 500M or 10G, "
             "or none for no limit (default: 2G)"
+        ),
+    )
+    p_convert.add_argument(
+        "--keep-unchecked",
+        action="store_true",
+        help=(
+            "with --salvage: also write the files that may have wrong contents, "
+            "because damage keeps a checksum from confirming them"
         ),
     )
     _add_output_args(p_convert)

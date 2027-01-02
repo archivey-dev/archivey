@@ -34,6 +34,19 @@ def _offending(hits: list[str]) -> list[str]:
     return [hit for hit in hits if _without_line(hit) not in ALLOWED_INTERNAL_IMPORTS]
 
 
+def _imports_a_private_name(node: ast.ImportFrom, module: str) -> bool:
+    """Whether the library's side of the package gives a name with an underscore."""
+    parts = module.split(".")
+    return (
+        parts[0] == "archivey"
+        and parts[1:2] != ["cli"]
+        and any(
+            alias.name.startswith("_") and not alias.name.startswith("__")
+            for alias in node.names
+        )
+    )
+
+
 def _internal_imports(path: Path) -> list[str]:
     tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
     found: list[str] = []
@@ -45,6 +58,9 @@ def _internal_imports(path: Path) -> list[str]:
                 continue  # relative: stays inside archivey.cli
             module = node.module or ""
             names = [module] + [f"{module}.{alias.name}" for alias in node.names]
+            if _imports_a_private_name(node, module):
+                found.append(f"{path.name}:{node.lineno} {ast.unparse(node)}")
+                continue
         else:
             continue
         if any(
@@ -74,10 +90,13 @@ def test_the_guard_sees_an_internal_import(tmp_path: Path) -> None:
     probe.write_text(
         "import archivey.internal.source\n"
         "from archivey import internal\n"
-        "from archivey.internal.registry import get_registry\n",
+        "from archivey.internal.registry import get_registry\n"
+        "from archivey.writing import _format_from_name\n"
+        "from archivey.cli.common import _own\n"
+        "from archivey import __version__\n",
         encoding="utf-8",
     )
-    assert len(_internal_imports(probe)) == 3
+    assert len(_internal_imports(probe)) == 4
 
 
 def test_the_allowlist_admits_one_statement_not_its_file(tmp_path: Path) -> None:
