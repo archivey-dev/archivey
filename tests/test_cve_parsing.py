@@ -15,13 +15,13 @@ import zipfile
 
 import pytest
 
-from archivey import ArchiveyConfig, DiagnosticCode, open_archive
+from archivey import ArchiveyConfig, DiagnosticCode
 from archivey.exceptions import (
     CorruptionError,
     TruncatedError,
 )
 from tests.memory_util import traced_peak
-from tests.streams_util import NonSeekableBytesIO, open_mode
+from tests.streams_util import NonSeekableBytesIO, open_archive_or_pipe, open_mode
 from tests.tar_build import END, block, data, field, pax, pax_body, pax_record
 
 # ``pipe`` reads a stream that cannot seek, which a ZIP cannot be read from.
@@ -31,7 +31,7 @@ _ZIP_MODES = pytest.mark.parametrize("mode", ["random", "stream"])
 
 def _open(data: bytes, mode: str, config: ArchiveyConfig | None = None):
     source = NonSeekableBytesIO(data) if mode == "pipe" else io.BytesIO(data)
-    return open_archive(
+    return open_archive_or_pipe(
         source, **open_mode(source, streaming=mode != "random"), config=config
     )
 

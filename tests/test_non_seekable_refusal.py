@@ -33,7 +33,7 @@ from archivey import (
 from archivey.exceptions import DiagnosticRaisedError, StreamNotSeekableError
 from archivey.types import FormatSupport
 from tests import moved_formats
-from tests.streams_util import NonSeekableBytesIO
+from tests.streams_util import NonSeekableBytesIO, open_archive_or_pipe
 
 _FIXTURES = Path(__file__).parent / "fixtures"
 
@@ -67,7 +67,7 @@ _READS_FORWARD = (
 
 
 def _skip_unless_registered(fmt: ArchiveFormat) -> None:
-    # Only the forward-reading formats need this. Their refusal without pipe=True comes
+    # Only the forward-reading formats need this. Their refusal by open_archive() comes
     # after the availability check, so `.lz4` or `.zst` without its package fails as
     # PackageNotInstalledError first. The seek-only formats are refused before that
     # check, so their tests run in a core-only install too.
@@ -86,7 +86,7 @@ def test_seek_only_format_never_proposes_pipe(
     fmt: ArchiveFormat, mode: dict[str, bool]
 ) -> None:
     with pytest.raises(StreamNotSeekableError) as excinfo:
-        open_archive(NonSeekableBytesIO(b""), format=fmt, **mode)
+        open_archive_or_pipe(NonSeekableBytesIO(b""), format=fmt, **mode)
 
     message = str(excinfo.value)
     assert "streaming=True" not in message
@@ -104,7 +104,7 @@ def test_seek_only_format_refuses_both_modes_alike(fmt: ArchiveFormat) -> None:
     messages = set()
     for mode in ({}, {"streaming": True}, {"pipe": True}):
         with pytest.raises(StreamNotSeekableError) as excinfo:
-            open_archive(NonSeekableBytesIO(b""), format=fmt, **mode)  # type: ignore[call-overload]  # modes vary
+            open_archive_or_pipe(NonSeekableBytesIO(b""), format=fmt, **mode)
         messages.add(str(excinfo.value))
     assert len(messages) == 1, messages
 

@@ -149,22 +149,13 @@ class _Stdin:
     [(True, []), (False, []), (False, ["--outer"])],
     ids=["pipe", "redirect", "outer"],
 )
-@pytest.mark.parametrize(
-    ("overwrite", "written"),
-    [
-        ("replace", "stdin/data"),
-        ("skip", "stdin/data"),
-        ("error", "stdin/data"),
-        ("rename", "data (1)"),
-    ],
-)
+@pytest.mark.parametrize("overwrite", ["replace", "skip", "error", "rename"])
 def test_extract_from_stdin_never_replaces_a_file_named_data(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
     pipe: bool,
     extra: list[str],
     overwrite: str,
-    written: str,
 ) -> None:
     """A compressed file from stdin has no name, so archivey calls it ``data``. The
     user did not type that name: a ``data`` that is there stays, and the new file goes
@@ -181,7 +172,7 @@ def test_extract_from_stdin_never_replaces_a_file_named_data(
         for p in tmp_path.rglob("*")
         if p.is_file()
     }
-    assert files == {"data": b"mine", written: b"new"}
+    assert files == {"data": b"mine", "data (1)": b"new"}
 
 
 def test_extract_from_stdin_writes_data_when_the_name_is_free(
