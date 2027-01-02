@@ -20,12 +20,12 @@ from archivey import open_archive, open_pipe
 from archivey.config import ArchiveyConfig, DecoderLimits, ListingLimits
 from archivey.diagnostics import DiagnosticCode, DiagnosticPolicy
 from archivey.exceptions import CorruptionError, TruncatedError
+from archivey.internal.backends.zip.members import size_may_wrap
 from archivey.internal.backends.zip.parser import (
     CentralDirectoryWalk,
     ReadAt,
     local_header_at,
 )
-from archivey.internal.backends.zip.reader import size_may_wrap
 from archivey.internal.diagnostic_contexts import OffsetWrapContext, SizeWrapContext
 from archivey.types import ArchiveFormat
 from tests.streams_util import open_archive_or_pipe, open_mode

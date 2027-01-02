@@ -354,16 +354,18 @@ def _normalizing(monkeypatch: pytest.MonkeyPatch, module: str) -> None:
         return "n_" + original(name, *args, **kwargs)  # type: ignore[arg-type]
 
     monkeypatch.setattr(backend, "normalize_member_name", renamed)
-    if module == "backends.zip.reader":
+    if module == "backends.zip.members":
         # A plain entry's name needs no normalizing, so it would not ask.
-        monkeypatch.setattr(backend, "_plain_member", lambda *args: None)
+        monkeypatch.setattr(
+            "archivey.internal.backends.zip.reader._plain_member", lambda *args: None
+        )
 
 
 @requires_for("archivey_disk_images", "iso")
 @pytest.mark.parametrize(
     ("kind", "module"),
     [
-        pytest.param("zip", "backends.zip.reader", id="zip"),
+        pytest.param("zip", "backends.zip.members", id="zip"),
         # ISO is read through archivey.formats: the adapter normalizes its names.
         pytest.param("iso", "format_adapter", id="iso", marks=requires("pycdlib")),
         pytest.param("7z", "backends.sevenzip.reader", id="7z"),
