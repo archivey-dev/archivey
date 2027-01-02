@@ -2566,6 +2566,18 @@ class _Span:
         # this member's data is, or ``None`` for data not encrypted.
         self.unlocked: PasswordConfirmVerdict | None = None
 
+    def hashes_of(self, member: ArchiveMember) -> Mapping[HashAlgorithm, bytes]:
+        """The digests archivey computes itself that a read of ``member``, whose record
+        this is, checks: with no digests on its span, the ones it was listed with."""
+        return self.expected if self.expected is not None else member.hashes
+
+    def has_own_check(self, member: ArchiveMember) -> bool:
+        """Whether a read of ``member`` runs a digest of its own. A listed hash that
+        archivey has no hasher for is not one."""
+        return bool(self.custom) or any(
+            hasher_factory(name) is not None for name in self.hashes_of(member)
+        )
+
 
 def _named(details: DiagnosticContext, name: str) -> DiagnosticContext:
     """``details`` naming its member ``name``, when it names a member."""
@@ -3904,9 +3916,8 @@ class SequentialReaderAdapter(_PluginAdapter):
         if (
             not isinstance(record, _Span)
             or record.decoded is not None
-            or record.expected
-            or record.custom
             or not member.is_file
+            or record.has_own_check(member)
         ):
             return None
         layer = record.layer
@@ -4133,7 +4144,7 @@ class SequentialReaderAdapter(_PluginAdapter):
     ) -> CorruptionError | None:
         """What the checks of a member's data say about ``target``, a symlink's whole
         data: the span's digests, and the listed size when a reader decoded it."""
-        expected = record.expected if record.expected is not None else member.hashes
+        expected = record.hashes_of(member)
         size = member.size if record.decoded is not None else None
         if not expected and not record.custom and size is None:
             return None
@@ -4682,7 +4693,7 @@ class SequentialReaderAdapter(_PluginAdapter):
         """``member``'s parts over ``stream``, its decoded data. ``verdict`` is the
         cell the walks to the member fill with their span's ``unlocked``, and ``checks``
         is told of the streams under ``stream``."""
-        expected = record.expected if record.expected is not None else member.hashes
+        expected = record.hashes_of(member)
         if verdict is None:
             verdict = [record.unlocked]
         digest_error: Callable[[CorruptionError], ArchiveyError] | None = None
@@ -4736,7 +4747,7 @@ class SequentialReaderAdapter(_PluginAdapter):
         size and stores nothing also gets a stream (``pass_has_data``), and its size
         is checked above the window, as it is for a plain view (``check_size``,
         ``open()``), which ends short at a cut."""
-        expected = record.expected if record.expected is not None else member.hashes
+        expected = record.hashes_of(member)
         digest_error: Callable[[CorruptionError], ArchiveyError] | None = None
         if record.unlocked is not None:
             stream, digest_error = self._watch_unlocked(
