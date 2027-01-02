@@ -644,7 +644,7 @@ def test_empty_pipe_for_encrypted_data_is_a_password_error(
     The RAR5 PswCheck stops a wrong password before unar runs, so the check is
     skipped here to let one reach unar.
     """
-    monkeypatch.setattr(rar_reader, "_psw_check_usable", lambda _enc: False)
+    monkeypatch.setattr(rar_reader, "psw_check_usable", lambda _enc: False)
     with (
         open_archive(
             _RAR / "encryption__.rar", config=_UNAR, password="wrong"
@@ -1127,7 +1127,7 @@ def test_solid_pass_refuses_readable_members_past_the_cap(
 
     def refuse_last(archive: object) -> set[int]:
         payload = [m for m in archive.members if m.is_payload_file()]  # type: ignore[attr-defined]
-        return {id(payload[-1])}
+        return {payload[-1].index}
 
     monkeypatch.setattr(rar_unar, "_rar5_solid_after_empty", refuse_last)
     monkeypatch.setattr(rar_unar, "MAX_SELECTED_ENTRIES", 1)

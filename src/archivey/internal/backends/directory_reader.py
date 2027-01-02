@@ -671,6 +671,8 @@ class DirectoryReader(BaseArchiveReader):
         )
         return self._member_parts(raw, member.name, size=member.size)
 
+    # An ``open()`` hands out the real file, whose reads and seeks are the system's.
+    _SMALL_MEMBER_KEEP = -1
     # A folder stores no checksum of its files.
     _SMALL_MEMBER_LEVEL = Verification.LENGTH
 

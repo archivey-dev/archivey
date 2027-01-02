@@ -47,10 +47,10 @@ way, and most such formats are better off as a compression format. The two diffe
 | --- | --- | --- |
 | `open_stream()`, and a TAR inside the file | Yes | No |
 | Other readers can decode with it (`ReaderContext.decompress`) | Yes | No |
-| The member's name | From the file's own name; the stored one goes in `raw_name` and `extra` | The reader's choice |
+| The member's name | From the file's own name, or what [`member_name()`](#naming-the-file-inside) returns; the stored one goes in `raw_name` and `extra` | The reader's choice |
 | `ReaderContext`: diagnostics, format options, `fallback_encoding`, `inflate()` | No | Yes |
 | A size in the header | Your decoder checks it | archivey checks it |
-| A method the reader can't decode | `open_archive()` raises, as it decodes the first byte | The member is listed, and reading it raises |
+| A method the reader can't decode | The file is listed, and reading it raises | The member is listed, and reading it raises |
 
 ## What a format reader is
 
@@ -302,9 +302,9 @@ built-in format does:
   come back as `"unknown"`: store that in `extra` as well, and report it as
   `MEMBER_TYPE_UNKNOWN`.
 - `ReaderContext.set_unix_time(member, "modified", seconds, nanoseconds=0, source="cpio")`
-  sets a UTC time from seconds since 1970. For a Windows FILETIME (100-nanosecond ticks since 1601),
-  take `seconds, ticks = divmod(filetime - 116_444_736_000_000_000, 10_000_000)` and pass
-  `nanoseconds=ticks * 100`. A FILETIME of zero means no time in most formats, so leave it out.
+  sets a UTC time from seconds since 1970.
+- `ReaderContext.set_filetime(member, "modified", ticks, source="wim")` sets a UTC time from a
+  Windows FILETIME (100-nanosecond ticks since 1601). Zero means no time.
 - `ReaderContext.set_dos_time(member, "modified", stamp, source="dos")` sets a local time
   from a DOS date and time word (`date << 16 | time`). Zero means no time. If the format also
   stores a UTC offset, add it before you yield the member, when `member.modified` is not `None`:
@@ -1283,7 +1283,7 @@ or `LinkDataContext`). These are the codes a format reader usually needs:
 | `ARCHIVE_UNLISTED_DATA` | `UnlistedDataContext` | Data that belongs to no member |
 | `MEMBER_HEADER_DAMAGED` | `MemberHeaderDamageContext` | A member listed from a header that failed its checksum |
 | `MEMBER_HEADER_RECORD_SKIPPED` | `MemberHeaderRecordContext` | An optional record of a member that was dropped |
-| `MEMBER_TIMESTAMP_INVALID` | `MemberTimestampContext` | A time that `set_unix_time()` and `set_dos_time()` can't report for you |
+| `MEMBER_TIMESTAMP_INVALID` | `MemberTimestampContext` | A time in a form that no `ReaderContext` time method takes |
 | `MEMBER_TYPE_UNKNOWN` | `UnknownMemberTypeContext` | A member type you don't know |
 | `MEMBER_SPECIAL_FILE_HAS_DATA` | `SpecialFileDataContext` | A device or socket stored with data |
 | `DIGEST_UNVERIFIABLE` | `DigestContext` | A stored checksum that can't be checked |
@@ -1705,11 +1705,12 @@ On the command line that's `--reader gz=archivey-extra-formats-experimental`. Th
 the compression around the whole file, so a `.gz` file and the gzip of a `.tar.gz`. A compressed
 member of an archive, such as a bzip2 member of a ZIP, is decoded as usual. What archivey reads from
 the file's header or index itself, such as the name and time in a `.gz`, stays on the member; what
-the chosen codec's `stored_metadata()` returns goes on top. If the package that has the type by
-default fails to load, the file is read without its metadata. Here too the file is found as it is
-without `replace=`, so if you also set `providers=`, list the package that has the type by default
-as well as the one you chose. In salvage mode, only archivey's own codecs look for more data after
-damage, so a file read by a chosen codec ends there.
+the chosen codec's `stored_metadata()` returns goes on top. If its `member_name()` returns `None`,
+the default codec's is asked. If the package that has the type by default fails to load, the file is
+read without its metadata. Here too the file is found as it is without `replace=`, so if you also
+set `providers=`, list the package that has the type by default as well as the one you chose. In
+salvage mode, only archivey's own codecs look for more data after damage, so a file read by a chosen
+codec ends there.
 
 `list_providers()` and `archivey --version -v` say which packages have a format they aren't the
 default for.
@@ -1789,9 +1790,9 @@ register_codec(XorHandler)
 A decoder may raise archivey's own errors, as this one does, and then needs no
 `translate_exception`.
 
-`open_archive()` decodes the first byte of a file, to look for an archive inside. So a file that
-your decoder refuses with `UnsupportedFeatureError` can't be listed either, even when its header
-says what it holds.
+`open_archive()` decodes the first byte of a file, so a file with bad data at its start fails there.
+One that your decoder refuses with `UnsupportedFeatureError` is still listed, with what
+[its header says](#reporting-what-the-header-stores), and the error comes when it is read.
 
 `call` is a `CodecCall`: what archivey knows about the data beyond its bytes:
 
@@ -2077,6 +2078,32 @@ propagates, as a bug in the hook. A record checks its own fields when you make i
 unknown encoding, a negative size, a mode with more than permission bits, a `name` without a
 `name_key`, or a `name_key` that is also in `extra` raises `ValueError`.
 
+### Naming the file inside
+
+archivey names the file inside by removing the format's extension: `notes.txt.xor1` holds
+`notes.txt`. For a format that names its files in another way, return the name from
+`member_name(source_name, head)`. MS-DOS installers replaced the last letter of the extension with
+`_`, and stored the letter in the header:
+
+```python
+class DosHandler(CodecHandler):
+    metadata_head = 10
+
+    def member_name(self, source_name: str | None, head: bytes) -> str | None:
+        if source_name is None or not source_name.endswith("_") or len(head) < 10:
+            return None
+        return source_name[:-1] + chr(head[9])
+```
+
+`source_name` is the compressed file's name without its directory, or `None` for a source with no
+name. `head` has the file's first `metadata_head` bytes. Return `None` for archivey's own rule.
+
+The result has to be a file name alone, and one that can be extracted under every policy. A name
+with `/`, `\`, one of `:<>"|?*` or a control character in it, of nothing but dots and spaces, over
+255 bytes, or that Windows reserves (`CON`) isn't used, and archivey's own rule names the member: a
+crafted header can lead to such a name, and the file still has to open. An exception works as it
+does in `stored_metadata()`.
+
 ### Seeking to a block
 
 Some formats store a stream as blocks that each decode on their own, as bzip2 and lzop
@@ -2198,8 +2225,8 @@ def test_extraction_stays_inside():
 
 For a [compression format](#adding-a-compression-format), the file's one member is called `data`,
 since the sample has no file name: `FormatSample(build_xor(b"hello"), "xor1", {"data": b"hello"})`.
-A format with no size, checksum or end mark can't tell that a file was cut, so leave out
-`cut_short` for it.
+A format with no size, checksum or end mark can't tell that a file was cut. Pass
+`cut_noticed=False` for it, and `cut_short` accepts the first part of a file.
 
 `build_toya` here is your own function that writes an archive. `FILES` has the regular files only,
 in the order the reader lists them: leave out directories and links, hard links included. A check
@@ -2257,8 +2284,8 @@ listed is not detected either, so its code does not run. The rule holds inside a
 call whose config names it in `replace=`. A package that `replace=` names has to be listed in
 `providers=`, or the policy is refused.
 
-Neither call refuses a signature that another format or codec has: the one registered first is the
-one detection finds.
+Both calls refuse a name, an extension or a signature (the same bytes at the same offset) that
+another format or codec has, with `ArchiveyUsageError`.
 
 Give your package's name when you register, so that a program can list it:
 
@@ -2334,9 +2361,9 @@ archivey 0.8.0, and is for a package that uses one of these: a `refines` check's
 `ForwardStream.take_watched()`, `CodecHandler.checks_before_output`, or, imported from
 `archivey.formats`, a diagnostic's context class or `raw_name_to_base64`. `"1.2"` is also archivey
 0.8.0, and is for a package that uses `ReadStream`, `WrapperStream`, `decoder_stream()`,
-`read_at_stream()`, `prefixed_stream()` or `resolve_seek()`.
-
-`"1.3"` is archivey 0.9.0, and is for a package that says `experimental`.
+`read_at_stream()`, `prefixed_stream()` or `resolve_seek()`. `"1.3"` is archivey 0.9.0, and is for a
+package that says `experimental`, that uses `ReaderContext.set_filetime()` or
+`CodecHandler.member_name()`, or that needs a file with an unsupported method to be listed.
 
 Write `experimental = true` below the `api` line if your package is a trial, such as a new reader
 for a format that a stable package already has. It then takes no format from another package:

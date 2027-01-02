@@ -582,6 +582,25 @@ def is_plain_file_name(name: str) -> bool:
     return _PLAIN_FILE_NAME.match(name) is not None
 
 
+def is_extractable_file_name(name: str) -> bool:
+    """Whether a FILE member named ``name`` is one path component, for either separator,
+    that every extraction policy writes, on every system: nothing the strictest one
+    refuses, and no longer than most file systems take (255 bytes). For a name that
+    has a safe one to replace it, so a doubtful name is not worth keeping."""
+    if any(char in "/\\\0" or char in _WINDOWS_INVALID_CHARS for char in name):
+        # ``TRUSTED`` does not escape the characters Windows refuses.
+        return False
+    if not name.strip(_DOT_SPACE):
+        return False
+    try:
+        apply_name_policy(
+            ArchiveMember(type=MemberType.FILE, name=name), ExtractionPolicy.STRICT
+        )
+    except FilterRejectionError:
+        return False
+    return len(name.encode("utf-8")) <= 255
+
+
 def _names_root(name: str) -> bool:
     """Whether ``name``, which has no ``..`` segment, is the destination itself: empty,
     or nothing but ``.`` segments. Split at ``\\`` only where it is a separator, unlike

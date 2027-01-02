@@ -3580,9 +3580,8 @@ class ZipReader(BaseArchiveReader):
             fp = self._fp
             if fp is None:
                 return None
-            # The ordinary open reads the data of a member of this size, too
-            # (:meth:`_speculative_small_member`).
-            in_open = loc.file_size <= SMALL_MEMBER_MAX
+            # Whether the ordinary open reads the data, too.
+            in_open = self._reads_data_in_open(loc)
             raw = b""
             try:
                 fp.seek(start)
@@ -3625,6 +3624,25 @@ class ZipReader(BaseArchiveReader):
             return None
         return data
 
+    def _reads_data_in_open(self, loc: _ZipLocator) -> bool:
+        """Whether the ordinary open may read the member's data, all of it
+        (:meth:`_speculative_small_member`)."""
+        return (
+            loc.file_size <= SMALL_MEMBER_MAX
+            and _reads_in_one_step(loc)
+            and not self._seek_declared()
+            # A caller that asked for rapidgzip by name gets it, or the error that
+            # says it is missing (DR-11): only the codec layer selects it.
+            and not (
+                loc.method == _METHOD_DEFLATE
+                and (
+                    self._member_decoder_config.use_rapidgzip is AcceleratorMode.ON
+                    # The codec layer decodes in a child process.
+                    or self._member_decoder_config.natives.isolated
+                )
+            )
+        )
+
     def _speculative_small_member(
         self, loc: _ZipLocator, member: ArchiveMember
     ) -> MemberStreamParts | None:
@@ -3651,22 +3669,7 @@ class ZipReader(BaseArchiveReader):
         header with ZIP64 sizes or a Unicode path field to the ordinary check, which
         then reads the header again.
         """
-        if (
-            loc.file_size > SMALL_MEMBER_MAX
-            or not _reads_in_one_step(loc)
-            or loc.data_start is None
-            or self._seek_declared()
-            # A caller that asked for rapidgzip by name gets it, or the error that
-            # says it is missing (DR-11): only the codec layer selects it.
-            or (
-                loc.method == _METHOD_DEFLATE
-                and (
-                    self._member_decoder_config.use_rapidgzip is AcceleratorMode.ON
-                    # The codec layer decodes in a child process.
-                    or self._member_decoder_config.natives.isolated
-                )
-            )
-        ):
+        if loc.data_start is None or not self._reads_data_in_open(loc):
             return None
         with self._lock:
             fp = self._fp

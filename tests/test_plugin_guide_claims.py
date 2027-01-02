@@ -33,6 +33,7 @@ from archivey.diagnostics import (
     DiagnosticContext,
 )
 from archivey.formats import (
+    CodecHandler,
     IndexedFormatHandler,
     IndexedReader,
     Magic,
@@ -43,13 +44,14 @@ from archivey.formats import (
     ReaderSource,
     SequentialReader,
     block_stream,
+    register_codec,
     register_format,
 )
 from archivey.internal.diagnostic_contexts import ArchiveEofContext
 from archivey.internal.format_adapter import registration_scope
 from archivey.speedups import SpeedupName
 from archivey.testing import SAMPLE_CHECKS, FormatSample
-from archivey.types import HashAlgorithm, Verification
+from archivey.types import HashAlgorithm, StreamFormat, Verification
 
 _GUIDE = (Path(__file__).parents[1] / "docs" / "adding-a-format.md").read_text(
     encoding="utf-8"
@@ -390,12 +392,45 @@ def _snippet(has: str) -> str:
     return found
 
 
-@pytest.mark.parametrize("check", sorted(set(SAMPLE_CHECKS) - {"cut_short"}))
+@pytest.mark.parametrize("check", SAMPLE_CHECKS)
 def test_the_guides_whole_codec_works_as_written(check: str) -> None:
     exec(_snippet("class XorDecoder"), {"__name__": "guide"})  # noqa: S102
     data = bytes(range(256)) * 300
     file = b"XOR1" + bytes(byte ^ 0xAA for byte in data)
-    SAMPLE_CHECKS[check](FormatSample(file, "xor1", {"data": data}))
+    sample = FormatSample(file, "xor1", {"data": data}, cut_noticed=False)
+    SAMPLE_CHECKS[check](sample)
+
+
+class _PassThrough:
+    eof = False
+    needs_input = True
+    unused_data = b""
+
+    def decompress(self, data: bytes, max_length: int = -1) -> bytes:
+        self.eof = not self.needs_input
+        return data
+
+    def end_input(self) -> None:
+        self.needs_input = False
+
+
+def test_the_guides_member_name_works_as_written(tmp_path: Path) -> None:
+    exec(_snippet("class XorDecoder"), {"__name__": "guide"})  # noqa: S102
+    space: dict[str, type] = {"CodecHandler": CodecHandler}
+    exec(_snippet("class DosHandler"), space)  # noqa: S102
+    attributes = {
+        "stream_format": StreamFormat("dosx"),
+        "decompressor": lambda self, call: _PassThrough(),
+    }
+    register_codec(type("Dos", (space["DosHandler"],), attributes))
+    path = tmp_path / "SETUP.EX_"
+    for head, name in (
+        (b"SZDD\0\0\0\0AE", "SETUP.EXE"),
+        (b"", "SETUP.EX_.uncompressed"),
+    ):
+        path.write_bytes(head)
+        with open_archive(path, format="dosx") as archive:
+            assert [member.name for member in archive] == [name]
 
 
 @pytest.mark.parametrize("end", range(4))
@@ -414,16 +449,7 @@ def _one_member(
 
         def iter_members(self) -> Iterator[MemberRecord[None]]:
             if filetime:
-                (line,) = re.findall(r"`(seconds, ticks = .*?)`", _GUIDE, re.DOTALL)
-                names: dict[str, int] = {"filetime": filetime}
-                exec(line, names)  # noqa: S102
-                self._context.set_unix_time(
-                    member,
-                    "modified",
-                    names["seconds"],
-                    nanoseconds=names["ticks"] * 100,
-                    source="one",
-                )
+                self._context.set_filetime(member, "modified", filetime, source="one")
             yield MemberRecord(member, None)
 
         def open_member(self, member: ArchiveMember, locator: None) -> MemberData:
@@ -469,7 +495,7 @@ def test_archivey_computes_a_hash_algorithm_itself(
     "when",
     [datetime(2024, 5, 6, 7, 8, 9, 123456, UTC), datetime(1965, 1, 2, tzinfo=UTC)],
 )
-def test_the_guides_filetime_arithmetic(when: datetime) -> None:
+def test_a_reader_sets_a_filetime(when: datetime) -> None:
     since = when - datetime(1601, 1, 1, tzinfo=UTC)
     ticks = (since.days * 86400 + since.seconds) * 10**7 + since.microseconds * 10
     member = ArchiveMember(type=MemberType.FILE, name="a", size=5)

@@ -276,7 +276,8 @@ def test_builtin_magic_wins(clean_registry: None) -> None:
     class ZipLikeHandler(ToyHandler):
         format = ArchiveFormat(ContainerFormat("ziplike"), StreamFormat.UNCOMPRESSED)
         extensions = ()
-        magic = (Magic(0, b"PK\x03\x04"),)
+        # More than ZIP's own four bytes, which registration would refuse.
+        magic = (Magic(0, b"PK\x03\x04\x14\x00"),)
 
     register_format(ZipLikeHandler)
     buf = io.BytesIO()
@@ -413,7 +414,11 @@ def test_registration_refuses_clashes(clean_registry: None) -> None:
         type(
             "Spelled",
             (ToyHandler,),
-            {"format": ArchiveFormat(ContainerFormat(name)), "extensions": ()},
+            {
+                "format": ArchiveFormat(ContainerFormat(name)),
+                "extensions": (),
+                "magic": (),
+            },
         )
         for name in ("toy-b", "Toy_B")
     )
@@ -422,6 +427,27 @@ def test_registration_refuses_clashes(clean_registry: None) -> None:
         register_format(folded)
     with pytest.raises(ArchiveyUsageError):
         register_format(int)  # type: ignore[arg-type]
+
+
+def test_a_signature_another_format_has_is_refused(clean_registry: None) -> None:
+    """The one registered first would silently win, so the second is refused, as an
+    installed package's format is."""
+    register_format(ToyHandler)
+    taken = (ToyHandler.magic[0], Magic(0, b"PK\x03\x04"))
+    for magic, owner in zip(taken, ("TOYA", "ZIP"), strict=True):
+        clash = type(
+            "Clash",
+            (ToyHandler,),
+            {
+                "format": ArchiveFormat(ContainerFormat("toyc")),
+                "extensions": (),
+                "magic": (Magic(0, b"free"), magic),
+            },
+        )
+        with pytest.raises(ArchiveyUsageError, match=f"at offset 0 is {owner}'s"):
+            register_format(clash)
+    clash.magic = (Magic(1, b"PK\x03\x04"), Magic(0, b"PK\x03\x04\x99"))
+    register_format(clash)
 
 
 def test_a_handler_of_no_shape_is_refused(clean_registry: None) -> None:
