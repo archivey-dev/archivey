@@ -622,9 +622,9 @@ def overlay_start_of(source: BinaryIO) -> int | None:
     """The overlay start (:func:`executable_layout`) of the seekable ``source`` from
     its current position, or ``None``; the position is restored.
 
-    For the RAR, 7z, LHA, ARJ and CAB parsers' scans, which judge the candidate there
-    first, as detection does (``dev-docs/topics/prefixed-archives.md`` §2). One read of
-    the bytes the scan reads anyway.
+    For the RAR, 7z, LHA, ARJ, CAB and SquashFS parsers' scans, which judge the
+    candidate there first, as detection does (``dev-docs/topics/prefixed-archives.md``
+    §2). One read of the bytes the scan reads anyway.
     """
     position = source.tell()
     try:
@@ -1276,9 +1276,10 @@ def iter_magic_in_prefix(
 
 # ── Built-in format readers behind a stub ──────────────────────────────────────────
 #
-# What the LHA, ARJ and CAB readers (``archivey.formats`` built-ins that declare SFX
-# magic) share: the source their hit validator reads headers from, and the scan that
-# finds their payload when a forced ``format=`` opens a file whose byte 0 is not theirs.
+# What the LHA, ARJ, CAB and SquashFS readers (``archivey.formats`` built-ins that
+# declare SFX magic) share: the source their hit validator reads headers from, and the
+# scan that finds their payload when a forced ``format=`` opens a file whose byte 0 is
+# not theirs.
 
 
 class ShortPeek(Exception):
