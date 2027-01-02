@@ -154,6 +154,8 @@ class BlockJobs(Generic[T]):
         self._waiting: deque[_Job[T]] = deque()
         # Dropped while a thread was in it. It counts until the thread lets go of it.
         self._leaving: set[_Job[T]] = set()
+        # Bytes of input let go of meanwhile, which those threads may still have.
+        self.input_left = 0
         # The turn of each thread at work.
         self._running: set[_Turn] = set()
         # The output of the block taken last, which the decoder gives out bit by bit.
@@ -172,6 +174,7 @@ class BlockJobs(Generic[T]):
         self._memory = 0
         self.drop_all()
         self._leaving.clear()
+        self.input_left = 0
 
     @property
     def _held(self) -> int:
@@ -203,10 +206,13 @@ class BlockJobs(Generic[T]):
                 or held > self._max_output
             )
 
-    @property
-    def leaving(self) -> bool:
-        """Whether a thread is still in a block that was dropped."""
-        return bool(self._leaving)
+    @_on_the_reader
+    def leave_input(self, size: int) -> None:
+        """Count ``size`` bytes of input that the stream lets go of in ``input_left``
+        until no thread is in a block that was dropped."""
+        with self._changed:
+            if self._leaving:
+                self.input_left += size
 
     @property
     def needs_from(self) -> int | None:
@@ -431,6 +437,8 @@ class BlockJobs(Generic[T]):
                     job.held = 0 if out is None else job.size or len(out)
                     job.done = True
                     self._leaving.discard(job)
+                    if not self._leaving:
+                        self.input_left = 0
                     self._changed.notify_all()
             # Not held while this thread waits for the lock.
             del job, out
@@ -554,8 +562,6 @@ class InputAhead:
         # next byte to read. ``_next`` is where in ``_pieces`` the one to feed is.
         self._start = self._fed = self.read_to = 0
         self._next = 0
-        # Bytes let go of while a thread was in a dropped block.
-        self._left = 0
 
     def start(self, offset: int) -> None:
         self._start = self._fed = self.read_to = offset
@@ -566,18 +572,14 @@ class InputAhead:
         self.active = self.stopped = self.ended = False
         # In this order, since an interrupt can stop it between any two lines.
         self.finder.jobs.clear()
-        self._leave(self.read_to - self._start)
+        self.finder.jobs.leave_input(self.read_to - self._start)
         self._pieces.clear()
         self._start = self._fed = self.read_to
         self._next = 0
 
     @property
     def held(self) -> int:
-        left = self._left if self.finder.jobs.leaving else 0
-        return self.read_to - self._start + left
-
-    def _leave(self, size: int) -> None:
-        self._left = self._left + size if self.finder.jobs.leaving else 0
+        return self.read_to - self._start + self.finder.jobs.input_left
 
     @property
     def waiting(self) -> bool:
@@ -630,7 +632,7 @@ class InputAhead:
         pieces = self._pieces
         while self._next and self._start + len(pieces[0]) <= keep:
             size = len(pieces[0])
-            self._leave(size)
+            self.finder.jobs.leave_input(size)
             pieces.popleft()
             self._start += size
             self._next -= 1

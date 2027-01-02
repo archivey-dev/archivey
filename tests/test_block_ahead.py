@@ -1252,6 +1252,15 @@ def test_the_input_of_a_dropped_block_counts_until_its_thread_lets_go(
     _wait_until(lambda: not _decoding())
     assert ahead.held == 300
     assert ahead.wants(700)
+    # The next block dropped does not bring the old count back.
+    go_on.clear()
+    jobs.add(2, 0, 300, functools.partial(decode, [memoryview(bytes(300))]))
+    assert began.acquire(timeout=10)
+    jobs.drop_all()
+    assert ahead.held == 300
+    assert ahead.wants(700)
+    go_on.set()
+    _wait_until(lambda: not _decoding())
 
 
 def test_input_ahead_gives_the_pieces_back_in_order() -> None:
