@@ -182,7 +182,9 @@ def test_files_of_the_limit_itself_are_read_in_one_step(
         for size in (65_536, limit - 1, limit, limit + 1)
     }
     served = _served(monkeypatch)
-    with open_archive(io.BytesIO(_archive(kind, files))) as ar:
+    # A 7z file of the limit itself is also one that threads decode ahead of a pass.
+    config = ArchiveyConfig(decode_threads=1)
+    with open_archive(io.BytesIO(_archive(kind, files)), config=config) as ar:
         for member in ar.members():
             assert ar.read(member) == files[member.name]
         assert served == list(files)[:-1]

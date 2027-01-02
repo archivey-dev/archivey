@@ -41,6 +41,7 @@ from archivey.internal.streams.codecs.bzip2_blocks import (
     Bzip2BlockDecompressor,
     find_markers,
 )
+from archivey.internal.streams.decode_pool import POOL
 from archivey.internal.streams.decompressor_stream import DecompressorStream
 from tests.memory_util import traced_peak
 from tests.streams_util import NonSeekableBytesIO, insert_bits
@@ -76,6 +77,12 @@ def _blob(kind: str) -> bytes:
 
 
 KINDS = ["one", "streams", "levels"]
+
+
+@pytest.fixture(autouse=True)
+def no_thread_from_before() -> None:
+    """One that still ends the last test's block would count against this one."""
+    _wait_until(lambda: not POOL._running)
 
 
 @pytest.fixture
@@ -914,7 +921,7 @@ def check_interrupts_on_any_line(raw: bytes, data: bytes) -> None:
             at = stream.tell()
             assert stream.read() == data[at:], line
     assert line > 100
-    _wait_until(lambda: not _decoding())
+    _wait_until(lambda: not POOL._running)
 
 
 def test_the_reader_leaves_the_lock_in_one_place() -> None:
@@ -992,7 +999,7 @@ def check_interrupts_beside_the_lock(
                 stop_at = 0
                 assert stream.read() == data[at:], nth
             interrupted += 1
-            _wait_until(lambda: not _decoding())
+            _wait_until(lambda: not POOL._running)
     finally:
         for lock in locks:  # A failure here must not fail the tests after it.
             release_left_held(lock)
@@ -1049,6 +1056,7 @@ def test_an_interrupted_start_allows_no_thread_too_many(
     assert [jobs.take(key) for key in (1, 2, 3)] == [b"block"] * 3
     _wait_until(lambda: not _decoding())
     assert not jobs._running
+    assert not POOL._running
 
 
 @pytest.mark.skipif(not hasattr(os, "fork"), reason="needs os.fork")

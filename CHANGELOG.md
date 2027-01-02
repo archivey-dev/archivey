@@ -62,6 +62,13 @@ Names that 0.8 deprecated:
 
 ### Changed
 
+- Decoding threads are on by default (`decode_threads="auto"`, one for each CPU):
+  `stream_members()`, `extract_all()` and `verify_all()` decompress ahead without being
+  asked. The order, the bytes and the errors are the same, except that a failed read of
+  your file is made again, and an error that does not come back is not raised. It takes
+  up to about 128 MiB more memory for the whole program, plus one more decompressor and
+  about 3 MiB for each thread. `decode_threads=2` sets how many threads at most, and
+  `decode_threads=1` turns them off.
 - A compressed file whose method archivey doesn't support, such as a zstd file that
   needs a dictionary, opens and can be listed. The `UnsupportedFeatureError` comes when
   you read it, as for a member of a ZIP. Before, `open_archive()` raised it.
@@ -86,10 +93,10 @@ Names that 0.8 deprecated:
 
 ### Performance
 
-- `decode_threads` also decompresses bzip2 data on several threads, such as a
-  `.tar.bz2`, without rapidgzip: almost three times faster on four cores. The same goes
-  for xz and lzip files written in blocks, as `xz -T0` and `plzip` write them. It works
-  for `open()`, `read()` and `open_stream()` too. The `archivey` command uses it.
+- The decoding threads also decompress bzip2 data, such as a `.tar.bz2`, without rapidgzip:
+  almost three times faster on four cores. The same goes for xz and lzip files written
+  in blocks, as `xz -T0` and `plzip` write them. It works for `open()`, `read()` and
+  `open_stream()` too.
 - Listing an uncompressed TAR file takes about a fifth of the time: 9 ms instead of 48
   for 1,000 files packed by GNU `tar`. It does not change for a TAR that stores each
   file's exact times (`tar --format=pax`, Python's `tarfile.add()`).

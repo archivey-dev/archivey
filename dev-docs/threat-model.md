@@ -760,11 +760,13 @@ the first short read.
 
 #### Decoder memory
 
-With `decode_threads` above 1, a pass runs several decoders at once. They are held to
-the cap together ([decoding ahead](topics/decode-ahead.md)). The blocks of one stream
-that threads decode are held to half the cap, with their input. Their LZMA dictionaries
-and the ordinary decoder's have to fit in the rest. The next bzip2 block, which the
-reader waits for, may pass that half, but is held to the cap by itself.
+With `decode_threads` above 1, the default where there is more than one CPU, a pass runs
+several decoders at once. They are held to the cap together ([decoding
+ahead](topics/decode-ahead.md)). The blocks of one stream that threads decode are held
+to half the cap, with their input. Their LZMA dictionaries and the ordinary decoder's
+have to fit in the rest. The next bzip2 block, which the reader waits for, may pass that
+half, but is held to the cap by itself. That cap is for one reader. What all readers of
+the process hold ahead of their callers stays within 128 MiB together.
 
 **Property.** A codec never allocates a working set larger than
 `DecoderLimits.max_decoder_memory` (2 GiB) because the archive declared one. A decoder

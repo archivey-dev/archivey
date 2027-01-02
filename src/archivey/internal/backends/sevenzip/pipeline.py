@@ -1325,18 +1325,26 @@ def folder_decoder_memory(folder: SevenZipFolder) -> int | None:
     """What the decoders of ``folder`` count for in ``max_decoder_memory`` together.
     ``None`` when the coder properties do not say: a zstd window is in the data."""
 
-    def reads_zstd(chain: _Chain) -> bool:
-        return any(
-            isinstance(stage, _CodecStage) and stage.codec is Codec.ZSTD
-            for stage in chain.stages
-        ) or (
-            isinstance(chain.source, _Bcj2Stage)
-            and any(reads_zstd(branch) for branch in chain.source.branches)
-        )
-
     plan = plan_folder(folder)
     # Only a zstd stage reads a source.
-    return None if reads_zstd(plan) else sum(_declared_decoder_memory(plan, ()))
+    if _reads(plan, Codec.ZSTD):
+        return None
+    return sum(_declared_decoder_memory(plan, ()))
+
+
+def reads_bzip2(folder: SevenZipFolder) -> bool:
+    """Whether a decoder of ``folder`` is bzip2."""
+    return _reads(plan_folder(folder), Codec.BZIP2)
+
+
+def _reads(chain: _Chain, codec: Codec) -> bool:
+    return any(
+        isinstance(stage, _CodecStage) and stage.codec is codec
+        for stage in chain.stages
+    ) or (
+        isinstance(chain.source, _Bcj2Stage)
+        and any(_reads(branch, codec) for branch in chain.source.branches)
+    )
 
 
 def _zstd_first_frame_window(source: BinaryIO) -> int | None:

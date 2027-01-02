@@ -23,6 +23,7 @@ import pytest
 
 from archivey.config import DecoderLimits, FormatPolicy
 from archivey.exceptions import CorruptionError
+from archivey.internal.streams import block_ahead
 from archivey.internal.streams.block_ahead import BlockJobs, InputAhead
 from archivey.internal.streams.codecs import (
     lzip_ahead,
@@ -43,14 +44,15 @@ from tests.test_block_ahead import (
     check_a_forked_child,
     check_interrupts_beside_the_lock,
     check_interrupts_on_any_line,
+    no_thread_from_before,
     taken,
 )
 from tests.test_read_after_failure import _in_its_own_thread
 
-# ``taken`` is a fixture.
+# Both are fixtures.
 from tests.test_salvage_segments_xz import _stream as xz_stream, _text
 
-__all__ = ["taken"]
+__all__ = ["no_thread_from_before", "taken"]
 
 DATA = _text(900_000, 5)
 
@@ -806,7 +808,7 @@ def test_a_block_decodes_from_the_pieces_it_was_read_in(kind: str, size: int) ->
 @pytest.mark.parametrize("kind", ["lzip", "xz"])
 def test_a_job_holds_no_copy_of_its_input(kind: str) -> None:
     jobs: BlockJobs[Any] = BlockJobs(2)
-    jobs._running = {1, 2}  # so none starts
+    jobs._running = {block_ahead._Turn(), block_ahead._Turn()}  # so none starts
     ahead = _ahead(kind, jobs)
     blob = _blob(kind)
     for at in range(0, len(blob), 65_536):

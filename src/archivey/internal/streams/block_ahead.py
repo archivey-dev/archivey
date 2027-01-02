@@ -19,9 +19,7 @@ and raises what it always raised.
 from __future__ import annotations
 
 import functools
-import os
 import threading
-import weakref
 from collections import OrderedDict, deque
 from collections.abc import Callable, Hashable, Sized
 from dataclasses import dataclass
@@ -37,7 +35,12 @@ from typing import (
 
 from archivey.config import ProcessIsolation
 from archivey.internal.caller_stop import release_left_held
-from archivey.internal.streams.decode_ahead import MAX_AHEAD_BYTES
+from archivey.internal.streams.decode_pool import (
+    MAX_AHEAD_BYTES,
+    POOL,
+    Share,
+    restart_after_fork,
+)
 
 if TYPE_CHECKING:
     from archivey.internal.config import StreamConfig
@@ -45,6 +48,10 @@ if TYPE_CHECKING:
 # Output one decoder gives before its stream is read ahead. A read of a header or of a
 # small file starts no thread, and neither does a seek for a few bytes.
 START_AFTER = 1 << 20
+# Input read ahead of the decoder before it has read as much itself. From there it can
+# grow with that. So a read that stops early has fetched at most about twice what it
+# needed, or this much more.
+_FIRST_AHEAD = 8 << 20
 
 # A running job calls this before each step of its decoder, with all the output it may
 # hold after that. ``False``: stop.
@@ -129,6 +136,10 @@ class BlockJobs(Generic[T]):
     ordinary decoder then decodes that block, and what it holds for that is its own,
     beside the bound.
 
+    The output, and the threads, count in ``decode_pool`` with everything else that
+    decodes ahead. When others leave no room there, no block gets a job, and when they
+    have the threads, a job waits until the reader needs its block, and is dropped.
+
     ``max_memory``, when given, also bounds ``max_bytes`` together with the ``memory``
     of the decoders at work and of the ordinary one, which its owner tells
     :meth:`decoder_takes`.
@@ -157,17 +168,18 @@ class BlockJobs(Generic[T]):
         self._leaving: set[_Job[T]] = set()
         # Bytes of input let go of meanwhile, which those threads may still have.
         self.input_left = 0
-        # Set while the stream adds input past the limit, for the decoder alone.
+        # Set while the stream adds input past a limit, for the decoder alone.
         self.no_input_room = False
-        # The turn of each thread at work.
+        # The turn of each thread at work, here and in the pool.
         self._running: set[_Turn] = set()
         # The output of the block taken last, which the decoder gives out bit by bit.
         self._taken = 0
+        self._share = Share(POOL)
         self._recent: deque[int] = deque(maxlen=4)
         # One block for each thread, and two once a block was taken: a read that stops
         # early wastes less.
         self._window = max(2, threads)
-        _LIVE.add(self)
+        restart_after_fork(self)
 
     def after_fork(self) -> None:
         """A forked child has none of the threads, and one of them may have held the
@@ -178,6 +190,7 @@ class BlockJobs(Generic[T]):
         self.drop_all()
         self._leaving.clear()
         self.input_left = 0
+        self._count()
 
     @property
     def _held(self) -> int:
@@ -185,6 +198,9 @@ class BlockJobs(Generic[T]):
         kept between two of its steps."""
         jobs = (*self._jobs.values(), *self._leaving)
         return self._taken + sum(job.held for job in jobs)
+
+    def _count(self) -> None:
+        self._share.hold(self._held + self.input_left)
 
     @property
     @_on_the_reader
@@ -207,6 +223,7 @@ class BlockJobs(Generic[T]):
                 self._crowded
                 or len(self._jobs) >= self._window
                 or held > self._max_output
+                or not self._share.fits(held + self.input_left)
             )
 
     @_on_the_reader
@@ -216,6 +233,7 @@ class BlockJobs(Generic[T]):
         with self._changed:
             if self._leaving:
                 self.input_left += size
+                self._count()
 
     @property
     def needs_from(self) -> int | None:
@@ -300,32 +318,45 @@ class BlockJobs(Generic[T]):
         with self._changed:
             fits = not (self._crowded or self.no_input_room)
             if fits and size is not None:
-                fits = self._held + size <= self._max_output
+                held = self._held + size
+                fits = held <= self._max_output and self._share.try_hold(
+                    held + self.input_left
+                )
             if fits:
                 job.held = size or 0
                 self._jobs[key] = job
                 self._waiting.append(job)
         if fits:
-            self._start_thread()
+            self._start_threads()
 
-    def _start_thread(self) -> None:
-        turn = _Turn()
-        try:
-            with self._changed:
-                if not self._waiting or len(self._running) >= self._threads:
+    def _start_threads(self) -> None:
+        """Start one for each job that waits, as far as ``threads`` allows."""
+        for _ in range(self._threads):
+            turn = _Turn()
+            try:
+                with self._changed:
+                    wanted = self._waiting and len(self._running) < self._threads
+                    if wanted:
+                        self._running.add(turn)
+                        wanted = POOL.enter(turn, self._threads)
+                        if not wanted:
+                            self._running.discard(turn)
+                if not wanted:
                     return
-                self._running.add(turn)
-            threading.Thread(
-                target=self._work, args=(turn,), name="archivey-decode", daemon=True
-            ).start()
-        except BaseException as exc:
-            # An interrupt can come anywhere here, also once the thread runs. One that
-            # has not begun finds its turn gone, and ends.
-            with self._changed:
-                if not turn.begun:
-                    self._running.discard(turn)
-            # No more threads, or a platform without them.
-            if not isinstance(exc, RuntimeError):
+                # Not under the lock: the thread then has its job when this returns, and
+                # the reader waits for that in place of decoding the block too.
+                threading.Thread(
+                    target=self._work, args=(turn,), name="archivey-decode", daemon=True
+                ).start()
+            except BaseException as exc:
+                # An interrupt can come anywhere here, also once the thread runs. One
+                # that has not begun finds its turn gone, and ends.
+                with self._changed:
+                    if not turn.begun:
+                        self._leave(turn)
+                # No more threads, or a platform without them.
+                if isinstance(exc, RuntimeError):
+                    return
                 raise
 
     @_on_the_reader
@@ -334,6 +365,7 @@ class BlockJobs(Generic[T]):
         asks at the start of a block, so it has given out the one it took before."""
         with self._changed:
             self._taken = 0
+            self._count()
         job = self._jobs.get(key)
         return None if job is None else job.end
 
@@ -342,6 +374,7 @@ class BlockJobs(Generic[T]):
         """What the block's job gave once it is decoded, or ``None`` when it gave none.
         The blocks before it are dropped. What it gave is still counted, until
         :meth:`end_of` is asked about the next block."""
+        self._start_threads()
         while self._jobs:
             first, job = next(iter(self._jobs.items()))
             if first == key:
@@ -366,8 +399,8 @@ class BlockJobs(Generic[T]):
     @_on_the_reader
     def clear(self) -> None:
         """Drop every block, for a decoder that starts again elsewhere."""
-        self.drop_all()
         self._taken = 0
+        self.drop_all()
         self._window = max(2, self._threads)
 
     @_on_the_reader
@@ -383,6 +416,7 @@ class BlockJobs(Generic[T]):
             self._let_go(job)
         self._jobs.clear()
         self._waiting.clear()
+        self._count()
 
     def _drop(self, key: Hashable) -> None:
         with self._changed:
@@ -391,6 +425,7 @@ class BlockJobs(Generic[T]):
             del self._jobs[key]
             if not job.started:
                 self._waiting.remove(job)
+            self._count()
 
     def _let_go(self, job: _Job[T]) -> None:
         job.dropped = True
@@ -410,15 +445,19 @@ class BlockJobs(Generic[T]):
         try:
             self._decode_waiting(turn)
         finally:
-            with self._changed:
-                self._running.discard(turn)
+            self._leave(turn)
+
+    def _leave(self, turn: object) -> None:
+        with self._changed:
+            self._running.discard(turn)
+            POOL.leave(turn)
 
     def _decode_waiting(self, turn: _Turn) -> None:
         while True:
             with self._changed:
                 if not self._waiting:
                     # Under the lock, so that a block added next finds the place free.
-                    self._running.discard(turn)
+                    self._leave(turn)
                     return
                 job = self._waiting.popleft()
                 job.started = True
@@ -445,6 +484,7 @@ class BlockJobs(Generic[T]):
                     self._leaving.discard(job)
                     if not self._leaving:
                         self.input_left = 0
+                    self._count()
                     self._changed.notify_all()
             # Not held while this thread waits for the lock.
             del job, out
@@ -455,22 +495,13 @@ class BlockJobs(Generic[T]):
                 return False
             if job.size is not None:
                 return True  # counted when it was added
-            if self._held - job.held + size > self._max_output:
+            held = self._held - job.held + size
+            if held > self._max_output or not self._share.try_hold(
+                held + self.input_left
+            ):
                 return False
             job.held = size
             return True
-
-
-_LIVE: weakref.WeakSet[BlockJobs[Any]] = weakref.WeakSet()
-
-
-def _after_fork() -> None:
-    for jobs in list(_LIVE):
-        jobs.after_fork()
-
-
-if hasattr(os, "register_at_fork"):
-    os.register_at_fork(after_in_child=_after_fork)
 
 
 def block_jobs(config: StreamConfig, *, dictionaries: bool) -> BlockJobs[Any] | None:
@@ -496,10 +527,15 @@ def block_jobs(config: StreamConfig, *, dictionaries: bool) -> BlockJobs[Any] | 
     ):
         return None
     return BlockJobs(
-        config.decode_threads,
-        MAX_AHEAD_BYTES if cap is None else min(cap // 2, MAX_AHEAD_BYTES),
-        cap if dictionaries else None,
+        config.decode_threads, max_jobs_bytes(cap), cap if dictionaries else None
     )
+
+
+def max_jobs_bytes(max_decoder_memory: int | None) -> int:
+    """What the jobs of one stream may hold."""
+    if max_decoder_memory is None:
+        return MAX_AHEAD_BYTES
+    return min(max_decoder_memory // 2, MAX_AHEAD_BYTES)
 
 
 class BlockFinder(Protocol):
@@ -547,7 +583,9 @@ class InputAhead:
     has not fed yet, the blocks the jobs decode, and the block the ``finder`` is in. All
     of them point into the same pieces. :attr:`held` is that whole, and the stream reads
     no further ahead once it is ``jobs.max_input``. It still reads what it feeds next,
-    so it is never stuck, and ``held`` is over the limit by one piece at most.
+    so it is never stuck, and ``held`` is over the limit by one piece at most. It counts
+    in ``decode_pool`` too. When others leave no room there, the stream reads no further
+    ahead, and the block the ``finder`` is in is given up.
 
     A thread can still be in a block that was dropped, with its input. So what is let go
     of here then counts in ``held`` until no thread is in such a block.
@@ -558,6 +596,7 @@ class InputAhead:
     def __init__(self, finder: BlockFinder) -> None:
         self.finder = finder
         finder.input = self
+        self._share = Share(POOL)
         self.active = False
         # The source raised on a read ahead: the feed that needs those bytes reads them
         # again, and raises if that fails too.
@@ -568,9 +607,11 @@ class InputAhead:
         # next byte to read. ``_next`` is where in ``_pieces`` the one to feed is.
         self._start = self._fed = self.read_to = 0
         self._next = 0
+        # Where the decoder started or went on, for how far to read ahead of it.
+        self._from = 0
 
     def start(self, offset: int) -> None:
-        self._start = self._fed = self.read_to = offset
+        self._start = self._fed = self._from = self.read_to = offset
         self.finder.restart(offset)
         self.active = True
 
@@ -582,10 +623,17 @@ class InputAhead:
         self._pieces.clear()
         self._start = self._fed = self.read_to
         self._next = 0
+        self._count()
 
     @property
     def held(self) -> int:
-        return self.read_to - self._start + self.finder.jobs.input_left
+        return self._here + self.finder.jobs.input_left
+
+    @property
+    def _here(self) -> int:
+        """:attr:`held` without what was let go of, which ``jobs`` counts in the
+        pool."""
+        return self.read_to - self._start
 
     @property
     def waiting(self) -> bool:
@@ -593,10 +641,24 @@ class InputAhead:
         return self._next < len(self._pieces) or self.ended
 
     def wants(self, size: int) -> bool:
-        """Whether to read up to ``size`` bytes further ahead now."""
-        return not (self.stopped or self.ended or self.finder.full) and (
-            self.held + size <= self.finder.jobs.max_input
+        """Whether to read up to ``size`` bytes further ahead now. They are then counted
+        in the pool, until :meth:`add` has them or :meth:`stop` is called."""
+        unfed = self.read_to - self._fed
+        return (
+            not (self.stopped or self.ended)
+            and unfed < max(_FIRST_AHEAD, self._fed - self._from)
+            and not self.finder.full
+            and self.held + size <= self.finder.jobs.max_input
+            and self._share.try_hold(self._here + size)
         )
+
+    def stop(self) -> None:
+        """The read ahead after :meth:`wants` failed."""
+        self.stopped = True
+        self._count()
+
+    def _count(self) -> None:
+        self._share.hold(self._here)
 
     def add(self, piece: bytes) -> None:
         """The source's next bytes, or ``b""`` at its end."""
@@ -605,14 +667,17 @@ class InputAhead:
             self.ended = True
             self.finder.end()
             self._drop_unneeded()
+            self._count()
             return
         self._pieces.append(piece)
         self.read_to += len(piece)
         jobs = self.finder.jobs
         try:
-            # Only a read for the decoder itself passes the limit. A thread that began a
-            # block of it would keep the piece when the decoder is done with it.
-            jobs.no_input_room = self.held > jobs.max_input
+            # Only a read for the decoder itself passes the limit, or the pool's. A thread
+            # that began a block of it would keep the piece when the decoder is done with
+            # it.
+            in_pool = self._share.try_hold(self._here)
+            jobs.no_input_room = self.held > jobs.max_input or not in_pool
             self.finder.feed(piece)
         finally:
             jobs.no_input_room = False
@@ -624,6 +689,10 @@ class InputAhead:
             self.finder.give_up()
             jobs.drop_all()
             self._drop_unneeded()
+        elif not self._share.fits(self._here):
+            self.finder.give_up()
+            self._drop_unneeded()
+        self._count()
 
     def take(self) -> bytes:
         """The next piece to feed; ``b""`` at the source's end."""
@@ -633,6 +702,7 @@ class InputAhead:
         self._next += 1
         self._fed += len(piece)
         self._drop_unneeded()
+        self._count()
         return piece
 
     def _drop_unneeded(self) -> None:

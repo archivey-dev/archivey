@@ -100,6 +100,7 @@ from archivey.internal.backends.sevenzip.pipeline import (
     is_plain_lzma2,
     open_folder_pipeline,
     plain_lzma2_filters,
+    reads_bzip2,
 )
 from archivey.internal.backends.sevenzip.salvage import (
     EndHeaderFind,
@@ -189,7 +190,9 @@ from archivey.internal.streams.archive_stream import (
     ArchiveStreamImpl,
     MemberStreamParts,
 )
+from archivey.internal.streams.block_ahead import max_jobs_bytes
 from archivey.internal.streams.callers_source import from_source_callback
+from archivey.internal.streams.codecs.bzip2_blocks import MAX_BLOCK_OUTPUT
 from archivey.internal.streams.codecs.isolated import natives_for_trials
 from archivey.internal.streams.codecs.lzma2_restarts import (
     MIN_RESTART_DISTANCE,
@@ -1059,7 +1062,13 @@ class _FoldersAhead:
         if self._room is None or self._folder(index) is not None:
             return False
         try:
-            memory = folder_decoder_memory(self._reader._archive.folders[index])
+            folder = self._reader._archive.folders[index]
+            memory = folder_decoder_memory(folder)
+            if memory is not None and reads_bzip2(folder):
+                # Its blocks decode on threads too (``block_ahead``), and its own
+                # decoder holds one whole.
+                cap = self._reader._config.decoder_limits.max_decoder_memory
+                memory += max_jobs_bytes(cap) + MAX_BLOCK_OUTPUT
         except ArchiveyError:  # The folder's own open raises it.
             memory = None
         return memory is None or memory > self._room

@@ -75,6 +75,8 @@ Package map:
 - :mod:`.block_ahead` — ``BlockJobs`` / ``InputAhead``: worker threads decode the
   blocks ahead inside one compressed stream (the same setting); each codec's finder
   is in ``codecs``.
+- :mod:`.decode_pool` — ``DecodePool``: the threads and the memory that both of these
+  share, for the whole process.
 - :mod:`.blocks` — ``BlockStream``: a file stored as fixed-size blocks that each
   decode on their own, for ``archivey.formats.block_stream``.
 - :mod:`.helper_streams` — the streams behind ``archivey.formats.decoder_stream``,

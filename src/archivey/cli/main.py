@@ -1332,8 +1332,6 @@ def _config(
         decoder_limits=DecoderLimits()
         if max_ratio is None
         else DecoderLimits(max_ratio=max_ratio.ratio),
-        # The command has the process to itself, so it takes the cores there are.
-        decode_threads="auto",
     )
 
 

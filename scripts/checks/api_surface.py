@@ -113,9 +113,10 @@ EXPERIMENTAL = (
     "archivey.ArchiveReader.backends_used",
 )
 
-#: The tuning settings any release may change or remove (``docs/versioning.md``, DR-12a).
-#: They are judged like :data:`EXPERIMENTAL` names, and so is the constructor parameter
-#: that sets each one (:func:`_stable_init`). ``tests/test_api_surface.py`` pins the list.
+#: The tuning settings any release may change or remove (``docs/versioning.md``,
+#: DR-12a). They are judged like :data:`EXPERIMENTAL` names, and so is the constructor
+#: parameter that sets each one (:func:`_stable_init`). ``tests/test_api_surface.py``
+#: pins the list.
 TUNING_SETTINGS = (
     "archivey.detection_cost.FAST_BUDGET",
     "archivey.detection_cost.BALANCED_BUDGET",
@@ -619,10 +620,10 @@ def classify(old: list[str], new: list[str]) -> tuple[list[str], list[str]]:
     added line is allowed in a patch only when its own name is experimental, or it adds
     a value to an open-ended enum (DR-12a). Anything else added (a name, a parameter, a
     field, an item of ``ARCHIVE_INTEGRITY_CODES``, a CLI option) needs a minor release.
-    A constructor that differs only in its :data:`TUNING_SETTINGS` is allowed in a patch.
-    A stable line that only mentions an experimental name, such as ``FormatPolicy``'s
-    constructor with its ``replace=`` parameter, is judged as a stable line: the
-    maintainer then decides whether the change is a minor.
+    A constructor that differs only in its :data:`TUNING_SETTINGS` is allowed in a
+    patch. A stable line that only mentions an experimental name, such as
+    ``FormatPolicy``'s constructor with its ``replace=`` parameter, is judged as a
+    stable line: the maintainer then decides whether the change is a minor.
     """
     old_set, new_set = set(old), set(new)
     open_enums = {

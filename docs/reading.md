@@ -87,22 +87,25 @@ finds the archive held, archivey runs a garbage collection and tries once more b
 
 ### Decoding on several threads
 
-A pass over a large archive can use more than one CPU core:
+A pass over a large archive uses all the CPU cores your program may run on. While your code handles
+one member, archivey decompresses the next parts of the archive on other threads. Members still come
+one at a time, in the same order, with the same errors, and your callbacks still run on your own
+thread. If reading the file fails for one of the threads, archivey reads that part again itself, so
+you only see the error if it happens again. On four cores, a 7z archive made with 7-Zip's defaults
+or a ZIP of large files reads about three times faster.
+
+`decode_threads` says how many threads to use at most. Set it in a container with a CPU quota, such
+as `docker run --cpus`, because archivey can't see the quota, or to leave cores for other work. With
+`1`, everything is decompressed on your own thread:
 
 ```python
-config = archivey.ArchiveyConfig(decode_threads=4)
+config = archivey.ArchiveyConfig(decode_threads=2)
 with archivey.open_archive("backup.7z", config=config) as archive:
     archive.extract_all("out/")
 ```
 
-While your code handles one member, archivey decompresses the next parts of the archive on other
-threads. Members still come one at a time, in the same order, with the same errors, and your
-callbacks still run on your own thread. If reading the file fails for one of the threads, archivey
-reads that part again itself, so you only see the error if it happens again. On four cores, a 7z
-archive made with 7-Zip's defaults or a ZIP of large files reads about three times faster.
-
-`decode_threads="auto"` uses one thread for each CPU your program may run on. In a container with a
-CPU quota, such as `docker run --cpus`, give a number instead, because archivey can't see the quota.
+All the archives your program has open share these threads. If it already reads several archives at
+once on its own threads, and the cores are busy, each of them decompresses on its own thread.
 
 A very large file in a ZIP reads through the rapidgzip accelerator instead, if you have it: it can
 split one file over all the cores. You can leave both on.
@@ -117,14 +120,13 @@ archive is a remote file or is inside another archive, but bzip2, xz and lzip da
 Deflated ZIP members don't use them either in a ZIP opened with `seekable_members=True` or
 `use_rapidgzip="on"`.
 
-The threads need up to about 128 MiB more memory for ZIP members and 7z archives, and as much again
-for bzip2, xz and lzip data, plus one more decompressor and about 3 MiB for each thread. Those three
-use no threads when you set `DecoderLimits.max_decoder_memory` below 96 MiB. If you only want some
-of the members, choose them with `members=`, as names or a function: archivey then decompresses only
-those ahead, and calls the function for all of them before the pass starts. In a 7z with symlinks,
-archivey calls the function as it reaches each member instead, unless you called `members()` first.
-A member it leaves out there, or one you skip inside your loop, may have been decompressed for
-nothing.
+The threads need up to about 128 MiB more memory, for all open archives together, plus one more
+decompressor and about 3 MiB for each thread. bzip2, xz and lzip data uses no threads when you set
+`DecoderLimits.max_decoder_memory` below 96 MiB. If you only want some of the members, choose them
+with `members=`, as names or a function: archivey then decompresses only those ahead, and calls the
+function for all of them before the pass starts. In a 7z with symlinks, archivey calls the function
+as it reaches each member instead, unless you called `members()` first. A member it leaves out
+there, or one you skip inside your loop, may have been decompressed for nothing.
 
 ### Members that change later
 

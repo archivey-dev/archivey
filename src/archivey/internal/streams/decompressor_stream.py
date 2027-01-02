@@ -2253,7 +2253,7 @@ class DecompressorStream(ReadOnlyIOStream):
                 if from_source_callback(exc):
                     raise
                 self._source_due = ahead.read_to
-                ahead.stopped = True
+                ahead.stop()
                 return
             ahead.add(piece)
 

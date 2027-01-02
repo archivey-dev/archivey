@@ -228,8 +228,11 @@ class XzBlocksDecompressor:
         self._finder = finder
         self._limits = limits
         # Finds where each block ends, and compares the index to the blocks.
+        # Until a block is taken it may give up on tiny chunks: ``inner`` then decodes
+        # the rest of the stream, and checks its index.
         self._walker = _XzBlockWalker(check)
         self._walker.keep_ended = False
+        self._walker.checks_only = True
         # Input not used yet, and its offset in the stream.
         self._held = bytearray()
         self._pos = STREAM_HEADER_SIZE
@@ -338,7 +341,7 @@ class XzBlocksDecompressor:
             return False
         at = self._start + self._pos
         end = self._finder.reached(at, bytes(held[:size]), self._check)
-        if end is not None:
+        if end is not None and not self._walker.gave_up:
             if len(held) < end - at:
                 return False
             out = self._finder.jobs.take(at)
@@ -347,6 +350,7 @@ class XzBlocksDecompressor:
                 self._boundary = self._pos
                 self._ready = memoryview(out)
                 self._took = True
+                self._walker.checks_only = False
                 if self._inner is not None:
                     release_decoder(self._inner)
                     self._inner = None

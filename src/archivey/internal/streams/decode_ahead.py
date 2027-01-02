@@ -19,9 +19,7 @@ the pass:
 
 from __future__ import annotations
 
-import os
 import threading
-import weakref
 import zlib
 from collections import deque
 from collections.abc import Callable, Iterable, Iterator
@@ -40,14 +38,15 @@ from archivey.internal.streams.callers_source import (
     from_source_callback,
     from_source_read,
 )
+from archivey.internal.streams.decode_pool import (
+    MAX_AHEAD_BYTES,
+    POOL,
+    Share,
+    restart_after_fork,
+)
 from archivey.internal.streams.kept_errors import KeptError, is_failed_check
 from archivey.internal.streams.streamtools.base import ReadOnlyIOStream
 
-# The most decoded bytes held for units the pass has not read. The unit it reads now can
-# go past it by two steps, so a full buffer never stops the pass. Not in the config: it
-# sets how far an opt-in pass runs ahead, and refuses no archive. An archive cannot
-# raise it, and a caller with less memory leaves ``decode_threads`` at 1.
-MAX_AHEAD_BYTES = 128 << 20
 # Units smaller than this gain nothing: the threads then compete for the GIL.
 MIN_UNIT_SIZE = 1 << 20
 _STEP = 1 << 20  # One decoder call's output, at most.
@@ -153,6 +152,10 @@ class DecodeAhead:
 
     ``units`` can give ``None``: no more units until the pass has moved on, and then it
     is asked again.
+
+    The decoded bytes held, at most ``max_bytes`` here, and the threads in a step count
+    in ``decode_pool`` with everything else that decodes ahead. The unit being read can
+    go past both: by two steps held, and by one thread while the pass waits for it.
     """
 
     def __init__(
@@ -170,11 +173,13 @@ class DecodeAhead:
         self._full_window = self._size = threads + 1
         self._leaving = 0  # Workers in a step of a unit that was dropped.
         self._held = 0  # Decoded bytes held, and the steps under way.
+        self._share = Share(POOL)
+        self._awaited = False  # The pass waits for the first unit of the window.
         self._closed = False
         # The threads are gone: a worker died, of a bug or of no memory, or ``stop()``.
         self._broken = False
         self._started = 0
-        _LIVE.add(self)
+        restart_after_fork(self)
 
     def after_fork(self) -> None:
         """A forked child has none of the threads, and one of them may have held the
@@ -208,10 +213,15 @@ class DecodeAhead:
                     elif head.failed or self._broken:
                         raise AheadFailed
                     elif not any(self._hungry(active) for active in self._window):
+                        if not head.busy:
+                            self._awaited = True
+                            self._ready.notify_all()
                         self._ready.wait()
+                        self._awaited = False
                 if data is not None:
                     return data
         except BaseException:
+            self._awaited = False
             release_left_held(self._ready)
             raise
 
@@ -291,7 +301,8 @@ class DecodeAhead:
         active = _Active(unit, left=unit.packed_size)
         with self._ready:
             self._window.append(active)
-        while self._started < self._threads:
+        # A pass with one unit needs one.
+        while self._started < min(self._threads, len(self._window)):
             thread = threading.Thread(
                 target=self._work, name="archivey-decode", daemon=True
             )
@@ -368,7 +379,7 @@ class DecodeAhead:
         if start or n < len(data):
             data = data[start : start + n]
         active.out_held -= len(data)
-        self._held -= len(data)
+        self._hold(-len(data))
         self._ready.notify_all()
         return data
 
@@ -376,11 +387,15 @@ class DecodeAhead:
         active.dropped = True
         active.decompressor = None  # A worker in a step of it has it still.
         self._leaving += active.busy
-        self._held -= active.out_held
+        self._hold(-active.out_held)
         active.out_held = 0
         active.out.clear()
         active.packed.clear()
         self._ready.notify_all()
+
+    def _hold(self, more: int) -> None:
+        self._held += more
+        self._share.hold(self._held)
 
     @staticmethod
     def _release(active: _Active) -> None:
@@ -389,8 +404,9 @@ class DecodeAhead:
 
     # The workers ------------------------------------------------------------------
 
-    def _next_step(self) -> _Active | None:
-        """The first unit in pass order that can take a step now."""
+    def _next_step(self, turn: object) -> _Active | None:
+        """The first unit in pass order that can take a step now, if the pool lets
+        ``turn`` in for it. The step's output is then counted as held."""
         # One decoder for each thread, and one for the unit being read if they are all
         # started: it cannot wait for the others, which may wait for it.
         started = self._leaving + sum(
@@ -405,15 +421,25 @@ class DecodeAhead:
                 decompressor = active.decompressor
                 if decompressor is None or decompressor.needs_input:
                     continue
-            if self._held + _STEP <= self._max_bytes or (
-                index == 0 and active.out_held < 2 * _STEP
+            after = self._held + _STEP
+            if not (
+                (after <= self._max_bytes and self._share.try_hold(after))
+                or (index == 0 and active.out_held < 2 * _STEP)
             ):
-                return active
+                continue
+            # The next read looks again, and so does each step that ends.
+            limit = None if index == 0 and self._awaited else self._threads
+            if not POOL.enter(turn, limit):
+                self._hold(0)
+                return None
+            self._hold(_STEP)
+            return active
         return None
 
     def _work(self) -> None:
+        turn = object()
         try:
-            self._take_steps()
+            self._take_steps(turn)
         except BaseException:
             # The pass must not wait for this thread: it goes on without any. The unit
             # it had stays ``busy``, so no other worker goes on past a lost step.
@@ -421,19 +447,20 @@ class DecodeAhead:
                 self._broken = True
                 self._ready.notify_all()
             raise
+        finally:
+            POOL.leave(turn)
 
-    def _take_steps(self) -> None:
+    def _take_steps(self, turn: object) -> None:
         ready = self._ready
         while True:
             with ready:
                 while True:
                     if self._closed or self._broken:
                         return
-                    if (active := self._next_step()) is not None:
+                    if (active := self._next_step(turn)) is not None:
                         break
                     ready.wait()
                 active.busy = True
-                self._held += _STEP
                 data = b""
                 decompressor = active.decompressor
                 if (decompressor is None or decompressor.needs_input) and active.packed:
@@ -450,8 +477,10 @@ class DecodeAhead:
                     failed = True  # All its input is used, and it wants more.
             except Exception:  # noqa: BLE001 - raised by the decode without threads
                 failed = True
+            finally:
+                POOL.leave(turn)
             with ready:
-                self._held -= _STEP
+                self._hold(-_STEP)
                 if active.dropped:
                     decompressor = None
                     self._leaving -= 1
@@ -484,7 +513,7 @@ class DecodeAhead:
         if out:
             active.out.append(out)
             active.out_held += len(out)
-            self._held += len(out)
+            self._hold(len(out))
         # The feed can have failed during the step, and what comes next has a hole then.
         failed = failed or active.failed
         done = done and not failed
@@ -492,18 +521,6 @@ class DecodeAhead:
         active.done, active.failed = done, failed
         if failed or done:
             active.decompressor = None
-
-
-_LIVE: weakref.WeakSet[DecodeAhead] = weakref.WeakSet()
-
-
-def _after_fork() -> None:
-    for ahead in list(_LIVE):
-        ahead.after_fork()
-
-
-if hasattr(os, "register_at_fork"):
-    os.register_at_fork(after_in_child=_after_fork)
 
 
 class AheadStream(ReadOnlyIOStream):
