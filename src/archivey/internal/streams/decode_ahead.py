@@ -423,13 +423,14 @@ class DecodeAhead:
                     continue
             after = self._held + _STEP
             if not (
-                (after <= self._max_bytes and self._share.fits(after))
+                (after <= self._max_bytes and self._share.try_hold(after))
                 or (index == 0 and active.out_held < 2 * _STEP)
             ):
                 continue
             # The next read looks again, and so does each step that ends.
             limit = None if index == 0 and self._awaited else self._threads
             if not POOL.enter(turn, limit):
+                self._hold(0)
                 return None
             self._hold(_STEP)
             return active

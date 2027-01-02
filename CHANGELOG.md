@@ -66,8 +66,9 @@ Names that 0.8 deprecated:
   `stream_members()`, `extract_all()` and `verify_all()` decompress ahead without being
   asked. The order, the bytes and the errors are the same, except that a failed read of
   your file is made again, and an error that does not come back is not raised. It takes
-  up to about 128 MiB more memory for the whole program. `decode_threads=2` sets how
-  many threads at most, and `decode_threads=1` turns them off.
+  up to about 128 MiB more memory for the whole program, plus one more decompressor and
+  about 3 MiB for each thread. `decode_threads=2` sets how many threads at most, and
+  `decode_threads=1` turns them off.
 - A compressed file whose method archivey doesn't support, such as a zstd file that
   needs a dictionary, opens and can be listed. The `UnsupportedFeatureError` comes when
   you read it, as for a member of a ZIP. Before, `open_archive()` raised it.

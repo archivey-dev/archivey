@@ -263,6 +263,31 @@ def test_the_pool_adds_up() -> None:
     assert len(pool._running) == 3
 
 
+@pytest.mark.parametrize("kind", ["members", "blocks"])
+def test_a_thread_counts_its_step_before_it_looks_whether_it_fits(
+    kind: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Otherwise the threads of two readers could look at once, and both go on."""
+    counted: list[bool] = []
+    fits = Share.fits
+
+    def watch(self: Share, size: int) -> bool:
+        if threading.current_thread() is not threading.main_thread():
+            counted.append(POOL._held.get(self._key, 0) >= size)
+        return fits(self, size)
+
+    monkeypatch.setattr(Share, "fits", watch)
+    if kind == "members":
+        out = io.BytesIO()
+        with zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED) as z:
+            for name, data in FILES.items():
+                z.writestr(name, data)
+        assert _read_zip(out.getvalue(), 4) == FILES
+    else:
+        assert _read_stream(BZ2, 4) == DATA
+    assert counted and all(counted)
+
+
 @pytest.mark.skipif(not hasattr(os, "fork"), reason="needs os.fork")
 def test_a_forked_child_has_the_threads_to_itself() -> None:
     script = """

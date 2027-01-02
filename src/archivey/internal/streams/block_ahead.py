@@ -493,10 +493,11 @@ class BlockJobs(Generic[T]):
             if job.size is not None:
                 return True  # counted when it was added
             held = self._held - job.held + size
-            if held > self._max_output or not self._share.fits(held + self.input_left):
+            if held > self._max_output or not self._share.try_hold(
+                held + self.input_left
+            ):
                 return False
             job.held = size
-            self._count()
             return True
 
 
