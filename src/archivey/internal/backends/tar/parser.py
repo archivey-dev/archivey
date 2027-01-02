@@ -1768,11 +1768,10 @@ class TarWalker:
             # before it for a search, or stops at the stream's end and keeps the
             # hold before that; a restart point ahead is seeked to (Window.skip_to).
             self.looked_far = True
-            window = self.io.window()
-            # The second pass: the bytes the look passes are searched as it passes
-            # them, and a header among them answers that the member is not
-            # confirmed, with the window still holding that header.
-            try:
+            with self.io.moving_window() as window:
+                # The second pass: the bytes the look passes are searched as it passes
+                # them, and a header among them answers that the member is not
+                # confirmed, with the window still holding that header.
                 if (
                     keep is not None
                     and pos - keep > self.io.hold
@@ -1780,9 +1779,6 @@ class TarWalker:
                 ):
                     return False
                 window.skip_to(pos, keep=self.io.hold)
-            finally:
-                # Also when codec damage ended the look or the scan.
-                self.io.follow_window()
             look: bytes | HoldExceeded = self.io.peek(pos, BLOCKSIZE)
         else:
             look = self.io.look_ahead(pos, BLOCKSIZE)

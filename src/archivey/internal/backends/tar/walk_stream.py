@@ -9,7 +9,8 @@ member's data through it.
 from __future__ import annotations
 
 import errno
-from collections.abc import Callable
+from collections.abc import Callable, Generator
+from contextlib import contextmanager
 from dataclasses import dataclass
 from typing import BinaryIO, cast
 
@@ -421,12 +422,17 @@ class WalkStream:
         (:meth:`raise_lost_position`)."""
         self._position_lost = True
 
-    def follow_window(self) -> None:
-        """A look moved the window itself (``Window.skip_to``): the stream stands
-        where its window does. A member's stream then reads on only when that is still
-        the start of its data (:meth:`ForwardSlice.in_place`)."""
-        assert self.win is not None
-        self.stream_pos = self.win.tell()
+    @contextmanager
+    def moving_window(self) -> Generator[Window, None, None]:
+        """The window, for a look that moves it itself (``Window.skip_to``). On the
+        way out, also when codec damage ended the look, the stream stands where its
+        window does. A member's stream then reads on only when that is still the start
+        of its data (:meth:`ForwardSlice.in_place`)."""
+        window = self.window()
+        try:
+            yield window
+        finally:
+            self.stream_pos = window.tell()
 
     def go_back_to(self, offset: int) -> bool:
         """Stand at ``offset``, when the window still keeps it; ``False``, with the
