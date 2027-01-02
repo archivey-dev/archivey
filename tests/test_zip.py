@@ -583,7 +583,7 @@ def test_unencrypted_codec_indexerror_is_not_truncated(
     the codec opener (``open_codec_raw`` for an unencrypted member) still fails the
     Atheris zip target rather than being swallowed as TruncatedError.
     """
-    from archivey.internal.backends.zip import reader as zip_reader
+    from archivey.internal.backends.zip import shared_reader
 
     buf = io.BytesIO()
     with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as z:
@@ -592,7 +592,7 @@ def test_unencrypted_codec_indexerror_is_not_truncated(
     def _boom(*_args: object, **_kwargs: object) -> object:
         raise IndexError("index out of range")
 
-    monkeypatch.setattr(zip_reader, "open_codec_raw", _boom)
+    monkeypatch.setattr(shared_reader, "open_codec_raw", _boom)
     with (
         open_archive(io.BytesIO(buf.getvalue()), format=ArchiveFormat.ZIP) as ar,
         pytest.raises(IndexError, match="index out of range"),
@@ -652,7 +652,7 @@ def test_unencrypted_member_read_indexerror_is_not_truncated(
     opaque-accelerator catch first. A short ZipCrypto header is checked by length in
     the decrypt stage, so no IndexError mapping exists anywhere.
     """
-    from archivey.internal.backends.zip import reader as zip_reader
+    from archivey.internal.backends.zip import shared_reader
 
     buf = io.BytesIO()
     with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as z:
@@ -662,7 +662,9 @@ def test_unencrypted_member_read_indexerror_is_not_truncated(
         def read(self, *args: object, **kwargs: object) -> bytes:
             raise IndexError("index out of range")
 
-    monkeypatch.setattr(zip_reader, "open_codec_raw", _opened_codec_reading_from(_Boom))
+    monkeypatch.setattr(
+        shared_reader, "open_codec_raw", _opened_codec_reading_from(_Boom)
+    )
     with open_archive(io.BytesIO(buf.getvalue()), format=ArchiveFormat.ZIP) as ar:
         stream = ar.open(next(iter(ar)))
         with pytest.raises(IndexError, match="index out of range"):
@@ -676,7 +678,7 @@ def test_member_read_unsupported_operation_other_than_seek_is_not_corruption(
     """``io.UnsupportedOperation`` is also a ``ValueError``. One that is not about
     seeking says nothing about the archive, so it propagates as itself instead of
     reaching the ValueError arm, which reports corruption."""
-    from archivey.internal.backends.zip import reader as zip_reader
+    from archivey.internal.backends.zip import shared_reader
 
     buf = io.BytesIO()
     with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as z:
@@ -687,7 +689,7 @@ def test_member_read_unsupported_operation_other_than_seek_is_not_corruption(
             raise io.UnsupportedOperation("read")
 
     monkeypatch.setattr(
-        zip_reader, "open_codec_raw", _opened_codec_reading_from(_Unsupported)
+        shared_reader, "open_codec_raw", _opened_codec_reading_from(_Unsupported)
     )
     with open_archive(io.BytesIO(buf.getvalue()), format=ArchiveFormat.ZIP) as ar:
         stream = ar.open(next(iter(ar)))
@@ -3319,7 +3321,7 @@ def test_member_decoder_config_matches_the_codec_openers_own(
     reader's base member config itself, not a copy: the openers do no config work
     for a stored stream source.
     """
-    from archivey.internal.backends.zip import reader as zip_reader
+    from archivey.internal.backends.zip import shared_reader
     from archivey.internal.streams.codecs import open_codec_raw
     from archivey.internal.streams.codecs.registry import _decoder_config
     from archivey.internal.streams.streamtools import fix_stream_start_position
@@ -3350,7 +3352,7 @@ def test_member_decoder_config_matches_the_codec_openers_own(
             seen.append((expected, got))
             return open_codec_raw(codec, body, config=config, params=params)
 
-        monkeypatch.setattr(zip_reader, "open_codec_raw", capture)
+        monkeypatch.setattr(shared_reader, "open_codec_raw", capture)
         with ar.open("a.txt") as stream:
             assert stream.read() == b"hello" * 100
     ((expected, got),) = seen
