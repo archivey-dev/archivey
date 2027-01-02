@@ -28,7 +28,7 @@ if SPECS.exists():
 
 deltas = [
     f"  {spec.relative_to(ROOT)}"
-    for change in sorted(CHANGES.iterdir())
+    for change in sorted(CHANGES.glob("*"))
     if change.is_dir() and change.name != "archive"
     for spec in sorted((change / "specs").rglob("spec.md"))
 ]

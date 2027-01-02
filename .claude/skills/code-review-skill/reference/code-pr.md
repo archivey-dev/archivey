@@ -345,7 +345,8 @@ looking for. Severity: 🔴 blocking / 🟡 important / 🟢 nit.
 
 - [ ] Public vs `internal/` boundary respected, and new `__all__` entries are intentional
   (`CONTRIBUTING.md`). The CLI reaching into `internal/` usually means an API gap — see
-  `review/archive/2026-07-19-api-coherence/`
+  `review/archive/2026-07-19-api-coherence/` at the commit `dev-docs/history/records.md`
+  names
 - [ ] Format backends stay behind the uniform reader contracts
 - [ ] Sync-first: no accidental async public API
 - [ ] No test-only seam in production code: a parameter, hook or `__all__` export that

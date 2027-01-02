@@ -700,6 +700,31 @@ def test_a_broken_default_does_not_refuse_the_chosen_codec(
         _read_one(data)
 
 
+@pytest.mark.parametrize(
+    ("default", "chosen", "name"),
+    [
+        ("return 'default.txt'", "return None", "default.txt"),
+        ("return 'default.txt'", "return 'chosen.txt'", "chosen.txt"),
+        ("raise RuntimeError('a bug')", "return None", "data"),
+        ("return 5", "return None", "data"),
+    ],
+)
+def test_the_member_s_name_with_a_chosen_codec(
+    site: Path, default: str, chosen: str, name: str
+) -> None:
+    for dist, new, hook in ((STABLE, b"kept", default), (TRIAL, b"MARK", chosen)):
+        _codec_package(site, dist, "toz", new, experimental=dist == TRIAL)
+        code = site / dist.replace("-", "_") / "codec.py"
+        method = f"\n    def member_name(self, source_name, head):\n        {hook}\n"
+        code.write_text(code.read_text() + method)
+    _load()
+    path = site / "data.toz"
+    path.write_bytes(TOZ_MAGIC + zlib.compress(b"mark"))
+    with open_archive(path, config=_config(replace={TOZ: TRIAL})) as reader:
+        (member,) = reader.members()
+        assert (member.name, reader.read(member)) == (name, b"MARK")
+
+
 def test_a_type_only_an_unusable_package_names(site: Path) -> None:
     _codec_package(site, STABLE, "toz", b"kept")
     manifest = site / STABLE.replace("-", "_") / "archivey-manifest.toml"

@@ -10,16 +10,25 @@ record names. lzop and mozlz4 are the first codecs to use it."""
 from __future__ import annotations
 
 import datetime
+import io
 from collections.abc import Iterator
 from pathlib import Path
 from typing import ClassVar
 
 import pytest
 
-from archivey import ArchiveMember, CorruptionError, open_archive
+from archivey import (
+    ArchiveMember,
+    CorruptionError,
+    UnsupportedFeatureError,
+    open_archive,
+    open_pipe,
+)
+from archivey.exceptions import PluginError
 from archivey.formats import CodecCall, StoredMetadata, register_codec
 from archivey.internal.format_adapter import registration_scope
 from archivey.types import StreamFormat
+from tests.streams_util import NonSeekableBytesIO
 from tests.test_codec_api import ToyDecompressor, ToyError, ToyHandler, toy_compress
 
 _TEXT = b"stored metadata\n" * 50
@@ -218,3 +227,140 @@ def test_a_record_refuses_values_a_member_cannot_hold(
 ) -> None:
     with pytest.raises(ValueError, match=match):
         StoredMetadata(**fields)  # type: ignore[arg-type]  # values vary by case
+
+
+# --- member_name ------------------------------------------------------------------------
+
+
+class _NamingHandler(_MetaHandler):
+    """Names the member as SZDD does: the last character of the extension is in the
+    header. ``answer`` overrides it."""
+
+    answer: ClassVar[object] = None
+    asked: ClassVar[list[tuple[str | None, bytes]]] = []
+
+    def member_name(self, source_name: str | None, head: bytes) -> str | None:
+        type(self).asked.append((source_name, head))
+        if isinstance(self.answer, Exception):
+            raise self.answer
+        if self.answer is not None:
+            return self.answer  # type: ignore[return-value]
+        if source_name is None or not source_name.endswith("_"):
+            return None
+        return source_name[:-1] + head[5:6].decode("latin-1")
+
+
+@pytest.fixture
+def naming() -> Iterator[type[_NamingHandler]]:
+    _NamingHandler.asked.clear()
+    _NamingHandler.answer = None
+    handler = type(
+        "Naming",
+        (_NamingHandler,),
+        {"stream_format": StreamFormat("toyn"), "magic": (), "asked": []},
+    )
+    with registration_scope():
+        register_codec(handler)
+        yield handler
+
+
+def _name(source: Path | io.BytesIO) -> str:
+    with open_archive(source, format="toyn") as archive:
+        (member,) = archive.members()
+        assert archive.read(member) == _TEXT
+        return member.name
+
+
+def test_a_codec_names_its_file(naming: type[_NamingHandler], tmp_path: Path) -> None:
+    data = toy_compress(_TEXT)
+    path = tmp_path / "SETUP.EX_"
+    path.write_bytes(data)
+    assert _name(path) == "SETUP.EX" + chr(data[5])
+    assert naming.asked == [("SETUP.EX_", data[:6])]
+    # ``None`` leaves archivey's own rule.
+    path = path.rename(tmp_path / "a.txt.toyn")
+    assert _name(path) == "a.txt"
+    naming.asked.clear()
+    assert _name(io.BytesIO(data)) == "data"
+    assert naming.asked == [(None, data[:6])]
+
+
+def test_the_name_a_codec_gives_is_the_one_extracted(
+    naming: type[_NamingHandler], tmp_path: Path
+) -> None:
+    naming.answer = "SETUP.EXE"
+    path = tmp_path / "SETUP.EX_"
+    path.write_bytes(toy_compress(_TEXT))
+    with open_archive(path, format="toyn") as archive:
+        archive.extract_all(tmp_path / "out")
+    assert (tmp_path / "out" / "SETUP.EXE").read_bytes() == _TEXT
+
+
+@pytest.mark.parametrize(
+    "answer",
+    ["", ".", "..", ". .", "a/b", "/etc/passwd", "a\\b", "a\0b", "a\ud800",
+     "caf\udce9", "\x1b[2Jevil", "\x9bevil", "CON", "nul.txt", "a:b", "a\u202eb",
+     "x" * 256, "a<b", "a?b*c",
+     CorruptionError("damaged header"), ToyError("damaged header")],
+)  # fmt: skip
+def test_a_name_that_is_no_file_name_is_not_used(
+    naming: type[_NamingHandler], tmp_path: Path, answer: object
+) -> None:
+    """A crafted header can lead to one, so archivey's own rule names the member."""
+    naming.answer = answer
+    path = tmp_path / "SETUP.EX_"
+    path.write_bytes(toy_compress(_TEXT))
+    assert _name(path) == "SETUP.EX_.uncompressed"
+
+
+@pytest.mark.parametrize("answer", [" lead", "trail. ", "é" * 127, "CONFIG"])
+def test_a_name_every_policy_writes_is_used(
+    naming: type[_NamingHandler], tmp_path: Path, answer: str
+) -> None:
+    naming.answer = answer
+    path = tmp_path / "SETUP.EX_"
+    path.write_bytes(toy_compress(_TEXT))
+    assert _name(path) == answer
+
+
+@pytest.mark.parametrize("answer", [b"SETUP.EXE", 3, KeyError("a bug")])
+def test_a_bug_in_member_name_is_raised(
+    naming: type[_NamingHandler], answer: object
+) -> None:
+    naming.answer = answer
+    error = KeyError if isinstance(answer, KeyError) else PluginError
+    with pytest.raises(error):
+        open_archive(io.BytesIO(toy_compress(_TEXT)), format="toyn")
+
+
+# --- a method the codec cannot decode ---------------------------------------------------
+
+
+class _Unsupported(ToyDecompressor):
+    def decompress(self, data: bytes, max_length: int = -1) -> bytes:
+        raise UnsupportedFeatureError("TOY method 9 is not supported")
+
+
+class _UnsupportedHandler(_MetaHandler):
+    stream_format = StreamFormat("toyu")
+    magic = ()
+    record = StoredMetadata(size=len(_TEXT))
+
+    def decompressor(self, call: CodecCall) -> ToyDecompressor:
+        return _Unsupported()
+
+
+def test_a_file_with_an_unsupported_method_is_listed(tmp_path: Path) -> None:
+    register_codec(_UnsupportedHandler)
+    path = tmp_path / "notes.txt.toyu"
+    path.write_bytes(toy_compress(_TEXT))
+    for source in (path, NonSeekableBytesIO(path.read_bytes())):
+        opener = open_archive if source is path else open_pipe
+        with opener(source, format="toyu") as archive:
+            pass_ = archive.stream_members()
+            member, stream = next(pass_)
+            assert member.size == len(_TEXT)
+            assert stream is not None
+            with pytest.raises(UnsupportedFeatureError, match="method 9") as info:
+                stream.read()
+            assert info.value.member_name == member.name
