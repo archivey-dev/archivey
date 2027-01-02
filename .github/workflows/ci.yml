@@ -1158,6 +1158,15 @@ jobs:
         if: ${{ !cancelled() && matrix.suite == 'core-only' }}
         env:
           PYTHONFAULTHANDLER: "1"
+          # The suite has grown since the numbers at PYPY_GC_MAJOR_COLLECT above: on
+          # 2027-01-02 free memory fell to 3.5 GB in a probe, and the scheduled run lost
+          # its runner twice. Each worker keeps buffers that Python has freed, because
+          # glibc raises these two limits (128 KiB at first) when a program frees a
+          # larger block. Set here, they stay fixed, and big buffers go back to the
+          # system: free memory stayed above 5.5 GB, in the same 25 minutes (probe run
+          # 53298663302).
+          MALLOC_MMAP_THRESHOLD_: "131072"
+          MALLOC_TRIM_THRESHOLD_: "131072"
         run: >
           uv run --python ${{ matrix.python }} --no-sync
           --with pytest --with pytest-timeout --with pytest-xdist
