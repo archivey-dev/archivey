@@ -152,6 +152,7 @@ FLAGS: Mapping[str, str] = MappingProxyType(
         "_MEMBER_LIST_UPFRONT": "The full member list needs no further scan.",
         "_LINK_TARGETS_IN_DATA": "A symlink's target can be stored as member data.",
         "_DECODES_AHEAD": "The reader's passes use _decode_ahead_threads.",
+        "_SMALL_MEMBER_KEEP": "The largest member open() reads whole; -1 for none.",
         "_SMALL_MEMBER_LEVEL": "What _small_member_data's checks prove of a member.",
         "_STREAM_HOLDS": "What a compressed stream is around, for a damage report.",
     }

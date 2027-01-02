@@ -1396,13 +1396,13 @@ def _three_file_archives(tmp_path: Path) -> list[Path]:
 
 
 @pytest.mark.parametrize(
-    ("operation", "streams"), [("in pieces", 3), ("whole", 0), ("extract_all", 0)]
+    ("operation", "streams"), [("in pieces", 0), ("whole", 0), ("extract_all", 0)]
 )
 def test_each_member_read_builds_at_most_one_archive_stream(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, operation: str, streams: int
 ) -> None:
-    """A member is served by one ``ArchiveStreamImpl``, built once, or by none when a
-    first read asks for all of a small member (``SmallMemberStream``).
+    """A member is served by one ``ArchiveStreamImpl``, built once, or by none when
+    the member is small (``SmallMemberStream``).
 
     The lazy handle a pass hands out takes over what ``_open_member`` opened
     (``MemberStreamParts``), rather than building a second handle around it and
