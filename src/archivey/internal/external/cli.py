@@ -488,7 +488,10 @@ class ProcessOutputStream(DelegatingStream):
     end of file. Close maps nothing for a caller who did not read to the end: that
     caller gets no verdict on the data, and whether the program has exited by then is
     chance. Nor does it map a program it has to stop, whose status reports archivey's
-    signal. The stream owns the program from the ``try`` in ``__init__`` on: a
+    signal. "The end" is the pipe's: a reader that takes each member by its size from a
+    pipe with several (the solid pass) reaches it only when the output stops short, so a
+    status after complete output is not mapped there. Each member's own length and digest
+    checks cover that data. The stream owns the program from the ``try`` in ``__init__`` on: a
     raise from there stops the program first. A subclass's own assignments before
     ``super().__init__`` run before that, so they must not raise.
     """

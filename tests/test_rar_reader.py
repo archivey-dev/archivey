@@ -5448,7 +5448,8 @@ def test_unrar_owned_stream_success_and_warning_pass() -> None:
 
 
 def test_unrar_owned_stream_negative_rc_from_terminate_is_not_error() -> None:
-    """F4: a negative return code means we terminated the process (early close)."""
+    """A program still running after end of file is stopped on close, and its negative
+    status, archivey's own signal, is not mapped."""
     from archivey.internal.backends.rar.reader import _UnrarOwnedStream
 
     proc = _LateUnrarProc(-15)

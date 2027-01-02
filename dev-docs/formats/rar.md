@@ -1688,11 +1688,13 @@ two signals:
 | negative (a signal) after end of file | `ResourceUnavailableError` for SIGKILL, else `ReadError` | Something outside ended `unrar`, or it crashed (`signal_exit_error`) |
 
 Mapping runs on the completing (empty) read, so a fault surfaces from `read()`. `close()`
-maps only when that read ran and `unrar` exited after it. Independently of the exit code,
-every RAR member read is bounded by its declared size and checked against its digest in
-one fused stage: over-long is `CorruptionError` at the boundary, short is
-`TruncatedError`. That is what covers the members `unrar`'s exit code cannot speak for — a
-hash-less member, a partial read, or an empty stream that reaches EOF cleanly.
+maps only when that read ran and `unrar` exited after it. A solid pass takes each member
+by its size from one pipe, so it meets that read only when the output stops short; a
+status after complete output is not mapped there. Independently of the exit code, every
+RAR member read is bounded by its declared size and checked against its digest in one
+fused stage: over-long is `CorruptionError` at the boundary, short is `TruncatedError`.
+That is what covers the members `unrar`'s exit code cannot speak for — a hash-less member,
+a partial read, or an empty stream that reaches EOF cleanly.
 
 **Without the binary**, a compressed read, or an encrypted one archivey does not decrypt
 (above), raises `PackageNotInstalledError` naming RARLAB `unrar` or `rar` and naming
