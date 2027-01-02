@@ -1505,11 +1505,12 @@ the shapes that read differently under rapidgzip (DR-5a), and the crafted cut `.
 can read short, are now on the default path of a plain open, not only of a declared
 seek. They are third-party C++ that can busy-loop on crafted input, in a
 thread no Python timeout can cleanly interrupt. The gzip-family decoder runs in a child
-process, so an abort costs only the member, but a loop there has no read timeout. The
-Atheris accelerator targets fuzz them ([Parsers survive hostile bytes](#parsers-survive-hostile-bytes))
-under libFuzzer's timeout; a loop they have not found is still unbounded at run time. Callers
-with a hard latency budget set them to `OFF`. Public:
-[where the guarantees stop](../docs/security.md#where-the-guarantees-stop) and
+process, so an abort does not reach the caller, but a loop there has no read timeout.
+The Atheris accelerator targets fuzz them ([Parsers survive hostile
+bytes](#parsers-survive-hostile-bytes)) under libFuzzer's timeout; a loop they have not
+found is still unbounded at run time. Callers with a hard latency budget set them to
+`OFF`. Public: [where the guarantees
+stop](../docs/security.md#where-the-guarantees-stop) and
 [hardening](../docs/security.md#hardening).
 
 ### A seek trusts the file's own index

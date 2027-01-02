@@ -52,7 +52,7 @@ The package, one module per codec plus the shared pieces:
   check, the bzip2 empty-stream check) live in that codec's module.
 - ``natives`` builds the other native decoders, and tells PyPy what memory they hold.
 - ``rapidgzip_child`` / ``rapidgzip_worker`` are the two sides of rapidgzip's child
-  process, so a crash on hostile input costs the member and not the caller.
+  process, so a crash on hostile input does not reach the caller's process.
 - ``callers_source`` marks an exception that the caller's own source raised, so no layer
   translates it.
 - The engines: ``<name>_decoder`` (``deflate``, ``ppmd``, ``deflate64``,

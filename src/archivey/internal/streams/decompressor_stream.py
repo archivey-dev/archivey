@@ -24,7 +24,7 @@ The file reads top to bottom as:
 4. The index-scan helpers the codecs share (:func:`build_index_backwards`,
    :class:`SpacedCollector`, :class:`PrebuiltIndex`).
 5. :class:`DecompressorStream` itself.
-6. The trailing-data helpers, and the helpers that give back decoder processes.
+6. The trailing-data helpers, and the helpers that close a decoder.
 """
 
 from __future__ import annotations

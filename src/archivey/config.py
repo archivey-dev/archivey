@@ -119,11 +119,12 @@ AcceleratorModeStr = Literal["auto", "on", "off"]
 
 class ProcessIsolation(Enum):
     """Whether rapidgzip may run in a child process of its own, where a crash on hostile
-    input costs the member being read instead of the caller's process. It is the only
-    decoder archivey runs that way.
+    input does not reach the caller's process. It is the only decoder archivey runs that
+    way.
 
-    When that process crashes, the read raises
-    :class:`~archivey.CorruptionError`; when it is killed from outside, it raises
+    When that process crashes on the data, the standard library decodes the stream from
+    there, and its result stands: the data, or the error it finds in it. When the
+    process is killed from outside, the read raises
     :class:`~archivey.exceptions.ResourceUnavailableError` (SIGKILL, most often the
     out-of-memory killer) or :class:`~archivey.exceptions.ReadError`. Checksums, and AES
     and ZipCrypto decryption, always run in the caller's process, and no setting bounds

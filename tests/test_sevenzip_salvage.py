@@ -1202,7 +1202,7 @@ def test_every_trial_decoder_of_the_walk_is_ended(
 
     def recording(*args: object, **kwargs: object) -> lzma.LZMADecompressor:
         decoder = real(*args, **kwargs)  # type: ignore[arg-type]
-        # Made through ``Natives.lzma_decompressor``, which the codec layer calls too.
+        # Made through ``natives.lzma_decompressor``, which the codec layer calls too.
         if sys._getframe(2).f_globals["__name__"] == sevenzip_salvage_walk.__name__:
             made.append(decoder)
         return decoder

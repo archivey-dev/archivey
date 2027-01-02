@@ -181,9 +181,10 @@ process (`rapidgzip_child.py` running `rapidgzip_worker.py`). bzip2 does too, as
 precaution: its decoder has not been seen to abort, but it comes from the same library.
 The abort ends the child, and
 the parent reports it by how the child ended: an abort naming this truncation is
-`TruncatedError`, another crash `CorruptionError`, SIGKILL `ResourceLimitError`, anything
-else `ReadError`. `tests/test_accelerator_truncation_abort.py` pins the reporting and
-keeps a canary that raw rapidgzip raises, and does not abort, on every prebuilt wheel.
+`TruncatedError`, another crash `CorruptionError`, SIGKILL `ResourceUnavailableError`,
+anything else `ReadError`. `tests/test_accelerator_truncation_abort.py` pins the
+reporting and keeps a canary that raw rapidgzip raises, and does not abort, on every
+prebuilt wheel.
 
 A crash hands the read to the standard library, which starts at the last index point the
 reader passed, so a cut stream delivers the same bytes as without rapidgzip
@@ -440,9 +441,9 @@ thousands of decoders keeps their dictionaries allocated, glibc grows its heap t
 them, and `gc.collect()` frees them without shrinking the heap. With heuristic overcommit,
 `fork` refuses once the private writable mappings outgrow RAM plus swap.
 
-**What archivey does.** `internal/streams/native_memory.py`. Each decoder `Natives` builds
-in-process reports its likely size with `__pypy__.add_memory_pressure`, as PyPy's own
-`LZMACompressor` does:
+**What archivey does.** `internal/streams/native_memory.py`. Each decoder that
+`codecs/natives.py` builds reports its likely size with `__pypy__.add_memory_pressure`,
+as PyPy's own `LZMACompressor` does:
 
 - liblzma: the filter chain's dictionary, else 8 MiB, capped by `memlimit`;
 - zstd: 8 MiB, capped by `window_log_max`;

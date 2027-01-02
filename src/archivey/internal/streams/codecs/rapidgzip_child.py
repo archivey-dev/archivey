@@ -5,7 +5,7 @@ stream that ends early: a destructor in its chunk decoder throws (``BitReader::t
 "The bit buffer should not contain more data than have been read from the file!") and
 ``std::terminate`` runs. That happens for a path, a file object and an in-memory
 buffer alike, and no Python ``try/except`` can catch it. In a child process the abort
-costs the member, and the caller gets an archivey error.
+ends the child, and the standard library reads on.
 
 rapidgzip 0.17, the floor, raises an exception instead in its prebuilt wheels on Linux,
 macOS and Windows (the canaries in ``tests/test_accelerator_truncation_abort.py`` record
@@ -945,8 +945,8 @@ class RapidgzipChildStream(ReadOnlyIOStream):
                 f"on it ({how}{reason})"
             )
         elif not self._answered:
-            # As ``DecoderChild._death_from``: the program run as the interpreter may
-            # not be Python. The child asked for none of the source.
+            # The program run as the interpreter may not be Python. The child asked for
+            # none of the source.
             cls = RapidgzipChildStartError
             message = f"the rapidgzip decoder process exited before replying ({how})"
         else:

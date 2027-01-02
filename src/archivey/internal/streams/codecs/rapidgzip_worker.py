@@ -3,8 +3,8 @@
 rapidgzip 0.16 aborted the whole process (``std::terminate``) when it decoded a gzip,
 zlib or raw DEFLATE stream that ends early; see ``dev-docs/known-issues.md`` and, for
 0.17 and why the child stays, ``rapidgzip_child``'s docstring. So
-archivey runs it in a child process that runs this file, and an abort costs the
-member and not the caller. Its bzip2 decoder (``IndexedBzip2File``) runs here too, as
+archivey runs it in a child process that runs this file, and an abort ends that process
+and not the caller's. Its bzip2 decoder (``IndexedBzip2File``) runs here too, as
 a precaution: it has not been seen to abort, but it comes from the same library.
 
 The child runs this file as a script (``python -P rapidgzip_worker.py [bzip2]``): with
