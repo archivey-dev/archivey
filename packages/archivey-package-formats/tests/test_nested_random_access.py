@@ -21,7 +21,7 @@ from archivey_package_formats.deb import DebReader
 from archivey_package_formats.makeself import MakeselfReader
 
 import archivey
-from archivey import CorruptionError, TruncatedError, open_archive
+from archivey import CorruptionError, TruncatedError, open_archive, open_pipe
 from archivey.exceptions import ArchiveyUsageError
 from archivey.formats import ForwardStream, MemberSpan
 from tests.deb_samples import ar as _ar, deb as _deb, tar_of as _tar
@@ -341,7 +341,7 @@ def test_a_jump_back_reports_nothing_about_the_archive_again(
 
 def test_a_piped_makeself_archive_reads_as_before() -> None:
     data = _makeself_of("gz")
-    with open_archive(NonSeekableBytesIO(data), pipe=True) as reader:
+    with open_pipe(NonSeekableBytesIO(data)) as reader:
         got = {m.name: s.read() for m, s in reader.stream_members() if s is not None}
     assert got == FILES
 

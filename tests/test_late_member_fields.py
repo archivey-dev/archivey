@@ -17,13 +17,13 @@ from pathlib import Path
 
 import pytest
 
-from archivey import open_archive
+from archivey import open_archive, open_pipe
 from archivey.config import ArchiveyConfig, ListingLimits
 from archivey.exceptions import ArchiveyError, CorruptionError, ResourceLimitError
 from archivey.types import ArchiveMember, MemberType
 from tests.conftest import requires_binary
 from tests.salvage_util import with_salvage
-from tests.streams_util import NonSeekableBytesIO, open_mode
+from tests.streams_util import NonSeekableBytesIO, open_archive_or_pipe, open_mode
 from tests.zipcrypto import build_zipcrypto_zip
 
 
@@ -78,7 +78,7 @@ def test_a_tar_pass_corrects_is_current_when_it_ends(
     path = tmp_path / "dup.tar"
     path.write_bytes(data)
     source = path if seekable else NonSeekableBytesIO(data)
-    with open_archive(source, **open_mode(source, streaming=True)) as reader:
+    with open_archive_or_pipe(source, **open_mode(source, streaming=True)) as reader:
         seen = [(m, m.is_current) for m, _ in reader.stream_members()]
     assert [current for _, current in seen] == [True, True, True]
     assert [m.is_current for m, _ in seen] == [False, True, True]
@@ -109,9 +109,7 @@ def test_a_pass_refused_by_the_listing_limits_corrects_nothing() -> None:
     config = ArchiveyConfig(listing_limits=ListingLimits(max_members=1))
     seen: list[ArchiveMember] = []
     with (
-        open_archive(
-            NonSeekableBytesIO(_tar(_DUPLICATES)), pipe=True, config=config
-        ) as reader,
+        open_pipe(NonSeekableBytesIO(_tar(_DUPLICATES)), config=config) as reader,
         pytest.raises(ResourceLimitError, match="max_members"),
     ):
         for member, _ in reader.stream_members():
@@ -175,7 +173,7 @@ def test_a_truncated_tar_says_that_a_later_copy_may_be_lost(tmp_path: Path) -> N
         ("b.txt", True),
     ]
     with (
-        open_archive(NonSeekableBytesIO(cut), pipe=True) as reader,
+        open_pipe(NonSeekableBytesIO(cut)) as reader,
         pytest.raises(ArchiveyError),
     ):
         for _member, _stream in reader.stream_members():

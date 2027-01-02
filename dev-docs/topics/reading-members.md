@@ -169,6 +169,14 @@ to seek is in [`seeking.md`](seeking.md).
 
 ## 4. Decisions
 
+- **A name in a selection means every member with that name**, while `get()` gives one.
+  A selection answers "does this one belong", and leaving out the earlier copies
+  without a word would surprise a caller who reads or extracts them.
+- **A pass hands out a member before its link is resolved**, when the target comes
+  later. Rejected: holding such members back to the end, which changes the order and
+  keeps them in memory. `scan_members()` finishes the pass for who needs them resolved.
+- **The config is an argument, never ambient.** Rejected: a context variable, which a
+  worker thread does not see and which nobody finds at the call.
 - **`get()`, not `reader["name"]`.** Names repeat, and Python calls the container
   methods by itself.
 - **Following by name for symlinks, by order for hard links**

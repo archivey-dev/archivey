@@ -193,9 +193,11 @@ STATE: Mapping[str, str] = MappingProxyType(
         "_walk_error": "The damage that ended the walk, or None.",
         "_walk_lock": "The lock every walk step and link finalization holds.",
         "_walk_run_length": "The longest run _iter_members may yield at once.",
+        # --- Data passes ------------------------------------------------------------------
+        "_ahead": "What decodes ahead of the pass that runs, or None.",
     }
 )
 
 SETTABLE_STATE: frozenset[str] = frozenset(
-    {"_source", "_handle_lock", "_info_snapshot"}
+    {"_source", "_handle_lock", "_info_snapshot", "_ahead"}
 )
