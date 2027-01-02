@@ -36,7 +36,7 @@ from archivey.internal.backends.zip.parser import (
 )
 
 if TYPE_CHECKING:
-    from archivey.internal.backends.zip.reader import _ZipLocator
+    from archivey.internal.backends.zip.members import _ZipLocator
 
 
 def _local_crc_stands_in(
