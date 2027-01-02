@@ -2083,6 +2083,47 @@ def test_an_unreadable_end_does_not_cost_the_caller_the_start(
     assert fast == outcome()
 
 
+@pytest.mark.parametrize("how", ["read", "open", "pass"])
+def test_an_unreadable_end_of_a_solid_block_costs_only_the_files_in_it(
+    how: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A small solid block is read at once, for all its files. One whose end cannot be
+    read still gives the files before that, as the ordinary stream does."""
+    files = {"a": b"abc", "b": random.Random(1).randbytes(900_000), "c": b"end"}
+    data = _archive("7z solid", files)
+
+    def outcome() -> dict[str, object]:
+        source = _FailsPast(data)
+        seen: dict[str, object] = {}
+        with open_archive(source) as ar:
+            ar.members()
+            source.bad = 500_000
+            if how == "pass":
+                for member, stream in ar.stream_members():
+                    assert stream is not None
+                    seen[member.name] = _attempt(stream.read)
+                    if member.name == "b":
+                        break
+                return seen
+
+            def opened(name: str) -> bytes:
+                with ar.open(name) as stream:
+                    return stream.read()
+
+            for name in files:
+                get = ar.read if how == "read" else opened
+                seen[name] = _attempt(partial(get, name))
+            source.bad = None
+            seen["a again"] = ar.read("a")
+        return seen
+
+    fast = outcome()
+    assert fast["a"] == b"abc"
+    assert isinstance(fast["b"], tuple)
+    _without(monkeypatch)
+    assert fast == outcome()
+
+
 def test_an_interrupt_as_open_records_its_stream_leaves_no_lease(
     tmp_path: Path,
 ) -> None:

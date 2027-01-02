@@ -3725,8 +3725,16 @@ class SevenZipReader(BaseArchiveReader):
             # One decoder at a time, as for the kept one of ``_take_folder``.
             self._close_kept_folder()
             self._replace_kept_block(None)
-            with self._view(start, packed_size) as view:
-                packed = view.read(packed_size)
+            try:
+                with self._view(start, packed_size) as view:
+                    packed = view.read(packed_size)
+            except Exception:
+                if self._source is None or self._source.caller_closed:
+                    raise
+                # It may have failed past what this file needs: the ordinary decoder
+                # reads no further than that. Not tried again for the other files.
+                self._one_step_folders[index] = False
+                return None
             if len(packed) != packed_size:
                 return None
             block = KeptBlock.of(folder, packed, config=self._stream_config)
