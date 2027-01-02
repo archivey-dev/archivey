@@ -100,7 +100,10 @@ def _on_the_reader(
 ) -> Callable[Concatenate[BlockJobs[Any], _P], _R]:
     """Around each method of :class:`BlockJobs` that the reader calls and that takes the
     lock: an interrupt in it must not leave the lock held, or the threads wait for
-    good."""
+    good.
+
+    None of them has two ``return`` in one ``with``: PyPy 7.3 crashes when the lock's exit
+    raises at the second."""
 
     @functools.wraps(call)
     def whole(self: BlockJobs[Any], *args: _P.args, **kwargs: _P.kwargs) -> _R:
@@ -198,8 +201,6 @@ class BlockJobs(Generic[T]):
     def full(self) -> bool:
         """Whether no further block should be read now."""
         with self._changed:
-            if self._crowded:
-                return True
             expected = max(self._recent, default=0)
             held = (
                 self._taken
@@ -213,7 +214,8 @@ class BlockJobs(Generic[T]):
                 )
             )
             return (
-                len(self._jobs) >= self._window
+                self._crowded
+                or len(self._jobs) >= self._window
                 or held > self._max_output
                 or not self._share.fits(held)
             )
@@ -298,16 +300,16 @@ class BlockJobs(Generic[T]):
         job, and neither does any while the ordinary decoder leaves no room."""
         job = _Job(decode, start, end, size, memory)
         with self._changed:
-            if self._crowded:
-                return
-            if size is not None:
+            fits = not self._crowded
+            if fits and size is not None:
                 held = self._held + size
-                if held > self._max_output or not self._share.try_hold(held):
-                    return
-                job.held = size
-            self._jobs[key] = job
-            self._waiting.append(job)
-        self._start_threads()
+                fits = held <= self._max_output and self._share.try_hold(held)
+            if fits:
+                job.held = size or 0
+                self._jobs[key] = job
+                self._waiting.append(job)
+        if fits:
+            self._start_threads()
 
     def _start_threads(self) -> None:
         """Start one for each job that waits, as far as ``threads`` allows."""
@@ -315,12 +317,14 @@ class BlockJobs(Generic[T]):
             turn = _Turn()
             try:
                 with self._changed:
-                    if not self._waiting or len(self._running) >= self._threads:
-                        return
-                    self._running.add(turn)
-                    if not POOL.enter(turn, self._threads):
-                        self._running.discard(turn)
-                        return
+                    wanted = self._waiting and len(self._running) < self._threads
+                    if wanted:
+                        self._running.add(turn)
+                        wanted = POOL.enter(turn, self._threads)
+                        if not wanted:
+                            self._running.discard(turn)
+                if not wanted:
+                    return
                 # Not under the lock: the thread then has its job when this returns, and
                 # the reader waits for that in place of decoding the block too.
                 threading.Thread(

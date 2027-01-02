@@ -6,6 +6,7 @@ those of a decode without them. ``dev-docs/topics/decode-ahead.md``.
 
 from __future__ import annotations
 
+import ast
 import bz2
 import contextlib
 import dataclasses
@@ -20,6 +21,7 @@ import threading
 import time
 import warnings
 from collections.abc import Callable, Iterator
+from pathlib import Path
 from typing import Any, cast
 
 import pytest
@@ -908,6 +910,22 @@ def check_interrupts_on_any_line(raw: bytes, data: bytes) -> None:
             assert stream.read() == data[at:], line
     assert line > 100
     _wait_until(lambda: not POOL._running)
+
+
+def test_the_reader_leaves_the_lock_in_one_place() -> None:
+    """PyPy 7.3 crashes when an interrupt comes in the exit of a ``with`` at its second
+    ``return``. The tests on PyPy run only before a merge, so this looks at the source."""
+    tree = ast.parse(Path(block_ahead.__file__).read_text(encoding="utf-8"))
+    checked = 0
+    for method in ast.walk(tree):
+        # Only threads call this one, and no interrupt comes in them.
+        if isinstance(method, ast.FunctionDef) and method.name != "_reserve":
+            for block in ast.walk(method):
+                if isinstance(block, ast.With):
+                    checked += 1
+                    returns = [n for n in ast.walk(block) if isinstance(n, ast.Return)]
+                    assert len(returns) < 2, method.name
+    assert checked > 5
 
 
 @pytest.mark.parametrize("after", ["enter", "exit"])
