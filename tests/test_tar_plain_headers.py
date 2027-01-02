@@ -89,7 +89,7 @@ def _outcome(
         _listing(path, config),
         _listing(io.BytesIO(data), config),
         _listing(io.BytesIO(data), config, streaming=True),
-        _listing(io.BytesIO(gzip.compress(data, 1)), config),
+        _listing(io.BytesIO(gzip.compress(data, 1, mtime=0)), config),
     ]
 
 
