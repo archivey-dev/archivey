@@ -24,6 +24,7 @@ from __future__ import annotations
 
 import contextlib
 import io
+import sys
 import threading
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
@@ -74,6 +75,7 @@ from archivey.internal.streams.streamtools.binaryio import (
     OverReadError,
     ask_cheap_size,
     drop_reads,
+    resolve_seek,
 )
 from archivey.internal.streams.streamtools.locked import (
     CLOSE_DEFERRED,
@@ -103,12 +105,14 @@ _T = TypeVar("_T")
 if TYPE_CHECKING:
     from _typeshed import WriteableBuffer
 
+    from archivey.internal.base_reader import BaseArchiveReader
     from archivey.internal.bomb_tracker import MemberRatioCheck
     from archivey.internal.diagnostics_collector import (
         DiagnosticCollector,
         DiagnosticScope,
     )
     from archivey.internal.reader_state import ReaderState
+    from archivey.internal.source import ArchiveSource
     from archivey.types import ArchiveMember
 
 # A translator maps a raw exception to an ArchiveyError, or returns None to signal "not
@@ -159,6 +163,10 @@ class RewindWarning:
     suggest_install: bool = True
     min_redecode_bytes: int = 0
     unused_reason: str = ""
+
+
+def _no_translation(_exc: Exception) -> None:
+    return None
 
 
 def _noop_stamp(_exc: ArchiveyError) -> None:
@@ -226,6 +234,55 @@ def as_closed_source_error(
     ):
         return closed_source_error(member_name)
     return None
+
+
+class SmallMemberOpenError(Exception):
+    """Carries ``error``, raised by a read of the source that the member's lazy handle
+    makes in its open, to ``BaseArchiveReader._whole_small_member``."""
+
+    def __init__(self, error: Exception) -> None:
+        super().__init__(error)
+        self.error = error
+
+
+class CheckedBytes(io.BytesIO):
+    """All the bytes of a small member, checked, as the inner of its stream.
+
+    The stream reads it with ``ArchiveStreamImpl._read_checked``, which gives none of
+    them once the caller has closed ``source``. It takes a seek past ``sys.maxsize``,
+    which ``io.BytesIO`` refuses, and says where that is, as a stream that has nothing
+    there does.
+    """
+
+    def __init__(self, data: bytes, source: ArchiveSource | None) -> None:
+        super().__init__(data)
+        self.source = source
+
+    #: The position, while it is past what ``io.BytesIO`` takes.
+    _past = 0
+
+    @override
+    def seek(self, offset: int, whence: int = io.SEEK_SET, /) -> int:
+        to = resolve_seek(
+            offset, whence, pos=self.tell(), end=lambda: self.getbuffer().nbytes
+        )
+        past, at = self._past, super().tell()
+        try:
+            # In this order an interrupt between any two never leaves ``tell()`` past
+            # the end while the bytes before it can be read.
+            self._past = 0
+            super().seek(min(to, sys.maxsize))
+            if to > sys.maxsize:
+                self._past = to
+        except BaseException:
+            super().seek(at)
+            self._past = past
+            raise
+        return to
+
+    @override
+    def tell(self) -> int:
+        return self._past or super().tell()
 
 
 class _Opened:
@@ -389,6 +446,13 @@ class ArchiveStreamImpl(ArchiveStream):
     5. **Lease** — ``on_close`` releases reader live-stream state, in ``close()``'s
        ``finally``. A stream the caller never closes is closed by ``IOBase.__del__``
        when it is collected, so the lease is released then.
+    6. **Small files** — all of the above costs several times the decode of a file of a
+       few hundred bytes. :meth:`for_small_member` builds a stream without it. Its
+       first read asks the reader to decode and check the whole file in one step, and
+       the inner stream is then the bytes (:class:`CheckedBytes`). Where the step gives no
+       bytes, the stream takes the state of the member's lazy handle, and goes on as
+       one (:meth:`_set_up`). Either happens inside the stream's call claim and before
+       any byte is out.
     """
 
     # Per-stream state that starts the same on every stream, as class defaults: an
@@ -520,6 +584,127 @@ class ArchiveStreamImpl(ArchiveStream):
     # constructing thread before anyone else holds it. ``_close`` relies on this same
     # invariant when ``_open_lock_obj`` is still ``None``.
     _open_lock_obj: threading.Lock | None = None
+    # Set on a stream from ``for_small_member`` until its first call that needs data:
+    # the reader, the member, and what builds the member's lazy handle.
+    _unread: (
+        tuple[BaseArchiveReader, ArchiveMember, Callable[[], ArchiveStreamImpl]] | None
+    ) = None
+    # Whether what such a stream reads counts toward the reader's decode ratio. Set by
+    # the pass.
+    _counts_ratio = False
+    # ``__init__`` sets these. A stream that serves kept bytes never runs it: nothing
+    # was opened, nothing under it can fail or report, and the bytes are checked.
+    _member_name: str | None = None
+    _open_fn: MemberOpener | None = None
+    _translate: ExceptionTranslator = staticmethod(_no_translation)
+    _stamp: ErrorStamp = staticmethod(_noop_stamp)
+    _rewind_warning: RewindWarning | None = None
+    _size: int | None = None
+    _diagnostics_collector: DiagnosticCollector | None = None
+    _diagnostics_scope: DiagnosticScope | None = None
+    _repeat_verdict = True
+
+    @classmethod
+    def for_small_member(
+        cls,
+        reader: BaseArchiveReader,
+        member: ArchiveMember,
+        lazy_handle: Callable[[], ArchiveStreamImpl],
+        *,
+        data: bytes | None = None,
+        seekable: bool = False,
+    ) -> ArchiveStreamImpl:
+        """A stream of ``reader`` over ``member``, which may be small enough to be read
+        in one step. ``lazy_handle`` builds the handle that reads it otherwise.
+        ``data``: the member's bytes, all checked, when the step has run."""
+        self = cls.__new__(cls)
+        self._call_lock = threading.Lock()
+        self._calls = reader._state
+        self._member_name = member.name
+        # As on the lazy handle: not a size that a full read may correct.
+        self._size = None if member._size_unread else member.size
+        self._unread = (reader, member, lazy_handle)
+        if seekable:
+            self._seekable_hint = True
+        if data is not None:
+            self._serve_from(data)
+        return self
+
+    def _serve_from(self, data: bytes) -> None:
+        """Read on from ``data``, all of the member's bytes, checked by the step."""
+        assert self._unread is not None
+        reader, member, _ = self._unread
+        level = StreamLevel(reader._SMALL_MEMBER_LEVEL is Verification.CHECKSUM)
+        level.member = member
+        level.refresh = reader._level_refresh_fn
+        # The step raised the member to this level itself.
+        level.ended_from_start = level.synced_final = True
+        self._level = level
+        self._inner = CheckedBytes(data, reader._source)
+        # Last: after an interrupt above, the next read takes the step again.
+        self._unread = None
+
+    def _set_up(self) -> None:
+        """Take the state of the member's lazy handle, to open and read it as one."""
+        assert self._unread is not None
+        reader, member, lazy_handle = self._unread
+        handle = lazy_handle()
+        if not self._seekable_hint:
+            handle._make_forward_only()
+        handle._bind_reader(reader._state)
+        handle._level.member = member
+        handle._level.refresh = reader._level_refresh_fn
+        if self._counts_ratio:
+            reader._hold_member_to_ratio(handle, member)
+        # What this stream already has stands: its claim, its close, its lease.
+        state = {**handle.__dict__, **self.__dict__, "_unread": None}
+        # The handle's finalizer has nothing to close: the state goes to this stream.
+        handle._close_pending = True
+        # One call, so an interrupt leaves all of it or none.
+        self.__dict__.update(state)
+
+    def _begin(self, n: int | None, *, line: bool = False) -> None:
+        """The first ``read(n)``, or ``readline(n)``, of a stream from
+        ``for_small_member``: settle what serves it. Holds the call claim."""
+        assert self._unread is not None
+        reader, member, _ = self._unread
+        if running.depth:
+            reader._state.refuse_callback_read(running.depth)
+        n = check_read_size(n)
+        if n == 0:
+            return  # It needs no data.
+        size = member.size
+        everything = not line and (n < 0 or (size is not None and n >= size))
+        data: bytes | None = None
+        # The step cannot return the bytes of a read that failed.
+        if not self._returns_failed_chunks and (
+            everything
+            or (size is not None and size <= reader._small_member_keep(member))
+        ):
+            data = reader._whole_small_member(
+                member,
+                hold_to_ratio=self._counts_ratio,
+                everything=everything,
+                stream=self,
+            )
+        if data is None:
+            self._set_up()
+        else:
+            self._serve_from(data)
+
+    def fail_step(self, error: Exception, *, in_open: bool) -> NoReturn:
+        """Raise ``error``, which the one step met in a read of the source, as the lazy
+        handle does in its open (``in_open``) or in a read. The stream keeps what that
+        one keeps, so a later read raises again or goes on as that one's does.
+
+        An interrupt does not come here. It leaves the stream as it was, and the next
+        read takes the step again: nothing is left half open, as it can be under a
+        handle."""
+        self._set_up()
+        if in_open:
+            self._open_fn = None
+            self._fail_open(error)
+        self._fail_unless_closed(error)
 
     @property
     def _open_lock(self) -> threading.Lock:
@@ -574,7 +759,7 @@ class ArchiveStreamImpl(ArchiveStream):
             # ``lambda: stream`` would, without the call. An ``ArchiveStreamImpl`` is
             # opened the usual way, which collapses it (``_ensure_open``).
             self._inner = open_fn.stream
-            self._open_fn: MemberOpener | None = None
+            self._open_fn = None
         else:
             self._open_fn = open_fn
         self._translate = translate
@@ -597,7 +782,7 @@ class ArchiveStreamImpl(ArchiveStream):
         # ``read``, ``seek`` and ``close`` enter this scope, on whichever thread calls.
         # Other threads' emits into the same collector stay out, as do the reader's
         # own emits between calls (a pass walking on to the next header).
-        self._diagnostics_scope: DiagnosticScope | None = (
+        self._diagnostics_scope = (
             collector.new_scope() if collector is not None else None
         )
         # Only an eager open and a digest the verifier cannot check emit here, so a
@@ -1026,6 +1211,11 @@ class ArchiveStreamImpl(ArchiveStream):
         """
         if nested._inner_closed():
             raise ValueError("I/O operation on closed file.")
+        if nested._unread is not None:
+            # This handle has something to do first (``_reporting_stream``), which the
+            # one step cannot wait for: the lazy handle it is.
+            nested._set_up()
+        assert type(nested._inner) is not CheckedBytes, "no opener returns a read one"
 
         nested_translate = nested._translate
         nested_stamp = nested._stamp
@@ -1206,7 +1396,13 @@ class ArchiveStreamImpl(ArchiveStream):
             try:
                 if self._close_pending or calls.lifecycle is not _OPEN:
                     self._refuse_call()
-                out = self._in_scope(self._read, n)
+                if self._unread is not None:
+                    self._begin(n)
+                inner = self._inner
+                if type(inner) is CheckedBytes:
+                    out = self._read_checked(inner, io.BytesIO.read, n)
+                else:
+                    out = self._in_scope(self._read, n)
                 if calls.lifecycle is not _OPEN:
                     self._stop_if_closed(calls, "read()")
             except BaseException as e:
@@ -1284,6 +1480,9 @@ class ArchiveStreamImpl(ArchiveStream):
 
     def _read(self, n: int | None) -> bytes:
         """``read`` inside the stream's diagnostic scope, already entered."""
+        inner = self._inner
+        if type(inner) is CheckedBytes:
+            return self._read_checked(inner, io.BytesIO.read, n)
         # ``None`` reads to EOF, as on any ``io`` stream; a float or str is the caller's
         # TypeError, and an int too wide for ``Py_ssize_t`` their OverflowError, both
         # raised before anything is read. Passed inward, ``read(1.5)`` or ``read(2**70)``
@@ -1417,7 +1616,33 @@ class ArchiveStreamImpl(ArchiveStream):
         # ``readlines()`` come here too.
         before = self._delivered
         try:
-            return self._counted("readline()", self._in_scope, self._readline, size)
+            calls = self._calls
+            if calls is None:
+                line = self._in_scope(self._readline, size)
+                self._delivered += len(line)
+                return line
+            # ``_counted``, written out, as in ``read()``: the call costs 15% of a
+            # walk over the lines of a small file.
+            if not self._call_lock.acquire(False):
+                self._refuse_busy("readline()")
+            try:
+                if self._close_pending or calls.lifecycle is not _OPEN:
+                    self._refuse_call()
+                if self._unread is not None:
+                    self._begin(size, line=True)
+                inner = self._inner
+                if type(inner) is CheckedBytes:
+                    line = self._read_checked(inner, io.BytesIO.readline, size)
+                else:
+                    line = self._in_scope(self._readline, size)
+                if calls.lifecycle is not _OPEN:
+                    self._stop_if_closed(calls, "readline()")
+            except BaseException as e:
+                self._release(e)
+                raise
+            self._release()
+            self._delivered += len(line)
+            return line
         except BaseException as e:
             self._note_interrupt(e, before)
             raise
@@ -1432,6 +1657,28 @@ class ArchiveStreamImpl(ArchiveStream):
         except BaseException as e:
             self._note_interrupt(e, before)
             raise
+
+    def _read_checked(
+        self,
+        inner: CheckedBytes,
+        take: Callable[[io.BytesIO, int], bytes],
+        n: int | None,
+    ) -> bytes:
+        """``take(inner, n)``: what :meth:`_read` or :meth:`_readline` comes to for an
+        inner that owes no check and reports nothing, at a fraction of the cost."""
+        if running.depth and self._calls is not None:
+            self._calls.refuse_callback_read(running.depth)
+        n = check_read_size(n)
+        if self._consumed_by_verify:
+            raise _consumed_by_verify_error()
+        if self._unsettled and n:
+            self._settle()
+        data = take(inner, n)
+        if data and inner.source is not None and inner.source.caller_closed:
+            # A decoder would have to read it now.
+            inner.seek(-len(data), io.SEEK_CUR)
+            raise closed_source_error(self._member_name)
+        return data
 
     def _readline(self, size: int | None) -> bytes:
         """The next line, or its first ``size`` bytes, read in steps of
@@ -1467,7 +1714,6 @@ class ArchiveStreamImpl(ArchiveStream):
                 if not step or step.endswith(b"\n") or have == size:
                     line = b"".join(taken)
                     break
-        self._delivered += len(line)
         return line
 
     def _line_in_ahead(self, size: int) -> bytes | None:
@@ -1880,6 +2126,8 @@ class ArchiveStreamImpl(ArchiveStream):
         # stream's end flag and the verifier's and the HMAC stage's match flags are
         # only ever set, ``_inner`` is never cleared, and a password watch's doubt
         # only clears. A member stream answers with its member's level.
+        if self._unread is not None:
+            self._set_up()
         member = self._level.member
         if member is None:
             return self._level_now()
@@ -1892,6 +2140,8 @@ class ArchiveStreamImpl(ArchiveStream):
         return self._counted_query(self._verifiable, verifiable=True)
 
     def _verifiable(self) -> Verification:
+        if self._unread is not None:
+            self._set_up()
         member = self._level.member
         if member is None:
             return max(self._ceiling_now(), self._level_now())
@@ -2107,6 +2357,7 @@ class ArchiveStreamImpl(ArchiveStream):
         A second hold wraps outside the first.
         """
         assert self._ratio is None, "the ratio check reads the inner the caller reads"
+        assert self._unread is None, "the one step reads past the layers of an inner"
         if self._inner is not None:
             self._inner = wrap(self._inner)
             return
@@ -2125,6 +2376,7 @@ class ArchiveStreamImpl(ArchiveStream):
         of the data (proofs, resume offsets, size, seekability) goes to the inner.
         """
         assert self._ratio is None, "a member stream has one ratio check"
+        assert self._unread is None, "the one step counts its bytes itself"
         if self._inner is not None:
             ratio.attach(self._inner)
         self._ratio = ratio
@@ -2284,7 +2536,7 @@ class ArchiveStreamImpl(ArchiveStream):
         return out
 
     def _stored_level(self, fn: Callable[[], _T], *, verifiable: bool) -> _T:
-        member = self._level.member
+        member = self._level.member if self._unread is None else self._unread[1]
         if member is None:
             return fn()
         return cast("_T", member.verifiable if verifiable else member.verified)
@@ -2637,6 +2889,9 @@ class ArchiveStreamImpl(ArchiveStream):
         depth_of_callbacks = running.depth
         if depth_of_callbacks and self._calls is not None:
             self._calls.refuse_callback_read(depth_of_callbacks)
+        if self._unread is not None:
+            # A call that no one step serves (``_begin``).
+            self._set_up()
         scope = self._diagnostics_scope
         if scope is None:
             return fn(*args)
@@ -2663,6 +2918,14 @@ class ArchiveStreamImpl(ArchiveStream):
             raise
 
     def _close_scoped(self) -> None:
+        inner = self._inner
+        if self._unread is not None or type(inner) is CheckedBytes:
+            # Nothing is open under it, and no read is owed a check.
+            self._closing = True
+            if inner is not None:
+                inner.close()
+            io.RawIOBase.close(self)
+            return
         # Its own copy of ``_in_scope``: a half-built stream may lack the scope.
         scope = getattr(self, "_diagnostics_scope", None)
         if scope is None:

@@ -253,6 +253,7 @@ from archivey.internal.streams.archive_stream import (
     ExceptionTranslator,
     MemberStreamParts,
     RewindWarning,
+    SmallMemberOpenError,
 )
 from archivey.internal.streams.callers_source import from_source_callback
 from archivey.internal.streams.codecs import (
@@ -273,7 +274,6 @@ from archivey.internal.streams.decode_ahead import (
     DecodeAhead,
     InflateAhead,
 )
-from archivey.internal.streams.small_member_stream import SmallMemberOpenError
 from archivey.internal.streams.streamtools import (
     CloseAlsoStream,
     SharedView,

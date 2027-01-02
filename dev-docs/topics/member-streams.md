@@ -116,19 +116,22 @@ the real file, so only the first row applies there. In a 7z folder of several fi
 in a compressed TAR, both limits are 1 MiB, because reading a part of one file saves
 nothing.
 
-The stream that serves the bytes is `SmallMemberStream`. Every stream of the default
-pass starts as one, whatever the format and the size, and loads the file at its first
-read; `open()` loads it before it returns. No check of the data can fail later, because
+The stream is the same `ArchiveStreamImpl` either way: what differs is its inner stream,
+which is the checked bytes (`CheckedBytes`) or the layers above. Every stream of the
+default pass starts with neither (`for_small_member`), whatever the format and the size,
+and its first call that needs data decides; `open()` decides before it returns. With the
+bytes inside, no check of the data can fail later, because
 every one ran before the bytes were kept. A closed stream, an overlapping call, a call
 from a callback inside another call on the reader, a bad argument and a source that the
 caller has closed are still refused. As the checks are done, the member's `verified`
 level rises when the file is loaded, not when the caller reaches its end. A file the
-step cannot read makes the stream an ordinary `ArchiveStreamImpl`, class included,
-before any byte is out.
+step cannot read gives the stream the state of the member's lazy handle, in one store,
+before any byte is out. Both happen under the stream's call claim, so no other call sees
+a stream in between.
 
 The step reads bytes that the caller may not have asked for, and the source can fail at
 one of those. So an error of the source during `open()`, or during a read of a part, is
-dropped and the ordinary stream takes over: it reads no further than it is asked, and
+dropped and the layers take over: the stream reads no further than it is asked, and
 raises the error if the caller gets that far and the source fails again. A source that
 fails once and then reads gives the caller the bytes and no error. Three errors are
 raised at once: one in a call that wants the whole file, one in a read that the ordinary
@@ -266,8 +269,7 @@ a flag.
 The count goes back to where the caller's own call began, whatever the call did inside:
 `readlines()` drops the lines it had already taken, and a failed check that waits for
 the next read (`recover_partial_data="all"`) keeps its error but not the position after
-its bytes. A small file that is kept in memory (`SmallMemberStream`) gives the same
-bytes again, also if that stream became the ordinary one in the same call.
+its bytes. A small file that is kept in memory gives the same bytes again.
 
 The verifier's own checks hold through an interrupt too. A flag that says a check
 ran stands only once that check's verdict was returned, or raised and kept: an

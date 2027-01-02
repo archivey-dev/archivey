@@ -27,7 +27,6 @@ import inspect
 import io
 import textwrap
 import threading
-import zipfile
 import zlib
 from collections.abc import Callable, Mapping, Set as AbstractSet
 from typing import TYPE_CHECKING, Any, BinaryIO, cast
@@ -35,7 +34,6 @@ from typing import TYPE_CHECKING, Any, BinaryIO, cast
 import pytest
 from _pytest.mark import ParameterSet
 
-from archivey import open_archive
 from archivey.config import DecoderLimits
 from archivey.exceptions import CorruptionError, StreamChecksumError
 from archivey.formats import WrapperStream
@@ -82,7 +80,6 @@ from archivey.internal.streams.helper_streams import (
 from archivey.internal.streams.kept_ranges import KeptRangesStream
 from archivey.internal.streams.readahead import ReadAheadStream
 from archivey.internal.streams.respawn import RespawnStream
-from archivey.internal.streams.small_member_stream import SmallMemberStream, _KeptBytes
 from archivey.internal.streams.streamtools.binaryio import OverReadError
 from archivey.internal.streams.streamtools.close_also import CloseAlsoStream
 from archivey.internal.streams.streamtools.fullcount import FullCountStream
@@ -145,19 +142,6 @@ def _member_data_view(inner: BinaryIO) -> io.IOBase:
     return MemberDataView(view, 0, 100, what="member")
 
 
-def _small_member(_inner: BinaryIO) -> io.IOBase:
-    archive = io.BytesIO()
-    with zipfile.ZipFile(archive, "w") as zf:
-        zf.writestr("data", DATA)
-    reader = open_archive(io.BytesIO(archive.getvalue()))
-    members = reader.stream_members()
-    _, stream = next(iter(members))
-    assert type(stream) is SmallMemberStream
-    # The pass closes its stream when it goes.
-    stream._keep = (reader, members)  # type: ignore[attr-defined]
-    return stream
-
-
 _FACTORIES: dict[type, Factory] = {
     AheadStream: _ahead,
     ArchiveStreamImpl: lambda inner: ArchiveStreamImpl(
@@ -191,10 +175,6 @@ _FACTORIES: dict[type, Factory] = {
     SeekCountingStream: lambda inner: SeekCountingStream(inner, SeekCounter()),
     SegmentedStream: SegmentedStream,
     SharedView: lambda inner: SharedView(inner, 2, 100, lock=threading.Lock()),
-    SmallMemberStream: _small_member,
-    _KeptBytes: lambda _inner: _KeptBytes(
-        io.BytesIO(DATA[:100]), ArchiveSource.for_stream(io.BytesIO(b"archive"))
-    ),
     SlicingStream: lambda inner: SlicingStream(inner, 2, 100, owns_inner=True),
     SparseStream: lambda inner: SparseStream(inner, [0, 300], [100, 100], 500),
     UnverifiedPasswordReadWatch: lambda inner: UnverifiedPasswordReadWatch(
@@ -219,7 +199,7 @@ _FACTORIES: dict[type, Factory] = {
 }
 
 # Classes that hold their bytes themselves: no inner stream to close or starve.
-_NO_INNER = {BlockStream, ReadAtStream, SmallMemberStream, _KeptBytes}
+_NO_INNER = {BlockStream, ReadAtStream}
 
 # Each class not built here, and what it needs that a plain inner stream cannot give.
 # The behaviour of each is covered by its own module's tests.
@@ -791,7 +771,6 @@ def test_a_stream_not_built_here_closes_even_when_its_own_steps_raise() -> None:
 
 
 def test_a_source_whose_close_callback_raises_is_still_closed() -> None:
-    from archivey.internal.source import ArchiveSource
 
     source = ArchiveSource.for_stream(io.BytesIO(b"abcdef"))
     source.read(1)
@@ -956,7 +935,6 @@ def _blocks_over(inner: BinaryIO) -> io.IOBase:
 
 
 def _replaying_source(inner: BinaryIO) -> io.IOBase:
-    from archivey.internal.source import ArchiveSource
 
     source = ArchiveSource.for_stream(cast("BinaryIO", _Unseekable(inner)))
     # Detection's peek, which the next reads replay. Not a read of the test's.
@@ -970,7 +948,6 @@ def _replaying_source(inner: BinaryIO) -> io.IOBase:
 
 
 def _draining_source(inner: BinaryIO) -> io.IOBase:
-    from archivey.internal.source import ArchiveSource
 
     return ArchiveSource.for_stream(cast("BinaryIO", _Unseekable(inner)))
 
@@ -989,7 +966,6 @@ class _Unsized(_Unseekable):
 
 
 def _draining_seekable_source(inner: BinaryIO) -> io.IOBase:
-    from archivey.internal.source import ArchiveSource
 
     return ArchiveSource.for_stream(cast("BinaryIO", _Unsized(inner)))
 
@@ -1065,7 +1041,6 @@ def _walk_buffer(inner: BinaryIO) -> io.IOBase:
 
 def _pipe_walk_buffer(inner: BinaryIO) -> io.IOBase:
     """The buffer of a walk over an uncompressed archive on a pipe."""
-    from archivey.internal.source import ArchiveSource
 
     source = ArchiveSource.for_stream(cast("BinaryIO", _Unseekable(inner)))
     return ReadAheadStream(
@@ -1441,7 +1416,6 @@ def test_a_source_drain_that_raised_gives_its_chunks_back(
     """A source of unknown length reads to its end in steps; when a later step
     raises, the earlier ones are given back, so the retry returns every byte. A pipe
     is read on only after a stall."""
-    from archivey.internal.source import ArchiveSource
 
     data = bytes(range(256)) * 1024
     inner = _FailsOnceFrom(data, at=len(data) - 1000)
@@ -1479,7 +1453,6 @@ class _MovesThenFails(io.BytesIO):
 def test_an_interrupted_seekable_source_read_seeks_back_only_on_the_next_read() -> None:
     """An interrupt reaches the caller with no I/O on the way: the source is sent
     back to the read's start only when the next read relies on it."""
-    from archivey.internal.source import ArchiveSource
 
     data = bytes(range(256)) * 64
     inner = _MovesThenFails(data, at=5000)
@@ -1534,7 +1507,6 @@ def test_a_pipe_source_read_retried_after_a_stall_has_no_hole(
     """Review K1, K4: a full-count read over short pipe reads that stalls after
     taking some chunks gives them back, so reads retried after it return every byte.
     A buffered pipe is read by ``readinto``, which re-asks in its own loop."""
-    from archivey.internal.source import ArchiveSource
 
     data = bytes(range(256)) * (12 << 10)  # 3 MiB
     pipe = _ShortPipe(data, chunk=5_000, at=(5 << 19) + 7)  # 2.5 MiB + 7
@@ -1560,7 +1532,6 @@ def test_a_pipe_source_read_retried_after_a_stall_has_no_hole(
 def test_bytes_a_failed_pipe_read_gives_back_are_reported() -> None:
     """Review K2: bytes a failed read took from a pipe and put back for the retry
     count toward ``on_source_read`` once, as a peek's do."""
-    from archivey.internal.source import ArchiveSource
 
     data = bytes(range(256)) * 4096  # 1 MiB
     pipe = _ShortPipe(data, chunk=1 << 16, at=len(data) - 1000)
@@ -1795,7 +1766,6 @@ def test_a_seek_after_an_interrupted_read_seeks_once(
 ) -> None:
     """A seek after a read that raised makes one seek of the reader: a relative one
     counts from the caller's position, with no seek back first."""
-    from archivey.internal.source import ArchiveSource
 
     data = bytes(range(256)) * 64
     inner = _MovesThenFails(data, at=5000)
@@ -1863,7 +1833,6 @@ def test_a_relative_seek_keeps_the_caller_stream_s_own_rules() -> None:
     """A relative seek goes to the caller's stream as it is: ``BytesIO`` clamps a
     seek before the start to 0, and so does the source over it, after a failed read
     too."""
-    from archivey.internal.source import ArchiveSource
 
     source = ArchiveSource.for_stream(io.BytesIO(b"abc"))
     assert source.seek(-1, io.SEEK_CUR) == 0
