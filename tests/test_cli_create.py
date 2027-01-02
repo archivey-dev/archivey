@@ -215,7 +215,7 @@ def test_create_refuses_to_replace(
         (["x.tar", "a", "--level", "9"], "--level 9, but nothing is compressed"),
         (["x.tar", "a", "--level=-1"], "--level -1, but"),
         (["x", "a", "--format", "bogus"], "--format 'bogus' is not"),
-        (["x", "a", "--format", "rar"], "tar.zst, zip, gz, bz2, xz, zst."),
+        (["x", "a", "--format", "rar"], "tar.zst, zip, 7z, gz, bz2, xz, zst."),
         (["-", "a"], "needs --format"),
         (["x.gz", "a"], "holds one file"),
         (["x.zip", "a", "--salvage"], "--salvage is for reading"),
@@ -241,7 +241,7 @@ def test_create_usage_errors(
     [
         (
             ["y", "--format", "bogus"],
-            "It can write tar, tar.gz, tar.bz2, tar.xz, tar.zst, zip.\n",
+            "It can write tar, tar.gz, tar.bz2, tar.xz, tar.zst, zip, 7z.\n",
         ),
         (["y.gz"], "holds one file"),
         (["y", "--format", "gz"], "holds one file"),
@@ -328,7 +328,7 @@ def test_convert(cwd: Path, capsys: pytest.CaptureFixture[str]) -> None:
     assert main([*argv, "a"]) == EXIT_FAIL
     assert "'a/' brings its contents" in capsys.readouterr().err
     assert main([*argv, "a/"]) == EXIT_OK
-    assert main(["convert", "x.zip", "w.7z"]) == EXIT_FAIL
+    assert main(["convert", "x.zip", "w.rar"]) == EXIT_FAIL
     assert "cannot write" in capsys.readouterr().err
 
 

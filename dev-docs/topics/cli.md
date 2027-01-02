@@ -18,6 +18,7 @@ files.
 | `3` means that `extract` ran to its end, wrote every member it may write, and refused at least one. A run that stopped early is never `3` | "The safe files are there" is worth telling apart from a failure |
 | With `--json`, stdout holds only JSON: one object per line for `list`, `hash`, `test` and `extract`, one for `info`. `test` and `extract` end with an object whose one key is `summary`. Every key is always there, `null` means unknown, and a key goes or changes its meaning only as a name of the Python API does | A script can rely on `.size` without asking first which format it has. One object per line is read without loading a million members |
 | `hash` prints a line only for a file it read to the end without an error, and one line for each path. `sha256sum -c` accepts the lines in a folder where `extract` wrote every file under its own name | A checksum of damaged data looks like any other. A second line for an older copy of a file would fail the check |
+| `hash --git-tree` prints the tree hash that git gives the selected files, or an error and no hash. It never leaves a file out in silence: not a damaged one, not one that git cannot hold, and not one outside the folders that `--strip-components` drops, where `tar` would skip it or merge two folders | An equal hash is read as "the archive holds what the tag holds" (maintainer, 2026-12-30, asked for the function and approved its names on a decision card in the project thread) |
 | With `--exact`, the `name` that `list --json` prints selects that member and no other name, and a folder, whose name ends in `/`, its contents, whatever `*`, `?`, `[` or `\` it holds. For the root `.` that a TAR can list, `./` brings the contents, since a file can be called `.` too. The exceptions are a name that is not valid text, which has `�` there and selects only a member whose stored name really has `�`, and a name with a NUL, which no process can take as an argument | `a[1].txt` as a pattern selects `a1.txt`: a script would read the wrong file. The plain listing escapes some characters, so its names are not for scripts. An archive can hold a file `d` and a folder `d/`, so `d` alone does not mean the folder |
 | When the reader of the output goes away, the command stops quietly with `141`, on Windows too, and also when it was only printing help or an error | A `test` cut off by `head` has not passed |
 | `4` to `127` are not used | They stay free for later meanings |
@@ -40,6 +41,7 @@ follows the same rules. The maintainer approved the design of `hash` on the same
 | Without `-d`, `extract` never replaces or deletes something in the current directory, whatever `--overwrite` says. The exception is a single compressed file: `--overwrite replace` on `notes.txt.gz` replaces `notes.txt`, as `gunzip -f` does | The user did not choose the place. For a compressed file the name comes from the one that was typed. From stdin nobody typed one, so an existing `data` is not replaced |
 | A folder that the command makes for the files is always new | Files from two archives must not mix because of a name |
 | Without `--password`, the password of an encrypted archive is asked for without showing it, when there is a terminal to ask on | It would stay on the screen |
+| `--password-file` tries each line in order, and no message shows one | A script needs a way that the process list does not show. `password=` takes a list, so a file can give one |
 | A URL is printed without its `user:password@` part, and an `http` or `https` one without its query and fragment | A signed address is a secret, and terminals are logged |
 | `archivey list FILE` and `archivey ./FILE` always reach a file, also when its name is a command | New commands may be added in a minor release |
 
@@ -67,6 +69,13 @@ Every command opens its archives with `decode_threads="auto"`, where the library
 default is 1 ([decoding ahead](decode-ahead.md)). The command has its process to itself,
 and nobody would find a flag for it. The maintainer chose this on 2026-12-26.
 
+`--password-file` takes off only the line ending, and skips an empty line. A line of
+spaces is a password, since the file format has no other way to say it. The lines go to
+the library as bytes, because an old archive's password need not be UTF-8. `--max-ratio`
+is the one limit of the reader with an option: a blank file crosses it in an honest
+archive, and the others have to be crossed on purpose. The library's error names
+`DecoderLimits.max_ratio`, and the command writes the option in its place.
+
 `-` is stdin for every command. A redirect from a file can seek and opens as the file it
 is. `extract` calls the new folder `stdin`, and every command calls a single compressed
 file that stores no name `data`, since those names can come from nowhere else.
@@ -83,6 +92,9 @@ appears.
 | Has an index, and several entries at the top | `./<archive name>/` |
 | A single compressed file | The current directory. From stdin, when `data` is taken there: `./stdin/`, as below |
 | Has no index (TAR, a pipe) | `./<archive name>/`, and one entry alone is then moved up |
+
+With `--strip-components` the table goes by the names that are left. Without the
+wrapping folder the files are several entries again, so they go into a new folder.
 
 The second way, *wrap and then move up*, is also used with an index when it is not clear
 that writing to the current directory is safe: the one name is taken there, the archive
@@ -165,9 +177,15 @@ Errors of the transport (`OSError`, `aiohttp.ClientError`, a missing backend) ex
   damage.
 - **`test` counts each fault once.** A stream that ends right after a member failed does
   not add a second failure, and members it never reached are "not tested".
+- **`hash --git-tree` is `archivey.hashing.git_tree_hash()`.** The hash is not a SWHID
+  (`swh:1:dir:…`), although both ids are computed the same way: Software Heritage's own
+  tool counts an empty folder, which git drops. They are equal only for an archive with
+  no empty folder. Git's SHA-256 repositories are not covered.
 
 ## 6. Where the tests are
 
 `test_cli.py` and the `test_cli_*.py` files: `extract_smart_dest` for §2, `error_output`
-`json` and `hash` for §3, `urls` for §4, `uses_public_api` for §5.
+`json` and `hash` for §3, `reading_options` for the options of §1, `urls` for §4,
+`uses_public_api` for §5. `test_strip_components.py` has that option and its function.
+`test_hashing.py` compares `hash --git-tree` and `git_tree_hash()` with real git.
 `test_extraction_dry_run.py` compares `--dry-run` with the real run.
