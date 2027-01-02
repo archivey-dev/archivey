@@ -219,7 +219,7 @@ rules behind these.
 | A large, lasting architectural choice | [`decisions/`](../decisions/index.md) (ADRs) |
 | A choice specific to one format | §6 of that format's handbook page in [`formats/`](../formats/) |
 | A residual security risk accepted on purpose | [`threat-model.md`](../threat-model.md) §4 |
-| The design of a feature, with alternatives weighed | `openspec/changes/archive/` |
+| The design of a feature, with alternatives weighed | [The archived design documents](../history/records.md#design-documents-and-reviews), in git history |
 | What still goes to the maintainer | [`design-rules.md` §What still goes to the maintainer](../design-rules.md#what-still-goes-to-the-maintainer) |
 
 A ruling keeps its decider, its date and its reason, and says what would reopen it

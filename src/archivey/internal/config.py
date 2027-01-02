@@ -20,6 +20,7 @@ from archivey.config import (
     ProcessIsolation,
 )
 from archivey.exceptions import ResourceLimitError
+from archivey.internal.cpus import decode_thread_count
 from archivey.internal.excluded_libraries import (
     NO_EXCLUSIONS,
     LibrariesOff,
@@ -208,6 +209,11 @@ class StreamConfig:
     a stream that is the whole file. A stream inside an archive never has it: its
     decoder is part of the archive's format."""
 
+    decode_threads: int = 1
+    """The caller's ``ArchiveyConfig.decode_threads`` as a number: how many threads a
+    codec whose data is a run of independent blocks may decode them on
+    (``streams.block_ahead``)."""
+
     @property
     def natives(self) -> Natives:
         """What builds the native decoders."""
@@ -259,6 +265,7 @@ def stream_config_from_archivey(
         ),
         excluded_libraries=config.formats._libraries_off,
         excluded_methods=methods_off(config.formats.exclude),
+        decode_threads=decode_thread_count(config.decode_threads),
     )
 
 
@@ -269,15 +276,18 @@ def methods_off(exclude: Iterable[object]) -> frozenset[CompressionAlgorithm]:
 
 
 def without_accelerators(config: StreamConfig) -> StreamConfig:
-    """``config`` decoding with the standard library, whatever its accelerators say.
+    """``config`` decoding with the standard library on the calling thread, whatever its
+    accelerators and ``decode_threads`` say.
 
-    Every accelerator setting a ``StreamConfig`` has is listed here once, so a new one
-    added here reaches every path that must not start a child.
+    Every setting of a ``StreamConfig`` that reads the source ahead of what it delivers
+    is listed here once, so a new one added here reaches every path that must not read
+    ahead or start a child.
     """
     return replace(
         config,
         use_rapidgzip=AcceleratorMode.OFF,
         use_indexed_bzip2=AcceleratorMode.OFF,
+        decode_threads=1,
     )
 
 

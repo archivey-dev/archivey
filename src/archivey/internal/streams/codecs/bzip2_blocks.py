@@ -16,11 +16,12 @@ the combined CRC of the stream. Nothing else gives a block's length, so the inpu
 scanned for both magics (:func:`find_markers`). A match can also lie inside a block's
 data. To tell, the input is fed to ``bz2`` up to the match, and the output is drained
 (``decompress(b"")`` until it returns nothing). A block decodes only once all its bits
-are in, so output there means the block before the match ended at it: the match is a
-real block start. No output means it was inside the block, and the scan goes on. A bzip2
-block always decodes to at least one byte (``bz2`` refuses an empty one), so the test
-cannot miss a block. Between matches no more input is fed than ends before the first
-byte a match not found yet can start at, so no block can end unseen there.
+are in, so output there means the block before the match is whole: the match is a real
+marker. Then the magic is fed too, and ``bz2`` refuses it unless it starts right after
+the block's last bit. No output means it was inside the block, and the scan goes on. A
+bzip2 block always decodes to at least one byte (``bz2`` refuses an empty one), so the
+test cannot miss a block. Between matches no more input is fed than ends before the
+first byte a match not found yet can start at, so no block can end unseen there.
 
 **A damaged marker.** When the bytes after a block are no marker, ``bz2`` checks the
 block and refuses those bytes in the same call, and that call's output is lost. The
@@ -34,12 +35,12 @@ blocks checked so far, and a decompressor built with ``restart=`` starts at one.
 made-up stream header with the stream's level digit, then the input shifted left by
 the block's bit offset into its first byte.
 
-**The end of the stream.** The end-of-stream marker is never fed to ``bz2``: its
-combined CRC folds in every block's CRC, and a resumed decode has not seen the blocks
-before its start. This module checks it instead, from the CRC in each block's header,
-carried in the seek point for a resumed decode (:class:`Bzip2BlockStart`). A point
-whose combined CRC is not known (``None``), or was read from an accelerator's index and
-does not match (the rapidgzip takeover's points), raises
+**The end of the stream.** ``bz2`` gets the magic of the end-of-stream marker, never all
+of its combined CRC: that folds in every block's CRC, and a resumed decode has not seen
+the blocks before its start. This module checks it instead, from the CRC in each block's
+header, carried in the seek point for a resumed decode (:class:`Bzip2BlockStart`). A
+point whose combined CRC is not known (``None``), or was read from an accelerator's
+index and does not match (the rapidgzip takeover's points), raises
 :class:`ResumeReachedStreamEnd` at the end of the stream instead, and its caller
 decodes from the start, which checks it.
 
@@ -55,6 +56,8 @@ cap raises ``ResourceLimitError``.
 from __future__ import annotations
 
 import bz2
+import functools
+import itertools
 from collections import deque
 from collections.abc import Callable
 from dataclasses import dataclass, field
@@ -67,6 +70,7 @@ from archivey.types import BlockStart
 
 if TYPE_CHECKING:
     from archivey.formats import Decompressor
+    from archivey.internal.streams.codecs.bzip2_ahead import Bzip2BlockFinder
 
 # The 48-bit magic numbers that start a block and the end-of-stream marker. Each is
 # followed by a 32-bit CRC: the block's, or the stream's combined CRC.
@@ -74,7 +78,7 @@ BLOCK_MAGIC = 0x314159265359
 EOS_MAGIC = 0x177245385090
 # A marker: the magic and its CRC.
 MARKER_BITS = 80
-_MAGIC_BITS = 48
+MAGIC_BITS = 48
 # ``BZh`` and the level digit, ``1`` to ``9`` (the block size in units of 100 000).
 STREAM_HEADER = b"BZh"
 HEADER_BITS = 32
@@ -138,7 +142,7 @@ def _patterns() -> list[tuple[int, int, bytes]]:
     found = []
     for magic in (BLOCK_MAGIC, EOS_MAGIC):
         for shift in range(8):
-            window = (magic << (56 - _MAGIC_BITS - shift)).to_bytes(7, "big")
+            window = (magic << (56 - MAGIC_BITS - shift)).to_bytes(7, "big")
             found.append((magic, shift, window[1:6]))
     return found
 
@@ -185,6 +189,28 @@ def find_markers(
     return [(bit, *hits[bit]) for bit in sorted(hits)]
 
 
+def shifted_bits(data: bytes | bytearray, shift: int, count: int) -> bytes:
+    """``count`` bytes of ``data`` from bit ``shift`` (0 to 7), zero-padded past its
+    end when they do not start at a whole byte."""
+    if not shift:
+        return bytes(data[:count])
+    raw = bytes(data[: count + 1]).ljust(count + 1, b"\x00")
+    value = (int.from_bytes(raw, "big") << shift) & ((1 << (8 * (count + 1))) - 1)
+    return value.to_bytes(count + 1, "big")[:count]
+
+
+@functools.cache
+def _filler_block(shift: int) -> bytes:
+    """The bytes of a small block of its own that ends ``shift`` bits (0 to 7) into the
+    last of them, from right after a stream header."""
+    for size in itertools.count(1):
+        data = bz2.compress(bytes(i * i % 251 for i in range(size)))
+        ((end, _, _),) = find_markers(data, HEADER_BITS + 1, 8 * len(data))
+        if end % 8 == shift:
+            return data[HEADER_BITS // 8 : -(-end // 8)]
+    raise AssertionError
+
+
 class OutputCallbackError(Exception):
     """An error the ``on_output`` callback of :class:`Bzip2BlockDecompressor` raised,
     carried past the handlers of ``bz2``'s refusals. ``error`` is the exception the
@@ -199,11 +225,11 @@ class Bzip2BlockDecompressor:
     """One bzip2 stream, behind the one-stream decompressor interface, with each
     block's output held until its CRC passes (module docstring).
 
-    ``new_bz2`` builds the ``bz2`` decompressor, in this process or in a child
-    (``process_isolation``). ``memory_cap`` is ``DecoderLimits.max_decoder_memory``:
-    a block whose held output grows past it is refused. Input positions here are bits
-    from the first byte this decompressor was given. The input buffer keeps the bytes
-    from the last one fed on, plus what is not fed yet.
+    ``new_bz2`` builds the ``bz2`` decompressor. ``memory_cap`` is
+    ``DecoderLimits.max_decoder_memory``: a block whose held output grows past it is
+    refused. Input positions here are bits from the first byte this decompressor was
+    given. The input buffer keeps the bytes from the last one fed on, plus what is not
+    fed yet.
     """
 
     # A failed block raises only once every byte before it is handed out, which the
@@ -233,9 +259,8 @@ class Bzip2BlockDecompressor:
         # The made-up header a resumed decode feeds ahead of its first input.
         self._prefix = b""
         # Bits fed to ``bz2`` so far: every bit before this one. After the header it
-        # moves in whole bytes from the first block's bit offset (``_shift``).
+        # moves in whole bytes from the first block's bit offset.
         self._fed = 0
-        self._shift = 0
         # Every marker that starts before this bit and ends inside the input so far is
         # in ``_candidates`` or was dealt with.
         self._scanned = 0
@@ -273,6 +298,10 @@ class Bzip2BlockDecompressor:
         self._raise_after: BaseException | None = None
         # A call stopped at its output budget with input it can still decode.
         self._has_work = False
+        # The blocks decoded on threads, and the source bit this decompressor's first
+        # byte is at (``read_ahead``).
+        self._ahead: Bzip2BlockFinder | None = None
+        self._source_bit = 0
         if restart is not None:
             self._restart_at(restart.state)
 
@@ -284,7 +313,6 @@ class Bzip2BlockDecompressor:
         assert isinstance(state, Bzip2BlockStart)
         assert self._fed == 0 and not self._input
         self._resumed = True
-        self._shift = state.bit
         self._fed = state.bit
         self._scanned = state.bit
         self._scan_origin = state.bit
@@ -294,6 +322,13 @@ class Bzip2BlockDecompressor:
         self._from_index = state.from_index
         self._unchecked_end = state.unchecked_end
         self._prefix = STREAM_HEADER + str(state.level).encode()
+
+    def read_ahead(self, finder: Bzip2BlockFinder, start: int) -> None:
+        """Take from ``finder`` the blocks it had decoded on threads. ``start`` is the
+        source offset of this decompressor's first byte."""
+        self._ahead = finder
+        self._source_bit = 8 * start
+        finder.level = self._level
 
     @property
     def unit_start(self) -> int | None:
@@ -348,7 +383,8 @@ class Bzip2BlockDecompressor:
         if self._ready:
             room = len(self._ready) if max_length < 0 else max_length - len(out)
             out += self._ready[:room]
-            self._ready = self._ready[room:]
+            # An empty rest would keep the whole block.
+            self._ready = self._ready[room:] or memoryview(b"")
 
     @property
     def eof(self) -> bool:
@@ -382,6 +418,18 @@ class Bzip2BlockDecompressor:
             return False
         if self._first_marker is not None:
             return self._read_first_marker()
+        ahead = self._ahead
+        if ahead is not None and self._block is not None:
+            key = (self._source_bit + self._block[0], self._level)
+            end = ahead.jobs.end_of(key)
+            if end is not None:
+                end -= self._source_bit
+                if marker_at(self._input, end - self._input_bit) is None:
+                    if not self._input_ended:
+                        return False  # the marker at its end is still to come
+                elif (done := ahead.jobs.take(key)) is not None:
+                    self._take_block(done, end)
+                    return True
         self._scan()
         if self._candidates:
             bit, magic, crc = self._candidates.popleft()
@@ -404,6 +452,8 @@ class Bzip2BlockDecompressor:
                 self._feed_all(refuse=False)
             return False
         self._level = head[3] - 0x30
+        if self._ahead is not None:
+            self._ahead.level = self._level
         return True
 
     def _read_first_marker(self) -> bool:
@@ -452,10 +502,43 @@ class Bzip2BlockDecompressor:
 
     def _at_candidate(self, bit: int, magic: int, crc: int) -> None:
         """Feed up to the marker at ``bit`` and drain: output there means the block
-        before it ended there."""
+        before it is whole."""
         out = self._feed_block_to(bit)
         if not out:
             return  # inside the block: not a block start
+        try:
+            # Only whole bytes are fed, so up to 7 bits that belong to neither can lie
+            # between the block and the marker. ``bz2`` finds them once it reads the
+            # magic. Checked here, since the next block can come from a thread, and
+            # the end-of-stream marker is not fed on.
+            self._feed_to(bit + MAGIC_BITS)
+        except OSError:
+            self._end_block(out)
+            self._unit_bit = bit - 8
+            raise
+        self._after_block(out, bit, magic, crc)
+
+    def _take_block(self, out: bytes | bytearray, end: int) -> None:
+        """The block being decoded ends at the marker at ``end``, and a thread decoded
+        it to ``out``. A new ``bz2`` decodes the next block, as after a restart."""
+        self._check_held(len(out))
+        marker = marker_at(self._input, end - self._input_bit)
+        assert marker is not None and self._level is not None
+        self._bz2 = None
+        self._prefix = STREAM_HEADER + str(self._level).encode()
+        self._fed = end
+        # No marker inside the block is one: ``bz2`` gave its output only at ``end``.
+        self._scanned = max(self._scanned, end + 1)
+        candidates = self._candidates
+        while candidates and candidates[0][0] <= end:
+            candidates.popleft()
+        self._after_block(out, end, *marker)
+        self._drop_fed()
+
+    def _after_block(
+        self, out: bytes | bytearray, bit: int, magic: int, crc: int
+    ) -> None:
+        """The block being decoded gave ``out`` and ended at the marker at ``bit``."""
         self._block_checked(out)
         self._unit_bit = bit
         if magic == BLOCK_MAGIC:
@@ -469,7 +552,17 @@ class Bzip2BlockDecompressor:
         if self._input_ended:
             if self._fed >= self._input_end():
                 return False
-            out = self._feed_block_to(self._input_end())
+            block, whole = self._block, (self._input_end() - self._fed) % 8 == 0
+            try:
+                out = self._feed_block_to(self._input_end())
+            except OSError:
+                if whole or block is None or self._refuses_to_the_end(block[0]):
+                    raise
+                # ``bz2`` refused the zeros past the input's end: it is cut short.
+                out = bytearray()
+                self._unit_bit = max(
+                    self._unit_bit or 0, self._input_end() - MARKER_BITS
+                )
         else:
             # A marker not found yet starts at ``_scanned`` or later. A block ends
             # where the next marker starts, so feeding only bits before ``_scanned``
@@ -583,6 +676,38 @@ class Bzip2BlockDecompressor:
                     cast("Any", made_one).close()
         return None
 
+    def _refuses_to_the_end(self, start: int) -> bool:
+        """Whether ``bz2`` refuses the input from the block at ``start`` to its end, as
+        it would in a decode from the stream's first byte.
+
+        A decoder that began at a block gets the input shifted to whole bytes, and the
+        last one filled up with zeros that are not in the source. Here a small block of
+        ours comes first instead and ends at the same bit of a byte as ``start``, so
+        nothing is shifted and nothing is added at the end."""
+        first, shift = divmod(start - self._input_bit, 8)
+        data = bytearray(
+            STREAM_HEADER + str(self._level).encode() + _filler_block(shift)
+        )
+        rest = self._input[first:]
+        if shift:
+            low = 0xFF >> shift
+            data[-1] = (data[-1] & ~low & 0xFF) | (rest[0] & low)
+            del rest[0]
+        decomp = self._new_bz2()
+        try:
+            # Not held, so not checked against ``memory_cap``: the filler is not the
+            # source's.
+            piece = decomp.decompress(bytes(data + rest), _DRAIN_CALL)
+            while piece:
+                self._tell_output(len(piece))
+                piece = decomp.decompress(b"", _DRAIN_CALL)
+        except OSError:
+            return True
+        finally:
+            if getattr(type(decomp), "holds_decoder_child", False):
+                cast("Any", decomp).close()
+        return False
+
     def _feed_to(self, bit: int) -> bytearray:
         """Feed ``bz2`` every bit before ``bit`` (in whole bytes from ``_fed``), then
         drain it; return the output, which has passed its CRC."""
@@ -635,13 +760,8 @@ class Bzip2BlockDecompressor:
 
     def _bits(self, start: int, count: int) -> bytes:
         """``count`` bytes of the input from bit ``start``, zero-padded past its end."""
-        first = (start - self._input_bit) // 8
-        shift = (start - self._input_bit) % 8
-        if not shift:
-            return bytes(self._input[first : first + count])
-        raw = bytes(self._input[first : first + count + 1]).ljust(count + 1, b"\x00")
-        value = (int.from_bytes(raw, "big") << shift) & ((1 << (8 * (count + 1))) - 1)
-        return value.to_bytes(count + 1, "big")[:count]
+        first, shift = divmod(start - self._input_bit, 8)
+        return shifted_bits(self._input[first : first + count + 1], shift, count)
 
     def _drop_fed(self) -> None:
         """Drop the input bytes no marker read or feed needs again."""
@@ -670,7 +790,7 @@ class Bzip2BlockDecompressor:
         if refuse:
             raise CorruptionError("bzip2 stream is corrupt: no block starts here")
 
-    def _block_checked(self, out: bytearray) -> None:
+    def _block_checked(self, out: bytes | bytearray) -> None:
         """The block being decoded passed its CRC and gave ``out``: keep its start as a
         seek point, fold its CRC into the combined one, and release its bytes."""
         block = self._block
@@ -693,7 +813,7 @@ class Bzip2BlockDecompressor:
                 self._combined = rotate_combined(self._combined, crc)
         self._release(out)
 
-    def _release(self, out: bytearray) -> None:
+    def _release(self, out: bytes | bytearray) -> None:
         self._ready = memoryview(out)
         self._decoded += len(out)
 

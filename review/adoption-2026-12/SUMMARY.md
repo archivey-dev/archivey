@@ -25,7 +25,7 @@ The cross-format tests, reference implementations, seek counts and checks for
 repeated decompression are strong reasons to build on the library. The main
 maintenance cost is the interaction between reader lifetime, late metadata,
 recovery and optional backends. Keep new public concepts to a minimum. The
-[November review](../archive/2026-12-04-direction/assessment.md) covered the cleanup.
+[November review](https://github.com/archivey-dev/archivey/blob/c8dfe5be0e608ae367366c9da9d2f88d1c734d3e/review/archive/2026-12-04-direction/assessment.md) covered the cleanup.
 After the split, judge changes by the code a caller can delete.
 
 The planning docs need a short update. For example, [VISION](../../VISION.md)

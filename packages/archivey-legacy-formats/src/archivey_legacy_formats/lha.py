@@ -208,7 +208,6 @@ crc16: Crc16 = crc16_arc
 # symlink.
 _NOT_SPECIAL = frozenset({0, stat.S_IFREG, stat.S_IFDIR, stat.S_IFLNK})
 _UNIX_EPOCH = datetime(1970, 1, 1, tzinfo=UTC)
-_FILETIME_EPOCH = datetime(1601, 1, 1, tzinfo=UTC)
 
 
 def _unix32(seconds: int) -> datetime:
@@ -896,14 +895,7 @@ class LhaReader(_Headers, IndexedReader[_Location]):
         if header.ext_times is not None:
             created, _modified, accessed = header.ext_times
             for field, value in (("created", created), ("accessed", accessed)):
-                if not value:
-                    continue  # 0 is no time
-                try:
-                    when = _FILETIME_EPOCH + timedelta(microseconds=value // 10)
-                except OverflowError:
-                    self._bad_time(member, field, "ntfs", repr(value))
-                else:
-                    setattr(member, field, when)
+                self._context.set_filetime(member, field, value, source="ntfs")
 
     def _bad_time(
         self, member: ArchiveMember, field: str, source: str, value: str

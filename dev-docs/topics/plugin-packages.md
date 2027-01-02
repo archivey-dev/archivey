@@ -75,8 +75,8 @@ not installed, wrong version, refused, not loaded (it names `load_provider()` an
 install command), or installed without this format.
 
 What the package's manifest has beyond the table (a signature, an extension) is left out
-and reported. `register_format()` with a name in the table is refused. With only the
-same signature it is accepted, and is asked after the table. A `[[method]]` that the
+and reported. `register_format()` with a name or a signature in the table is refused, as
+it is for any format archivey has. A `[[method]]` that the
 table does not keep for the distribution is refused, and the package's formats and
 codecs are kept.
 
@@ -118,9 +118,11 @@ another codec decodes is kept the same way (`add_alternative_codec`). A call tha
 it decodes with it only the compression around the whole file
 (`StreamConfig.chosen_codec`), as `only=` and `exclude=` judge a `StreamFormat`: a
 member's compression is part of its archive's format. The member's metadata still comes
-from the registered codec, then from the chosen one's `stored_metadata()`. A registered
+from the registered codec, then from the chosen one's `stored_metadata()`; its name comes
+from the chosen one's `member_name()`, else from the registered one's. A registered
 plugin that fails there (its import, or a bug in its hook) adds nothing, since the caller
-may have replaced it for that (`StreamCodec.extract_replaced_metadata`). Detection
+may have replaced it for that (`StreamCodec.extract_replaced_metadata`,
+`replaced_member_name`). Detection
 looks inside the file with the chosen codec, or with the registered one when the chosen
 one is missing, so that the open finds the same format and names the missing package.
 The salvage search for later segments decodes with archivey's own codecs, so it is off

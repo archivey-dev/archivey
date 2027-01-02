@@ -4959,7 +4959,7 @@ def test_rar3_unicode_name_decode_matches_reference_and_stays_bounded() -> None:
     inner()
 
 
-# Fixtures built by review/archive/2026-07-16-rar-reader/make_hostile_fixtures.py:
+# Fixtures built by scripts/fixtures/make_hostile_rar_fixtures.py:
 # nonsolid, compressed members whose stored names are a bare unrar switch and an
 # ``@listfile`` argument, alongside a normal control member.
 _HOSTILE_ARGV_CONTENTS = {
