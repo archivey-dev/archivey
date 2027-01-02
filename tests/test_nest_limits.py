@@ -33,6 +33,7 @@ from archivey import (
 )
 from archivey.config import AcceleratorMode, DecoderLimits, ListingLimits
 from archivey.exceptions import CorruptionError
+from archivey.internal.base_reader import BaseArchiveReader
 from archivey.internal.nesting import (
     CAPPED_STEP,
     MAX_NESTED_DEPTH,
@@ -40,6 +41,7 @@ from archivey.internal.nesting import (
     NestDraws,
 )
 from tests.conftest import requires, requires_binary, requires_for
+from tests.open_requests import bare_request
 from tests.streams_util import NonSeekableBytesIO, open_archive_or_pipe
 
 _MEMBER = 100_000
@@ -940,6 +942,28 @@ def test_a_reader_a_password_provider_opens_does_not_join_the_nest(
     assert nest.members == 1
 
 
+@requires("archivey_package_formats")
+def test_a_reader_a_callback_opens_while_an_inner_archive_is_built_stays_outside() -> (
+    None
+):
+    """Only the inner archive's own reader reads inside the outer one: an archive that
+    ``on_source_read`` opens meanwhile keeps its own limits."""
+    deb = _deb_of(1000)
+    other_data = _stored_zip({"x": b"x"})
+    seen: list[tuple[object, int]] = []
+
+    def on_read(_progress: object) -> None:
+        with archivey.open_archive(io.BytesIO(other_data)) as other:
+            seen.append((other._nest_outer, other._nest_level))  # type: ignore[attr-defined]
+
+    with archivey.open_archive(
+        io.BytesIO(deb), on_source_read=on_read, source_read_step=1
+    ) as reader:
+        reader.members()
+    assert len(seen) > 2
+    assert set(seen) == {(None, 0)}
+
+
 def test_extraction_limits_stay_per_call(tmp_path) -> None:
     data = _stored_zip({"a": b"x" * 1000, "b": b"y" * 1000})
     limits = archivey.config.ExtractionLimits(max_extracted_bytes=1500)
@@ -1613,3 +1637,13 @@ def test_a_nest_on_a_pipe_passes_its_cap_by_at_most_one_step(kind: str) -> None:
                     assert data is not None
                     data.read(2_500_000)
     assert cap < budget.decoded_bytes <= cap + CAPPED_STEP
+
+
+def test_a_request_names_a_parent_or_an_outer_reader_not_both() -> None:
+    """They are different nests: ``outer`` shares the outer reader's decode limits,
+    ``parent`` keeps the reader's own."""
+    with archivey.open_archive(io.BytesIO(_zip(1))) as reader:
+        inside = cast(BaseArchiveReader, reader)
+        request = bare_request(ArchiveFormat.ZIP)
+        with pytest.raises(AssertionError, match="not both"):
+            replace(request, parent=inside, outer=inside)

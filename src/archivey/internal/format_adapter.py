@@ -133,12 +133,11 @@ from archivey.internal.link_target_data import (
 from archivey.internal.logs import detection as detection_logger
 from archivey.internal.member_reports import locked_link_target_report
 from archivey.internal.naming import emit_member_name_normalized, normalize_member_name
-from archivey.internal.nesting import MAX_NESTED_DEPTH, reading_inside
+from archivey.internal.nesting import MAX_NESTED_DEPTH
 from archivey.internal.open_names import is_plugin_name
-from archivey.internal.open_site import OpenSite
+from archivey.internal.open_request import OpenRequest
 from archivey.internal.overrides import override
-from archivey.internal.password import _PasswordCandidates, unverified_data_error
-from archivey.internal.pe_resources import ProgramResources
+from archivey.internal.password import unverified_data_error
 from archivey.internal.plugin_errors import name_plugin_error
 from archivey.internal.plugin_passwords import (
     PluginPasswordBug,
@@ -154,11 +153,11 @@ from archivey.internal.resource_usage import handler_name
 from archivey.internal.salvage import (
     ARCHIVE_LAYER,
     QuietSalvageState,
+    SalvageRequest,
     SalvageState,
     WalkSalvage,
     emit_salvage_unavailable,
     noting_search_limit,
-    requesting_salvage,
 )
 from archivey.internal.salvage_segments import SalvageSegments, counts_exactly
 from archivey.internal.sfx import (
@@ -311,39 +310,23 @@ class _PluginAdapter(BaseArchiveReader):
 
     def __init__(
         self,
+        request: OpenRequest,
         plugin: FormatHandler,
-        source: ArchiveSource,
-        format: ArchiveFormat,
-        streaming: bool,
-        encoding: str | None,
-        archive_name: str | None,
-        config: ArchiveyConfig,
-        collector: DiagnosticCollector | None = None,
-        member_streams: MemberStreams = MemberStreams(0),
-        open_site: OpenSite | None = None,
-        passwords: _PasswordCandidates | None = None,
-        supports_password: bool = False,
+        *,
+        supports_password: bool,
+        uses_encoding: bool,
     ) -> None:
         # Until ``plugin.open()`` returns there is no reader, and only the plugin
         # translates errors (``_translate_exception``).
         self._reader_open = False
-        super().__init__(
-            format,
-            streaming,
-            archive_name,
-            config,
-            collector=collector,
-            member_streams=member_streams,
-            open_site=open_site,
-        )
-        self._source = source
+        super().__init__(request)
         # More than one only for a file cut into byte slices (``x.cpio.part01`` …),
         # joined before the plugin sees it.
-        self._volume_count = source.volume_count
+        self._volume_count = request.source.volume_count
         self._plugin = plugin
-        self._usage.note_backend("reader", handler_name(plugin), format.display_name)
-        # The caller's ``fallback_encoding``, for a nested reader (``_open_nested``).
-        self._encoding = encoding
+        self._usage.note_backend(
+            "reader", handler_name(plugin), request.format.display_name
+        )
         # Iterators ReaderContext.open_nested() returned, closed with the archive at the
         # latest.
         self._nested_iterators: weakref.WeakSet[Iterator[MemberSpan]] = (
@@ -378,7 +361,7 @@ class _PluginAdapter(BaseArchiveReader):
         # (``_open_member_in_walk``): it reads archivey's own walk stream, not the
         # plugin, and the pass has the reader to itself. Decoded member data
         # (``MemberSpan.data``) is the plugin's stream, so it takes this lock too.
-        if MemberStreams.CONCURRENT in member_streams:
+        if MemberStreams.CONCURRENT in request.member_streams:
             self._handle_lock = HandleLock(self._state.closing, refuse_reentered_read)
         # Views over a seekable source, when the reader shape uses them.
         self._shared: SharedSource | None = None
@@ -388,8 +371,8 @@ class _PluginAdapter(BaseArchiveReader):
         self._decoder_config = replace(
             stream_config_from_archivey(
                 self._config,
-                streaming=streaming,
-                seekable=MemberStreams.SEEKABLE in member_streams,
+                streaming=request.streaming,
+                seekable=MemberStreams.SEEKABLE in request.member_streams,
                 usage=self._usage,
             ),
             refuse_input_after_end=True,
@@ -409,7 +392,7 @@ class _PluginAdapter(BaseArchiveReader):
         # requests (``_resolve``). Only a format that supports passwords gets it. The
         # backend says so, not the handler: a package may say it in its manifest alone.
         self._supports_password = supports_password
-        self._passwords = passwords if supports_password else None
+        self._passwords = request.passwords if supports_password else None
         if self._passwords is not None:
             self._watch_provider_reentry(self._passwords.in_provider_call_on)
         # The password that won each request, by where the request came from (a
@@ -423,12 +406,12 @@ class _PluginAdapter(BaseArchiveReader):
         )
         # One budget for every key derivation the reader runs, built before the
         # plugin's open so a check at open charges it too.
-        self._kdf_budget = KeyDerivationBudget(config.decoder_limits)
+        self._kdf_budget = KeyDerivationBudget(self._config.decoder_limits)
         self._usage.watch_key_derivation(self._kdf_budget)
         context = ReaderContext(
-            encoding=encoding,
-            archive_name=archive_name,
-            config=config,
+            encoding=self._config.fallback_encoding if uses_encoding else None,
+            archive_name=self._archive_name,
+            config=self._config,
             decompress=self._decompress,
             report=self._report,
             link_target_unavailable=self._link_target_unavailable,
@@ -1440,12 +1423,6 @@ class _PluginAdapter(BaseArchiveReader):
         # refuses ``streaming=True`` under salvage, ``parent=`` or not.
         with (
             collector.member_ids_from(first),
-            reading_inside(self),
-            requesting_salvage(
-                self._salvage_mode.requested,
-                supported=backend_cls.SUPPORTS_SALVAGE,
-                repeat=repeat,
-            ),
             quiet(),
         ):
             source = ArchiveSource.for_stream(
@@ -1459,14 +1436,20 @@ class _PluginAdapter(BaseArchiveReader):
             # data.
             source.reads_archiveys_own()
             reader = backend_cls().open_read(
-                source,
-                format=fmt,
-                streaming=not seekable,
-                passwords=None,
-                encoding=self._encoding,
-                archive_name=self._archive_name,
-                config=config,
-                collector=collector,
+                OpenRequest(
+                    source=source,
+                    format=fmt,
+                    streaming=not seekable,
+                    config=config,
+                    archive_name=self._archive_name,
+                    collector=collector,
+                    outer=self,
+                    salvage=SalvageRequest(
+                        requested=self._salvage_mode.requested,
+                        supported=backend_cls.SUPPORTS_SALVAGE,
+                        repeat=repeat,
+                    ),
+                )
             )
         # The inner archive's reader and packages are listed in the outer reader's
         # ``backends_used``, which is the only one the caller holds.
@@ -1764,22 +1747,28 @@ class IndexedReaderAdapter(_PluginAdapter):
 
     # The archive's region inside the source, ``[_origin, _region_end)``: set only for
     # a built-in format that ships behind a self-extracting stub (``SFX_MAGIC``), from
-    # detection's ``payload_offset`` and ``payload_end`` (``ReadBackend.open_read``).
+    # detection's ``payload_offset`` and ``payload_end`` (``OpenRequest``).
     # The reader sees the region as its whole source.
     # ``stub_scan``, for a format that may sit behind a stub, is its signatures and the
     # check of a hit: a region that starts with none of them is scanned at the open.
     def __init__(
         self,
-        *args: Any,
-        region: tuple[int, int | None] = (0, None),
-        program: ProgramResources | None = None,
-        stub_scan: tuple[Sequence[ScanNeedle], HitValidator] | None = None,
-        **kwargs: Any,
+        request: OpenRequest,
+        plugin: FormatHandler,
+        *,
+        supports_password: bool,
+        uses_encoding: bool,
+        stub_scan: tuple[Sequence[ScanNeedle], HitValidator] | None,
     ) -> None:
-        self._origin, self._region_end = region
+        self._origin, self._region_end = request.start_offset, request.end_offset
         self._stub_scan = stub_scan
-        self._program = program
-        super().__init__(*args, **kwargs)
+        self._program = request.program_resources
+        super().__init__(
+            request,
+            plugin,
+            supports_password=supports_password,
+            uses_encoding=uses_encoding,
+        )
 
     @override
     def _will_read(self, start: int, end: int) -> None:
@@ -1789,7 +1778,6 @@ class IndexedReaderAdapter(_PluginAdapter):
     @override
     def _open_reader(self, context: ReaderContext) -> IndexedReader[Any]:
         source = self._source
-        assert source is not None
         region: BinaryIO = source
         if self._origin or self._region_end is not None:
             end = self._region_end
@@ -3068,7 +3056,6 @@ class SequentialReaderAdapter(_PluginAdapter):
         plugin = self._plugin
         assert isinstance(plugin, SequentialFormatHandler)
         source = self._source
-        assert source is not None
         # Streaming: the buffer the walk reads through, made here, so closed here.
         self._owned_stream: ReadAheadStream | None = None
         # The listing walk: the layer it reads now and its own views (``_new_walk``).
@@ -3574,7 +3561,6 @@ class SequentialReaderAdapter(_PluginAdapter):
         shared, base = layer.shared if seekable else None, 0
         if self._walk_start is not None and not layer.drawn:
             # A streaming walk over a file: its own stream is a view of the source too.
-            assert self._source is not None
             shared = SharedSource(
                 self._source,
                 wrap_handle=self._seek_handle_wrapper(),
@@ -3661,7 +3647,6 @@ class SequentialReaderAdapter(_PluginAdapter):
                 # The walk's buffer (``ReadAheadStream`` below) reads ahead of the
                 # member it is at, so without this the read that meets the damage
                 # would lose members that end before it.
-                assert self._source is not None
                 view = SharedSource(
                     self._source,
                     wrap_handle=self._seek_handle_wrapper(),
@@ -3688,7 +3673,6 @@ class SequentialReaderAdapter(_PluginAdapter):
             self._note_walk_layer_codec(walk, stream_format, decoded)
             layer_codec = decoded
             decoded = self._guarded_layer(self._budget_drawn(decoded, stage=True))
-            assert self._source is not None
             buffered = ReadAheadStream(
                 decoded, _WALK_BUFFER, fill_arrived=not self._source.seekable()
             )
@@ -4830,7 +4814,6 @@ class SequentialReaderAdapter(_PluginAdapter):
 
     @override
     def _cost(self, info: ReaderArchiveInfo) -> CostReceipt:
-        assert self._source is not None
         capability = (
             StreamCapability.SEEKABLE
             if self._source.seekable()
@@ -5072,63 +5055,35 @@ class _PluginBackend(ReadBackend):
         return needles, cls.SFX_HIT_VALIDATOR
 
     @override
-    def open_read(
-        self,
-        source: ArchiveSource,
-        format: ArchiveFormat,
-        streaming: bool,
-        passwords: _PasswordCandidates | None,
-        encoding: str | None,
-        archive_name: str | None,
-        config: ArchiveyConfig,
-        collector: DiagnosticCollector | None = None,
-        member_streams: MemberStreams = MemberStreams(0),
-        open_site: OpenSite | None = None,
-        start_offset: int = 0,
-        end_offset: int | None = None,
-        program_resources: ProgramResources | None = None,
-    ) -> _PluginAdapter:
-        handler = self.handler_for_open(archive_name)
-        common = (
-            handler(),
-            source,
-            format,
-            streaming,
-            encoding if self.USES_ENCODING else None,
-            archive_name,
-            config,
-        )
-        options: dict[str, Any] = {
-            "collector": collector,
-            "member_streams": member_streams,
-            "open_site": open_site,
-            "passwords": passwords,
-            "supports_password": self.SUPPORTS_PASSWORD,
-        }
+    def open_read(self, request: OpenRequest) -> _PluginAdapter:
+        handler = self.handler_for_open(request.archive_name)
         reader: _PluginAdapter
         if issubclass(handler, SequentialFormatHandler):
-            reject_start_offset(
-                start_offset, format, archive_name, end_offset, program_resources
+            reject_start_offset(request)
+            reader = SequentialReaderAdapter(
+                request,
+                handler(),
+                supports_password=self.SUPPORTS_PASSWORD,
+                uses_encoding=self.USES_ENCODING,
             )
-            reader = SequentialReaderAdapter(*common, **options)
         else:
             # Only a built-in format that declares SFX magic is handed a region, which
             # its reader reads as the whole source (``IndexedReaderAdapter``).
             if not self.SFX_MAGIC:
-                reject_start_offset(
-                    start_offset, format, archive_name, end_offset, program_resources
-                )
+                reject_start_offset(request)
             reader = IndexedReaderAdapter(
-                *common,
-                region=(start_offset, end_offset),
-                program=program_resources,
+                request,
+                handler(),
+                supports_password=self.SUPPORTS_PASSWORD,
+                uses_encoding=self.USES_ENCODING,
                 stub_scan=self._stub_scan(),
-                **options,
             )
         # The packages the handler reads with: a plugin's ``requires``.
         for library in (self.OPTIONAL_DEPENDENCY, *self.REQUIRED_MODULES):
             if library is not None:
-                reader._usage.note_backend("library", str(library), format.display_name)
+                reader._usage.note_backend(
+                    "library", str(library), request.format.display_name
+                )
         return reader
 
 

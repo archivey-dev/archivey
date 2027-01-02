@@ -80,6 +80,7 @@ from tests.conftest import binary_refusal, case_sensitive
 from tests.corruption_util import raises_corruption_not_truncation
 from tests.extract_util import open_and_extract
 from tests.memory_util import collector_paused
+from tests.open_requests import bare_request
 from tests.streams_util import (
     NonSeekableBytesIO,
     SizedNonSeekable,
@@ -5732,7 +5733,11 @@ def test_streaming_duplicate_name_anti_item_removes_the_written_copy(
     outcomes = {}
     for streaming in (False, True):
         dest = tmp_path / f"out-{streaming}"
-        with _FileThenAntiReader(ArchiveFormat.SEVEN_Z, streaming, "x.7z") as reader:
+        with _FileThenAntiReader(
+            bare_request(
+                ArchiveFormat.SEVEN_Z, streaming=streaming, archive_name="x.7z"
+            )
+        ) as reader:
             results = reader.extract_all(dest, on_problem="continue").results
         outcomes[streaming] = ([r.status for r in results], _tree(dest))
     assert "a.txt" not in outcomes[False][1]
@@ -5755,7 +5760,7 @@ def test_an_anti_item_under_trusted_deletes_the_file_the_disk_finds_by_its_name(
     dest.mkdir()
     one_file = not case_sensitive(dest)
     with _FileThenAntiInAnotherSpellingReader(
-        ArchiveFormat.SEVEN_Z, streaming, "x.7z"
+        bare_request(ArchiveFormat.SEVEN_Z, streaming=streaming, archive_name="x.7z")
     ) as reader:
         results = reader.extract_all(dest, policy=ExtractionPolicy.TRUSTED).results
     assert [r.status for r in results] == [ExtractionStatus.EXTRACTED] * 2
@@ -5792,7 +5797,7 @@ def test_a_folder_named_after_an_anti_item_has_its_own_spelling(
 ) -> None:
     dest = _joining_dest(tmp_path)
     with _RemovedThenAnotherSpellingReader(
-        ArchiveFormat.SEVEN_Z, True, "x.7z"
+        bare_request(ArchiveFormat.SEVEN_Z, streaming=True, archive_name="x.7z")
     ) as reader:
         reader.names = names
         results = reader.extract_all(

@@ -24,9 +24,7 @@ from archivey.internal.salvage import (
     QuietSalvageState,
     SalvageState,
     SearchPlace,
-    requesting_salvage,
     search_forward,
-    take_salvage_request,
 )
 
 MAGIC = b"HDR!"
@@ -430,16 +428,6 @@ def test_region_context_is_json_safe() -> None:
     payload = record.to_dict()
     assert json.loads(json.dumps(payload)) == payload
     assert payload["context"]["kind"] == "region_skipped"
-
-
-def test_the_salvage_request_goes_to_the_first_reader_only() -> None:
-    assert take_salvage_request().requested is False
-    with requesting_salvage(True, supported=False):
-        first = take_salvage_request()
-        second = take_salvage_request()
-    assert (first.requested, first.supported) == (True, False)
-    assert second.requested is False
-    assert take_salvage_request().requested is False
 
 
 def test_a_zero_budget_reads_nothing() -> None:

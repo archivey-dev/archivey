@@ -221,7 +221,7 @@ def test_open_phase_failure_on_an_extension_only_format_is_marked_unconfirmed(
     policy: DiagnosticPolicy | None,
 ) -> None:
     # Junk named like an archive: the filename alone chose the format, and the backend
-    # refuses it while the reader is built, before any reader exists to stamp it.
+    # refuses it while the reader is built, and does not stamp the error itself.
     source = tmp_path / f"junk{suffix}"
     source.write_bytes(b"not an archive at all. " * 5)
     diagnostics: list[Diagnostic] = []

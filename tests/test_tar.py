@@ -52,6 +52,7 @@ from tests.corruption_util import (
     raises_corruption_not_truncation,
 )
 from tests.extract_util import open_and_extract
+from tests.open_requests import bare_request
 from tests.streams_util import (
     FAILED_ONCE,
     FactSizedReadRecorder,
@@ -3055,7 +3056,7 @@ def test_chain_through_same_named_members_not_false_cycle() -> None:
         def __init__(
             self, members: list[ArchiveMember], payloads: dict[str, bytes]
         ) -> None:
-            super().__init__(ArchiveFormat.TAR, streaming=False, archive_name=None)
+            super().__init__(bare_request(ArchiveFormat.TAR))
             self._payloads = payloads
             self._listed = members
             for m in members:

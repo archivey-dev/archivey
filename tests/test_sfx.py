@@ -29,7 +29,7 @@ from pathlib import Path
 import pytest
 
 from archivey import detect_format, open_archive
-from archivey.config import DEFAULT_ARCHIVEY_CONFIG, ArchiveyConfig
+from archivey.config import ArchiveyConfig
 from archivey.detection_cost import (
     BALANCED_BUDGET,
     FAST_BUDGET,
@@ -53,6 +53,7 @@ from archivey.internal.backends.sevenzip.detect import (
 from archivey.internal.backends.sevenzip.parser import MAGIC_7Z, find_signature_offset
 from archivey.internal.backends.zip.backend import ZipReadBackend
 from archivey.internal.backends.zip.detect import validate_zip_local_header
+from archivey.internal.open_request import OpenRequest
 from archivey.internal.password import _PasswordCandidates
 
 # Chunk-boundary tests need the real trim size.
@@ -636,16 +637,16 @@ def _open_with(source, *, password=None, start_offset=0):
     from archivey.internal.source import ArchiveSource
 
     return SevenZipReadBackend().open_read(
-        ArchiveSource.for_path(source)
-        if isinstance(source, Path)
-        else ArchiveSource.for_stream(source),
-        format=ArchiveFormat.SEVEN_Z,
-        streaming=False,
-        passwords=_PasswordCandidates.from_input(password),
-        encoding=None,
-        archive_name="equiv.exe",
-        config=DEFAULT_ARCHIVEY_CONFIG,
-        start_offset=start_offset,
+        OpenRequest(
+            source=ArchiveSource.for_path(source)
+            if isinstance(source, Path)
+            else ArchiveSource.for_stream(source),
+            format=ArchiveFormat.SEVEN_Z,
+            streaming=False,
+            passwords=_PasswordCandidates.from_input(password),
+            archive_name="equiv.exe",
+            start_offset=start_offset,
+        )
     )
 
 
@@ -714,14 +715,13 @@ def test_a_format_without_stubs_refuses_a_start_offset(tmp_path: Path) -> None:
     path.write_bytes(b"\x00" * 1024)
     with pytest.raises(UnsupportedFeatureError, match="nonzero start offset"):
         TarReadBackend().open_read(
-            ArchiveSource.for_path(path),
-            format=ArchiveFormat.TAR,
-            streaming=False,
-            passwords=None,
-            encoding=None,
-            archive_name=path.name,
-            config=DEFAULT_ARCHIVEY_CONFIG,
-            start_offset=64,
+            OpenRequest(
+                source=ArchiveSource.for_path(path),
+                format=ArchiveFormat.TAR,
+                streaming=False,
+                archive_name=path.name,
+                start_offset=64,
+            )
         )
 
 
@@ -735,14 +735,13 @@ def test_a_format_without_stubs_refuses_an_end_offset(tmp_path: Path) -> None:
     path.write_bytes(b"\x00" * 1024)
     with pytest.raises(UnsupportedFeatureError, match="with an end offset") as caught:
         TarReadBackend().open_read(
-            ArchiveSource.for_path(path),
-            format=ArchiveFormat.TAR,
-            streaming=False,
-            passwords=None,
-            encoding=None,
-            archive_name=path.name,
-            config=DEFAULT_ARCHIVEY_CONFIG,
-            end_offset=10,
+            OpenRequest(
+                source=ArchiveSource.for_path(path),
+                format=ArchiveFormat.TAR,
+                streaming=False,
+                archive_name=path.name,
+                end_offset=10,
+            )
         )
     assert caught.value.source_format is ArchiveFormat.TAR
 

@@ -34,7 +34,6 @@ from typing import Any, BinaryIO, Literal, NoReturn, TypeVar
 
 from archivey.config import (
     AcceleratorMode,
-    ArchiveyConfig,
 )
 from archivey.diagnostics import DiagnosticCode
 from archivey.exceptions import (
@@ -115,10 +114,9 @@ from archivey.internal.diagnostic_contexts import (
     ArchiveStructureContext,
     OffsetWrapContext,
 )
-from archivey.internal.diagnostics_collector import DiagnosticCollector
 from archivey.internal.logs import backends as logger
 from archivey.internal.name_encoding import NameFallback
-from archivey.internal.open_site import OpenSite
+from archivey.internal.open_request import OpenRequest
 from archivey.internal.overrides import override
 from archivey.internal.password import (
     _PasswordCandidates,
@@ -134,7 +132,6 @@ from archivey.internal.password_confirm import (
     attempt_with_confirm,
     first_crc_match,
 )
-from archivey.internal.source import ArchiveSource
 from archivey.internal.streams.archive_stream import (
     ArchiveStreamImpl,
     ExceptionTranslator,
@@ -220,40 +217,22 @@ class ZipReaderBase(BaseArchiveReader):
     # The end record, once it has been read.
     _end: EndRecord
 
-    def __init__(
-        self,
-        source: ArchiveSource,
-        streaming: bool,
-        passwords: _PasswordCandidates | None,
-        encoding: str | None,
-        archive_name: str | None,
-        config: ArchiveyConfig,
-        collector: DiagnosticCollector | None = None,
-        member_streams: MemberStreams = MemberStreams(0),
-        open_site: OpenSite | None = None,
-    ) -> None:
-        super().__init__(
-            ArchiveFormat.ZIP,
-            streaming,
-            archive_name,
-            config,
-            collector=collector,
-            member_streams=member_streams,
-            open_site=open_site,
-        )
-        self._source = source
+    def __init__(self, request: OpenRequest) -> None:
+        super().__init__(request)
+        passwords = request.passwords
         self._passwords = passwords or _PasswordCandidates()
         self._watch_provider_of(passwords)
         self._members = ZipMembers(
-            NameFallback(encoding),
+            # Decodes unflagged names that are not UTF-8, before cp437.
+            NameFallback(self._config.fallback_encoding),
             self._diagnostics_collector,
             self._reports,
             self._archive_name,
         )
         self._stream_config = stream_config_from_archivey(
             self._config,
-            streaming=streaming,
-            seekable=MemberStreams.SEEKABLE in member_streams,
+            streaming=request.streaming,
+            seekable=MemberStreams.SEEKABLE in request.member_streams,
             usage=self._usage,
         )
         # What every member's decoder config shares, built once rather than per member.
@@ -271,7 +250,7 @@ class ZipReaderBase(BaseArchiveReader):
         # byte split, so the join is an ordinary ZIP and the count is reported rather
         # than acted on. The source states it, so no wrapper between the boundary and
         # here can hide it.
-        self._volume_count: int = source.volume_count
+        self._volume_count: int = request.source.volume_count
         self._refuse_lone_split_segment()
 
     # -- the end record ----------------------------------------------------------------

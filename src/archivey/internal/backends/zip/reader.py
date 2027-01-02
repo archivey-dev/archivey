@@ -70,7 +70,6 @@ from typing import BinaryIO, Literal, NamedTuple, cast
 from archivey.config import (
     RAPIDGZIP_AUTO_MIN_COMPRESSED_SIZE,
     AcceleratorMode,
-    ArchiveyConfig,
 )
 from archivey.cost import AccessCost, CostReceipt, ListingCost, StreamCapability
 from archivey.exceptions import (
@@ -169,13 +168,10 @@ from archivey.internal.backends.zip.shared_reader import (
 )
 from archivey.internal.base_reader import pass_has_data
 from archivey.internal.dataclass_copy import copy_with
-from archivey.internal.diagnostics_collector import DiagnosticCollector
 from archivey.internal.file_copy_pass import DEFAULT_FILE_COPY_PASS, FileCopyPass
 from archivey.internal.format_provenance import confirm_format, format_confirmed
-from archivey.internal.open_site import OpenSite
+from archivey.internal.open_request import OpenRequest
 from archivey.internal.overrides import override
-from archivey.internal.password import _PasswordCandidates
-from archivey.internal.pe_resources import ProgramResources
 from archivey.internal.salvage import QuietSalvageState, noting_search_limit
 from archivey.internal.source import ArchiveSource
 from archivey.internal.streams.archive_stream import (
@@ -202,7 +198,6 @@ from archivey.types import (
     ArchiveMember,
     DataLayer,
     DataSpan,
-    MemberStreams,
     MemberType,
 )
 
@@ -271,32 +266,8 @@ class ZipReader(ZipReaderBase):
     _DECODES_AHEAD = True
     _REREADS_DATA = True
 
-    def __init__(
-        self,
-        source: ArchiveSource,
-        streaming: bool,
-        passwords: _PasswordCandidates | None,
-        encoding: str | None,
-        archive_name: str | None,
-        config: ArchiveyConfig,
-        collector: DiagnosticCollector | None = None,
-        member_streams: MemberStreams = MemberStreams(0),
-        open_site: OpenSite | None = None,
-        start_offset: int = 0,
-        end_offset: int | None = None,
-        program_resources: ProgramResources | None = None,
-    ) -> None:
-        super().__init__(
-            source,
-            streaming,
-            passwords,
-            encoding,
-            archive_name,
-            config,
-            collector=collector,
-            member_streams=member_streams,
-            open_site=open_site,
-        )
+    def __init__(self, request: OpenRequest) -> None:
+        super().__init__(request)
         # One handle and one lock for everything that reads the archive: the directory
         # walk, local headers, and every member's SharedView. A read holds the lock for
         # one seek and read, so independent members still decode in parallel; closing
@@ -323,8 +294,8 @@ class ZipReader(ZipReaderBase):
         self._local_reported: set[tuple[int, str]] = set()
         # A PE program's resources, when the archive may be stored as one: bytes
         # after that resource belong to the program (``_report_trailing_data``).
-        self._program_resources = program_resources
-        self._open_index(source, start_offset, end_offset)
+        self._program_resources = request.program_resources
+        self._open_index(request.source, request.start_offset, request.end_offset)
 
     def _open_index(
         self, source: ArchiveSource, start_offset: int, end_offset: int | None
@@ -2110,7 +2081,7 @@ class ZipReader(ZipReaderBase):
         start = loc.header_offset
         room = self._data_bounds().end_for(loc) - start
         name_end = LOCAL_HEADER_SIZE + len(loc.name)
-        assert self._source is not None and self._source.size is not None
+        assert self._source.size is not None
         if room < name_end or start >= self._source.size:
             # An offset past the end may be past what a seek takes, too.
             return None

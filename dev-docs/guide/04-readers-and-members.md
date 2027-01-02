@@ -67,9 +67,9 @@ Next to the reader, each format has a `ReadBackend` subclass. It is stateless. I
 
 Detection, `format_availability()`, the error messages and the argument checks are all
 driven by these tables. That is why adding a format does not mean editing the detector.
-Its one method, `open_read(...)`, builds the reader. For ZIP, TAR, 7z and RAR the class is
-in a small module of its own (`backends/zip/backend.py`), and `open_read()` imports the
-reader, so opening a ZIP does not load the code of the other three.
+Its one method, `open_read(request)`, builds the reader. For ZIP, TAR, 7z and RAR the
+class is in a small module of its own (`backends/zip/backend.py`), and `open_read()`
+imports the reader, so opening a ZIP does not load the code of the other three.
 
 ## One member list per reader
 
