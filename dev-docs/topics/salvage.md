@@ -28,6 +28,7 @@ inside a compressed stream is on [`salvage-segments.md`](salvage-segments.md).
 | When the start of the file is lost, the format given with `format=`, or the one that the file's extension names, is searched from the first byte. Without either, the open fails as usual | The start is what detection looks at, and the part most often lost. `detect_format()` still says what it says without salvage |
 | `max_search_bytes` stops the search, not the reading: what was found is listed, one `ARCHIVE_REGION_SKIPPED` says `search_limit`, and the listing ends as it does without salvage | A search over a large damaged disk can be long |
 | The limits and the safety checks of extraction hold for found members as for others | Found bytes are less trusted, not more |
+| `extract --salvage` names each file it wrote that may have wrong contents, and keeps it (maintainer, 2027-01-01). §2 says which files those are | Deflate decodes on past damage without an error, and a TAR has no checksum of a file's data |
 
 `open_stream()` does not look at the setting. A reader with `parent=` and no `config=`
 takes it from its parent, and is refused with it when it is opened in one pass.
@@ -56,7 +57,29 @@ An archive that a format reads inside its own is salvaged too, unless it is read
 only: the search goes back over bytes it has read. Then it records `SALVAGE_UNAVAILABLE`
 with `forward_only_reader`.
 
-## 2. Decisions
+## 2. Files that may be wrong
+
+`cli/unchecked.py` picks them after the pass, from public fields. A file counts when its
+read ended (`verified` is `LENGTH`) and a checksum covers it that did not pass
+(`verifiable` is `CHECKSUM`), or when the archive is compressed as a whole. The second
+part is for a file past the damage that no checksum covers any more, and for zstd and
+LZ4 written without one. Which of those are named depends on how the walk ended:
+
+| The walk | Named |
+| --- | --- |
+| It is only cut short | None: the bytes up to the cut are right |
+| It met damage | Those from the first member the search found on, and the member right before it, which can hold the damage. With no member found, the last member. That one is not named when it is a folder, or a file that was not read |
+| It reached the end, and the checksum failed there | All: the damage can be anywhere |
+
+Measured with a 437 kB archive of 58 source files: with 64 bytes damaged, 300 `.tar.gz`
+files had no wrong file without a warning, and 1 of 150 `.tar.zst` files had some (18).
+With one bit flipped, 2 of 400 `.tar.gz` files did (7 in all). The damage there showed
+only in a later header, and nothing tells those files from the right ones around them.
+bzip2 and xz check each block, and a BGZF file or a zstd file of several frames each
+part, so there the files in the parts that passed are confirmed
+(`topics/verification.md` §2.5) and are not named.
+
+## 3. Decisions
 
 - **A field of the config, not an argument of `open_archive()`.** Whoever turns it on
   must have read what it does, and it has limits of its own.
@@ -66,7 +89,7 @@ with `forward_only_reader`.
 - **The error stays.** A salvaged listing that ended cleanly would look like a whole
   archive.
 
-## 3. Verify
+## 4. Verify
 
 ```bash
 ./scripts/test.sh tests/test_salvage_switch.py tests/test_salvage_search.py \
@@ -74,5 +97,5 @@ with `forward_only_reader`.
     tests/test_rar_salvage.py tests/test_sevenzip_salvage.py \
     packages/archivey-package-formats/tests/test_salvage_cpio_ar.py \
     tests/test_single_file_salvage.py \
-    tests/test_zip_salvage.py
+    tests/test_zip_salvage.py tests/test_cli_salvage.py
 ```

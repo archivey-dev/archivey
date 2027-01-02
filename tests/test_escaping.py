@@ -664,6 +664,7 @@ _CLI_PRINT_ALLOWED = {
     "hash_cmd.py: git_tree_hash(reader, members=selection.predicate, "
     "strip_components=strip_components)": "40 hex digits",
     "test_cmd.py: count": "int counter",
+    "unchecked.py: len(unchecked.members)": "int count",
     "hash_cmd.py: failure.detail": "_failure: from format_error_detail",
     "json_output.py: json.dumps(record)": (
         "write_json_line: json.dumps escapes all but printable ASCII"
