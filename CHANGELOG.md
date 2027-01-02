@@ -68,7 +68,8 @@ Names that 0.8 deprecated:
 - In a `.tar.gz`, `.tar.zst` or `.tar.lz4` made of several parts with a checksum each
   (as `bgzip` and `pzstd` write), `member.verified` is `CHECKSUM` as soon as the parts
   that hold the file have passed, not only at the end of the archive. Files before
-  damage stay confirmed.
+  damage stay confirmed. Compressed CPIO and ar archives do the same, in `.cpio.bz2`
+  and `.cpio.xz` too.
 - When the loop over a ZIP from `open_pipe()` ends, symlinks have their `link_target`
   too, not only the `type`. If the ZIP holds so much text in small files that a target
   could not be kept in memory, the loop ends with `ResourceLimitError`.
@@ -104,6 +105,13 @@ Names that 0.8 deprecated:
   in Python.
 - Opening and reading a small file (up to 64 KB) with `open()` takes about half the
   time: 39 µs instead of 94 in a ZIP, 54 instead of 90 in an uncompressed TAR.
+
+### Fixed
+
+- In a compressed CPIO of the `crc` variant, `verify_all()` checks each file's own
+  checksum even after the archive was listed. Before, listing it first made
+  `verify_all()` skip them, so it missed a file that was damaged before the archive was
+  compressed.
 
 ### Plugins
 

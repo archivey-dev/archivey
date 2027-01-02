@@ -241,11 +241,13 @@ Until it passes, each member's `verified` stays where its own reads left it, usu
   reaches the codec's end and its checksum matched over a decode from the start with no
   gap, every file member reaches `CHECKSUM` (`base_reader.py`
   `_raise_members_the_codec_checked`). A sparse TAR member is left
-  to its own reads, because its holes are not stored bytes. A file is marked only while
-  the codec can still check its content, so an `.xz` whose first stream has no check
-  marks nothing. A walk that finds a later frame with no check drops the marked files
-  to `LENGTH`. Damage does not: a walk that damage ends before the codec's end, or that
-  ends without running a check the codec has, keeps their ceiling and hands them to
+  to its own reads, because its holes are not stored bytes, and so is a member with a
+  digest of its own (a CRC CPIO's sum): the codec's checks pass on data that was wrong
+  before it was compressed, and only the member's digest shows that. A file is marked
+  only while the codec can still check its content, so an `.xz` whose first stream has
+  no check marks nothing. A walk that finds a later frame with no check drops the marked
+  files to `LENGTH`. Damage does not: a walk that damage ends before the codec's end, or
+  that ends without running a check the codec has, keeps their ceiling and hands them to
   every later `verify_all()` as failures (`_note_spanning_unreachable`, a
   `SpanningCheckError` whose cause is the damage). The note lasts as long as the
   reader, since a random-access listing is walked once, and leaves only when the check
@@ -260,16 +262,17 @@ Until it passes, each member's `verified` stays where its own reads left it, usu
   short changes nothing. Listing such an archive on a random-access reader reads it to
   the end, so its members are often at `CHECKSUM` before any read.
 - **A `.tar.bz2`, `.tar.bz3` or `.tar.xz` can prove files before its end, and so can a
-  `.tar.gz`, `.tar.zst` or `.tar.lz4` of several members or frames.** Each block, gzip
-  member, and zstd or LZ4 frame with a content checksum has a check of its own, so a
-  file whose data lies in blocks that passed is `CHECKSUM` once the decode is past them.
-  Bytes decoded from a restart point the file's index named do not count, nor do bytes
-  an accelerator decoded, for gzip or bzip2. If damage then keeps the decode from
-  reaching a good end, `verify_all()` still returns those files as failures, because a
-  block can be missing. One bzip2 or xz stream says at its end whether one is. Nothing
-  says it for a sequence of gzip members, zstd or LZ4 frames, bzip3 blocks, or joined
-  bzip2 or xz streams: with a whole one missing and a valid TAR left, `verify_all()`
-  finds nothing.
+  `.tar.gz`, `.tar.zst` or `.tar.lz4` of several members or frames.** So can a CPIO or
+  ar archive in the same streams (`streams/checked_spans.py` `CheckedRangeLevels`). Each
+  block, gzip member, and zstd or LZ4 frame with a content checksum has a check of its
+  own, so a file whose data lies in blocks that passed is `CHECKSUM` once the decode is
+  past them. Bytes decoded from a restart point the file's index named do not count, nor
+  do bytes an accelerator decoded, for gzip or bzip2. If damage then keeps the decode
+  from reaching a good end, `verify_all()` still returns those files as failures,
+  because a block can be missing. One bzip2 or xz stream says at its end whether one is.
+  Nothing says it for a sequence of gzip members, zstd or LZ4 frames, bzip3 blocks, or
+  joined bzip2 or xz streams: with a whole one missing and a valid archive left,
+  `verify_all()` finds nothing.
 - **A check counts as soon as it passes, also when the same decoder call then meets
   damage.** `GzipDecoder.feed` and `FramedDecoder.feed` hand back the output and the
   checks before the error, and raise it on the next call. A pipe cannot decode them

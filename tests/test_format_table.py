@@ -1,23 +1,18 @@
-"""Core's format table repeats, as data, what each handler declares (plugin-platform
-step 1.1): the registry is to read the entries without importing the reader modules,
-so an entry that drifts from its handler would detect a format the reader does not
-match. This test holds every entry to its handler."""
+"""Core's tables of formats and codecs say, as data, what each reader and codec
+declares, so that the registry reads them without importing the readers. An entry that
+drifts from its reader would detect a format the reader does not match.
+``tests/test_format_packages.py`` holds the hints to the packages' manifests."""
 
 from __future__ import annotations
 
-import dataclasses
-
 import pytest
 
-from archivey.formats import FormatHandler
 from archivey.internal.base_reader import ReadBackend
-from archivey.internal.format_adapter import entry_of
 from archivey.internal.format_table import (
     CORE_CODECS,
     CORE_FORMATS,
+    HINTED_FORMATS,
     CodecEntry,
-    HandlerEntry,
-    ModuleEntry,
     container_speedup_codecs,
     decodes_with,
     handler_entry,
@@ -35,64 +30,31 @@ from archivey.types import (
     StreamFormat,
 )
 
-_ENTRIES = [e for e in CORE_FORMATS if isinstance(e, HandlerEntry)]
-
-
-@pytest.mark.parametrize(
-    "entry", _ENTRIES, ids=[e.handler.rpartition(":")[2] for e in _ENTRIES]
-)
-def test_an_entry_says_what_its_handler_declares(entry: HandlerEntry) -> None:
-    # Core's table names code by path, so that registering imports no reader.
-    assert isinstance(entry.handler, str)
-    assert entry.probe is None or isinstance(entry.probe, str)
-    handler = load(entry.handler)
-    assert isinstance(handler, type) and issubclass(handler, FormatHandler)
-    declared = entry_of(handler)
-    probe = None if entry.probe is None else load(entry.probe)
-    assert probe is handler.probe
-    # What a handler cannot declare is the table's own.
-    for field in dataclasses.fields(declared):
-        if field.name not in {"handler", "probe"} | _TABLE_ONLY:
-            assert getattr(entry, field.name) == getattr(declared, field.name), field
-
-
-_TABLE_ONLY = {
-    "refused_for_replacement",
-    "trailers",
-    "refines",
-    "behind_stub",
-    "stub_validator",
-    "stub_parser_scans",
-    "header_check",
-    "salvage",
-    "replaceable",
-    "speedup_codecs",
-    "optional_codecs",
-    "also_decodes",
-    "options",
-}
-
 
 def test_each_format_has_one_entry() -> None:
-    formats = [e.format for e in _ENTRIES]
+    formats = [e.format for e in HINTED_FORMATS]
     assert len(formats) == len(set(formats))
-    for entry in _ENTRIES:
+    for entry in HINTED_FORMATS:
         assert handler_entry(entry.format) is entry
     assert handler_entry(ArchiveFormat.ZIP) is None
 
 
 def test_a_named_check_is_importable() -> None:
-    for entry in _ENTRIES:
-        refinement_checks = tuple(check for _, check in entry.refines)
+    checks = [
+        path
+        for entry in HINTED_FORMATS
         for path in (
             entry.refused_for_replacement,
             entry.stub_validator,
             entry.header_check,
             entry.probe,
-            *refinement_checks,
-        ):
-            if path is not None:
-                assert callable(load(path))
+        )
+        if path is not None
+    ]
+    assert checks
+    for path in checks:
+        assert isinstance(path, str)
+        assert callable(load(path))
 
 
 def test_a_lazy_check_names_the_function_it_stands_for() -> None:
@@ -184,15 +146,14 @@ def test_the_codecs_with_a_speed_up_each_container_s_reader_uses() -> None:
 
 def test_a_module_entry_s_format_is_the_one_its_backend_reads() -> None:
     for entry in CORE_FORMATS:
-        if isinstance(entry, ModuleEntry):
-            if entry.format is None:
-                # Without a format, the lookups by container skip the entry.
-                assert not entry.replaceable
-                assert not entry.speedup_codecs and not entry.optional_codecs
-                continue
-            backend = load(entry.backend)
-            assert isinstance(backend, type) and issubclass(backend, ReadBackend)
-            assert tuple(backend.FORMATS) == (entry.format,)
+        if entry.format is None:
+            # Without a format, the lookups by container skip the entry.
+            assert not entry.replaceable
+            assert not entry.speedup_codecs and not entry.optional_codecs
+            continue
+        backend = load(entry.backend)
+        assert isinstance(backend, type) and issubclass(backend, ReadBackend)
+        assert tuple(backend.FORMATS) == (entry.format,)
 
 
 def _method_codec_pairs() -> set[tuple[CompressionAlgorithm, Codec]]:

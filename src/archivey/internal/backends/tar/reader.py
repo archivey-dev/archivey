@@ -58,12 +58,10 @@ sets it to ``RAISE`` (``DiagnosticPolicy.STRICT`` does so for all of them).
 
 from __future__ import annotations
 
-import bisect
 import io
 import math
 import os
 import re
-import threading
 from collections.abc import Callable, Iterable, Iterator, Mapping
 from contextlib import AbstractContextManager, nullcontext
 from datetime import datetime
@@ -147,7 +145,7 @@ from archivey.internal.streams.callers_source import (
     from_callers_source,
     from_source_callback,
 )
-from archivey.internal.streams.checked_spans import CheckedSpans, find_checked_spans
+from archivey.internal.streams.checked_spans import find_checked_spans
 from archivey.internal.streams.codecs.segmented import SegmentedStream
 from archivey.internal.streams.decompressor_stream import StreamChecksumError
 from archivey.internal.streams.readahead import ReadAheadStream
@@ -164,11 +162,6 @@ from archivey.internal.streams.streamtools import (
 )
 from archivey.internal.streams.streamtools.binaryio import read_blocking, source_name
 from archivey.internal.streams.streamtools.slice import FileRegion, file_region
-from archivey.internal.streams.verification import (
-    ask_verification_proofs,
-    mark_spanning_checksum,
-    raise_member_level,
-)
 from archivey.internal.timestamps import TimestampIssue, unix_to_datetime
 from archivey.internal.trailing_scan import MAX_TRAILING_SCAN
 from archivey.internal.unix_mode import special_file_type_from_tar_typeflag
@@ -769,15 +762,6 @@ class TarReader(BaseArchiveReader):
         # a second close is a no-op): left to the garbage collector, a stream held by a
         # failed open's traceback would keep its rapidgzip child process running.
         self._owned_codec_stream: BinaryIO | None = None
-        # The listed files whose data are the codec stream's own bytes, by data offset:
-        # their ranges and members, in listing order, which is offset order. A member
-        # rises to CHECKSUM once the codec's block checks cover its range
-        # (``_refresh_member_levels``); ``_level_done`` marks those raised.
-        self._level_starts: list[int] = []
-        self._level_ends: list[int] = []
-        self._level_members: list[ArchiveMember] = []
-        self._level_done: list[bool] = []
-        self._level_lock = threading.Lock()
         # Random access only: the current walk's own buffered view (see _new_walker).
         self._walker_view: BinaryIO | None = None
         # The last PAX records a member without records of its own was built from,
@@ -883,8 +867,7 @@ class TarReader(BaseArchiveReader):
             self._owned_codec_stream = stream
             spans = find_checked_spans(stream)
             if spans is not None:
-                # Before the first member is listed (``_refresh_member_levels``).
-                spans.watch()
+                self._watch_checked_spans(spans)
             if not streaming:
                 # Each walk buffers its own view (_new_walker). A second buffer here
                 # would fill the first one in a loop, and a loop that reaches a damaged
@@ -1055,8 +1038,8 @@ class TarReader(BaseArchiveReader):
         the total never exceeds it (only a link target read on request is weighed
         without enforcing, and a TAR link's target is in its header). During the
         second salvage pass what the first pass keeps past the header being parsed
-        is dropped to make room for it before its bytes are read (``TarSalvage._make_room``),
-        so the total stays within the cap there too.
+        is dropped to make room for it before its bytes are read
+        (``TarSalvage._make_room``), so the total stays within the cap there too.
         """
         cap = self._config.listing_limits.max_metadata_bytes
         if cap is None:
@@ -1123,22 +1106,18 @@ class TarReader(BaseArchiveReader):
         # sparse member, which is not plain, and for one of a compressed tar, whose runs
         # are of one member.
         super()._register_member(idx, member)
-        codec = self._owned_codec_stream
-        if (
-            codec is not None
-            and member.is_file
-            and self._member_data_is_stream_bytes(member)
-        ):
-            if self._in_later_segment(member):
-                # A later segment cannot reach the stream's whole-stream check
-                # (design §9): only its own units' checks can raise the member.
-                self._track_member_level(member)
-            elif ask_verification_proofs(codec).content_possible:
-                # The codec's checksum covers this member's bytes, and a walk to the
-                # end runs it (``_raise_members_the_codec_checked``).
-                mark_spanning_checksum(member)
-                self._track_member_level(member)
         span = member._raw
+        if (
+            self._owned_codec_stream is not None
+            and isinstance(span, TarSpan)
+            and self._codec_covers(member)
+        ):
+            self._note_codec_range(
+                member,
+                span.data_offset,
+                span.data_offset + span.stored_size,
+                later_segment=self._in_later_segment(member),
+            )
         if isinstance(span, TarSpan) and span.sparse is not None:
             self._listing_tracker.account_retained_bytes(
                 len(span.sparse) * SPARSE_ENTRY_BYTES
@@ -1249,12 +1228,12 @@ class TarReader(BaseArchiveReader):
                     raise
                 entry = end
             # The step decoded through the member's data: its blocks may cover it.
-            self._refresh_member_levels()
+            self._refresh_checked_levels()
         if salvage is not None:
             if entry.kind is TarEndKind.REJECTED:
                 yield from salvage.walk(salvage.begin(entry, last_member, index))
             self._salvage_mode.finish()
-        self._refresh_member_levels()
+        self._refresh_checked_levels()
         self._verify_tar_eof(walker, entry, last_member=last_member, member_count=index)
         self._raise_members_the_codec_checked()
 
@@ -1290,7 +1269,7 @@ class TarReader(BaseArchiveReader):
                 )
             if self._compressed:
                 # The walk decoded through the member before: its blocks may cover it.
-                self._refresh_member_levels()
+                self._refresh_checked_levels()
             if not run:
                 return
             self._expect_member_at(walker.position)
@@ -1326,8 +1305,8 @@ class TarReader(BaseArchiveReader):
         self._salvage_segments = found
         segmented = self._segments = found.stream
         if segmented.checked_spans is not None:
-            # Segment 1's spans are watched already (``_open_byte_stream``).
-            segmented.checked_spans.watch()
+            # Every segment's spans, in place of segment 1's own.
+            self._watch_checked_spans(segmented.checked_spans)
         return segmented
 
     def _in_later_segment(self, member: ArchiveMember) -> bool:
@@ -1338,14 +1317,6 @@ class TarReader(BaseArchiveReader):
             and isinstance(span, TarSpan)
             and self._segments.segment_at(span.data_offset) > 1
         )
-
-    def _codec_spans(self) -> CheckedSpans | None:
-        """The checked spans the members' levels are raised from: every segment's,
-        in the walk's offsets, or the codec stream's own."""
-        if self._segments is not None:
-            return self._segments.checked_spans
-        codec = self._owned_codec_stream
-        return find_checked_spans(codec) if codec is not None else None
 
     @override
     def _outer_codec(self) -> BinaryIO | None:
@@ -2434,77 +2405,6 @@ class TarReader(BaseArchiveReader):
                     return None
                 data = at_data.read(size)
         return data if len(data) == size else None
-
-    def _track_member_level(self, member: ArchiveMember) -> None:
-        """Keep ``member``'s data range, so the codec's block checks can raise it."""
-        span = member._raw
-        if not isinstance(span, TarSpan) or span.stored_size <= 0:
-            return
-        start = span.data_offset
-        end = start + span.stored_size
-        spans = self._codec_spans()
-        with self._level_lock:
-            if self._level_starts and start < self._level_starts[-1]:
-                return  # not in offset order: left to the walk's end
-            # A check that passed before the member was listed (the walk decodes
-            # ahead of the headers it parses) was taken already: test it here.
-            done = spans is not None and spans.covers(start, end)
-            self._level_starts.append(start)
-            self._level_ends.append(end)
-            self._level_members.append(member)
-            self._level_done.append(done)
-        if done:
-            raise_member_level(member, Verification.CHECKSUM, Verification.CHECKSUM)
-
-    @override
-    def _unproven_checksum_ids(self) -> set[int]:
-        """The files the codec's block checks raised.
-
-        A block check proves the block's bytes, not that the blocks are all there and
-        in order: a whole block cut out between two intact markers leaves a file that
-        straddles the gap at ``CHECKSUM`` with the next block's bytes. The whole-stream
-        check (bzip2's combined CRC, xz's index) shows that. Damage that keeps it from
-        running (``_note_spanning_unreachable``) makes these files failures of
-        ``verify_all()``; their level stays. Once it passes, nothing is noted.
-        """
-        with self._level_lock:
-            return {
-                id(member)
-                for member, done in zip(
-                    self._level_members, self._level_done, strict=True
-                )
-                # A later segment's member never had the whole-stream check to
-                # wait for (design §9).
-                if done and not self._in_later_segment(member)
-            }
-
-    @override
-    def _refresh_member_levels(self) -> None:
-        """Raise to ``CHECKSUM`` every tracked member whose data the codec's block or
-        frame checks now cover (``checked_spans``), without waiting for the walk to
-        reach the stream's end.
-
-        Only the members a newly checked range touches are looked at, and a member's
-        range is tested against all the checked spans, so a member that two decodes
-        covered in two pieces rises too.
-        """
-        if self._owned_codec_stream is None or not self._level_starts:
-            return
-        spans = self._codec_spans()
-        if spans is None:
-            return
-        with self._level_lock:
-            starts, ends = self._level_starts, self._level_ends
-            for start, end in spans.take_new():
-                i = bisect.bisect_right(ends, start)
-                while i < len(starts) and starts[i] < end:
-                    if not self._level_done[i] and spans.covers(starts[i], ends[i]):
-                        self._level_done[i] = True
-                        member = self._level_members[i]
-                        raise_member_level(
-                            member, Verification.CHECKSUM, Verification.CHECKSUM
-                        )
-                    i += 1
 
     def _member_body(self, member: ArchiveMember, *, in_walk: bool) -> BinaryIO:
         """``member``'s bytes, before the public wrapper.

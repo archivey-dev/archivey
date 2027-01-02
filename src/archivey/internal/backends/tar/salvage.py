@@ -317,7 +317,7 @@ class TarSalvage:
                 else:
                     entry = self._step()
                 # The step decoded through the member's data: its blocks may cover it.
-                reader._refresh_member_levels()
+                reader._refresh_checked_levels()
             except ResourceLimitError as exc:
                 # Only a refusal of archivey's own limits is recovered from: one out of
                 # a callback, a logging handler or the caller's source leaves the read
@@ -335,7 +335,7 @@ class TarSalvage:
             index += 1
         if self._refused is not None:
             raise self._refused
-        reader._refresh_member_levels()
+        reader._refresh_checked_levels()
         self._mode.finish()
         if self._default_error is not None:
             # Codec damage ended the ordinary walk: the pass ends in its error.

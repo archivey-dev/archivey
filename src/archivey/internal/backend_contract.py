@@ -47,7 +47,6 @@ HOOKS: Mapping[str, str] = MappingProxyType(
         "_info_unpublished_in_callback": "info inside a callback, before it is published.",
         # --- The member walk --------------------------------------------------------------
         "_register_member": "Per-member work when the walk pulls a member.",
-        "_refresh_member_levels": "Raise members a codec's block checks have covered.",
         "_streams_members_sit_in": "The compressed streams the walk decodes through.",
         "_stream_holds_member": "Whether a member's data is read through such a stream.",
         # --- Link targets -----------------------------------------------------------------
@@ -74,7 +73,6 @@ HOOKS: Mapping[str, str] = MappingProxyType(
         # --- verify_all() and checks that span members ------------------------------------
         "_outer_codec": "The codec stream the whole archive is read from, or None.",
         "_codec_covers": "Whether the outer codec's checksum covers a member.",
-        "_unproven_checksum_ids": "Members at CHECKSUM that a spanning check must confirm.",
         "_awaiting_spanning_checks": "Members of each spanning check that has not passed.",
         "_run_spanning_passes": "Run the checks no member read reaches.",
         # --- Extraction -------------------------------------------------------------------
@@ -127,6 +125,9 @@ HELPERS: Mapping[str, str] = MappingProxyType(
         "_fill_link_target_locked": "Read and weigh a target, inside _record_once.",
         "_report_unreadable_link_target": "Leave a link listed, targetless and reported.",
         # --- Checks that span members -----------------------------------------------------
+        "_watch_checked_spans": "Raise members as the outer codec's block checks pass.",
+        "_note_codec_range": "A listed member's place in the outer codec's bytes.",
+        "_refresh_checked_levels": "Raise members the codec's block checks have covered.",
         "_note_unraised_spanning": "Keep a failed spanning check no read raised.",
         "_note_spanning_unreachable": "Keep the members of a check damage kept from running.",
         "_spanning_check_ran": "A spanning check has run to its end.",

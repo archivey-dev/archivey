@@ -26,13 +26,9 @@ how archivey makes sure that only the package's own code runs. To write a packag
 
 ## 1. The format table
 
-`internal/format_table.py` has one entry for each format. For a reader written against
-`archivey.formats` it repeats what the handler declares (extensions, signatures, probe,
-requirements) and adds what a handler cannot say yet: a signature at the end of the
-file, a refinement of another format, a check before the open, whether the signature may
-be behind a self-extracting stub, and salvage support. `tests/test_format_table.py`
-holds the two equal and imports every path in the table. A reader written against
-`BaseArchiveReader` is named by its class.
+`internal/format_table.py` has one entry for each format. The readers in core are
+written against `BaseArchiveReader`, and each is named by its class (`CORE_FORMATS`). A
+format that a package of archivey's own reads has a hint ([§2](#2-the-hint-table)).
 
 The registry is filled on its first use, once for the process, from core's table and
 then from the packages in the order of their names, those marked `experimental` last.

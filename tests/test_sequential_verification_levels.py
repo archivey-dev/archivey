@@ -3,9 +3,11 @@
 ``verification-level-redesign``, task 3.3, for the formats the format adapter walks
 (``SequentialReaderAdapter``): once the walk reads the archive to the codec's end and
 its checksum (a gzip trailer, a bzip2 stream CRC, an xz check) matches, every file
-whose data is a slice of the decoded bytes is ``CHECKSUM``, read or not. Before that a
-file read to its end is ``LENGTH``. TAR has the same rule in its own reader
-(``tests/test_tar_verification_levels.py``).
+whose data is a slice of the decoded bytes is ``CHECKSUM``, read or not, unless it has a
+digest of its own, which only its own read checks. Before that a
+file read to its end is ``LENGTH``, unless the checks of the blocks it lies in have
+passed (``packages/archivey-package-formats/tests/test_salvage_cpio_ar_segments.py``).
+TAR has the same rule in its own reader (``tests/test_tar_verification_levels.py``).
 """
 
 from __future__ import annotations
@@ -22,11 +24,17 @@ import pytest
 from archivey import ArchiveFormat, ArchiveyUsageError, StreamFormat, open_archive
 from archivey.formats import ForwardStream, MemberDigest, MemberSpan, SequentialReader
 from archivey.internal.format_adapter import registration_scope
-from archivey.types import ArchiveMember, ContainerFormat, Verification
+from archivey.types import (
+    ArchiveMember,
+    ContainerFormat,
+    HashAlgorithm,
+    Verification,
+)
 from tests.ar_samples import ar as _ar
 from tests.conftest import requires
 from tests.test_format_api_sequential import (
     _DECODED_ENTRIES,
+    _ENTRIES,
     _HEADER,
     _MAGIC,
     _TYPES,
@@ -36,6 +44,7 @@ from tests.test_format_api_sequential import (
     _variant,
     build_decoded,
     build_rpmish,
+    build_toys,
 )
 
 _CHECKED = (Verification.CHECKSUM, Verification.CHECKSUM)
@@ -134,15 +143,17 @@ def test_a_trailer_that_does_not_match_raises_nothing(
 def test_a_file_read_in_a_pass_reaches_checksum_at_the_archive_end(
     kind: str,
 ) -> None:
-    files = _files((5_000, 3))
+    # Each file is longer than the walk reads ahead.
+    files = _files((200_000, 200_000))
     data = gzip.compress(_archive(kind, files))
     with open_archive(io.BytesIO(data), streaming=True) as reader:
         seen = []
         for member, stream in reader.stream_members():
             assert stream is not None
             assert stream.read() == files[member.name]
-            # The trailer is not reached yet: only the length is proved.
-            assert member.verified is Verification.LENGTH
+            if not seen:
+                # The trailer is not reached yet: only the length is proved.
+                assert member.verified is Verification.LENGTH
             seen.append(member)
     assert _levels(seen) == dict.fromkeys(files, _CHECKED)
 
@@ -208,10 +219,64 @@ def test_a_layer_the_reader_decompresses_is_left_to_its_own_reads() -> None:
         _DrainedRpmish, ContainerFormat("toys-rpmish"), build_rpmish(), streaming=True
     )
     files = {m.name: (m.verified, m.verifiable) for m in members if m.is_file}
-    # docs/a.txt is stored before the switch; b.bin and empty sit in the inner stream,
-    # whose own digests they still reach when read.
-    inner = (Verification.UNLOCKED, Verification.CHECKSUM)
-    assert files == {"docs/a.txt": _CHECKED, "b.bin": inner, "empty": inner}
+    # b.bin and empty sit in the inner stream. docs/a.txt is stored before the switch,
+    # in the outer codec's own bytes, but has a digest of its own, as they do: that one
+    # can fail on data the codec's checksum passes, so only a read raises any of them.
+    unread = (Verification.UNLOCKED, Verification.CHECKSUM)
+    assert files == dict.fromkeys(("docs/a.txt", "b.bin", "empty"), unread)
+
+
+class _ListedHashReader(_RpmishReader):
+    """Gives each file's digest as a listed hash, with none on the span."""
+
+    key: str = HashAlgorithm.CRC32
+
+    def walk(self, stream: ForwardStream) -> Iterator[MemberSpan]:
+        for span in super().walk(stream):
+            if span.digests:
+                span.member.hashes = {self.key: span.digests[0].expected}  # type: ignore[dict-item]
+            yield MemberSpan(span.member, span.data_length)
+        while stream.read(_DRAIN):
+            pass
+
+
+class _UnknownHashReader(_ListedHashReader):
+    key = "toys-sum"
+
+
+def _toys_gz(reader_type: type[SequentialReader], name: str) -> ArchiveFormat:
+    container = _variant(reader_type, ContainerFormat(name)).container
+    return ArchiveFormat(container, StreamFormat.GZIP)  # type: ignore[arg-type]
+
+
+@pytest.mark.parametrize(
+    ("streaming", "list_first"), [(False, False), (False, True), (True, False)]
+)
+def test_a_listed_hash_is_checked_though_the_codecs_checksum_passes(
+    streaming: bool, list_first: bool
+) -> None:
+    # Wrong before it was compressed, so only the file's own hash shows it.
+    # Small, so the codec's checksum passes before the walk lists the first file.
+    archive = build_toys([e for e in _ENTRIES if e[0] != "b.bin"])
+    data = gzip.compress(archive.replace(b"alpha\n", b"Alpha\n"))
+    with registration_scope():
+        fmt = _toys_gz(_ListedHashReader, "toys-listed")
+        with open_archive(io.BytesIO(data), format=fmt, streaming=streaming) as reader:
+            if list_first:
+                reader.members_report()
+            report = reader.verify_all()
+    assert [member.name for member, _error in report.failures] == ["docs/a.txt"]
+
+
+def test_a_listed_hash_archivey_cannot_compute_leaves_the_codecs_checksum() -> None:
+    # No read can check it, so the codec's checksum is the most there is.
+    with registration_scope():
+        fmt = _toys_gz(_UnknownHashReader, "toys-unknown")
+        data = gzip.compress(build_toys(_ENTRIES))
+        with open_archive(io.BytesIO(data), format=fmt) as reader:
+            files = [m for m in reader.members() if m.is_file]
+    assert files
+    assert {(m.verified, m.verifiable) for m in files} == {_CHECKED}
 
 
 @pytest.mark.parametrize("streaming", [False, True])

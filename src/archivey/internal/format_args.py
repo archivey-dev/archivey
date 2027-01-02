@@ -41,12 +41,7 @@ an understandable mistake and one message should end it.
 The module also holds the tables that registration extends. A plugin format or codec
 (``format_adapter.register_plugin``, ``codec_adapter.register_plugin_codec``) adds its
 spellings with :func:`add_plugin_spellings`, after checking them with
-:func:`plugin_spelling_clash`. A built-in sequential format
-(``format_adapter.register_entry``) adds its compressed pairs' spellings the
-same way (``ar.gz``). Its container is in ``SEQUENTIAL_CONTAINERS``, which
-:func:`outer_stream_format` reads, and ``PAIR_SPELLED_CONTAINERS``, which
-``codec_adapter`` reads so that a codec registered later spells its pair too; both
-are read from core's format table, so they hold before any reader is imported.
+:func:`plugin_spelling_clash`.
 """
 
 from __future__ import annotations
@@ -63,7 +58,7 @@ from archivey.exceptions import (
 )
 from archivey.internal.enum_args import normalize_spelling, spelling_table
 from archivey.internal.excluded_libraries import is_stdlib
-from archivey.internal.format_table import CORE_FORMATS, HandlerEntry, packaged_methods
+from archivey.internal.format_table import packaged_methods
 from archivey.internal.open_names import (
     OpenName,
     _Named,
@@ -119,25 +114,6 @@ def _archive_format_spellings() -> dict[str, ArchiveFormat]:
 # built-in format read in one pass puts its compressed pairs here too (``ar.gz``): they
 # have no named constant, so the built-in table cannot spell them.
 _plugin_spellings: dict[str, ArchiveFormat] = {}
-
-# The built-in containers whose compressed pairs are spelled as a plugin's (``ar.gz``),
-# because they have no named constant: each sequential format-API container of core's
-# table, read from its entry, so no reader is imported. TAR is not one: its pairs are
-# named constants, and the three without one (``(TAR, LZIP)`` and the rest) are
-# unspelled on purpose. ``register_codec`` spells a later codec's pair for them too.
-PAIR_SPELLED_CONTAINERS: set[ContainerFormat] = {
-    entry.format.container
-    for entry in CORE_FORMATS
-    if isinstance(entry, HandlerEntry) and entry.sequential
-}
-
-# The built-in containers read in one forward pass, so also inside any single-file
-# compression stream: TAR and those above. ``cli/common.py`` keeps a copy of the rule
-# that uses this, and ``tests/test_cli_outer.py`` pins the copy to it.
-SEQUENTIAL_CONTAINERS: set[ContainerFormat] = {
-    ContainerFormat.TAR,
-    *PAIR_SPELLED_CONTAINERS,
-}
 
 
 def unknown_name(name: ContainerFormat | StreamFormat) -> str | None:
@@ -319,9 +295,9 @@ def _unusable_pair(value: str) -> ArchiveFormat | None:
 
 def pair_takes_spelling(container: ContainerFormat) -> bool:
     """Whether a plugin codec's pair with ``container`` takes a spelling (``ace.toy``,
-    ``ar.toy``): a plugin container's does, and a built-in's only when its pairs are
-    spelled that way already (``PAIR_SPELLED_CONTAINERS``), which TAR's are not."""
-    return is_plugin_name(container) or container in PAIR_SPELLED_CONTAINERS
+    ``ar.toy``): a plugin container's does. TAR's pairs are named constants, and the
+    three without one (``(TAR, LZIP)`` and the rest) are unspelled on purpose."""
+    return is_plugin_name(container)
 
 
 def _plugin_format_spellings(fmt: ArchiveFormat) -> tuple[str, str]:
@@ -394,7 +370,10 @@ def outer_stream_format(fmt: ArchiveFormat) -> StreamFormat | None:
     # First: asking about a plugin's container lists the installed packages.
     if fmt.stream is StreamFormat.UNCOMPRESSED:
         return None
-    if fmt.container in SEQUENTIAL_CONTAINERS or _pairs_with_streams(fmt.container):
+    # TAR is the one built-in container read in one forward pass, so the only one also
+    # found inside a single-file compression stream. ``cli/common.py`` keeps a copy of
+    # this rule, and ``tests/test_cli_outer.py`` pins the copy to it.
+    if fmt.container is ContainerFormat.TAR or _pairs_with_streams(fmt.container):
         return fmt.stream
     return None
 

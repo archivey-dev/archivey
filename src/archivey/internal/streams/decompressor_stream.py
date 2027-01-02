@@ -97,6 +97,7 @@ from archivey.internal.streams.streamtools import (
 from archivey.internal.streams.verification import (
     VerificationProofs,
     ask_verification_proofs,
+    proofs_of,
 )
 
 if TYPE_CHECKING:
@@ -1865,13 +1866,14 @@ class DecompressorStream(ReadOnlyIOStream):
         """
         below = ask_verification_proofs(self._inner)
         current = getattr(self._decoder, "frame_checks", None)
-        return VerificationProofs(
-            key_in_doubt=below.key_in_doubt,
-            content=below.content,
-            content_possible=below.content_possible,
-            per_frame=current is not None,
-            frames_checked=self._frame_checks.all_checked(current),
-            frame_unchecked=self._frames_unchecked_now(),
+        return proofs_of(
+            below.key_in_doubt,
+            False,
+            below.content,
+            below.content_possible,
+            current is not None,
+            self._frame_checks.all_checked(current),
+            self._frames_unchecked_now(),
         )
 
     def release_failed_decoder(self) -> None:

@@ -265,6 +265,10 @@ from archivey.internal.streams.callers_source import (
     from_source_callback,
     from_source_read,
 )
+from archivey.internal.streams.checked_spans import (
+    CheckedRangeLevels,
+    CheckedSpans,
+)
 from archivey.internal.streams.counting import (
     CountingReader,
     OutputCountingStream,
@@ -296,6 +300,7 @@ from archivey.internal.streams.verification import (
     SpanningCheckError,
     ask_verification_proofs,
     drop_spanning_ceiling,
+    mark_spanning_checksum,
     raise_member_level,
 )
 from archivey.internal.streams.verify import CustomDigests
@@ -1264,12 +1269,11 @@ class BaseArchiveReader(ArchiveReader):
         # ``_watch_provider_reentry`` swaps in a ``ProviderAwareRLock``; a reader
         # that never calls it pays only a C ``RLock``.
         self._walk_lock: AbstractContextManager[object] = threading.RLock()
-        self._level_refresh_fn: Callable[[], None] | None = (
-            self._refresh_member_levels
-            if type(self)._refresh_member_levels
-            is not BaseArchiveReader._refresh_member_levels
-            else None
-        )
+        # The members an outer codec's block or frame checks raise, when its stream says
+        # which bytes passed one (``_watch_checked_spans``), and their refresh, which a
+        # member stream runs before it syncs its member's level.
+        self._checked_levels: CheckedRangeLevels | None = None
+        self._level_refresh_fn: Callable[[], None] | None = None
         # Until a random-access walk ends, ``_walk_built`` keeps every member object it
         # produced and ``_walk_emits`` a log of what the backend emitted typing each
         # position (see ``_pull_replayable``): a walk started over after a failure
@@ -3637,11 +3641,40 @@ class BaseArchiveReader(ArchiveReader):
                 return listed
         return None
 
-    def _refresh_member_levels(self) -> None:
-        """Raise listed members whose data a codec's block or frame checks have
-        covered since the last call (``checked_spans``). A member stream runs it
-        before it syncs its member's level. Default: nothing; the compressed TAR
-        reader overrides it."""
+    def _watch_checked_spans(self, spans: CheckedSpans) -> None:
+        """Raise the members that :meth:`_note_codec_range` is given as the checks that
+        ``spans`` records pass over their data. For a backend with an outer codec
+        (:meth:`_outer_codec`), before its walk lists a member."""
+        levels = self._checked_levels = CheckedRangeLevels(spans)
+        self._level_refresh_fn = levels.refresh
+
+    def _refresh_checked_levels(self) -> None:
+        """Raise the listed members whose data a codec's block or frame checks have
+        covered since the last call (``checked_spans``)."""
+        levels = self._checked_levels
+        if levels is not None:
+            levels.refresh()
+
+    def _note_codec_range(
+        self, member: ArchiveMember, start: int, end: int, *, later_segment: bool
+    ) -> None:
+        """``member`` is listed, and its data is ``[start, end)`` of the outer codec's
+        decoded bytes.
+
+        The codec's whole-stream checksum covers it, and a walk to the end runs that
+        (:meth:`_raise_members_the_codec_checked`). In a ``later_segment`` of a damaged
+        stream it cannot run (design §9 of
+        ``openspec/changes/archive/2026-12-23-salvage-stream-segments``), and only that
+        segment's own block or frame checks can raise the member.
+        """
+        codec = self._outer_codec()
+        assert codec is not None
+        if not later_segment:
+            if not ask_verification_proofs(codec).content_possible:
+                return
+            mark_spanning_checksum(member)
+        if self._checked_levels is not None:
+            self._checked_levels.track(member, start, end, spanning=not later_segment)
 
     def _level_member(self, member: ArchiveMember) -> ArchiveMember:
         """The member whose verification level a stream of ``member`` raises.
@@ -6289,12 +6322,12 @@ class BaseArchiveReader(ArchiveReader):
             spanning.append(error)
             retry_next.update(id(c) for c in error.covers)
         self._unraised_spanning.clear()
-        unproven = self._unproven_checksum_ids()
+        unproven = self._unconfirmed_checksum_ids()
         for error in self._spanning_unreachable.values():
             # Only the members still short of what the check would prove: one that
             # reached CHECKSUM another way since has nothing left to fail, unless only
             # checks the spanning one would confirm raised it
-            # (``_unproven_checksum_ids``).
+            # (``CheckedRangeLevels.unconfirmed_ids``).
             pending = tuple(
                 c
                 for c in error.covers
@@ -6415,18 +6448,13 @@ class BaseArchiveReader(ArchiveReader):
         """
         return set()
 
-    def _unproven_checksum_ids(self) -> set[int]:
-        """The ids of the members at ``CHECKSUM`` that a check over several members
-        has still to confirm.
-
-        A compressed TAR raises a file from the codec's block checks before the
-        stream's whole check runs (``TarReader._refresh_member_levels``). Each block
-        passed its CRC, but only the whole check shows that no block is missing or out
-        of order. When damage keeps that check from running, such a file is a failure
-        of ``verify_all()`` like the ones below their ceiling
-        (``_note_spanning_unreachable``). The default has none.
-        """
-        return set()
+    def _unconfirmed_checksum_ids(self) -> set[int]:
+        """The ids of the members at ``CHECKSUM`` that a check over the whole outer
+        codec stream has still to confirm: a failure of ``verify_all()`` like the ones
+        below their ceiling when damage keeps that check from running
+        (``_note_spanning_unreachable``)."""
+        levels = self._checked_levels
+        return set() if levels is None else levels.unconfirmed_ids()
 
     def _note_unraised_spanning(self, key: object, error: SpanningCheckError) -> None:
         """Keep a failed spanning check that no read raises, for ``verify_all()``.
@@ -6451,13 +6479,13 @@ class BaseArchiveReader(ArchiveReader):
         does not lower it. The members the check alone would have proved
         (``ArchiveMember._spanning_checksum``) and that have not reached ``CHECKSUM``
         another way (or reached it only through checks this one would confirm,
-        ``_unproven_checksum_ids``) are returned as failures instead, so ``verify_all()`` leaves no
-        member below its ceiling unexplained. ``cause`` is the error that stopped the
-        read, or ``None`` when the read ended without reaching the check, which
-        damage is the likely reason for. ``key`` names the check; a later note for
-        the same check replaces this one.
+        ``CheckedRangeLevels.unconfirmed_ids``) are returned as failures instead, so
+        ``verify_all()`` leaves no member below its ceiling unexplained. ``cause`` is
+        the error that stopped the read, or ``None`` when the read ended without
+        reaching the check, which damage is the likely reason for. ``key`` names the
+        check; a later note for the same check replaces this one.
         """
-        unproven = self._unproven_checksum_ids()
+        unproven = self._unconfirmed_checksum_ids()
         covers = tuple(
             m
             for m in members

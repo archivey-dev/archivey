@@ -153,13 +153,14 @@ handler's), wraps a member stream that cannot seek in a `RespawnStream`, and dec
 the backend flags (`SUPPORTS_STREAMING_NON_SEEKABLE` is true for a sequential format).
 
 `register_entry(registry, entry, provider=)` builds a `ReadBackend` subclass for a
-format from an entry like those of core's format table (`internal/format_table.py`). The
-entry carries everything the registry and detection need (magic, extensions, sequential,
-encoding, why it cannot stream, a trailer, a refinement check, a stub scan), so the
-handler module is imported only on the first open, probe or check of its format. A
-reader module never registers itself. `register_format(Handler)`, the public function,
-makes such an entry from what the handler declares and registers it with the same
-function, which puts any provider but archivey **after** all built-in backends.
+format from an entry, as a package's manifest gives one (`HandlerEntry` in
+`internal/format_table.py`). The entry carries everything the registry and detection
+need (magic, extensions, sequential, encoding, why it cannot stream, a trailer, a
+refinement check, a stub scan), so the handler module is imported only on the first
+open, probe or check of its format. A reader module never registers itself.
+`register_format(Handler)`, the public function, makes such an entry from what the
+handler declares and registers it with the same function, which puts it **after** all
+built-in backends.
 
 ### Why archivey's own formats use the public interface
 

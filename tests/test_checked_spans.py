@@ -15,8 +15,11 @@ import lzma
 import random
 import struct
 import subprocess
+import sys
 import tarfile
 import zlib
+from types import FrameType
+from typing import Any
 
 import pytest
 
@@ -24,11 +27,11 @@ import archivey
 from archivey.exceptions import CorruptionError
 from archivey.internal.config import AcceleratorMode, StreamConfig
 from archivey.internal.streams import checked_spans, decompressor_stream
-from archivey.internal.streams.checked_spans import CheckedSpans
+from archivey.internal.streams.checked_spans import CheckedRangeLevels, CheckedSpans
 from archivey.internal.streams.codecs import Codec, open_codec_stream
 from archivey.internal.streams.codecs.deflate_decoder import GzipDecoder
 from archivey.internal.streams.decompressor_stream import DecompressorStream
-from archivey.types import Verification
+from archivey.types import ArchiveMember, MemberType, Verification
 from tests.conftest import requires, requires_binary, requires_zstd, zstd_backend
 from tests.streams_util import NonSeekableBytesIO, open_archive_or_pipe, open_mode
 
@@ -48,6 +51,75 @@ def test_spans_merge_where_they_touch_or_overlap() -> None:
     spans.add(7, 7)  # empty: nothing
     assert spans.take_new() == [(10, 20), (30, 40), (20, 30), (5, 12)]
     assert spans.take_new() == []
+
+
+def test_an_empty_file_rises_with_the_checked_range_it_touches() -> None:
+    """A newly checked range reaches an empty file at its start or its end, not only
+    the files that hold some of its bytes."""
+
+    def member(name: str) -> ArchiveMember:
+        return ArchiveMember(name=name, type=MemberType.FILE)
+
+    for first, second in [((0, 100), (100, 200)), ((100, 200), (0, 100))]:
+        spans = CheckedSpans()
+        levels = CheckedRangeLevels(spans)
+        before, empty, after = member("before"), member("empty"), member("after")
+        levels.track(before, 0, 100, spanning=True)
+        levels.track(empty, 100, 100, spanning=True)
+        levels.track(after, 100, 200, spanning=True)
+        spans.add(*first)
+        levels.refresh()
+        assert empty.verified is Verification.CHECKSUM
+        spans.add(*second)
+        levels.refresh()
+        assert before.verified is after.verified is Verification.CHECKSUM
+
+
+def test_an_interrupted_listing_lists_every_file_when_called_again() -> None:
+    """A Ctrl-C at any line of ``CheckedRangeLevels.track`` leaves no half-kept file
+    behind: the next ``members()`` lists them all, and ``verify_all()`` passes."""
+    names = [name for name, _ in _members()]
+    # Checks that pass part-way through the listing, so a later one looks at the files
+    # kept before the interrupt.
+    data = _gzip_members(_tar())
+
+    def interrupt_at(nth: int) -> None:
+        """Interrupt the ``nth`` line the listing runs in ``track``, then list again."""
+        lines = 0
+
+        def on_line(frame: FrameType, event: str, arg: object) -> Any:
+            nonlocal lines
+            if event == "line":
+                lines += 1
+                if lines == nth:
+                    sys.settrace(None)
+                    raise KeyboardInterrupt
+            return on_line
+
+        def on_call(frame: FrameType, event: str, arg: object) -> Any:
+            return (
+                on_line if frame.f_code is CheckedRangeLevels.track.__code__ else None
+            )
+
+        with archivey.open_archive(io.BytesIO(data)) as reader:
+            previous = sys.gettrace()
+            sys.settrace(on_call)
+            try:
+                with pytest.raises(KeyboardInterrupt):
+                    reader.members()
+            finally:
+                sys.settrace(previous)
+            levels = reader._checked_levels  # type: ignore[attr-defined]
+            if levels._lock.locked():
+                # Only a trace can interrupt the line that leaves the ``with``: a real
+                # signal is not handled between it and the release.
+                levels._lock.release()
+            assert [m.name for m in reader.members()] == names
+            assert reader.verify_all().ok
+
+    # Every line for the first few files.
+    for nth in range(1, 41):
+        interrupt_at(nth)
 
 
 def test_new_ranges_that_follow_each_other_are_one_range() -> None:
