@@ -1015,7 +1015,7 @@ class _RarSalvage:
         position is not kept: the walk seeks where it reads next."""
         # Imported here: the driver's module imports nothing of RAR, and this keeps
         # the default walk from loading it.
-        from archivey.internal.salvage import WINDOW_SIZE, search_forward
+        from archivey.internal.salvage import WINDOW_SIZE, SearchPlace, search_forward
 
         if self.state.limit_reached or start >= self.end:
             return None
@@ -1025,7 +1025,7 @@ class _RarSalvage:
             search,
             start=start,
             end=self.end,
-            volume_index=self.volume,
+            place=SearchPlace(volume_index=self.volume),
             # A window at least twice the overlap, so a window's search moves the
             # position on by more than the overlap it reads again.
             window_size=max(WINDOW_SIZE, 2 * search.max_header_size),

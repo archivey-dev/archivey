@@ -72,7 +72,7 @@ from archivey.exceptions import (
     UnsupportedFeatureError,
 )
 from archivey.internal.overrides import override
-from archivey.internal.salvage import ARCHIVE_LAYER, WINDOW_SIZE
+from archivey.internal.salvage import ARCHIVE_PLACE, WINDOW_SIZE, SearchPlace
 from archivey.internal.streams.archive_stream import ArchiveStreamImpl
 from archivey.internal.streams.callers_source import from_source_callback
 from archivey.internal.streams.codecs.base import CodecParams, StreamCodec
@@ -366,8 +366,7 @@ def find_next_segment(
     *,
     after_bit: int,
     number: int,
-    layer: str = ARCHIVE_LAYER,
-    volume_index: int | None = None,
+    place: SearchPlace = ARCHIVE_PLACE,
     draw: Callable[[int], None] | None = None,
     config: StreamConfig | None = None,
     failed_decoded: int | None = None,
@@ -379,7 +378,7 @@ def find_next_segment(
     search budget runs out (module docstring).
 
     ``read_at(offset, size)`` returns the codec's input from byte ``offset``: ``size``
-    bytes, or fewer only where it ends. ``layer`` is the input's layer, the one the
+    bytes, or fewer only where it ends. ``place`` is where the input is, the one the
     search position and the region records count in. ``after_bit`` is ``-1`` when the
     stream's start is lost: the search starts at bit 0, and the region record at byte
     0. ``number`` is the number the segment found gets. ``draw`` counts a trial's
@@ -407,7 +406,7 @@ def find_next_segment(
     unit_byte = failed_byte = max(0, after_bit) // 8
     # The search position is in whole bytes: the bits of a byte the position has
     # passed were examined. Bytes before it are not examined again (Q7).
-    counted_to = max(failed_byte, state.position(layer, volume_index))
+    counted_to = max(failed_byte, state.position(place))
     cursor = max(after_bit + 1, 8 * counted_to)
     first_byte = cursor // 8
     counted_to = max(counted_to, first_byte)
@@ -415,11 +414,10 @@ def find_next_segment(
     def limit(cause: str | None = None) -> None:
         state.limit_reached = True
         state.record_search_limit(
-            layer=layer,
+            place=place,
             started_at=failed_byte,
             examined_from=first_byte,
             stopped_at=counted_to,
-            volume_index=volume_index,
             cause=cause,
         )
 
@@ -435,7 +433,7 @@ def find_next_segment(
             return True
         left = state.remaining_bytes()
         reach = to if left is None else min(to, counted_to + left)
-        state._examined(layer, counted_to, reach, volume_index)
+        state._examined(place, counted_to, reach)
         state.segment_scanned += max(0, reach - max(counted_to, passed_to))
         counted_to = reach
         return reach == to
@@ -443,10 +441,9 @@ def find_next_segment(
     def skipped(end: int) -> None:
         if end > failed_byte:
             state.record_region(
-                layer=layer,
+                place=place,
                 offset=failed_byte,
                 length=end - failed_byte,
-                volume_index=volume_index,
                 undecodable=codec.unit,
             )
 
@@ -493,7 +490,7 @@ def find_next_segment(
         spent = overworked()
         return not spent
 
-    memo = state.structures.setdefault((layer, volume_index), {})
+    memo = state.structures.setdefault(place, {})
     if state.limit_reached:
         return None
     if isinstance(codec, StructuredCodec) and after_bit >= 0:
