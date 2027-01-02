@@ -64,6 +64,7 @@ def test_members_read_out_of_order_share_a_walk_per_inner_archive(
 
 @pytest.mark.usefixtures("boxes")
 @pytest.mark.parametrize("xz", [False, True], ids=["tar", "tar.xz"])
+@pytest.mark.usefixtures("tar_keeps_nothing")
 def test_a_jump_back_reads_no_more_than_in_the_tar_alone(xz: bool) -> None:
     tar = _box_tar(list(FILES.items()), xz=xz)
     inside = jump_reads(_boxes((b"X" if xz else b"T", tar)), "0/", format=_FORMAT)

@@ -3301,6 +3301,7 @@ _ONE_TIME_CASES = [
 @pytest.mark.parametrize(
     "error_type", [CorruptionError, StreamChecksumError, TruncatedError]
 )
+@pytest.mark.usefixtures("tar_keeps_nothing")
 def test_a_corruption_error_of_the_callers_source_is_raised_once(
     error_type: type[CorruptionError], case: str, size: int, level: Any
 ) -> None:

@@ -97,11 +97,14 @@ describes how it is done today and may change.
 
 These layers cost several times the decode of a file of a few hundred bytes. So a small
 file is decoded and checked once, as a whole, and every read is then served from memory.
-A random-access ZIP, a plain TAR, a folder on disk, and a 7z folder of files packed by
-LZMA2 or stored can do this. The backend's `_small_member_data` reads the bytes and
-makes every check that the layers would make. It returns `None` on any doubt, and then
-the layers read the file from the start. So it never raises for damage and never reports
-anything: every diagnostic and every error about the data comes from the layers above.
+A random-access ZIP, a TAR (a compressed one only when small), a folder on disk, and a
+7z folder of files packed by LZMA2 or stored can do this. The backend's
+`_small_member_data` reads the bytes and makes every check that the layers would make.
+(On a compressed TAR of up to 8 MiB it returns bytes that the walk decoded and kept, and
+decodes nothing: [tar.md](../formats/tar.md) §2.3.) It returns `None` on any doubt, and
+then the layers read the file from the start. So it never raises for damage and never
+reports anything: every diagnostic and every error about the data comes from the layers
+above.
 
 | Call | Largest file | Why |
 |---|---|---|
@@ -109,8 +112,9 @@ anything: every diagnostic and every error about the data comes from the layers 
 | `open()`, or any other first read in a pass | 64 KiB | The caller may want only the start, and decoding a larger file for that costs more than the layers do |
 
 `_small_member_keep` changes the second limit. `open()` on a folder on disk hands out
-the real file, so only the first row applies there. In a 7z folder of several files both
-limits are 1 MiB, because reading a part of one file saves nothing.
+the real file, so only the first row applies there. In a 7z folder of several files, and
+in a compressed TAR, both limits are 1 MiB, because reading a part of one file saves
+nothing.
 
 The stream that serves the bytes is `SmallMemberStream`. Every stream of the default
 pass starts as one, whatever the format and the size, and loads the file at its first

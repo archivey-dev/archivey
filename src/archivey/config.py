@@ -924,6 +924,9 @@ class SpoolLimits:
     nothing. A member stored as-is (no compression, no encryption) is a slice of the
     archive and keeps nothing; a stream read forward only keeps nothing. Neither does
     a member of a compressed TAR, whose seeks decode the archive stream itself again.
+    A compressed TAR of up to 8 MiB decompressed keeps its decoded bytes in memory from
+    the listing on, for reads of its small files, whether or not the reader is
+    seekable. They count toward this allowance, so ``0`` turns that off.
     A temporary file that cannot be written stops the keeping too, without an error.
 
     The allowance covers a whole nest: the readers opened with
