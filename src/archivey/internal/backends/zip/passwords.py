@@ -66,8 +66,8 @@ from archivey.types import ArchiveMember, HashAlgorithm
 if TYPE_CHECKING:
     from _typeshed import WriteableBuffer
 
+    from archivey.internal.backends.zip.members import _ZipLocator
     from archivey.internal.backends.zip.parser import CentralEntry, LocalHeader
-    from archivey.internal.backends.zip.reader import _ZipLocator
 
 
 _STRONG_ENCRYPTION_MSG = (
