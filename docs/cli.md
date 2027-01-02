@@ -80,9 +80,10 @@ ZIP, 7z, RAR, ISO or plain tar has no compression layer, so `--outer` refuses it
 `archivey extract photos.zip` puts the members in a new folder named after the archive, `photos/`,
 so an archive with many top-level entries doesn't spread them over the current directory. If the
 archive holds a single top-level folder, that folder lands in the current directory instead. The
-new folder is always new: if something named `photos` is already there, archivey uses `photos (1)`,
-and it never adds files to a folder you already have. To choose the folder yourself, pass `-d out/`.
-To add the files to folders that are already in the current directory, pass `-d .`.
+new folder is always new: if something named `photos` is already there, archivey uses `photos (1)`
+(or `archive (1)`, when the name is too long to add a number to), and it never adds files to a
+folder you already have. To choose the folder yourself, pass `-d out/`. To add the files to folders
+that are already in the current directory, pass `-d .`.
 
 ??? note "When does a single folder stay inside `photos/`?"
     For an archive that doesn't list its members up front, such as a TAR, archivey extracts into

@@ -2698,6 +2698,28 @@ def test_a_long_name_has_room_for_one_number_only(
     assert (tmp_path / f"{root} (1)" / "a").read_bytes() == b"a"
 
 
+@pytest.mark.skipif(os.name == "nt", reason="needs paths past 260 characters")
+@pytest.mark.parametrize("dry_run", [False, True], ids=["run", "dry-run"])
+def test_a_taken_archive_name_too_long_to_number_gives_an_archive_folder(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    dry_run: bool,
+) -> None:
+    monkeypatch.chdir(tmp_path)
+    stem = "n" * 253
+    (tmp_path / "in").mkdir()
+    archive = _tar(tmp_path / "in" / f"{stem}.a", {"a": b"a", "b": b"b"})
+    (tmp_path / stem).mkdir()
+    args = ["x", str(archive)]
+    assert main([*args, "--dry-run"] if dry_run else args) == EXIT_OK
+    err = capsys.readouterr().err
+    assert ("would extract" if dry_run else "extracting") + " into archive (1)/" in err
+    assert list((tmp_path / stem).iterdir()) == []
+    if not dry_run:
+        assert (tmp_path / "archive (1)" / "b").read_bytes() == b"b"
+
+
 def test_dest_dot_still_merges_into_an_existing_folder(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
