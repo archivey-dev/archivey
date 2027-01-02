@@ -204,6 +204,11 @@ class BlockJobs(Generic[T]):
             )
 
     @property
+    def leaving(self) -> bool:
+        """Whether a thread is still in a block that was dropped."""
+        return bool(self._leaving)
+
+    @property
     def needs_from(self) -> int | None:
         """Where the input starts that the jobs and the decoder of the first of them may
         still need; ``None`` without jobs."""
@@ -530,6 +535,9 @@ class InputAhead:
     no further ahead once it is ``jobs.max_input``. It still reads what it feeds next,
     so it is never stuck, and ``held`` is over the limit by one piece at most.
 
+    A thread can still be in a block that was dropped, with its input. So what is let go
+    of here then counts in ``held`` until no thread is in such a block.
+
     The stream feeds the same pieces in the same order as without this.
     """
 
@@ -546,6 +554,8 @@ class InputAhead:
         # next byte to read. ``_next`` is where in ``_pieces`` the one to feed is.
         self._start = self._fed = self.read_to = 0
         self._next = 0
+        # Bytes let go of while a thread was in a dropped block.
+        self._left = 0
 
     def start(self, offset: int) -> None:
         self._start = self._fed = self.read_to = offset
@@ -554,14 +564,20 @@ class InputAhead:
 
     def reset(self) -> None:
         self.active = self.stopped = self.ended = False
+        # In this order, since an interrupt can stop it between any two lines.
+        self.finder.jobs.clear()
+        self._leave(self.read_to - self._start)
         self._pieces.clear()
         self._start = self._fed = self.read_to
         self._next = 0
-        self.finder.jobs.clear()
 
     @property
     def held(self) -> int:
-        return self.read_to - self._start
+        left = self._left if self.finder.jobs.leaving else 0
+        return self.read_to - self._start + left
+
+    def _leave(self, size: int) -> None:
+        self._left = self._left + size if self.finder.jobs.leaving else 0
 
     @property
     def waiting(self) -> bool:
@@ -588,9 +604,10 @@ class InputAhead:
         self._drop_unneeded()
         if self.held > self.finder.jobs.max_input:
             # Only a read for the decoder itself passes the limit, and that has every
-            # byte before this piece. So the block that is open does not fit, or the one
-            # that this piece ends. Any other job starts where no block does: the
-            # decoder would have taken it by now.
+            # byte before this piece. So the block that is open does not fit beside what
+            # threads still have of dropped ones, or the one that this piece ends does
+            # not. Any other job starts where no block does: the decoder would have
+            # taken it by now.
             self.finder.give_up()
             self.finder.jobs.drop_all()
             self._drop_unneeded()
@@ -612,7 +629,10 @@ class InputAhead:
                 keep = min(keep, needed)
         pieces = self._pieces
         while self._next and self._start + len(pieces[0]) <= keep:
-            self._start += len(pieces.popleft())
+            size = len(pieces[0])
+            self._leave(size)
+            pieces.popleft()
+            self._start += size
             self._next -= 1
 
     def between(self, start: int, end: int) -> list[memoryview]:
