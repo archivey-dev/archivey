@@ -135,9 +135,9 @@ def _zip_directory_stores_data(entry: CentralEntry) -> bool:
     return entry.compressed_size > _ZIP_EMPTY_BODY_SIZES.get(entry.method, 0)
 
 
-# ZIP create-system values whose entries use "\" as a path separator (DOS/Windows family).
-# For these, a stored backslash is a separator; for Unix/other entries it is a literal
-# filename character (dev-docs/topics/member-model.md §1).
+# ZIP create-system values whose entries use "\" as a path separator (DOS/Windows
+# family). For these, a stored backslash is a separator; for Unix/other entries it is a
+# literal filename character (dev-docs/topics/member-model.md §1).
 _BACKSLASH_SEPARATOR_SYSTEMS: frozenset[CreateSystem] = frozenset(
     {
         CreateSystem.FAT,
@@ -767,9 +767,9 @@ class ZipMembers:
         ``index`` is the member's position in the listing, which becomes its id and
         names it in the reports below. ``slot`` is the entry's position in the
         directory, kept in ``_ZipLocator.index``; ``index`` when not given. ``zip64``:
-        the archive has a ZIP64 end record. ``local_crc_for(entry)`` gives the CRC-32 its
-        local header holds, when that replaces the directory's 0, else ``None``.
-        The steps, in order:
+        the archive has a ZIP64 end record. ``local_crc_for(entry)`` gives the CRC-32
+        its local header holds, when that replaces the directory's 0, else ``None``. The
+        steps, in order:
 
         1. The type and name: the creator's host (``version_made_by``) decides how the
            attributes and a backslash in the name are read.
@@ -807,8 +807,9 @@ class ZipMembers:
             host, entry.external_attr, stored_as_directory, entry.file_size == 0
         )
         is_reparse_point = reparse_fallback is not None
-        # Convert "\\" to "/" only for DOS/Windows-origin entries (where it is a separator);
-        # a Unix (or other) entry keeps a backslash as a literal filename character.
+        # Convert "\\" to "/" only for DOS/Windows-origin entries (where it is a
+        # separator); a Unix (or other) entry keeps a backslash as a literal filename
+        # character.
         backslash_is_separator = host in _BACKSLASH_SEPARATOR_HOSTS
         name = normalize_member_name(
             name_source, member_type, backslash_is_separator=backslash_is_separator
@@ -840,19 +841,18 @@ class ZipMembers:
             else (None, None)
         )
         # 4. Digest and size.
-        # Surface the central-directory CRC-32 as a stored digest (4 big-endian
-        # bytes under HashAlgorithm.CRC32), so a dedupe pass can key on it
-        # without decompressing. Only for
-        # members with data: FILE and SYMLINK, and a directory whose header declares
-        # some (``open()`` delivers it, so the read is digest-checked like a file's).
-        # A directory's CRC field is 0 by convention, so a zero there over declared
-        # data is no digest, not a failing one: the member gets no crc32. Whether that
-        # leaves the read unchecked depends on the entry's other checks: a WinZip AES
-        # member (method 99, AE-1 and AE-2 alike) carries an HMAC over its bytes, so
-        # only an entry whose CRC was its only check reports ``DIGEST_UNVERIFIABLE``
-        # below (design principle 1: say so instead of implying the bytes were checked;
-        # DR-4: CorruptionError is for damage). AE-2 stores CRC 0 by design and relies
-        # on the HMAC — never surface a fake crc32 for it.
+        # Surface the central-directory CRC-32 as a stored digest (4 big-endian bytes
+        # under HashAlgorithm.CRC32), so a dedupe pass can key on it without
+        # decompressing. Only for members with data: FILE and SYMLINK, and a directory
+        # whose header declares some (``open()`` delivers it, so the read is
+        # digest-checked like a file's). A directory's CRC field is 0 by convention, so
+        # a zero there over declared data is no digest, not a failing one: the member
+        # gets no crc32. Whether that leaves the read unchecked depends on the entry's
+        # other checks: a WinZip AES member (method 99, AE-1 and AE-2 alike) carries an
+        # HMAC over its bytes, so only an entry whose CRC was its only check reports
+        # ``DIGEST_UNVERIFIABLE`` below (design principle 1: say so instead of implying
+        # the bytes were checked; DR-4: CorruptionError is for damage). AE-2 stores CRC
+        # 0 by design and relies on the HMAC — never surface a fake crc32 for it.
         is_ae2 = aes_info is not None and aes_info.is_ae2
         crc = entry.crc
         # A central CRC-32 of 0 over a file is 0 for its data only once in 2**32;
@@ -1284,10 +1284,10 @@ class ZipMembers:
                 name_source = unicode_name.decode("utf-8")
                 if unicode_name != raw_name:
                     alternate_raw_name, raw_name = raw_name, unicode_name
-        # Many tools write UTF-8 names without setting the UTF-8 flag (APPNOTE says cp437),
-        # so cp437 would yield mojibake. With no authoritative signal (flag clear and no
-        # Unicode Path field), prefer UTF-8 when the stored bytes are valid UTF-8, else
-        # the caller's fallback encoding or cp437. A set flag over valid
+        # Many tools write UTF-8 names without setting the UTF-8 flag (APPNOTE says
+        # cp437), so cp437 would yield mojibake. With no authoritative signal (flag
+        # clear and no Unicode Path field), prefer UTF-8 when the stored bytes are valid
+        # UTF-8, else the caller's fallback encoding or cp437. A set flag over valid
         # UTF-8 is honored as-is (one the bytes refute returned above). ASCII bytes
         # decode identically under UTF-8 and cp437 — skip the sniff.
         fallback_encoding: str | None = None
@@ -1311,8 +1311,8 @@ class ZipMembers:
         """Decode an unflagged ZIP name: prefer valid UTF-8, else the caller's fallback
         encoding or the guess it asks for, else cp437, ZIP's own fallback.
 
-        Returns ``(name, fallback_encoding)``: the codec the fallback used when the bytes
-        are not valid UTF-8 (for the diagnostic), else ``None``. UTF-8 is
+        Returns ``(name, fallback_encoding)``: the codec the fallback used when the
+        bytes are not valid UTF-8 (for the diagnostic), else ``None``. UTF-8 is
         self-validating, so a clean decode is strong evidence the bytes are UTF-8;
         legacy bytes that are coincidentally valid UTF-8 are the documented residual
         risk, and no fallback setting changes those names.
