@@ -6,6 +6,7 @@ deleted. None of it is normative.
 
 | Doc | Likely status | Notes |
 | --- | --- | --- |
+| [records.md](records.md) | Current | What was moved out of the tree, and the commit to read it at |
 | [SPEC.md](SPEC.md) | **Superseded as authority** by the handbook pages | Large prose contract; useful archaeology; may drift |
 | [ARCHITECTURE.md](ARCHITECTURE.md) | Partially superseded | Module layout + trade-offs; load-bearing “why” extracted to `dev-docs/decisions/` |
 | [COMPARISON.md](COMPARISON.md) | Historical | DEV vs clean-slate comparison; Intent-enum recommendation later reversed |

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import random
 import struct
 from dataclasses import dataclass
 
@@ -207,3 +208,44 @@ def build_single_file_zoo(name: str, data: bytes = b"x") -> bytes | None:
     if not base_raw or len(base_raw) > 254 or len(dir_raw) > 254:
         return None
     return build_zoo([Entry(name=base_raw, dirname=dir_raw, data=data)])
+
+
+def lzw_random_codes(rng: random.Random, count: int) -> tuple[bytes, bytes]:
+    """Zoo LZW data of ``count`` random codes and an end code, and what it decodes to by
+    a table of whole entries. Clears are rare, so a long run fills the table."""
+    bits = bit_count = 0
+    content = bytearray()
+    table: dict[int, bytes] = {}
+    width, previous = 9, b""
+
+    def put(code: int) -> None:
+        nonlocal bits, bit_count
+        bits |= code << bit_count
+        bit_count += width
+
+    for _ in range(count):
+        if rng.random() < 1 / 12_000:
+            put(256)
+            table, width, previous = {}, 9, b""
+            continue
+        new = 258 + len(table)
+        code = rng.randrange(256)
+        if previous and rng.random() < 0.7:
+            # Mostly a recent entry, and often the one this code makes.
+            code = max(258, new - rng.randrange(40))
+            if code == 8192:
+                code -= 1
+        put(code)
+        if code < 256:
+            entry = bytes((code,))
+        else:
+            entry = table.get(code) or previous + previous[:1]
+        if previous and new < 8192:
+            table[new] = previous + entry[:1]
+            if new + 1 == 1 << width and width < 13:
+                width += 1
+        content += entry
+        # Entries would grow by a byte a code: start over from a short one.
+        previous = entry
+    put(257)
+    return bits.to_bytes((bit_count + 7) // 8, "little"), bytes(content)

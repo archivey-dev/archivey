@@ -2,9 +2,9 @@
 
 Measured 2026-11-17 on Linux x86-64, CPython 3.11, 4 cores. compress-utils 0.12.1,
 python-lzo 1.15 (liblzo2 2.10). Scripts: block fuzz and kernel speed in
-[`compare.py`](../../scripts/investigations/lzo_compress_utils/compare.py), whole reads
-in [`pipeline.py`](../../scripts/investigations/lzo_compress_utils/pipeline.py)
-(`scripts/investigations/lzo_compress_utils/`). Follows the broader study in
+[`compare.py`][compare.py], whole reads in [`pipeline.py`][pipeline.py]
+([`scripts/investigations/lzo_compress_utils/`][lzo_compress_utils]). Follows the
+broader study in
 [`codec-libraries-snappy-compress-utils.md`](codec-libraries-snappy-compress-utils.md).
 
 ## Result
@@ -178,3 +178,7 @@ package would serve both codecs.
    did.
 5. python-lzo stays a test oracle: `tests/test_lzo.py` compares archivey's decoder with
    liblzo2 on what python-lzo compresses, in the CI benchmark job.
+
+[compare.py]: https://github.com/archivey-dev/archivey/blob/c8dfe5be0e608ae367366c9da9d2f88d1c734d3e/scripts/investigations/lzo_compress_utils/compare.py
+[pipeline.py]: https://github.com/archivey-dev/archivey/blob/c8dfe5be0e608ae367366c9da9d2f88d1c734d3e/scripts/investigations/lzo_compress_utils/pipeline.py
+[lzo_compress_utils]: https://github.com/archivey-dev/archivey/tree/c8dfe5be0e608ae367366c9da9d2f88d1c734d3e/scripts/investigations/lzo_compress_utils
