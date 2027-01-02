@@ -48,7 +48,7 @@ if str(_REPO) not in sys.path:
 
 import pytest  # noqa: E402
 
-from archivey import ArchiveyUsageError, format_availability, open_archive  # noqa: E402
+from archivey import ArchiveyUsageError, format_availability, open_archive, open_pipe  # noqa: E402
 from archivey.config import PasswordInput  # noqa: E402
 from archivey.core import list_supported_formats  # noqa: E402
 from archivey.cost import AccessCost, ListingCost, StreamCapability  # noqa: E402
@@ -580,9 +580,8 @@ def _check_source_pipe(path: Path, entry: CorpusEntry) -> Check:
         return Check("source_pipe", UNTESTED, "n/a", "directory")
     data = path.read_bytes()
     try:
-        with open_archive(
+        with open_pipe(
             NonSeekable(data),
-            pipe=True,
             password=_password(entry),
         ) as reader:
             cap = reader.cost.stream_capability
@@ -605,7 +604,7 @@ def _check_source_pipe(path: Path, entry: CorpusEntry) -> Check:
             OK,
             "forward_only (or refuse)",
             "raise StreamNotSeekableError",
-            "no CostReceipt; format refuses a pipe even with pipe=True",
+            "no CostReceipt; format refuses a pipe even with open_pipe()",
         )
     except ArchiveyUsageError as exc:
         return Check(

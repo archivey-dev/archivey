@@ -29,7 +29,11 @@ from dataclasses import dataclass, field
 from typing import Any, BinaryIO, Protocol
 
 from archivey.exceptions import ArchiveyUsageError, CorruptionError
-from archivey.internal.caller_stop import CallerStop, lost_bytes_on_interrupt
+from archivey.internal.caller_stop import (
+    CallerStop,
+    lost_bytes_on_interrupt,
+    release_left_held,
+)
 from archivey.internal.overrides import override
 from archivey.internal.streams.callers_source import (
     from_callers_source,
@@ -167,7 +171,8 @@ class DecodeAhead:
         self._leaving = 0  # Workers in a step of a unit that was dropped.
         self._held = 0  # Decoded bytes held, and the steps under way.
         self._closed = False
-        self._broken = False  # A worker died, of a bug or of no memory.
+        # The threads are gone: a worker died, of a bug or of no memory, or ``stop()``.
+        self._broken = False
         self._started = 0
         _LIVE.add(self)
 
@@ -186,42 +191,76 @@ class DecodeAhead:
         before the failure has been returned, and for a ``key`` that is not ahead, which
         leaves the units after it as they are.
         """
-        head = self._reach(key)
-        head.read = True
-        self._open_more()
-        while True:
-            self._feed()
-            with self._ready:
-                if head.out:
-                    return self._take(head, n)
-                if head.done:
-                    return b""
-                if head.failed or self._broken:
-                    raise AheadFailed
-                if not any(self._hungry(active) for active in self._window):
-                    self._ready.wait()
+        try:
+            head = self._reach(key)
+            head.read = True
+            self._open_more()
+            while True:
+                self._feed()
+                data = None
+                # No ``return`` in the ``with``. After a second way out of one, PyPy
+                # 7.3.23 crashes when an interrupt lands in the lock's ``__exit__``.
+                with self._ready:
+                    if head.out:
+                        data = self._take(head, n)
+                    elif head.done:
+                        data = b""
+                    elif head.failed or self._broken:
+                        raise AheadFailed
+                    elif not any(self._hungry(active) for active in self._window):
+                        self._ready.wait()
+                if data is not None:
+                    return data
+        except BaseException:
+            release_left_held(self._ready)
+            raise
 
     def drain(self) -> None:
         """Drop every unit, and return once no decoder of one is left. That waits for
         the step each worker is in, at most."""
-        while self._window:
-            self._pass_first()
-        with self._ready:
-            while self._leaving and not self._broken and not self._closed:
-                self._ready.wait()
+        try:
+            while self._window:
+                self._pass_first()
+            with self._ready:
+                while self._leaving and not self._broken and not self._closed:
+                    self._ready.wait()
+        except BaseException:
+            release_left_held(self._ready)
+            raise
+
+    def stop(self) -> None:
+        """End the threads, without waiting. Callable from any thread, also while a read
+        runs or waits: reads go on without threads, as when a worker died."""
+        try:
+            with self._ready:
+                self._broken = True
+                self._ready.notify_all()
+        except BaseException:
+            release_left_held(self._ready)
+            with self._ready:
+                self._broken = True  # Nothing else may end the threads.
+                self._ready.notify_all()
+            raise
 
     def close(self) -> None:
         """Stop the threads, without waiting: each ends after its current step, which
         touches no file."""
-        with self._ready:
-            self._closed = True
-            for active in self._window:
-                self._drop(active)
-            self._ready.notify_all()
-        while self._window:
+        try:
             with self._ready:
-                active = self._window.popleft()
-            self._release(active)
+                self._closed = True
+                for active in self._window:
+                    self._drop(active)
+                self._ready.notify_all()
+            while self._window:
+                with self._ready:
+                    active = self._window.popleft()
+                self._release(active)
+        except BaseException:
+            release_left_held(self._ready)
+            with self._ready:
+                self._closed = True  # The threads end, whatever else was cut short.
+                self._ready.notify_all()
+            raise
 
     def _reach(self, key: AheadKey) -> _Active:
         window = self._window

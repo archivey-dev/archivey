@@ -94,9 +94,15 @@ def register_installed(registry: BackendRegistry) -> None:
     """Register every installed plugin package, on the registry's first use."""
     _state.off = _switched_off()
     if not _state.off:
-        for found in find_plugins():
+        # The experimental ones last, so that each finds the others' formats taken. The
+        # sort keeps the order of the names among equals.
+        for found in sorted(find_plugins(), key=_is_experimental):
             _register(registry, found)
     _state.listed = True
+
+
+def _is_experimental(found: FoundPlugin) -> bool:
+    return found.manifest is not None and found.manifest.experimental
 
 
 def load_one(registry: BackendRegistry, name: str) -> None:
@@ -124,18 +130,30 @@ def load_one(registry: BackendRegistry, name: str) -> None:
 def _register(registry: BackendRegistry, found: FoundPlugin) -> ProviderInfo:
     """Register the formats, codecs and methods of ``found`` and keep what came of it.
     One archivey cannot take is left out, with the reason, and the others stay."""
-    from archivey.internal.codec_adapter import register_found_codec
-    from archivey.internal.format_adapter import register_found
+    from archivey.internal.codec_adapter import (
+        register_alternative_codec,
+        register_found_codec,
+    )
+    from archivey.internal.format_adapter import register_alternative, register_found
 
     problems: list[str] = [found.reason] if found.reason is not None else []
     formats: list[ArchiveFormat] = []
     methods: list[CompressionAlgorithm] = []
+    alternatives = 0
     if found.status == "found":
         assert found.manifest is not None and found.package is not None
         for entry in found.manifest.formats:
+            load = found.package.load
             try:
+                kept = register_alternative(
+                    registry, entry, provider=found.provider, load=load
+                )
+                if kept is not None:
+                    alternatives += 1
+                    problems.append(kept)
+                    continue
                 problems += register_found(
-                    registry, entry, provider=found.provider, load=found.package.load
+                    registry, entry, provider=found.provider, load=load
                 )
             except ArchiveyUsageError as exc:
                 problems.append(str(exc))
@@ -143,9 +161,17 @@ def _register(registry: BackendRegistry, found: FoundPlugin) -> ProviderInfo:
             else:
                 formats.append(entry.format)
         for codec in found.manifest.codecs:
+            package = found.package
             try:
+                kept = register_alternative_codec(
+                    registry, codec, provider=found.provider, package=package
+                )
+                if kept is not None:
+                    alternatives += 1
+                    problems.append(kept)
+                    continue
                 problems += register_found_codec(
-                    registry, codec, provider=found.provider, package=found.package
+                    registry, codec, provider=found.provider, package=package
                 )
             except ArchiveyUsageError as exc:
                 problems.append(str(exc))
@@ -156,7 +182,7 @@ def _register(registry: BackendRegistry, found: FoundPlugin) -> ProviderInfo:
                     formats.append(raw)
                 else:
                     methods.append(codec.name)
-        in_use = formats or methods
+        in_use = formats or methods or alternatives
         status = ProviderStatus.LOADED if in_use else ProviderStatus.REFUSED
     else:
         status = _STATUS[found.status]
@@ -209,7 +235,7 @@ def installed() -> tuple[ProviderInfo, ...]:
 def _everything() -> Iterable[FoundPlugin]:
     """The packages registered, and those the switch left out."""
     if not is_off():
-        return [found for found, _ in _state.packages.values()]
+        return [_state.packages[name][0] for name in sorted(_state.packages)]
     found = {each.provider: each for each in find_plugins()}
     found.update({name: known[0] for name, known in _state.packages.items()})
     return [found[name] for name in sorted(found)]

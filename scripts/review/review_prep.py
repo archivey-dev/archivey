@@ -79,8 +79,15 @@ _HUNK_DEF_RE = re.compile(r"(?:def|class)\s+([A-Za-z_]\w*)")
 
 
 def git(*args: str) -> str:
+    """``git``'s output as text. A byte that is not UTF-8 becomes U+FFFD: git prints a
+    short binary file without a NUL byte as a text diff."""
     return subprocess.run(
-        ["git", *args], cwd=ROOT, check=True, capture_output=True, text=True
+        ["git", *args],
+        cwd=ROOT,
+        check=True,
+        capture_output=True,
+        encoding="utf-8",
+        errors="replace",
     ).stdout
 
 

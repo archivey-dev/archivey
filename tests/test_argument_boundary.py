@@ -716,7 +716,6 @@ def _cases(archive: Path, dest: Path) -> list[_Case]:
     for bad in ("false", 0, 1, None):
         for flag in (
             "streaming",
-            "pipe",
             "seekable_members",
             "concurrent_operations",
         ):
@@ -1284,11 +1283,6 @@ _BUILTIN_CASES: list[tuple[str, Callable[[Path, Path], Any], type[Exception]]] =
         ValueError,
     ),
     (
-        "open_archive(pipe=True, concurrent_operations=True)",
-        lambda a, t: open_archive(a, pipe=True, concurrent_operations=True),
-        ValueError,
-    ),
-    (
         "open_archive(streaming=True, config=ArchiveyConfig(salvage=...))",
         lambda a, t: open_archive(
             a, streaming=True, config=ArchiveyConfig(salvage=SalvageLimits())
@@ -1296,10 +1290,8 @@ _BUILTIN_CASES: list[tuple[str, Callable[[Path, Path], Any], type[Exception]]] =
         ValueError,
     ),
     (
-        "open_archive(pipe=True, config=ArchiveyConfig(salvage=...))",
-        lambda a, t: open_archive(
-            a, pipe=True, config=ArchiveyConfig(salvage=SalvageLimits())
-        ),
+        "open_pipe(config=ArchiveyConfig(salvage=...))",
+        lambda a, t: open_pipe(a, config=ArchiveyConfig(salvage=SalvageLimits())),
         ValueError,
     ),
     (

@@ -31,7 +31,7 @@ from archivey.exceptions import (
 )
 from archivey.types import Verification
 from tests.conftest import requires
-from tests.streams_util import NonSeekableBytesIO
+from tests.streams_util import NonSeekableBytesIO, open_archive_or_pipe
 from tests.zipcrypto import build_zipcrypto_zip
 
 _OFF = ArchiveyConfig(recover_partial_data=PartialDataRecovery.OFF)
@@ -56,7 +56,7 @@ def _members(source: Any, config: ArchiveyConfig, **kwargs: Any) -> list[Any]:
     pass's own error, if it raised one."""
     out: list[Any] = []
     try:
-        with open_archive(source, config=config, **kwargs) as archive:
+        with open_archive_or_pipe(source, config=config, **kwargs) as archive:
             for member, stream in archive.stream_members():
                 try:
                     out.append((member.name, stream.read()))
@@ -111,12 +111,11 @@ def test_a_damaged_tar_xz_reads_every_whole_member_either_way(
     def source() -> Any:
         return NonSeekableBytesIO(damaged) if pipe else io.BytesIO(damaged)
 
-    kwargs = {"pipe": True} if pipe else {}
-    on = _members(source(), ArchiveyConfig(), **kwargs)
+    on = _members(source(), ArchiveyConfig(), pipe=pipe)
     whole = [e for e in on if isinstance(e, tuple) and isinstance(e[1], bytes)]
     assert len(whole) >= 5, "the damage must come after several whole members"
     assert any(isinstance(e, str) or isinstance(e[1], str) for e in on)
-    assert _members(source(), _OFF, **kwargs) == on
+    assert _members(source(), _OFF, pipe=pipe) == on
 
 
 def test_a_compressed_tar_stream_recovers_whatever_the_setting(

@@ -169,9 +169,10 @@ jobs:
     runs-on: ${{ github.event_name == 'merge_group' && matrix.os == 'ubuntu-latest' && 'ubuntu-26.04' || matrix.os }}
     # Backstop for a hang outside a test (install/sync). A hung *test* fails much sooner via
     # pytest's per-test --timeout; this just bounds the whole job so it can't run for hours.
-    # 45: on 2027-01-01 the good runs of the ubuntu 3.15 [all] coverage leg took 20 to 29
-    # minutes, and a 30-minute limit cut two more in the property-safety step or right after
-    # it, with no test failed.
+    # 45: on 2027-01-01 the good runs of the ubuntu 3.15 [all] leg, which then measured
+    # coverage, took 20 to 29 minutes, and a 30-minute limit cut two more in the
+    # property-safety step or right after it, with no test failed. Without coverage it takes
+    # about 21.
     timeout-minutes: 45
     # The full-suite pytest steps below run on all cores (`-n auto`, pytest-xdist): 4
     # vCPUs on Linux and Windows, 3 on macOS. Measured 2026-10-02 on 4 cores, 3.11: 13m15s
@@ -191,14 +192,11 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          # The one leg that measures coverage. Nothing reads the result (there is no
-          # upload and no threshold, see CONTRIBUTING.md), and tracing doubled the run on
-          # 3.11 (measured 2026-10-02), where coverage uses the C tracer: every other leg
-          # passes --no-cov. The max Python is the cheapest place for it, since coverage
-          # uses sys.monitoring from 3.14 on. The steps pass --cov-report=term-missing here, which
-          # addopts already sets, only because an empty string is false in a GitHub
-          # expression: `matrix.coverage && '' || '--no-cov'` would give --no-cov here too.
-          - { os: ubuntu-latest, python-version: "3.15", install: all, coverage: true }
+          # No leg of this matrix measures coverage: nothing read the report (no upload
+          # and no threshold, see CONTRIBUTING.md), and on 3.15 tracing made the same
+          # tests take about five times as long (6 s against 29 s for two test files, 4
+          # workers, 2027-01-01).
+          - { os: ubuntu-latest, python-version: "3.15", install: all }
 
     steps: &test-steps
       - uses: actions/checkout@v4
@@ -520,7 +518,7 @@ jobs:
           --ignore=tests/test_accelerator_shutdown.py
           --ignore=tests/test_accelerator_corruption.py
           --ignore=tests/test_ppmd_raw_streams.py
-          -q -n auto ${{ matrix.coverage && '--cov-report=term-missing' || '--no-cov' }}
+          -q -n auto --no-cov
 
       - name: Run accelerator stream tests
         if: startsWith(matrix.install, 'all')
@@ -550,8 +548,7 @@ jobs:
           PYTHONFAULTHANDLER: "1"
         run: >
           uv run --python ${{ matrix.python-version }} --no-sync
-          pytest tests/test_property_safety.py -q -n auto
-          ${{ matrix.coverage && '--cov-report=term-missing' || '--no-cov' }}
+          pytest tests/test_property_safety.py -q -n auto --no-cov
 
       # The tests that write to disk, again on a disk where `README` and `readme` are one
       # entry, as on a Mac by default. Otherwise such a disk is met first in the merge
@@ -725,8 +722,6 @@ jobs:
           # minutes, and `CI gate` then passed without this leg. No Intel job went
           # without a runner. `test-daily` keeps a leg on macos-latest.
           - { os: macos-15-intel, python-version: "3.15", install: all }
-    # This row has no `coverage` key: it evaluates to null, so the steps pass
-    # --no-cov. actionlint reports the key as undefined here; that is expected.
     steps: *test-steps
 
   # Minimum supported library versions (uv --resolution lowest-direct) on the min

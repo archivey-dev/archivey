@@ -12,7 +12,6 @@ used by archivey's own readers and detector, not by callers.
 
 from __future__ import annotations
 
-import warnings
 from collections.abc import Callable, Hashable, Iterable, Mapping
 from dataclasses import dataclass, field, fields
 from datetime import UTC, datetime, tzinfo
@@ -2329,24 +2328,3 @@ __all__ = [
     "Verification",
     "ZipExtra",
 ]
-
-
-if TYPE_CHECKING:
-    # A type checker does not run ``__getattr__``; this keeps the old name
-    # type-checking.
-    EXTRA_RAR_EXTRACT_VERSION: Final = RarExtra.EXTRACT_VERSION
-
-
-def __getattr__(name: str) -> object:
-    """Serve ``EXTRA_RAR_EXTRACT_VERSION``, which was public in 0.7, with a warning at
-    the caller's line (PEP 562, DR-12a). 0.9.0 deletes this and the ``TYPE_CHECKING``
-    block above."""
-    if name != "EXTRA_RAR_EXTRACT_VERSION":
-        raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
-    warnings.warn(
-        "archivey.types.EXTRA_RAR_EXTRACT_VERSION is deprecated and goes in 0.9.0. Use "
-        "RarExtra.EXTRACT_VERSION.",
-        DeprecationWarning,
-        stacklevel=2,
-    )
-    return RarExtra.EXTRACT_VERSION

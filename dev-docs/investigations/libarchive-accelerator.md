@@ -5,7 +5,7 @@
 **Measured on:** the system libarchive 3.7.2 (Ubuntu 24.04 build: zlib, liblzma, bz2,
 lz4, zstd; no liblzo2), CPython 3.11.18, 4 cores, archivey at merge `1a440968` plus this
 PR's scripts. Oracle for LZX: `cabextract` 1.11.
-**Code:** [`scripts/investigations/libarchive_accelerator/`](../../scripts/investigations/libarchive_accelerator/)
+**Code:** [`scripts/investigations/libarchive_accelerator/`][libarchive_accelerator]
 (`bindings.py`, `wrappers.py`, `bench.py`, `differential.py`). Not wired into archivey.
 
 ## Question
@@ -163,6 +163,9 @@ bytes are accepted by all three: with no checksums, nothing can tell.
 
 ## Reproduce
 
+The scripts [left the tree](../history/records.md); run these on the commit that page
+names.
+
 ```sh
 uv run python scripts/investigations/libarchive_accelerator/bench.py
 uv run python scripts/investigations/libarchive_accelerator/differential.py 1000 1
@@ -171,3 +174,5 @@ uv run python scripts/investigations/libarchive_accelerator/differential.py 1000
 Both need the system libarchive (`libarchive.so.13`) and `ncompress`. The LZX third
 opinion needs `cabextract`, and the whole-archive rows need `7zz`; each part is skipped
 without its tool. Every number on this page comes from these two commands.
+
+[libarchive_accelerator]: https://github.com/archivey-dev/archivey/tree/c8dfe5be0e608ae367366c9da9d2f88d1c734d3e/scripts/investigations/libarchive_accelerator

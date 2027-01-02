@@ -29,7 +29,7 @@ wheels, cramjam 2.14.0 with `backend == "c"`, and unpackio 0.1.1. This investiga
 changes no library code, dependencies, or changelog.
 
 The code and saved observations are in
-[`scripts/investigations/codec_libraries/`](../../scripts/investigations/codec_libraries/).
+[`scripts/investigations/codec_libraries/`][codec_libraries].
 **Measured** means an installed-wheel experiment here. **Read** means source, package
 metadata, or upstream documentation. No Windows, macOS, PyPy, sdist-build or exhaustive
 security-audit result is claimed. A separate Linux CPython 3.14t import probe is
@@ -47,7 +47,8 @@ passing sample does not establish parity for all possible inputs.
 
 ### Reproduce
 
-From the repository root, install the ordinary development dependencies first:
+The scripts [left the tree](../history/records.md); check out the commit that page
+names. From the repository root, install the ordinary development dependencies first:
 
 ```sh
 uv sync --group dev --extra all
@@ -518,7 +519,7 @@ found one difference: hardlink `a.txt` is six bytes in archivey and empty in unp
 In 64 of those cases, flips changed other payload bytes identically in both libraries;
 newc has no data checksum. For all 91 RPM cases, each side's hash remained equal to that
 side's own valid-input hash. These measured controls are in
-[`results/member-triage.json`](../../scripts/investigations/codec_libraries/results/member-triage.json).
+[`results/member-triage.json`][member-triage.json].
 The normal differential adapter still compares concatenated output, so that hash alone
 cannot separate a model difference from another defect in the same family. Conversely,
 candidate-only acceptance on damaged Debian/Zstandard includes changed file content and
@@ -529,12 +530,11 @@ used by mozlz4, without its outer header/length checks, and is identified as suc
 
 ### Every difference is saved
 
-[`results/differences.zip`](../../scripts/investigations/codec_libraries/results/differences.zip)
-holds one original `.bin` per observed difference, plus `differences.json` with the
-library, mutation, both acceptance decisions, output length/SHA-256 or exception class
-and message. It includes the stricter-refusal direction too. `replay.py --all` reads
-these entries directly without filesystem extraction. The standalone
-[`repros/`](../../scripts/investigations/codec_libraries/repros/) contains small
+[`results/differences.zip`][differences.zip] holds one original `.bin` per observed
+difference, plus `differences.json` with the library, mutation, both acceptance
+decisions, output length/SHA-256 or exception class and message. It includes the
+stricter-refusal direction too. `replay.py --all` reads these entries directly without
+filesystem extraction. The standalone [`repros/`][repros] contains small
 examples and the explicit checksum probes. Fixture-derived inputs retain the origin in
 their family name; originals and their provenance live in `tests/fixtures/`.
 
@@ -788,11 +788,10 @@ need their own wrapper contracts.
 
 **Read from PyPI, source and public issues.** The complete artifact matrix, file hashes,
 upload dates and metadata are saved in
-[`results/packaging.json`](../../scripts/investigations/codec_libraries/results/packaging.json).
-The sdist SHA-256 and selected lockfile paths are in
-[`results/sources.json`](../../scripts/investigations/codec_libraries/results/sources.json).
-An sdist lockfile is source evidence for the release build, not a reverse-engineered
-proof of every object linked into every published wheel.
+[`results/packaging.json`][packaging.json]. The sdist SHA-256 and selected lockfile
+paths are in [`results/sources.json`][sources.json]. An sdist lockfile is source
+evidence for the release build, not a reverse-engineered proof of every object linked
+into every published wheel.
 
 | Property | cramjam 2.14.0 | unpackio 0.1.1 |
 | --- | --- | --- |
@@ -840,7 +839,7 @@ permissive notices. Optional ISA-L uses BSD-3-Clause; optional Blosc2 has additi
 bundled-code notices and is outside the measured default build. The wheel itself is not
 proof that all bundled-source license texts are present or complete.
 
-[`results/lockfile-licenses.json`](../../scripts/investigations/codec_libraries/results/lockfile-licenses.json)
+[`results/lockfile-licenses.json`][lockfile-licenses.json]
 records **every registry package in both shipped lockfiles**, exact version and registry
 license declaration: 126 cramjam entries and 54 unpackio entries, with no lookup
 failure. It deliberately includes build/test/disabled-feature/platform-only packages,
@@ -928,3 +927,11 @@ All 381 mutation differences replay unchanged. The complete unpackio Python bind
 suite passes all 23 tests, and its captured inputs plus the cramjam/Rust fixtures give
 65 cross-reads. `results/validation.json` records the gate results and the unchanged
 OpenSpec failures. No library fix or new backend is included in this PR.
+
+[codec_libraries]: https://github.com/archivey-dev/archivey/tree/c8dfe5be0e608ae367366c9da9d2f88d1c734d3e/scripts/investigations/codec_libraries
+[member-triage.json]: https://github.com/archivey-dev/archivey/blob/c8dfe5be0e608ae367366c9da9d2f88d1c734d3e/scripts/investigations/codec_libraries/results/member-triage.json
+[differences.zip]: https://github.com/archivey-dev/archivey/blob/c8dfe5be0e608ae367366c9da9d2f88d1c734d3e/scripts/investigations/codec_libraries/results/differences.zip
+[repros]: https://github.com/archivey-dev/archivey/tree/c8dfe5be0e608ae367366c9da9d2f88d1c734d3e/scripts/investigations/codec_libraries/repros
+[packaging.json]: https://github.com/archivey-dev/archivey/blob/c8dfe5be0e608ae367366c9da9d2f88d1c734d3e/scripts/investigations/codec_libraries/results/packaging.json
+[sources.json]: https://github.com/archivey-dev/archivey/blob/c8dfe5be0e608ae367366c9da9d2f88d1c734d3e/scripts/investigations/codec_libraries/results/sources.json
+[lockfile-licenses.json]: https://github.com/archivey-dev/archivey/blob/c8dfe5be0e608ae367366c9da9d2f88d1c734d3e/scripts/investigations/codec_libraries/results/lockfile-licenses.json
