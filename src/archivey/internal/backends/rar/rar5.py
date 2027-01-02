@@ -22,7 +22,7 @@ import hmac
 import io
 from dataclasses import dataclass, field
 from datetime import datetime
-from typing import TYPE_CHECKING, BinaryIO, Literal
+from typing import TYPE_CHECKING, BinaryIO
 
 from archivey.exceptions import (
     CorruptionError,
@@ -43,7 +43,6 @@ from archivey.internal.backends.rar.crypto import (
 from archivey.internal.backends.rar.headers import (
     _MAX_DAMAGED_HEADER_CHAIN,
     _MAX_SEEK,
-    _PRIVATE_WALK_ERRORS,
     _RAR3_FILE_PASSWORD,
     _RAR3_M0,
     _RAR5_KNOWN_REDIRECTS,
@@ -59,19 +58,13 @@ from archivey.internal.backends.rar.headers import (
     DamagedServiceHeader,
     RarArchive,
     RarEncryptionInfo,
-    RarFound,
     RarMemberInfo,
     RarOwner,
     RarParseOptions,
-    TrailingData,
-    _add_damage,
-    _append_damaged_service_header,
     _append_member,
     _archive_offset,
     _comment_digest_matches,
     _crc32,
-    _crc_damaged_service_header,
-    _damaged_header,
     _emit_file_member,
     _emit_walked_member,
     _followed_damaged_header,
@@ -79,12 +72,10 @@ from archivey.internal.backends.rar.headers import (
     _load_byte,
     _load_bytes,
     _load_le32,
-    _lost_start_text,
     _MemberList,
     _no_header,
     _only_zeros_after,
     _packed_span_end,
-    _public_walk_error,
     _Rar5Block,
     _RarEndBlockCrcError,
     _RarHeaderCrcError,
@@ -94,7 +85,6 @@ from archivey.internal.backends.rar.headers import (
     _read_comment,
     _Readable,
     _require_exact,
-    _salvaged_damage,
     _scan_after_end_block,
     _seek_after_packed,
     _seek_to,
@@ -105,7 +95,7 @@ from archivey.internal.backends.rar.headers import (
     _unreadable_encryption,
     restore_locale_mapped,
 )
-from archivey.internal.backends.rar.unar import walk_solid_start
+from archivey.internal.backends.rar.walk_state import WalkState
 from archivey.internal.excluded_libraries import LibrariesOff
 from archivey.internal.password import wrong_password_error
 from archivey.internal.streams.streamtools import read_exact
@@ -817,7 +807,7 @@ class _Rar5Walk:
     password until the password is proven (:func:`_header_failure`), and a damaged
     one is not followed. Any other invalid header raises.
 
-    In salvage mode (``salvage``), a plain walk that stops on damage searches on
+    In salvage mode (``state.salvage``), a plain walk that stops on damage searches on
     for the next header that passes its CRC-32 (:meth:`_salvage_resume`), and walks
     on from it; so does an invalid header after ``MAIN``, and a ``MAIN`` that fails
     its CRC (the walk then reads without it). Every member listed past that point
@@ -827,6 +817,9 @@ class _Rar5Walk:
     a nested archive inside that data is not searched. The cost is that a header
     the deletion of bytes inside that data moved into the declared span is passed
     over (``design.md`` §2).
+
+    The damage met and the state of the searches are in ``state``
+    (:class:`~archivey.internal.backends.rar.walk_state.WalkState`).
     """
 
     def __init__(
@@ -849,165 +842,69 @@ class _Rar5Walk:
         self.max_members = options.max_members
         self.max_metadata_bytes = options.max_metadata_bytes
 
-        self.is_solid = False
-        self.is_volume = False
+        # Salvage mode is ``state.salvage``; see the class docstring.
+        self.state = WalkState(salvage)
+        if salvage is not None:
+            salvage.bind(source)
         self.comment: str | None = None
-        self.members = _MemberList()
         self.hdr_enc: _Rar5HdrEnc | None = None
         # Whether a check value positively confirmed the header password; see
         # _header_failure and _check_rar5_password.
         self.password_proven = False
-        self.needs_next_volume = False
         # Header offsets of the FILE headers listed, from a QO copy or from the walk.
         self.seen_file_offsets: set[int] = set()
         # The QO copies by the header offset of the FILE header each one copies.
         self.qo_by_off: dict[int, RarMemberInfo] = {}
-        self.damaged_service_headers: list[DamagedServiceHeader] = []
-        self.damaged_service_headers_omitted = 0
-        self.truncated: str | None = None
-        self.damaged: str | None = None
         # Whether a damaged header ended the walk, rather than being followed.
         self.stopped_at_damage = False
         # Damaged headers the walk confirmed and is about to list or skip
         # (:meth:`_follow_damage`).
         self.resume: list[_Rar5Block] = []
-        self.solid_damage: Literal["member", "service", "unconfirmed"] | None = None
-        self.main_seen = False
         self.end_block_seen = False
-        self.end_block_damaged_at: int | None = None
-        self.trailing_at: TrailingData | None = None
         # Only the first MAIN of a volume is asked for the quick-open table. unrar
         # accepts a repeated MAIN, and each try reads a QO payload of up to
         # _RAR5_QO_PAYLOAD_MAX, so trying on every MAIN would let a 17-byte header buy
         # that read again.
         self.qo_tried = not use_qo
-        # Salvage mode (``ArchiveyConfig(salvage=...)``); see the class docstring.
-        self.salvage = salvage
-        if salvage is not None:
-            salvage.bind(source)
         self._search: HeaderSearch | None = None
-        # Set once the walk stopped on damage: every member after is one only
-        # salvage lists.
-        self.past_damage = False
-        # Where the last search found a header, until the walk has read it.
-        self.found_at: int | None = None
-        self.found_here = False
-        # The lost bytes the next listed member comes after (``after_lost``).
-        self.pending_lost: str | None = None
         # Where the header the walk just stopped on starts, when salvage searches on.
         self.damage_at: int | None = None
-        # A search to start before the first header is read (a lost start).
-        self.pending_search: int | None = None
-        self.main_lost = False
-        # Set when a lost start's search found this volume's own MAIN first: its
-        # comment, before any member, is this archive's (``_own_comment``). Only a
-        # lost start (``lose_main``): after a damaged MAIN (``_lose_damaged_main``)
-        # a MAIN found later is some other archive's, so its comment is not read.
-        self.main_found_first = False
-        self.start_lost = False
-        self.open_error: CorruptionError | None = None
-        self.ended_in_damage = False
-        self.default_stop: Literal["truncated", "damaged"] | None = None
-        self.default_needs_next: bool | None = None
         self.headers_read = 0
 
     def run(self) -> RarArchive:
         """Walk the blocks after the signature and return what they describe."""
         self.walk()
-        return self.result()
-
-    @property
-    def _own_comment(self) -> bool:
-        """Whether a comment service here is this archive's: before any damage, or
-        after a MAIN a lost start found first and before any member."""
-        return not self.past_damage or (self.main_found_first and not self.members)
-
-    @property
-    def _main_passed(self) -> bool:
-        """Whether the walk is past ``MAIN``: it read it, or salvage lost it."""
-        return self.main_seen or self.main_lost
+        return self._result()
 
     def lose_main(self, start: int, first: int | None) -> None:
         """Walk a volume whose signature or main header is lost, in salvage mode:
         from ``first``, the header a search found, or, with ``None``, from the
         header a search from ``start`` finds."""
-        self.main_lost = True
-        self.start_lost = True
-        self.past_damage = True
-        assert self.salvage is not None
-        if first is None:
-            self.pending_search = start
-            return
-        # As in the RAR 1.5-4 walk: lost even when ``first`` is ``start``.
-        self.pending_lost = _lost_start_text(self.salvage, start, first)
-        self.found_at = first
-        _seek_to(self.source, first)
-
-    @property
-    def _may_be_solid(self) -> bool:
-        """Whether a solid stream may run through the walk's members: the main
-        header says so, or it was lost, so nothing says yet (the archive's flag is
-        settled from the members after the walk, ``_flags_without_main``, which
-        clears what was marked when it is not solid)."""
-        return self.is_solid or self.main_lost
-
-    @property
-    def _own_main_passed(self) -> bool:
-        """Whether the volume's own ``MAIN`` is behind the walk: read, or damaged in
-        its place after an intact signature. A ``MAIN`` found after it is a nested
-        archive's, whose flags are not read."""
-        return self.main_seen or (self.main_lost and not self.start_lost)
-
-    def _found_block_failed(self, exc: CorruptionError, start: int) -> bool:
-        """Past damage in salvage mode, the header at ``start`` passed its check and
-        then failed: a field it declares, a record it holds, or its place among the
-        others (a split, a seek past its data) is invalid. That is damage the search
-        found, not the end of the open: the damage is recorded after the default's,
-        and the search goes on from the byte after the header's first. ``True`` with
-        the walk at the next header found; ``False`` when it is the volume's end.
-        Raises ``exc`` before the damage, or with no search to make."""
-        if (
-            not self.past_damage
-            or not self._can_salvage()
-            or isinstance(exc, EncryptionError)
-        ):
-            raise exc
-        self.damaged = _add_damage(self.damaged, self._damage_text(exc, start))
-        self.found_here = False
-        members = self.members
-        if members and members[-1].header_offset == start:
-            # Listed before the failure (a seek past its data): as the damaged
-            # header where a walk stops, it is not listed.
-            members.pop()
-        return self._salvage_resume(start + 1)
-
-    def _can_salvage(self) -> bool:
-        return self.salvage is not None and self.hdr_enc is None
+        self.state.lose_start(start, first)
+        if first is not None:
+            self.state.found_at = first
+            _seek_to(self.source, first)
 
     def _salvage_resume(self, start: int) -> bool:
         """Search on from ``start`` for the next header that passes; ``True`` with
         the source at it, ``False`` when the search finds none in the volume."""
-        salvage = self.salvage
-        if salvage is None or self.hdr_enc is not None:
+        state = self.state
+        salvage = state.salvage
+        if salvage is None or state.headers_encrypted:
             return False
-        self._note_default_stop()
-        if not self.past_damage:
-            self.past_damage = True
+        if not state.past_damage:
             # Past the default walk's end every FILE header is read from the
             # volume, so each member listed is flagged.
             self.qo_by_off = {}
-        if self.pending_lost is None:
-            self.pending_lost = f"the damaged bytes at {salvage.where(start)}"
+        state.begin_search(f"the damaged bytes at {salvage.where(start)}")
         if self._search is None:
             from archivey.internal.backends.rar.search import rar5_search
 
             self._search = rar5_search()
         found = salvage.search(self._search, start, accept=self._not_qo_copy)
+        state.search_ended(found)
         if found is None:
-            self.ended_in_damage = True
             return False
-        self.ended_in_damage = False
-        self.found_at = found
         _seek_to(self.source, found)
         return True
 
@@ -1016,48 +913,21 @@ class _Rar5Walk:
         member: the search passes it over inside the same skipped range."""
         from archivey.internal.backends.rar.search import is_rar5_qo_copy
 
-        assert self.salvage is not None
-        return not is_rar5_qo_copy(self.salvage.read_at, offset)
-
-    def _set_truncated(self, text: str | None) -> None:
-        """Record a cut; the first one is kept, as the error the default ends in."""
-        if self.truncated is None:
-            self.truncated = text
-
-    def _search_spent(self) -> bool:
-        """Whether ``SalvageLimits.max_search_bytes`` stopped the searches."""
-        return self.salvage is not None and self.salvage.limit_reached
-
-    def _note_default_stop(self) -> None:
-        """At the first search of the volume, where the default stops: record the
-        error the default ends in there and whether it reads the next volume."""
-        if self.default_needs_next is not None:
-            return
-        self.default_needs_next = self.needs_next_volume
-        if self.truncated is not None:
-            self.default_stop = "truncated"
-        elif self.damaged is not None:
-            self.default_stop = "damaged"
-
-    def _damage_text(self, exc: CorruptionError, start: int) -> str:
-        if self._can_salvage():
-            return _salvaged_damage(exc, start)
-        return _damaged_header(exc, start)
+        assert self.state.salvage is not None
+        return not is_rar5_qo_copy(self.state.salvage.read_at, offset)
 
     def _lose_damaged_main(self, exc: CorruptionError, start: int) -> None:
         """Salvage mode, the first header after the signature failed: read on
         without ``MAIN``, and end the pass in the error the default raised."""
-        self.open_error = (
-            _public_walk_error(exc) if isinstance(exc, _PRIVATE_WALK_ERRORS) else exc
-        )
-        self.main_lost = True
+        self.state.lose_damaged_main(exc)
         self.damage_at = start
 
     def walk(self) -> None:
         """Walk the blocks after the signature."""
+        state = self.state
         source = self.source
-        if self.pending_search is not None:
-            start, self.pending_search = self.pending_search, None
+        if state.pending_search is not None:
+            start, state.pending_search = state.pending_search, None
             if not self._salvage_resume(start):
                 return
         while True:
@@ -1070,13 +940,13 @@ class _Rar5Walk:
             skipped = _emit_and_skip_qo_run(
                 source,
                 qo_by_off=self.qo_by_off,
-                members=self.members,
+                members=state.members,
                 seen_file_offsets=self.seen_file_offsets,
                 max_members=self.max_members,
                 max_metadata_bytes=self.max_metadata_bytes,
             )
             if skipped is not None:
-                self.needs_next_volume = skipped
+                state.needs_next_volume = skipped
                 continue
 
             block = self._read_block(header_fd, header_start)
@@ -1089,19 +959,18 @@ class _Rar5Walk:
                     break
                 chain, self.resume = self.resume, []
                 # The search found the header before these, not them.
-                self.found_here = False
+                state.found_here = False
                 for damaged in chain:
                     _seek_to(source, damaged.data_offset)
                     self._on_file_or_service(damaged, damaged=True)
                 continue
             try:
                 self.headers_read += 1
-                self.found_here = self.found_at == block.header_offset
-                self.found_at = None
+                state.reached(block.header_offset)
                 # Past damage, a MAIN or ENCRYPTION header after the first header the
                 # walk read may be a nested archive's: its flags are not read.
-                nested = self.past_damage and (
-                    self._own_main_passed or self.headers_read > 1
+                nested = state.past_damage and (
+                    state.own_main_passed or self.headers_read > 1
                 )
                 if block.block_type == _RAR5_MAIN:
                     if nested:
@@ -1113,7 +982,7 @@ class _Rar5Walk:
                     # After a damaged MAIN with the signature intact, the archive's own
                     # headers are plain: its ENCRYPTION header would precede MAIN. So
                     # only a lost start can find the archive's own.
-                    if nested or (self.past_damage and not self.start_lost):
+                    if nested or (state.past_damage and not state.start_lost):
                         # The headers after it are ciphertext: search on past them.
                         if self._salvage_resume(
                             _packed_span_end(block.data_offset, block.add_size)
@@ -1124,15 +993,15 @@ class _Rar5Walk:
                     continue
                 if block.block_type == _RAR5_ENDARC:
                     end = _packed_span_end(block.data_offset, block.add_size)
-                    if self.past_damage and not _only_zeros_after(source, end):
+                    if state.past_damage and not _only_zeros_after(source, end):
                         # After a search, an end block with more bytes after it may be
                         # a nested archive's: search on after it. When the search
                         # finds nothing to its end, the block ends this volume.
                         if self._salvage_resume(end):
                             continue
-                        if self._search_spent():
+                        if state.search_spent:
                             break
-                        self.ended_in_damage = False
+                        state.ended_in_damage = False
                     self._on_end_block(block)
                     break
                 if block.block_type in (_RAR5_FILE, _RAR5_SERVICE):
@@ -1142,21 +1011,19 @@ class _Rar5Walk:
                 _seek_after_packed(source, block.data_offset, block.add_size)
             except CorruptionError as exc:
                 # Past damage, a found header that fails after its CRC passed
-                # is damage: the search goes on (``_found_block_failed``).
-                if self._found_block_failed(exc, block.header_offset):
+                # is damage: the search goes on.
+                if self._salvage_resume(
+                    state.found_block_failed(exc, block.header_offset)
+                ):
                     continue
                 break
 
         self._report_unmatched_qo_copies()
 
-    def result(self) -> RarArchive:
-        """What the walk found; call once :meth:`walk` is exhausted."""
-        return self._result()
-
     def _open_header(self, header_start: int) -> _Readable | None:
         """The stream the next header is read from: the source, or a decrypt stream.
 
-        Returns ``None`` when an encrypted walk ends here, with ``truncated`` set
+        Returns ``None`` when an encrypted walk ends here, with ``state.truncated`` set
         for a cut.
         """
         source = self.source
@@ -1170,7 +1037,9 @@ class _Rar5Walk:
         # walk's end, as for a plain header; part of one is a cut.
         iv = read_exact(source, 16)
         if len(iv) < 16:
-            self.truncated = _no_header(source, header_start, encrypted_cut=bool(iv))
+            self.state.set_truncated(
+                _no_header(source, header_start, encrypted_cut=bool(iv))
+            )
             return None
         return _rar5_decrypt_header(
             source, iv, hdr_enc, password, self.kdf_cache, excluded=self.excluded
@@ -1179,10 +1048,11 @@ class _Rar5Walk:
     def _read_block(self, header_fd: _Readable, header_start: int) -> _Rar5Block | None:
         """Read the next header; ``None`` ends the walk, with the reason recorded.
 
-        A cut sets ``truncated``, a damaged header after ``MAIN`` sets ``damaged``,
+        A cut sets ``state.truncated``, a damaged header after ``MAIN`` sets ``state.damaged``,
         and a damaged end block with only zeros after it sets
-        ``end_block_damaged_at``. Any other failure raises.
+        ``state.end_block_damaged_at``. Any other failure raises.
         """
+        state = self.state
         source = self.source
         try:
             block = _read_rar5_block(header_fd)
@@ -1196,8 +1066,8 @@ class _Rar5Walk:
                 version="RAR5",
             )
             if cut is not None:
-                self._set_truncated(cut)
-                if self._can_salvage():
+                state.set_truncated(cut)
+                if state.can_salvage:
                     self.damage_at = header_start
                 return None
             if isinstance(exc, _RarEndBlockCrcError):
@@ -1206,57 +1076,50 @@ class _Rar5Walk:
                 # the block's next-volume flag is not read.
                 if _only_zeros_after(source, exc.data_offset):
                     self.end_block_seen = True
-                    self.end_block_damaged_at = header_start
+                    state.end_block_damaged_at = header_start
                     return None
-                if not self._main_passed:
-                    if self._can_salvage():
+                if not state.main_passed:
+                    if state.can_salvage:
                         self._lose_damaged_main(exc.generic, header_start)
                         return None
                     raise exc.generic from None
                 # Not an end block, so a member header whose type byte is damaged.
                 # Its type is not FILE or SERVICE, so it is not followed.
-                self._stop_at_damage(
-                    self._damage_text(exc.generic, header_start), header_start
-                )
+                self._stop_at_damage(exc.generic, header_start)
                 return None
-            if isinstance(exc, _RarHeaderCrcError) and self._main_passed:
+            if isinstance(exc, _RarHeaderCrcError) and state.main_passed:
                 chain = self._follow_damage(exc.damaged_block)
                 if chain:
                     self.resume = chain
-                    self.damaged = _add_damage(
-                        self.damaged, _followed_damaged_header(exc, header_start)
-                    )
+                    state.add_damage(_followed_damaged_header(exc, header_start))
                 else:
-                    self._stop_at_damage(
-                        self._damage_text(exc, header_start),
-                        header_start,
-                    )
+                    self._stop_at_damage(exc, header_start)
                 return None
-            if self._main_passed and (
-                isinstance(exc, _RarHeaderSizeError) or self._can_salvage()
+            if state.main_passed and (
+                isinstance(exc, _RarHeaderSizeError) or state.can_salvage
             ):
                 # No size to follow, so the walk stops; salvage searches on.
-                self._stop_at_damage(self._damage_text(exc, header_start), header_start)
+                self._stop_at_damage(exc, header_start)
                 return None
-            if self._can_salvage():
+            if state.can_salvage:
                 # A MAIN that fails: by default it refuses the archive at open.
                 self._lose_damaged_main(exc, header_start)
                 return None
             raise
         if block is None:
-            self._set_truncated(
-                _no_header(source, header_start, encrypted_cut=self.hdr_enc is not None)
+            state.set_truncated(
+                _no_header(source, header_start, encrypted_cut=state.headers_encrypted)
             )
-            if self.truncated is not None and self._can_salvage():
+            if state.truncated is not None and state.can_salvage:
                 self.damage_at = header_start
         return block
 
-    def _stop_at_damage(self, text: str, start: int) -> None:
+    def _stop_at_damage(self, exc: CorruptionError, start: int) -> None:
         """End the walk at the damaged header at ``start``; in salvage mode the
         walk searches on from there."""
-        self.damaged = _add_damage(self.damaged, text)
+        self.state.add_stop(exc, start)
         self.stopped_at_damage = True
-        if self._can_salvage():
+        if self.state.can_salvage:
             self.damage_at = start
 
     def _follow_damage(self, first: _Rar5Block | None) -> list[_Rar5Block] | None:
@@ -1278,7 +1141,7 @@ class _Rar5Walk:
 
         On success the source is at the first header's data.
         """
-        if self.hdr_enc is not None:
+        if self.state.headers_encrypted:
             return None
         source = self.source
         chain: list[_Rar5Block] = []
@@ -1334,6 +1197,7 @@ class _Rar5Walk:
 
     def _on_main(self, block: _Rar5Block) -> None:
         """Read the archive flags from ``MAIN``, then try the quick-open copies."""
+        state = self.state
         source = self.source
         volume_index = self.volume_index
         hdata = block.hdata
@@ -1354,21 +1218,16 @@ class _Rar5Walk:
                 f"Out-of-order RAR volume: expected volume index {volume_index}, "
                 f"got first-volume header"
             )
-        self.is_solid = bool(main_flags & _RAR5_MAIN_SOLID)
-        self.is_volume = bool(main_flags & _RAR5_MAIN_ISVOL)
-        self.main_seen = True
-        # A search found this MAIN first: its flags stand, and the members' flags do
-        # not replace them. After a lost start it is the archive's own, comment too.
-        self.main_found_first = self.main_lost and self.start_lost
-        self.main_lost = False
-        if self.main_found_first and not self.members:
-            # Only the signature before this MAIN was lost, no member's bytes.
-            self.pending_lost = None
+        state.is_solid = bool(main_flags & _RAR5_MAIN_SOLID)
+        state.is_volume = bool(main_flags & _RAR5_MAIN_ISVOL)
+        # When a search found this MAIN first, its flags stand, and the members' flags
+        # do not replace them. After a lost start it is the archive's own, comment too.
+        state.main_read()
         _seek_after_packed(source, block.data_offset, block.add_size)
         # Header-encrypted QO stores IV+ciphertext header copies and
         # file-encrypts the QO payload; reconstructed data_offset then
         # misses AES padding. Treat that QO as unreadable (FILE walk).
-        if self.hdr_enc is None and not self.qo_tried:
+        if not state.headers_encrypted and not self.qo_tried:
             self.qo_tried = True
             self._load_qo_copies(block)
 
@@ -1427,15 +1286,17 @@ class _Rar5Walk:
             salt=salt,
             check_value=check_value,
         )
+        self.state.headers_encrypted = True
         _seek_after_packed(self.source, block.data_offset, block.add_size)
 
     def _on_end_block(self, block: _Rar5Block) -> None:
         """Finish the walk at ``ENDARC``: record whether a volume follows."""
+        state = self.state
         endarc_flags = _load_vint_or_zero(block.hdata, block.pos)[0]
-        self.needs_next_volume = bool(endarc_flags & _RAR5_ENDARC_NEXT_VOLUME)
-        _settle_damaged_split_after(self.members, self.needs_next_volume)
+        state.needs_next_volume = bool(endarc_flags & _RAR5_ENDARC_NEXT_VOLUME)
+        _settle_damaged_split_after(state.members, state.needs_next_volume)
         self.end_block_seen = True
-        self.trailing_at = _scan_after_end_block(
+        state.trailing_at = _scan_after_end_block(
             self.source, _packed_span_end(block.data_offset, block.add_size)
         )
 
@@ -1446,82 +1307,56 @@ class _Rar5Walk:
         its sizes. A ``FILE`` is listed flagged; a ``SERVICE`` is reported as a
         damaged service header and nothing in it is read, as ``unrar`` skips it.
         """
+        state = self.state
         source = self.source
         member = self._parse_file_block(block)
-        starts = restarts = False
-        if block.block_type == _RAR5_FILE:
-            starts, restarts = walk_solid_start(member, damaged=damaged)
-        if restarts:
-            self.solid_damage = None
-        member.after_damaged_header = None if starts else self.solid_damage
-        if damaged:
-            member.damaged_header = (self.volume_index, block.header_offset)
-            if self._may_be_solid:
-                self.solid_damage = _solid_damage_after(
-                    self.solid_damage, block.block_type == _RAR5_SERVICE, block.add_size
-                )
-        if damaged and block.block_type == _RAR5_SERVICE:
-            if not _append_damaged_service_header(
-                self.damaged_service_headers,
-                _crc_damaged_service_header(member.filename, block.header_offset),
-            ):
-                self.damaged_service_headers_omitted += 1
+        is_file = block.block_type == _RAR5_FILE
+        restarts = state.enter_header(
+            member,
+            is_file=is_file,
+            data_size=block.add_size,
+            damaged_at=(self.volume_index, block.header_offset) if damaged else None,
+        )
+        if damaged and not is_file:
             _seek_after_packed(source, block.data_offset, block.add_size)
             return
-        if block.block_type == _RAR5_FILE:
+        if is_file:
             # File-version history rows (extra 0x04) are kept as members.
             # QO copies are emitted in `_emit_and_skip_qo_run` before this
             # read; this branch is holes, FILE after QO, and the no-QO walk.
             if member.encryption_damaged:
                 # Its CRC passed, so its sizes lead to the next header.
-                self.damaged = _add_damage(self.damaged, _unreadable_encryption(member))
-                if self._may_be_solid:
+                state.add_damage(_unreadable_encryption(member))
+                if state.may_be_solid:
                     # ``unrar`` cannot decrypt it either, so the solid state after
                     # it is wrong, as after a service header it skips.
-                    self.solid_damage = _solid_damage_after(
-                        self.solid_damage, True, block.add_size
+                    state.solid_damage = _solid_damage_after(
+                        state.solid_damage, True, block.add_size
                     )
             if member.header_offset not in self.seen_file_offsets:
-                if self.past_damage:
+                if state.past_damage:
                     # Its CRC-32 passed, a 32-bit check: confirmed. A damaged one is
                     # confirmed only by step 1 following its sizes.
-                    member.found = RarFound(
-                        "header_search",
+                    state.mark_found(
+                        member,
                         block.header_offset,
-                        confirmed=True,
-                        searched=self.found_here,
                         check="followed" if damaged else "crc32",
+                        restarts=restarts,
                     )
-                    member.after_lost, self.pending_lost = self.pending_lost, None
-                    # The first member after a search's lost bytes, wherever the
-                    # search landed (on it, or on a service header before it),
-                    # unless it restarts the decoder.
-                    if (
-                        self._may_be_solid
-                        and member.after_lost is not None
-                        and not restarts
-                    ):
-                        self.solid_damage = _solid_damage_after(
-                            self.solid_damage, False, 0
-                        )
                 # The volume's last member decides; an intact end block overrides it.
-                self.needs_next_volume = _emit_walked_member(
-                    self.members,
+                state.needs_next_volume = _emit_walked_member(
+                    state.members,
                     member,
                     max_members=self.max_members,
                     max_metadata_bytes=self.max_metadata_bytes,
                 )
                 self.seen_file_offsets.add(member.header_offset)
         else:
-            if (
-                member.skipped_header_records or member.header_walk_stop_reason
-            ) and not _append_damaged_service_header(
-                self.damaged_service_headers, member
-            ):
-                self.damaged_service_headers_omitted += 1
+            if member.skipped_header_records or member.header_walk_stop_reason:
+                state.add_service_damage(member)
             if (
                 _is_stored_rar5_cmt(member)
-                and self._own_comment
+                and state.own_comment
                 and (not member.is_encrypted or self._comment_decryptable(member))
                 and _span_in_file(source, block.data_offset, member.compress_size)
             ):
@@ -1547,7 +1382,7 @@ class _Rar5Walk:
         is not worth asking for one."""
         enc = member.file_encryption
         return (
-            self.hdr_enc is not None
+            self.state.headers_encrypted
             and enc is not None
             and enc.algo == _RAR5_XENC_AES256
             and enc.kdf_count <= _RAR_MAX_KDF_SHIFT
@@ -1577,6 +1412,7 @@ class _Rar5Walk:
 
     def _report_unmatched_qo_copies(self) -> None:
         """Report QO copies a clean walk never reached (:func:`_qo_unmatched_copies`)."""
+        state = self.state
         # A cut or a damaged header stops the walk early, so copies past it are
         # unreached for that reason alone; both end the walk before ``end_block_seen``
         # is set, so that flag alone withholds the report for them. A damaged end block
@@ -1587,58 +1423,35 @@ class _Rar5Walk:
         # that failed its CRC.
         if (
             self.end_block_seen
-            and self.end_block_damaged_at is None
-            and self.damaged is None
+            and state.end_block_damaged_at is None
+            and state.damaged is None
         ):
             unmatched = _qo_unmatched_copies(self.qo_by_off, self.seen_file_offsets)
             if unmatched is not None:
-                self.damaged_service_headers.append(unmatched)
+                state.damaged_service_headers.append(unmatched)
 
     def _result(self) -> RarArchive:
+        """What :meth:`walk` found."""
+        state = self.state
         volume_index = self.volume_index
-        hdr_enc = self.hdr_enc
-        return RarArchive(
+        archive = state.archive(
             version=5,
-            is_solid=self.is_solid,
-            has_header_encryption=hdr_enc is not None,
-            rar5_header_crypt=(
-                {volume_index: (hdr_enc.salt, hdr_enc.kdf_count)}
-                if hdr_enc is not None
-                else {}
-            ),
             comment=self.comment,
-            members=self.members,
             sfx_offset=self.sfx_offset,
-            is_volume=self.is_volume,
-            needs_next_volume=self.needs_next_volume,
-            damaged_service_headers=self.damaged_service_headers,
-            damaged_service_headers_omitted=self.damaged_service_headers_omitted,
-            truncated=self.truncated,
-            damaged=self.damaged,
-            end_block_missing_volumes=(
-                [volume_index]
-                if not self.end_block_seen
-                and self.truncated is None
-                and not self.stopped_at_damage
-                and not self.ended_in_damage
-                and self.open_error is None
-                else []
-            ),
-            end_block_damaged_volumes=(
-                {volume_index: self.end_block_damaged_at}
-                if self.end_block_damaged_at is not None
-                else {}
-            ),
-            trailing_data_volumes=(
-                {volume_index: self.trailing_at} if self.trailing_at is not None else {}
-            ),
-            open_error=self.open_error,
-            main_lost=self.main_lost,
-            salvage_ended_in_damage=self.ended_in_damage,
-            salvage_lost_at_end=self.pending_lost is not None,
-            default_stop=self.default_stop,
-            default_needs_next=self.default_needs_next,
+            volume_index=volume_index,
         )
+        hdr_enc = self.hdr_enc
+        if hdr_enc is not None:
+            archive.rar5_header_crypt[volume_index] = (hdr_enc.salt, hdr_enc.kdf_count)
+        if (
+            not self.end_block_seen
+            and state.truncated is None
+            and not self.stopped_at_damage
+            and not state.ended_in_damage
+            and state.open_error is None
+        ):
+            archive.end_block_missing_volumes.append(volume_index)
+        return archive
 
 
 def _read_rar5_block(fd: _Readable) -> _Rar5Block | None:
