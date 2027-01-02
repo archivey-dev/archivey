@@ -81,6 +81,7 @@ if TYPE_CHECKING:
     from archivey.config import ArchiveyConfig
     from archivey.formats import Decompressor
     from archivey.internal.sfx import HitValidator
+    from archivey.internal.streams.block_ahead import BlockFinder
     from archivey.internal.streams.codecs.lzma2_restarts import Lzma2Restarts
     from archivey.internal.streams.decompressor_stream import DecompressorStream
 
@@ -682,7 +683,14 @@ class StreamCodec:
             file_index=config.seekable,
             source_origin=config.source_origin,
             owns_inner=owns_inner,
+            block_finder=self.block_finder(config),
         )
+
+    def block_finder(self, config: StreamConfig) -> BlockFinder | None:
+        """What finds the blocks this stream decodes on threads (``block_ahead``), or
+        ``None`` for a codec that has none or a config that asks for no threads."""
+        del config
+        return None
 
     def frame_check(self) -> FrameCheck | None:
         """How to tell, from a frame's first bytes, whether it carries a check, for a

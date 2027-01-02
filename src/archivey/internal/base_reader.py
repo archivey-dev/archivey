@@ -167,7 +167,7 @@ from archivey.internal.arg_checks import (
     check_path_not_empty,
     describe_value,
 )
-from archivey.internal.cpus import usable_cpus
+from archivey.internal.cpus import decode_thread_count
 from archivey.internal.diagnostic_contexts import (
     DigestContext,
     EmptyArchiveContext,
@@ -1885,9 +1885,7 @@ class BaseArchiveReader(ArchiveReader):
         """
         config = self._config
         source = self._source
-        threads = config.decode_threads
-        if threads == "auto":
-            threads = usable_cpus()
+        threads = decode_thread_count(config.decode_threads)
         if (
             threads < 2
             or config.process_isolation is ProcessIsolation.NATIVE_DECODERS

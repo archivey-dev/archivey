@@ -1245,3 +1245,13 @@ class StoppingSource(io.RawIOBase):
         if self._data.tell() + len(buffer) > self._stop_at:
             raise SourceStop
         return self._data.readinto(buffer)
+
+
+def insert_bits(blob: bytes, bit: int, count: int) -> bytes:
+    """``blob`` with ``count`` more bits before ``bit``, and the rest moved up."""
+    after = 8 * len(blob) - bit
+    value = int.from_bytes(blob, "big")
+    more = 0b1010101 & ((1 << count) - 1)
+    value = ((value >> after << count | more) << after) | value & ((1 << after) - 1)
+    pad = -count % 8
+    return (value << pad).to_bytes(len(blob) + (count + pad) // 8, "big")
