@@ -153,17 +153,20 @@ every seek point, checksum, warning and error is the ordinary decoder's.
      pieces. The ordinary decoder can hold the input of the block it waits for once
      more, so half as much again is kept free for that.
    - **Output, the rest.** `BlockJobs` alone counts it. A job asks for room before each
-     step of its decoder. Only the first job, whose block the reader needs next, may
-     pass this, up to `max_decoder_memory`. A block that the decoder took counts until
-     the decoder comes to the next one.
+     step of its decoder, and one that finds none gives up: no job may pass this, not
+     even the one that the reader needs next. A block that the decoder took counts until
+     the decoder comes to the next one, and a dropped one until its thread lets go of it.
 
-   With a `max_decoder_memory` under 64 MiB there are no threads. This bound is apart
+   The other half of `max_decoder_memory` is left for the ordinary decoder. It holds a
+   block that it decodes itself whole until the CRC fits: 46.6 MB at most.
+   With a `max_decoder_memory` under 96 MiB there are no threads. This bound is apart
    from the one for members decoded ahead (§2). Not counted is what a thread's decoder
    works with, which does not grow with the input: for bzip2 one block of input twice,
    once shifted to whole bytes (4 MiB at most), one step of output (1 MiB) and `bz2`'s
    own 4 MiB.
 5. Closing the stream never waits for a thread. A thread ends when no block waits, so a
-   stream dropped without a close leaves none behind. An interrupt in a read must not
+   stream dropped without a close leaves none behind. A read that failed drops all that
+   was read and decoded ahead, as the caller may keep the stream. An interrupt in a read must not
    leave the threads' lock held either, or they would wait for good: each call of
    `BlockJobs` on the reader's thread lets go of it (`_on_the_reader`). It can also stop
    the start of a thread that runs all the same. So the thread says under the lock that
@@ -187,7 +190,7 @@ that does not end exactly there. The ordinary decoder does the same (`_at_candid
 because the block after it can come from a thread.
 
 **When it is off.** Not for a source that cannot seek or has no known size, not under
-`NATIVE_DECODERS` or a `max_decoder_memory` under 64 MiB, not while a format is being
+`NATIVE_DECODERS` or a `max_decoder_memory` under 96 MiB, not while a format is being
 detected, and not where rapidgzip decodes the stream, which is several times faster on
 bzip2 for each core.
 
@@ -200,8 +203,9 @@ In a pass with both kinds, such as a ZIP with deflated and bzip2 members, the th
 | --- | --- |
 | §3, all | `tests/test_block_ahead.py` |
 | §3, 4, the input | `test_the_input_held_stays_within_its_limit`, `test_a_job_holds_no_copy_of_its_input`, `test_input_that_no_job_will_take_is_let_go` |
-| §3, 4, the output | `test_the_output_of_the_jobs_stays_within_its_own_limit`, `test_a_block_taken_counts_until_the_decoder_comes_to_the_next` |
-| §3, 4, both together | `test_all_that_is_held_stays_within_the_bound` |
+| §3, 4, the output | `test_the_output_of_the_jobs_stays_within_its_own_limit`, `test_a_block_taken_counts_until_the_decoder_comes_to_the_next`, `test_a_dropped_block_counts_until_its_thread_lets_go` |
+| §3, 4, both together | `test_all_that_is_held_stays_within_the_bound`, `test_a_decoder_with_a_large_block_of_its_own_leaves_the_limit_whole` |
+| §3, 5, after an error | `test_a_stream_that_failed_holds_nothing` |
 | §3, 5, after an interrupt | `test_an_interrupt_beside_the_lock_leaves_no_thread_waiting`, `test_an_interrupt_on_any_line_costs_no_bytes_and_no_thread`, `test_an_interrupted_start_allows_no_thread_too_many` |
 | §3, 6 | `test_a_forked_child_reads_on` |
 | 1 | `test_a_pass_gives_the_same_bytes`, `test_damage_gives_the_same_errors` and `test_a_pass_that_skips_members_gives_the_same_bytes` in `tests/test_decode_ahead.py` |

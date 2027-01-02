@@ -41,9 +41,9 @@ START_AFTER = 1 << 20
 # A running job calls this before each step of its decoder, with all the output it may
 # hold after that. ``False``: stop.
 Reserve = Callable[[int], bool]
-# The least ``max_decoder_memory`` that leaves room for blocks beside the ordinary
-# decoder. Under it a stream is decoded without threads.
-MIN_MEMORY = 64 << 20
+# The least ``max_decoder_memory`` with threads. Half of it is for the jobs, and half is
+# left for the ordinary decoder, which holds one bzip2 block whole: up to 46.6 MB.
+MIN_MEMORY = 96 << 20
 # Decodes one block; ``None`` when it does not decode to exactly one good block.
 BlockDecode = Callable[[Reserve], "bytes | bytearray | None"]
 
@@ -102,32 +102,27 @@ class BlockJobs:
     ``max_bytes`` bounds what is held for them, in two parts that never borrow from each
     other. ``max_input`` is for the input, which :class:`InputAhead` holds and alone
     counts: a job only points into it. The rest is for the output, which is counted here
-    alone. A job asks for room before each step of its decoder.
+    alone. A job asks for room before each step of its decoder, and no job may pass the
+    bound: one that would gives up. The ordinary decoder then decodes that block, and
+    what it holds for that is its own, beside the bound.
 
     The size of a block's output is not known before it is decoded, so each is taken to
-    be as large as the largest of the last ones, and a job that would pass the bound all
-    the same gives up, unless it is the first. The reader needs that one next, so it may
-    go on up to ``max_block``: what the ordinary decoder holds of one block before it
-    refuses it.
+    be as large as the largest of the last ones.
     """
 
-    def __init__(
-        self,
-        threads: int,
-        max_bytes: int = MAX_AHEAD_BYTES,
-        max_block: int | None = None,
-    ) -> None:
+    def __init__(self, threads: int, max_bytes: int = MAX_AHEAD_BYTES) -> None:
         self._threads = threads
         self.max_input = max_bytes // 4
         # The ordinary decoder can hold the first block's input once more until it has
         # all of it. Half of the largest input is kept free for that.
         self._max_output = max_bytes - self.max_input * 3 // 2
-        self._max_block = max_block
         self._changed = threading.Condition()
         self._jobs: OrderedDict[Hashable, _Job] = OrderedDict()
         self._waiting: deque[_Job] = deque()
+        # Dropped while a thread was in it. It counts until the thread lets go of it.
+        self._leaving: set[_Job] = set()
         # The turn of each thread at work.
-        self._running: set[object] = set()
+        self._running: set[_Turn] = set()
         # The output of the block taken last, which the decoder gives out bit by bit.
         self._taken = 0
         self._recent: deque[int] = deque(maxlen=4)
@@ -141,12 +136,14 @@ class BlockJobs:
         self._changed = threading.Condition()
         self._running.clear()
         self.drop_all()
+        self._leaving.clear()
 
     @property
     def _held(self) -> int:
         """The output held. Added up each time: an interrupt could stop a count that is
         kept between two of its steps."""
-        return self._taken + sum(job.held for job in self._jobs.values())
+        jobs = (*self._jobs.values(), *self._leaving)
+        return self._taken + sum(job.held for job in jobs)
 
     @property
     @_on_the_reader
@@ -157,6 +154,7 @@ class BlockJobs:
             held = (
                 self._taken
                 + expected
+                + sum(job.held for job in self._leaving)
                 + sum(
                     job.held if job.done else max(job.held, expected)
                     for job in self._jobs.values()
@@ -248,20 +246,25 @@ class BlockJobs:
         # with a job in only one of the two lists.
         with self._changed:
             for job in (*self._jobs.values(), *self._waiting):
-                job.dropped = True
-                job.out = job.decode = None
-                job.held = 0
+                self._let_go(job)
             self._jobs.clear()
             self._waiting.clear()
 
     def _drop(self, key: Hashable) -> None:
         with self._changed:
-            job = self._jobs.pop(key)
-            job.dropped = True
-            job.out = job.decode = None
-            job.held = 0
+            job = self._jobs[key]
+            self._let_go(job)
+            del self._jobs[key]
             if not job.started:
                 self._waiting.remove(job)
+
+    def _let_go(self, job: _Job) -> None:
+        job.dropped = True
+        job.out = job.decode = None
+        if job.started and not job.done:
+            self._leaving.add(job)
+        else:
+            job.held = 0
 
     # The threads --------------------------------------------------------------------
 
@@ -296,10 +299,12 @@ class BlockJobs:
                 decode = None  # and the input with it
                 # Also for an error that ends this thread: the reader must not wait.
                 with self._changed:
-                    if not job.dropped:
-                        job.out = out
-                        job.held = 0 if out is None else len(out)
+                    if job.dropped:
+                        out = None
+                    job.out = out
+                    job.held = 0 if out is None else len(out)
                     job.done = True
+                    self._leaving.discard(job)
                     self._changed.notify_all()
             # Not held while this thread waits for the lock.
             del job, out
@@ -308,10 +313,7 @@ class BlockJobs:
         with self._changed:
             if job.dropped:
                 return False
-            if job is not next(iter(self._jobs.values()), None):
-                if self._held - job.held + size > self._max_output:
-                    return False
-            elif self._max_block is not None and size > self._max_block:
+            if self._held - job.held + size > self._max_output:
                 return False
             job.held = size
             return True
@@ -337,8 +339,7 @@ def block_jobs(config: StreamConfig) -> BlockJobs | None:
     with a ``max_decoder_memory`` under ``MIN_MEMORY``.
 
     The jobs together, their input and output, stay within half of
-    ``max_decoder_memory``, and the output of the block that the reader needs next
-    within all of it.
+    ``max_decoder_memory``. The other half is for what the ordinary decoder holds.
     """
     cap = config.decoder_limits.max_decoder_memory
     if (
@@ -353,7 +354,6 @@ def block_jobs(config: StreamConfig) -> BlockJobs | None:
     return BlockJobs(
         config.decode_threads,
         MAX_AHEAD_BYTES if cap is None else min(cap // 2, MAX_AHEAD_BYTES),
-        cap,
     )
 
 
