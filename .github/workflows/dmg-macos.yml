@@ -7,12 +7,10 @@ name: DMG against hdiutil
 # there, and compares archivey's listing and hashes with the mounted volume of fresh
 # `hdiutil create` images in every format. The table goes in the run summary.
 #
-# Runs weekly, on demand, and after a merge to main that changes the DMG code, its
+# Runs on demand and after a merge to main that changes the DMG code, its
 # writer, or this check. It never runs on a pull request, like the other side
 # workflows; dispatch it on your branch to check a DMG change before merging.
 on:
-  schedule:
-    - cron: "41 6 * * 2"
   push:
     branches: [main]
     paths:

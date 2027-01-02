@@ -131,7 +131,7 @@ data:
 
 | Format | Files | Tier |
 | --- | --- | --- |
-| ZIP | `zip/parser.py` (structure), `zip/reader.py`, `zip/members.py` (an entry as a member), `zip/pipe_reader.py` (from a pipe), `zip/local_walk.py` (the walk over the local headers, for a damaged or missing directory), `zip/zipcrypto.py`, `zip/aes.py`, `zip/detect.py` | internal |
+| ZIP | `zip/parser.py` (structure), `zip/reader.py`, `zip/members.py` (an entry as a member), `zip/pipe_reader.py` (from a pipe), `zip/shared_reader.py` (what both readers share: a member's data and passwords), `zip/local_walk.py` (the walk over the local headers, for a damaged or missing directory), `zip/zipcrypto.py`, `zip/aes.py`, `zip/detect.py` | internal |
 | TAR | `tar/parser.py` (headers, PAX, GNU long names, sparse maps, `TarWalker`), `tar/reader.py` | internal |
 | 7z | `sevenzip/parser.py`, `sevenzip/pipeline.py` (the coder graph), `sevenzip/reader.py`, `sevenzip/methods.py`, `sevenzip/aes.py`, `sevenzip/detect.py` | internal |
 | RAR | `rar/parser.py` (drives the header walks), `rar/rar3.py` and `rar/rar5.py` (the walks for RAR 1.5-4 and RAR5), `rar/headers.py` (what both walks share), `rar/crypto.py` (key derivation), `rar/diagnostics.py` (the reader's diagnostic emitters), `rar/reader.py`, `rar/unrar.py` and `rar/unar.py` (the external programs), `rar/synthetic.py`, `rar/copy_sources.py`, `rar/detect.py` | internal |
@@ -151,9 +151,9 @@ adapter does the rest.
 
 The largest files are the formats with the most history and the most variants:
 `rar/reader.py` (~6,600 lines), `tar/parser.py` (~4,400), `tar/reader.py` (~3,900),
-`zip/reader.py` (~3,700), `sevenzip/reader.py` (~3,700), and the disk-images package's
-`iso.py` (~2,600). Size here usually means corner cases with a test each, not tangled
-design.
+`sevenzip/reader.py` (~3,700), the disk-images package's `iso.py` (~2,600) and
+`zip/reader.py` (~2,200). Size here usually means corner cases with a test each, not
+tangled design.
 
 ## `internal/streams/`: bytes
 

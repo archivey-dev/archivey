@@ -247,7 +247,8 @@ with archivey.open_pipe(sys.stdin.buffer) as archive:
 This works on every format `open_pipe` reads. The check of `is_file` after the loop matters,
 because **one mistake doesn't raise**. A symlink in a ZIP is stored as a small file that holds the
 path it points to, and that's how the loop gives it to you. Code that uses only names and data would
-save it as a file.
+save it as a file. After the loop, `member.is_link` is right and `member.link_target` usually holds
+the path ([when it doesn't](formats.md#reading-from-a-pipe)).
 
 If you need to know more in the loop, or want `extract_all`, pass `allow_temp_copy=True`. A ZIP is
 then read from [a temporary copy](#a-temporary-copy), and its members are complete.

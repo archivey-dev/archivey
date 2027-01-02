@@ -44,7 +44,7 @@ from archivey.internal.backends.sevenzip.parser import (
     packed_streams_end,
     parse_header_prefix,
 )
-from archivey.internal.salvage import ARCHIVE_LAYER, SalvageState
+from archivey.internal.salvage import SalvageState
 
 ReadAt = Callable[[int, int], bytes]
 
@@ -309,7 +309,6 @@ class TailBudget:
         self._state.limit_reached = True
         examined = self._stopped_at if self._stopped_at else end
         self._state.record_search_limit(
-            layer=ARCHIVE_LAYER,
             started_at=self._wanted_from,
             examined_from=examined,
             stopped_at=examined,

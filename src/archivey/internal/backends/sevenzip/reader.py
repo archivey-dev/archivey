@@ -183,7 +183,7 @@ from archivey.internal.password_confirm import (
 )
 from archivey.internal.pe_resources import ProgramResources
 from archivey.internal.reader_state import refuse_reentered_read
-from archivey.internal.salvage import ARCHIVE_LAYER, HeaderSearch, search_forward
+from archivey.internal.salvage import HeaderSearch, search_forward
 from archivey.internal.solid_opens import SolidRun
 from archivey.internal.source import ArchiveSource
 from archivey.internal.streams.archive_stream import (
@@ -1199,6 +1199,10 @@ class SevenZipReader(BaseArchiveReader):
         self._pass_link: (
             tuple[ArchiveMember, Callable[[], ArchiveStreamImpl]] | None
         ) = None
+        # Set for the pass of an ``extract_all`` that left the link targets to it
+        # (``_list_before_extraction``): the pass fills and weighs each target as it
+        # reaches the link, so that one over a limit is refused there.
+        self._pass_fills_links = False
         # The decoder of the folder the last ``open()`` read, for an open of a member
         # further on (``_take_folder``). At most one, and any other folder decode
         # closes it first. Under ``concurrent_operations`` it can exist beside one
@@ -1515,7 +1519,7 @@ class SevenZipReader(BaseArchiveReader):
         archive.files = kept
         if first > source_start:
             self._salvage_mode.record_region(
-                layer=ARCHIVE_LAYER, offset=source_start, length=first - source_start
+                offset=source_start, length=first - source_start
             )
 
     def _walk_packed_area(
@@ -2083,6 +2087,7 @@ class SevenZipReader(BaseArchiveReader):
 
         def _cleanup() -> None:
             self._pass_link = None
+            self._pass_fills_links = False
             # Captured link bytes are kept even when the pass is abandoned: the archive's
             # bytes are fixed, and a later listing or pass resolves from them instead of
             # decoding the folder again. What stays is one entry per link the pass
@@ -2104,6 +2109,21 @@ class SevenZipReader(BaseArchiveReader):
             open_member=_open,
             cleanup=_cleanup,
         )
+
+    @override
+    def _list_before_extraction(self, *, chooses: bool) -> None:
+        # Without the link targets when the pass takes every member: it reads them
+        # through its own decode, where a listing would decode their folders once more.
+        # A selection can end the pass early, with links it never reached. A filter may
+        # go by `link_target_member`, which is resolved once every target is read. A
+        # policy that raises must do so before anything is written, and reading a target
+        # can emit several codes (unreadable, or a control character in it), so any
+        # raising policy lists first.
+        if self._streaming or chooses or self._config.diagnostic_policy.raise_on:
+            super()._list_before_extraction(chooses=chooses)
+        else:
+            self._ensure_walked()
+            self._pass_fills_links = True
 
     @override
     def _pass_listing(self) -> Sequence[ArchiveMember]:
@@ -2205,7 +2225,8 @@ class SevenZipReader(BaseArchiveReader):
         # track_output=False so sequential reads are not double-counted.
         return _LazyFolder(
             lambda index, member: self._track_decompressed(
-                self._open_folder_stream(index, member, ahead=ahead)
+                self._open_folder_stream(index, member, ahead=ahead),
+                shared=self._pass_fills_links,
             )
         )
 
@@ -2252,12 +2273,22 @@ class SevenZipReader(BaseArchiveReader):
                     # finalizes, and a strict policy must refuse before the link is
                     # handed out. Finalization skips the flagged member.
                     self._report_unreadable_link_target(member, kept)
+                elif kept is not None and self._pass_fills_links:
+                    self._fill_link_target_locked(member)
+                    # The target weighs up to four times the bytes charged when they
+                    # were kept: over a limit, refuse before the next member is written.
+                    self._listing_tracker.assert_within_limits()
                 return content
 
-            with (
-                self._diagnostics_collector.inside(self._listing_scope),
-                self._walk_lock,
-            ):
+            # In an extraction the files before the link may have been left unread (they
+            # exist already, or were refused): the decode over them is then for the
+            # link alone, and counts toward the listing's cap (``_listing_work``).
+            work = (
+                self._listing_work()
+                if self._pass_fills_links
+                else self._diagnostics_collector.inside(self._listing_scope)
+            )
+            with work, self._walk_lock:
                 return self._record_once(member._member_id, capture)
         self._pass_link = (member, opener)
         return None

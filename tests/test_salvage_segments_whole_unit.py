@@ -585,7 +585,7 @@ class TestZstd:
         # The table and the lost frames' own headers agree on their sizes.
         assert segment.decoded_start == after * PART
         if gone == (3,):
-            assert state.position("archive") == 0
+            assert state.position() == 0
 
     @pytest.mark.parametrize("why", ["no-size", "disagree"])
     def test_a_size_only_the_table_gives_is_not_known(self, why: str) -> None:

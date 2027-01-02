@@ -637,7 +637,9 @@ def test_the_input_held_stays_within_its_limit(
 ) -> None:
     """Whether or not it is for a job. One piece goes over where none is held, since the
     decoder needs it."""
-    monkeypatch.setattr(bzip2_ahead, "_CALL", 1 << 16)
+    # Four threads in small blocks find room together within a cap of 400 kB. With less
+    # room, each can take what another needs, and then no thread decodes a block.
+    monkeypatch.setattr(bzip2_ahead, "_CALL", 1 << 14 if small else 1 << 16)
     data = random.Random(4).randbytes(2_000_000)
     size = 4096 if small else 500_000
     blob = b"".join(

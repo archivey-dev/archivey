@@ -16,13 +16,16 @@ import threading
 import zipfile
 from collections.abc import Callable, Iterator
 from pathlib import Path
+from typing import Any
 
 import pytest
 
-from archivey import open_archive
+from archivey import ArchiveyConfig, open_archive
+from archivey.config import PartialDataRecovery
 from archivey.exceptions import ArchiveyUsageError
 from archivey.formats import register_format
 from archivey.internal.format_adapter import registration_scope
+from archivey.internal.streams.small_member_stream import SmallMemberStream
 from tests.test_format_api import _ENTRIES, ToyHandler, build_toya
 
 TIMEOUT = 10.0
@@ -53,12 +56,17 @@ def _toy(tmp_path: Path) -> Path:
     return path
 
 
+# A pass whose streams are ordinary ones from the start.
+_ORDINARY = {"config": ArchiveyConfig(recover_partial_data=PartialDataRecovery.ALL)}
+
 # (archive maker, open_archive keywords): every format family and pass kind.
-_CASES: dict[str, tuple[Callable[[Path], Path], dict[str, object]]] = {
+_CASES: dict[str, tuple[Callable[[Path], Path], dict[str, Any]]] = {
     "tar": (_tar, {}),
+    "tar-ordinary": (_tar, _ORDINARY),
     "tar-streaming": (_tar, {"streaming": True}),
     "tar-concurrent": (_tar, {"concurrent_operations": True}),
     "zip": (_zip, {}),
+    "zip-ordinary": (_zip, _ORDINARY),
     "zip-streaming": (_zip, {"streaming": True}),
     "zip-concurrent": (_zip, {"concurrent_operations": True}),
     "plugin": (_toy, {}),
@@ -118,6 +126,17 @@ def test_a_read_after_its_own_close_keeps_the_closed_error(
 def _hold_read(stream: object) -> tuple[threading.Event, threading.Event]:
     """Make ``stream``'s next read wait, inside its call, until released."""
     entered, release = threading.Event(), threading.Event()
+    if type(stream) is SmallMemberStream:
+        reader = stream._reader
+        load = reader._whole_small_member
+
+        def held_load(*args: Any, **kwargs: Any) -> bytes | None:
+            entered.set()
+            assert release.wait(TIMEOUT)
+            return load(*args, **kwargs)
+
+        reader._whole_small_member = held_load  # type: ignore[method-assign]
+        return entered, release
     real = stream._read  # type: ignore[attr-defined]
 
     def held(n: int | None) -> bytes:

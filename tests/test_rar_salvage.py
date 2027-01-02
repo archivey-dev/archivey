@@ -2071,6 +2071,7 @@ def test_found_rows_leave_the_prefixs_solid_pass_plan_as_it_was(
     plan for the members the default walk lists: ``unar``'s run still selects every
     entry (no 4,000-entry cap), and ``unrar``'s pass over a stream source still
     plans the prefix's solid streams (no whole-source copy)."""
+    from archivey.internal.backends.rar.passes import stream_groups
     from archivey.internal.backends.rar.reader import RarReader
     from archivey.internal.backends.rar.unar import UnarRarPolicy
 
@@ -2089,7 +2090,7 @@ def test_found_rows_leave_the_prefixs_solid_pass_plan_as_it_was(
             archive = reader._archive
             policy = UnarRarPolicy(archive)
             prefix = [info for info in archive.members if info.found is None]
-            groups = reader._solid_pass_groups()
+            groups = stream_groups(reader)
             plans[salvage] = (
                 policy.solid_pass_indexes,
                 [policy.solid_pass_refusal(info) for info in prefix],

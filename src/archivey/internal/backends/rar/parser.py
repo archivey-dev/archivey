@@ -43,6 +43,7 @@ from archivey.internal.backends.rar.headers import (
     _RarSalvage,
     _rebase_member_offsets,
     mark_missing_next_volume,
+    number_members,
 )
 from archivey.internal.backends.rar.rar3 import (
     _parse_rar3,
@@ -89,6 +90,7 @@ def parse_rar_archive(
         salvage=options.salvage_for(None),
     )
     _settle_rar15_solid(archive)
+    number_members(archive)
     return archive
 
 
@@ -373,6 +375,7 @@ def parse_rar_volumes(
             "truncated" if default_cut else "damaged" if default_damage else None
         )
     _settle_rar15_solid(merged)
+    number_members(merged)
     return merged
 
 
