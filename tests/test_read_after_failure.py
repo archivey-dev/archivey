@@ -1985,7 +1985,8 @@ def test_an_interrupted_whole_read_that_turned_ordinary_gives_no_other_bytes(
         use_rapidgzip="off", decoder_limits=DecoderLimits(max_ratio=None)
     )
     refused = 0
-    for line in range(1, 100_000, _ANYWHERE_STEP):
+    # Every line on PyPy too: the walk is short, and few of its lines refuse.
+    for line in range(1, 100_000):
         with open_archive(io.BytesIO(packed.getvalue()), config=config) as reader:
             _, stream = next(walk := reader.stream_members())
             assert stream is not None
