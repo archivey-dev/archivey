@@ -27,7 +27,8 @@ Two directories stay at the top level without being a review in flight:
   ([`sweep/README.md`](sweep/README.md)).
 - `problem-catalogue/` is a reference: 146 problems any archive library has to solve,
   stated without archivey's answers
-  ([`SUMMARY.md`](problem-catalogue/SUMMARY.md)). A test keeps its derived file current.
+  ([`SUMMARY.md`](problem-catalogue/SUMMARY.md)). Two tests check that every
+  entry has its four fields and that fields 1 to 3 name nothing of archivey's.
 
 ## Conventions every brief inherits
 

@@ -356,7 +356,7 @@ def _normalizing(monkeypatch: pytest.MonkeyPatch, module: str) -> None:
     monkeypatch.setattr(backend, "normalize_member_name", renamed)
     if module == "backends.zip.reader":
         # A plain entry's name needs no normalizing, so it would not ask.
-        monkeypatch.setattr(backend, "_plain_member", lambda entry, index: None)
+        monkeypatch.setattr(backend, "_plain_member", lambda *args: None)
 
 
 @requires_for("archivey_disk_images", "iso")

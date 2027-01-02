@@ -227,6 +227,7 @@ _LEVELS: Final[Mapping[CompressionAlgorithm, tuple[int, int, dict[str, int]]]] =
     CompressionAlgorithm.DEFLATE: (0, 9, {"fast": 1, "default": 6, "max": 9}),
     CompressionAlgorithm.BZIP2: (1, 9, {"fast": 1, "default": 9, "max": 9}),
     CompressionAlgorithm.LZMA: (0, 9, {"fast": 1, "default": 6, "max": 9}),
+    CompressionAlgorithm.LZMA2: (0, 9, {"fast": 1, "default": 6, "max": 9}),
     CompressionAlgorithm.XZ: (0, 9, {"fast": 1, "default": 6, "max": 9}),
     CompressionAlgorithm.ZSTD: (-7, 22, {"fast": 1, "default": 3, "max": 19}),
 }

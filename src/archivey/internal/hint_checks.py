@@ -10,15 +10,16 @@ itself (``openspec/changes/archive/2026-12-26-plugin-platform``, ruling R13).
 The bar for one is high: arithmetic over the bytes detection already holds, in a few
 lines, with no decoding and no reading.
 
-LHA, ARJ and CAB have one for each place their signature turns up inside a program: it
-says whether an archive starts there, and so finds one behind a self-extracting stub.
-archivey runs it for detection and for a forced ``format=`` alike, and hands the reader
-the archive alone, so the package needs no scan of its own.
+LHA, ARJ, CAB and SquashFS have one for each place their signature turns up inside a
+program: it says whether an archive starts there, and so finds one behind a
+self-extracting stub. archivey runs it for detection and for a forced ``format=`` alike,
+and hands the reader the archive alone, so the package needs no scan of its own.
 """
 
 from __future__ import annotations
 
 import struct
+import uuid
 import zlib
 from collections.abc import Callable
 
@@ -59,7 +60,81 @@ def binary_cpio(prefix: bytes) -> DetectionConfidence:
     return DetectionConfidence.REJECTED
 
 
-# LHA, ARJ and CAB behind a self-extracting stub: validators of a scan hit (``sfx``).
+# The GPT types of an HFS+ and an APFS partition, as a GPT stores them.
+_GPT_APPLE = frozenset(
+    uuid.UUID(kind).bytes_le
+    for kind in (
+        "48465300-0000-11AA-AA11-00306543ECAC",
+        "7C3457EF-0000-11AA-AA11-00306543ECAC",
+    )
+)
+
+
+def apple_disk(prefix: bytes) -> bool:
+    """A disk or volume of a Mac with no UDIF trailer, as ``hdiutil`` writes a
+    read-write ``.dmg``: an HFS+, HFSX or APFS volume, or a GPT or an Apple partition
+    map that names a partition as one. A disk whose map names no HFS+ or APFS partition
+    is not claimed, since the package reads nothing in it (:func:`_apple_map` has the
+    one exception).
+
+    A check and not signatures, so that it comes last: an uncompressed UDIF image of a
+    volume starts as the volume does and is known by its trailer, and a disc for both
+    a Mac and a PC is read as the ISO it also is."""
+    return _apple_volume(prefix) or _apple_partition(prefix)
+
+
+def _apple_volume(prefix: bytes) -> bool:
+    if len(prefix) < 1024 + 44:
+        # Also the 512 bytes a compressed file is judged by: no such pair is read.
+        return False
+    if prefix[1024:1028] in (b"H+\0\4", b"HX\0\5"):
+        order, at, smallest = ">I", 1024 + 40, 512
+    elif prefix[32:36] == b"NXSB":
+        order, at, smallest = "<I", 36, 4096
+    else:
+        return False
+    (block_size,) = struct.unpack_from(order, prefix, at)
+    return block_size >= smallest and block_size & (block_size - 1) == 0
+
+
+def _apple_partition(prefix: bytes) -> bool:
+    if prefix[512:520] == b"EFI PART" and len(prefix) >= 1024:
+        (first,) = struct.unpack_from("<Q", prefix, 512 + 72)
+        count, size = struct.unpack_from("<II", prefix, 512 + 80)
+        if size < 128:
+            return False
+        end = min(len(prefix), first * 512 + count * size)
+        return any(
+            prefix[at : at + 16] in _GPT_APPLE for at in range(first * 512, end, size)
+        )
+    return prefix[:2] == b"ER" and _apple_map(prefix)
+
+
+def _apple_map(prefix: bytes) -> bool:
+    """Whether an Apple partition map names a Mac partition, or goes on past
+    ``prefix`` with none named so far: a CD's 2048-byte blocks leave one entry in the
+    window, and an old disk has several driver partitions first. The package then says
+    what the disk holds. With 4096-byte blocks no entry is in the window, and the two
+    bytes ``ER`` are too weak alone, so such a disk needs ``format=``."""
+    (block,) = struct.unpack_from(">H", prefix, 2) if len(prefix) >= 4 else (0,)
+    if block not in (512, 1024, 2048, 4096):
+        block = 512  # as the package reads it
+    count = 0
+    seen = 0
+    for at in range(block, len(prefix) - 79, block):
+        if prefix[at : at + 2] != b"PM":
+            return False
+        (count,) = struct.unpack_from(">I", prefix, at + 4)
+        if prefix[at + 48 : at + 80].startswith((b"Apple_HFS", b"Apple_APFS")):
+            return True
+        seen += 1
+        if seen >= count:
+            return False
+    return seen > 0
+
+
+# LHA, ARJ, CAB and SquashFS behind a self-extracting stub: validators of a scan hit
+# (``sfx``).
 
 # How many members past the first the LHA check walks looking for the end byte. The
 # decoy it looks for (the usage text Amiga LhASFX carries inside its stub) is one
@@ -288,5 +363,41 @@ def cabinet_header(
         if name.startswith(b"\0") or b"\0" not in name:
             return HitOutcome.NOT_THIS_FORMAT
     except (ShortPeek, TruncatedError):
+        return HitOutcome.NOT_THIS_FORMAT
+    return HitOutcome.VALID
+
+
+_SQUASHFS_SUPERBLOCK = struct.Struct("<4sIIIIHHHHHHQQQQQQQQ")
+
+
+def squashfs_superblock(
+    peek_more: Callable[[int], bytes], remaining: int | None
+) -> HitOutcome:
+    """Whether a SquashFS 4.0 image starts at the candidate, as after the program of an
+    AppImage: its version, compressor and block size are ones the format has, and its
+    tables lie in order inside the size it gives.
+
+    No checksum covers the superblock, and a program that mounts images holds the
+    signature in its code. An image the source ends inside is ``VALID`` too, as an
+    unfinished download is: nothing of it reads, since its tables come last, and the
+    reader says that it is cut short. A big-endian image (version 3 or older) is not
+    looked for, since the reader refuses every one.
+    """
+    source = PeekSource(peek_more, remaining)
+    try:
+        raw = source.read_exact(0, _SQUASHFS_SUPERBLOCK.size)
+    except (ShortPeek, TruncatedError):
+        return HitOutcome.NOT_THIS_FORMAT
+    fields = _SQUASHFS_SUPERBLOCK.unpack(raw)
+    magic, _, _, block_size, _, compressor, block_log, _, _, major, minor = fields[:11]
+    _, size, id_table, _, inode_table, directory_table, _, _ = fields[11:]
+    if (
+        magic != b"hsqs"
+        or (major, minor) != (4, 0)
+        or not 1 <= compressor <= 6
+        or not 12 <= block_log <= 20
+        or block_size != 1 << block_log
+        or not len(raw) <= inode_table < directory_table < id_table < size
+    ):
         return HitOutcome.NOT_THIS_FORMAT
     return HitOutcome.VALID

@@ -1911,7 +1911,7 @@ def test_numeric_field_split_matches_the_field_table() -> None:
     from archivey.internal.backends.tar import parser as tar_parser
 
     block = bytes(i % 251 for i in range(BLOCKSIZE))
-    assert tar_parser._split_numbers(block) == tuple(
+    assert tar_parser.split_numbers(block) == tuple(
         block[start:end] for _, start, end in tar_parser._FIELDS
     )
 
@@ -1965,7 +1965,7 @@ def test_a_mtime_field_with_no_digit_is_none(
 def test_number_cache_is_bounded_and_agrees_with_the_parse() -> None:
     from archivey.internal.backends.tar import parser as tar_parser
 
-    cache = tar_parser._cached_number
+    cache = tar_parser.cached_number
     cache.cache_clear()
     maxsize = cache.cache_info().maxsize
     assert maxsize is not None
