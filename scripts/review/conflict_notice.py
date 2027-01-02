@@ -5,7 +5,7 @@ GitHub starts no ``pull_request`` workflow run for a pull request that has a mer
 conflict: a push to its branch starts no CI, and adding the ``review`` label starts no
 review round. Nothing fails and nothing is posted, so the agent watching the pull
 request waits for a closing comment or a CI result that never comes.
-`.github/workflows/conflict-notice.yml` runs this when ``main`` moves and hourly.
+`.github/workflows/conflict-notice.yml` runs this when ``main`` moves.
 
 For each open pull request from this repository that GitHub reports as conflicted:
 
@@ -42,8 +42,8 @@ COMMENT_AUTHOR = "github-actions[bot]"
 #: How long a freshly added label is left for its own review run. A run that starts at
 #: once reads the label within a minute or two; one queued behind a round in flight on
 #: the same pull request (`review-loop.yml` never cancels one) waits for that round,
-#: which its job caps at 45 minutes. Waiting longer only defers the removal to a later
-#: hourly run; the conflict notice itself is not held back.
+#: which its job caps at 45 minutes. Waiting longer only defers the removal to the
+#: next merge; the conflict notice itself is not held back.
 LABEL_GRACE = timedelta(minutes=50)
 
 
