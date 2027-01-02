@@ -59,7 +59,7 @@ from archivey.internal import (
     walk_handoff,
 )
 from archivey.internal.backends.sevenzip import reader as sevenzip_reader
-from archivey.internal.backends.tar import parser as tar_parser
+from archivey.internal.backends.tar import walk_stream as tar_walk_stream
 from archivey.internal.backends.zip import reader as zip_reader
 from archivey.internal.base_reader import BaseArchiveReader
 from archivey.internal.source import ArchiveSource
@@ -976,7 +976,7 @@ _LAYERS: dict[
         [lambda s: [s.read(3_000) for _ in range(6)]],
     ),
     "TAR walk on a pipe": (
-        tar_parser,
+        tar_walk_stream,
         lambda: _member_of_pass(_layer_tar("w"), pipe=True),
         [lambda s: [s.read(3_000) for _ in range(6)]],
     ),

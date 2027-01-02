@@ -23,6 +23,7 @@ from archivey.diagnostics import DiagnosticCode
 from archivey.exceptions import CorruptionError, DiagnosticRaisedError, TruncatedError
 from archivey.internal.backends.tar import parser as tar_parser
 from archivey.internal.backends.tar.fields import BLOCKSIZE
+from archivey.internal.backends.tar.walk_stream import FORWARD_HOLD
 from archivey.internal.diagnostic_contexts import MemberHeaderDamageContext
 from tests.streams_util import open_archive_or_pipe, open_mode
 
@@ -395,7 +396,7 @@ def test_a_damaged_extended_header_size_stops_where_it_stopped() -> None:
 def test_a_pipe_stops_at_a_damaged_header_past_its_held_bytes() -> None:
     """A pipe holds a bounded span: a damaged member larger than that
     cannot be confirmed there, and the error says to save the archive to a file."""
-    sizes = (10, tar_parser._FORWARD_HOLD + BLOCKSIZE, 10)
+    sizes = (10, FORWARD_HOLD + BLOCKSIZE, 10)
     data, offsets = _build(sizes)
     damaged = _flip(data, offsets[1] + 5)
     names, error = _names(damaged, "pipe")
@@ -410,7 +411,7 @@ def test_a_seekable_source_streamed_past_its_held_bytes_says_drop_streaming() ->
     """``streaming=True`` keeps the walk forward-only on a source that can seek too
     (``stream_members()`` never seeks), so the hold applies. The source already is a
     file: the error says to open it without ``streaming=True``."""
-    sizes = (10, tar_parser._FORWARD_HOLD + BLOCKSIZE, 10)
+    sizes = (10, FORWARD_HOLD + BLOCKSIZE, 10)
     data, offsets = _build(sizes)
     damaged = _flip(data, offsets[1] + 5)
     names, error = _names(damaged, "streaming")

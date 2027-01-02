@@ -94,7 +94,7 @@ DATA_DESCRIPTOR_SIGNATURE = b"PK\x07\x08"
 
 # The most bytes, header and data, a forward walk reads ahead to confirm a local
 # header whose signature is damaged: the span a TAR pipe holds for the same question
-# (tar.parser._FORWARD_HOLD; maintainer, 2026-11-21).
+# (tar.walk_stream.FORWARD_HOLD; maintainer, 2026-11-21).
 _DAMAGED_HEADER_HOLD = 4 << 20
 
 _ZIP64_RECORD = "ZIP64 end of central directory record"

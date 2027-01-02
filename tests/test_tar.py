@@ -39,8 +39,9 @@ from archivey.exceptions import (
     TruncatedError,
 )
 from archivey.internal.backends.tar import reader as tar_reader_module
-from archivey.internal.backends.tar.parser import DATA_READ_STEP, TarWalker
+from archivey.internal.backends.tar.parser import TarWalker
 from archivey.internal.backends.tar.reader import _WALK_BUFFER
+from archivey.internal.backends.tar.walk_stream import DATA_READ_STEP
 from archivey.internal.diagnostic_contexts import ArchiveEofContext
 from archivey.internal.streams.archive_stream import MemberStreamParts
 from archivey.internal.streams.streamtools import DEFAULT_UNKNOWN_LENGTH_READ_STEP
@@ -1871,7 +1872,7 @@ def test_refused_seek_is_truncation_naming_the_offset(err: int) -> None:
     inner = _SeekRefusingBytesIO(b"\0" * 1024, err=err)
     walker = TarWalker(inner, seekable=True)
     with pytest.raises(TruncatedError, match=r"offset 4611686018427388415\b"):
-        walker._seek(2**62 + 511)
+        walker.io.seek(2**62 + 511)
 
 
 def test_refused_seek_with_other_errno_propagates() -> None:
@@ -1880,7 +1881,7 @@ def test_refused_seek_with_other_errno_propagates() -> None:
     inner = _SeekRefusingBytesIO(b"\0" * 1024, err=errno.EIO)
     walker = TarWalker(inner, seekable=True)
     with pytest.raises(OSError) as excinfo:
-        walker._seek(2**62)
+        walker.io.seek(2**62)
     assert excinfo.value.errno == errno.EIO
     assert not isinstance(excinfo.value, TruncatedError)
 
@@ -3288,7 +3289,7 @@ def test_member_data_read_with_no_known_length_is_stepped(streaming: bool) -> No
     at most ``DATA_READ_STEP`` at a time, whatever size its header declares.
 
     The member declares 3 GiB over 100 KB of data. Handing the declared size to one
-    read (``_ForwardSlice`` passing ``step=want``) fails this with a 3 GiB request.
+    read (``ForwardSlice`` passing ``step=want``) fails this with a 3 GiB request.
     """
     info = tarfile.TarInfo("big")
     info.size = 3 << 30
