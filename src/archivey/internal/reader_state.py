@@ -792,8 +792,16 @@ class ReaderState:
         with self._lock:
             assert not token._released
             self._require_lifecycle_open_locked("open()")
-            self._lease_count += 1
-            self._live_streams[id(stream)] = ref
+            leases = self._lease_count
+            try:
+                self._lease_count = leases + 1
+                self._live_streams[id(stream)] = ref
+            except BaseException:
+                # An interrupt between the two: a lease that no stream is recorded for
+                # would hold the teardown back for good.
+                self._live_streams.pop(id(stream), None)
+                self._lease_count = leases
+                raise
 
     def acquire_peek(
         self, name: str

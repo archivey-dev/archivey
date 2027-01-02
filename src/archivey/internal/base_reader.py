@@ -5279,7 +5279,10 @@ class BaseArchiveReader(ArchiveReader):
         ``open_archive(seekable_members=True)``.
         """
         small = self._in_one_step(
-            member, self._SMALL_MEMBER_KEEP, self._publish_small_member
+            member,
+            self._SMALL_MEMBER_KEEP,
+            self._publish_small_member,
+            everything=False,
         )
         if small is not None:
             return small
@@ -5757,12 +5760,15 @@ class BaseArchiveReader(ArchiveReader):
         member: ArchiveMember,
         *,
         hold_to_ratio: bool,
+        everything: bool = True,
         stream: SmallMemberStream | None = None,
     ) -> bytes | None:
         """:meth:`_small_member_data`, counted toward the decode ratio and with the
         member's level raised; ``None`` also when a limit needs the ordinary path. An
         error of the source is raised by ``stream``, which keeps it, when a pass's
-        stream reads.
+        stream reads. Not when the caller did not ask for ``everything``: the source
+        may have failed at a byte past those, so that is ``None`` too, and the ordinary
+        path reads no further than it is asked.
 
         The only caller of the hook. The caller of this one has the reader to itself (a
         pass), or claimed its one member stream (:meth:`_in_one_step`). The level says
@@ -5805,6 +5811,8 @@ class BaseArchiveReader(ArchiveReader):
             # An interrupt on the line that calls ``leave_scope``: one more try.
             leave_scope(stack, scope)
             raise
+        if failed is not None and not everything:
+            return None
         if failed is not None and self._state.lifecycle is LifecycleState.OPEN:
             # The source failed, which is no doubt about the data: reading again could
             # hide it.
@@ -5855,6 +5863,8 @@ class BaseArchiveReader(ArchiveReader):
         member: str | ArchiveMember,
         limit: int,
         finish: Callable[[ArchiveMember, bytes, OperationToken], _T],
+        *,
+        everything: bool,
     ) -> _T | None:
         """``finish(member, data, token)`` for ``open()`` or ``read()`` of a file of at
         most ``limit`` bytes, read in one step, while ``token`` holds the reader's one
@@ -5897,7 +5907,9 @@ class BaseArchiveReader(ArchiveReader):
                 token = state.acquire_one_step()
                 if token is None:
                     return None
-                data = self._whole_small_member(member, hold_to_ratio=True)
+                data = self._whole_small_member(
+                    member, hold_to_ratio=True, everything=everything
+                )
                 return None if data is None else finish(member, data, token)
             finally:
                 if token is not None:
@@ -6042,7 +6054,9 @@ class BaseArchiveReader(ArchiveReader):
         limit = self._SMALL_MEMBER_SIZE
         if max_bytes is not None and max_bytes < limit:
             limit = max_bytes
-        data = self._in_one_step(member, limit, self._hand_out_small_member)
+        data = self._in_one_step(
+            member, limit, self._hand_out_small_member, everything=True
+        )
         if data is not None:
             return data
         f = self._open_public(member, hold_kept=True, max_bytes=max_bytes)

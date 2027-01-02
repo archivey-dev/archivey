@@ -78,6 +78,27 @@ class SmallMemberOpenError(Exception):
         self.error = error
 
 
+class _Loaded(io.BytesIO):
+    """A member's bytes. It takes a seek past ``sys.maxsize``, which ``io.BytesIO``
+    refuses, and says where that is, as a stream that has nothing there does."""
+
+    #: The position, while it is past what ``io.BytesIO`` takes.
+    _past = 0
+
+    @override
+    def seek(self, offset: int, whence: int = io.SEEK_SET, /) -> int:
+        to = resolve_seek(
+            offset, whence, pos=self.tell(), end=lambda: self.getbuffer().nbytes
+        )
+        super().seek(min(to, sys.maxsize))
+        self._past = to if to > sys.maxsize else 0
+        return to
+
+    @override
+    def tell(self) -> int:
+        return self._past or super().tell()
+
+
 class SmallMemberStream(ArchiveStreamImpl):
     """See the module docstring. ``BaseArchiveReader`` builds it, for a pass
     (``_pass_member_stream``) and for ``open()`` (``_publish_small_member``).
@@ -87,8 +108,9 @@ class SmallMemberStream(ArchiveStreamImpl):
     not call ``super().__init__``: what that one sets is an ``_OrdinaryState`` here.
 
     The caller's position is ``_delivered``. The position of ``_loaded`` follows it, and
-    is the one an ordinary stream reads on from: both use the one ``BytesIO``, so it
-    does not matter when another thread's call, or a callback, turns this one ordinary.
+    is the one an ordinary stream reads on from: both use the one :class:`_Loaded`, so
+    it does not matter when another thread's call, or a callback, turns this one
+    ordinary.
     """
 
     def __init__(
@@ -108,7 +130,7 @@ class SmallMemberStream(ArchiveStreamImpl):
         #: Whether the reads count toward the reader's decode ratio. Set by the pass.
         self._hold_to_ratio = False
         #: The member's bytes, all checked, once a call needed them.
-        self._loaded = None if data is None else io.BytesIO(data)
+        self._loaded = None if data is None else _Loaded(data)
         if seekable:
             self._seekable_hint = True
 
@@ -191,7 +213,7 @@ class SmallMemberStream(ArchiveStreamImpl):
         first; ``None`` for the ordinary stream to do it. ``_counted``, written out."""
         calls = self._calls
         assert calls is not None
-        loaded: io.BytesIO | None = None
+        loaded: _Loaded | None = None
         data: bytes | None = None
         if not self._call_lock.acquire(False):
             self._refuse_busy(op)
@@ -227,13 +249,13 @@ class SmallMemberStream(ArchiveStreamImpl):
             if loaded is not None:
                 # The caller does not get the bytes taken. ``_note_interrupt`` does
                 # this for an interrupt past this ``try``.
-                loaded.seek(min(self._delivered, sys.maxsize))
+                loaded.seek(self._delivered)
             self._release(e)
             raise
         self._release()
         return data
 
-    def _load(self, everything: bool) -> io.BytesIO | None:
+    def _load(self, everything: bool) -> _Loaded | None:
         """Decode and check the whole member and keep its bytes; ``None`` when the
         ordinary stream must read it. ``everything``: the call returns all of them.
         Holds the call claim.
@@ -247,11 +269,14 @@ class SmallMemberStream(ArchiveStreamImpl):
         ):
             return None
         data = reader._whole_small_member(
-            member, hold_to_ratio=self._hold_to_ratio, stream=self
+            member,
+            hold_to_ratio=self._hold_to_ratio,
+            everything=everything,
+            stream=self,
         )
         if data is None:
             return None
-        loaded = io.BytesIO(data)
+        loaded = _Loaded(data)
         with _BECOMING:
             self._loaded = loaded
             if type(self) is not SmallMemberStream:
@@ -290,7 +315,10 @@ class SmallMemberStream(ArchiveStreamImpl):
 
     @override
     def seek(self, offset: int, whence: int = io.SEEK_SET, /) -> int:
-        return self._counted("seek()", self._seek_loaded, offset, whence)
+        # Through the class: a caller that kept this bound method calls it after the
+        # stream turned ordinary, too.
+        move = SmallMemberStream._seek_loaded
+        return self._counted("seek()", move, self, offset, whence)
 
     def _seek_loaded(self, offset: int, whence: int) -> int:
         if type(self) is not SmallMemberStream:
@@ -304,11 +332,11 @@ class SmallMemberStream(ArchiveStreamImpl):
         assert size is not None
         to = resolve_seek(offset, whence, pos=self._delivered, end=lambda: size)
         try:
-            loaded.seek(min(to, sys.maxsize))
+            loaded.seek(to)
             self._delivered = to
         except BaseException:
             # An interrupt in between: the two positions stay one.
-            loaded.seek(min(self._delivered, sys.maxsize))
+            loaded.seek(self._delivered)
             raise
         return to
 
@@ -353,7 +381,7 @@ class SmallMemberStream(ArchiveStreamImpl):
             elif lost_bytes_on_interrupt(e):
                 self._delivered = before
                 if self._loaded is not None:
-                    self._loaded.seek(min(before, sys.maxsize))
+                    self._loaded.seek(before)
 
     def _fail_as_ordinary(self, error: Exception, *, in_open: bool) -> NoReturn:
         """Raise ``error``, which a read of the source raised, as the ordinary stream
@@ -393,7 +421,7 @@ class _KeptBytes(ReadOnlyIOStream):
     """The bytes ``loaded``, for an ordinary stream to read on from: refused once the
     caller closed ``source``, as :meth:`SmallMemberStream._serve` refuses them."""
 
-    def __init__(self, loaded: io.BytesIO, source: ArchiveSource) -> None:
+    def __init__(self, loaded: _Loaded, source: ArchiveSource) -> None:
         self._loaded = loaded
         self._source = source
 
@@ -425,7 +453,7 @@ class _KeptBytes(ReadOnlyIOStream):
 
 
 def _stand_in(
-    stream: ArchiveStreamImpl, reader: BaseArchiveReader, loaded: io.BytesIO
+    stream: ArchiveStreamImpl, reader: BaseArchiveReader, loaded: _Loaded
 ) -> None:
     """Give ``stream``, unopened, the checked bytes ``loaded`` to read on from. The bytes
     first: after an interrupt on any line here, the stream has them or can still open."""

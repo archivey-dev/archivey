@@ -121,6 +121,12 @@ level rises when the file is loaded, not when the caller reaches its end. A file
 step cannot read makes the stream an ordinary `ArchiveStreamImpl`, class included,
 before any byte is out.
 
+The step reads bytes that the caller may not have asked for, and the source can fail at
+one of those. So an error of the source during `open()`, or during a read of a part, is
+dropped and the ordinary stream takes over: it reads no further than it is asked, and
+raises the error if the caller gets that far. A call that wants the whole file raises it
+at once.
+
 `_whole_small_member` is the only caller of the hook (a test holds it to that). It runs
 inside a pass, which has the reader to itself, or under the claim of the reader's one
 member stream (`_in_one_step`, for `read()` and `open()`): see
