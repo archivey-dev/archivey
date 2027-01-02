@@ -16,13 +16,22 @@ import stat
 import unicodedata
 from typing import TYPE_CHECKING, Protocol, cast
 
-from archivey.exceptions import _UsageTypeError, _UsageValueError
+from archivey.exceptions import (
+    StreamNotSeekableError,
+    _UsageTypeError,
+    _UsageValueError,
+)
 from archivey.internal.arg_checks import check_path_not_empty, describe_value
 from archivey.internal.enum_args import coerce_enum
 from archivey.internal.overrides import override
 from archivey.internal.writing.exclusive_rename import rename_exclusive
 from archivey.terminal import quoted
 from archivey.types import OverwritePolicy
+
+try:
+    import fcntl
+except ImportError:  # Windows
+    fcntl = None
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -65,6 +74,15 @@ class Destination:
     def write(self, data: bytes, /) -> None:
         raise NotImplementedError
 
+    def allow_patch(self, what: str) -> None:
+        """Called before the first ``write`` for a format that calls ``patch``. Raises
+        when the output, a ``what``, cannot be sought."""
+
+    def patch(self, data: bytes) -> None:
+        """Replace the first bytes of the output, which were written before. The next
+        ``write`` goes on at its end."""
+        raise NotImplementedError
+
     def commit(self) -> None:
         raise NotImplementedError
 
@@ -89,8 +107,24 @@ def _write_all(stream: BinaryIO, data: bytes) -> None:
         view = view[written:]
 
 
+def _appends(stream: BinaryIO) -> bool:
+    """Whether every write goes to the end of a file, wherever the stream was sought.
+    Not every stream shows it, so ``patch`` looks at where its write went too."""
+    if "a" in str(getattr(stream, "mode", "")):
+        return True
+    if fcntl is None:
+        return False
+    try:  # A shell's ``>>`` shows only here.
+        return bool(fcntl.fcntl(stream.fileno(), fcntl.F_GETFL) & os.O_APPEND)
+    except (AttributeError, OSError, ValueError, TypeError):
+        return False
+
+
 class StreamDestination(Destination):
-    """A stream of the caller's. It is flushed and never closed, sought or read."""
+    """A stream of the caller's. It is flushed and never closed or read, and sought
+    only by ``patch``."""
+
+    _start = 0
 
     def __init__(self, stream: BinaryIO, *, owned: bool = False) -> None:
         self._stream = stream
@@ -106,11 +140,54 @@ class StreamDestination(Destination):
     def write(self, data: bytes, /) -> None:
         _write_all(self._stream, data)
 
-    @override
-    def commit(self) -> None:
+    def _flush(self) -> None:
         flush = getattr(self._stream, "flush", None)
         if flush is not None:
             flush()
+
+    @override
+    def allow_patch(self, what: str) -> None:
+        reason = "cannot seek"
+        try:
+            if self._stream.seekable():
+                if not _appends(self._stream):
+                    # It need not be empty: the output starts where the stream is.
+                    self._start = self._stream.tell()
+                    return
+                reason = "appends whatever is written to the end of its file"
+        except (AttributeError, OSError, ValueError):
+            pass
+        raise StreamNotSeekableError(
+            f"Writing a {what} ends at its first bytes, which say where the index is, "
+            f"and this stream {reason}. Write it to a path, or choose ZIP or TAR."
+        )
+
+    @override
+    def patch(self, data: bytes) -> None:
+        end = self._stream.tell()
+        # A buffered stream writes what it holds before it seeks. A full disk has to
+        # come out as that, and not as a stream that cannot seek.
+        self._flush()
+        try:
+            self._stream.seek(self._start)
+        except OSError as error:
+            raise StreamNotSeekableError(
+                "This stream says that it can seek, but it refused to go back to the "
+                "start of the archive. Write it to a path, or choose ZIP or TAR."
+            ) from error
+        _write_all(self._stream, data)
+        self._flush()  # Only then does a buffered stream say where the write went.
+        if self._stream.tell() != self._start + len(data):
+            raise StreamNotSeekableError(
+                "This stream appends whatever is written to the end of its file, so "
+                "the start of the archive cannot be filled in. Write it to a path, or "
+                "choose ZIP or TAR."
+            )
+        self._stream.seek(end)
+
+    @override
+    def commit(self) -> None:
+        self._flush()
         if self._owned:
             self._stream.close()
 
@@ -184,6 +261,14 @@ class PathDestination(Destination):
     def write(self, data: bytes, /) -> None:
         assert self._file is not None
         self._file.write(data)
+
+    @override
+    def patch(self, data: bytes) -> None:
+        assert self._file is not None
+        end = self._file.tell()
+        self._file.seek(0)
+        self._file.write(data)
+        self._file.seek(end)
 
     @override
     def commit(self) -> None:

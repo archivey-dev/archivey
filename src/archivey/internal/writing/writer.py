@@ -160,9 +160,9 @@ class MemberWriter:
         self._types: dict[bytes, MemberType] = {}
         #: Holds "call" while a call runs (:func:`_one_at_a_time`).
         self._claims: dict[str, object] = {}
-        #: ``output.taken`` after the last whole member: when it has not moved, no byte
-        #: of a later one went out.
-        self._boundary = 0
+        #: ``output.taken`` before the first member and after each whole one: when it
+        #: has not moved, no byte of a later one went out.
+        self._boundary = output.taken
         self._failure: BaseException | None = None
         self._state = "open"
 
