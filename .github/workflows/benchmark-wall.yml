@@ -1,15 +1,13 @@
 name: Benchmark wall-time
 
-# Wall-time regression tracker for the VISION perf budget. Off the PR path
-# (shared-runner wall times are too noisy to block merges) and NOT run per-PR.
-# Instead: a daily schedule with a change guard — the expensive run fires when the
-# default branch moved recently, or when the last *measurement* is older than ~30 days
-# (runner / toolchain drift). On quiet days the job re-publishes the previous JSON
-# (with measured_at kept, republished_at stamped) so the next run still knows which
-# commit was measured last. `workflow_dispatch` forces a run (optional skip-drift
-# measures main alone).
+# Wall-time regression tracker for the VISION perf budget. Runs on a dispatch only:
+# shared-runner wall times are too noisy to block merges. It compares `main` with the
+# commit its last run measured, for a check between releases; `skip_drift` measures
+# main alone. benchmark-compare.yml compares any two refs, and is what the release
+# checklist uses. It ran every night after a merge until 2027-01, when the maintainer
+# thinned the scheduled jobs.
 #
-# Hard fails (when the expensive run fires):
+# Hard fails:
 #   1. ~13× wall-ratio sanity ceiling, when the time past it is at least 1 ms
 #   2. a case slower than on the commit the last run measured, both measured in this
 #      job on this runner: the two commits alternate, three harness runs each, and
@@ -18,23 +16,21 @@ name: Benchmark wall-time
 #      the gap is at least 1 ms. A case whose fixture changed between the two commits
 #      is reported, not gated.
 #
-# Why the same runner: until 2026-11-20 the job compared this night's ratios with the
-# previous night's JSON. Runners differ in speed, and the same commit moved by ~20%
+# Why the same runner: until 2026-11-20 the job compared its ratios with the
+# previous run's JSON. Runners differ in speed, and the same commit moved by ~20%
 # between two runs (#1686: tar_open_list 2.33x on one runner, 2.86x on the next), so
 # the 1.25× gate failed on noise.
 #
 # Why "pass or fail": the baseline commit is the one the last measuring run timed,
 # whatever that run's result. With a successful-only baseline, one failed night froze
 # the baseline from 2026-09-06 to 2026-10-09, and every later change added up against
-# it until someone re-seeded by hand. Now a real regression fails the first night that
-# measures it and then becomes the baseline; the 13× ceiling still fails every night.
+# it until someone re-seeded by hand. Now a real regression fails the first run that
+# measures it and then becomes the baseline; the 13× ceiling still fails every run.
 # Absolute VISION / Q1 listing bands remain informational prints.
 #
 # The PR-blocking structural gate (seek baselines + solid decode-once) lives in
 # `ci.yml` (`benchmark` job) and runs on every PR.
 on:
-  schedule:
-    - cron: "17 6 * * *"
   workflow_dispatch:
     inputs:
       skip_drift:
@@ -52,7 +48,7 @@ permissions:
 
 jobs:
   benchmark-wall:
-    name: Full realistic wall-time (nightly if changed)
+    name: Full realistic wall-time
     runs-on: ubuntu-latest
     # Up to six harness runs of ~1-2 minutes each, plus two syncs.
     timeout-minutes: 60
@@ -71,9 +67,8 @@ jobs:
           # The newest completed prior run on the default branch that uploaded our
           # artifact, pass or fail: a failed measurement still uploads its JSON
           # (the upload step runs on always()). Runs with no artifact (cancelled,
-          # or stopped before the report) are skipped by the loop below. 100 runs is
-          # about 100 days at one scheduled run a day, longer than GitHub's default
-          # 90-day artifact retention, so older runs would have nothing to download.
+          # or stopped before the report) are skipped by the loop below. GitHub keeps
+          # an artifact 90 days, so after a longer gap this run measures main alone.
           mapfile -t runs < <(
             gh run list \
               --workflow benchmark-wall.yml \
@@ -102,57 +97,12 @@ jobs:
           done
           echo "No previous wall artifact found."
 
-      - name: Decide whether to run
-        id: guard
-        env:
-          EVENT: ${{ github.event_name }}
-          PREV_FOUND: ${{ steps.prev.outputs.found }}
-          BASELINE: ${{ steps.prev.outputs.baseline }}
-        run: |
-          if [ "$EVENT" = "workflow_dispatch" ]; then
-            echo "Manual dispatch — full run."
-            echo "run=true" >> "$GITHUB_OUTPUT"
-            exit 0
-          fi
-
-          # Force a full measurement when provenance is missing or older than
-          # ~30 days (keyed off measured_at inside the JSON — not artifact
-          # upload time, which re-publish refreshes daily).
-          if [ "$PREV_FOUND" = "true" ] && [ -n "$BASELINE" ]; then
-            age_s=$(python3 benchmarks/wall_baseline.py age-seconds "$BASELINE")
-            max_s=$((30 * 86400))
-            if [ "$age_s" -gt "$max_s" ]; then
-              echo "measured_at age ${age_s}s > ${max_s}s (~30d) — full run."
-              echo "run=true" >> "$GITHUB_OUTPUT"
-              exit 0
-            fi
-            echo "measured_at age ${age_s}s within ${max_s}s."
-          else
-            echo "No previous measurement — full run (seed)."
-            echo "run=true" >> "$GITHUB_OUTPUT"
-            exit 0
-          fi
-
-          # Otherwise: run only if default-branch HEAD moved since roughly the
-          # previous nightly. Cron is daily; 25h gives a 1h margin.
-          last=$(git log -1 --format=%ct)
-          age=$(( $(date +%s) - last ))
-          if [ "$age" -lt 90000 ]; then
-            echo "HEAD committed ${age}s ago (< 25h) — full run."
-            echo "run=true" >> "$GITHUB_OUTPUT"
-          else
-            echo "HEAD committed ${age}s ago (>= 25h) and measurement fresh — re-publish skip."
-            echo "run=false" >> "$GITHUB_OUTPUT"
-          fi
-
-      # The commit the last measuring run timed. A re-published artifact keeps the
-      # source_sha of its measurement.
+      # The commit the last measuring run timed.
       - name: Pick the baseline commit
         id: base
-        if: steps.guard.outputs.run == 'true'
         env:
           BASELINE: ${{ steps.prev.outputs.baseline }}
-          SKIP_DRIFT: ${{ github.event_name == 'workflow_dispatch' && inputs.skip_drift || false }}
+          SKIP_DRIFT: ${{ inputs.skip_drift }}
         run: |
           sha=""
           if [ "$SKIP_DRIFT" = "true" ]; then
@@ -183,7 +133,6 @@ jobs:
           persist-credentials: false
 
       - name: Install uv
-        if: steps.guard.outputs.run == 'true'
         uses: astral-sh/setup-uv@v5
         with:
           enable-cache: true
@@ -191,10 +140,8 @@ jobs:
             uv.lock
             baseline/uv.lock
       - name: Set up Python
-        if: steps.guard.outputs.run == 'true'
         run: uv python install 3.11
       - name: Sync (dev + all extras)
-        if: steps.guard.outputs.run == 'true'
         run: uv sync --group dev --extra all
       - name: Sync the baseline (dev + all extras)
         if: steps.base.outputs.sha != ''
@@ -202,7 +149,6 @@ jobs:
         run: uv sync --group dev --extra all
       # Same as ci.yml benchmark: RAR data cases need RARLAB unrar on the runner.
       - name: Install unrar (RAR data cases)
-        if: steps.guard.outputs.run == 'true'
         uses: ./.github/actions/apt-install
         with:
           packages: unrar
@@ -212,7 +158,6 @@ jobs:
       # until each has three runs. Only a missing JSON stops the loop; a baseline
       # harness exits 1 on its own gates, which are not this run's.
       - name: Full realistic wall-time run
-        if: steps.guard.outputs.run == 'true'
         env:
           BASE_SHA: ${{ steps.base.outputs.sha }}
         run: |
@@ -269,21 +214,8 @@ jobs:
           cat rounds/compare.md >> "$GITHUB_STEP_SUMMARY"
           exit "${status:-0}"
 
-      - name: Re-publish previous baseline (skip path)
-        if: steps.guard.outputs.run == 'false' && steps.prev.outputs.found == 'true'
-        env:
-          BASELINE: ${{ steps.prev.outputs.baseline }}
-        run: |
-          python3 benchmarks/wall_baseline.py republish \
-            "$BASELINE" \
-            .
-          echo "Re-published previous wall baseline (measured_at preserved)." >> "$GITHUB_STEP_SUMMARY"
-          if [ -f benchmark-wall-realistic.md ]; then
-            cat benchmark-wall-realistic.md >> "$GITHUB_STEP_SUMMARY"
-          fi
-
       - name: Publish report to job summary
-        if: always() && steps.guard.outputs.run == 'true'
+        if: always()
         run: |
           if [ -f benchmark-wall-realistic.md ]; then
             cat benchmark-wall-realistic.md >> "$GITHUB_STEP_SUMMARY"
@@ -292,7 +224,7 @@ jobs:
           fi
 
       - name: Upload wall-time results
-        if: always() && (steps.guard.outputs.run == 'true' || (steps.guard.outputs.run == 'false' && steps.prev.outputs.found == 'true'))
+        if: always()
         uses: actions/upload-artifact@v4
         with:
           name: benchmark-wall-realistic
