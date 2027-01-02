@@ -496,8 +496,8 @@ def test_readonly_stream_resume_offset_inventory() -> None:
         reader as sevenzip_reader,
     )
     from archivey.internal.backends.tar import (
-        parser as tar_parser,
         reader as tar_reader,
+        walk_stream as tar_walk_stream,
     )
     from archivey.internal.backends.zip import (
         aes as zip_aes,
@@ -627,7 +627,7 @@ def test_readonly_stream_resume_offset_inventory() -> None:
         # A member's stored bytes, read forward from the walk's stream (for .tar.gz,
         # the decompressed stream) in one pass. TAR stores member data as is, so no
         # codec above it has a table, and a pass's member streams are forward-only.
-        tar_parser._ForwardSlice,
+        tar_walk_stream.ForwardSlice,
         # A sequential plugin's member data in a streaming pass: stored bytes read
         # forward from the walk's stream, like TAR's slice; no codec above it.
         format_adapter._SpanWindow,

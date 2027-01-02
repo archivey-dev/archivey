@@ -232,7 +232,7 @@ _NOT_BUILT: dict[str, str] = {
     "_CheckedRun": "a RAR non-solid batch",
     "_SolidPassPipe": "a RAR solid pass run supplier",
     "_FolderChecks": "a 7z folder with CRC anchors and callbacks",
-    "_ForwardSlice": "a TAR walker",
+    "ForwardSlice": "a TAR walker",
     "WinZipAesCodecEnd": "a WinZip AES decrypt stage",
     "WinZipAesDecryptStream": "WinZip AES keys and a cipher backend",
     "_BoundedPeekReader": "a detection candidate view",
@@ -2398,16 +2398,17 @@ def test_an_interrupt_in_a_tar_read_the_kept_bytes_fill_loses_nothing() -> None:
     import sys
     from types import SimpleNamespace
 
-    from archivey.internal.backends.tar.parser import _ForwardSlice
+    from archivey.internal.backends.tar.walk_stream import ForwardSlice
     from archivey.internal.streams.streamtools import kept as kept_module
 
     if sys.implementation.name != "cpython":
         pytest.skip("the line trace needs CPython")
-    code = _ForwardSlice.read.__code__
+    code = ForwardSlice.read.__code__
 
     def interrupted_at(line: int) -> bool:
-        walker = SimpleNamespace(_stream_pos=6, _raise_lost_position=lambda: None)
-        stream = _ForwardSlice(cast("Any", walker), 0, 6)
+        io_ = SimpleNamespace(stream_pos=6, raise_lost_position=lambda: None)
+        walker = SimpleNamespace(io=io_)
+        stream = ForwardSlice(cast("Any", walker), 0, 6)
         stream._done = 6
         stream._kept.data = b"abcdef"
         ran = 0

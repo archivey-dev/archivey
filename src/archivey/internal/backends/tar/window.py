@@ -82,7 +82,7 @@ class RestartPoints(Protocol):
 class Window:
     """A walk's stream that keeps bytes around where it reads: those a look ahead
     fetched before the walk reads them, and up to ``keep_behind`` of those it has
-    read (:meth:`TarWalker._window`).
+    read (:meth:`WalkStream.window`).
 
     The bytes it holds run from :attr:`start` to :attr:`end`, where the inner stream
     stands. A seek inside them moves only the read position, and :meth:`peek`

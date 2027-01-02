@@ -44,7 +44,10 @@ from archivey.exceptions import (
     ResourceLimitError,
     TruncatedError,
 )
-from archivey.internal.backends.tar import parser as tar_parser
+from archivey.internal.backends.tar import (
+    parser as tar_parser,
+    walk_stream as tar_walk_stream,
+)
 from archivey.internal.backends.tar.fields import BLOCKSIZE
 from archivey.internal.diagnostic_contexts import (
     RegionSkippedContext,
@@ -807,15 +810,16 @@ def test_the_clean_end_span_takes_a_member_at_any_phase() -> None:
     """``clean_end_span`` holds every offset from the first zero byte, at whatever
     phase: a member ending where the zeros start, in a later segment whose phase a
     search has forgotten, is confirmed by the clean end."""
-    from archivey.internal.backends.tar.parser import SearchSpace, TarWalker
+    from archivey.internal.backends.tar.parser import TarWalker
+    from archivey.internal.backends.tar.walk_stream import SearchSpace
     from archivey.internal.backends.tar.window import Window
 
     data = b"x" * 1000 + bytes(3000)
     walker = TarWalker(io.BytesIO(data), seekable=True)
-    walker.spaces = lambda offset: SearchSpace(0, 2, None, known=False)
+    walker.io.spaces = lambda offset: SearchSpace(0, 2, None, known=False)
     window = Window(io.BytesIO(data), 0, head=b"", seekable=True)
     window.peek(0, len(data) + 1)
-    walker._win = window
+    walker.io.win = window
     span = walker.clean_end_span()
     assert span is not None
     assert span[0] <= 1000 <= span[1]
@@ -1069,15 +1073,16 @@ class _DamagedAfter(io.RawIOBase):
 def test_a_segment_read_keeps_the_steps_before_codec_damage() -> None:
     # The walker reads a long request in steps: a step that meets the damage must
     # not drop the full steps read before it.
-    from archivey.internal.backends.tar.parser import READ_STEP, SearchSpace, TarWalker
+    from archivey.internal.backends.tar.parser import TarWalker
+    from archivey.internal.backends.tar.walk_stream import READ_STEP, SearchSpace
 
     data = _text(READ_STEP + 1000, 93)
     walker = TarWalker(_DamagedAfter(data), seekable=True)  # type: ignore[arg-type]
-    walker.spaces = lambda offset: SearchSpace(end=1 << 48)
-    walker._window()
-    out = walker._salvage_read(0, 3 * READ_STEP)
+    walker.io.spaces = lambda offset: SearchSpace(end=1 << 48)
+    walker.io.window()
+    out = walker.io.salvage_read(0, 3 * READ_STEP)
     assert len(out) >= READ_STEP and data.startswith(out)
-    assert isinstance(walker.take_search_damage(), CorruptionError)
+    assert isinstance(walker.io.take_search_damage(), CorruptionError)
 
 
 @functools.cache
@@ -1250,7 +1255,7 @@ def test_the_walk_crosses_every_damaged_xz_block() -> None:
 
 def _small_window(monkeypatch: pytest.MonkeyPatch) -> None:
     # In the module that reads each name while it runs, not the one that defines it.
-    monkeypatch.setattr(tar_parser, "_FORWARD_HOLD", 4096)
+    monkeypatch.setattr(tar_walk_stream, "FORWARD_HOLD", 4096)
     monkeypatch.setattr(tar_parser, "WINDOW_SIZE", 2048)
     monkeypatch.setattr(tar_parser, "SCAN_STEP", 2048)
 

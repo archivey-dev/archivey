@@ -47,8 +47,8 @@ from archivey.exceptions import (
 )
 from archivey.formats import ForwardStream
 from archivey.internal.backends.tar import (
-    parser as tar_parser,
     search as tar_search,
+    walk_stream as tar_walk_stream,
     window as tar_window,
 )
 from archivey.internal.backends.tar.fields import BLOCKSIZE
@@ -1393,9 +1393,9 @@ def test_dense_headers_copy_little_through_the_window(
     copied the held bytes again. The bytes the walk's window hands out are now the tar
     once, plus per found member one search window and a few blocks.
 
-    Fails when ``TarWalker._peek`` copies from the walk's position:
-    ``self._window().peek(self._stream_pos, pos + count - self._stream_pos)``
-    sliced at ``pos - self._stream_pos``."""
+    Fails when ``WalkStream.peek`` copies from the walk's position:
+    ``self.window().peek(self.stream_pos, pos + count - self.stream_pos)``
+    sliced at ``pos - self.stream_pos``."""
     copied = 0
     peek, read = tar_window.Window.peek, tar_window.Window.read
 
@@ -1424,7 +1424,7 @@ def test_a_gzip_tar_confirms_a_member_bigger_than_the_hold() -> None:
     by decoding forward to the header after it, so the tar stored in its data is not
     listed: the same 7 members as the plain tar (and GNU tar). With the 4 MiB cap on
     codec streams the search went inside its data: 12 members (fails when
-    ``TarWalker._far_look`` returns False)."""
+    ``WalkStream.far_look`` returns False)."""
     data = _tar_inside_a_big_member()
     plain = _list(data, salvage=True)
     assert plain.names == ["a", "big.bin", *(f"after{i}" for i in range(5))]
@@ -4654,7 +4654,7 @@ def test_a_header_across_the_edge_of_a_gap_is_found(
     member, and the second pass the gap before them. In an archive cut inside a
     block, that edge falls inside a block too, and the header there is found
     wherever it sits around the edge."""
-    monkeypatch.setattr(tar_parser, "_FORWARD_HOLD", 4096)
+    monkeypatch.setattr(tar_walk_stream, "FORWARD_HOLD", 4096)
     bad = bytearray(_header("bad", 3)[:BLOCKSIZE])
     bad[100:300] = b"\x99" * 200
     head = _member("a.txt", b"abc") + bytes(bad) + b"xyz".ljust(BLOCKSIZE, b"\0")

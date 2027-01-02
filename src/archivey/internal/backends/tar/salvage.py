@@ -19,13 +19,13 @@ from archivey.internal.backends.tar.fields import BLOCKSIZE, MAX_OFFSET
 from archivey.internal.backends.tar.parser import (
     SPARSE_ENTRY_BYTES,
     GlobalRecords,
-    SearchSpace,
     TarEnd,
     TarEndKind,
     TarEntry,
     TarWalker,
 )
 from archivey.internal.backends.tar.search import tar_header_search
+from archivey.internal.backends.tar.walk_stream import SearchSpace
 from archivey.internal.callback_scope import is_own_refusal
 from archivey.internal.diagnostic_contexts import SalvageScanContext
 from archivey.internal.listing_limits import TEXT_ENTRY_BYTES, metadata_limit_error
@@ -163,7 +163,7 @@ class TarSalvage:
         # once a header there proves it.
         self._phases: dict[int, int] = {}
         if reader._segments is not None:
-            walker.spaces = self.space_of
+            walker.io.spaces = self.space_of
 
         # Where the ordinary walk ended, with the last member and the member count
         # there, and its own error when codec damage ended it (a damaged bzip2 block).
@@ -358,7 +358,7 @@ class TarSalvage:
         raise AssertionError("a salvaged TAR walk ended without its error")
 
     def space_of(self, offset: int) -> SearchSpace:
-        """The search space of ``offset`` (``TarWalker.spaces``): segment 1 is the
+        """The search space of ``offset`` (``WalkStream.spaces``): segment 1 is the
         decoded stream's own offsets. A later segment whose decoded start ``S`` is known
         (the xz index or the damaged block's stored sizes give it, design §4) counts in
         those offsets too: its space's origin is the segment's origin less ``S``, and
@@ -527,7 +527,7 @@ class TarSalvage:
                 start = origin
                 continue
             if result.found is None:
-                damage = self._walker.take_search_damage()
+                damage = self._walker.io.take_search_damage()
                 if (
                     damage is not None
                     and not result.limit_reached
@@ -735,7 +735,7 @@ class TarSalvage:
         # members the listing's reader found and flagged (``SalvageRequest.repeat``).
         if self._mode.repeat:
             return
-        space = self._walker.space(found.offset)
+        space = self._walker.io.space(found.offset)
         offset = found.offset - space.origin
         where = f"at offset {offset}"
         if space.segment is not None and space.known:
@@ -832,8 +832,8 @@ class TarSalvage:
         it bounds the search the jump stands in for."""
         if expected is None:
             return None
-        before = self._walker.space(expected)
-        space = self._walker.space(origin)
+        before = self._walker.io.space(expected)
+        space = self._walker.io.space(origin)
         if not (before.known and space.known):
             return None
         target = space.origin + (expected - before.origin)
@@ -857,7 +857,7 @@ class TarSalvage:
         chain it starts is walked at its phase (design §5, "a header found by an
         unaligned search"), until the walk falls back to a search
         (:meth:`_forget_phase`)."""
-        space = self._walker.space(found)
+        space = self._walker.io.space(found)
         if space.segment is not None and space.phase is None:
             self._phases[space.segment] = (found - space.origin) % BLOCKSIZE
 
@@ -866,13 +866,13 @@ class TarSalvage:
         again: the phase a found header proved holds only for its own chain. A tar
         stored in a member at an offset that is not a multiple of 512 makes a chain
         at its own phase, and the outer tar's headers after it are at another."""
-        space = self._walker.space(start)
+        space = self._walker.io.space(start)
         if space.segment is not None:
             self._phases.pop(space.segment, None)
 
     def _search_position(self, at: int) -> int:
         """The search position of the space ``at`` is in, in the walk's offsets."""
-        space = self._walker.space(at)
+        space = self._walker.io.space(at)
         return space.origin + self._mode.position(space.place(self._layer))
 
     def _limit_at(self) -> int | None:
@@ -1096,7 +1096,7 @@ class TarSalvage:
             start = max(gap.start, reached)
             self._gap = (start, gap_stop)
             confirmed_end: int | None = None
-            space = self._walker.space(start)
+            space = self._walker.io.space(start)
             try:
                 with self._mode.revisiting(
                     space.place(self._layer),
