@@ -29,7 +29,7 @@ from archivey.config import SalvageLimits
 from archivey.exceptions import CorruptionError
 from archivey.internal.bomb_tracker import AlwaysStopResourceLimitError
 from archivey.internal.salvage import (
-    ARCHIVE_LAYER,
+    ARCHIVE_PLACE,
     QuietSalvageState,
     search_forward,
 )
@@ -170,7 +170,6 @@ class SegmentSearch:
             self._read_at,
             after_bit=after_bit,
             number=number,
-            layer=ARCHIVE_LAYER,
             draw=self._draw_trial,
             config=config,
             failed_decoded=failed_decoded,
@@ -190,7 +189,7 @@ class SegmentSearch:
         if not isinstance(codec, StructuredCodec):
             return False
         structures = self._reader._salvage_mode.structures
-        memo = structures.setdefault((ARCHIVE_LAYER, None), {})
+        memo = structures.setdefault(ARCHIVE_PLACE, {})
         return codec.stream_sizes_stored(self._read_at, memo)
 
     def _draw_trial(self, count: int) -> None:
@@ -314,7 +313,6 @@ class SalvageSegments:
             # The next segment's offsets would pass 2**63: stop, and say so.
             state.limit_reached = True
             state.record_search_limit(
-                layer=ARCHIVE_LAYER,
                 started_at=max(bit, 0) // 8,
                 examined_from=max(bit, 0) // 8,
                 stopped_at=max(bit, 0) // 8,

@@ -100,6 +100,7 @@ from archivey.internal.salvage import (
     WINDOW_SIZE,
     PaidRange,
     SalvageState,
+    SearchPlace,
     SearchResult,
     search_forward,
 )
@@ -1519,6 +1520,10 @@ class SearchSpace:
     known: bool = True
     end: int | None = None
 
+    def place(self, layer: str) -> SearchPlace:
+        """This space of ``layer``, as the search driver names it."""
+        return SearchPlace(layer, segment=self.segment, decoded_offset_known=self.known)
+
 
 _ONE_SPACE = SearchSpace()
 
@@ -1943,9 +1948,7 @@ class TarWalker:
             start=start - origin,
             end=None if end is None else end - origin,
             base=base,
-            layer=layer,
-            segment=space.segment,
-            decoded_offset_known=space.known,
+            place=space.place(layer),
             paid=paid,
             # A walk through its window reads each search with one full window
             # from the start: the confirmation after a found member skips the
@@ -2243,12 +2246,10 @@ class TarWalker:
                     budget.limit_reached = True
                     space = self.space(first)
                     budget.record_search_limit(
-                        layer=layer,
                         started_at=first - space.origin,
                         examined_from=first - space.origin,
                         stopped_at=stop - space.origin,
-                        segment=space.segment,
-                        decoded_offset_known=space.known,
+                        place=space.place(layer),
                     )
                     hit = True
                     break
