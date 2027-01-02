@@ -20,19 +20,14 @@ import pytest
 
 from archivey.internal.backends.rar.backend import RarReadBackend
 from archivey.internal.backends.rar.headers import RAR5_ID, RAR_ID
-from archivey.internal.format_table import CORE_FORMATS, HandlerEntry
+from archivey.internal.format_table import CORE_FORMATS
 from tests.conftest import requires
 from tests.iso_minimal import minimal_iso
 
 
 def _reader_modules() -> set[str]:
     """The module each entry of core's table names."""
-    return {
-        (entry.handler if isinstance(entry, HandlerEntry) else entry.backend).partition(
-            ":"
-        )[0]
-        for entry in CORE_FORMATS
-    }
+    return {entry.backend.partition(":")[0] for entry in CORE_FORMATS}
 
 
 def _modules_after(code: str) -> set[str]:
@@ -50,15 +45,6 @@ def _modules_after(code: str) -> set[str]:
 def test_import_archivey_loads_no_reader_module() -> None:
     loaded = _modules_after("import archivey, archivey.formats")
     assert loaded & _reader_modules() == set()
-
-
-def _handler_modules() -> set[str]:
-    """The modules of the formats written against ``archivey.formats``."""
-    return {
-        entry.handler.partition(":")[0]
-        for entry in CORE_FORMATS
-        if isinstance(entry, HandlerEntry)
-    }
 
 
 _BACKENDS = "archivey.internal.backends"
@@ -97,14 +83,12 @@ def test_opening_a_zip_imports_the_zip_reader_only(tmp_path: Path) -> None:
 
 def test_the_registry_loads_no_reader_on_first_use() -> None:
     """The first use imports what core's formats declare (the ``backend`` modules), and
-    neither the readers of ZIP, TAR, 7z and RAR nor a module of a format written against
-    ``archivey.formats``."""
+    not the readers of ZIP, TAR, 7z and RAR."""
     loaded = _modules_after(
         "from archivey.internal.registry import get_registry\nget_registry()"
     )
     assert _readers_loaded(loaded) == set()
-    assert _reader_modules() - _handler_modules() <= loaded
-    assert loaded & _handler_modules() == set()
+    assert _reader_modules() <= loaded
 
 
 @requires("archivey_disk_images")
@@ -116,7 +100,7 @@ def test_opening_an_iso_imports_the_iso_reader_only(tmp_path: Path) -> None:
         f"with open_archive({str(path)!r}) as reader:\n"
         "    reader.members()\n"
     )
-    assert loaded & _handler_modules() == set()
+    assert _readers_loaded(loaded) == set()
     package = {m for m in loaded if m.startswith("archivey_")}
     assert "archivey_disk_images.iso" in package
     assert "archivey_disk_images.squashfs" not in package

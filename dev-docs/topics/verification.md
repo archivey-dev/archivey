@@ -256,16 +256,17 @@ Until it passes, each member's `verified` stays where its own reads left it, usu
   short changes nothing. Listing such an archive on a random-access reader reads it to
   the end, so its members are often at `CHECKSUM` before any read.
 - **A `.tar.bz2`, `.tar.bz3` or `.tar.xz` can prove files before its end, and so can a
-  `.tar.gz`, `.tar.zst` or `.tar.lz4` of several members or frames.** Each block, gzip
-  member, and zstd or LZ4 frame with a content checksum has a check of its own, so a
-  file whose data lies in blocks that passed is `CHECKSUM` once the decode is past them.
-  Bytes decoded from a restart point the file's index named do not count, nor do bytes
-  an accelerator decoded, for gzip or bzip2. If damage then keeps the decode from
-  reaching a good end, `verify_all()` still returns those files as failures, because a
-  block can be missing. One bzip2 or xz stream says at its end whether one is. Nothing
-  says it for a sequence of gzip members, zstd or LZ4 frames, bzip3 blocks, or joined
-  bzip2 or xz streams: with a whole one missing and a valid TAR left, `verify_all()`
-  finds nothing.
+  `.tar.gz`, `.tar.zst` or `.tar.lz4` of several members or frames.** So can a CPIO or
+  ar archive in the same streams (`streams/checked_spans.py` `CheckedRangeLevels`). Each
+  block, gzip member, and zstd or LZ4 frame with a content checksum has a check of its
+  own, so a file whose data lies in blocks that passed is `CHECKSUM` once the decode is
+  past them. Bytes decoded from a restart point the file's index named do not count, nor
+  do bytes an accelerator decoded, for gzip or bzip2. If damage then keeps the decode
+  from reaching a good end, `verify_all()` still returns those files as failures,
+  because a block can be missing. One bzip2 or xz stream says at its end whether one is.
+  Nothing says it for a sequence of gzip members, zstd or LZ4 frames, bzip3 blocks, or
+  joined bzip2 or xz streams: with a whole one missing and a valid archive left,
+  `verify_all()` finds nothing.
 - **A check counts as soon as it passes, also when the same decoder call then meets
   damage.** `GzipDecoder.feed` and `FramedDecoder.feed` hand back the output and the
   checks before the error, and raise it on the next call. A pipe cannot decode them

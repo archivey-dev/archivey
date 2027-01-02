@@ -335,22 +335,22 @@ them.
 A `.tar.bz2` or `.tar.bz3` archive also has a checksum for each block it is compressed in, and so
 does a `.tar.xz` written in several blocks, as `xz` does when it compresses with more than one
 thread. A `.tar.gz`, `.tar.zst` or `.tar.lz4` made of several parts that each have a checksum, as
-`bgzip` and `pzstd` write, works the same way. A TAR file reaches `CHECKSUM` as soon as every block
-its data lies in has passed its check, without waiting for the end of the archive. That needs a
-decompressor that says which blocks passed. The accelerator for gzip and bzip2 doesn't, so when it
-decompresses the archive, no file reaches `CHECKSUM` before the end of the archive, as above. Under
-`AUTO`, it can be used for a `.tar.bz2` file on disk of 1 MiB or more, or a `.tar.gz` of 16 MiB or
-more, and `use_rapidgzip` turns it on or off.
-If a later block is damaged, the files in the earlier blocks keep `CHECKSUM`, except, in a
-`.tar.xz`, the files that end in the block right before the damage: an xz block counts as checked
-only once the decompressor is past its end. `verify_all()` still returns the files that kept
-`CHECKSUM`, because without the check at the end of the archive a block can be missing. A file that
-spans a block cut out whole has passed every block check with the wrong bytes.
+`bgzip` and `pzstd` write, works the same way, and so do compressed CPIO and ar archives
+(`.cpio.xz`, `.a.bz2`). A file reaches `CHECKSUM` as soon as every block its data lies in has passed
+its check, without waiting for the end of the archive. That needs a decompressor that says which
+blocks passed. The accelerator for gzip and bzip2 doesn't, so when it decompresses the archive, no
+file reaches `CHECKSUM` before the end of the archive, as above. Under `AUTO`, it can be used for a
+`.tar.bz2` file on disk of 1 MiB or more, or a `.tar.gz` of 16 MiB or more, and `use_rapidgzip`
+turns it on or off. If a later block is damaged, the files in the earlier blocks keep `CHECKSUM`,
+except, in a `.tar.xz`, the files that end in the block right before the damage: an xz block counts
+as checked only once the decompressor is past its end. `verify_all()` still returns the files that
+kept `CHECKSUM`, because without the check at the end of the archive a block can be missing. A file
+that spans a block cut out whole has passed every block check with the wrong bytes.
 
 Only bzip2 and xz have a check at the end that finds a missing block. Nothing in a `.tar.gz`,
 `.tar.zst` or `.tar.lz4` of several parts says how many there should be. The same goes for bzip2
 and xz files joined into one, as `pbzip2` writes: each has its own check at its end. When a whole
-part is missing and what is left is still a valid TAR, every check passes.
+part is missing and what is left is still a valid archive, every check passes.
 
 ### Checking without keeping the bytes
 

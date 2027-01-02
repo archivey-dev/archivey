@@ -41,11 +41,7 @@ import pytest
 import archivey.types as archivey_types
 from archivey import ArchiveFormat, ArchiveyError, StreamFormat, open_archive
 from archivey.formats import FormatHandler
-from archivey.internal.format_table import (
-    CORE_FORMATS,
-    HandlerEntry,
-    load,
-)
+from archivey.internal.format_table import load
 from archivey.types import ArchiveInfoExtra, MemberExtra, TarExtra
 from tests import moved_formats
 from tests.conftest import has_package, requires
@@ -566,8 +562,8 @@ def test_a_key_constant_is_final() -> None:
 
 
 def _handler_paths() -> list[str]:
-    """Where each format's handler is: core's own, and those of the installed packages."""
-    paths = [entry.handler for entry in CORE_FORMATS if isinstance(entry, HandlerEntry)]
+    """Where the handler of each installed package's formats is."""
+    paths: list[str] = []
     for source in PACKAGES_SRC:
         [manifest] = source.glob("*/archivey-manifest.toml")
         if has_package(manifest.parent.name):

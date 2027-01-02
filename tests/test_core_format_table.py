@@ -43,12 +43,6 @@ def test_no_backend_module_registers_itself() -> None:
     ] == []
 
 
-def test_core_has_no_reader_written_against_the_plugin_interface() -> None:
-    """Each is in a package of archivey's own, and core keeps its hint."""
-    entries = format_table.CORE_FORMATS
-    assert [e for e in entries if isinstance(e, format_table.HandlerEntry)] == []
-
-
 @requires("archivey_dmg")
 def test_the_dmg_trailer_is_the_koly_block_udif_parses() -> None:
     from archivey_dmg import udif
@@ -95,10 +89,3 @@ def test_the_table_turns_salvage_on_for_its_salvage_readers() -> None:
         "cpio",
         "deb",
     }
-    for entry in format_table.CORE_FORMATS:
-        if not isinstance(entry, format_table.HandlerEntry):
-            continue
-        handler = format_table.load(entry.handler)
-        backend = registry.registered_reader(handler.format)  # type: ignore[attr-defined]
-        assert backend is not None, entry.handler
-        assert not backend.SUPPORTS_SALVAGE, entry.handler

@@ -28,7 +28,7 @@ from archivey.internal.diagnostic_contexts import (
     SalvageScanContext,
 )
 from archivey.internal.streams.codecs.bzip2_blocks import BLOCK_MAGIC, find_markers
-from archivey.types import StreamFormat
+from archivey.types import StreamFormat, Verification
 from tests.ar_samples import archive_with_offsets as _ar
 from tests.cpio_samples import archive_with_offsets as _cpio
 from tests.salvage_util import salvage_kwargs
@@ -480,7 +480,6 @@ def test_a_later_segments_block_checks_raise_its_members_to_checksum(
     # A later segment cannot reach the stream's whole-stream check, but its own
     # blocks' checks cover its members' data: those members are CHECKSUM, as a
     # TAR walk's are.
-    from archivey.types import Verification
 
     files = _files()
     raw, offsets = (_cpio if container == "cpio" else _ar)(files)
@@ -509,7 +508,6 @@ def test_raising_later_segment_members_costs_linear_checks(
     # still waiting, so the level checks grow with the member count, not its
     # square.
     from archivey.internal.streams.checked_spans import CheckedSpans
-    from archivey.types import Verification
 
     count = 3000
     # Block 0 (damaged) holds the large files; every small one is in block 1.
@@ -590,3 +588,46 @@ def test_a_size_past_the_segment_span_does_not_go_on_in_the_next_segment() -> No
     second = [n for n, at in offsets.items() if starts[1] <= at < starts[2] - 3200]
     assert len(second) > 10
     assert [n for n in second if n not in names] == []
+
+
+@pytest.mark.parametrize("streaming", [False, True])
+@pytest.mark.parametrize("container", ["cpio", "ar"])
+def test_a_file_is_checksum_verified_once_its_blocks_pass(
+    container: str, streaming: bool
+) -> None:
+    # As a compressed TAR's files are: without waiting for the archive's end.
+    raw, _offsets = (_cpio if container == "cpio" else _ar)(_files())
+    fmt = CPIO_BZ2 if container == "cpio" else AR_BZ2
+    data = bz2.compress(raw, 1)
+    with open_archive(io.BytesIO(data), format=fmt, streaming=streaming) as reader:
+        seen = []
+        for member, stream in reader.stream_members():
+            if stream is not None:
+                assert member.verifiable is Verification.CHECKSUM
+                stream.read()
+                seen.append(member)
+            if len(seen) == 120:
+                break
+        levels = [m.verified for m in seen]
+    # The last few are in the block the walk is in, whose check has not run.
+    assert set(levels[:60]) == {Verification.CHECKSUM}
+
+
+@pytest.mark.parametrize("streaming", [False, True])
+@pytest.mark.parametrize("container", ["cpio", "ar"])
+def test_files_the_blocks_before_damage_raised_are_still_failures(
+    container: str, streaming: bool
+) -> None:
+    # Only the check at the stream's end shows that no block is missing, and the
+    # damage keeps it from running: as in a compressed TAR, the files keep CHECKSUM
+    # and verify_all() returns them.
+    raw, _offsets = (_cpio if container == "cpio" else _ar)(_files())
+    fmt = CPIO_BZ2 if container == "cpio" else AR_BZ2
+    data = _bz2_damaged(raw, 3)
+    with open_archive(io.BytesIO(data), format=fmt, streaming=streaming) as reader:
+        report = reader.verify_all()
+        files = [m for m in reader.members_report().members if m.is_file]
+    raised = [m for m in files if m.verified is Verification.CHECKSUM]
+    assert len(raised) > 50
+    failed = {id(m) for m, _error in report.failures}
+    assert {id(m) for m in files} <= failed
