@@ -2670,9 +2670,21 @@ def test_bytes_after_a_brotli_stream_on_a_pipe_are_reported() -> None:
 
 
 @needs_speedups
-def test_lha_arj_and_zoo_fixtures_read_the_same_through_the_lzh_kernel() -> None:
+def test_lha_arj_and_zoo_fixtures_read_the_same_through_the_lzh_kernel(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     """Every lhasa, ARJ and Zoo fixture reads the same with the LZH kernel as with the
     Python decoder."""
+    package = deps.archivey_speedups.load()
+    assert package is not None
+    real = package.lzh.Decompressor
+    built: list[object] = []
+
+    def decompressor(*args: object, **kwargs: object) -> object:
+        built.append(args)
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(package.lzh, "Decompressor", decompressor)
     paths = sorted(LHASA.glob("*.lz[hs]")) + sorted(ARJ_FIXTURES.glob("*.arj"))
     paths += sorted(ZOO_FIXTURES.glob("*.zoo"))
     assert len(paths) > 20
@@ -2686,6 +2698,9 @@ def test_lha_arj_and_zoo_fixtures_read_the_same_through_the_lzh_kernel() -> None
         except ArchiveyError as exc:
             got = type(exc)
         assert got == expected, path.name
+    # A released package older than the revision needed is not used.
+    used = package.KERNELS["lzh"] >= _select.MIN_REVISIONS["lzh"]
+    assert bool(built) is used
 
 
 _SMALL_BLOCKS = {
