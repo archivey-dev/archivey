@@ -158,19 +158,20 @@ every seek point, checksum, warning and error is the ordinary decoder's.
      the decoder comes to the next one, and a dropped one until its thread lets go of it.
 
    The other half of `max_decoder_memory` is left for the ordinary decoder. It holds a
-   block that it decodes itself whole until the CRC fits: 46.6 MB at most.
-   With a `max_decoder_memory` under 96 MiB there are no threads. This bound is apart
-   from the one for members decoded ahead (§2). Not counted is what a thread's decoder
-   works with, which does not grow with the input: for bzip2 one block of input twice,
-   once shifted to whole bytes (4 MiB at most), one step of output (1 MiB) and `bz2`'s
-   own 4 MiB.
+   block that it decodes itself whole until the CRC fits: 46.6 MB at most. So with a
+   `max_decoder_memory` under 96 MiB there are no threads.
+
+   This bound is apart from the one for members decoded ahead (§2). Not counted is what
+   a thread's decoder works with, which does not grow with the input: for bzip2 one
+   block of input twice, once shifted to whole bytes (4 MiB at most), one step of output
+   (1 MiB) and `bz2`'s own 4 MiB.
 5. Closing the stream never waits for a thread. A thread ends when no block waits, so a
    stream dropped without a close leaves none behind. A read that failed drops all that
-   was read and decoded ahead, as the caller may keep the stream. An interrupt in a read must not
-   leave the threads' lock held either, or they would wait for good: each call of
-   `BlockJobs` on the reader's thread lets go of it (`_on_the_reader`). It can also stop
-   the start of a thread that runs all the same. So the thread says under the lock that
-   it has begun, and from then on only the thread gives its place back (`_Turn`).
+   was read and decoded ahead, as the caller may keep the stream. An interrupt in a read
+   must not leave the threads' lock held either, or they would wait for good: each call
+   of `BlockJobs` on the reader's thread lets go of it (`_on_the_reader`). It can also
+   stop the start of a thread that runs all the same. So the thread says under the lock
+   that it has begun, and from then on only the thread gives its place back (`_Turn`).
 6. A forked child has none of the threads, and a new lock. It decodes the blocks that
    they had itself, and starts threads for new ones.
 
