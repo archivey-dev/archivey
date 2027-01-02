@@ -349,7 +349,8 @@ class BlockJobs(Generic[T]):
         with self._changed:
             while job.started and not job.done:
                 self._changed.wait()
-            out, held = job.out, job.held
+            # One that no thread began counts by its size still, and gave nothing.
+            out, held = job.out, 0 if job.out is None else job.held
             self._taken = held
             job.held = 0
         self._drop(key)
