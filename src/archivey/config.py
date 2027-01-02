@@ -445,7 +445,10 @@ class ListingLimits:
     listing does not weigh. ISO weighs the full UDF paths when the archive is opened, so
     ``open_archive()`` can refuse a deep UDF tree. A cabinet's block tables, read as
     members of each folder are first opened and kept for the reader's life, count 256
-    bytes per data block, so opening a member can raise too.
+    bytes per data block, so opening a member can raise too. A ZIP read from a pipe
+    keeps the text of small members, which may be symlink targets, up to a quarter of
+    this amount; past that it drops the longest, and raises at the end when one of them
+    was a link's target.
 
     An archive a format reads inside its own (``ReaderContext.open_nested``) counts
     toward the same total: what its reader keeps beyond the members it hands out is
@@ -1295,8 +1298,7 @@ class ArchiveyConfig:
     It is ignored for other data and for a pipe or another source that cannot seek or
     whose size is unknown. ZIP members and 7z blocks are not decoded ahead for archives
     read from a remote file or from inside another archive, nor for a ZIP opened with
-    ``seekable_members=True`` or
-    ``use_rapidgzip=AcceleratorMode.ON``.
+    ``seekable_members=True`` or ``use_rapidgzip=AcceleratorMode.ON``.
     """
 
     _on_diagnostic: OnDiagnostic | None = field(default=None, repr=False)

@@ -81,6 +81,9 @@ Also changed:
   (as `bgzip` and `pzstd` write), `member.verified` is `CHECKSUM` as soon as the parts
   that hold the file have passed, not only at the end of the archive. Files before
   damage stay confirmed.
+- When the loop over a ZIP from `open_pipe()` ends, symlinks have their `link_target`
+  too, not only the `type`. If the ZIP holds so much text in small files that a target
+  could not be kept in memory, the loop ends with `ResourceLimitError`.
 - **Breaking:** `archivey extract` without `-d` no longer merges an archive's single top
   folder into a folder of the same name. A folder or file at the top whose name is
   taken, `data` from `extract -` included, gets a free name, such as `proj (1)/`,
@@ -101,6 +104,8 @@ Also changed:
 - Listing an uncompressed TAR file takes about a fifth of the time: 9 ms instead of 48
   for 1,000 files packed by GNU `tar`. It does not change for a TAR that stores each
   file's exact times (`tar --format=pax`, Python's `tarfile.add()`).
+- Extracting a whole 7z that holds symlinks decodes it once instead of twice, when the
+  call has no `filter=`.
 - Listing a ZIP after reading `reader.info` takes about a quarter less time: the ZIP's
   index is read once instead of twice.
 - Extracting many small files takes about a quarter less time: 1,000 files of 1 KB from

@@ -150,8 +150,6 @@ def _fields(member: ArchiveMember) -> dict[str, object]:
         field.name: getattr(member, field.name)
         for field in dataclasses.fields(member)
         if field.name[0] != "_"
-        # The link's target is its data, which the pass has gone past.
-        and field.name not in ("link_target", "link_target_member")
     }
 
 
@@ -436,6 +434,13 @@ def _pass_whole(archive: archivey.ArchiveReader) -> None:
         pass
 
 
+def _pass_whole_or_fail(archive: archivey.ArchiveReader) -> None:
+    for _, stream in archive.stream_members():
+        if stream is not None:
+            with contextlib.suppress(CorruptionError):
+                stream.read()
+
+
 def _pass_partly(archive: archivey.ArchiveReader) -> None:
     for _, stream in archive.stream_members():
         if stream is not None:
@@ -632,6 +637,39 @@ def test_a_damaged_windows_link_has_no_target(read: bool) -> None:
 _SPOILT = [("whole", _BUFFER), ("link", _BUFFER)]
 
 
+@pytest.mark.parametrize("run", [_pass_whole_or_fail, _pass_unread])
+@pytest.mark.parametrize("late", [False, True], ids=["sized", "late"])
+@pytest.mark.parametrize("size", [5, 8])
+def test_short_damaged_data_does_not_make_a_windows_link_a_file(
+    size: int, late: bool, run: Callable[[archivey.ArchiveReader], None]
+) -> None:
+    """As in a file read: what failed its check says nothing of the member's type."""
+    data = _windows_zip(
+        zipfile.ZIP_STORED, late=late, members=[("short", b"abcdefgh"[:size])]
+    )
+    data = data.replace(b"abcde", b"abcXe")
+    with archivey.open_archive(io.BytesIO(data)) as archive:
+        (listed,) = archive.members()
+    with _open_pipe(data) as archive:
+        run(archive)
+        (short,) = archive.members_report().members
+    for member in (listed, short):
+        assert (member.type, member.link_target) == (MemberType.SYMLINK, None)
+    assert not short.diagnostics
+
+
+@pytest.mark.parametrize("size", [5, 5000])
+def test_a_strong_encrypted_unix_link_is_reported_as_from_a_file(size: int) -> None:
+    data = bytearray(_unix_zip(zipfile.ZIP_STORED, [("link", b"x" * size)]))
+    data[data.index(b"link") - 24] |= 0x41  # the flags of its two headers
+    data[data.rindex(b"link") - 38] |= 0x41
+    with archivey.open_archive(io.BytesIO(data)) as archive:
+        listed = _links(archive)
+    with _open_pipe(bytes(data)) as archive:
+        _pass_unread(archive)
+        assert _links(archive) == listed
+
+
 @pytest.mark.parametrize("read", [False, True])
 @pytest.mark.parametrize(
     "method", [zipfile.ZIP_STORED, zipfile.ZIP_DEFLATED, zipfile.ZIP_BZIP2]
@@ -703,7 +741,7 @@ def test_looking_for_a_link_counts_as_decoding(
     that the caller reads whole is decoded, and counted, once."""
     target = "d\\" * 1500 + "x"
     buffer = _reparse_buffer(IO_REPARSE_TAG_SYMLINK, target, target)
-    data = _windows_zip(members=[("link", buffer), ("file", b"text" * 1000)])
+    data = _windows_zip(members=[("link", buffer), ("file", b"text\n" * 800)])
     again = {_pass_whole: 0, _pass_partly: 3}.get(run, 0)
     # Eight bytes tell that the second member is no link.
     total = len(buffer) + again + (4000 if run is _pass_whole else 8 + again)
@@ -772,6 +810,24 @@ def test_looking_for_a_link_is_held_to_the_ratio(
         assert (link.link_target, reasons) == (None, ["target_over_ratio_limit"])
 
 
+@pytest.mark.parametrize("run", [_pass_whole_or_refused, _pass_partly, _pass_unread])
+def test_a_unix_link_past_the_ratio_is_reported(
+    run: Callable[[archivey.ArchiveReader], None],
+) -> None:
+    config = ArchiveyConfig(
+        decoder_limits=DecoderLimits(
+            max_ratio=2, ratio_activation_threshold=1, live_ratio_activation_threshold=1
+        )
+    )
+    data = _unix_zip(zipfile.ZIP_DEFLATED, [("link", b"a" * 4000)])
+    with _open_pipe(data, config=config) as archive:
+        run(archive)
+        _, link, _ = archive.members_report().members
+    assert (link.type, link.link_target) == (MemberType.SYMLINK, None)
+    (diagnostic,) = link.diagnostics
+    assert cast("Any", diagnostic.context).reason == "target_over_ratio_limit"
+
+
 def test_a_provider_is_not_asked_for_a_member_nobody_reads() -> None:
     asked = []
 
@@ -794,6 +850,198 @@ def test_a_strict_policy_refuses_a_windows_link_with_no_target() -> None:
             _pass_unread(archive)
         with pytest.raises(ArchiveyError):
             archive.members_report()
+
+
+# --- Unix links -----------------------------------------------------------------------
+
+
+def _unix_zip(
+    method: int, links: list[tuple[str, bytes]], *, late: bool = False
+) -> bytes:
+    """A file, links and a file with the data of a link."""
+    out = io.BytesIO()
+    with zipfile.ZipFile(_PipeOut(out) if late else out, "w", method) as archive:
+        for name, mode, data in (
+            ("a.txt", 0o100644, b"hello\n"),
+            *((name, 0o120777, data) for name, data in links),
+            ("one line", 0o100644, b"a.txt"),
+        ):
+            archive.writestr(_entry(name, mode, compress_type=method), data)
+    return out.getvalue()
+
+
+_LONGEST = b"d/" * 2047 + b"xy"
+_UNIX_LINKS = [
+    ("link", b"a.txt"),
+    ("to a link", b"link"),
+    ("dangling", b"../no such file"),
+    ("name of 1", b"x"),
+    ("not UTF-8", b"caf\xe9/x"),
+    ("control", b"a\x1b[1m"),
+    ("empty", b""),
+    ("longest", _LONGEST),
+    ("too long", _LONGEST + b"z"),
+    ("far too long", b"x" * 100_000),
+]
+
+
+@pytest.mark.parametrize("run", _PASSES)
+@pytest.mark.parametrize("late", [False, True], ids=["sized", "late"])
+@pytest.mark.parametrize("method", METHODS)
+def test_unix_links_match_the_file_read(
+    method: int, late: bool, run: Callable[[archivey.ArchiveReader], None]
+) -> None:
+    slow = method in (zipfile.ZIP_BZIP2, zipfile.ZIP_LZMA)
+    if slow and not late and run is not _pass_whole:
+        pytest.skip("not decoded for this: test_a_slow_method_is_decoded_once")
+    data = _unix_zip(method, _UNIX_LINKS, late=late)
+    with archivey.open_archive(io.BytesIO(data)) as archive:
+        listed = _links(archive)
+    with _open_pipe(data) as archive:
+        run(archive)
+        assert _links(archive) == listed
+        by_name = {m.name: m for m in archive.members_report().members}
+    assert by_name["to a link"].link_target == "link"
+    assert by_name["to a link"].link_target_member is by_name["a.txt"]
+    assert by_name["longest"].link_target == _LONGEST.decode()
+    assert by_name["too long"].link_target is None
+    assert by_name["one line"].type is MemberType.FILE
+
+
+def _assert_not_kept(link: ArchiveMember) -> None:
+    (diagnostic,) = link.diagnostics
+    assert diagnostic.code is DiagnosticCode.SYMLINK_TARGET_UNAVAILABLE
+    assert diagnostic.context.reason == "target_not_kept"  # type: ignore[union-attr]  # the code's own context type
+
+
+def test_a_unix_link_with_a_line_break_or_nul_gets_no_target() -> None:
+    """The documented limit. In a file read these are targets."""
+    links = [("nl", b"a\nb"), ("nul", b"a\0b"), ("long nul", b"abcdefghijkl\0")]
+    data = _unix_zip(zipfile.ZIP_DEFLATED, links)
+    with _open_pipe(data) as archive:
+        _pass_whole(archive)
+        members = archive.members_report().members
+    found = [m for m in members if m.is_link]
+    assert len(found) == len(links)
+    for link in found:
+        assert link.link_target is None
+        assert not link.link_target_unrecorded
+        _assert_not_kept(link)
+    config = ArchiveyConfig(diagnostic_policy=DiagnosticPolicy.STRICT)
+    with (
+        _open_pipe(data, config=config) as archive,
+        pytest.raises(DiagnosticRaisedError),
+    ):
+        _pass_whole(archive)
+
+
+def test_a_unix_link_nobody_looked_at_is_not_reported() -> None:
+    links = [("link", b"a.txt"), ("other", b"not/a.txt")]
+    with _open_pipe(_unix_zip(zipfile.ZIP_BZIP2, links)) as archive:
+        _pass_unread(archive)
+        members = archive.members_report().members
+    assert [(m.link_target, m.diagnostics) for m in members if m.is_link] == [
+        (None, ())
+    ] * 2
+
+
+@pytest.mark.parametrize("read", [False, True])
+def test_an_encrypted_unix_link_has_its_target_when_it_was_read(read: bool) -> None:
+    data = bytearray(build_zipcrypto_zip(b"right", b"link", b"a.txt"))
+    entry = data.index(b"PK\x01\x02")
+    data[entry + 5] = 3  # made on Unix
+    data[entry + 38 : entry + 42] = struct.pack("<I", 0o120777 << 16)
+    with _open_pipe(bytes(data), password=b"right") as archive:
+        (_pass_whole if read else _pass_unread)(archive)
+        (link,) = archive.members_report().members
+    assert link.type is MemberType.SYMLINK
+    assert link.link_target == ("a.txt" if read else None)
+
+
+def test_unix_links_stay_unread_when_the_config_says_so() -> None:
+    config = ArchiveyConfig(read_link_targets=False)
+    data = _unix_zip(zipfile.ZIP_DEFLATED, _UNIX_LINKS)
+    with _open_pipe(data, config=config) as archive:
+        _pass_whole(archive)
+        members = archive.members_report().members
+    assert {member.link_target for member in members} == {None}
+
+
+@pytest.mark.parametrize("read", [False, True])
+def test_a_damaged_unix_link_has_no_target(read: bool) -> None:
+    data = _unix_zip(zipfile.ZIP_STORED, [("link", b"target"), ("link2", b"b.txt")])
+    data = data.replace(b"target", b"tarnet")
+    with _open_pipe(data) as archive:
+        for _, stream in archive.stream_members():
+            if read and stream is not None:
+                with contextlib.suppress(CorruptionError):
+                    stream.read()
+        by_name = {m.name: m for m in archive.members_report().members}
+    assert by_name["link"].link_target is None
+    assert by_name["link2"].link_target == "b.txt"
+
+
+@pytest.mark.parametrize("read", [False, True])
+def test_a_unix_link_with_a_damaged_local_signature_has_no_target(read: bool) -> None:
+    data = bytearray(_unix_zip(zipfile.ZIP_DEFLATED, [("link", b"a.txt")]))
+    data[data.index(b"link") - 30] ^= 1  # the signature of its local header
+    with _open_pipe(bytes(data)) as archive:
+        for _, stream in archive.stream_members():
+            if read and stream is not None:
+                with contextlib.suppress(CorruptionError):
+                    stream.read()
+        _, link, _ = archive.members_report().members
+    assert (link.type, link.link_target) == (MemberType.SYMLINK, None)
+
+
+@pytest.mark.parametrize("late", [False, True], ids=["sized", "late"])
+def test_small_files_do_not_use_up_the_listing_limit(late: bool) -> None:
+    """The text of files is not metadata: past its own bound the longest is dropped.
+    That a link loses its target to it is an error."""
+    config = ArchiveyConfig(listing_limits=ListingLimits(max_metadata_bytes=20_000))
+    files = [(f"{i}", b"x" * 3000) for i in range(100)]
+
+    def build(*members: tuple[str, bytes]) -> bytes:
+        out = io.BytesIO()
+        with zipfile.ZipFile(_PipeOut(out) if late else out, "w") as archive:
+            for name, data in members:
+                mode = 0o100644 if name.isdigit() else 0o120777
+                archive.writestr(_entry(name, mode), data)
+        return out.getvalue()
+
+    with _open_pipe(build(("link", b"a.txt"), *files), config=config) as archive:
+        kept = 0
+        for _ in archive.stream_members():
+            held = [
+                read.link_data or b""
+                for read in cast("ZipPipeReader", archive)._read.values()
+            ]
+            kept = max(kept, sum(map(len, held)))
+        by_name = {m.name: m for m in archive.members_report().members}
+        assert archive.members_report().error is None
+    assert kept <= 20_000 // 4 + len(files)
+    assert by_name["link"].link_target == "a.txt"
+
+    long = ("long", b"d/" * 1500)
+    for data in (build(long, *files), build(*files, long)):
+        for run in _PASSES:
+            with (
+                _open_pipe(data, config=config) as archive,
+                pytest.raises(
+                    ResourceLimitError,
+                    match=r"'long' was not kept.* 5000 bytes.*max_metadata_bytes=20000",
+                ),
+            ):
+                run(archive)
+        roomy = ArchiveyConfig(listing_limits=ListingLimits(max_metadata_bytes=2**21))
+        with _open_pipe(data, config=roomy) as archive:
+            _pass_unread(archive)
+            by_name = {m.name: m for m in archive.members_report().members}
+        assert by_name["long"].link_target == "d/" * 1500
+        unread = dataclasses.replace(config, read_link_targets=False)
+        with _open_pipe(data, config=unread) as archive:
+            _pass_unread(archive)
+            assert archive.members_report().error is None
 
 
 # --- What is unknown raises -----------------------------------------------------------

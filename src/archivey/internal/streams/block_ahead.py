@@ -333,9 +333,9 @@ if hasattr(os, "register_at_fork"):
 def block_jobs(config: StreamConfig) -> BlockJobs | None:
     """The jobs for one stream opened with ``config``, or ``None`` when it is decoded
     without threads: they are not asked for, or the source cannot seek or has no known
-    size. A pipe's bytes may not have come yet, and the bytes read of a source of unknown
-    size are the ratio guard's denominator. Nor with a ``max_decoder_memory`` under
-    ``MIN_MEMORY``.
+    size. A pipe's bytes may not have come yet, and the bytes read of a source of
+    unknown size are the ratio guard's denominator. Nor with a ``max_decoder_memory``
+    under ``MIN_MEMORY``.
 
     The jobs together, their input and output, stay within half of
     ``max_decoder_memory``. The other half is for what the ordinary decoder holds.
