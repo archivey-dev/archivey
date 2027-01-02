@@ -40,6 +40,7 @@ from tests.test_block_ahead import (
     _open,
     _outcome,
     _wait_until,
+    _wait_until_begun,
     check_a_forked_child,
     check_interrupts_beside_the_lock,
     check_interrupts_on_any_line,
@@ -518,6 +519,7 @@ def test_the_threads_are_of_use_again_once_the_large_dictionary_is_gone() -> Non
 
     def out(key: int) -> bytes | None:
         jobs.add(key, key, 10, lambda reserve: b"x", size=1, memory=20)
+        _wait_until_begun(jobs, key)
         return jobs.take(key)
 
     jobs.decoder_takes(90)
@@ -747,6 +749,7 @@ def test_a_block_decodes_from_the_pieces_it_was_read_in(kind: str, size: int) ->
     out = b""
     at = 0 if kind == "lzip" else 12
     while (end := jobs.end_of(at)) is not None:
+        _wait_until_begun(jobs, at)
         taken = jobs.take(at)
         assert taken is not None
         out += taken[0] if kind == "lzip" else taken
