@@ -1283,6 +1283,10 @@ def _whole_decoder(
     )
 
 
+class FailedBeforeStart(Exception):
+    """The source failed at bytes that only :class:`KeptBlock` reads for this file."""
+
+
 class KeptBlock:
     """The output of a small solid folder whose only coder is LZMA2, decoded as far as
     the reads so far needed, and kept whole.
@@ -1292,8 +1296,12 @@ class KeptBlock:
     threads take turns.
 
     The packed bytes come from the read's ``fetch(offset, size)``, as far as the decoder
-    needs them and in the slices that the ordinary decoder reads. What it raises goes to
-    the caller, and the block stays as it was: a later read asks for them again.
+    needs them. The ordinary decoder of the file starts at the packed offset that
+    ``starts()`` gives, a restart, and reads ``FEED_SLICE`` at a time from there. The
+    slices here end where those do, so a source that fails past the last byte needed
+    fails both or neither. What ``fetch`` raises goes to the caller, and the block stays
+    as it was: a later read asks for the same bytes again. One before that start raises
+    :class:`FailedBeforeStart` instead, as the ordinary decoder does not read there.
     """
 
     _STEP = 64 * 1024
@@ -1327,46 +1335,59 @@ class KeptBlock:
         decoder = _whole_decoder(folder, config=config, beside=size)
         return None if decoder is None else cls(decoder, packed_size, size)
 
-    @property
-    def decoded(self) -> int:
-        """How many bytes of the folder are decoded."""
-        return len(self._data)
-
     def read(
-        self, start: int, size: int, fetch: Callable[[int, int], bytes]
+        self,
+        start: int,
+        size: int,
+        fetch: Callable[[int, int], bytes],
+        starts: Callable[[], int],
     ) -> bytes | None:
         """``size`` bytes at ``start``, or ``None`` when the folder does not decode that
         far, or ends there otherwise than it should. The caller checks their CRC."""
         end = start + size
+        origin: int | None = None
         with self._lock:
             while len(self._data) < end or (end == self._size and self._decoder):
-                if not self._decode_more(end, fetch):
+                if origin is None:
+                    origin = starts()
+                if not self._decode_more(end, origin, fetch):
                     break
             if len(self._data) < end or (end == self._size and not self._ended_well):
                 return None
             # A ``memoryview`` that PyPy has not freed yet would refuse the next step.
             return bytes(self._data[start:end])
 
-    def _decode_more(self, end: int, fetch: Callable[[int, int], bytes]) -> bool:
+    def _decode_more(
+        self, end: int, origin: int, fetch: Callable[[int, int], bytes]
+    ) -> bool:
         """Decode at least a step; whether there can be more. The decoder is dropped at
         the end, and after an error or an interrupt, which loses bytes."""
         try:
-            return self._decode_step(end, fetch)
+            return self._decode_step(end, origin, fetch)
         finally:
             self.has_decoder = self._decoder is not None
 
-    def _decode_step(self, end: int, fetch: Callable[[int, int], bytes]) -> bool:
+    def _decode_step(
+        self, end: int, origin: int, fetch: Callable[[int, int], bytes]
+    ) -> bool:
         decoder, self._decoder = self._decoder, None
         if decoder is None:
             return False
         packed = b""
         if decoder.needs_input:
-            want = min(FEED_SLICE, self._packed_size - self._fed)
+            fed = self._fed
+            # To the next of the slices that count from ``origin``, or to ``origin``.
+            want = min(
+                FEED_SLICE - (fed - origin) % FEED_SLICE,
+                self._packed_size - fed,
+            )
             try:
-                packed = fetch(self._fed, want) if want else b""
-            except Exception:
+                packed = fetch(fed, want) if want else b""
+            except Exception as exc:
                 # The decoder has lost nothing.
                 self._decoder = decoder
+                if fed < origin:
+                    raise FailedBeforeStart from exc
                 raise
             if not packed:
                 return False

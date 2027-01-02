@@ -78,31 +78,76 @@ def test_a_late_member_decodes_from_the_last_restart(archive: bytes) -> None:
     assert decoded == offset - _restart(offset) + _SIZE
 
 
-@pytest.mark.parametrize("kept_block", [True, False])
-def test_an_unreadable_start_does_not_cost_a_member_past_a_restart(
-    archive: bytes, kept_block: bool, monkeypatch: pytest.MonkeyPatch
+class _Failing(io.BytesIO):
+    """A source that raises, once ``how`` is set: for a read that goes past ``bad``, or
+    for one that takes that byte, each time or only the first."""
+
+    how: str | None = None
+    bad = 0
+
+    def read(self, n: int | None = -1, /) -> bytes:
+        at = self.tell()
+        end = len(self.getbuffer()) if n is None or n < 0 else at + n
+        if self.how and end > self.bad and (self.how == "past" or at <= self.bad):
+            if self.how == "once":
+                self.how = None
+            raise OSError(5, "unreadable")
+        return super().read(n)
+
+
+@pytest.mark.parametrize(
+    ("how", "bad", "errors"),
+    [
+        # Before the restart that the later members are read from.
+        ("at", 40_000, {"m00"}),
+        ("once", 40_000, {"m00"}),
+        # In the 64 KiB slice that a decode from the folder's start reads last for
+        # m03, and one from the restart does not read. The other way round for m08.
+        ("past", 1_032_192, {"m08", "m11"}),
+        ("past", 2_310_144, {"m08", "m11"}),
+        # Just after a restart, in a slice that counted from the folder's start would
+        # begin before it.
+        ("once", 710_000, {"m03"}),
+    ],
+)
+def test_a_failing_source_costs_what_a_decode_from_the_restart_reads(
+    archive: bytes,
+    how: str,
+    bad: int,
+    errors: set[str],
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Also where the folder is small enough to be decoded from its start and kept."""
+    """Also where the folder is small enough to be decoded from its start and kept. In a
+    pass, both decode it from its start."""
 
-    class Unreadable(io.BytesIO):
-        bad = False
+    def outcome() -> tuple[set[str], list[str]]:
+        by_name: set[str] = set()
+        passes: list[str] = []
+        for name in (_NAMES[i] for i in (0, 3, 8, 11)):
+            source = _Failing(archive)
+            with open_archive(source) as reader:
+                reader.members()
+                source.how, source.bad = how, bad
+                try:
+                    assert reader.read(name) == _FILES[name]
+                except OSError:
+                    by_name.add(name[:3])
+            source = _Failing(archive)
+            with open_archive(source) as reader:
+                reader.members()
+                source.how, source.bad = how, bad
+                try:
+                    for _, stream in reader.stream_members([name]):
+                        assert stream is not None
+                        assert stream.read() == _FILES[name]
+                except OSError:
+                    passes.append(name[:3])
+        return by_name, passes
 
-        def read(self, n: int | None = -1, /) -> bytes:
-            at = self.tell()
-            # Inside a chunk, so that the walk over the chunk headers does not meet it.
-            if self.bad and (n is None or n < 0 or at <= 40_000 < at + n):
-                raise OSError(5, "unreadable")
-            return super().read(n)
-
-    if not kept_block:
-        monkeypatch.setattr(sevenzip_reader, "_KEPT_BLOCK_SIZE", 0)
-    source = Unreadable(archive)
-    with open_archive(source) as reader:
-        reader.members()
-        source.bad = True
-        with pytest.raises(OSError, match="unreadable"):
-            reader.read(_NAMES[0])
-        assert reader.read(_NAMES[11]) == _FILES[_NAMES[11]]
+    fast = outcome()
+    assert fast[0] == errors
+    monkeypatch.setattr(sevenzip_reader, "_KEPT_BLOCK_SIZE", 0)
+    assert fast == outcome()
 
 
 @pytest.mark.parametrize("seekable", [False, True])
