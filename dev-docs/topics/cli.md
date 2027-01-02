@@ -24,7 +24,7 @@ files.
 | `4` to `127` are not used | They stay free for later meanings |
 | A pattern that matches nothing is named on stderr. When the patterns select no member at all, `test`, `extract`, `hash` and `cat` exit with `1` | A typo in a script would otherwise do nothing and look fine |
 | An empty archive name or `-d ""` is a usage error | An unset variable must not mean the current directory |
-| `extract --dry-run` ends with the same exit code and the same lines per member as the real run, with two exceptions. When the files would move into a folder that exists, it does not list the renames that the move makes, and it does not check that it may write there: a real move that is refused exits with `1` | It is asked for to know what will happen |
+| `extract --dry-run` ends with the same exit code and the same lines per member as the real run. It does not check that the move of §2 is allowed: a real one that is refused exits with `1` | It is asked for to know what will happen |
 
 The maintainer approved the design of `--json` and `--exact` on 2026-12-25 (recorded in
 [PR 2385](https://github.com/archivey-dev/archivey/pull/2385)): the keys are the names
@@ -88,9 +88,9 @@ appears.
 
 | Archive, after the patterns | Goes to |
 | --- | --- |
-| Has an index, and one folder or file at the top | The current directory |
+| Has an index, and one folder or file at the top | The current directory, or the next free name when its own is taken |
 | Has an index, and several entries at the top | `./<archive name>/` |
-| A single compressed file | The current directory. From stdin, when `data` is taken there: `./stdin/`, as below |
+| A single compressed file | The current directory, by `--overwrite`. From stdin, when `data` is taken there: the next free name |
 | Has no index (TAR, a pipe) | `./<archive name>/`, and one entry alone is then moved up |
 
 With `--strip-components` the table goes by the names that are left. Without the
@@ -100,22 +100,34 @@ The second way, *wrap and then move up*, is also used with an index when it is n
 that writing to the current directory is safe: the one name is taken there, the archive
 holds links, or a name starts with a root that a looser policy drops.
 
+**A name that is taken.** The one entry at the top moves up whole, as `proj (1)/` when
+`proj` exists, under every `--overwrite` policy. It never merges into the folder that is
+there, whether or not a file in it would clash. `-d .` is how to ask for a merge. A
+ruling (maintainer, 2026-12-30, on a decision card in the project thread): a silent
+merge mixes the files of two versions and nothing separates them again, and tools that
+choose the folder themselves do not merge either (`unar`, `dtrx`, GNOME's Files, and
+Ark, where it was reported as a risk to data). It replaces an earlier one (2026-10-17),
+by which folders merged, and a file that clashed kept the content in the new folder
+unless the policy was `rename`. The part that stays from it: nothing of the user's is
+replaced or deleted here, as the user named no place. A single compressed file that the
+user names keeps to `--overwrite`, as the name comes from what was typed. What would
+reopen it: users who extract an update over an older copy without `-d .` and expect a
+merge.
+
 **When the content stays in the new folder.** The command prints why, and exits with
 `0`:
 
-- The move could change what a link points to: the entry is itself a link, a link leads
-  out of it, or it holds a link and would merge into a folder that exists. Extraction
-  checked those links inside the new folder. `top/k -> ../../.ssh/authorized_keys` from
-  `.ssh.tar` is harmless there and leaves the current directory after a move.
+- The move could change what a link points to: the entry is itself a link, or a link
+  leads out of it. Extraction checked those links inside the new folder.
+  `top/k -> ../../.ssh/authorized_keys` from `.ssh.tar` is harmless there and leaves the
+  current directory after a move.
 - A part of the entry could not be listed, since it could hold such a link.
-- Something is in the way, and `--overwrite` is not `rename`. The whole merge is checked
-  before anything moves. `replace` does not replace here: the user named no place, so
-  what is there wins.
+- Its name is taken and so long that no number fits after it.
 
 After a move the lines printed for each member name the place where it now is, as an
-extraction straight into the current directory would. If the current directory changes
-during the move, or the move fails, the rest stays in the new folder and the exit code
-is `1`.
+extraction straight into the current directory would. The move is one rename, so it
+happens whole or not at all: when it fails, the content is in the new folder and the
+exit code is `1`. A dry run names the same places.
 
 ## 3. Text from outside
 
@@ -165,7 +177,7 @@ Errors of the transport (`OSError`, `aiohttp.ClientError`, a missing backend) ex
 - **Only the public API.** Nothing in `src/archivey/cli/` imports from
   `archivey.internal`, reads a private attribute or decides by the text of an exception.
   `tests/test_cli_uses_public_api.py` holds the exceptions: `--track-io`, which measures
-  the library itself, and four fields of the extraction report. A dry run
+  the library itself, and three fields of the extraction report. A dry run
   writes nothing that the command could look at instead, and the numbers on resource use
   stay private until it is clear which ones deserve a public name. The command is what
   others copy, so a gap that it finds is a gap in the API.
@@ -182,7 +194,33 @@ Errors of the transport (`OSError`, `aiohttp.ClientError`, a missing backend) ex
   tool counts an empty folder, which git drops. They are equal only for an archive with
   no empty folder. Git's SHA-256 repositories are not covered.
 
-## 6. Where the tests are
+## 6. Decisions
+
+- **Commands are bare words, with one letter as a short form, and never options.** So an
+  option is always an option. Rejected: `-x` and `-l` as in `unzip` and `tar`, beside
+  the words or in their place, which would leave two spellings for one thing.
+- **`list` is what happens without a command, because it only reads.** The worst that a
+  file named like a command can cause is a listing nobody asked for. A command that
+  writes always has to be typed.
+- **The destination is always `-d`.** In `extract a.zip out '*.py'` nothing says whether
+  `out` is a folder or a pattern, and looking on the disk for the answer would make one
+  command mean two things on two machines.
+- **One archive for each call.** The words after it are patterns, so a second archive
+  could not be told from one. A shell loop does the same job.
+- **`--exclude` has no short form, and there is no `--include`.** `x` is `extract`, and
+  the patterns already include.
+- **`2` is a usage error, because `argparse` exits with it.** The other codes are chosen
+  around that.
+- **`argparse`, not Click or Typer.** The command comes with every install, and the core
+  has no dependencies ([ADR 0011](../decisions/0011-zero-dependency-core.md)). One of
+  them would end one of the two.
+- **`-d .` is the way to spread an archive over the current directory.** Rejected:
+  making that the default, as `unzip`, `tar` and `7z` do, and an option of its own for
+  it.
+- **The command renames by default where the library raises.** A person at a terminal
+  wants the files. A program should say what it wants.
+
+## 7. Where the tests are
 
 `test_cli.py` and the `test_cli_*.py` files: `extract_smart_dest` for §2, `error_output`
 `json` and `hash` for §3, `reading_options` for the options of §1, `urls` for §4,

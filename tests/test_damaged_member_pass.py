@@ -29,7 +29,7 @@ import pytest
 from archivey import ArchiveMember, ArchiveReader, open_archive
 from archivey.exceptions import CorruptionError
 from tests.conftest import requires, requires_binary, requires_for
-from tests.streams_util import NonSeekableBytesIO
+from tests.streams_util import NonSeekableBytesIO, open_archive_or_pipe
 
 _FIXTURES = Path(__file__).parent / "fixtures" / "damaged_member"
 _MEMBER_SIZE = 6000
@@ -198,7 +198,7 @@ def test_stream_members_reads_past_a_damaged_member(
     data = case.source()
     source = NonSeekableBytesIO(data) if case.pipe else io.BytesIO(data)
     seen: dict[str, Outcome | None] = {}
-    with open_archive(source, streaming=streaming, pipe=case.pipe) as reader:
+    with open_archive_or_pipe(source, streaming=streaming, pipe=case.pipe) as reader:
         # A plain ``for``: the pass must end with StopIteration, not raise.
         for member, stream in reader.stream_members():
             assert stream is not None

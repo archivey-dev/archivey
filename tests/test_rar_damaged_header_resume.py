@@ -29,7 +29,7 @@ from archivey.internal.backends.rar.parser import parse_rar_archive, parse_rar_v
 from archivey.internal.diagnostic_contexts import MemberHeaderDamageContext
 from tests.conftest import requires, requires_binary
 from tests.salvage_util import SALVAGE
-from tests.streams_util import open_mode
+from tests.streams_util import open_archive_or_pipe, open_mode
 
 _FIXTURES = Path(__file__).parent / "fixtures" / "rar"
 _NAMES = [
@@ -81,7 +81,7 @@ def _read_pass(
     diagnostic codes, then the error that ended the pass."""
     seen: list[tuple[str, object, list[str]]] = []
     error: BaseException | None = None
-    with open_archive(
+    with open_archive_or_pipe(
         source, **open_mode(source, streaming=streaming), config=config
     ) as reader:  # type: ignore[arg-type]
         try:

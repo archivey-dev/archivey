@@ -653,9 +653,6 @@ _CLI_PRINT_ALLOWED = {
         "_usage_line: int counts, and the declaring text through escape_member_name"
     ),
     "extract_report.py: result.kept_mode": "int mode, printed as octal",
-    "hoist.py: stat.S_IMODE(os.stat(dest).st_mode)": (
-        "int mode of the operator's directory, printed as octal"
-    ),
     "extract_report.py: dest_label": (
         "the hoist's label, built with escape_path in maybe_hoist_single_root"
     ),
@@ -664,6 +661,7 @@ _CLI_PRINT_ALLOWED = {
     "hash_cmd.py: git_tree_hash(reader, members=selection.predicate, "
     "strip_components=strip_components)": "40 hex digits",
     "test_cmd.py: count": "int counter",
+    "unchecked.py: len(unchecked.members)": "int count",
     "hash_cmd.py: failure.detail": "_failure: from format_error_detail",
     "json_output.py: json.dumps(record)": (
         "write_json_line: json.dumps escapes all but printable ASCII"

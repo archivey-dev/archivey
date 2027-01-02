@@ -810,6 +810,14 @@ class StreamCodec:
         """Fill ``ArchiveMember`` fields from the source. Default: no extra metadata."""
         return
 
+    def extract_replaced_metadata(
+        self, ctx: MetadataContext, member: ArchiveMember
+    ) -> None:
+        """:meth:`extract_metadata` for a file another codec decodes (a call chose one in
+        ``FormatPolicy.replace``). A plugin's codec overrides it: its own failure must
+        not refuse the file."""
+        self.extract_metadata(ctx, member)
+
     def content_probe(
         self,
         prefix: bytes,

@@ -16,7 +16,7 @@ from zipfile import ZipFile
 
 import pytest
 
-from archivey import ArchiveReader, DiagnosticCode, open_archive
+from archivey import ArchiveReader, DiagnosticCode, open_archive, open_pipe
 from archivey.exceptions import (
     ArchiveyError,
     ArchiveyUsageError,
@@ -309,7 +309,7 @@ def test_directory_data_is_the_same_in_a_pass_and_in_random_access(
     with open_archive(path, streaming=True) as reader:
         assert _pass_outcomes(reader) == expected
     if shape.startswith("tar"):
-        with open_archive(NonSeekableBytesIO(path.read_bytes()), pipe=True) as reader:
+        with open_pipe(NonSeekableBytesIO(path.read_bytes())) as reader:
             assert _pass_outcomes(reader) == expected
 
 

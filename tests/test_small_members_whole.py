@@ -45,6 +45,7 @@ from archivey.internal.streams.small_member_stream import (
 )
 from archivey.types import SourceProgress
 from tests.sevenzip_salvage_util import write_7z
+from tests.test_backend_contract import _reader_classes
 
 _FILES = {
     "a.txt": b"hello " * 50,
@@ -196,9 +197,9 @@ def test_open_reads_a_zip_file_of_its_limit_at_once(
     opened: list[str] = []
     real = ZipReader._open_codec_member
 
-    def spy(self: ZipReader, loc: Any, member: ArchiveMember) -> Any:
+    def spy(self: ZipReader, loc: Any, member: ArchiveMember, ahead: Any) -> Any:
         opened.append(member.name)
-        return real(self, loc, member)
+        return real(self, loc, member, ahead)
 
     monkeypatch.setattr(ZipReader, "_open_codec_member", spy)
     with open_archive(io.BytesIO(_archive("zip", files))) as ar:
@@ -777,9 +778,9 @@ def test_a_small_member_of_a_compressed_source_skips_the_codec_layer(
     opened: list[str] = []
     real = ZipReader._open_codec_member
 
-    def spy(self: ZipReader, loc: Any, member: ArchiveMember) -> Any:
+    def spy(self: ZipReader, loc: Any, member: ArchiveMember, ahead: Any) -> Any:
         opened.append(member.name)
-        return real(self, loc, member)
+        return real(self, loc, member, ahead)
 
     monkeypatch.setattr(ZipReader, "_open_codec_member", spy)
     data = gzip.compress(_archive("zip"))
@@ -1063,41 +1064,82 @@ def test_a_failed_one_step_read_gives_its_place_back(
             assert stream.read() == _FILES["a.txt"]
 
 
+class _Pausing(io.BytesIO):
+    """The thread ``first`` stops after its next seek, for the whole of what another
+    thread does (``meanwhile``)."""
+
+    first: int | None = None
+    meanwhile: Callable[[], object] | None = None
+
+    def _pause(self) -> None:
+        if threading.get_ident() == self.first and self.meanwhile is not None:
+            meanwhile, self.meanwhile = self.meanwhile, None
+            _in_thread(meanwhile)
+
+    def seek(self, offset: int, whence: int = 0, /) -> int:
+        at = super().seek(offset, whence)
+        self._pause()
+        return at
+
+
+def _hook_readers() -> set[str]:
+    """The readers in the source that read small members in one step."""
+    return {
+        cls.name
+        for cls in _reader_classes()
+        if any(getattr(node, "name", None) == "_small_member_data" for node in cls.body)
+    }
+
+
+#: An archive for each reader that has the step, or ``None`` when its members share no
+#: handle. Every new one gets the tests that use this.
+_ARCHIVE_OF = {
+    "ZipReader": "zip",
+    "TarReader": "tar",
+    "SevenZipReader": "7z",
+    "DirectoryReader": None,
+}
+_SHARED_HANDLE = sorted(kind for kind in _ARCHIVE_OF.values() if kind is not None)
+
+
+def test_every_reader_with_the_step_is_tested_with_threads() -> None:
+    assert _hook_readers() == set(_ARCHIVE_OF)
+
+
 @pytest.mark.concurrent_reader
-def test_two_threads_reading_a_plain_tar_never_get_wrong_bytes() -> None:
+@pytest.mark.parametrize("kind", _SHARED_HANDLE)
+def test_two_threads_never_get_wrong_bytes(kind: str) -> None:
     """The first read stops between its seek and its read, for the whole of the second
     thread's call."""
-    sought = threading.Event()
-    done = threading.Event()
-
-    class Pausing(io.BytesIO):
-        first: int | None = None
-
-        def seek(self, offset: int, whence: int = 0, /) -> int:
-            at = super().seek(offset, whence)
-            if threading.get_ident() == self.first and not sought.is_set():
-                sought.set()
-                done.wait(10)
-            return at
-
-    source = Pausing(_archive("tar"))
+    source = _Pausing(_archive(kind))
     second: list[object] = []
-
-    def other() -> None:
-        sought.wait(10)
-        try:
-            second.append(_attempt(lambda: ar.read("last")))
-        finally:
-            done.set()
-
     with open_archive(source) as ar:
         ar.members()
         source.first = threading.get_ident()
-        thread = threading.Thread(target=other)
-        thread.start()
+        source.meanwhile = lambda: second.append(_attempt(lambda: ar.read("last")))
         assert ar.read("d/b.bin") == _FILES["d/b.bin"]
-        thread.join(30)
-    assert sought.is_set() and _refused(second[0])
+    assert _refused(second[0])
+
+
+@pytest.mark.concurrent_reader
+def test_a_tar_read_that_skips_the_gate_is_refused(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A default TAR reader has no lock on its handle. A shortcut that forgets to claim
+    the reader raises there, and moves nothing under the read it overlaps."""
+    source = _Pausing(_archive("tar"))
+    second: list[object] = []
+    with open_archive(source) as ar:
+        assert isinstance(ar, BaseArchiveReader)
+        last = ar.members()[-1]
+        source.first = threading.get_ident()
+        source.meanwhile = lambda: second.append(
+            _attempt(lambda: ar._small_member_data(last))
+        )
+        assert ar.read("d/b.bin") == _FILES["d/b.bin"]
+        assert _refused(second[0]), second
+        assert "concurrent_operations=True" in str(second[0])
+        assert ar.read("last") == _FILES["last"]
 
 
 @pytest.mark.parametrize("kind", _KINDS)

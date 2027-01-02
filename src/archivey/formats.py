@@ -798,7 +798,7 @@ class ReaderSource:
         end that are not zero padding are reported as
         ``DiagnosticCode.ARCHIVE_TRAILING_DATA``, a warning by default, as
         archivey's own readers report them, with an
-        :class:`~archivey.diagnostics.ArchiveEofContext` whose ``expected_marker`` is
+        :class:`~archivey.formats.ArchiveEofContext` whose ``expected_marker`` is
         ``"zeros_to_eof"``. The scan reads in bounded chunks.
 
         ``archive_end`` is where the archive ends, for a format that a Windows
@@ -3031,12 +3031,13 @@ class ProviderInfo:
     status: ProviderStatus
 
     formats: tuple[ArchiveFormat, ...] = ()
-    """The formats registered from it. A compressed file type is listed as the file of
+    """The formats it reads by default. A compressed file type is listed as the file of
     its own, ``ArchiveFormat(ContainerFormat.RAW_STREAM, <stream>)``."""
 
     problems: tuple[str, ...] = ()
-    """Why it is not loaded, or for a loaded one what was left out: a format whose name
-    is taken, an extension another format has."""
+    """Why it is not loaded, or for a loaded one what was left out: an extension another
+    format has, a format that another package or archivey reads by default, with what to
+    pass to ``FormatPolicy(replace=)`` to read with this one."""
 
     methods: tuple[CompressionAlgorithm, ...] = ()
     """The compression methods it decodes that only containers use, such as ZIP's
@@ -3081,7 +3082,9 @@ def load_provider(name: str) -> None:
     load them all (:func:`disable_autoload`). Does nothing for one already loaded.
 
     Call it before other threads open archives, as :func:`register_format`. Like the
-    automatic loading, it reads the package's manifest and runs none of its code.
+    automatic loading, it reads the package's manifest and runs none of its code. Of two
+    packages with one format, the one loaded first reads it by default, so load a
+    package whose manifest says ``experimental`` last.
 
     Raises ``PackageNotInstalledError`` when no such package is installed or archivey
     cannot use it, and ``ArchiveyUsageError`` when ``name`` is not a distribution name.

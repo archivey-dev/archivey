@@ -23,6 +23,7 @@ from archivey import (
     UnsupportedFeatureError,
     detect_format,
     open_archive,
+    open_pipe,
 )
 from archivey.diagnostics import DiagnosticCode
 from archivey.formats import DigestContext
@@ -37,7 +38,7 @@ from tests.deb_samples import (
     tar_of as _tar,
 )
 from tests.memory_util import assert_linear, traced_peak
-from tests.streams_util import NonSeekableBytesIO
+from tests.streams_util import NonSeekableBytesIO, open_archive_or_pipe
 
 DATA = Path(__file__).parents[3] / "tests" / "fixtures" / "deb"
 SCRIPT = b"#!/bin/sh\necho hello\n"
@@ -75,7 +76,7 @@ def _source(data: bytes, pipe: bool) -> io.BytesIO:
 @pytest.mark.parametrize("kind", FIXTURES)
 def test_dpkg_deb_packages_list_as_dpkg_deb_unpacks_them(kind: str, pipe: bool) -> None:
     raw = (DATA / f"hello-{kind}.deb").read_bytes()
-    with open_archive(_source(raw, pipe), pipe=pipe) as reader:
+    with open_archive_or_pipe(_source(raw, pipe), pipe=pipe) as reader:
         listed = {}
         for member, stream in reader.stream_members():
             listed[member.name] = (member.type, stream.read() if stream else None)
@@ -158,7 +159,7 @@ def test_a_gnu_ar_name_with_a_slash_is_a_deb() -> None:
 )
 def test_every_compression_dpkg_deb_reads(control_kind: str, data_kind: str) -> None:
     raw = _deb(control_kind=control_kind, data_kind=data_kind)
-    with open_archive(NonSeekableBytesIO(raw), pipe=True) as reader:
+    with open_pipe(NonSeekableBytesIO(raw)) as reader:
         read = {m.name: s.read() for m, s in reader.stream_members() if s}
         extra = dict(reader.info.extra)
     assert read["usr/a"] == b"alpha"
@@ -468,7 +469,7 @@ def test_a_data_member_in_debian_is_refused(
     seen = []
     with (
         pytest.raises(CorruptionError, match="DEBIAN/") as caught,
-        open_archive(_source(raw, pipe), pipe=pipe) as reader,
+        open_archive_or_pipe(_source(raw, pipe), pipe=pipe) as reader,
     ):
         for member, _stream in reader.stream_members():
             seen.append(member.name)
@@ -525,7 +526,7 @@ def test_a_control_member_outside_debian_is_refused(
     seen = []
     with (
         pytest.raises(CorruptionError, match="outside DEBIAN/") as caught,
-        open_archive(_source(_deb(control=control), pipe), pipe=pipe) as reader,
+        open_archive_or_pipe(_source(_deb(control=control), pipe), pipe=pipe) as reader,
     ):
         for member, _stream in reader.stream_members():
             seen.append(member.name)
@@ -706,7 +707,7 @@ def test_a_data_symlink_into_debian_is_refused(
     seen = []
     with (
         pytest.raises(CorruptionError, match="symlink to a path in DEBIAN/") as caught,
-        open_archive(_source(_deb(data=data), pipe), pipe=pipe) as reader,
+        open_archive_or_pipe(_source(_deb(data=data), pipe), pipe=pipe) as reader,
     ):
         for member, _stream in reader.stream_members():
             seen.append(member.name)
@@ -754,7 +755,7 @@ def test_a_later_data_symlink_that_sends_an_earlier_one_into_debian_is_refused(
     seen = []
     with (
         pytest.raises(CorruptionError, match="symlink to a path in DEBIAN/") as caught,
-        open_archive(_source(_deb(data=data), pipe), pipe=pipe) as reader,
+        open_archive_or_pipe(_source(_deb(data=data), pipe), pipe=pipe) as reader,
     ):
         for member, _stream in reader.stream_members():
             seen.append(member.name)
@@ -774,7 +775,7 @@ def test_a_data_symlink_into_debian_by_its_lexical_target_is_refused(
     data = [("./y@symlink", b"a/b"), ("./x@symlink", b"y/../DEBIAN/control")]
     with (
         pytest.raises(CorruptionError, match="symlink to a path in DEBIAN/") as caught,
-        open_archive(_source(_deb(data=data), pipe), pipe=pipe) as reader,
+        open_archive_or_pipe(_source(_deb(data=data), pipe), pipe=pipe) as reader,
     ):
         for _member, _stream in reader.stream_members():
             pass
@@ -800,7 +801,7 @@ def test_a_file_over_a_data_symlink_keeps_it_in_the_tree(
     ]
     with (
         pytest.raises(CorruptionError, match="symlink to a path in DEBIAN/") as caught,
-        open_archive(_source(_deb(data=data), pipe), pipe=pipe) as reader,
+        open_archive_or_pipe(_source(_deb(data=data), pipe), pipe=pipe) as reader,
     ):
         for _member, _stream in reader.stream_members():
             pass
@@ -876,7 +877,7 @@ def test_a_data_symlink_sharing_its_path_is_refused(
     directory is refused there too."""
     with (
         pytest.raises(CorruptionError, match=message) as caught,
-        open_archive(_source(_deb(data=data), pipe), pipe=pipe) as reader,
+        open_archive_or_pipe(_source(_deb(data=data), pipe), pipe=pipe) as reader,
     ):
         for _member, _stream in reader.stream_members():
             pass
@@ -943,7 +944,7 @@ def test_a_data_member_under_a_data_symlink_is_refused_whatever_is_selected(
     raw = _deb(data=data)
     with (
         pytest.raises(CorruptionError, match="under a symlink") as caught,
-        open_archive(_source(raw, pipe), pipe=pipe) as reader,
+        open_archive_or_pipe(_source(raw, pipe), pipe=pipe) as reader,
     ):
         reader.extract_all(
             tmp_path, members=lambda m: m.name != "y", overwrite=overwrite
@@ -996,7 +997,7 @@ def test_a_hard_link_to_a_data_symlink_is_checked_as_a_symlink(
     ``h/DEBIAN/postinst`` lands in ``DEBIAN`` through ``h -> .``."""
     with (
         pytest.raises(CorruptionError, match="DEBIAN/") as caught,
-        open_archive(_source(_deb(data=data), pipe), pipe=pipe) as reader,
+        open_archive_or_pipe(_source(_deb(data=data), pipe), pipe=pipe) as reader,
     ):
         for _member, _stream in reader.stream_members():
             pass
@@ -1089,7 +1090,7 @@ def test_steps_inside_followed_targets_count_against_max_members(pipe: bool) -> 
             ResourceLimitError,
             match="Symlink resolution limit reached: max_members=2000",
         ),
-        open_archive(
+        open_archive_or_pipe(
             _source(_deb(data=_long_routes(20, 20)), pipe),
             pipe=pipe,
             config=config,
@@ -1326,7 +1327,7 @@ def test_a_huge_version_member_is_refused_before_it_is_read() -> None:
     def refuse() -> None:
         with (
             pytest.raises(ResourceLimitError, match="debian-binary member"),
-            open_archive(NonSeekableBytesIO(bytes(raw)), pipe=True) as reader,
+            open_pipe(NonSeekableBytesIO(bytes(raw))) as reader,
         ):
             reader.members()
 
@@ -1344,7 +1345,7 @@ def test_the_package_fields_appear_once_the_control_tar_is_read() -> None:
 
 def test_a_package_field_the_control_file_lacks_gets_no_key() -> None:
     raw = _deb(control=[("./control", b"Package: test\n")])
-    with open_archive(_source(raw, True), pipe=True) as reader:
+    with open_pipe(_source(raw, True)) as reader:
         reader.members_report()
         assert dict(reader.info.extra) == {"deb.package": "test"}
 
@@ -1400,7 +1401,9 @@ def _files_read(
     names: list[str] = []
     with (
         pytest.raises((TruncatedError, CorruptionError)),
-        open_archive(_source(raw, pipe), pipe=pipe, streaming=streaming) as reader,
+        open_archive_or_pipe(
+            _source(raw, pipe), pipe=pipe, streaming=streaming
+        ) as reader,
     ):
         for member, stream in reader.stream_members():
             if stream is not None and member.name.startswith("m"):
@@ -1439,7 +1442,7 @@ def test_a_symlink_with_no_target_does_not_stop_extraction(
     tmp_path: Path, pipe: bool
 ) -> None:
     raw = _deb(data=[("sym@symlink", b""), ("after.txt", b"after")], data_kind="")
-    with open_archive(_source(raw, pipe), pipe=pipe) as reader:
+    with open_archive_or_pipe(_source(raw, pipe), pipe=pipe) as reader:
         report = reader.extract_all(tmp_path)
     statuses = {result.member.name: result.status for result in report.results}
     assert statuses["sym"] is ExtractionStatus.LINK_TARGET_UNAVAILABLE

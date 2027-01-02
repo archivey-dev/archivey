@@ -33,10 +33,10 @@ from typing import Any
 
 import pytest
 
-from archivey import ArchiveyConfig, DiagnosticPolicy, open_archive
+from archivey import ArchiveyConfig, DiagnosticPolicy
 from archivey.exceptions import ArchiveyError
 from archivey.types import ExtractionPolicy, OverwritePolicy
-from tests.streams_util import NonSeekableBytesIO
+from tests.streams_util import NonSeekableBytesIO, open_archive_or_pipe
 
 _ENV = "ARCHIVEY_ZIPDIFF"
 # Where the corpus's one absolute name, /a/b (B3-1 and B3-2), would land if it escaped.
@@ -114,7 +114,7 @@ def extract(archive: Path, run: str, root: Path) -> str:
     os.chdir(root)  # A write relative to the cwd lands in root, outside dest.
     # An exception that is not an ArchiveyError is a bug, and fails the run.
     try:
-        with open_archive(source, config=config, pipe=pipe) as reader:
+        with open_archive_or_pipe(source, config=config, pipe=pipe) as reader:
             try:
                 reader.extract_all(dest, policy=policy, overwrite=overwrite)
             finally:
