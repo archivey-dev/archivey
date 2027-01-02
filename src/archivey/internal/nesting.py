@@ -1,9 +1,9 @@
 """The nest a reader belongs to: an archive's reader and every reader opened inside it.
 
-A reader joins a nest two ways, both learned while it is built, on the building
-thread:
+A reader joins a nest two ways, and its :class:`~archivey.internal.open_request.\
+OpenRequest` says which:
 
-- **Format nesting** (``ReaderContext.open_nested``), under :func:`reading_inside`.
+- **Format nesting** (``ReaderContext.open_nested``): ``outer``.
   The levels run at once and every inner byte also passes through the outer reader,
   so the inner reader shares more than the totals (maintainer ruling, 2026-11-08:
   "charge across the nesting"):
@@ -18,7 +18,7 @@ thread:
   - its ``max_decoder_memory`` is what the outer levels left
     (``_PluginAdapter._nested_config``).
 
-- **Caller nesting** (``open_archive(..., parent=reader)``), under :func:`joining`.
+- **Caller nesting** (``open_archive(..., parent=reader)``): ``parent``.
   The reader keeps every limit it would have on its own.
 
 Either way the reader draws from the nest's :class:`NestAccount`, which the outermost
@@ -35,13 +35,11 @@ loosen it.
 from __future__ import annotations
 
 import threading
-from collections.abc import Callable, Generator
-from contextlib import contextmanager
+from collections.abc import Callable
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
     from archivey.config import ArchiveyConfig
-    from archivey.internal.base_reader import BaseArchiveReader
 
 # How many archives deep a nest may go below its outermost archive, both kinds of
 # nesting counted: nine archives in a chain, the outermost included. The formats that
@@ -50,50 +48,6 @@ if TYPE_CHECKING:
 # Python's recursion limit does, since each level holds a reader and a few generator
 # frames.
 MAX_NESTED_DEPTH = 8
-
-_local = threading.local()
-
-
-@contextmanager
-def reading_inside(outer: BaseArchiveReader) -> Generator[None]:
-    """Build readers inside ``outer`` on this thread while the block runs
-    (``ReaderContext.open_nested``)."""
-    before = getattr(_local, "outer", None)
-    _local.outer = outer
-    try:
-        yield
-    finally:
-        _local.outer = before
-
-
-def enclosing_reader() -> BaseArchiveReader | None:
-    """The reader a reader built now reads inside (``open_nested``), or ``None``."""
-    return getattr(_local, "outer", None)
-
-
-@contextmanager
-def joining(parent: BaseArchiveReader | None) -> Generator[None]:
-    """Let the next reader built on this thread join ``parent``'s nest
-    (``open_archive(parent=)``).
-
-    The first reader built in the block takes the link (:func:`take_joining_parent`),
-    so a reader that a password provider or an ``on_diagnostic`` callback opens later
-    in the same open stays outside the nest. ``open_archive`` wraps only the backend's
-    ``open_read`` in it and checks afterwards that the reader it returns took the link.
-    """
-    before = getattr(_local, "parent", None)
-    _local.parent = parent
-    try:
-        yield
-    finally:
-        _local.parent = before
-
-
-def take_joining_parent() -> BaseArchiveReader | None:
-    """The parent a reader built now joins, consumed so no later reader takes it."""
-    parent = getattr(_local, "parent", None)
-    _local.parent = None
-    return parent
 
 
 def _stricter(a: int | None, b: int | None) -> int | None:

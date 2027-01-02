@@ -5,9 +5,8 @@ Where damage stops a format's member walk, a reader in salvage mode searches for
 for the next header that passes the format's own checks, lists the member it finds
 there, and walks on. This module owns the parts that do not depend on the format:
 
-- :func:`requesting_salvage` / :func:`take_salvage_request` carry the caller's flag
-  from the opener to the reader the opener builds, as :mod:`~archivey.internal.nesting`
-  carries ``parent=``, so no backend's ``open_read`` takes another argument.
+- :class:`SalvageRequest` carries the caller's flag from the opener to the reader it
+  builds (``OpenRequest.salvage``).
 - :class:`SalvageState`, one per reader: whether the reader salvages, its
   :class:`~archivey.config.SalvageLimits`, the search budget and the position each layer's
   search has reached, and the ``ARCHIVE_REGION_SKIPPED`` records with their cap.
@@ -26,7 +25,6 @@ lists comes first and unchanged.
 from __future__ import annotations
 
 import copy
-import threading
 from collections.abc import Callable, Generator
 from contextlib import contextmanager
 from dataclasses import dataclass
@@ -68,8 +66,6 @@ FIRST_WINDOW_SIZE = 4 << 10
 # The layer name of the archive's own bytes, as opposed to a codec's decoded stream.
 ARCHIVE_LAYER = "archive"
 
-_local = threading.local()
-
 
 @dataclass(frozen=True)
 class SalvageRequest:
@@ -90,49 +86,7 @@ class SalvageRequest:
     repeat: bool = False
 
 
-_NO_REQUEST = SalvageRequest()
-
-
-@contextmanager
-def requesting_salvage(
-    requested: bool,
-    *,
-    supported: bool,
-    lost_start: bool = False,
-    repeat: bool = False,
-) -> Generator[None]:
-    """Let the next reader built on this thread take this salvage request.
-
-    ``open_archive`` wraps the backend's ``open_read`` in it with whether the effective
-    config turns salvage on (``ArchiveyConfig.salvage``), and
-    ``ReaderContext.open_nested`` wraps the inner reader's build with the outer reader's
-    request, so an archive archivey opens inside another salvages when the outer one was
-    asked to. The first reader built in the block takes the request
-    (:func:`take_salvage_request`); one a password provider or a diagnostic callback
-    opens later in the same open does not. ``lost_start`` is
-    :attr:`SalvageRequest.lost_start`; it counts only with ``requested``. ``repeat``
-    marks a reader that reads again what an earlier one reported
-    (:class:`SalvageRequest`).
-    """
-    before = getattr(_local, "request", _NO_REQUEST)
-    _local.request = SalvageRequest(
-        requested=requested,
-        supported=supported,
-        lost_start=requested and lost_start,
-        repeat=repeat,
-    )
-    try:
-        yield
-    finally:
-        _local.request = before
-
-
-def take_salvage_request() -> SalvageRequest:
-    """The salvage request of the reader built now, consumed so no later reader
-    takes it. A reader built outside :func:`requesting_salvage` gets no request."""
-    request: SalvageRequest = getattr(_local, "request", _NO_REQUEST)
-    _local.request = _NO_REQUEST
-    return request
+NO_SALVAGE = SalvageRequest()
 
 
 @dataclass(frozen=True)

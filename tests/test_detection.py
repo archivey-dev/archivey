@@ -255,14 +255,14 @@ def test_magic_wins_over_conflicting_extension(
         FORMATS = (ArchiveFormat.SEVEN_Z,)
         MAGIC = (MagicSignature(0, b"\x37\x7a\xbc\xaf\x27\x1c", ArchiveFormat.SEVEN_Z),)
 
-        def open_read(self, *a, **k):  # pragma: no cover
+        def open_read(self, request):  # pragma: no cover
             raise NotImplementedError
 
     class _ExtBackend(ReadBackend):
         FORMATS = (ArchiveFormat.RAR,)
         EXTENSIONS: ClassVar[dict[str, ArchiveFormat]] = {".rar": ArchiveFormat.RAR}
 
-        def open_read(self, *a, **k):  # pragma: no cover
+        def open_read(self, request):  # pragma: no cover
             raise NotImplementedError
 
     reg = BackendRegistry()

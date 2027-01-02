@@ -24,10 +24,10 @@ import os
 import stat
 import sys
 from collections.abc import Iterator, Mapping
+from dataclasses import replace
 from pathlib import Path
 from typing import NamedTuple
 
-from archivey.config import ArchiveyConfig
 from archivey.cost import (
     AccessCost,
     CostReceipt,
@@ -42,15 +42,11 @@ from archivey.internal.base_reader import (
     reject_start_offset,
 )
 from archivey.internal.diagnostic_contexts import ScanRaceContext
-from archivey.internal.diagnostics_collector import DiagnosticCollector
 from archivey.internal.filters import resolve_or_raise_on_loop
 from archivey.internal.link_target_data import link_target_length
 from archivey.internal.logs import backends as logger
-from archivey.internal.open_site import OpenSite
+from archivey.internal.open_request import OpenRequest
 from archivey.internal.overrides import override
-from archivey.internal.password import _PasswordCandidates
-from archivey.internal.pe_resources import ProgramResources
-from archivey.internal.source import ArchiveSource
 from archivey.internal.streams.archive_stream import MemberStreamParts
 from archivey.internal.streams.small_member_stream import SmallMemberOpenError
 from archivey.internal.timestamps import unix_to_datetime
@@ -69,7 +65,6 @@ from archivey.types import (
     ArchiveMember,
     MagicSignature,
     MemberExtra,
-    MemberStreams,
     MemberType,
     Verification,
 )
@@ -212,25 +207,13 @@ class DirectoryReader(BaseArchiveReader):
     # _uname_cache/_gname_cache). See dev-docs/formats/directory.md §1.
     _MEMBER_LIST_UPFRONT = False
 
-    def __init__(
-        self,
-        root: Path,
-        streaming: bool,
-        archive_name: str | None,
-        config: ArchiveyConfig,
-        collector: DiagnosticCollector | None = None,
-        member_streams: MemberStreams = MemberStreams(0),
-        open_site: OpenSite | None = None,
-    ) -> None:
-        super().__init__(
-            ArchiveFormat.DIRECTORY,
-            streaming,
-            archive_name,
-            config,
-            collector=collector,
-            member_streams=member_streams,
-            open_site=open_site,
-        )
+    def __init__(self, request: OpenRequest) -> None:
+        root = request.source.path
+        if not request.source.is_directory or root is None:
+            raise TypeError("Directory backend requires a directory path source")
+        if not request.archive_name:
+            request = replace(request, archive_name=str(root))
+        super().__init__(request)
         self._root = root
         # uid/gid -> name caches: most entries in a tree share an owner/group, and
         # pwd/grp lookups hit the system database (nss) on every call, so we memoize.
@@ -807,39 +790,6 @@ class DirectoryReadBackend(ReadBackend):
     MAGIC: tuple[MagicSignature, ...] = ()
 
     @override
-    def open_read(
-        self,
-        source: ArchiveSource,
-        format: ArchiveFormat,
-        streaming: bool,
-        passwords: _PasswordCandidates | None,
-        encoding: str | None,
-        archive_name: str | None,
-        config: ArchiveyConfig,
-        collector: DiagnosticCollector | None = None,
-        member_streams: MemberStreams = MemberStreams(0),
-        open_site: OpenSite | None = None,
-        start_offset: int = 0,
-        end_offset: int | None = None,
-        program_resources: ProgramResources | None = None,
-    ) -> DirectoryReader:
-        reject_start_offset(
-            start_offset, format, archive_name, end_offset, program_resources
-        )
-        # `format` is always DIRECTORY here (single-format backend); accepted for the
-        # uniform ReadBackend signature. Password rejection is central (SUPPORTS_PASSWORD).
-        if not source.is_directory or source.path is None:
-            raise TypeError("Directory backend requires a directory path source")
-        reader = DirectoryReader(
-            source.path,
-            streaming,
-            archive_name or str(source.path),
-            config,
-            collector=collector,
-            member_streams=member_streams,
-            open_site=open_site,
-        )
-        # Recorded like every other backend's, so the reader's teardown closes it. A
-        # directory source holds nothing open; this keeps one close path, not two.
-        reader._source = source
-        return reader
+    def open_read(self, request: OpenRequest) -> DirectoryReader:
+        reject_start_offset(request)
+        return DirectoryReader(request)

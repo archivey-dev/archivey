@@ -38,7 +38,7 @@ from contextlib import AbstractContextManager, ExitStack, suppress
 from dataclasses import dataclass, replace
 from typing import BinaryIO
 
-from archivey.config import ArchiveyConfig, ListingLimits
+from archivey.config import ListingLimits
 from archivey.cost import AccessCost, CostReceipt, ListingCost, StreamCapability
 from archivey.diagnostics import DiagnosticCode
 from archivey.exceptions import (
@@ -162,7 +162,7 @@ from archivey.internal.naming import (
     normalize_member_name,
 )
 from archivey.internal.nesting import NestDraws
-from archivey.internal.open_site import OpenSite
+from archivey.internal.open_request import OpenRequest
 from archivey.internal.overrides import override
 from archivey.internal.password import (
     _PasswordCandidates,
@@ -180,11 +180,9 @@ from archivey.internal.password_confirm import (
     plan_password_confirm,
     run_password_confirm_plan,
 )
-from archivey.internal.pe_resources import ProgramResources
 from archivey.internal.reader_state import refuse_reentered_read
 from archivey.internal.salvage import ARCHIVE_LAYER, HeaderSearch, search_forward
 from archivey.internal.solid_opens import SolidRun
-from archivey.internal.source import ArchiveSource
 from archivey.internal.streams.archive_stream import (
     ArchiveStreamImpl,
     MemberStreamParts,
@@ -1136,32 +1134,10 @@ class SevenZipReader(BaseArchiveReader):
     _LINK_TARGETS_IN_DATA = True
     _DECODES_AHEAD = True
 
-    def __init__(
-        self,
-        source: ArchiveSource,
-        streaming: bool,
-        passwords: _PasswordCandidates | None,
-        encoding: str | None,
-        archive_name: str | None,
-        config: ArchiveyConfig,
-        collector: DiagnosticCollector | None = None,
-        member_streams: MemberStreams = MemberStreams(0),
-        open_site: OpenSite | None = None,
-        start_offset: int = 0,
-        end_offset: int | None = None,
-        program_resources: ProgramResources | None = None,
-    ) -> None:
-        super().__init__(
-            ArchiveFormat.SEVEN_Z,
-            streaming,
-            archive_name,
-            config,
-            collector=collector,
-            member_streams=member_streams,
-            open_site=open_site,
-        )
-        del encoding  # 7z stores names as UTF-16LE.
-        self._source = source
+    def __init__(self, request: OpenRequest) -> None:
+        super().__init__(request)
+        source = request.source
+        passwords = request.passwords
         self._passwords = passwords or _PasswordCandidates()
         self._watch_provider_of(passwords)
         kdf_budget = KeyDerivationBudget(self._config.decoder_limits)
@@ -1200,8 +1176,8 @@ class SevenZipReader(BaseArchiveReader):
         # byte its codec leaves unread is refused (``StreamConfig.refuse_input_after_end``).
         self._stream_config = stream_config_from_archivey(
             self._config,
-            streaming=streaming,
-            seekable=MemberStreams.SEEKABLE in member_streams,
+            streaming=request.streaming,
+            seekable=MemberStreams.SEEKABLE in request.member_streams,
             refuse_input_after_end=True,
             usage=self._usage,
         )
@@ -1209,7 +1185,7 @@ class SevenZipReader(BaseArchiveReader):
             raise StreamNotSeekableError(
                 "7z archives require a seekable source: the header and packed streams "
                 "are addressed by offsets.",
-                archive_name=archive_name,
+                archive_name=self._archive_name,
                 source_format=ArchiveFormat.SEVEN_Z,
             )
         self._shared = SharedSource(
@@ -1228,17 +1204,17 @@ class SevenZipReader(BaseArchiveReader):
         # forced ``format=``, by ``open_archive`` (``ReadBackend.open_read``). Every
         # view stops there (``_view``), so nothing at or past it is read, and no
         # signature inside the table is taken for the archive's.
-        self._end: int | None = end_offset
+        self._end: int | None = request.end_offset
         # A PE program's resources, when the archive may be stored as one: bytes
         # after that resource belong to the program (``_report_trailing_data``).
-        self._program_resources = program_resources
+        self._program_resources = request.program_resources
         # Set when no signature was found and salvage may look past that, since the
         # format came from ``format=`` or the name (``SalvageState.lost_start``). The
         # origin is then where the source starts, until salvage finds an end header
         # that says where the signature was.
         self._signature_error: CorruptionError | TruncatedError | None = None
-        self._origin = start_offset
-        probe = self._region_view(start_offset)
+        self._origin = request.start_offset
+        probe = self._region_view(self._origin)
         try:
             self._origin += find_signature_offset(probe)
         except (CorruptionError, TruncatedError) as exc:

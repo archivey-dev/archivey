@@ -85,9 +85,7 @@ class _CoreBackend(ReadBackend):
     EXTENSIONS: Mapping[str, ArchiveFormat] = {".tar": ArchiveFormat.TAR}
     MAGIC = (MagicSignature(257, b"ustar", ArchiveFormat.TAR),)
 
-    def open_read(
-        self, source, streaming, password, encoding, archive_name
-    ):  # pragma: no cover
+    def open_read(self, request):  # pragma: no cover
         raise NotImplementedError
 
 
@@ -96,9 +94,7 @@ class _OptionalPresentBackend(ReadBackend):
     OPTIONAL_DEPENDENCY = "io"  # a module that always imports
     INSTALL_HINT = "pip install archivey[present]"
 
-    def open_read(
-        self, source, streaming, password, encoding, archive_name
-    ):  # pragma: no cover
+    def open_read(self, request):  # pragma: no cover
         raise NotImplementedError
 
 
@@ -107,9 +103,7 @@ class _OptionalMissingBackend(ReadBackend):
     OPTIONAL_DEPENDENCY = "a_package_that_does_not_exist_xyz"
     INSTALL_HINT = "pip install archivey[recommended]"
 
-    def open_read(
-        self, source, streaming, password, encoding, archive_name
-    ):  # pragma: no cover
+    def open_read(self, request):  # pragma: no cover
         raise NotImplementedError
 
 
@@ -117,9 +111,7 @@ class _RecognisedOnlyBackend(ReadBackend):
     FORMATS = (ArchiveFormat.ZIP,)
     READ_IMPLEMENTED = False  # and no UNSUPPORTED_MESSAGE: the fallback text applies
 
-    def open_read(
-        self, source, streaming, password, encoding, archive_name
-    ):  # pragma: no cover
+    def open_read(self, request):  # pragma: no cover
         raise NotImplementedError
 
 

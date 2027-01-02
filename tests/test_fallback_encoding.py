@@ -731,3 +731,54 @@ def test_a_plugin_sees_the_named_fallback_encoding_and_no_name_for_a_guess(
         with archivey.open_archive(io.BytesIO(b"NAMBOX"), config=config) as reader:
             assert reader.members() == []
     assert seen == [given]
+
+
+def test_an_inner_archive_s_names_use_the_fallback_encoding() -> None:
+    """The inner format decides whether it uses the encoding, not the outer one: this
+    outer handler does not set ``uses_encoding``, and the TAR inside it does."""
+    from collections.abc import Iterator
+
+    from archivey import ArchiveFormat, StreamFormat
+    from archivey.formats import (
+        ForwardStream,
+        Magic,
+        MemberSpan,
+        ReaderContext,
+        SequentialFormatHandler,
+        SequentialReader,
+        register_format,
+    )
+    from archivey.internal.format_adapter import registration_scope
+
+    name = "привет"
+    inner = io.BytesIO()
+    with tarfile.open(
+        fileobj=inner, mode="w", format=tarfile.GNU_FORMAT, encoding="cp866"
+    ) as tar:
+        tar.addfile(tarfile.TarInfo(name))
+    data = inner.getvalue()
+
+    class WrapReader(SequentialReader):
+        def __init__(self, context: ReaderContext) -> None:
+            self._context = context
+
+        def walk(self, stream: ForwardStream) -> Iterator[MemberSpan]:
+            stream.read_exact(6)
+            yield from self._context.open_nested(
+                stream.take(len(data)), ArchiveFormat.TAR
+            )
+
+    class WrapHandler(SequentialFormatHandler):
+        format = ArchiveFormat(ContainerFormat("wrapbox"), StreamFormat.UNCOMPRESSED)
+        magic = (Magic(0, b"WRPBOX"),)
+
+        def open_sequential(self, context: ReaderContext) -> WrapReader:
+            return WrapReader(context)
+
+    config = ArchiveyConfig(fallback_encoding="cp866")
+    with registration_scope():
+        register_format(WrapHandler)
+        with archivey.open_archive(
+            io.BytesIO(b"WRPBOX" + data), config=config
+        ) as reader:
+            assert [m.name for m in reader.members()] == [name]
