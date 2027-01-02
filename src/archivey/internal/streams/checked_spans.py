@@ -201,7 +201,8 @@ class CheckedRangeLevels:
         Only the members a newly checked range touches are looked at, so listing *n*
         files costs about *n* tests, not its square. A member's range is tested against
         all the checked spans, so a member that two decodes covered in two pieces rises
-        too.
+        too. An empty file where the new range starts or ends is one of those it
+        touches.
         """
         tracked = self._tracked
         if not tracked:
@@ -210,8 +211,8 @@ class CheckedRangeLevels:
         # finds the members of the ranges the first one took at their new level.
         with self._lock:
             for start, end in self._spans.take_new():
-                i = bisect.bisect_right(tracked, start, key=_range_end)
-                while i < len(tracked) and tracked[i].start < end:
+                i = bisect.bisect_left(tracked, start, key=_range_end)
+                while i < len(tracked) and tracked[i].start <= end:
                     entry = tracked[i]
                     if not entry.raised and self._spans.covers(entry.start, entry.end):
                         entry.raised = True
