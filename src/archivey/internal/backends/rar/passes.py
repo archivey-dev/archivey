@@ -71,7 +71,8 @@ if TYPE_CHECKING:
     from archivey.internal.backends.rar.unar import UnarRarPolicy
 
 # The packed bytes one ``unrar`` run of several members or solid streams holds at most,
-# so that small ones share a start. A larger one runs alone.
+# so that small ones share a start. A larger one runs alone. The reader's
+# ``_SYNTHETIC_IN_PLACE_THRESHOLD`` is this size too, and says why.
 RUN_BYTES = 64 * 1024 * 1024
 
 # --- Runs --------------------------------------------------------------------------

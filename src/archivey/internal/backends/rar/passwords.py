@@ -126,9 +126,9 @@ class RarPasswords:
     def checked(self, enc: RarEncryptionInfo, member: ArchiveMember) -> bytes:
         """The candidate ``enc``'s PswCheck accepts, found by trying them in order.
 
-        ``enc`` must pass ``rar.reader._psw_check_usable``. This is the ordinary
-        per-unit attempt (known-good, then the list, then the provider) and exhaustion
-        raises ``_PasswordCandidatesExhausted``.
+        ``enc`` must pass :func:`psw_check_usable`. This is the ordinary per-unit
+        attempt (known-good, then the list, then the provider) and exhaustion raises
+        ``_PasswordCandidatesExhausted``.
         """
         assert enc.check_value is not None
         check_value = enc.check_value
