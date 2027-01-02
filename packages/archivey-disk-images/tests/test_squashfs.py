@@ -1575,3 +1575,48 @@ def test_a_block_list_read_that_raised_loses_no_part_of_an_entry(
             with pytest.raises(OSError, match="failed once"):
                 stream.read(4096)
             assert stream.read(4096) == second
+
+
+def _elf(size: int) -> bytes:
+    """A 64-bit ELF header, with a program header for a segment that fills ``size``
+    bytes, so the program's own headers say where it ends."""
+    header = struct.pack(
+        "<16sHHIQQQIHHHHHH",
+        b"\x7fELF\x02\x01\x01",
+        *(2, 62, 1, 0, 64, 0, 0, 64, 56, 1, 64, 0, 0),
+    )
+    segment = struct.pack("<IIQQQQQQ", 1, 5, 0, 0, 0, size, size, 4096)
+    return (header + segment).ljust(size, b"\x90")
+
+
+@pytest.mark.parametrize(
+    "prefix",
+    [
+        # An AppImage's runtime has the signature in its own code.
+        pytest.param(_elf(5000)[:4000] + b"hsqs" + _elf(5000)[4004:], id="appimage"),
+        pytest.param(b"#!/bin/sh\nexit 0\n", id="script"),
+        pytest.param(b"\xff\xd8\xff\xe0" + bytes(range(256)) * 9, id="other bytes"),
+    ],
+)
+def test_an_image_behind_something_else_is_found(tmp_path: Path, prefix: bytes) -> None:
+    image = (DATA / "gzip.sqfs").read_bytes()
+    path = _image(tmp_path, prefix + image, "Tool-x86_64.AppImage")
+    info = detect_format(path)
+    assert (info.format, info.payload_offset) == (SQUASHFS, len(prefix))
+    for options in ({}, {"format": "squashfs"}):
+        with open_archive(path, **options) as archive:
+            assert {m.name: m.type for m in archive.members()} == TYPES
+            assert archive.read("dir/sub/text.txt") == CONTENT["dir/sub/text.txt"]
+
+
+def test_an_unfinished_appimage_says_it_is_cut_short(tmp_path: Path) -> None:
+    image = (DATA / "gzip.sqfs").read_bytes()
+    path = _image(tmp_path, _elf(5000) + image[: len(image) // 2], "x.AppImage")
+    with pytest.raises(TruncatedError, match="declares"):
+        open_archive(path)
+
+
+def test_a_program_with_only_the_signature_in_it_is_no_image(tmp_path: Path) -> None:
+    path = _image(tmp_path, _elf(5000) + b"hsqs" + bytes(500), "tool")
+    with pytest.raises(archivey.exceptions.FormatDetectionError):
+        open_archive(path)

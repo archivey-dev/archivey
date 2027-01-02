@@ -44,6 +44,7 @@ from archivey.internal.backends.sevenzip.pipeline import KeptBlock
 from archivey.internal.backends.sevenzip.reader import SevenZipReader
 from archivey.internal.backends.zip.reader import ZipReader
 from archivey.internal.base_reader import BaseArchiveReader
+from archivey.internal.reader_state import LifecycleState
 from archivey.internal.solid_opens import SolidRun
 from archivey.internal.streams.archive_stream import ArchiveStreamImpl
 from archivey.internal.streams.small_member_stream import (
@@ -1916,3 +1917,160 @@ def test_a_callback_inside_a_read_cannot_read_a_kept_file(kind: str) -> None:
         assert all(isinstance(error, tuple) for error in seen)
         assert small.tell() == 0
         assert small.read() == b"some text"
+
+
+class _FailsPast(io.BytesIO):
+    """A source whose bytes from ``bad`` on cannot be read, once it is set."""
+
+    bad: int | None = None
+
+    def read(self, n: int | None = -1, /) -> bytes:
+        size = len(self.getbuffer())
+        end = size if n is None or n < 0 else min(self.tell() + n, size)
+        if self.bad is not None and end > self.bad:
+            raise OSError(5, "unreadable")
+        return super().read(n)
+
+
+@pytest.mark.parametrize("listed", [True, False])
+@pytest.mark.parametrize("how", ["open", "pass"])
+@pytest.mark.parametrize("call", ["read", "readline", "readinto"])
+@pytest.mark.parametrize("kind", ["tar", "zip-stored", "zip", "7z", "7z solid"])
+def test_an_unreadable_end_does_not_cost_the_caller_the_start(
+    kind: str, call: str, how: str, listed: bool, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A call that asks for the start of a small file gets what the ordinary stream
+    gives, when only bytes past those cannot be read."""
+    content = b"a\n" + random.Random(1).randbytes(20_000)
+    if kind == "zip-stored":
+        buf = io.BytesIO()
+        with zipfile.ZipFile(buf, "w", zipfile.ZIP_STORED) as zf:
+            zf.writestr("f", content)
+        data = buf.getvalue()
+    else:
+        data = _archive(kind, {"f": content, "g": b"next"})
+    calls: dict[str, Callable[[Any], object]] = {
+        "read": lambda stream: stream.read(2),
+        "readline": lambda stream: stream.readline(),
+        "readinto": lambda stream: stream.readinto(bytearray(2)),
+    }
+
+    def outcome() -> list[object]:
+        source = _FailsPast(data)
+        with open_archive(source) as ar:
+            if listed or how == "open":
+                ar.members()
+            seen: list[object] = []
+
+            def use(stream: Any) -> None:
+                seen.append(_attempt(partial(calls[call], stream)))
+                seen.append(stream.tell())
+                seen.append(_attempt(stream.read))
+                source.bad = None
+                seen.append(_attempt(stream.read))
+
+            def fail() -> None:
+                # Half of the file's stored bytes can be read.
+                source.bad = len(data) // 2 if kind != "tar" else 512 + 10_000
+
+            if how == "open":
+                fail()
+                stream = _attempt(partial(ar.open, "f"))
+                if isinstance(stream, tuple):
+                    return [stream]
+                with stream:  # type: ignore[attr-defined]
+                    use(stream)
+            else:
+                for _, stream in ar.stream_members():
+                    fail()
+                    use(stream)
+            return seen
+
+    fast = outcome()
+    if kind == "tar" and call != "readline":  # which reads ahead
+        assert fast[:2] == [2 if call == "readinto" else b"a\n", 2]
+    _without(monkeypatch)
+    assert fast == outcome()
+
+
+def test_an_interrupt_as_open_records_its_stream_leaves_no_lease(
+    tmp_path: Path,
+) -> None:
+    """A lease with no stream recorded for it would keep the archive's file open after
+    the reader's ``close()``."""
+
+    class Interrupted(dict[int, Any]):
+        def __setitem__(self, key: int, value: Any) -> None:
+            raise KeyboardInterrupt
+
+    path = tmp_path / "a.tar"
+    path.write_bytes(_archive("tar"))
+    reader = open_archive(path)
+    reader.members()
+    state: Any = reader._state  # type: ignore[attr-defined]
+    recorded = state._live_streams
+    state._live_streams = Interrupted()
+    with pytest.raises(KeyboardInterrupt):
+        reader.open("a.txt")
+    state._live_streams = recorded
+    with reader.open("a.txt") as stream:
+        assert type(stream) is SmallMemberStream
+        assert stream.read() == _FILES["a.txt"]
+    reader.close()
+    assert state.lifecycle is LifecycleState.TEARDOWN_COMPLETE
+
+
+@pytest.mark.parametrize("kind", _KINDS)
+def test_a_seek_past_what_a_buffer_takes_survives_the_change_of_stream(
+    kind: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    far = 1 << 70
+
+    def outcome() -> list[object]:
+        with open_archive(io.BytesIO(_archive(kind)), seekable_members=True) as ar:
+            ar.members()
+            with ar.open("a.txt") as stream:
+                seen: list[object] = [
+                    _attempt(step)
+                    for step in (
+                        partial(stream.seek, far),
+                        stream.tell,
+                        partial(stream.seek, 3, io.SEEK_CUR),
+                        stream.verify,
+                        stream.tell,
+                        partial(stream.read, 1),
+                        partial(stream.seek, 3, io.SEEK_CUR),
+                        partial(stream.seek, far),
+                        stream.tell,
+                        partial(stream.seek, -far, io.SEEK_CUR),
+                        partial(stream.read, 5),
+                        partial(stream.seek, -4, io.SEEK_END),
+                        stream.read,
+                    )
+                ]
+            return seen
+
+    fast = outcome()
+    assert fast[1] == far
+    assert fast[4] == far + 3
+    _without(monkeypatch)
+    assert fast == outcome()
+
+
+def test_a_method_kept_from_before_the_stream_turned_ordinary_still_works() -> None:
+    data = _archive("zip")
+    names = ("read", "readline", "readinto", "readlines", "seek", "tell", "seekable")
+    with open_archive(io.BytesIO(data), seekable_members=True) as ar:
+        ar.members()
+        with ar.open("a.txt") as stream:
+            assert type(stream) is SmallMemberStream
+            kept = {name: getattr(stream, name) for name in names}
+            stream._become_ordinary()
+            assert type(stream) is ArchiveStreamImpl
+            assert kept["seekable"]()
+            assert kept["read"](5) == b"hello"
+            assert kept["seek"](-5, io.SEEK_CUR) == kept["tell"]() == 0
+            assert kept["readinto"](bytearray(3)) == 3
+            assert kept["readline"]() == _FILES["a.txt"][3:]
+            kept["seek"](0)
+            assert kept["readlines"]() == [_FILES["a.txt"]]
