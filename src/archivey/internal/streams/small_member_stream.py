@@ -90,8 +90,18 @@ class _Loaded(io.BytesIO):
         to = resolve_seek(
             offset, whence, pos=self.tell(), end=lambda: self.getbuffer().nbytes
         )
-        super().seek(min(to, sys.maxsize))
-        self._past = to if to > sys.maxsize else 0
+        past, at = self._past, super().tell()
+        try:
+            # In this order an interrupt between any two never leaves ``tell()`` past
+            # the end while the bytes before it can be read.
+            self._past = 0
+            super().seek(min(to, sys.maxsize))
+            if to > sys.maxsize:
+                self._past = to
+        except BaseException:
+            super().seek(at)
+            self._past = past
+            raise
         return to
 
     @override

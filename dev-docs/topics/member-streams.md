@@ -127,7 +127,8 @@ dropped and the ordinary stream takes over: it reads no further than it is asked
 raises the error if the caller gets that far and the source fails again. A source that
 fails once and then reads gives the caller the bytes and no error. Three errors are
 raised at once: one in a call that wants the whole file, one in a read that the ordinary
-open makes too (a small ZIP member's), and one of a source that the caller has closed.
+open makes too (of a small ZIP member, without `seekable_members=True`), and one of a
+source that the caller has closed.
 
 `_whole_small_member` is the only caller of the hook (a test holds it to that). It runs
 inside a pass, which has the reader to itself, or under the claim of the reader's one

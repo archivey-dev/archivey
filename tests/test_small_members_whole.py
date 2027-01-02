@@ -45,6 +45,7 @@ from archivey.internal.streams.archive_stream import ArchiveStreamImpl
 from archivey.internal.streams.small_member_stream import (
     _ORDINARY_STATE,
     SmallMemberStream,
+    _Loaded,
 )
 from archivey.types import SourceProgress, Verification
 from tests.sevenzip_salvage_util import write_7z
@@ -1672,12 +1673,24 @@ class _FailsPast(io.BytesIO):
         return super().read(n)
 
 
-@pytest.mark.parametrize("listed", [True, False])
-@pytest.mark.parametrize("how", ["open", "pass"])
+@pytest.mark.parametrize(
+    ("how", "listed", "seekable"),
+    [
+        ("open", True, False),
+        ("open", True, True),
+        ("pass", True, False),
+        ("pass", False, False),
+    ],
+)
 @pytest.mark.parametrize("call", ["read", "readline", "readinto"])
 @pytest.mark.parametrize("kind", ["tar", "zip-stored", "zip", "7z"])
 def test_an_unreadable_end_does_not_cost_the_caller_the_start(
-    kind: str, call: str, how: str, listed: bool, monkeypatch: pytest.MonkeyPatch
+    kind: str,
+    call: str,
+    how: str,
+    listed: bool,
+    seekable: bool,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """A call that asks for the start of a small file gets what the ordinary stream
     gives, when only bytes past those cannot be read."""
@@ -1697,8 +1710,8 @@ def test_an_unreadable_end_does_not_cost_the_caller_the_start(
 
     def outcome() -> list[object]:
         source = _FailsPast(data)
-        with open_archive(source) as ar:
-            if listed or how == "open":
+        with open_archive(source, seekable_members=seekable) as ar:
+            if listed:
                 ar.members()
             seen: list[object] = []
 
@@ -1727,7 +1740,9 @@ def test_an_unreadable_end_does_not_cost_the_caller_the_start(
             return seen
 
     fast = outcome()
-    if kind == "tar" and call != "readline":  # which reads ahead
+    if (
+        kind == "tar" or (kind == "zip-stored" and seekable)
+    ) and call != "readline":  # which reads ahead
         assert fast[:2] == [2 if call == "readinto" else b"a\n", 2]
     _without(monkeypatch)
     assert fast == outcome()
@@ -1814,3 +1829,55 @@ def test_a_method_kept_from_before_the_stream_turned_ordinary_still_works() -> N
             assert kept["readline"]() == _FILES["a.txt"][3:]
             kept["seek"](0)
             assert kept["readlines"]() == [_FILES["a.txt"]]
+
+
+def test_an_interrupted_seek_in_kept_bytes_leaves_the_position_it_had(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Also in the stream that turned ordinary, whose ``seek()`` asks the kept bytes
+    where they stand."""
+    far = 1 << 70
+    data = _archive("tar")
+
+    class Interrupted:
+        """Raises as ``_past`` is set for the ``at``-th time, before or after it is."""
+
+        def __init__(self, at: int, after: bool) -> None:
+            self.left, self.after, self.values = at, after, dict[int, int]()
+
+        def __get__(self, obj: object, owner: type) -> int:
+            return self.values.get(id(obj), 0)
+
+        def __set__(self, obj: object, value: int) -> None:
+            self.left -= 1
+            if self.left or self.after:
+                self.values[id(obj)] = value
+            if not self.left:
+                raise KeyboardInterrupt
+
+    raised = 0
+    for ordinary in (False, True):
+        for start, to in ((far, 0), (0, far), (far, far + 9), (2, 5)):
+            for after in (False, True):
+                for at in (1, 2):
+                    with (
+                        open_archive(io.BytesIO(data), seekable_members=True) as ar,
+                        monkeypatch.context() as m,
+                    ):
+                        ar.members()
+                        stream = ar.open("a.txt")
+                        past = Interrupted(0, after)
+                        m.setattr(_Loaded, "_past", past)
+                        stream.seek(start)
+                        if ordinary:
+                            stream.verify()
+                            assert type(stream) is ArchiveStreamImpl
+                        past.left = at
+                        try:
+                            stream.seek(to)
+                        except KeyboardInterrupt:
+                            raised += 1
+                        here = stream.tell()
+                        assert here in (start, to)
+                        assert stream.read(4) == _FILES["a.txt"][here : here + 4]
+    assert raised > 20
