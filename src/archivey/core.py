@@ -91,7 +91,7 @@ from archivey.internal.detection import (
 )
 from archivey.internal.diagnostic_contexts import UnusedArgumentContext
 from archivey.internal.diagnostics_collector import collector_from_config
-from archivey.internal.format_adapter import replacement_backend
+from archivey.internal.format_adapter import replacement_name
 from archivey.internal.format_args import (
     coerce_archive_format,
     coerce_stream_or_archive_format,
@@ -164,7 +164,6 @@ if TYPE_CHECKING:
     from collections.abc import Callable
 
     from archivey.config import DecoderLimits
-    from archivey.formats import FormatHandler
     from archivey.internal.base_reader import BaseArchiveReader, ReadBackend
     from archivey.internal.diagnostics_collector import DiagnosticCollector
     from archivey.internal.streams.archive_stream import ArchiveStreamImpl
@@ -1007,20 +1006,20 @@ def _copy_if_it_must_seek(
     return replace(resolved, source=slot.replace(copied))
 
 
-def _needs_seek(format: ArchiveFormat, replacement: type[FormatHandler] | None) -> bool:
+def _needs_seek(format: ArchiveFormat, replacement: type[ReadBackend] | None) -> bool:
     """Whether the reader this open would use for ``format`` needs a source that can
     seek."""
     if replacement is not None:
-        return not replacement_backend(replacement).SUPPORTS_STREAMING_NON_SEEKABLE
+        return not replacement.SUPPORTS_STREAMING_NON_SEEKABLE
     return get_registry().needs_seekable_source(format)
 
 
 def _pipe_members_complete(
-    format: ArchiveFormat, replacement: type[FormatHandler] | None
+    format: ArchiveFormat, replacement: type[ReadBackend] | None
 ) -> bool:
     """Whether a pass over a pipe hands out members of ``format`` with every field."""
     backend_cls = (
-        replacement_backend(replacement)
+        replacement
         if replacement is not None
         else get_registry().registered_reader(format)
     )
@@ -1154,14 +1153,14 @@ def _refuse_format_off_by_policy(
 
 
 def _refuse_for_replacement(
-    plugin: type[FormatHandler],
+    replacement: type[ReadBackend],
     what: str,
     fmt: ArchiveFormat,
     archive_name: str | None,
 ) -> NoReturn:
     raise UnsupportedFeatureError(
-        f"{fmt.display_name} is read by {plugin.__name__} (ArchiveyConfig.formats."
-        f"replace), and a replacement plugin cannot read {what}.",
+        f"{fmt.display_name} is read by {replacement_name(replacement)} "
+        f"(ArchiveyConfig.formats.replace), and a replacement plugin cannot read {what}.",
         source_format=fmt,
         archive_name=archive_name,
     )
@@ -1187,7 +1186,7 @@ def _note_unused_arguments(
     archive_name: str | None,
     passwords: _PasswordCandidates,
     collector: DiagnosticCollector,
-    replacement: type[FormatHandler] | None,
+    replacement: type[ReadBackend] | None,
 ) -> None:
     """Emit the ``password=`` hygiene diagnostic for ``backend_cls``.
 
@@ -1210,7 +1209,7 @@ def _note_unused_arguments(
         # one provider everywhere without a warning on every TAR or gzip.
         if replacement is not None:
             message = (
-                f"password= was supplied for {fmt_name}, but {replacement.__name__} "
+                f"password= was supplied for {fmt_name}, but {replacement_name(replacement)} "
                 "reads it (ArchiveyConfig.formats.replace) and takes no password; it "
                 "will not be used."
             )
@@ -1388,14 +1387,15 @@ def _refuse_unopenable_format(
     config: ArchiveyConfig,
     decision: _FormatDecision,
     archive_source: ArchiveSource,
-    replacement: type[FormatHandler] | None,
+    replacement: type[ReadBackend] | None,
 ) -> None:
     """Refuse a format this open can never read, whatever the access mode.
 
     Covers, in order: a format ``config.formats`` turns off, what a replacement plugin
-    cannot read, a volume set for a format without volumes, a raw CD sector image, and
-    a recognised-only format. All of these come before the backend lookup, so
-    the caller is not told to install a package for an open that would fail anyway.
+    cannot read, a replacement package that is not there, a volume set for a format
+    without volumes, a raw CD sector image, and a recognised-only format. All of these
+    come before the lookup of the registered backend, so the caller is not told to
+    install its package for an open that would fail anyway.
     """
     resolved_format = decision.format
     archive_name = decision.resolved.archive_name
@@ -1422,6 +1422,14 @@ def _refuse_unopenable_format(
                 "bytes)",
                 resolved_format,
                 archive_name,
+            )
+        if replacement.READS_FOR is not None:
+            # A stand-in for a package that cannot read the format here. What it says
+            # about its source is not known, so this comes before any check of that.
+            get_registry().reader_for_format(
+                resolved_format,
+                replacement=replacement,
+                excluded=config.formats._libraries_off,
             )
 
     # ZIP is here for 7-Zip's ``-v`` byte slices, which rejoin into an ordinary ZIP,
@@ -1489,7 +1497,7 @@ def _refuse_unopenable_format(
 def _backend_for_source(
     decision: _FormatDecision,
     archive_source: ArchiveSource,
-    replacement: type[FormatHandler] | None,
+    replacement: type[ReadBackend] | None,
     *,
     pipe: bool,
     passwords: _PasswordCandidates,
@@ -1533,7 +1541,7 @@ def _backend_for_source(
     # need no optional package.
     if source_is_read_once and _needs_seek(resolved_format, replacement):
         refused_cls = (
-            replacement_backend(replacement)
+            replacement
             if replacement is not None
             else registry.registered_reader(resolved_format)
         )

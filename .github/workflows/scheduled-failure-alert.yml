@@ -33,6 +33,7 @@ on:
       - Python distributions
       - DMG against hdiutil
       - Rust dependencies
+      - Real archives
     types: [completed]
 
 permissions:

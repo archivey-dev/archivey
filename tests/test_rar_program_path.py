@@ -24,6 +24,7 @@ from archivey import (
 from archivey.config import RarOptions
 from archivey.internal.backends.rar import reader as rar_reader, unrar as rar_unrar
 from archivey.internal.external import unar
+from archivey.internal.external.cli import Banner
 from archivey.types import FormatSupport
 from tests.test_unar_probe import GOOD_UNAR_EXTRACT, _stand_in
 
@@ -48,7 +49,7 @@ def _executable(path: Path) -> Path:
 
 @pytest.fixture(autouse=True)
 def _fresh_caches(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(rar_unrar, "_cached_unrar", {})
+    monkeypatch.setattr(rar_unrar._unrar_finder, "_cache", {})
     unar.clear_unar_cache()
 
 
@@ -60,9 +61,9 @@ def rarlab_on_path(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Path:
     binary = _executable(on_path / "unrar")
     monkeypatch.setenv("PATH", str(on_path))
     monkeypatch.setattr(
-        rar_unrar,
-        "_is_rarlab_unrar",
-        lambda _path: rar_unrar._UnrarBanner(is_rarlab=True, version=(7, 0)),
+        rar_unrar._unrar_finder,
+        "_probe",
+        lambda _path: Banner(identified=True, version=(7, 0)),
     )
     return binary
 
@@ -137,9 +138,9 @@ def test_a_pinned_lookalike_is_refused(
 ) -> None:
     pinned = _executable(tmp_path / "unrar")
     monkeypatch.setattr(
-        rar_unrar,
-        "_is_rarlab_unrar",
-        lambda _path: rar_unrar._UnrarBanner(is_rarlab=False, version=None),
+        rar_unrar._unrar_finder,
+        "_probe",
+        lambda _path: Banner(identified=False, version=None),
     )
     with pytest.raises(PackageNotInstalledError, match="unrar_path"):
         rar_unrar.find_rarlab_unrar(str(pinned))
@@ -150,9 +151,9 @@ def test_a_pinned_unrar_under_the_floor_is_refused(
 ) -> None:
     pinned = _executable(tmp_path / "unrar")
     monkeypatch.setattr(
-        rar_unrar,
-        "_is_rarlab_unrar",
-        lambda _path: rar_unrar._UnrarBanner(is_rarlab=True, version=(5, 0)),
+        rar_unrar._unrar_finder,
+        "_probe",
+        lambda _path: Banner(identified=True, version=(5, 0)),
     )
     with pytest.raises(PackageNotInstalledError, match=r"6\.0 or later") as info:
         rar_unrar.find_rarlab_unrar(str(pinned))
@@ -284,4 +285,4 @@ def test_a_pinned_unrar_skips_the_winrar_folder(
         raise AssertionError("the WinRAR folders were searched")
 
     monkeypatch.setattr(rar_unrar, "winrar_install_candidates", _searched)
-    assert list(rar_unrar._unrar_candidates(_ABSOLUTE)) == [_ABSOLUTE]
+    assert list(rar_unrar._unrar_finder._candidates(_ABSOLUTE)) == [_ABSOLUTE]

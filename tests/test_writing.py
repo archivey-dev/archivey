@@ -1050,8 +1050,8 @@ def test_format_choice(tmp_path: Path) -> None:
     with pytest.raises(ArchiveyUsageError, match="create_stream"):
         create_archive(tmp_path / "out.gz", "gz")
     # The endings a caller types, not the names of the enum.
-    with pytest.raises(UnsupportedFeatureError, match=r"\.7z files yet.*\.tar\.gz"):
-        create_archive(tmp_path / "out.7z", "7z")
+    with pytest.raises(UnsupportedFeatureError, match=r"\.rar files yet.*\.tar\.gz"):
+        create_archive(tmp_path / "out.rar", "rar")
     with pytest.raises(UnsupportedFeatureError, match="cannot write DIRECTORY"):
         create_archive(io.BytesIO(), ArchiveFormat.DIRECTORY)
     with pytest.raises(UnsupportedFeatureError, match="cannot write"):
@@ -1149,7 +1149,7 @@ def test_stream_format_choice(tmp_path: Path) -> None:
 
 
 @pytest.mark.parametrize("reproducible", [False, True])
-@pytest.mark.parametrize("fmt", ["tar", "zip"])
+@pytest.mark.parametrize("fmt", ["tar", "zip", "7z"])
 def test_a_symlink_with_no_mode_gets_0777(fmt: str, reproducible: bool) -> None:
     link = ArchiveMember(type=MemberType.SYMLINK, name="now", link_target="v2")
     out = io.BytesIO()

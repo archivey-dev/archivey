@@ -24,6 +24,7 @@ from archivey import (
 from archivey.config import AcceleratorMode, DecoderLimits
 from archivey.exceptions import PackageNotInstalledError
 from archivey.internal.backends.rar.detect import validate_rar_main_header
+from archivey.internal.backends.rar.headers import RarParseOptions
 from archivey.internal.backends.rar.parser import parse_rar_archive
 from archivey.internal.backends.rar.unrar import find_rarlab_unrar
 from archivey.internal.backends.sevenzip.detect import (
@@ -476,7 +477,9 @@ def rar_open_available() -> bool:
 
 def rar_header_one(data: bytes) -> None:
     try:
-        parse_rar_archive(io.BytesIO(data), max_members=_MAX_MEMBERS)
+        parse_rar_archive(
+            io.BytesIO(data), options=RarParseOptions(max_members=_MAX_MEMBERS)
+        )
     except ArchiveyError:
         return
 

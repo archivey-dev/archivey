@@ -38,10 +38,12 @@ _UNBOUNDED = 1 << 40
 # More calls than any input needs: a decoder that is not done by then is stuck.
 _MAX_STEPS = 400_000
 
-LZH_METHODS = (
+LZH_METHODS: tuple[str, ...] = (
     *("-lh4-", "-lh5-", "-lh6-", "-lh7-", "-lhx-", "-lk7-"),
     *("arj", "-lh1-", "-lzs-", "-lz5-", "arj4"),
 )
+if speedups is not None and speedups.KERNELS["lzh"] >= 3:
+    LZH_METHODS += ("zoo_lzw",)
 ZIP_METHODS = (1, 2, 3, 4, 5, 6, 10)
 _ZIP_FLAGS = (0, 2, 4, 6, 0x4000, 0x4006, 0x8000, 0x8006)
 # (variant, order, memory size, restore method)
@@ -356,6 +358,12 @@ def speedups_seeds() -> list[bytes]:
         data = bytes(range(200))
         if writer in ("-lh4-", "-lh5-", "-lh6-", "-lh7-"):
             data = compress(text, writer)
+        elif method == "zoo_lzw":
+            # A clear, a byte, the code it makes itself, two bytes, then the end.
+            codes = (256, 97, 258, 98, 99, 257)
+            data = sum(code << 9 * at for at, code in enumerate(codes)).to_bytes(
+                7, "little"
+            )
         seeds.append(_seed("lzh", data, n, option))
 
     packed = {1: shrink(text)[0]}

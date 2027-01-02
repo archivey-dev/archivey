@@ -552,6 +552,8 @@ NOT_RELEASE_GATES = {
     "rust-dependencies.yml": "it checks archivey-speedups, which has releases of its own; "
     "their checklist runs it",
     "review-tally.yml": "counts review findings into a job summary; it tests nothing",
+    "real-archives.yml": "a difference goes in an issue and never turns it red; a red "
+    "run means package servers were down or the check broke",
 }
 
 
