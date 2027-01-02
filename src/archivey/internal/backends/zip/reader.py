@@ -1397,7 +1397,8 @@ class ZipReader(ZipReaderBase):
         member: ArchiveMember,
         field: Literal["name", "method", "offset", "size"],
     ) -> bool:
-        """Whether to report that the local header of ``member`` differs on ``field``.
+        """Whether to report that the local header of ``member`` differs on ``field``,
+        and mark it reported: call once, right before the report.
 
         On the member's first open only, so a password ladder that reads the header once
         per candidate counts it once; a policy that raises on the code raises on every

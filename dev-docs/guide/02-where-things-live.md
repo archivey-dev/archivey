@@ -150,10 +150,10 @@ tier is written against the same small interface an outside plugin uses, and arc
 adapter does the rest.
 
 The largest files are the formats with the most history and the most variants:
-`rar/reader.py` (~6,500 lines), `zip/reader.py` (~2,200), `tar/parser.py` (~4,300) and
-`tar/reader.py` (~4,000), `sevenzip/reader.py` (~3,400), and the disk-images package's
-`iso.py` (~2,600). Size here usually means corner cases with a test each, not tangled
-design.
+`rar/reader.py` (~6,600 lines), `tar/parser.py` (~4,400), `tar/reader.py` (~3,900),
+`sevenzip/reader.py` (~3,700), the disk-images package's `iso.py` (~2,600) and
+`zip/reader.py` (~2,200). Size here usually means corner cases with a test each, not
+tangled design.
 
 ## `internal/streams/`: bytes
 
