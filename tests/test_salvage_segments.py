@@ -46,6 +46,7 @@ from archivey.internal.streams.codecs.segments import (
 )
 from archivey.internal.streams.decompressor_stream import DecompressorStream
 from archivey.types import BlockStart
+from tests.streams_util import insert_bits
 
 
 def _text(size: int, seed: int) -> bytes:
@@ -279,6 +280,14 @@ def test_an_odd_length_gap_still_finds_the_next_block(gap: int) -> None:
     lost = set(range(_block_of(at), _block_of(at + gap - 1) + 1))
     segments = _salvage(damaged)
     assert [data for _s, data in segments] == _expect(lost)
+
+
+@pytest.mark.parametrize("count", [1, 4, 7])
+def test_bits_between_two_blocks_cost_no_block(count: int) -> None:
+    blob = _bz2()
+    bit, output = _blocks()[3]
+    segments = _salvage(insert_bits(blob, bit, count))
+    assert [data for _s, data in segments] == [DATA[:output], DATA[output:]]
 
 
 def test_two_flips_make_three_segments() -> None:

@@ -72,6 +72,9 @@ Package map:
   ``streamtools`` because it knows archivey's kept errors and the caller's-source mark.
 - :mod:`.decode_ahead` — ``DecodeAhead`` / ``AheadStream``: worker threads decode the
   independent parts of a pass's next members (``ArchiveyConfig.decode_threads``).
+- :mod:`.block_ahead` — ``BlockJobs`` / ``InputAhead``: worker threads decode the
+  blocks ahead inside one compressed stream (the same setting); each codec's finder
+  is in ``codecs``.
 - :mod:`.blocks` — ``BlockStream``: a file stored as fixed-size blocks that each
   decode on their own, for ``archivey.formats.block_stream``.
 - :mod:`.helper_streams` — the streams behind ``archivey.formats.decoder_stream``,
