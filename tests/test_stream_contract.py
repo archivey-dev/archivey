@@ -44,8 +44,6 @@ from archivey.internal.backends.sevenzip.pipeline import _DecodedPastSizeCheck
 from archivey.internal.backends.sevenzip.reader import (
     _FolderChecks,
     _FolderEndCheck,
-    _HeadThenRestStream,
-    _LentFolder,
 )
 from archivey.internal.backends.tar.reader import _DecodeThroughSkips
 from archivey.internal.backends.zip.passwords import _UnconfirmedZipCryptoStream
@@ -210,10 +208,6 @@ _FACTORIES: dict[type, Factory] = {
     ),
     _FolderEndCheck: _FolderEndCheck,
     _ForwardInput: _ForwardInput,
-    _HeadThenRestStream: lambda inner: _HeadThenRestStream(b"ab", inner),
-    _LentFolder: lambda inner: _LentFolder(
-        inner, 0, lambda kept, _at: kept.close(), lambda _at: None
-    ),
     _StdlibSeekContract: _StdlibSeekContract,
     _TeeBlock: lambda inner: _TeeBlock(inner, lambda _o, _b: None),
     _UnconfirmedZipCryptoStream: lambda inner: _UnconfirmedZipCryptoStream(
@@ -1580,8 +1574,9 @@ def test_bytes_a_failed_pipe_read_gives_back_are_reported() -> None:
 
 
 def test_a_7z_read_ahead_keeps_its_head_when_the_rest_raises() -> None:
-    """A bounded read past the read-ahead head takes the head only once the read of
-    the rest returns, so a retry still starts with the head."""
+    """A 7z pass puts a member's first bytes back in front of the rest with these two
+    streams. A bounded read past the head takes the head only once the read of the rest
+    returns, so a retry still starts with the head."""
 
     class _FailsFirst(io.BytesIO):
         failed = False
@@ -1592,7 +1587,9 @@ def test_a_7z_read_ahead_keeps_its_head_when_the_rest_raises() -> None:
                 raise OSError("transient")
             return super().read(n)
 
-    stream = _HeadThenRestStream(b"HEAD", _FailsFirst(DATA))
+        read1 = read
+
+    stream = FullCountStream(PrefixedStream(b"HEAD", _FailsFirst(DATA)))
     with pytest.raises(OSError, match="transient"):
         stream.read(10)
     assert stream.read(10) == b"HEAD" + DATA[:6]
