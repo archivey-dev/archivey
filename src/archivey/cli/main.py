@@ -36,7 +36,7 @@ from typing import (
 )
 
 import archivey
-from archivey import ArchiveyConfig, ExtractionPolicy
+from archivey import ArchiveyConfig, ExtractionPolicy, FormatPolicy
 from archivey.cli import sources
 from archivey.cli.cat_cmd import run_cat
 from archivey.cli.choices import cli_choices
@@ -70,12 +70,19 @@ from archivey.cli.sources import redact
 from archivey.cli.test_cmd import run_test
 from archivey.cli.version_report import print_version_report
 from archivey.config import DecoderLimits, SalvageLimits
-from archivey.exceptions import ArchiveyError, PluginError
+from archivey.exceptions import ArchiveyError, ArchiveyUsageError, PluginError
 from archivey.terminal import display_path, quoted
-from archivey.types import OverwritePolicy
+from archivey.types import (
+    ArchiveFormat,
+    ContainerFormat,
+    OverwritePolicy,
+    StreamFormat,
+)
 
 if TYPE_CHECKING:
     from _typeshed import SupportsWrite
+
+    from archivey.formats import IndexedFormatHandler
 
 _TOP_EPILOG = """\
 examples:
@@ -278,6 +285,16 @@ def _unrecognized_hints(tokens: list[str]) -> str:
     return hints
 
 
+def _reader_choice(text: str) -> tuple[str, str]:
+    """A ``--reader`` value. The names are looked up by the open."""
+    name, equals, package = text.partition("=")
+    if not (name and equals and package):
+        raise argparse.ArgumentTypeError(
+            f"{quoted(text)} is not FORMAT=PACKAGE, such as dwarfs=archivey-dwarfs"
+        )
+    return name, package
+
+
 def _common_parent(
     *, suppress_defaults: bool, writing: bool = False
 ) -> _ArchiveyArgumentParser:
@@ -356,6 +373,22 @@ def _common_parent(
         else (
             "recognise a raw LZMA, zlib or Brotli stream by trial-decoding it, "
             "whatever the file is named (off by default: random files can pass)"
+        ),
+    )
+    p.add_argument(
+        "--reader",
+        # One name for each copy of the option: a value after the verb would otherwise
+        # take the place of those before it.
+        dest="readers_after" if suppress_defaults else "readers_before",
+        action="append",
+        type=_reader_choice,
+        metavar="FORMAT=PACKAGE",
+        default=default_none,
+        help=argparse.SUPPRESS
+        if writing
+        else (
+            "read a format with this installed plugin package instead of the usual "
+            "reader, such as dwarfs=archivey-dwarfs (repeat it for more formats)"
         ),
     )
     p.add_argument(
@@ -618,6 +651,7 @@ def _run_create(args: argparse.Namespace, common: _Common) -> int:
         "--salvage": args.salvage,
         "--probe-content": args.probe_content,
         "--max-ratio": args.max_ratio is not None,
+        "--reader": _readers(args),
     }
     for option in (option for option, given in reading.items() if given):
         raise CliError(f"{option} is for reading an archive", code=EXIT_USAGE)
@@ -949,13 +983,16 @@ def _add_output_args(parser: argparse.ArgumentParser) -> None:
         "--format",
         default=None,
         metavar="FORMAT",
-        help="output format, such as zip or tar.gz (default: from the output's name)",
+        help="output format, such as zip, 7z or tar.gz (default: from the output's name)",
     )
     parser.add_argument(
         "--compression",
         default=None,
         metavar="METHOD",
-        help="a ZIP's method: deflate (default), stored, bzip2, lzma or zstd",
+        help=(
+            "a ZIP's method: deflate (default), stored, bzip2, lzma or zstd; "
+            "or a 7z's: lzma2 (default) or stored"
+        ),
     )
     parser.add_argument(
         "--level",
@@ -1123,6 +1160,7 @@ def _dispatch(args: argparse.Namespace, *, out: TextIO, err: TextIO) -> int:
             probe_content=bool(args.probe_content),
             salvage=salvage,
             max_ratio=args.max_ratio,
+            readers=_readers(args),
         ),
         stdin=_nameless_stdin(),
         out=out,
@@ -1178,11 +1216,102 @@ def _nameless_stdin() -> BinaryIO | None:
     return cast(BinaryIO, _NamelessStdin(stdin))
 
 
+def _readers(args: argparse.Namespace) -> list[tuple[str, str]]:
+    """Every ``--reader`` value, in the order given."""
+    after = getattr(args, "readers_after", None)
+    return [*(args.readers_before or ()), *(after or ())]
+
+
+def _container(name: str) -> ContainerFormat:
+    """The archive format ``name`` spells, in any case (``ACE``)."""
+    # Reads every spelling of a built-in format's name, which a policy does not.
+    container = ArchiveFormat(name).container
+    lower = ContainerFormat(name.lower())
+    if not _known(FormatPolicy(only=[container])) and _known(
+        FormatPolicy(only=[lower])
+    ):
+        return lower
+    return container
+
+
+def _reader_entry(name: str, package: str) -> FormatPolicy:
+    """The policy for one ``--reader``. Its name is an archive format's or a compressed
+    file type's: Python tells them apart by type, and no two have one name."""
+    try:
+        FormatPolicy(replace={ContainerFormat.ZIP: package})
+    except ArchiveyUsageError:
+        raise CliError(
+            f"--reader: {quoted(package)} is not a package name", code=EXIT_USAGE
+        ) from None
+    # The kind first: a policy that names the wrong one can refuse the package.
+    for spelling in (name, name.lower()):
+        try:
+            compressed = _known(FormatPolicy(only=[StreamFormat(spelling)]))
+        except ArchiveyUsageError:
+            break  # No well-formed name: the policy below says so.
+        if compressed:
+            return FormatPolicy(replace={StreamFormat(spelling): package})
+    container = _container(name)
+    archive, _, stream = name.lower().rpartition(".")
+    if (
+        not _known(FormatPolicy(only=[container]))
+        and archive
+        and stream
+        and _known(FormatPolicy(only=[ContainerFormat(archive), StreamFormat(stream)]))
+    ):
+        raise CliError(
+            f"--reader: {name} is two formats in one; give one of them, {archive} or "
+            f"{stream}",
+            code=EXIT_USAGE,
+        )
+    return FormatPolicy(replace={container: package})
+
+
+def _known(policy: FormatPolicy) -> bool:
+    """Whether a format goes by each name in ``policy``."""
+    try:
+        policy.allows(ArchiveFormat.ZIP)  # Looks the names up.
+    except ArchiveyUsageError:
+        return False
+    return True
+
+
+def _reader_policy(readers: Sequence[tuple[str, str]]) -> FormatPolicy:
+    """The policy for ``--reader``. A name no format goes by is refused here, before a
+    file is opened; whether the package has the format is known when one is."""
+    try:
+        # The last one given for a format counts, as for any option given twice. A
+        # policy for each one gives the format's own key for every spelling of it.
+        chosen: dict[
+            ContainerFormat | StreamFormat, type[IndexedFormatHandler] | str
+        ] = {}
+        for name, package in readers:
+            chosen.update(_reader_entry(name, package).replace)
+        policy = FormatPolicy(replace=chosen)
+        policy.allows(ArchiveFormat.ZIP)  # Looks the names up.
+    except ArchiveyUsageError as exc:
+        reason = exc.raw_message
+        for call in (
+            "FormatPolicy.allows() got a FormatPolicy that lists ",
+            "FormatPolicy(replace=…) ",
+            "FormatPolicy() ",
+            "ContainerFormat() ",
+        ):
+            reason = reason.removeprefix(call)
+        raise CliError(f"--reader: {reason}", code=EXIT_USAGE) from None
+    return policy
+
+
 def _config(
-    *, probe_content: bool, salvage: bool, max_ratio: MaxRatio | None
+    *,
+    probe_content: bool,
+    salvage: bool,
+    max_ratio: MaxRatio | None,
+    readers: Sequence[tuple[str, str]] = (),
 ) -> ArchiveyConfig:
     """The config every command opens its archives with."""
     return ArchiveyConfig(
+        formats=_reader_policy(readers) if readers else FormatPolicy(),
         always_probe_content=probe_content,
         salvage=SalvageLimits() if salvage else None,
         decoder_limits=DecoderLimits()

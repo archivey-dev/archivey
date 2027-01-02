@@ -15,10 +15,13 @@ from typing import TYPE_CHECKING, Final
 from archivey.exceptions import _UsageValueError
 from archivey.internal.overrides import override
 from archivey.internal.writing.backend import (
+    FILETIME_EPOCH_MICROS,
     INCOMPLETE_NAME,
     WriteBackend,
+    has_tar_attributes,
     loses_attributes,
     member_comment,
+    times_before_1601,
 )
 from archivey.internal.writing.encoders import (
     Bzip2Encoder,
@@ -30,7 +33,7 @@ from archivey.internal.writing.encoders import (
 )
 from archivey.internal.writing.names import encode_name
 from archivey.terminal import quoted
-from archivey.types import CompressionAlgorithm, MemberType, TarExtra
+from archivey.types import CompressionAlgorithm, MemberType
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Mapping
@@ -67,7 +70,6 @@ _FILE_TYPES: Final[Mapping[MemberType, int]] = {
 }
 _DOS_MIN = datetime(1980, 1, 1)
 _DOS_MAX = datetime(2107, 12, 31, 23, 59, 58)
-_FILETIME_EPOCH_MICROS = 11_644_473_600 * 1_000_000
 
 _FLAG_DESCRIPTOR = 0x0008
 _FLAG_LZMA_END_MARKER = 0x0002
@@ -100,6 +102,7 @@ class _Entry:
 
 class ZipWriteBackend(WriteBackend):
     unknown_size = True
+    member_methods = tuple(METHODS)
     # The TAR reader lists the root as ``.``, without the final "/" that makes a ZIP
     # entry a folder: ``zipfile`` fails to extract it, and Info-ZIP writes a file ``_``.
     root_entry = False
@@ -151,19 +154,12 @@ class ZipWriteBackend(WriteBackend):
         if not self._owner_fits(member):
             owner = ("uid", "gid", "uname", "gname")
             fields = [f for f in owner if getattr(member, f) is not None]
-        # Before 1601, where the widest field starts.
-        for field in ("modified", "accessed", "created"):
-            micros = self.microseconds(getattr(member, field))
-            if micros is not None and micros <= -_FILETIME_EPOCH_MICROS:
-                fields.append(field)
+        fields += times_before_1601(self, member)
         if len((member_comment(member) or "").encode("utf-8", "replace")) > _U16:
             fields.append("comment")
         if loses_attributes(member, kept=_DOS_ATTRIBUTES):
             fields.append("windows_attrs")
-        if any(
-            key.startswith(("SCHILY.", "LIBARCHIVE.xattr."))
-            for key in member.extra.get(TarExtra.PAX_HEADERS, {})
-        ):
+        if has_tar_attributes(member):
             fields.append("extra")
         return tuple(fields)
 
@@ -213,7 +209,7 @@ class ZipWriteBackend(WriteBackend):
         # Fractions, other times and years past 2038 need NTFS's 100 ns ticks. 0 is
         # "not known" there.
         ticks = [
-            0 if t is None else max(0, (t + _FILETIME_EPOCH_MICROS) * 10) for t in times
+            0 if t is None else max(0, (t + FILETIME_EPOCH_MICROS) * 10) for t in times
         ]
         return extra + _extra(0x000A, struct.pack("<IHHQQQ", 0, 1, 24, *ticks))
 

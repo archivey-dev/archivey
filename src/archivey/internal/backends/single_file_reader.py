@@ -264,7 +264,8 @@ class SingleFileReader(BaseArchiveReader):
         # More than one only for a file cut into byte slices (``x.gz.part01`` …),
         # joined before this reader sees it.
         self._volume_count = source.volume_count
-        self._stream_codec = stream_codec_for_format(format.stream)
+        chosen = config.formats._codec_for(format.stream)
+        self._stream_codec = chosen or stream_codec_for_format(format.stream)
         self._codec = self._stream_codec.codec
         self._seekable = source.seekable()
 
@@ -284,6 +285,7 @@ class SingleFileReader(BaseArchiveReader):
                 seekable=seek_declared and self._seekable,
                 usage=self._usage,
             ),
+            chosen_codec=chosen,
             report_trailing_data=True,
             source_origin=source.payload_origin,
         )
@@ -353,7 +355,9 @@ class SingleFileReader(BaseArchiveReader):
         state = self._salvage_mode
         if not state.enabled:
             return None
-        codec = segment_codec(self._codec)
+        # The search decodes with archivey's own codec, not one the caller chose.
+        chosen = self._codec_config.chosen_codec is not None
+        codec = None if chosen else segment_codec(self._codec)
         forward_only = self._streaming or not self._seekable
         if codec is None or forward_only:
             state.enabled = False
@@ -491,9 +495,22 @@ class SingleFileReader(BaseArchiveReader):
         # decompressed size); the reader stays codec-agnostic and just supplies the
         # source-reading hooks the extractor may need (the base method is a no-op).
         context = self._metadata_context()
-        name = self._stream_codec.member_name(context, archive_file_name(archive_name))
+        registered = None
+        if self._codec_config.chosen_codec is not None:
+            # A chosen codec decodes; what the file records stays known without it.
+            default = stream_codec_for_format(self._format.stream)
+            if default.available(self._metadata_config.excluded_libraries):
+                registered = default
+        source_name = archive_file_name(archive_name)
+        name = self._stream_codec.member_name(context, source_name)
+        if name is None and registered is not None:
+            name = registered.replaced_member_name(context, source_name)
         if name is not None:
             member.name = name
+        if registered is not None:
+            # The chosen codec's own ``stored_metadata`` comes after, so what it reads
+            # wins.
+            registered.extract_replaced_metadata(context, member)
         self._stream_codec.extract_metadata(context, member)
         # The data's own checks, which no listing field records: a codec that checks
         # every byte, or one whose frames may each carry a check.
@@ -754,7 +771,8 @@ class SingleFileReader(BaseArchiveReader):
         # and emits the reports recorded here. A crafted file of many tiny xz streams
         # makes the scan expensive, so it runs once. Otherwise a degraded index goes to
         # resolve_collector's throwaway (a WARNING line and nothing else).
-        keep = self._codec_config.seekable
+        # A codec the caller chose makes its own index.
+        keep = self._codec_config.seekable and self._codec_config.chosen_codec is None
         recorder = _IndexReportRecorder() if keep else None
         config = replace(self._metadata_config, collector=recorder)
 

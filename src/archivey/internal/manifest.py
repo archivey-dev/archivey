@@ -23,6 +23,8 @@ path.
 
 A ``[[codec]]`` is a compressed file type, which a ``CodecHandler`` decodes, and a
 ``[[method]]`` is a compression method that only containers use, such as ZIP's Shrink.
+``experimental = true``, beside ``api``, is for a package that comes after every other
+one: a format that another package reads too stays with that package.
 
 :func:`read_manifest` reads the envelope first, which is the ``api`` line and each
 entry's name. Those keep their meaning in every API version, so a package made for
@@ -67,6 +69,9 @@ _KINDS: dict[str, type[EntryName]] = {
 
 _T = TypeVar("_T")
 
+_EXPERIMENTAL_API = (1, 3)
+"""The first version with the ``experimental`` key."""
+
 _API = re.compile(r"(0|[1-9][0-9]{0,5})\.(0|[1-9][0-9]{0,5})")
 _NAME = re.compile(r"[a-z0-9][a-z0-9._-]*|Z")
 """Lower case, but for ``Z``, the name archivey has always had for Unix compress."""
@@ -91,6 +96,9 @@ class Manifest:
     names: tuple[EntryName, ...]
     formats: tuple[HandlerEntry, ...] = ()
     codecs: tuple[HandlerCodecEntry, ...] = ()
+    experimental: bool = False
+    """Whether the package takes no format that another package reads. ``False`` too
+    when the manifest is not :attr:`compatible`, as nothing of it is used then."""
 
     @property
     def compatible(self) -> bool:
@@ -125,9 +133,17 @@ def read_manifest(data: bytes, *, package: str) -> Manifest:
     envelope = Manifest(api, tuple(names))
     if not envelope.compatible:
         return envelope
-    if unknown := document.keys() - {"api", *_KINDS}:
+    known = {"api", *_KINDS}
+    if api >= _EXPERIMENTAL_API:
+        known.add("experimental")
+    if unknown := document.keys() - known:
         raise ManifestError(
             f"it has {_listed(unknown)}, which API {api[0]}.{api[1]} does not"
+        )
+    experimental = _bool(document.get("experimental", False))
+    if experimental is None:
+        raise ManifestError(
+            f"its experimental is {_shown(document['experimental'])}, not true or false"
         )
     if not names:
         raise ManifestError("it lists no [[format]], [[codec]] or [[method]]")
@@ -152,6 +168,7 @@ def read_manifest(data: bytes, *, package: str) -> Manifest:
             for kind in ("codec", "method")
             for t in tables[kind]
         ),
+        experimental,
     )
 
 
