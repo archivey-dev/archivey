@@ -24,11 +24,11 @@ import archivey
 from archivey.exceptions import CorruptionError
 from archivey.internal.config import AcceleratorMode, StreamConfig
 from archivey.internal.streams import checked_spans, decompressor_stream
-from archivey.internal.streams.checked_spans import CheckedSpans
+from archivey.internal.streams.checked_spans import CheckedRangeLevels, CheckedSpans
 from archivey.internal.streams.codecs import Codec, open_codec_stream
 from archivey.internal.streams.codecs.deflate_decoder import GzipDecoder
 from archivey.internal.streams.decompressor_stream import DecompressorStream
-from archivey.types import Verification
+from archivey.types import ArchiveMember, MemberType, Verification
 from tests.conftest import requires, requires_binary, requires_zstd, zstd_backend
 from tests.streams_util import NonSeekableBytesIO, open_archive_or_pipe, open_mode
 
@@ -48,6 +48,28 @@ def test_spans_merge_where_they_touch_or_overlap() -> None:
     spans.add(7, 7)  # empty: nothing
     assert spans.take_new() == [(10, 20), (30, 40), (20, 30), (5, 12)]
     assert spans.take_new() == []
+
+
+def test_an_empty_file_rises_with_the_checked_range_it_touches() -> None:
+    """A newly checked range reaches an empty file at its start or its end, not only
+    the files that hold some of its bytes."""
+
+    def member(name: str) -> ArchiveMember:
+        return ArchiveMember(name=name, type=MemberType.FILE)
+
+    for first, second in [((0, 100), (100, 200)), ((100, 200), (0, 100))]:
+        spans = CheckedSpans()
+        levels = CheckedRangeLevels(spans)
+        before, empty, after = member("before"), member("empty"), member("after")
+        levels.track(before, 0, 100, spanning=True)
+        levels.track(empty, 100, 100, spanning=True)
+        levels.track(after, 100, 200, spanning=True)
+        spans.add(*first)
+        levels.refresh()
+        assert empty.verified is Verification.CHECKSUM
+        spans.add(*second)
+        levels.refresh()
+        assert before.verified is after.verified is Verification.CHECKSUM
 
 
 def test_new_ranges_that_follow_each_other_are_one_range() -> None:
