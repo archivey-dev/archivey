@@ -5720,8 +5720,9 @@ class BaseArchiveReader(ArchiveReader):
 
         A shortcut and nothing else. It makes every check the ordinary open and read
         make, and returns the bytes only when all of them pass and the ordinary path
-        would report nothing. On any doubt it returns ``None``, so results, errors and
-        diagnostics are always the ordinary path's. It emits nothing itself.
+        would report nothing. On any doubt it returns ``None``, so results,
+        diagnostics and errors about the data are always the ordinary path's. It emits
+        nothing itself.
 
         An error a read of the source raises is no doubt: it is raised as it is, and
         the caller translates it (:meth:`_whole_small_member`). One of a read that the
@@ -5769,9 +5770,14 @@ class BaseArchiveReader(ArchiveReader):
         """:meth:`_small_member_data`, counted toward the decode ratio and with the
         member's level raised; ``None`` also when a limit needs the ordinary path. An
         error of the source is raised by ``stream``, which keeps it, when a pass's
-        stream reads. Not when the caller did not ask for ``everything``: the source
-        may have failed at a byte past those, so that is ``None`` too, and the ordinary
-        path reads no further than it is asked.
+        stream reads.
+
+        When the caller did not ask for ``everything``, the source may have failed at a
+        byte past those, so the error is dropped and this is ``None`` too: the ordinary
+        path reads no further than it is asked. A source that fails only once then gives
+        the bytes, and the caller never sees the error. Two errors are raised all the
+        same: one in a read that the ordinary open makes too (``SmallMemberOpenError``),
+        and one of a source that the caller closed.
 
         The only caller of the hook. The caller of this one has the reader to itself (a
         pass), or claimed its one member stream (:meth:`_in_one_step`). The level says
@@ -5824,8 +5830,8 @@ class BaseArchiveReader(ArchiveReader):
         ):
             return None
         if failed is not None and self._state.lifecycle is LifecycleState.OPEN:
-            # The source failed, which is no doubt about the data: reading again could
-            # hide it.
+            # The source failed in a read that the ordinary path makes too, so reading
+            # again could hide it.
             if stream is not None:
                 # Through the class: the stream may have turned ordinary in the read.
                 SmallMemberStream._fail_as_ordinary(stream, failed, in_open=in_open)

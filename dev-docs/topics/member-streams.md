@@ -101,7 +101,7 @@ A random-access ZIP, a plain TAR, a folder on disk, and a 7z folder of files pac
 LZMA2 or stored can do this. The backend's `_small_member_data` reads the bytes and
 makes every check that the layers would make. It returns `None` on any doubt, and then
 the layers read the file from the start. So it never raises for damage and never reports
-anything: every error and diagnostic comes from the layers above.
+anything: every diagnostic and every error about the data comes from the layers above.
 
 | Call | Largest file | Why |
 |---|---|---|
@@ -125,9 +125,11 @@ before any byte is out.
 The step reads bytes that the caller may not have asked for, and the source can fail at
 one of those. So an error of the source during `open()`, or during a read of a part, is
 dropped and the ordinary stream takes over: it reads no further than it is asked, and
-raises the error if the caller gets that far. Three errors are raised at once: one in a
-call that wants the whole file, one in a read that the ordinary open makes too (a small
-ZIP member's), and one of a source that the caller has closed.
+raises the error if the caller gets that far and the source fails again. A source that
+fails once and then reads gives the caller the bytes and no error. Three errors are
+raised at once: one in a call that wants the whole file, one in a read that the ordinary
+open makes too (of a small ZIP member, without `seekable_members=True`), and one of a
+source that the caller has closed.
 
 `_whole_small_member` is the only caller of the hook (a test holds it to that). It runs
 inside a pass, which has the reader to itself, or under the claim of the reader's one

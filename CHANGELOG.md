@@ -52,6 +52,9 @@ line. How to write the entry: see
   (as `bgzip` and `pzstd` write), `member.verified` is `CHECKSUM` as soon as the parts
   that hold the file have passed, not only at the end of the archive. Files before
   damage stay confirmed.
+- `archivey extract --salvage` warns about each file that may have wrong contents, such
+  as those past the damage in a `.tar.gz`, where nothing else shows it
+  ([Reading a damaged archive](docs/cli.md#reading-a-damaged-archive)).
 
 ### Performance
 
