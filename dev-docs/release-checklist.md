@@ -328,8 +328,9 @@ environment `testpypi`.
 2. Before merging it, run the TestPyPI dry run from its branch: Actions →
    archivey-speedups wheels → Run workflow, target `testpypi`. A TestPyPI filename can
    never be uploaded again either, so a second dry run of the same version uploads
-   nothing new. After the upload, the run checks that TestPyPI lists every file it
-   built and installs `archivey-speedups` by name from TestPyPI on every platform and
+   nothing new. Run "Rust dependencies" and "Atheris fuzz" from the branch too, and wait
+   until both are green. After the upload, the run checks that TestPyPI lists every file
+   it built and installs `archivey-speedups` by name from TestPyPI on every platform and
    runs the package's tests (jobs "files on the index" and "install from the index").
 3. After the merge, create the GitHub Release on the merge commit with tag
    `speedups-vX.Y.Z`, and untick "Set as latest release" so the repository's latest

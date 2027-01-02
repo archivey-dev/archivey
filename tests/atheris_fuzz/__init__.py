@@ -39,6 +39,8 @@ DEFAULT_BUDGETS: dict[str, int] = {
     "open_detected": 20,
     # BCJ2, ARM64, Delta and the liblzma branch filters, fed directly.
     "filters": 15,
+    # archivey-speedups' decoders, called directly (speedups.py). One target for all.
+    "speedups": 60,
     "unix_compress": 15,
     "xz": 12,
     "lzip": 10,

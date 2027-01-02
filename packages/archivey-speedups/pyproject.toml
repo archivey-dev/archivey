@@ -22,3 +22,5 @@ Changelog = "https://github.com/archivey-dev/archivey/blob/main/packages/archive
 python-source = "python"
 module-name = "archivey_speedups._speedups"
 features = ["pyo3/extension-module"]
+# Only the repository's own dependency check reads deny.toml.
+exclude = [{ path = "deny.toml", format = "sdist" }]

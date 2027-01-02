@@ -1,0 +1,43 @@
+name: Rust dependencies
+
+# Checks the crates archivey-speedups is built from with cargo-deny: known
+# vulnerabilities (the RustSec database), withdrawn versions, licences and sources.
+# scripts/ci/check_rust_dependencies.sh does the work.
+#
+# Runs weekly, because an advisory can appear for a version already in Cargo.lock; on a
+# pull request that changes the crates or the rules; and on demand, before an
+# archivey-speedups release (dev-docs/release-checklist.md). Not a required check.
+on:
+  schedule:
+    - cron: "11 5 * * 1"
+  pull_request:
+    paths:
+      - packages/archivey-speedups/Cargo.toml
+      - packages/archivey-speedups/Cargo.lock
+      - packages/archivey-speedups/deny.toml
+      - packages/archivey-speedups/vendor/**
+      - scripts/ci/check_rust_dependencies.sh
+      - .github/workflows/rust-dependencies.yml
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: rust-dependencies-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: true
+
+jobs:
+  cargo-deny:
+    name: cargo-deny
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      # Built from crates.io, so no action from outside GitHub's own runs here.
+      - name: Install cargo-deny
+        run: cargo install --locked cargo-deny@0.22.3
+      - name: Check the crates
+        run: scripts/ci/check_rust_dependencies.sh
