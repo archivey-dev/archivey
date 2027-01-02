@@ -40,4 +40,4 @@ Their Guarantees, the promises in `docs/` and the tests are the contract.
 | `AGENTS.md` | What every agent session needs; `CLAUDE.md` adds Claude Code specifics |
 | `docs/` | The **published** user guide, and nothing else. Every page has a nav entry in `mkdocs.yml` (`scripts/checks/check_docs_nav.py`) |
 | `openspec/changes/<change>/` | Committed work in flight: proposal, design, tasks. `openspec/project.md` has the project's background and which page took over each old spec |
-| `review/` | Commissioned deep reviews: the lifecycle and brief conventions in `review/README.md`, finished rounds under `review/archive/` |
+| `review/` | Commissioned deep reviews: the lifecycle and brief conventions in `review/README.md`, and the problem catalogue. Finished rounds are [in git history](history/records.md#design-documents-and-reviews) |

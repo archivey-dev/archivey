@@ -91,6 +91,11 @@ from archivey.internal.backends.zip.local_walk import (
     LocalHeaderWalk,
     missing_end_record_error,
 )
+from archivey.internal.backends.zip.members import (
+    _ZipLocator,
+    set_deferred_fields,
+    size_may_wrap,
+)
 from archivey.internal.backends.zip.methods import (
     _METHOD_DEFLATE,
     _METHOD_STORED,
@@ -116,11 +121,7 @@ from archivey.internal.backends.zip.parser import (
     spanned_parts_missing,
 )
 from archivey.internal.backends.zip.passwords import HeaderEncryption
-from archivey.internal.backends.zip.reader import (
-    ZipReader,
-    _ZipLocator,
-    size_may_wrap,
-)
+from archivey.internal.backends.zip.reader import ZipReader
 from archivey.internal.base_reader import (
     DEFAULT_FILE_COPY_PASS,
     _apply_last_entry_wins_is_current,
@@ -839,7 +840,7 @@ class ZipPipeReader(ZipReader):
         )
         entry = self._first
         while entry is not None:
-            member = self._local_member(entry, entry.index)
+            member = self._members.from_local(entry, entry.index)
             data = self._current = _EntryData(
                 self._walker,
                 entry,
@@ -877,7 +878,7 @@ class ZipPipeReader(ZipReader):
                 member_metadata_bytes(member),
             )
             if entry.deferred:
-                self._set_deferred_fields(
+                set_deferred_fields(
                     member, header.crc, header.compressed_size, header.file_size
                 )
             handed, self._handed = self._handed, None
@@ -1135,7 +1136,12 @@ class ZipPipeReader(ZipReader):
         completed = []
         for member, entry in placed.values():
             read = self._read[entry.header_offset]
-            fresh = self._to_member(entry, member.member_id)
+            fresh = self._members.from_entry(
+                entry,
+                member.member_id,
+                zip64=self._end.zip64,
+                local_crc_for=self._local_crc_for,
+            )
             if read.link_data == _DROPPED and fresh.type is MemberType.SYMLINK:
                 raw = fresh._raw
                 assert isinstance(raw, _ZipLocator)
@@ -1300,7 +1306,7 @@ class ZipPipeReader(ZipReader):
             member.size = read.file_size
             member._size_unread = False
             member.extra.pop(EXTRA_SIZE_MOD_2_32, None)
-        # A reparse point with no data is settled by ``_to_member``: it has no target.
+        # A reparse point with no data is settled by ``from_entry``: it has no target.
         member._link_target_resolved = fresh._link_target_resolved
         member._link_target_absent = fresh._link_target_absent
         member._link_target_unread = (
@@ -1560,7 +1566,7 @@ class ZipPipeReader(ZipReader):
         """``None`` until the index has been read, then the comment."""
         end = self._end_found
         return (
-            self._decode_unflagged_comment(end.comment)
+            self._members.decode_unflagged_comment(end.comment)
             if end is not None and end.comment
             else None
         )

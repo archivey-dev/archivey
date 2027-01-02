@@ -92,6 +92,11 @@ class FormatSample:
     gives away, also when the bytes are detected as another format, as a comic book in a
     ZIP is."""
 
+    cut_noticed: bool = True
+    """Whether a file cut short raises. ``False`` for a format that stores neither a
+    size nor an end mark nor a checksum, where nothing says that data is missing: a cut
+    copy may then give the start of a file without an error, and still nothing else."""
+
 
 class _PlainSource(io.RawIOBase):
     """A source over ``data`` that returns at most ``most`` bytes a read, and cannot
@@ -264,14 +269,15 @@ def _read_damaged(sample: FormatSample, data: bytes, how: str) -> _Files:
 
 def _check_cut_short(sample: FormatSample) -> None:
     """A copy that ends early raises archivey's errors only, and a file that still reads
-    has the right bytes."""
+    has the right bytes, or the first of them where the format cannot notice a cut."""
     size = len(sample.data)
     step = max(1, size // _CUTS)
     for length in sorted({*range(0, size, step), *range(max(0, size - 16), size)}):
         how = f"cut to {length} of {size} bytes"
         for name, content in _read_damaged(sample, sample.data[:length], how):
+            whole = sample.files.get(name, content)
             _expect(
-                sample.files.get(name, content) == content,
+                whole == content if sample.cut_noticed else whole.startswith(content),
                 f"{how}, {quoted(name)} reads without an error and has the wrong bytes",
             )
 

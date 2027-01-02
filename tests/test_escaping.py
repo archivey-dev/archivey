@@ -647,6 +647,7 @@ _CLI_PRINT_ALLOWED = {
     "common.py: stats.remote_requests": "int counter",
     "common.py: stats.remote_bytes_fetched": "int counter",
     "common.py: stats.remote_size": "int size",
+    "create_cmd.py: plan.summary(chosen.members)": "fixed words around int counts",
     "extract_cmd.py: ', '.join(parts)": "counts, built two lines above",
     "extract_cmd.py: len(left_out)": "a count",
     "extract_report.py: '; '.join(parts)": (

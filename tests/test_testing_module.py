@@ -3,6 +3,7 @@ fault it is there for."""
 
 from __future__ import annotations
 
+import dataclasses
 import io
 import itertools
 import os
@@ -331,6 +332,41 @@ def test_bytes_made_up_for_a_cut_archive_are_found() -> None:
             return MemberData(io.BytesIO(data))
 
     _fails("cut_short", "wrong bytes", Reader)
+
+
+@pytest.mark.parametrize("fill", [b"", b"\0"], ids=["short", "made-up"])
+def test_a_format_that_cannot_notice_a_cut(fill: bytes) -> None:
+    """``cut_noticed=False`` lets a cut copy give the start of a file, and still no
+    other bytes."""
+
+    class Reader(ToyReader):
+        def iter_members(self) -> Iterator[MemberRecord[tuple[int, int]]]:
+            for record in super().iter_members():
+                record.member.hashes.clear()
+                record.member.size = None
+                yield record
+
+        def open_member(
+            self, member: ArchiveMember, locator: tuple[int, int]
+        ) -> MemberData:
+            offset, size = locator
+            return MemberData(io.BytesIO(self._source.read_at(offset, size) + fill))
+
+    class Handler(ToyHandler):
+        def open(self, source: ReaderSource, context: ReaderContext) -> ToyReader:
+            return Reader(source, context)
+
+    register_format(Handler)
+    check = SAMPLE_CHECKS["cut_short"]
+    sample = FormatSample(_toya(), "toya", FILES)
+    with pytest.raises(AssertionError, match="wrong bytes"):
+        check(sample)
+    unnoticed = dataclasses.replace(sample, cut_noticed=False)
+    if fill:
+        with pytest.raises(AssertionError, match="wrong bytes"):
+            check(unnoticed)
+    else:
+        check(unnoticed)
 
 
 def test_a_probe_that_says_yes_too_easily_is_found() -> None:
