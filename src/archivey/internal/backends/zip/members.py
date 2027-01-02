@@ -783,8 +783,8 @@ class ZipMembers:
            encryption flag and the creator's host.
         7. The diagnostics for whatever quirk the entry showed.
 
-        This runs once per member on the listing hot path, so each reporting helper
-        is called only when the entry has the quirk it reports.
+        This runs once per member on the listing hot path, so the reports are made only
+        for an entry with a quirk: one test, in step 7, guards ``_report_entry``.
         """
         # 1. Type and name.
         host = entry.version_made_by >> 8
@@ -919,10 +919,10 @@ class ZipMembers:
             compression=compression,
             hashes=hashes,
             extra=extra,
-            # What reading the data needs, so _open_member needs no name/id lookup
-            # table; not the entry, whose extra field and comment would stay alive.
-            # Positional, in field order (a keyword call costs about 0.3 µs more per
-            # member); test_hot_path_constructors pins the order.
+            # What reading the data needs, so ``ZipReader._open_member`` needs no
+            # name/id lookup table; not the entry, whose extra field and comment would
+            # stay alive. Positional, in field order (a keyword call costs about 0.3 µs
+            # more per member); test_hot_path_constructors pins the order.
             _raw=_ZipLocator(
                 index if slot is None else slot,  # index
                 entry.header_offset,  # header_offset
@@ -982,7 +982,8 @@ class ZipMembers:
             member.is_encrypted = True
         member.create_system = create_system
         # 7. Diagnostics, behind one test that a clean entry fails: every condition
-        # ``_report_entry`` reports under has its term here.
+        # ``_report_entry`` reports under has its term here. ``member_type`` is the type
+        # before that settles a reparse point, which has a term of its own.
         if (
             decoded_name.fallback_encoding is not None
             or decoded_name.unicode_extra_fault is not None
