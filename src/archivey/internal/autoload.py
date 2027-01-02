@@ -130,7 +130,10 @@ def load_one(registry: BackendRegistry, name: str) -> None:
 def _register(registry: BackendRegistry, found: FoundPlugin) -> ProviderInfo:
     """Register the formats, codecs and methods of ``found`` and keep what came of it.
     One archivey cannot take is left out, with the reason, and the others stay."""
-    from archivey.internal.codec_adapter import register_found_codec
+    from archivey.internal.codec_adapter import (
+        register_alternative_codec,
+        register_found_codec,
+    )
     from archivey.internal.format_adapter import register_alternative, register_found
 
     problems: list[str] = [found.reason] if found.reason is not None else []
@@ -158,9 +161,17 @@ def _register(registry: BackendRegistry, found: FoundPlugin) -> ProviderInfo:
             else:
                 formats.append(entry.format)
         for codec in found.manifest.codecs:
+            package = found.package
             try:
+                kept = register_alternative_codec(
+                    registry, codec, provider=found.provider, package=package
+                )
+                if kept is not None:
+                    alternatives += 1
+                    problems.append(kept)
+                    continue
                 problems += register_found_codec(
-                    registry, codec, provider=found.provider, package=found.package
+                    registry, codec, provider=found.provider, package=package
                 )
             except ArchiveyUsageError as exc:
                 problems.append(str(exc))

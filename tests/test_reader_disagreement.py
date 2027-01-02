@@ -32,7 +32,7 @@ from archivey.internal.diagnostic_contexts import (
     ReaderDisagreementContext,
 )
 from tests.conftest import requires
-from tests.streams_util import NonSeekableBytesIO
+from tests.streams_util import NonSeekableBytesIO, open_archive_or_pipe
 from tests.tar_build import END, block, data, field, octal, pax
 
 GNU_MAGIC = b"ustar  \x00"
@@ -50,7 +50,7 @@ def _reported(archive: bytes, *, pipe: bool = False) -> list[tuple[str, str, str
     """(member name, code, shape or earlier member id) for each of the two codes."""
     source = NonSeekableBytesIO(archive) if pipe else io.BytesIO(archive)
     found = []
-    with open_archive(source, pipe=pipe) as ar:
+    with open_archive_or_pipe(source, pipe=pipe) as ar:
         members = [m for m, _ in ar.stream_members()] if pipe else list(ar.members())
         for member in members:
             for d in member.diagnostics:

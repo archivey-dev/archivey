@@ -38,10 +38,9 @@ import contextlib
 import errno
 import io
 import os
-import warnings
 from dataclasses import dataclass, replace
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, BinaryIO, Literal, NoReturn, cast, overload
+from typing import TYPE_CHECKING, BinaryIO, Literal, NoReturn, cast, overload
 
 # ``ArchiveyConfig`` and ``FormatInfo`` are imported ``X as X``: this module's signatures
 # name them, so they stay bound here, and the alias tells a type checker
@@ -105,7 +104,6 @@ from archivey.internal.format_table import (
 )
 from archivey.internal.nesting import joining
 from archivey.internal.open_site import OpenSite, capture_open_site
-from archivey.internal.overrides import override
 from archivey.internal.password import _PasswordCandidates
 from archivey.internal.pe_resources import ProgramResources
 from archivey.internal.pipe_copy import copy_to_temporary_file
@@ -149,7 +147,6 @@ from archivey.internal.volumes import (
     is_source_sequence,
     resolve_source,
 )
-from archivey.internal.warning_site import caller_stacklevel
 from archivey.reader import ArchiveReader, ArchiveStream, ForwardArchiveReader
 from archivey.terminal import display_path
 from archivey.types import (
@@ -398,18 +395,16 @@ def _follow_stub_volume(
     return resolved
 
 
-# Three overloads carry the access mode into the return type: the default
-# ``streaming=False, pipe=False`` gives the full ``ArchiveReader``, while
-# ``streaming=True``, ``pipe=True`` or a flag known only at run time gives
-# ``ForwardArchiveReader``, which lacks the random-access methods, so a type checker
-# flags a call that would raise.
+# Two overloads carry the access mode into the return type: the default
+# ``streaming=False`` gives the full ``ArchiveReader``, while ``streaming=True`` or a
+# flag known only at run time gives ``ForwardArchiveReader``, which lacks the
+# random-access methods, so a type checker flags a call that would raise.
 @overload
 def open_archive(
     source: OpenSourceInput,
     *,
     format: ArchiveFormat | str | None = None,
     streaming: Literal[False] = False,
-    pipe: Literal[False] = ...,
     seekable_members: bool = False,
     concurrent_operations: bool = False,
     password: PasswordInput = None,
@@ -427,7 +422,6 @@ def open_archive(
     *,
     format: ArchiveFormat | str | None = None,
     streaming: bool,
-    pipe: bool = ...,
     seekable_members: bool = False,
     concurrent_operations: bool = False,
     password: PasswordInput = None,
@@ -437,36 +431,6 @@ def open_archive(
     source_read_step: int | None = None,
     parent: ForwardArchiveReader | None = None,
 ) -> ForwardArchiveReader: ...
-
-
-@overload
-def open_archive(
-    source: OpenSourceInput,
-    *,
-    format: ArchiveFormat | str | None = None,
-    streaming: bool = False,
-    pipe: bool,
-    seekable_members: bool = False,
-    concurrent_operations: bool = False,
-    password: PasswordInput = None,
-    config: ArchiveyConfig | None = None,
-    on_diagnostic: OnDiagnostic | None = None,
-    on_source_read: OnSourceRead | None = None,
-    source_read_step: int | None = None,
-    parent: ForwardArchiveReader | None = None,
-) -> ForwardArchiveReader: ...
-
-
-class _LeftOut:
-    """What the deprecated ``pipe=`` holds when the caller left it out, so that ``None``
-    is refused as the wrong type it is. ``help(open_archive)`` shows its repr."""
-
-    @override
-    def __repr__(self) -> str:
-        return "<left out>"
-
-
-_LEFT_OUT: Any = _LeftOut()
 
 
 @public_boundary
@@ -475,7 +439,6 @@ def open_archive(
     *,
     format: ArchiveFormat | str | None = None,
     streaming: bool = False,
-    pipe: bool = _LEFT_OUT,
     seekable_members: bool = False,
     concurrent_operations: bool = False,
     password: PasswordInput = None,
@@ -506,8 +469,7 @@ def open_archive(
     run time, so the difference is in the annotations only. Both modes need a source
     that can seek, and give the same members, metadata and errors. A source that cannot
     seek (a pipe, a socket, an HTTP response) raises ``StreamNotSeekableError``: open it
-    with :func:`~archivey.open_pipe`. ``pipe=True`` does what ``open_pipe()`` does. It
-    is deprecated since 0.8.0, warns, and goes in 0.9.0.
+    with :func:`~archivey.open_pipe`.
 
     **Opt-ins.** By default a member stream is forward-only, one may be open at a time,
     and reader calls do not overlap.
@@ -605,23 +567,12 @@ def open_archive(
         FileNotFoundError: The path does not exist. Other ``OSError`` from reading the
             source is not wrapped either.
     """
-    if pipe is _LEFT_OUT:
-        pipe = False
-    else:
-        check_bool(pipe, call="open_archive(pipe=…)")
-        warnings.warn(
-            "open_archive(pipe=) is deprecated: call archivey.open_pipe(source) to read "
-            "a source as a pipe, and leave pipe= out otherwise. archivey 0.9.0 removes "
-            "it.",
-            DeprecationWarning,
-            stacklevel=caller_stacklevel(),
-        )
     return _open(
         "open_archive",
         source,
         format=format,
         streaming=streaming,
-        pipe=pipe,
+        pipe=False,
         seekable_members=seekable_members,
         concurrent_operations=concurrent_operations,
         password=password,
@@ -750,7 +701,6 @@ def _open(
         function=function,
         format=format,
         streaming=streaming,
-        pipe=pipe,
         seekable_members=seekable_members,
         concurrent_operations=concurrent_operations,
         config=config,
@@ -766,9 +716,6 @@ def _open(
         effective_config = cast("BaseArchiveReader", parent)._config
     else:
         effective_config = _DEFAULT_CONFIG
-    # Pipe mode is a single forward pass: the streaming access mode over a source
-    # read as a pipe.
-    streaming = streaming or pipe
 
     # The public surface is two booleans; everything below the entry point keeps
     # working in MemberStreams flags, held on the reader and its state. No public
@@ -898,8 +845,7 @@ def _start_may_be_lost(detected: FormatInfo | None) -> bool:
 def _volume_set_message(parts: int) -> str:
     return (
         f"open_pipe() reads one stream, and this source is a volume set of {parts} "
-        "parts, which a single stream cannot join; open the set with open_archive(), "
-        "without pipe=."
+        "parts, which a single stream cannot join; open the set with open_archive()."
     )
 
 
@@ -938,7 +884,7 @@ def _read_as_pipe(resolved: ResolvedSource) -> ResolvedSource:
         source.close()
         raise _UsageValueError(
             "open_pipe() reads a stream of bytes, and a directory is not one; open the "
-            "directory with open_archive(), without pipe=."
+            "directory with open_archive()."
         )
     if resolved.volume_count > 1:
         source.close()
@@ -995,7 +941,10 @@ def _copy_if_it_must_seek(
                 return resolved
             # Raises when the package that reads the format is missing.
             get_registry().reader_for_format(
-                found, replacement=replacement, excluded=config.formats._libraries_off
+                found,
+                replacement=replacement,
+                excluded=config.formats._libraries_off,
+                chosen_codec=config.formats._codec_for(found.stream),
             )
     copied = copy_to_temporary_file(
         slot.current,
@@ -1031,7 +980,6 @@ def _check_open_arguments(
     function: str = "open_archive",
     format: ArchiveFormat | str | None,
     streaming: bool,
-    pipe: bool,
     seekable_members: bool,
     concurrent_operations: bool,
     config: ArchiveyConfig | None,
@@ -1072,8 +1020,8 @@ def _check_open_arguments(
     if function == "open_pipe":
         mode = "open_pipe()"
     else:
-        mode = f"{function}({'pipe' if pipe else 'streaming'}=True)"
-    if (streaming or pipe) and concurrent_operations:
+        mode = f"{function}(streaming=True)"
+    if streaming and concurrent_operations:
         raise _UsageValueError(
             f"{mode} cannot be combined with "
             "concurrent_operations=True: a forward-only pass has one progressive decoder "
@@ -1091,7 +1039,7 @@ def _check_open_arguments(
         effective_config = cast("BaseArchiveReader", parent)._config
     else:
         effective_config = _DEFAULT_CONFIG
-    if (streaming or pipe) and effective_config.salvage is not None:
+    if streaming and effective_config.salvage is not None:
         if config is not None:
             source_of_it = "a config that turns salvage on"
         elif function == "open_nested":
@@ -1559,8 +1507,8 @@ def _backend_for_source(
             message = (
                 f"Format {resolved_format.display_name} cannot be read as a pipe "
                 f"({refused_cls.NON_SEEKABLE_REASON}). Open it again with "
-                "open_archive(), without pipe=, from the position where the archive "
-                "starts (where the stream was when this call began)."
+                "open_archive(), from the position where the archive starts (where "
+                "the stream was when this call began)."
             )
         else:
             # One message whatever the mode: only a copy makes this source readable.
@@ -1587,6 +1535,7 @@ def _backend_for_source(
         resolved_format,
         replacement=replacement,
         excluded=config.formats._libraries_off,
+        chosen_codec=config.formats._codec_for(resolved_format.stream),
     )
 
     # The capability half above emits these too, so either refusal half reports them.
@@ -2022,6 +1971,7 @@ def _open_stream_from_source(
             streaming=False,
             seekable=seekable and source_is_seekable,
         ),
+        chosen_codec=effective_config.formats._codec_for(stream_format),
         report_trailing_data=True,
     )
     # A path goes to the codec as a path: it opens its own handles and can use

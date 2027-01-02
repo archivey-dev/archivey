@@ -18,6 +18,7 @@ from archivey import (
     ArchiveyUsageError,
     detect_format,
     open_archive,
+    open_pipe,
     open_stream,
 )
 from archivey.diagnostics import Diagnostic, DiagnosticCode
@@ -117,7 +118,7 @@ def test_a_nested_reader_takes_its_parents_step_unless_it_passes_one(
         with (
             open_archive(path, on_source_read=seen.append, source_read_step=0) as outer,
             outer.open("inner.tar") as member,
-            open_archive(member, parent=outer, pipe=True, **step) as nested,
+            open_pipe(member, parent=outer, **step) as nested,
             nested.stream_members() as members,
         ):
             for _, stream in members:
@@ -159,7 +160,7 @@ def test_a_parent_child_without_callbacks_inherits_the_parents(
             path, on_diagnostic=diagnostics.append, on_source_read=reads.append
         ) as outer,
         outer.open("inner.tar") as member,
-        open_archive(member, parent=outer, pipe=True, **child_config) as nested,
+        open_pipe(member, parent=outer, **child_config) as nested,
         nested.stream_members() as members,
     ):
         for _, stream in members:
