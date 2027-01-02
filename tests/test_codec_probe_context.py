@@ -31,7 +31,7 @@ from archivey.formats import (
     register_codec,
 )
 from archivey.internal.codec_adapter import takes_context
-from archivey.internal.format_adapter import registration_scope
+from archivey.internal.plugin_registration import registration_scope
 from archivey.types import StreamFormat
 from tests.streams_util import NonSeekableBytesIO, SourceStop, StoppingSource
 from tests.test_codec_api import (

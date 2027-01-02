@@ -134,7 +134,10 @@ def _register(registry: BackendRegistry, found: FoundPlugin) -> ProviderInfo:
         register_alternative_codec,
         register_found_codec,
     )
-    from archivey.internal.format_adapter import register_alternative, register_found
+    from archivey.internal.plugin_registration import (
+        register_alternative,
+        register_found,
+    )
 
     problems: list[str] = [found.reason] if found.reason is not None else []
     formats: list[ArchiveFormat] = []

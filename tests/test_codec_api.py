@@ -55,7 +55,7 @@ from archivey.formats import (
     register_format,
 )
 from archivey.internal.excluded_libraries import EXCLUDED_REASON
-from archivey.internal.format_adapter import registration_scope
+from archivey.internal.plugin_registration import registration_scope
 from archivey.types import FormatSupport, Verification
 from tests.conftest import requires
 from tests.streams_util import NonSeekableBytesIO

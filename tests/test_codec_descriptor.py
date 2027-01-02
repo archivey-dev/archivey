@@ -14,7 +14,7 @@ from contextlib import contextmanager
 
 from archivey import open_archive
 from archivey.internal.detection import DetectionConfidence, detect_format
-from archivey.internal.format_adapter import registration_scope
+from archivey.internal.plugin_registration import registration_scope
 from archivey.internal.registry import format_availability
 from archivey.internal.streams import codecs
 from archivey.internal.streams.codecs.registry import add_stream_codec

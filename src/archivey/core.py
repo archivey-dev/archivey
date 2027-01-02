@@ -90,7 +90,6 @@ from archivey.internal.detection import (
 )
 from archivey.internal.diagnostic_contexts import UnusedArgumentContext
 from archivey.internal.diagnostics_collector import collector_from_config
-from archivey.internal.format_adapter import replacement_name
 from archivey.internal.format_args import (
     coerce_archive_format,
     coerce_stream_or_archive_format,
@@ -107,6 +106,7 @@ from archivey.internal.open_site import OpenSite, capture_open_site
 from archivey.internal.password import _PasswordCandidates
 from archivey.internal.pe_resources import ProgramResources
 from archivey.internal.pipe_copy import copy_to_temporary_file
+from archivey.internal.plugin_registration import replacement_name
 from archivey.internal.read_progress import LOCAL_REPORT_STEP
 from archivey.internal.registry import (
     format_availability,

@@ -401,6 +401,7 @@ DEEP_SECURITY = (
 DEEP_CORE = (
     "src/archivey/internal/base_reader.py",
     "src/archivey/internal/format_adapter.py",
+    "src/archivey/internal/plugin_registration.py",
     "src/archivey/internal/reader_state.py",
     "src/archivey/internal/password.py",
     "src/archivey/internal/plugin_passwords.py",

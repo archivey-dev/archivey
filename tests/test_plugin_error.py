@@ -46,7 +46,7 @@ from archivey.formats import (
     register_codec,
     register_format,
 )
-from archivey.internal.format_adapter import registration_scope
+from archivey.internal.plugin_registration import registration_scope
 from tests.streams_util import NonSeekableBytesIO
 
 if TYPE_CHECKING:

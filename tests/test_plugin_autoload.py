@@ -54,7 +54,7 @@ from archivey.formats import (
     register_format,
 )
 from archivey.internal import autoload, discovery
-from archivey.internal.format_adapter import registration_scope
+from archivey.internal.plugin_registration import registration_scope
 from archivey.internal.registry import get_registry
 from archivey.testing import (
     FormatSample,

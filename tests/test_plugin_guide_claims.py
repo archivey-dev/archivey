@@ -48,7 +48,7 @@ from archivey.formats import (
     register_format,
 )
 from archivey.internal.diagnostic_contexts import ArchiveEofContext
-from archivey.internal.format_adapter import registration_scope
+from archivey.internal.plugin_registration import registration_scope
 from archivey.speedups import SpeedupName
 from archivey.testing import SAMPLE_CHECKS, FormatSample
 from archivey.types import HashAlgorithm, StreamFormat, Verification

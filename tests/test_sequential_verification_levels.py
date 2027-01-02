@@ -22,7 +22,7 @@ import pytest
 
 from archivey import ArchiveFormat, ArchiveyUsageError, StreamFormat, open_archive
 from archivey.formats import ForwardStream, MemberDigest, MemberSpan, SequentialReader
-from archivey.internal.format_adapter import registration_scope
+from archivey.internal.plugin_registration import registration_scope
 from archivey.types import ArchiveMember, ContainerFormat, Verification
 from tests.ar_samples import ar as _ar
 from tests.conftest import requires

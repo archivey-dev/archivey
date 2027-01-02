@@ -26,7 +26,7 @@ from archivey.formats import (
     RestartableDecompressor,
     register_codec,
 )
-from archivey.internal.format_adapter import registration_scope
+from archivey.internal.plugin_registration import registration_scope
 from archivey.internal.salvage_segments import counts_exactly
 from archivey.types import StreamFormat, Verification
 from tests.memory_util import traced_peak

@@ -29,7 +29,7 @@ from archivey.formats import (
     ReaderSource,
     register_format,
 )
-from archivey.internal.format_adapter import registration_scope
+from archivey.internal.plugin_registration import registration_scope
 from archivey.testing import (
     SAMPLE_CHECKS,
     FormatSample,

@@ -37,8 +37,9 @@ package is found is on a page of its own, [`plugin-packages.md`](plugin-packages
 
 ## 1. One adapter, two shapes
 
-`internal/format_adapter.py` turns a handler into a `ReadBackend`, and its reader into a
-`BaseArchiveReader`. `IndexedReaderAdapter` and `SequentialReaderAdapter` are the two
+`internal/plugin_registration.py` turns a handler into a `ReadBackend`, and
+`internal/format_adapter.py` turns its reader into a `BaseArchiveReader`.
+`IndexedReaderAdapter` and `SequentialReaderAdapter` are the two
 shapes. `internal/codec_adapter.py` does the same for a `CodecHandler`. Most of the
 readers in archivey that are not ZIP, TAR, 7z or RAR go through the same adapter, so a
 gap in the interface shows up in archivey first. [The guided

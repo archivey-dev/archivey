@@ -29,8 +29,8 @@ from archivey import (
 from archivey.exceptions import ArchiveyUsageError
 from archivey.formats import register_codec, register_format
 from archivey.internal.enum_args import normalize_spelling
-from archivey.internal.format_adapter import registration_scope
 from archivey.internal.open_names import core_names
+from archivey.internal.plugin_registration import registration_scope
 from archivey.types import CompressionAlgorithm, HashAlgorithm, OptionalLibrary
 from tests.test_codec_api import ToyHandler as ToyCodec
 from tests.test_format_api_sequential import ToysHandler

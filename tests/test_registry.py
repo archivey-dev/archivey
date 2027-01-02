@@ -48,8 +48,8 @@ from archivey.formats import (
 from archivey.internal import autoload, registry as registry_module
 from archivey.internal.base_reader import ReadBackend
 from archivey.internal.detection import _Extensions
-from archivey.internal.format_adapter import registration_scope
 from archivey.internal.open_names import core_names
+from archivey.internal.plugin_registration import registration_scope
 from archivey.internal.registry import BackendRegistry, get_registry
 from archivey.internal.streams import codecs as codecs_module
 from archivey.internal.streams.codecs import Codec

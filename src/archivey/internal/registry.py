@@ -14,12 +14,12 @@ Who writes it:
 
 * ``format_table.register_core_backends`` walks core's table and registers the backend
   class each entry names with :meth:`BackendRegistry.register_reader`;
-* ``format_adapter.register_plugin`` (``archivey.formats.register_format``) makes
-  an entry of the handler, and ``format_adapter.register_entry`` builds a backend class
-  from it, or from the entry an installed package's manifest gives, and registers that
-  with :meth:`BackendRegistry.register_plugin_backend`, after core's;
-* ``format_adapter.register_hint`` puts a stand-in for each format that a package of
-  its own reads, and that package's backend later takes its place
+* ``plugin_registration.register_plugin`` (``archivey.formats.register_format``) makes
+  an entry of the handler, and ``plugin_registration.register_entry`` builds a backend
+  class from it, or from the entry an installed package's manifest gives, and registers
+  that with :meth:`BackendRegistry.register_plugin_backend`, after core's;
+* ``plugin_registration.register_hint`` puts a stand-in for each format that a package
+  of its own reads, and that package's backend later takes its place
   (:meth:`BackendRegistry.register_hinted`).
 
 Who reads it: ``detection`` builds its tables from the detection methods (magic,
@@ -597,7 +597,7 @@ class BackendRegistry:
         if kept is not None:
             return kept
         # Imported here: the plugin adapter imports this module.
-        from archivey.internal.format_adapter import missing_alternative
+        from archivey.internal.plugin_registration import missing_alternative
 
         default = self._readers.get(ArchiveFormat(container))
         return missing_alternative(
@@ -1247,7 +1247,7 @@ class BackendRegistry:
         """
         if replacement is not None:
             # Imported here: the plugin adapter imports this module.
-            from archivey.internal.format_adapter import replacement_name
+            from archivey.internal.plugin_registration import replacement_name
 
             availability = self.format_availability(
                 fmt,
@@ -1326,7 +1326,7 @@ class BackendRegistry:
 # The process-wide registry. Core's own formats register on first use, from core's
 # format table (:func:`get_registry`); a plugin registers when ``register_format`` or
 # ``register_codec`` is called, which may be mid-process. Nothing unregisters, except
-# ``format_adapter.registration_scope``, which tests use to undo plugin and codec
+# ``plugin_registration.registration_scope``, which tests use to undo plugin and codec
 # registrations.
 _registry = BackendRegistry()
 

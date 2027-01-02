@@ -38,7 +38,7 @@ from archivey.exceptions import (
 )
 from archivey.formats import CodecCall, CodecHandler, register_codec
 from archivey.internal.detection import _extension_corroborates
-from archivey.internal.format_adapter import registration_scope
+from archivey.internal.plugin_registration import registration_scope
 from archivey.types import ContainerFormat, StreamFormat
 from tests import moved_formats
 from tests.conftest import has_package, requires

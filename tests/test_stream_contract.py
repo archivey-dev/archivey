@@ -1612,7 +1612,7 @@ def test_a_window_serves_no_kept_bytes_once_its_walk_moved_on(window: str) -> No
 
     from archivey.exceptions import ArchiveyUsageError
     from archivey.formats import ForwardStream
-    from archivey.internal.format_adapter import (
+    from archivey.internal.plugin_registration import (
         _Decoded,
         _DecodedWindow,
         _Span,
@@ -1701,7 +1701,7 @@ def test_a_sized_read_after_a_failed_read_to_the_end_returns_the_kept_bytes(
     from types import SimpleNamespace
 
     from archivey.formats import ForwardStream
-    from archivey.internal.format_adapter import (
+    from archivey.internal.plugin_registration import (
         _Decoded,
         _DecodedWindow,
         _Span,
@@ -1753,7 +1753,7 @@ def test_the_read_after_kept_bytes_were_returned_raises_the_held_error(
     from types import SimpleNamespace
 
     from archivey.formats import ForwardStream
-    from archivey.internal.format_adapter import (
+    from archivey.internal.plugin_registration import (
         _Decoded,
         _DecodedWindow,
         _Span,
