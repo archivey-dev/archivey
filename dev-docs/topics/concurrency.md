@@ -76,11 +76,11 @@ Everything else on this page describes how it works today and may change.
 **Tokens.** Each call takes a token: a pass is the *root*, archivey's own calls under it
 are *children*, and short lookups are *workers*. The scope of a pass covers only
 archivey's own calls and is suspended around every caller function, which is what makes
-a re-entrant call recognisable. A `read()` of a small member can take one step with no
-member stream. Its token then counts as an open stream, because the step moves the
-shared handle as a stream does. A refusal for an overlap runs a garbage collection and
-tries once more. One that no collection can clear (a closed reader, a callback) does
-not.
+a re-entrant call recognisable. A `read()` or `open()` of a small member can read it in
+one step, before there is a member stream. Its token then counts as an open stream,
+because the step moves the shared handle as a stream does. A refusal for an overlap runs
+a garbage collection and tries once more. One that no collection can clear (a closed
+reader, a callback) does not.
 
 **The member list** is built in private state and published once, with links resolved. A
 build that fails publishes nothing, and the next caller, or a waiting one, builds again.
@@ -106,7 +106,7 @@ garbage collector frees inside such a call has its close queued until the call e
 **Interrupts.** An interrupt (Ctrl-C) can land between any two steps of a call. What a
 step of the reader puts on for its own length comes off on every way out: the mark that
 the reader is listing, the listing's count of decoded bytes, and the scope of a listing
-step or of a one-step read of a small member. Each goes on inside the `try` that takes
+step or of a small member read in one step. Each goes on inside the `try` that takes
 it off, and taking it off is safe to do twice, so an interrupt in the cleanup is
 answered by one more try. A listing that was already published stays published when the
 interrupt lands after that store, and a thread that waits for a listing is woken

@@ -102,6 +102,8 @@ Names that 0.8 deprecated:
   LZW file went from 0.39 s to 0.014 s on one machine, and a 0.6 MB LZH file from
   0.064 s to 0.005 s. LHA and ARJ need that version too: with an older one they decode
   in Python.
+- Opening and reading a small file (up to 64 KB) with `open()` takes about half the
+  time: 39 µs instead of 94 in a ZIP, 54 instead of 90 in an uncompressed TAR.
 
 ### Plugins
 

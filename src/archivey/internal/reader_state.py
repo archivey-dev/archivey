@@ -19,7 +19,7 @@ transition on, or a test of, four independent pieces of state:
 - **How many member streams are alive** (``_live_streams``, plus ``_reservations`` for
   an ``open()`` that has passed the gate but not built its stream yet). A ``read()``
   that takes one step has no stream and counts as one while it runs
-  (``_one_step_read``). The streams a ``stream_members()`` pass hands out are in none
+  (``_one_step``). The streams a ``stream_members()`` pass hands out are in none
   of these: the pass has the reader to itself.
 - **How far the close has got** (``lifecycle`` and the leases), below.
 
@@ -398,10 +398,10 @@ class ReaderState:
         # entry (:meth:`release_live_stream_id`).
         self._live_streams: dict[int, weakref.ref[ArchiveStreamImpl]] = {}
         self._reservations: set[LiveStreamReservation] = set()
-        # The worker token of a ``read()`` in one step (:meth:`acquire_one_step_read`),
+        # The worker token of a ``read()`` in one step (:meth:`acquire_one_step`),
         # which the live-stream gate counts as an open stream. Not set on a
         # ``CONCURRENT`` reader, where the gate refuses nothing.
-        self._one_step_read: OperationToken | None = None
+        self._one_step: OperationToken | None = None
         # Leases of live streams and reservations only.
         self._lease_count = 0
         # The reader's own lease, held until close. Read by _outstanding_leases_locked
@@ -760,27 +760,48 @@ class ReaderState:
             self._workers.add(token)
             return token
 
-    def acquire_one_step_read(self) -> OperationToken | None:
-        """Take a worker token for a ``read()`` that opens no member stream, or
-        ``None`` when an ``open()`` now would be refused for a member stream.
+    def acquire_one_step(self) -> OperationToken | None:
+        """Take a worker token for a ``read()`` or ``open()`` that reads a small member
+        in one step, or ``None`` when an ``open()`` now would be refused for a member
+        stream.
 
-        While the token is held the read counts as an open member stream: it moves the
+        While the token is held the step counts as an open member stream: it moves the
         shared handle as one does, and a default reader has no lock on that handle.
         The test and the claim are one lock hold, so of two calls that overlap only one
-        gets past the gate. Release with :meth:`release_worker`, which ends both.
+        gets past the gate. Release with :meth:`release_worker`, which ends both; an
+        ``open()`` registers its stream first (:meth:`bind_one_step`).
         """
         return _retry_after_collecting(
-            self._collect_dropped, self._acquire_one_step_read_once
+            self._collect_dropped, self._acquire_one_step_once
         )
 
-    def _acquire_one_step_read_once(self) -> OperationToken | None:
+    def _acquire_one_step_once(self) -> OperationToken | None:
         with self._lock:
             if self._second_stream_refused_locked():
                 return None
             token = self._acquire_worker_once("open")
             if not self.concurrent:
-                self._one_step_read = token
+                self._one_step = token
             return token
+
+    def bind_one_step(self, token: OperationToken, stream: ArchiveStreamImpl) -> None:
+        """Record ``stream``, which the step under ``token`` made, as a live stream with
+        a lease of its own. Raises the closed error when a ``close()`` came during the
+        step. ``token`` is still held, so nothing got past the gate in between."""
+        ref = weakref.ref(stream)
+        with self._lock:
+            assert not token._released
+            self._require_lifecycle_open_locked("open()")
+            leases = self._lease_count
+            try:
+                self._lease_count = leases + 1
+                self._live_streams[id(stream)] = ref
+            except BaseException:
+                # An interrupt between the two: a lease that no stream is recorded for
+                # would hold the teardown back for good.
+                self._live_streams.pop(id(stream), None)
+                self._lease_count = leases
+                raise
 
     def acquire_peek(
         self, name: str
@@ -1072,8 +1093,8 @@ class ReaderState:
                 self._info_calls.discard(token)
             else:
                 self._workers.discard(token)
-                if self._one_step_read is token:
-                    self._one_step_read = None
+                if self._one_step is token:
+                    self._one_step = None
             # Last, so that a second call finishes a release an interrupt cut short:
             # each step above does nothing when it runs again.
             token._released = True
@@ -1208,7 +1229,7 @@ class ReaderState:
 
     def _second_stream_refused_locked(self) -> bool:
         return not (self.concurrent or self._internal_opens_active_locked()) and bool(
-            self._live_streams or self._reservations or self._one_step_read
+            self._live_streams or self._reservations or self._one_step
         )
 
     def _refuse_second_stream_locked(self) -> None:
@@ -1221,10 +1242,10 @@ class ReaderState:
                     "before opening another"
                 )
             else:
-                # Only a read() in one step is in the way: nothing to close.
+                # Only a step that reads a small member is in the way: nothing to close.
                 what = (
-                    "Another thread's read() is in progress on this reader. Wait for "
-                    "it to finish"
+                    "Another thread's read() or open() is in progress on this reader. "
+                    "Wait for it to finish"
                 )
             raise _overlap_refused(
                 f"{what}, or reopen the archive with concurrent_operations=True "
