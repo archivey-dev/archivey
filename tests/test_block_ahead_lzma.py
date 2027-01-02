@@ -650,11 +650,15 @@ def test_a_block_whose_output_does_not_fit_gets_no_job() -> None:
     """Under a bound of 800, 500 is for the output, and a third job with 200 does not
     fit. Its size is counted before it starts, and until its output is taken."""
     jobs = BlockJobs[bytes](1, 800)
-    wait = threading.Event()
+    begun, wait = threading.Event(), threading.Event()
+
+    def decode(reserve: Any) -> bytes | None:
+        begun.set()
+        return bytes(200) if wait.wait(10) else None
+
     for n in range(3):
-        jobs.add(
-            n, n, n, lambda reserve: bytes(200) if wait.wait(10) else None, size=200
-        )
+        jobs.add(n, n, n, decode, size=200)
+    assert begun.wait(10)
     assert [jobs.end_of(n) for n in range(3)] == [0, 1, None]
     assert jobs._held == 400
     wait.set()
