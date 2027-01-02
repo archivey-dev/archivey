@@ -217,9 +217,9 @@ def test_open_reads_a_zip_file_of_its_limit_at_once(
     opened: list[str] = []
     real = ZipReader._open_codec_member
 
-    def spy(self: ZipReader, loc: Any, member: ArchiveMember, ahead: Any) -> Any:
+    def spy(self: ZipReader, loc: Any, member: ArchiveMember, **how: Any) -> Any:
         opened.append(member.name)
-        return real(self, loc, member, ahead)
+        return real(self, loc, member, **how)
 
     monkeypatch.setattr(ZipReader, "_open_codec_member", spy)
     with open_archive(io.BytesIO(_archive("zip", files))) as ar:
@@ -1041,9 +1041,9 @@ def test_a_small_member_of_a_compressed_source_skips_the_codec_layer(
     opened: list[str] = []
     real = ZipReader._open_codec_member
 
-    def spy(self: ZipReader, loc: Any, member: ArchiveMember, ahead: Any) -> Any:
+    def spy(self: ZipReader, loc: Any, member: ArchiveMember, **how: Any) -> Any:
         opened.append(member.name)
-        return real(self, loc, member, ahead)
+        return real(self, loc, member, **how)
 
     monkeypatch.setattr(ZipReader, "_open_codec_member", spy)
     data = gzip.compress(_archive("zip"))

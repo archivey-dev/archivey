@@ -2116,7 +2116,7 @@ def test_the_dashboard_queues_nothing_it_may_not() -> None:
 def test_the_dashboard_queues_a_head_at_most_once() -> None:
     """Any auto-merge or queue event since the head's last commit marks it as tried: a
     person who turned auto-merge off, or a queue run that failed, is not overridden
-    every 30 minutes."""
+    on every run."""
     pr = node(labels=("risk: standard", "ok:opus"), comments=[OPUS_OK])
     pr["timelineItems"]["nodes"].append(
         {

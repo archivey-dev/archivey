@@ -874,7 +874,7 @@ class TarSalvage:
     def _search_position(self, at: int) -> int:
         """The search position of the space ``at`` is in, in the walk's offsets."""
         space = self._walker.space(at)
-        return space.origin + self._mode.position(self._layer, None, space.segment)
+        return space.origin + self._mode.position(space.place(self._layer))
 
     def _limit_at(self) -> int | None:
         """Where ``max_search_bytes`` stopped a search, in the walk's offsets: nothing
@@ -1074,7 +1074,6 @@ class TarSalvage:
         it stands searches the window it keeps instead (``_check_found``); there is
         no third pass."""
         out: list[_Held] = []
-        layer = self._layer
         reached = 0
         # The records in force at the first pass's end, for the walk after this one.
         final = self._walker.globals
@@ -1101,10 +1100,9 @@ class TarSalvage:
             space = self._walker.space(start)
             try:
                 with self._mode.revisiting(
-                    layer,
+                    space.place(self._layer),
                     start - space.origin,
                     gap_stop - space.origin,
-                    segment=space.segment,
                 ):
                     # A refusal no hold made room for (a header bigger than the
                     # cap, say) ends the pass where it stood, read here before

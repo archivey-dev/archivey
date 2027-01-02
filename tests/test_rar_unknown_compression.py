@@ -574,9 +574,9 @@ def test_a_compressed_rar4_symlink_with_an_unknown_version_blocks_its_stream() -
     link.is_symlink = True
     link.extract_version = 36
     blocked = solid_after_undecodable(archive)
-    assert id(link) not in blocked
+    assert link.index not in blocked
     for info in archive.members[2:4]:
-        block = blocked[id(info)]
+        block = blocked[info.index]
         assert block.blocker is link and block.same_stream, info.filename
 
 
@@ -589,7 +589,7 @@ def test_a_compressed_rar4_symlink_without_the_solid_flag_starts_a_stream() -> N
     blocker.extract_version = 36
     link.is_symlink = True
     link.file_solid = False
-    block = solid_after_undecodable(archive)[id(after)]
+    block = solid_after_undecodable(archive)[after.index]
     assert block.blocker is blocker
     assert not block.same_stream
 
@@ -602,7 +602,7 @@ def test_a_damaged_encryption_record_blocks_its_stream_as_damage() -> None:
     blocker.encryption_damaged = True
     later.file_solid = False
     blocked = solid_after_undecodable(archive)
-    assert blocked[id(same)].same_stream and not blocked[id(later)].same_stream
+    assert blocked[same.index].same_stream and not blocked[later.index].same_stream
     for info in (same, later):
-        reason = solid_after_undecodable_reason(blocked[id(info)])
+        reason = solid_after_undecodable_reason(blocked[info.index])
         assert "encryption record" in reason and blocker.filename in reason

@@ -1,25 +1,22 @@
 name: Accelerator fuzz soak
 
-# Accelerator fuzz soak (weekly)
+# Accelerator fuzz soak
 #
 # The four accelerator targets in tests/atheris_fuzz (gzip_accel, zlib_accel,
 # deflate_accel, bzip2_accel) decode each input with the accelerator forced on and
 # forced off and fail when the accelerated bytes differ or the accelerated read ends
-# cleanly where the plain one raised. atheris-fuzz.yml runs them for 10 to 15 seconds on
-# the nightly (a few hundred inputs), which finds only shallow differences. This job
-# gives each target a long run once a week, one runner per target, and keeps each
-# target's corpus between runs so the next run starts where this one stopped. GitHub
-# evicts a cache entry nobody has read for 7 days, and a weekly run reads it with only
-# minutes to spare, so a cold start from the seeds is common and the carry-forward is
-# best effort. A cold start costs only depth.
+# cleanly where the plain one raised. atheris-fuzz.yml runs them for 10 to 15 seconds
+# (a few hundred inputs), which finds only shallow differences. This job gives each
+# target a long run before each release (a release gate) and on demand, one runner per
+# target, and keeps each target's corpus so a run soon after starts where this one
+# stopped. GitHub evicts a cache entry nobody has read for 7 days, so most runs start
+# cold from the seeds, which costs only depth.
 #
-# accelerator-crash-search.yml is the other scheduled accelerator job (monthly): it looks
+# accelerator-crash-search.yml is the other accelerator job: it looks
 # for native crashes in-process, not for wrong data. Not a required check: a red run is the signal.
 # A merge to main that changes this file runs a 60-second soak per target, to check the
 # edit; it never runs on a pull request (CI cost).
 on:
-  schedule:
-    - cron: "41 4 * * 2"
   push:
     branches: [main]
     paths:
@@ -31,8 +28,8 @@ on:
         required: false
         default: "1200"
 
-# A push and a schedule land in different groups, so a post-merge run never cancels the
-# Tuesday soak; a newer post-merge run cancels an older one.
+# A push and a dispatch land in different groups, so a post-merge run never cancels a
+# release's soak; a newer post-merge run cancels an older one.
 concurrency:
   group: accel-fuzz-soak-${{ github.ref }}-${{ github.event_name }}
   cancel-in-progress: true
@@ -77,7 +74,7 @@ jobs:
           ARCHIVEY_FUZZ_ARTIFACT_DIR: artifacts/atheris
           TARGET: ${{ matrix.target }}
           # A post-merge run (push to main, after an edit of this file) only checks that
-          # the job still runs; the scheduled run and a dispatch soak for longer.
+          # the job still runs; a dispatch soaks for longer.
           SECONDS_PER_TARGET: ${{ github.event_name == 'push' && '60' || github.event.inputs.seconds || '1200' }}
         # A skipped target (accelerator not importable, budget 0) exits 0 from the harness,
         # so the step fails on the harness's skip line: a green soak must have fuzzed.

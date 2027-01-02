@@ -6,6 +6,7 @@ those of a decode without them. ``dev-docs/topics/decode-ahead.md``.
 
 from __future__ import annotations
 
+import ast
 import bz2
 import contextlib
 import dataclasses
@@ -20,6 +21,7 @@ import threading
 import time
 import warnings
 from collections.abc import Callable, Iterator
+from pathlib import Path
 from typing import Any, cast
 
 import pytest
@@ -608,6 +610,7 @@ def test_input_that_no_job_will_take_is_let_go(
     head = magic + bytes(50) + end if "false" in what else b""
     head += b"BZh1" + magic if "large" in what else b""
     ahead.add(head + bytes(1000))
+    _wait_until(lambda: not _decoding())  # It would keep the input a little longer.
     assert ahead.take()
     assert (jobs.needs_from is not None) is ("false" in what)
     assert (finder.needs_from is not None) is ("large" in what)
@@ -627,7 +630,9 @@ def test_the_input_held_stays_within_its_limit(
 ) -> None:
     """Whether or not it is for a job. One piece goes over where none is held, since the
     decoder needs it."""
-    monkeypatch.setattr(bzip2_ahead, "_CALL", 1 << 16)
+    # Four threads in small blocks find room together within a cap of 400 kB. With less
+    # room, each can take what another needs, and then no thread decodes a block.
+    monkeypatch.setattr(bzip2_ahead, "_CALL", 1 << 14 if small else 1 << 16)
     data = random.Random(4).randbytes(2_000_000)
     size = 4096 if small else 500_000
     blob = b"".join(
@@ -639,10 +644,12 @@ def test_the_input_held_stays_within_its_limit(
     def watch(self: InputAhead, piece: bytes) -> None:
         alone = not self.waiting
         add(self, piece)
-        assert self.held == sum(map(len, self._pieces))
+        # Without what threads still have of dropped blocks.
+        own = self.read_to - self._start
+        assert own == sum(map(len, self._pieces))
         limit = self.finder.jobs.max_input
-        assert self.held <= limit or (alone and self.held <= len(piece))
-        held.append(self.held)
+        assert own <= limit or (alone and own <= len(piece))
+        held.append(own)
 
     monkeypatch.setattr(InputAhead, "add", watch)
     limits = DecoderLimits(max_decoder_memory=cap)
@@ -887,9 +894,13 @@ def test_an_interrupt_while_reading_ahead_leaves_the_right_bytes(
 def test_an_interrupt_on_any_line_costs_no_bytes_and_no_thread(
     taken: list[bool],
 ) -> None:
+    check_interrupts_on_any_line(_blob("one"), DATA)
+    assert any(taken)
+
+
+def check_interrupts_on_any_line(raw: bytes, data: bytes) -> None:
     """Lines of ``block_ahead`` on the reader's thread. The next read goes on from
     ``tell()``, and every thread ends."""
-    raw = _blob("one")
     for line in range(1, 100_000, 9):
         with _open(raw, 3) as stream:
             with (
@@ -901,15 +912,37 @@ def test_an_interrupt_on_any_line_costs_no_bytes_and_no_thread(
             if ran[0] < line:
                 break
             at = stream.tell()
-            assert stream.read() == DATA[at:], line
+            assert stream.read() == data[at:], line
     assert line > 100
-    assert any(taken)
     _wait_until(lambda: not _decoding())
+
+
+def test_the_reader_leaves_the_lock_in_one_place() -> None:
+    """PyPy 7.3 crashes when an interrupt comes in the exit of a ``with`` at its second
+    ``return``. The tests on PyPy run only before a merge, so this looks at the source."""
+    tree = ast.parse(Path(block_ahead.__file__).read_text(encoding="utf-8"))
+    checked = 0
+    for method in ast.walk(tree):
+        # Only threads call this one, and no interrupt comes in them.
+        if isinstance(method, ast.FunctionDef) and method.name != "_reserve":
+            for block in ast.walk(method):
+                if isinstance(block, ast.With):
+                    checked += 1
+                    returns = [n for n in ast.walk(block) if isinstance(n, ast.Return)]
+                    assert len(returns) < 2, method.name
+    assert checked > 5
 
 
 @pytest.mark.parametrize("after", ["enter", "exit"])
 def test_an_interrupt_beside_the_lock_leaves_no_thread_waiting(
     after: str, taken: list[bool], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    check_interrupts_beside_the_lock(_blob("one"), DATA, after, monkeypatch)
+    assert any(taken)
+
+
+def check_interrupts_beside_the_lock(
+    raw: bytes, data: bytes, after: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """A signal can stop ``Condition`` with its lock taken: before ``with`` knows of it,
     or before the release. The reader takes it again without a wait, so only the threads
@@ -945,7 +978,6 @@ def test_an_interrupt_beside_the_lock_leaves_no_thread_waiting(
         locks.append(self._changed)
 
     monkeypatch.setattr(BlockJobs, "__init__", init)
-    raw = _blob("one")
     try:
         for nth in range(1, 1000):
             with _open(raw, 3) as stream:
@@ -958,14 +990,13 @@ def test_an_interrupt_beside_the_lock_leaves_no_thread_waiting(
                 except KeyboardInterrupt:
                     at = stream.tell()
                 stop_at = 0
-                assert stream.read() == DATA[at:], nth
+                assert stream.read() == data[at:], nth
             interrupted += 1
             _wait_until(lambda: not _decoding())
     finally:
         for lock in locks:  # A failure here must not fail the tests after it.
             release_left_held(lock)
     assert interrupted > 5
-    assert any(taken)
 
 
 @pytest.mark.parametrize("at_work", [True, False])
@@ -1022,7 +1053,12 @@ def test_an_interrupted_start_allows_no_thread_too_many(
 
 @pytest.mark.skipif(not hasattr(os, "fork"), reason="needs os.fork")
 def test_a_forked_child_reads_on(taken: list[bool]) -> None:
-    with _open(_blob("one"), 3) as stream:
+    check_a_forked_child(_blob("one"), DATA)
+    assert any(taken)
+
+
+def check_a_forked_child(raw: bytes, data: bytes) -> None:
+    with _open(raw, 3) as stream:
         head = stream.read(100_000)
         with warnings.catch_warnings():
             warnings.simplefilter("ignore", DeprecationWarning)  # A fork with threads.
@@ -1031,13 +1067,12 @@ def test_a_forked_child_reads_on(taken: list[bool]) -> None:
             code = 1
             try:
                 signal.alarm(20)  # Ends a child that hangs.
-                code = 0 if head + stream.read() == DATA else 2
+                code = 0 if head + stream.read() == data else 2
             finally:
                 os._exit(code)
         _, status = os.waitpid(pid, 0)
         assert status == 0
-        assert head + stream.read() == DATA
-    assert any(taken)
+        assert head + stream.read() == data
 
 
 def _wait_until(done: Callable[[], bool]) -> None:
@@ -1161,7 +1196,8 @@ def test_the_memory_of_the_jobs_is_half_of_the_decoder_limit_when_lower() -> Non
                 source_seekable=True,
                 compressed_input_size=1000,
                 decoder_limits=DecoderLimits(max_decoder_memory=limit),
-            )
+            ),
+            dictionaries=True,
         )
         assert jobs is not None
         return jobs.max_input * 3 // 2 + jobs._max_output
@@ -1187,8 +1223,58 @@ def test_which_configs_give_no_jobs(change: dict[str, Any]) -> None:
         source_seekable=True,
         compressed_input_size=1000,
     )
-    assert block_jobs(config) is not None
-    assert block_jobs(dataclasses.replace(config, **change)) is None
+    assert block_jobs(config, dictionaries=True) is not None
+    assert block_jobs(dataclasses.replace(config, **change), dictionaries=True) is None
+
+
+@pytest.mark.parametrize("how", ["reset", "fed"])
+def test_the_input_of_a_dropped_block_counts_until_its_thread_lets_go(
+    how: str,
+) -> None:
+    """The threads still have all of it, so the next input has to fit beside it."""
+    jobs = BlockJobs(2, 4 * 1000)
+    finder = bzip2_ahead.Bzip2BlockFinder(jobs)
+    ahead = InputAhead(finder)
+    ahead.start(0)
+    for _ in range(3):
+        ahead.add(bytes(300))
+    began, go_on = threading.Semaphore(0), threading.Event()
+
+    def decode(views: list[memoryview], reserve: Any) -> None:
+        began.release()
+        assert go_on.wait(10)
+        assert sum(map(len, views)) == 300
+
+    for n in range(2):  # both point into the second piece
+        views = ahead.between(300 * n + 150, 300 * n + 450)
+        jobs.add(n, 300 * n + 150, 300 * n + 450, functools.partial(decode, views))
+    for _ in range(2):
+        assert began.acquire(timeout=10)
+    if how == "reset":
+        ahead.reset()
+        ahead.start(0)
+    else:
+        jobs.drop_all()
+        for _ in range(3):
+            assert ahead.take()
+    assert ahead.held == 900
+    assert ahead.wants(100)
+    assert not ahead.wants(101)
+    ahead.add(bytes(300))  # the decoder itself needs it
+    assert ahead.held == 1200
+    go_on.set()
+    _wait_until(lambda: not _decoding())
+    assert ahead.held == 300
+    assert ahead.wants(700)
+    # The next block dropped does not bring the old count back.
+    go_on.clear()
+    jobs.add(2, 0, 300, functools.partial(decode, [memoryview(bytes(300))]))
+    assert began.acquire(timeout=10)
+    jobs.drop_all()
+    assert ahead.held == 300
+    assert ahead.wants(700)
+    go_on.set()
+    _wait_until(lambda: not _decoding())
 
 
 def test_input_ahead_gives_the_pieces_back_in_order() -> None:
@@ -1201,6 +1287,7 @@ def test_input_ahead_gives_the_pieces_back_in_order() -> None:
         def restart(self, offset: int) -> None: ...
         def feed(self, data: bytes) -> None: ...
         def give_up(self) -> None: ...
+        def end(self) -> None: ...
 
     finder = Finder()
     ahead = InputAhead(finder)

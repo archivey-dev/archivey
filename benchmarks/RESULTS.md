@@ -1,12 +1,8 @@
 # Benchmark gate — sample results
 
 **Blocking PR gate = structural invariants only** (seek-count baselines + solid
-decode-once). Wall-time / VISION ≤1.3× runs off the PR path as a **change-guarded
-nightly** (`benchmark-wall.yml`): a daily schedule whose expensive realistic run
-fires when the default branch changed recently **or** the last measurement is
-older than ~30 days (runner / toolchain drift). Quiet days **re-publish** the
-previous JSON (preserving `measured_at` and `source_sha`) so the next run still
-knows which commit was measured last. When the expensive run fires it:
+decode-once). Wall-time / VISION ≤1.3× runs off the PR path, **on demand**
+(`benchmark-wall.yml`; nightly until 2027-01). A run:
 
 - records results (JSON + markdown report artifacts, job summary table) with
   `measured_at` / source provenance;
@@ -18,8 +14,8 @@ knows which commit was measured last. When the expensive run fires it:
   a case fails when it is more than 1.25× slower in wall time **and**, where it
   has a stdlib peer, against that peer, **and** by at least 1 ms. A case whose
   fixture changed between the commits is reported, not gated. Because a failed
-  run's commit becomes the next baseline, a real regression fails the first night
-  that measures it and not every night after;
+  run's commit becomes the next baseline, a real regression fails the first run
+  that measures it and not every run after;
 - prints absolute VISION / Q1 listing bands as informational only.
 
 **Maintainer decision (davitf, 2026-10-10, #655):** compare against the last
@@ -824,14 +820,12 @@ lock baseline lives in `benchmarks/tar_iso_lock_baseline.py`).
 ### Gate policy
 
 - **PR CI (blocking):** `--mode structural --scale ci` + unit decode-once tests.
-- **Change-guarded nightly (off the PR path, `benchmark-wall.yml`):** `--mode full
+- **On demand (off the PR path, `benchmark-wall.yml`):** `--mode full
   --scale realistic` with JSON + markdown report artifact upload (the markdown is also
-  written to the Actions job summary so it is readable without downloading) — a daily
-  schedule that skips its expensive run unless the default branch changed recently or
-  `measured_at` is older than ~30 days; skips re-publish the previous artifact.
-  `workflow_dispatch` forces a run (`skip_drift` re-seeds after intentional regressions).
+  written to the Actions job summary so it is readable without downloading);
+  `skip_drift` re-seeds after intentional regressions.
 - Wall timing: unmeasured archivey vs stdlib; absolute VISION bands informational;
-  nightly hard-fails on wall-ratio *drift* vs the last measured artifact, pass or
+  that run hard-fails on wall-ratio *drift* vs the last measured artifact, pass or
   fail.
 
 ## Third-party peers: py7zr, rarfile, libarchive-c
@@ -845,7 +839,7 @@ libarchive-c (see "Many small members" below):
 uv run --extra all python -m benchmarks.peers --scale realistic
 ```
 
-It is a report, not a gate: none of these rows feeds the nightly drift check.
+It is a report, not a gate: none of these rows feeds the drift check.
 libarchive-c needs the system `libarchive` (Ubuntu package `libarchive13t64`); without
 it, and without `py7zr`, `rarfile` or RARLAB `unrar`, the rows print as skipped.
 

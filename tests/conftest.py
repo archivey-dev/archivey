@@ -700,10 +700,11 @@ def unrar_mask_route(monkeypatch: pytest.MonkeyPatch) -> None:
     for a stream source. The tests of that route and of the whole-archive copy use
     this, since no small fixture has such a member.
     """
+    from archivey.internal.backends.rar import passes as rar_passes
     from archivey.internal.backends.rar.reader import RarReader
 
     monkeypatch.setattr(RarReader, "_synthetic_entry", lambda self, *args: None)
-    monkeypatch.setattr(RarReader, "_nonsolid_pass_batches", lambda self: [])
+    monkeypatch.setattr(rar_passes, "plan_batches", lambda reader: [])
 
 
 @pytest.fixture

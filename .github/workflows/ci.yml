@@ -25,7 +25,7 @@ on:
     # LICENSE (test_cli_companion_package) and review/problem-catalogue/
     # (test_review_problem_catalogue). Add a path there when a test starts reading
     # another doc file. scripts/tests/test_ci_doc_paths.py checks that the re-includes
-    # come after every `!` entry, and that atheris-fuzz.yml (nightly and dispatched only)
+    # come after every `!` entry, and that atheris-fuzz.yml (dispatched only)
     # has no pull_request trigger of its own.
     # Two cases skip this workflow although code changed, both from GitHub's filter: a
     # rename is seen under its new name only, so moving code into docs/ alone skips it;
@@ -92,7 +92,7 @@ on:
 # on the 3.16 prerelease, which is allowed to fail), 3.15t core-only, the distribution unar
 # packages, PyPy's core-only suite, the newest dependency releases (`test-newest`), the
 # minimum versions whatever changed, and the link parity soak (`link-parity-soak`). The
-# Atheris fuzz runs nightly in atheris-fuzz.yml, not here. The split exists because the
+# Atheris fuzz runs in atheris-fuzz.yml on a dispatch, not here. The split exists because the
 # organization's runners are shared (20 jobs at once, 5 of them macOS): full runs on every
 # push kept the queue's runs waiting for a runner until they timed out (2026-10-29).
 # Dispatch this workflow on a branch to run everything before queueing.
@@ -739,10 +739,11 @@ jobs:
     needs: scope
     if: ${{ !cancelled() && github.event_name != 'pull_request' && needs.scope.outputs.lowest != 'false' }}
     runs-on: ${{ github.event_name == 'merge_group' && matrix.os == 'ubuntu-latest' && 'ubuntu-26.04' || matrix.os }}
-    # 30, as in `test`: on 2026-12-22 installing p7zip took 3 minutes and the tests
-    # ran slowly, so a 20-minute limit cut the main test step off at 93%, with no
-    # failure up to there. The runs before took 14 to 19 minutes.
-    timeout-minutes: 30
+    # On 2026-12-22 installing p7zip took 3 minutes and the tests ran slowly, so a
+    # 20-minute limit cut the main test step off at 93%, with no failure up to there.
+    # The runs before took 14 to 19 minutes. 45 since 2027-01-02: the three daily runs
+    # up to then took 23 to 30 minutes.
+    timeout-minutes: 45
     env: *test-env
     strategy:
       fail-fast: false
@@ -767,8 +768,9 @@ jobs:
     name: ${{ matrix.os }} / py${{ matrix.python-version }} / ${{ matrix.install }}
     if: ${{ github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' }}
     runs-on: ${{ matrix.os }}
-    # 30 as in `test`, plus the unar and 7-Zip builds these legs do without a cache.
-    timeout-minutes: 40
+    # 45 as in `test`, plus the unar and 7-Zip builds these legs do without a cache. The
+    # 3.11 leg took 26 to 29 minutes in the daily runs of 2026-12-30 to 2027-01-02.
+    timeout-minutes: 50
     # The job runs code from releases nobody reviewed yet: read-only token, and no
     # cache saves configured (see "Install uv" in the shared steps). Not closed: code
     # in a malicious release can read the runner's ACTIONS_RUNTIME_TOKEN (passwordless
@@ -804,8 +806,10 @@ jobs:
     runs-on: ${{ matrix.os }}
     # macOS: see `test-queue`. Linux had grown to 18m55s of its old 20 minutes by
     # 2026-12-22. 55 for Windows: from 2026-12-26 to 28 its legs took 25 to 39 minutes,
-    # and a 40-minute limit cut one off after its main test step had passed.
-    timeout-minutes: ${{ matrix.os == 'windows-latest' && 55 || matrix.os == 'macos-latest' && 35 || 30 }}
+    # and a 40-minute limit cut one off after its main test step had passed. 45 for
+    # Linux, as in `test`: its [all] legs took 20 to 27 minutes on 2026-12-31 to
+    # 2027-01-02, and a 30-minute limit cut one off after its main test step had passed.
+    timeout-minutes: ${{ matrix.os == 'windows-latest' && 55 || matrix.os == 'macos-latest' && 35 || 45 }}
     # Prerelease legs (matrix.prerelease) report but cannot fail the run: a CPython
     # release candidate, or a dependency with no wheel for it yet, is not a regression.
     # A row without the key compares null to true, which GitHub evaluates as false, so
@@ -1003,7 +1007,7 @@ jobs:
     needs: scope
     if: ${{ !cancelled() && (github.event_name != 'pull_request' || (needs.scope.outputs.full != 'false' && github.event.pull_request.base.ref == 'main')) }}
     runs-on: ${{ github.event_name == 'merge_group' && 'ubuntu-26.04' || 'ubuntu-latest' }}
-    # 30, as in `test`: the extras leg took 12 to 19 minutes on the runs of 2026-12-30. On a
+    # 30: the extras leg took 12 to 19 minutes on the runs of 2026-12-30. On a
     # slow runner that day a 20-minute limit cut it off after every test had passed.
     timeout-minutes: 30
     strategy:
@@ -1158,6 +1162,15 @@ jobs:
         if: ${{ !cancelled() && matrix.suite == 'core-only' }}
         env:
           PYTHONFAULTHANDLER: "1"
+          # The suite has grown since the numbers at PYPY_GC_MAJOR_COLLECT above: on
+          # 2027-01-02 free memory fell to 3.5 GB in a probe, and the scheduled run lost
+          # its runner twice. Each worker keeps buffers that Python has freed, because
+          # glibc raises these two limits (128 KiB at first) when a program frees a
+          # larger block. Set here, they stay fixed, and big buffers go back to the
+          # system: free memory stayed above 5.5 GB, in the same 25 minutes (probe run
+          # 53298663302).
+          MALLOC_MMAP_THRESHOLD_: "131072"
+          MALLOC_TRIM_THRESHOLD_: "131072"
         run: >
           uv run --python ${{ matrix.python }} --no-sync
           --with pytest --with pytest-timeout --with pytest-xdist
@@ -1243,8 +1256,8 @@ jobs:
   # each one's time). A failure in the first part still runs the second (`!cancelled()`).
   #
   # 1. Benchmark gate = **structural only** (seek baselines + solid decode-once).
-  #    Wall-time ratios are noisy on shared runners; they run separately, non-blocking,
-  #    as a change-guarded scheduled job — see `.github/workflows/benchmark-wall.yml`.
+  #    Wall-time ratios are noisy on shared runners; they run separately, on a
+  #    dispatch (`.github/workflows/benchmark-wall.yml`).
   # 2. archivey's LZO decoders against liblzo2 through python-lzo, a test oracle only
   #    (GPL, no Linux wheels; archivey decodes LZO1X with compress-utils or in Python).
   #    python-lzo goes in after the benchmark, so the benchmark measures the
