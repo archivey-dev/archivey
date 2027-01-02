@@ -96,7 +96,7 @@ class _Gap:
 @dataclass(frozen=True)
 class _Found:
     """What :meth:`TarSalvage._check_found` decided for a member listed past the
-    default walk's end, for its ``MEMBER_FOUND_BY_SCAN`` record: where its chain
+    ordinary walk's end, for its ``MEMBER_FOUND_BY_SCAN`` record: where its chain
     starts, whether a search found it, what confirms it, and where the next search
     starts (``None``: the normal walk goes on)."""
 
@@ -128,7 +128,7 @@ def _held_offset(item: _Held) -> int:
 class TarSalvage:
     """One walk's salvage mode: where the ordinary walk ended, and what the searches
     past it have found. A walk started over gets a new one. Only a random-access walk
-    salvages.
+    salvages, so the reads here take no handle guard (``TarReader._walk_guard``).
 
     ``TarReader`` walks as it does without salvage and hands over at the first damage:
     :meth:`begin` keeps the end that walk would stop on and searches on from it, and
@@ -152,6 +152,7 @@ class TarSalvage:
     """
 
     def __init__(self, reader: TarReader, walker: TarWalker) -> None:
+        assert not reader._streaming, "only a random-access walk salvages"
         self._reader = reader
         self._walker = walker
         self._mode = reader._salvage_mode
@@ -179,8 +180,8 @@ class TarSalvage:
         # member is confirmed.
         self._provisional: GlobalRecords | None = None
         # Where the walk expected its next header when codec damage ended a segment
-        # (``_step``): past the lost bytes, in a segment whose decoded start is known,
-        # the walk goes on there (``_segment_jump``).
+        # (``damaged_step``, ``_step``): past the lost bytes, in a segment whose decoded
+        # start is known, the walk goes on there (``_segment_jump``).
         self._expected: int | None = None
         # The header the walk went on at after lost bytes, without a search, while the
         # chain it starts is walked: its members are flagged ``"stream_segment"``.
@@ -491,7 +492,7 @@ class TarSalvage:
         after it, or at the next byte where the search runs at every byte. Each
         search first puts back what the found chain before it changed
         (:meth:`_search_starts`). Damage to a codec stream around the
-        tar ends the search, as it ends the default walk, except where the stream
+        tar ends the search, as it ends the ordinary walk, except where the stream
         has segments (salvage step 6): in the first pass the search then goes on
         in the next segment, from its first byte (:meth:`_next_segment`).
         """
@@ -555,7 +556,7 @@ class TarSalvage:
             start = found + self._walker.search_step(found)
 
     def _check_found(self, entry: TarEntry) -> _Found:
-        """Decide what confirms a member listed past the default walk's end, and
+        """Decide what confirms a member listed past the ordinary walk's end, and
         where the next search starts (:class:`_Found`); :meth:`_emit_found` records
         it once the member has its place in the listing.
 
