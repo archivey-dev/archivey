@@ -35,7 +35,7 @@ from archivey.format_policy import excluded_method_refusal
 from archivey.internal.streams.codecs import lzma_codec, xz_decoder
 from archivey.types import CompressionAlgorithm, CompressionMethod
 from tests.conftest import has_package, requires, requires_for
-from tests.streams_util import DOT_Z, NonSeekableBytesIO
+from tests.streams_util import DOT_Z, NonSeekableBytesIO, open_archive_or_pipe
 from tests.zip_legacy_build import (
     LegacyEntry,
     build_zip,
@@ -586,7 +586,7 @@ def test_the_blocks_before_an_excluded_xz_block_still_read() -> None:
     for pipe in (False, True):
         source = NonSeekableBytesIO(data) if pipe else io.BytesIO(data)
         got = b""
-        with open_archive(source, config=config, pipe=pipe) as reader:
+        with open_archive_or_pipe(source, config=config, pipe=pipe) as reader:
             for _member, stream in reader.stream_members():
                 assert stream is not None
                 with pytest.raises(UnsupportedFeatureError, match=r"BCJ"):

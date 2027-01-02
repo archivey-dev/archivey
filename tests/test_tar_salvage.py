@@ -46,13 +46,19 @@ from archivey.exceptions import (
     TruncatedError,
 )
 from archivey.formats import ForwardStream
-from archivey.internal.backends.tar import parser as tar_parser
+from archivey.internal.backends.tar import (
+    parser as tar_parser,
+    search as tar_search,
+    window as tar_window,
+)
+from archivey.internal.backends.tar.fields import BLOCKSIZE
 from archivey.internal.backends.tar.parser import (
-    BLOCKSIZE,
     TarEnd,
     TarEndKind,
     TarEntry,
     TarWalker,
+)
+from archivey.internal.backends.tar.search import (
     passes_header_search,
     tar_header_search,
 )
@@ -1306,12 +1312,12 @@ class _Restarts:
 def test_the_window_seeks_to_a_restart_point_and_otherwise_reads_through(
     indexed: bool,
 ) -> None:
-    """``_Window.skip_to``: when a restart point lies ahead, the window seeks the
+    """``Window.skip_to``: when a restart point lies ahead, the window seeks the
     codec forward and reads nothing it passes; otherwise it reads through, keeps
     the hold asked for, and learns where the stream ends when that comes first, so
     a size past the end counts nothing past it."""
     inner = _SeekCounting(bytes(range(256)) * 4096)  # 1 MiB
-    window = tar_parser._Window(
+    window = tar_window.Window(
         inner,  # type: ignore[arg-type]
         0,
         head=b"",
@@ -1382,7 +1388,7 @@ def test_dense_headers_cost_the_decoded_length_on_a_gzip_tar() -> None:
 def test_dense_headers_copy_little_through_the_window(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """A walk over a stream of unknown length, which reads through ``_Window``: each
+    """A walk over a stream of unknown length, which reads through ``Window``: each
     look ahead used to copy the whole span from where the walk stands, and each replay
     copied the held bytes again. The bytes the walk's window hands out are now the tar
     once, plus per found member one search window and a few blocks.
@@ -1391,22 +1397,22 @@ def test_dense_headers_copy_little_through_the_window(
     ``self._window().peek(self._stream_pos, pos + count - self._stream_pos)``
     sliced at ``pos - self._stream_pos``."""
     copied = 0
-    peek, read = tar_parser._Window.peek, tar_parser._Window.read
+    peek, read = tar_window.Window.peek, tar_window.Window.read
 
-    def counted_peek(self: tar_parser._Window, offset: int, count: int) -> bytes:
+    def counted_peek(self: tar_window.Window, offset: int, count: int) -> bytes:
         nonlocal copied
         out = peek(self, offset, count)
         copied += len(out)
         return out
 
-    def counted_read(self: tar_parser._Window, size: int = -1) -> bytes:
+    def counted_read(self: tar_window.Window, size: int = -1) -> bytes:
         nonlocal copied
         out = read(self, size)
         copied += len(out)
         return out
 
-    monkeypatch.setattr(tar_parser._Window, "peek", counted_peek)
-    monkeypatch.setattr(tar_parser._Window, "read", counted_read)
+    monkeypatch.setattr(tar_window.Window, "peek", counted_peek)
+    monkeypatch.setattr(tar_window.Window, "read", counted_read)
     count = 100
     data = _dense(count)
     assert len(_walk(data)) == count + 1
@@ -4405,14 +4411,14 @@ class _ReadCounting(io.BytesIO):
 def test_a_window_skip_keeps_the_held_bytes_its_hold_covers(
     held: int, ahead: int
 ) -> None:
-    """``_Window.skip_to`` keeps the last ``keep`` bytes before where it stops,
+    """``Window.skip_to`` keeps the last ``keep`` bytes before where it stops,
     held ones included: a skip a little past the held bytes, or past the stream's
     end, gives back none of what it already held (review A1 on #1774: it dropped
     them, so the second pass lost members inside the hold and the first pass
     searched again over bytes it had)."""
     data = bytes(range(256)) * 4096  # 1 MiB
     inner = _SeekCounting(data)
-    window = tar_parser._Window(
+    window = tar_window.Window(
         inner,  # type: ignore[arg-type]
         0,
         head=b"",
@@ -4454,7 +4460,7 @@ def test_a_plain_files_window_keeps_only_bounded_slices_it_still_holds() -> None
     header's, is not kept, and a slice the window has moved past is dropped (review
     C5 on #1889). Each kept slice holds only what it read."""
     data = random.Random(1).randbytes(16 << 20)
-    span = tar_parser._FileSpan(io.BytesIO(data), 0, len(data))
+    span = tar_window._FileSpan(io.BytesIO(data), 0, len(data))
     assert span[0 : 8 << 20] == data[: 8 << 20]
     assert span[100 : WINDOW_SIZE + 100] == data[100 : WINDOW_SIZE + 100]
     assert span[3 << 20 : (3 << 20) + 4096] == data[3 << 20 : (3 << 20) + 4096]
@@ -4575,7 +4581,7 @@ def test_the_header_search_finds_the_first_header_either_scan_finds(seed: int) -
     with a base-256 checksum, which only the ustar scan finds), text and random
     blocks. Fails with the ustar scan disabled (``_ustar_at`` returning ``None``;
     review K2 on #1893)."""
-    from archivey.internal.backends.tar.parser import (
+    from archivey.internal.backends.tar.search import (
         passes_header_search,
         tar_header_search,
     )
@@ -4624,19 +4630,19 @@ def test_a_header_near_the_search_start_scans_one_stretch(
     and read-count tests passed with a whole-window stretch)."""
     scanned: list[int] = []
     for name in ("_ustar_at", "_checksum_text_at"):
-        scan = getattr(tar_parser, name)
+        scan = getattr(tar_search, name)
 
         def counted(window: bytes, start: int, last: int, scan: Any = scan) -> Any:
             scanned.append(last - start + BLOCKSIZE)
             return scan(window, start, last)
 
-        monkeypatch.setattr(tar_parser, name, counted)
+        monkeypatch.setattr(tar_search, name, counted)
     header = _header("near", 7)[:BLOCKSIZE]
     if kind == "v7":
         header = _as_v7(header)
     rng = random.Random(5)
     window = rng.randbytes(3 * BLOCKSIZE) + header + rng.randbytes(WINDOW_SIZE)
-    find = tar_parser.tar_header_search().find_header
+    find = tar_search.tar_header_search().find_header
     assert find(window, 0, len(window)) == 3 * BLOCKSIZE
     # Both scans over one 64-block stretch at most, whatever the window holds past it.
     assert scanned

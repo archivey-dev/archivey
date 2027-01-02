@@ -53,8 +53,9 @@ from archivey.cli.sources import (
     resolve_archive,
     url_file_name,
 )
-from archivey.cli.unchecked import unchecked_members, warn_unchecked
+from archivey.cli.unchecked import DamageNotes, unchecked_members, warn_unchecked
 from archivey.config import ArchiveyConfig, PasswordInput
+from archivey.diagnostics import Diagnostic
 from archivey.exceptions import ArchiveyError, CorruptionError
 from archivey.paths import strip_components
 from archivey.types import (
@@ -220,6 +221,11 @@ def run_extract(
         # Every stderr line clears the status line and the bar first.
         err = base_progress.guard(err)
     found, note_found = salvage_finds()
+    damage = DamageNotes()
+
+    def note(diagnostic: Diagnostic) -> None:
+        note_found(diagnostic)
+        damage.note(diagnostic)
 
     with open_for_cli(
         archive,
@@ -232,7 +238,7 @@ def run_extract(
         # The reads of the archive's file: a status line until the first member, and
         # the bar's position when the members' total size is unknown.
         progress=base_progress,
-        on_diagnostic=note_found,
+        on_diagnostic=note,
         reopens=True,
     ) as reader:
         # A complete free index settles the patterns before anything is written.
@@ -297,7 +303,8 @@ def run_extract(
 
         def warn_of_unchecked(*, failed: bool) -> None:
             if config is not None and config.salvage is not None:
-                warn_unchecked(unchecked_members(reader, found, failed=failed), err=err)
+                doubtful = unchecked_members(reader, found, damage, failed=failed)
+                warn_unchecked(doubtful, err=err)
 
         # The directories the extraction may create; removed again when it turns
         # out the patterns selected nothing.
@@ -377,11 +384,9 @@ def run_extract(
             hoist = HoistResult(target)
             if plan.may_hoist and dry_run:
                 # The hoist moves what the extraction wrote; a dry run wrote nothing.
-                hoist = predict_hoist(target, report, overwrite=overwrite_enum, err=err)
+                hoist = predict_hoist(target, report, err=err)
             elif plan.may_hoist:
-                hoist = maybe_hoist_single_root(
-                    target, overwrite=overwrite_enum, err=err
-                )
+                hoist = maybe_hoist_single_root(target, err=err)
             warn_of_unchecked(
                 # A file that the disk refused is no sign of damage.
                 failed=any(

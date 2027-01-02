@@ -91,21 +91,16 @@ def _with_ancestors(into: set[str], rel: str) -> None:
         rel = rel.rpartition("/")[0]
 
 
-def scratch_tree(
-    root: Path,
-) -> tuple[tuple[tuple[str, bool], ...], tuple[tuple[str, str], ...]] | None:
-    """Every entry under ``root``, as (its path relative to ``root`` with ``/``
-    separators, whether it is a directory and not a link), and every link (a symlink,
-    or a Windows junction, which only the copy of one of dest's can be), as
-    (that path, its target), each sorted; ``None`` when part of the tree could not be
-    read.
+def scratch_links(root: Path) -> tuple[tuple[str, str], ...] | None:
+    """Every link under ``root`` (a symlink, or a Windows junction, which only the copy
+    of one of dest's can be), as (its path relative to ``root`` with ``/`` separators,
+    its target), sorted; ``None`` when part of the tree could not be read.
 
     Directories are listed without following links. A directory that cannot be listed,
     or a link that cannot be read, makes the whole record ``None`` rather than leaving
     it out: the CLI's hoist keeps a tree it could not fully walk, and a partial record
     would let the prediction move it.
     """
-    found = []
     links = []
     pending = [root]
     try:
@@ -119,16 +114,13 @@ def scratch_tree(
                 for entry in entries:
                     path = Path(plain(entry.path))
                     rel = path.relative_to(root).as_posix()
-                    linked = _is_link(entry)
-                    is_dir = not linked and entry.is_dir(follow_symlinks=False)
-                    found.append((rel, is_dir))
-                    if linked:
+                    if _is_link(entry):
                         links.append((rel, plain(os.readlink(long_path(entry.path)))))
-                    elif is_dir:
+                    elif entry.is_dir(follow_symlinks=False):
                         pending.append(path)
     except OSError:
         return None
-    return tuple(sorted(found)), tuple(sorted(links))
+    return tuple(sorted(links))
 
 
 #: Whether ``remove_scratch`` can walk by directory descriptor (POSIX): it lists a
@@ -180,7 +172,7 @@ def _remove_tree_by_descriptor(top: str) -> None:
     """Remove the directory ``top`` and everything in it, by directory descriptor.
 
     Relative to each directory's descriptor: links in the archive can build a tree
-    whose full paths pass PATH_MAX, which no path-based call reaches. (``scratch_tree``
+    whose full paths pass PATH_MAX, which no path-based call reaches. (``scratch_links``
     keeps the path form; a tree it cannot list is reported as ``None``.) At most three
     descriptors are open, whatever the depth: the walk holds only the current
     directory's (plus the next one while it moves, and the copy ``os.scandir`` makes),
@@ -330,9 +322,8 @@ class ScratchRecord(NamedTuple):
 
     # The entries directly under it: (name, whether a directory and not a symlink).
     top_level: tuple[tuple[str, bool], ...] | None
-    # Every entry of the tree and every symlink with its target, by ``/``-separated
-    # path (``scratch_tree``); recorded only when ``top_level`` holds one entry.
-    entries: tuple[tuple[str, bool], ...] | None
+    # Every symlink of the tree with its target, by ``/``-separated path
+    # (``scratch_links``); recorded only when ``top_level`` holds one entry.
     links: tuple[tuple[str, str], ...] | None
 
 
@@ -555,8 +546,8 @@ class DryRun:
 
     def record(self, made: Iterable[Path]) -> ScratchRecord:
         """What the pass left in the scratch copy of dest, for ``ExtractionReport``:
-        the entries directly under it, and, when there is exactly one, every entry and
-        symlink of the tree (``scratch_tree``), which the CLI's hoist prediction walks.
+        the entries directly under it, and, when there is exactly one, every symlink
+        of the tree (``scratch_links``), which the CLI's hoist prediction walks.
         ``None`` for what could not be read.
 
         Only what the run made counts, as only that is in a real run's results.
@@ -586,15 +577,11 @@ class DryRun:
                 )
             )
         if top is None or len(top) != 1:
-            return ScratchRecord(top, None, None)
-        tree = scratch_tree(self.scratch)
-        if tree is None:
-            return ScratchRecord(top, None, None)
-        entries, links = tree
-        if copied:
-            entries = tuple(e for e in entries if e[0] not in copied or e[0] in ours)
+            return ScratchRecord(top, None)
+        links = scratch_links(self.scratch)
+        if links is not None and copied:
             links = tuple(e for e in links if e[0] not in copied or e[0] in ours)
-        return ScratchRecord(top, entries, links)
+        return ScratchRecord(top, links)
 
     def _rel(self, path: Path) -> str:
         """``path``, a path of the pass in either spelling of the scratch directory,

@@ -28,6 +28,7 @@ from archivey import (
     detect_format,
     format_availability,
     open_archive,
+    open_pipe,
     open_stream,
 )
 from archivey.core import list_known_formats, list_supported_formats
@@ -639,11 +640,11 @@ def test_required_source_predicts_whether_a_pipe_works(
     pipe_is_enough = required <= StreamCapability.FORWARD_ONLY
 
     if pipe_is_enough:
-        with open_archive(_NonSeekable(data), pipe=True) as reader:
+        with open_pipe(_NonSeekable(data)) as reader:
             assert reader.cost.stream_capability is StreamCapability.FORWARD_ONLY
     else:
         with pytest.raises(StreamNotSeekableError):
-            open_archive(_NonSeekable(data), pipe=True)
+            open_pipe(_NonSeekable(data))
 
 
 def test_required_source_survives_a_missing_dependency(

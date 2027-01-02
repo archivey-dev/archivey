@@ -9,7 +9,7 @@ Commissioned 2026-08-15 against `main` @ `d4668c3`. Not a review of the code: an
 entry per non-trivial problem archivey has had to solve.
 
 Labels used here (`O-n` vs `On`, Topic numbers, phases) are defined in
-[`../docs-content/brief.md` §Where the labels are defined](../archive/2026-12-24-docs-content/brief.md).
+[`../docs-content/brief.md` §Where the labels are defined](https://github.com/archivey-dev/archivey/blob/c8dfe5be0e608ae367366c9da9d2f88d1c734d3e/review/archive/2026-12-24-docs-content/brief.md).
 
 ## The ask
 
@@ -29,7 +29,7 @@ the entry itself must read as a constraint, not as a justification.
    vocabularies, and no one can count them.
 2. **Topic 8 is about to read every subsystem, once.** Its capability workers harvest the
    residue that never reached a register as a byproduct
-   ([`../docs-content/brief.md` §How to run this](../archive/2026-12-24-docs-content/brief.md)). That residue
+   ([`../docs-content/brief.md` §How to run this](https://github.com/archivey-dev/archivey/blob/c8dfe5be0e608ae367366c9da9d2f88d1c734d3e/review/archive/2026-12-24-docs-content/brief.md)). That residue
    is not keyword-findable — a grep for `workaround|quirk` over `src/` finds four sites,
    while 136 comments name an upstream library — so it is reachable only by someone
    already reading the code. Free now, a full re-read later.
@@ -38,7 +38,7 @@ the entry itself must read as a constraint, not as a justification.
    cheapest to enforce while the sources still say what the world did, rather than what
    we built.
 4. **There is already demand from the docs side.**
-   [`rationale-gaps.md`](../archive/2026-10-06-docs/independent/rationale-gaps.md)
+   [`rationale-gaps.md`](https://github.com/archivey-dev/archivey/blob/c8dfe5be0e608ae367366c9da9d2f88d1c734d3e/review/archive/2026-10-06-docs/independent/rationale-gaps.md)
    records **32** "why is it like this?" questions across 7 sections that the code does
    not answer. Those are catalogue entries with the answer missing.
 
@@ -59,7 +59,7 @@ the failure the docs IA review spent a whole phase undoing.
 **A problem stated in terms of its solution is not a problem.** "How do we avoid copying
 bytes twice in the decoder stack" presupposes a decoder stack. Hand that to a fresh
 designer and you have asked a leading question; agreement then proves nothing — the same
-weak-evidence trap that [`independent-brief.md`](../archive/2026-10-06-docs/independent-brief.md)
+weak-evidence trap that [`independent-brief.md`](https://github.com/archivey-dev/archivey/blob/c8dfe5be0e608ae367366c9da9d2f88d1c734d3e/review/archive/2026-10-06-docs/independent-brief.md)
 and
 Topic 9's brief both name for passes with shared priors.
 

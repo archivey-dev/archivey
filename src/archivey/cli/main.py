@@ -400,7 +400,8 @@ def _common_parent(
         else (
             "read past damage: search for the next header the format accepts and "
             "list what it finds there, marked 'found by salvage'; extract keeps the "
-            "bytes of a member whose data fails part-way (needs a file that can "
+            "bytes of a member whose data fails part-way, and convert writes the "
+            "members that can be read whole (needs a file that can "
             "seek; never use it to decide whether an archive is safe)"
         ),
     )
@@ -677,6 +678,7 @@ def _run_convert(args: argparse.Namespace, common: _Common) -> int:
         stdin=common["stdin"],
         password=common["password"],
         max_size=args.max_size,
+        keep_unchecked=args.keep_unchecked,
         track_io=common["track_io"],
         hide_progress=common["hide_progress"],
         config=common["config"],
@@ -807,8 +809,9 @@ def _add_extract_verb(
         help=(
             "destination directory. By default, extract into a new folder named "
             "after the archive, or into the current directory when the archive holds "
-            "a single top-level folder. Pass -d . to extract into the current "
-            "directory in any case."
+            "a single top-level folder. A folder that is already there is left alone, "
+            "and the new one gets a free name. Pass -d . to extract into the current "
+            "directory in any case, merging into the folders there."
         ),
     )
     p_extract.add_argument(
@@ -823,7 +826,11 @@ def _add_extract_verb(
         choices=cli_choices(OverwritePolicy),
         type=_cli_spelling(OverwritePolicy),
         default="rename",
-        help="collision policy (CLI default: rename; library default remains error)",
+        help=(
+            "what to do with a file that is already there, when -d names the folder or "
+            "the archive is a single compressed file (CLI default: rename; library "
+            "default remains error)"
+        ),
     )
     p_extract.add_argument(
         "--stop-on-error",
@@ -1082,6 +1089,14 @@ def _add_convert_verb(
             "or none for no limit (default: 2G)"
         ),
     )
+    p_convert.add_argument(
+        "--keep-unchecked",
+        action="store_true",
+        help=(
+            "with --salvage: also write the files that may have wrong contents, "
+            "because damage keeps a checksum from confirming them"
+        ),
+    )
     _add_output_args(p_convert)
 
 
@@ -1234,38 +1249,37 @@ def _container(name: str) -> ContainerFormat:
     return container
 
 
-def _check_reader(name: str, container: ContainerFormat, package: str) -> None:
-    """Refuse, in the command line's words, what the library would explain with names
-    that a Python program uses."""
+def _reader_entry(name: str, package: str) -> FormatPolicy:
+    """The policy for one ``--reader``. Its name is an archive format's or a compressed
+    file type's: Python tells them apart by type, and no two have one name."""
     try:
         FormatPolicy(replace={ContainerFormat.ZIP: package})
     except ArchiveyUsageError:
         raise CliError(
             f"--reader: {quoted(package)} is not a package name", code=EXIT_USAGE
         ) from None
-    if _known(FormatPolicy(replace={container: package})):
-        return
-    archive, _, compressed = name.lower().rpartition(".")
+    # The kind first: a policy that names the wrong one can refuse the package.
+    for spelling in (name, name.lower()):
+        try:
+            compressed = _known(FormatPolicy(only=[StreamFormat(spelling)]))
+        except ArchiveyUsageError:
+            break  # No well-formed name: the policy below says so.
+        if compressed:
+            return FormatPolicy(replace={StreamFormat(spelling): package})
+    container = _container(name)
+    archive, _, stream = name.lower().rpartition(".")
     if (
-        archive
-        and compressed
-        and _known(
-            FormatPolicy(only=[ContainerFormat(archive), StreamFormat(compressed)])
-        )
+        not _known(FormatPolicy(only=[container]))
+        and archive
+        and stream
+        and _known(FormatPolicy(only=[ContainerFormat(archive), StreamFormat(stream)]))
     ):
         raise CliError(
-            f"--reader: {name} is two formats in one; give the archive's own, {archive}",
+            f"--reader: {name} is two formats in one; give one of them, {archive} or "
+            f"{stream}",
             code=EXIT_USAGE,
         )
-    stream = StreamFormat(name.lower())
-    if stream is StreamFormat.UNCOMPRESSED:
-        raise CliError(f"--reader: {name} is not an archive format", code=EXIT_USAGE)
-    if _known(FormatPolicy(only=[stream])):
-        raise CliError(
-            f"--reader: {name} is a type of compressed file, not an archive format, "
-            "and its reader cannot be chosen",
-            code=EXIT_USAGE,
-        )
+    return FormatPolicy(replace={container: package})
 
 
 def _known(policy: FormatPolicy) -> bool:
@@ -1281,12 +1295,13 @@ def _reader_policy(readers: Sequence[tuple[str, str]]) -> FormatPolicy:
     """The policy for ``--reader``. A name no format goes by is refused here, before a
     file is opened; whether the package has the format is known when one is."""
     try:
-        # The last one given for a format counts, as for any option given twice.
-        chosen: dict[ContainerFormat, type[IndexedFormatHandler] | str] = {}
+        # The last one given for a format counts, as for any option given twice. A
+        # policy for each one gives the format's own key for every spelling of it.
+        chosen: dict[
+            ContainerFormat | StreamFormat, type[IndexedFormatHandler] | str
+        ] = {}
         for name, package in readers:
-            container = _container(name)
-            _check_reader(name, container, package)
-            chosen[container] = package
+            chosen.update(_reader_entry(name, package).replace)
         policy = FormatPolicy(replace=chosen)
         policy.allows(ArchiveFormat.ZIP)  # Looks the names up.
     except ArchiveyUsageError as exc:

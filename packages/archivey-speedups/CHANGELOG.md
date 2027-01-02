@@ -2,6 +2,13 @@
 
 archivey-speedups has its own version and its own releases, tagged `speedups-vX.Y.Z`.
 
+## Unreleased
+
+- `lzh.Decompressor` decodes the LZW of Zoo archives, as the method `"zoo_lzw"`. Zoo's
+  LZH is LHA's `-lh5-`.
+- `lzh.Decompressor.ends_clean`: whether the data ended with the member, with nothing
+  but zero bits after it. Kernel revision `lzh` 3; the other methods decode as before.
+
 ## 0.2.1 - 2026-12-25
 
 - Wheels for free-threaded CPython 3.15, on the same platforms as the others.

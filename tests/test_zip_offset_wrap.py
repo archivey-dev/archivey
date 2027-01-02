@@ -20,15 +20,15 @@ from archivey import open_archive, open_pipe
 from archivey.config import ArchiveyConfig, DecoderLimits, ListingLimits
 from archivey.diagnostics import DiagnosticCode, DiagnosticPolicy
 from archivey.exceptions import CorruptionError, TruncatedError
+from archivey.internal.backends.zip.members import size_may_wrap
 from archivey.internal.backends.zip.parser import (
     CentralDirectoryWalk,
     ReadAt,
     local_header_at,
 )
-from archivey.internal.backends.zip.reader import size_may_wrap
 from archivey.internal.diagnostic_contexts import OffsetWrapContext, SizeWrapContext
 from archivey.types import ArchiveFormat
-from tests.streams_util import open_mode
+from tests.streams_util import open_archive_or_pipe, open_mode
 from tests.zip_descriptors import find_end_record
 
 _WRAP = 1 << 32
@@ -777,7 +777,7 @@ def test_a_finished_pass_fills_in_only_a_size_it_counted() -> None:
     # which counts no size.
     layout = _mac_layout([("p.bin", _padded_mac_member(bytes(100)))])
     source = _Sparse(layout.segments, layout.size)
-    with open_archive(
+    with open_archive_or_pipe(
         source, format=ArchiveFormat.ZIP, **open_mode(source, streaming=True)
     ) as reader:
         members = [member for member, _ in reader.stream_members()]
@@ -798,7 +798,7 @@ def test_a_failed_pass_leaves_an_unread_size_unknown() -> None:
     source = _Sparse(layout.segments, layout.size)
     config = ArchiveyConfig(listing_limits=ListingLimits(max_metadata_bytes=300))
     held = []
-    with open_archive(
+    with open_archive_or_pipe(
         source,
         format=ArchiveFormat.ZIP,
         **open_mode(source, streaming=True),

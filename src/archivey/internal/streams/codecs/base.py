@@ -814,9 +814,30 @@ class StreamCodec:
         """
         return self.translate
 
+    def member_name(self, ctx: MetadataContext, source_name: str | None) -> str | None:
+        """The name of the file inside one called ``source_name``, or ``None`` for the
+        reader's own rule. Default: ``None``."""
+        del ctx, source_name
+        return None
+
     def extract_metadata(self, ctx: MetadataContext, member: ArchiveMember) -> None:
         """Fill ``ArchiveMember`` fields from the source. Default: no extra metadata."""
         return
+
+    def replaced_member_name(
+        self, ctx: MetadataContext, source_name: str | None
+    ) -> str | None:
+        """:meth:`member_name` for a file another codec decodes, asked when that codec
+        gives no name; see :meth:`extract_replaced_metadata`."""
+        return self.member_name(ctx, source_name)
+
+    def extract_replaced_metadata(
+        self, ctx: MetadataContext, member: ArchiveMember
+    ) -> None:
+        """:meth:`extract_metadata` for a file another codec decodes (a call chose one in
+        ``FormatPolicy.replace``). A plugin's codec overrides it: its own failure must
+        not refuse the file."""
+        self.extract_metadata(ctx, member)
 
     def content_probe(
         self,

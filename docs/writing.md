@@ -85,18 +85,40 @@ An unsafe or repeated one is [reported](#what-was-left-out).
 
 `on_problem="continue"` leaves out a member that can't be read, as it does for a file. Damage in a
 member of more than 1 MiB shows only after part of it was written, and then the new archive can't be
-finished. To convert the rest of a damaged archive, check it first and leave those members out:
+finished. To convert the rest of a damaged archive, read it once first, and then write the members
+that could be read whole:
 
 ```python
-with archivey.open_archive("damaged.zip") as reader:
-    damaged = {member.member_id for member, error in reader.verify_all().failures}
+from archivey.config import ArchiveyConfig, SalvageLimits
+from archivey.exceptions import ArchiveyError, CorruptionError
+
+whole = set()
+with archivey.open_archive("damaged.zip", config=ArchiveyConfig(salvage=SalvageLimits())) as reader:
+    try:
+        for member, stream in reader.stream_members():
+            try:
+                while stream is not None and stream.read(1 << 20):
+                    pass
+            except ArchiveyError as error:
+                print(f"left out {member.name}: {error}")
+            else:
+                whole.add(member.member_id)
+    except CorruptionError as error:
+        print(error)  # the damage, after every member that salvage found
     with create_archive("rescued.tar.gz") as archive:
-        archive.add_members(
-            reader,
-            members=lambda member: member.member_id not in damaged,
-            on_problem="continue",
-        )
+        try:
+            archive.add_members(
+                reader,
+                members=lambda member: member.member_id in whole,
+                on_problem="continue",
+            )
+        except CorruptionError:
+            pass  # the same damage again
 ```
+
+In a `.tar.gz`, or any archive compressed as a whole, a member past the damage can be read to its
+end and still have wrong contents. `archivey convert --salvage` also leaves those out
+([command line](cli.md#making-a-new-archive-from-a-damaged-one)).
 
 If the new archive replaces the one you read, with `overwrite="replace"`, a member that can't be
 read or that the new format can't hold always stops the call, whatever `on_problem` says: leaving it
@@ -109,6 +131,7 @@ stays as it was.
 
 If the archive is cut short or its list of members is damaged, `add_members` raises, whatever
 `on_problem` says. Let that error leave the `with` block, so that no shorter archive is left behind.
+Only with `salvage` and `on_problem="continue"`, as above, does it first add all that can be found.
 
 It stops with `ResourceLimitError` once the members hold more than 2 GiB together, as `extract_all`
 does. For a larger archive from a source you trust, give a higher limit:

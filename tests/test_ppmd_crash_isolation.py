@@ -44,7 +44,6 @@ from archivey.exceptions import (
 from archivey.internal.backends.sevenzip.aes import SevenZipKeyCache
 from archivey.internal.backends.sevenzip.parser import SevenZipCoder, SevenZipFolder
 from archivey.internal.backends.sevenzip.pipeline import decode_folder_to_bytes
-from archivey.internal.backends.sevenzip.reader import _HeadThenRestStream
 from archivey.internal.config import StreamConfig
 from archivey.internal.streams import child_process
 from archivey.internal.streams.child_process import is_crash, is_no_verdict
@@ -75,6 +74,8 @@ from archivey.internal.streams.decompressor_stream import (
     _LARGE_READ_STEP,
     retire_decoder_children,
 )
+from archivey.internal.streams.helper_streams import PrefixedStream
+from archivey.internal.streams.streamtools.fullcount import FullCountStream
 from tests.conftest import requires, requires_binary, run_7z
 from tests.corruption_util import raises_corruption_not_truncation
 from tests.test_ppmd_raw_streams import (
@@ -454,7 +455,7 @@ def test_a_failed_check_above_the_decoder_retires_its_child() -> None:
 
 
 def _wrap_read_ahead(stream: BinaryIO) -> BinaryIO:
-    return _HeadThenRestStream(b"", stream)
+    return FullCountStream(PrefixedStream(b"", stream))
 
 
 def _wrap_aes(stream: BinaryIO) -> BinaryIO:

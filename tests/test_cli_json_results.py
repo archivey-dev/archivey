@@ -129,9 +129,9 @@ def test_the_paths_are_those_after_the_move_out_of_the_new_folder(
         assert Path(member["path"]).read_bytes() == b"abc"
         assert member["path"] == member["requested_path"]
 
-    # A second run finds the names taken, so its files get others.
+    # A second run finds the folder's name taken, so the new folder gets another.
     _, members, summary = _run("extract", "--json", str(one_top))
-    assert summary is not None and summary["renamed"] == 2
+    assert summary is not None and summary["renamed"] == 1
     for member in members:
         assert Path(member["path"]).read_bytes() == b"abc"
         assert member["requested_path"] == str(Path(member["name"]))
@@ -149,43 +149,32 @@ def test_a_dry_run_says_where_the_files_would_go(cwd: Path, two_tops: Path) -> N
     ("stored", "mine", "expected"),
     [
         pytest.param(
-            ["foo/a (1).txt", "foo/a.txt", "foo/b.txt", "foo/sub/c.txt"],
-            ["foo/a.txt", "foo/sub"],
-            ["foo/a (1).txt", "foo/a (2).txt", "foo/b.txt", "foo/sub (1)/c.txt"],
-            id="taken-names",
+            ["foo/a.txt", "foo/sub/c.txt"],
+            "foo/a.txt",
+            ["foo (1)/a.txt", "foo (1)/sub/c.txt"],
+            id="folder",
         ),
-        # ``a`` takes the name ``a (1)``, and the archive's own ``a (1)`` then merges
-        # into it.
-        pytest.param(
-            ["foo/a/x.txt", "foo/a (1)/x.txt"],
-            ["foo/a"],
-            ["foo/a (1)/x.txt", "foo/a (1)/x (1).txt"],
-            id="merge-into-a-renamed-folder",
-        ),
+        pytest.param(["a.txt"], "a.txt", ["a (1).txt"], id="file"),
     ],
 )
 def test_a_dry_run_names_the_files_as_the_real_run_does(
-    cwd: Path, tmp_path: Path, stored: list[str], mine: list[str], expected: list[str]
+    cwd: Path, tmp_path: Path, stored: list[str], mine: str, expected: list[str]
 ) -> None:
-    """The archive's one folder merges into the user's own, whose files ``mine`` have
-    names it needs."""
-    archive = tmp_path / "foo.tar"
-    with tarfile.open(archive, "w") as tar:
-        for name in stored:
-            info = tarfile.TarInfo(name)
-            info.size = 3
-            tar.addfile(info, io.BytesIO(b"abc"))
-    (cwd / "foo").mkdir()
-    for name in mine:
-        (cwd / name).write_bytes(b"MINE")
+    """The archive's one folder or file needs a name that the user's own has."""
+    archive = _tar(tmp_path / "foo.tar", *stored)
+    (cwd / mine).parent.mkdir(exist_ok=True)
+    (cwd / mine).write_bytes(b"MINE")
 
     _, dry, dry_summary = _run("extract", "--json", "--dry-run", str(archive))
     _, real, real_summary = _run("extract", "--json", str(archive))
     paths = [member["path"] for member in real]
     assert [member["path"] for member in dry] == paths
     assert paths == [str(Path(p)) for p in expected]
+    assert [member["requested_path"] for member in real] == [
+        str(Path(name)) for name in stored
+    ]
     assert dry_summary is not None and real_summary is not None
-    assert dry_summary["renamed"] == real_summary["renamed"] == 2
+    assert dry_summary["renamed"] == real_summary["renamed"] == 1
 
 
 def test_every_command_gives_a_file_from_stdin_one_name(
@@ -366,19 +355,17 @@ def _tar(path: Path, *names: str) -> Path:
     return path
 
 
-@pytest.mark.parametrize("moved", [False, True])
 def test_a_failed_move_out_of_the_new_folder_is_in_the_summary(
-    cwd: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, moved: bool
+    cwd: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """``foo.tar`` holds ``foo/``, and the move into an existing ``foo/`` is refused, at
-    the first file or after one has moved."""
+    """``foo.tar`` holds ``foo/``, whose name is taken, and its move out of the new
+    folder ``foo (1)/`` is refused."""
     (cwd / "foo").mkdir()
     archive = _tar(tmp_path / "foo.tar", "foo/a.txt", "foo/b.txt")
-    refused = "b.txt" if moved else "a.txt"
     real_rename = Path.rename
 
     def rename(self: Path, target: str | os.PathLike[str]) -> Path:
-        if self.name == refused:
+        if self.name == "foo":
             raise PermissionError(errno.EACCES, "Permission denied", str(self))
         return real_rename(self, target)
 
@@ -391,28 +378,9 @@ def test_a_failed_move_out_of_the_new_folder_is_in_the_summary(
     assert summary["error"]["type"] == "PermissionError"
     assert "Permission denied" in summary["error"]["message"]
     assert summary["dest"] == "foo (1)"
-    first = "foo/a.txt" if moved else "foo (1)/foo/a.txt"
     paths = [m["path"] for m in members]
-    assert paths == [str(Path(first)), str(Path("foo (1)/foo/b.txt"))]
+    assert paths == [str(Path(f"foo (1)/foo/{n}.txt")) for n in "ab"]
     assert all(Path(path).read_bytes() == b"abc" for path in paths)
-
-
-def test_a_collision_that_stops_the_move_is_in_the_summary(
-    cwd: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """The working directory changed after the check that comes before the move."""
-    from archivey.cli import hoist
-
-    (cwd / "foo").mkdir()
-    (cwd / "foo" / "a.txt").write_bytes(b"mine")
-    monkeypatch.setattr(hoist, "_first_clash", lambda *args: None)
-    archive = _tar(tmp_path / "foo.tar", "foo/a.txt")
-    code, _, summary = _run("extract", "--json", "--overwrite", "error", str(archive))
-    assert code == EXIT_FAIL
-    assert summary is not None
-    assert summary["error"]["type"] == "FileExistsError"
-    assert summary["dest"] == "foo (1)"
-    assert (cwd / "foo" / "a.txt").read_bytes() == b"mine"
 
 
 _AFTER_A_PREFIX = """

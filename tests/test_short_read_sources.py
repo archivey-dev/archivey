@@ -26,7 +26,7 @@ from pathlib import Path
 
 import pytest
 
-from archivey import ArchiveyConfig, open_archive, open_stream
+from archivey import ArchiveyConfig, open_stream
 from archivey.exceptions import ArchiveyError
 from archivey.internal.backends.rar.parser import parse_rar_archive
 from archivey.internal.format_args import outer_stream_format
@@ -42,6 +42,7 @@ from tests.streams_util import (
     NonSeekableBytesIO,
     ShortReadBytesIO,
     ShortReadNonSeekable,
+    open_archive_or_pipe,
     open_mode,
 )
 
@@ -90,7 +91,7 @@ def _probe(
     must be unreadable the same way from both sources, and a member that reads must return
     the same bytes.
     """
-    with open_archive(
+    with open_archive_or_pipe(
         source,
         password=passwords or None,
         **open_mode(source, streaming=streaming),

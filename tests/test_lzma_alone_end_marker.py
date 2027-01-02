@@ -15,7 +15,7 @@ from typing import Any, cast
 
 import pytest
 
-from archivey import open_archive
+from archivey import open_archive, open_pipe
 from archivey.config import DecoderLimits
 from archivey.exceptions import CorruptionError, ResourceLimitError, TruncatedError
 from archivey.formats import Decompressor
@@ -270,7 +270,7 @@ class _ShortReads(io.RawIOBase):
 @pytest.mark.parametrize("step", [1, 5, 33])
 def test_a_read_boundary_inside_the_marker_reads_through_the_api(step: int) -> None:
     source = cast(Any, _ShortReads(_marker_stream(), step))
-    with open_archive(source, format="lzma", pipe=True) as archive:
+    with open_pipe(source, format="lzma") as archive:
         read = []
         for _member, stream in archive.stream_members():
             assert stream is not None

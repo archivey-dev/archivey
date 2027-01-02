@@ -4965,6 +4965,7 @@ class BaseArchiveReader(ArchiveReader):
                 seekable=MemberStreams.SEEKABLE in member_streams,
                 usage=self._usage,
             ),
+            chosen_codec=self._config.formats._codec_for(self._format.stream),
             report_trailing_data=True,
             # Random access reads members after the listing has decoded past
             # them, so each read seeks back. Restart points let it resume near
@@ -5525,7 +5526,6 @@ class BaseArchiveReader(ArchiveReader):
             function="open_nested",
             format=format,
             streaming=streaming,
-            pipe=False,
             seekable_members=seekable_members,
             concurrent_operations=concurrent_operations,
             config=config,
@@ -6775,7 +6775,6 @@ class BaseArchiveReader(ArchiveReader):
             diagnostics=scope.summary(),
             _dry_run_top_level=coordinator.dry_run_top_level,
             _dry_run_links=coordinator.dry_run_links,
-            _dry_run_entries=coordinator.dry_run_entries,
             _resource_usage=self._resource_usage(),
         )
         if on_problem is OnProblem.FINISH:

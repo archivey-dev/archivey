@@ -250,8 +250,8 @@ limits and end-of-stream checks as the built-in codecs.
 - **`replace=`** swaps the reader of an indexed format (ZIP, 7z, RAR, and those of
   archivey's packages, such as ISO or CAB) for an indexed plugin
   handler. The replacement gets the archive from its start in one file: no volumes, no
-  stub. It also takes the name of an installed package, for any archive format that the
-  package reads and is not the default for.
+  stub. It also takes the name of an installed package, for any archive format or
+  compressed file type that the package reads and is not the default for.
 - **`exclude_libraries=`** makes optional packages read as not installed for the call.
   The maintainer chose to restrict by *library*, not by algorithm, because a library
   installed system-wide could not otherwise be avoided (2026-10-27), and to take an enum
