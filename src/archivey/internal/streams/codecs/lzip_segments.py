@@ -16,12 +16,14 @@ from collections.abc import Callable
 from typing import TYPE_CHECKING, Any, BinaryIO
 
 from archivey.internal.overrides import override
-from archivey.internal.streams.codecs.lzip_decoder import (
+from archivey.internal.streams.codecs.lzip_ahead import (
     HEADER_SIZE,
     MAGIC,
+    passing_header,
+)
+from archivey.internal.streams.codecs.lzip_decoder import (
     LzipDecompressorStream,
     MemberDecode,
-    passing_header,
 )
 from archivey.internal.streams.codecs.segments import SegmentCodec
 from archivey.internal.streams.codecs.whole_unit_segments import WholeUnitSegments
