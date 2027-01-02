@@ -1,25 +1,16 @@
 """Core's table of its own formats, in registration order, and of its stream codecs
 (:data:`CORE_CODECS`).
 
-This is the first form of the manifest's entries
-(``openspec/changes/archive/2026-12-26-plugin-platform``, step 1). A reader written
-against ``archivey.formats`` does not register itself: its module defines a handler, and
-an entry here names that handler by dotted path and adds what a handler cannot declare
-yet. Those additions are data, as they will be in a manifest: a trailer at the end of
-the source, a refinement of another format's magic, whether the format's magic may sit
-behind a self-extracting stub, and whether the reader searches past damage under
-``ArchiveyConfig(salvage=...)``. Code an entry needs (a refinement check, a stub-hit
-validator) is named by dotted path too.
+Each of core's own readers (ZIP, TAR, 7z, RAR, single-file and directory) is written
+against ``BaseArchiveReader`` and named by its backend class (:data:`CORE_FORMATS`). No
+reader module registers itself: the registry registers the whole table on its first use
+(:func:`register_core_backends`), so ``import archivey`` imports no reader.
 
-An entry also repeats, as data, what its handler declares (format, extensions, magic,
-probe, password support, requirements, install hint, sequential), so the registry can
-read them without importing the reader; ``tests/test_format_table.py`` holds each
-entry to its handler.
-
-A reader written against ``BaseArchiveReader`` (ZIP, TAR, 7z, RAR, single-file and
-directory) is named by its backend class. No reader module registers itself: the
-registry registers the whole table on its first use (:func:`register_core_backends`),
-so ``import archivey`` imports no reader.
+:data:`HINTED_FORMATS` keeps an entry for each format that a package of archivey's own
+reads, so that it is recognised without the package. Such an entry has the shape a
+package's manifest gives (:class:`HandlerEntry`): what the handler declares, and what a
+handler cannot declare, as data. Code it needs of core's own (a check before the open)
+is named by dotted path. ``tests/test_format_packages.py`` holds each to its manifest.
 
 The order does not decide detection between two built-in formats whose signatures
 overlap: a longer signature that starts with a shorter one at the same offset is tried
@@ -73,7 +64,6 @@ class HandlerEntry:
     ``uses_encoding`` and, for an indexed handler, ``non_seekable_reason``. The
     registry and detection read these without importing the handler's module; a
     probe, refinement check or stub validator imports it on its first call.
-    ``tests/test_format_table.py`` holds each to its handler.
     ``refused_for_replacement`` names a check ``(head) -> str | None`` of archivey's own
     that ``open_archive`` runs on the first bytes of a source before a replacement
     reader (``FormatPolicy(replace=)``) opens it: it names what such a reader cannot be
@@ -103,9 +93,8 @@ class HandlerEntry:
     is for a method the reader decodes itself, with no :class:`CodecEntry`:
     ``(method, methods its data may hold too)`` pairs. ``methods`` names every such
     method of a package's reader, so that ``FormatPolicy(exclude=)`` takes the name on
-    every install (:func:`packaged_methods`). ``options`` is as on
-    :class:`ModuleEntry`. ``api`` is the plugin API version a package's manifest asks
-    for, and ``None`` for an entry with no manifest.
+    every install (:func:`packaged_methods`). ``api`` is the plugin API version a
+    package's manifest asks for, and ``None`` for an entry with no manifest.
     """
 
     handler: str | type[FormatHandler]
@@ -134,7 +123,6 @@ class HandlerEntry:
         tuple[CompressionAlgorithm, tuple[CompressionAlgorithm, ...]], ...
     ] = ()
     methods: tuple[CompressionAlgorithm, ...] = ()
-    options: tuple[str, str] | None = None
     api: tuple[int, int] | None = None
 
 
@@ -158,7 +146,7 @@ class ModuleEntry:
     options: tuple[str, str] | None = None
 
 
-CORE_FORMATS: tuple[HandlerEntry | ModuleEntry, ...] = (
+CORE_FORMATS: tuple[ModuleEntry, ...] = (
     ModuleEntry(f"{_BACKENDS}.directory_reader:DirectoryReadBackend"),
     ModuleEntry(
         f"{_BACKENDS}.rar.backend:RarReadBackend",
@@ -597,10 +585,9 @@ def _decodes_with() -> Mapping[CompressionAlgorithm, tuple[CompressionAlgorithm,
     for codec in CORE_CODECS:
         if codec.method is not None and codec.also_decodes:
             table[codec.method] = (codec.method, *codec.also_decodes)
-    for entry in (*CORE_FORMATS, *HINTED_FORMATS):
-        if isinstance(entry, HandlerEntry):
-            for method, others in entry.also_decodes:
-                table[method] = (method, *others)
+    for entry in HINTED_FORMATS:
+        for method, others in entry.also_decodes:
+            table[method] = (method, *others)
     return table
 
 
@@ -626,8 +613,7 @@ def script_signatures() -> Mapping[bytes, ArchiveFormat]:
     bytes. ``core.py`` names such a file when another format's reader refused it."""
     return {
         magic: entry.format
-        for entry in (*CORE_FORMATS, *HINTED_FORMATS)
-        if isinstance(entry, HandlerEntry)
+        for entry in HINTED_FORMATS
         for offset, magic in entry.magic
         if offset == 0 and magic.startswith(b"#!")
     }
@@ -682,13 +668,9 @@ def load(path: str) -> object:
 
 
 def handler_entry(fmt: ArchiveFormat) -> HandlerEntry | None:
-    """archivey's own entry for ``fmt`` when its reader is written against
-    ``archivey.formats``, the hint for a package's format included, else ``None``.
-    A hint's ``handler`` is the package's name, not a path to load."""
-    for entry in (*CORE_FORMATS, *HINTED_FORMATS):
-        if isinstance(entry, HandlerEntry) and entry.format == fmt:
-            return entry
-    return None
+    """The hint for ``fmt`` when a package of archivey's own reads it, else ``None``.
+    Its ``handler`` is the package's name, not a path to load."""
+    return next((entry for entry in HINTED_FORMATS if entry.format == fmt), None)
 
 
 def register_core_backends(registry: BackendRegistry) -> None:
@@ -697,12 +679,10 @@ def register_core_backends(registry: BackendRegistry) -> None:
 
     The registry calls it on its first use (``registry.get_registry``). It imports the
     modules of the ``*ReadBackend`` classes (ZIP, TAR, 7z, RAR, single-file, directory),
-    which import the big readers only on the first open. A format written against
-    ``archivey.formats`` is registered from its entry alone: its module is imported on
-    the first open of the format, or when detection first calls its probe, refinement
-    check or stub validator. Every backend goes to ``registry``, which must be the
-    process-wide one: the compressed-pair spellings (``"ar.gz"``) it adds are
-    process-wide too, so a second registry would disagree with them.
+    which import the big readers only on the first open. Every backend goes to
+    ``registry``, which must be the process-wide one: the compressed-pair spellings
+    (``"ar.gz"``) a hint adds are process-wide too, so a second registry would disagree
+    with them.
     """
     from archivey.internal import registry as registry_module
 
@@ -711,16 +691,12 @@ def register_core_backends(registry: BackendRegistry) -> None:
     )
     from archivey.internal.base_reader import ReadBackend
     from archivey.internal.codec_adapter import register_codec_hint
-    from archivey.internal.format_adapter import register_entry, register_hint
-    from archivey.internal.providers import CORE_PROVIDER
+    from archivey.internal.format_adapter import register_hint
 
     for entry in CORE_FORMATS:
-        if isinstance(entry, ModuleEntry):
-            backend = load(entry.backend)
-            assert isinstance(backend, type) and issubclass(backend, ReadBackend)
-            registry.register_reader(backend)
-            continue
-        register_entry(registry, entry, provider=CORE_PROVIDER)
+        backend = load(entry.backend)
+        assert isinstance(backend, type) and issubclass(backend, ReadBackend)
+        registry.register_reader(backend)
     for entry in HINTED_FORMATS:
         register_hint(registry, entry)
     # A method that a codec of archivey's own decodes too (pbzx holds xz) is no

@@ -1,15 +1,15 @@
 """The adapter between ``archivey.formats`` and the internal reader machinery.
 
-A :class:`~archivey.formats.FormatHandler` (a plugin's, or a built-in format written
-against the public API, such as ar or CPIO) becomes a reader in three steps:
+A :class:`~archivey.formats.FormatHandler` (a plugin's, one of archivey's own packages
+included) becomes a reader in three steps:
 
 1. **Registration.** :func:`register_plugin` (``archivey.formats.register_format``)
    checks the handler (:func:`_check_plugin`) and turns what it declares into an entry
-   (:func:`entry_of`) like those of core's format table. :func:`register_entry` takes
-   either one. It builds one :class:`ReadBackend` subclass (:func:`_backend_class`),
-   whose class attributes carry the format, extensions, magic and probe, and registers
-   it among the built-in backends for a format of archivey's own, and after them for
-   any other, so a built-in signal always wins detection. A ``FormatPolicy(replace=…)``
+   (:func:`entry_of`) like the one an installed package's manifest gives.
+   :func:`register_entry` takes either one. It builds one :class:`ReadBackend` subclass
+   (:func:`_backend_class`), whose class attributes carry the format, extensions, magic
+   and probe, and registers it after the built-in backends, so a built-in signal always
+   wins detection. A ``FormatPolicy(replace=…)``
    entry gets its class from :func:`replacement_backend`, which is never registered.
 2. **Selection.** Detection names the format from the registered classes' magic,
    extensions and probes. ``open_archive`` (and ``ReaderContext.open_nested``) then
@@ -33,7 +33,6 @@ registration functions. ``codec_adapter`` does the same for a
 
 from __future__ import annotations
 
-import bisect
 import functools
 import inspect
 import io
@@ -175,6 +174,7 @@ from archivey.internal.streams.callers_source import (
     from_source_callback,
     from_source_read,
 )
+from archivey.internal.streams.checked_spans import find_checked_spans
 from archivey.internal.streams.codecs import (
     Codec,
     CodecId,
@@ -218,7 +218,6 @@ from archivey.internal.streams.streamtools.binaryio import (
 from archivey.internal.streams.streamtools.kept import KeptBytes, read_keeping
 from archivey.internal.streams.verification import (
     SpanningCheckError,
-    ask_verification_proofs,
     mark_spanning_checksum,
     raise_member_level,
 )
@@ -3093,14 +3092,6 @@ class SequentialReaderAdapter(_PluginAdapter):
         # ``openspec/changes/archive/2026-12-23-salvage-stream-segments``): the walk's
         # layer reads the decoded stream through them (``internal.salvage_segments``).
         self._salvage_segments: SalvageSegments | None = None
-        # The files whose data is in a later segment of a damaged stream, by data
-        # offset: their disjoint ranges, members, and whether that segment's block
-        # checks raised them (``_refresh_member_levels``).
-        self._segment_starts: list[int] = []
-        self._segment_ends: list[int] = []
-        self._segment_members: list[ArchiveMember] = []
-        self._segment_done: list[bool] = []
-        self._segment_levels_lock = threading.Lock()
         self._compressed = self._format.stream is not StreamFormat.UNCOMPRESSED
         # The ``ForwardStream.decompress`` layers the listing walk decodes members
         # through (a plugin's compressed payload), in the order met, each with its
@@ -3211,6 +3202,9 @@ class SequentialReaderAdapter(_PluginAdapter):
                 self._streaming,
                 member_streams=member_streams,
             )
+            spans = find_checked_spans(codec)
+            if spans is not None:
+                self._watch_checked_spans(spans)
             if self._streaming:
                 # The walk reads small headers: a buffer in front makes each one a
                 # copy from memory, not a decoder call. On a source that cannot seek,
@@ -3228,8 +3222,8 @@ class SequentialReaderAdapter(_PluginAdapter):
                     self, source, codec, member_streams
                 )
                 if segments is not None and segments.stream.checked_spans is not None:
-                    # Before the first member is listed (``_refresh_member_levels``).
-                    segments.stream.checked_spans.watch()
+                    # Every segment's spans, in place of segment 1's own.
+                    self._watch_checked_spans(segments.stream.checked_spans)
                 self._shared = SharedSource(
                     codec if segments is None else segments.stream,
                     refuse_reentry=refuse_reentered_read,
@@ -3267,7 +3261,6 @@ class SequentialReaderAdapter(_PluginAdapter):
                 self._salvage_mode.restart()
                 if self._salvage_segments is not None:
                     self._salvage_segments.forget()
-                    self._forget_segment_levels()
             walk = self._listing_walk = _Walk()
         if self._streaming:
             stream = self._owned_stream
@@ -3789,9 +3782,9 @@ class SequentialReaderAdapter(_PluginAdapter):
             self._close_steps(walk, guard)
             raise
         finally:
-            # The walk decoded later segments' blocks: their checks may raise the
-            # members in them, wherever the walk ended.
-            self._refresh_member_levels()
+            # The walk decoded on from the last member: the checks it passed may raise
+            # members, wherever the walk ended.
+            self._refresh_checked_levels()
 
     def _walk_spans(
         self,
@@ -3882,128 +3875,61 @@ class SequentialReaderAdapter(_PluginAdapter):
         reader decodes itself (``MemberSpan.data``) or a layer it starts with
         ``ForwardStream.decompress`` is decoded again from the codec's bytes, so it is
         left to its own reads."""
+        record = self._codec_bytes(member)
+        return record is not None and not self._in_later_segment(record)
+
+    def _codec_bytes(self, member: ArchiveMember) -> _Span | None:
+        """The place of ``member``'s data in the outer codec's decoded bytes, when it is
+        a file whose data is a slice of them."""
         record = member._raw
-        outer = self._owned_stream if self._streaming else self._shared
+        if (
+            not isinstance(record, _Span)
+            or record.decoded is not None
+            or not member.is_file
+        ):
+            return None
+        layer = record.layer
+        if self._streaming:
+            return record if layer.stream is self._owned_stream else None
+        return record if layer.shared is self._shared else None
+
+    def _in_later_segment(self, record: _Span) -> bool:
+        """Whether ``record`` is in a later segment of a damaged stream, which cannot
+        reach the stream's whole-stream check (design §9 of the stream segments
+        change)."""
         segments = self._salvage_segments
-        return (
-            member.is_file
-            and self._member_data_is_stream_bytes(member)
-            and isinstance(record, _Span)
-            and (record.layer.stream if self._streaming else record.layer.shared)
-            is outer
-            # A later segment of a damaged stream cannot reach the stream's
-            # whole-stream check (design §9 of the stream segments change).
-            and (segments is None or segments.stream.segment_at(record.offset) == 1)
-        )
+        return segments is not None and segments.stream.segment_at(record.offset) > 1
 
     def _take_span(self, span: object, layer: _Layer, index: int) -> ArchiveMember:
         """The member a span describes, checked, named and placed."""
         data = span.data if isinstance(span, MemberSpan) else None
         try:
-            member = self._take_span_checked(span, layer, index)
+            return self._take_span_checked(span, layer, index)
         except BaseException:
             # Archivey owns the decoded data once yielded: a refused span closes it.
             if data is not None:
                 with suppress(Exception), self._handle_guard():
                     data.close()
             raise
-        codec = self._codec_stream
-        if (
-            codec is not None
-            and self._codec_covers(member)
-            and ask_verification_proofs(codec).content_possible
-        ):
-            # A walk to the end runs the codec's checksum over this member's bytes
-            # (``_raise_members_the_codec_checked``).
-            mark_spanning_checksum(member)
-        elif self._in_later_segment(member):
-            # A later segment cannot reach the stream's whole-stream check (design
-            # §9): only its own units' checks can raise the member.
-            self._track_segment_level(member)
-            self._refresh_member_levels()
-        return member
-
-    def _forget_segment_levels(self) -> None:
-        """Drop the tracked later-segment files: a walk started over lists them
-        again."""
-        with self._segment_levels_lock:
-            self._segment_starts = []
-            self._segment_ends = []
-            self._segment_members = []
-            self._segment_done = []
-
-    def _track_segment_level(self, member: ArchiveMember) -> None:
-        """Keep ``member``'s data range, so its segment's block checks can raise it.
-
-        The walk lists a segment's files in data order, and a later segment's after
-        an earlier one's (a retry from a segment's first byte,
-        ``WalkSalvage._rejected``, comes before any file of that segment is listed), so
-        each range goes at the end, as the TAR reader's do.
-        """
-        segments = self._salvage_segments
-        assert segments is not None
-        spans = segments.stream.checked_spans
-        record = member._raw
-        assert isinstance(record, _Span)
-        start, end = record.offset, record.offset + record.length
-        with self._segment_levels_lock:
-            starts, ends = self._segment_starts, self._segment_ends
-            if ends and start < ends[-1]:
-                # Not in offset order, which the lookup in ``_refresh_member_levels``
-                # needs: the file keeps its level, as in the TAR reader.
-                return
-            # A check that passed before the file was listed (the walk decodes
-            # ahead of the headers it parses) was taken already: test it here.
-            done = spans is not None and spans.covers(start, end)
-            starts.append(start)
-            ends.append(end)
-            self._segment_members.append(member)
-            self._segment_done.append(done)
-        if done:
-            raise_member_level(member, Verification.CHECKSUM, Verification.CHECKSUM)
-
-    def _in_later_segment(self, member: ArchiveMember) -> bool:
-        """Whether ``member`` is a file whose data is a slice of a later segment of
-        the damaged outer codec stream."""
-        segments = self._salvage_segments
-        record = member._raw
-        return (
-            segments is not None
-            and member.is_file
-            and self._member_data_is_stream_bytes(member)
-            and isinstance(record, _Span)
-            and record.layer.shared is self._shared
-            and segments.stream.segment_at(record.offset) > 1
-        )
 
     @override
-    def _refresh_member_levels(self) -> None:
-        """Raise to ``CHECKSUM`` each file in a later segment of a damaged stream
-        whose data that segment's block checks now cover (``checked_spans``), as the
-        TAR walk does.
-
-        Only the files a newly checked range touches are looked at, so listing *n*
-        files costs about *n* tests, not its square.
-        """
-        segments = self._salvage_segments
-        if segments is None:
+    def _register_member(self, idx: int, member: ArchiveMember) -> None:
+        """Register as the base does, then note which of the codec's checks cover the
+        member's data."""
+        super()._register_member(idx, member)
+        if self._codec_stream is None:
             return
-        spans = segments.stream.checked_spans
-        if spans is None:
-            return
-        raised = []
-        with self._segment_levels_lock:
-            starts, ends = self._segment_starts, self._segment_ends
-            done = self._segment_done
-            for start, end in spans.take_new():
-                i = bisect.bisect_right(ends, start)
-                while i < len(starts) and starts[i] < end:
-                    if not done[i] and spans.covers(starts[i], ends[i]):
-                        done[i] = True
-                        raised.append(self._segment_members[i])
-                    i += 1
-        for member in raised:
-            raise_member_level(member, Verification.CHECKSUM, Verification.CHECKSUM)
+        # The step to this member decoded through the one before: its blocks may cover
+        # it.
+        self._refresh_checked_levels()
+        record = self._codec_bytes(member)
+        if record is not None:
+            self._note_codec_range(
+                member,
+                record.offset,
+                record.offset + record.length,
+                later_segment=self._in_later_segment(record),
+            )
 
     def _take_span_checked(
         self, span: object, layer: _Layer, index: int
@@ -5897,7 +5823,7 @@ def _refinement_check(
 
 def entry_of(handler: type[FormatHandler]) -> HandlerEntry:
     """The entry for a handler registered as a class: what it declares, as data, and
-    the class and its probe themselves where core's table has their paths."""
+    the class and its probe themselves where a manifest has their paths."""
     sequential = issubclass(handler, SequentialFormatHandler)
     return HandlerEntry(
         handler,
@@ -5927,32 +5853,19 @@ def register_entry(
     provider: str | None,
     load: Callable[[str], object] | None = None,
 ) -> None:
-    """Register in ``registry`` the format ``entry`` describes, built in or a plugin's.
-
-    ``provider`` is who ships it, and the one difference: archivey's own
-    (:data:`~archivey.internal.providers.CORE_PROVIDER`) goes among the built-in
-    backends, and any other after them all, so a built-in signal always wins detection.
-    A sequential format's compressed pairs get their spellings (``"ar.gz"``) either way;
-    a plugin's format gets its own too, which a built-in one has from its constant.
-    ``load`` imports the code of an installed package's entry.
+    """Register in ``registry`` the format a plugin's ``entry`` describes, which
+    ``provider`` ships, after the built-in backends: a built-in signal always wins
+    detection. The format gets its spellings, and a sequential one's compressed pairs
+    theirs (``"ar.gz"``). ``load`` imports the code of an installed package's entry.
     """
     backend = (
         _backend_class(entry)
         if load is None
         else _backend_class(entry, provider=provider, load=load)
     )
-    pairs = compressed_formats(entry.format) if entry.sequential else ()
-    if provider == CORE_PROVIDER:
-        registry.register_reader(backend)
-        assert (
-            not pairs or entry.format.container in format_args.PAIR_SPELLED_CONTAINERS
-        )
-        spelled = pairs
-    else:
-        registry.register_plugin_backend(backend)
-        registry.set_provider(entry.format.container, provider)
-        spelled = _spelled(entry)
-    for each in spelled:
+    registry.register_plugin_backend(backend)
+    registry.set_provider(entry.format.container, provider)
+    for each in _spelled(entry):
         add_plugin_spellings(each)
 
 

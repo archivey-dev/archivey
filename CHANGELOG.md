@@ -68,7 +68,8 @@ Names that 0.8 deprecated:
 - In a `.tar.gz`, `.tar.zst` or `.tar.lz4` made of several parts with a checksum each
   (as `bgzip` and `pzstd` write), `member.verified` is `CHECKSUM` as soon as the parts
   that hold the file have passed, not only at the end of the archive. Files before
-  damage stay confirmed.
+  damage stay confirmed. Compressed CPIO and ar archives do the same, in `.cpio.bz2`
+  and `.cpio.xz` too.
 - **Breaking:** `archivey extract` without `-d` no longer merges an archive's single top
   folder into a folder of the same name. A folder or file at the top whose name is
   taken, `data` from `extract -` included, gets a free name, such as `proj (1)/`,

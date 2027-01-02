@@ -4,8 +4,9 @@
 (``SequentialReaderAdapter``): once the walk reads the archive to the codec's end and
 its checksum (a gzip trailer, a bzip2 stream CRC, an xz check) matches, every file
 whose data is a slice of the decoded bytes is ``CHECKSUM``, read or not. Before that a
-file read to its end is ``LENGTH``. TAR has the same rule in its own reader
-(``tests/test_tar_verification_levels.py``).
+file read to its end is ``LENGTH``, unless the checks of the blocks it lies in have
+passed (``packages/archivey-package-formats/tests/test_salvage_cpio_ar_segments.py``).
+TAR has the same rule in its own reader (``tests/test_tar_verification_levels.py``).
 """
 
 from __future__ import annotations
@@ -134,15 +135,17 @@ def test_a_trailer_that_does_not_match_raises_nothing(
 def test_a_file_read_in_a_pass_reaches_checksum_at_the_archive_end(
     kind: str,
 ) -> None:
-    files = _files((5_000, 3))
+    # Each file is longer than the walk reads ahead.
+    files = _files((200_000, 200_000))
     data = gzip.compress(_archive(kind, files))
     with open_archive(io.BytesIO(data), streaming=True) as reader:
         seen = []
         for member, stream in reader.stream_members():
             assert stream is not None
             assert stream.read() == files[member.name]
-            # The trailer is not reached yet: only the length is proved.
-            assert member.verified is Verification.LENGTH
+            if not seen:
+                # The trailer is not reached yet: only the length is proved.
+                assert member.verified is Verification.LENGTH
             seen.append(member)
     assert _levels(seen) == dict.fromkeys(files, _CHECKED)
 
