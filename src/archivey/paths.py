@@ -23,6 +23,8 @@ carries the same compatibility promise as ``archivey.__all__``.
   ``*`` also matches ``/`` and a folder's name selects everything in it.
 - :func:`sanitize_names` — a ``filter=`` callable that rewrites the member names
   extraction would refuse, so the members are written instead.
+- :func:`strip_components` — a ``filter=`` callable that drops the first folders of each
+  path, as ``tar --strip-components`` does.
 """
 
 from __future__ import annotations
@@ -35,9 +37,15 @@ from pathlib import PurePath
 from archivey.exceptions import _UsageValueError
 from archivey.internal.filters import sanitize_names
 from archivey.internal.overrides import override
-from archivey.types import ArchiveMember
+from archivey.types import ArchiveMember, MemberFilter
 
-__all__ = ["match_glob", "match_tar_glob", "numbered_name", "sanitize_names"]
+__all__ = [
+    "match_glob",
+    "match_tar_glob",
+    "numbered_name",
+    "sanitize_names",
+    "strip_components",
+]
 
 
 def numbered_name(name: str, n: int, *, is_dir: bool) -> str:
@@ -379,3 +387,50 @@ def _set_body_to_regex(body: str) -> str:
             out.append(re.escape(body[k]))
             k += 1
     return "".join(out)
+
+
+def strip_components(n: int) -> MemberFilter:
+    """Return a ``filter=`` that drops the first ``n`` folders of each member's path.
+
+    Pass it to ``extract_all()`` for an archive that wraps everything in one folder, as
+    a source release does: ``extract_all(dest, filter=strip_components(1))`` writes
+    ``project-1.2/src/a.py`` at ``src/a.py``. It works as ``tar --strip-components``:
+
+    - A member with nothing left is skipped: the dropped folders themselves, and a file
+      that is not inside ``n`` folders.
+    - The first folders need not be the same. ``a/x`` and ``b/x`` both become ``x``, and
+      the ``overwrite`` option handles that as any other clash.
+    - A leading ``/`` is dropped and is not counted. A ``..`` counts as a folder.
+    - A leading ``./`` is not counted, as a member's ``name`` never has it. GNU tar
+      counts it, so for an archive made with ``tar -cf x.tar .`` give one less here.
+    - A symlink's target stays as stored, so a link that climbs above the dropped
+      folders can point outside the destination, and is then refused. A hard link still
+      gets the contents of the file it points to.
+
+    Extraction checks the name that is left like any other. ``members=`` and the
+    result's ``member.name`` use the stored name; ``path`` shows where it was written.
+
+    Args:
+        n: How many folders to drop, ``0`` or more. ``0`` changes nothing.
+
+    Returns:
+        A callable for ``filter=``. Call it from your own filter to do more; it returns
+        ``None`` for a member to skip.
+    """
+    # Imported here, as in match_glob above: this module stays light at import.
+    from archivey.internal.arg_checks import check_count
+
+    check_count(n, call="strip_components(n=…)", allow_none=False)
+
+    def strip(member: ArchiveMember) -> ArchiveMember | None:
+        if n == 0:
+            return member
+        rest = member.name
+        for _ in range(n):
+            rest = rest.lstrip("/").partition("/")[2]
+            if not rest:
+                return None  # not once more for each folder of a large ``n``
+        rest = rest.lstrip("/")
+        return member.replace(name=rest) if rest else None
+
+    return strip

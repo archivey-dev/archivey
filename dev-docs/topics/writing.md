@@ -1,13 +1,14 @@
 # Writing archives
 
 **In one minute.** `archivey.writing` is an experimental public module.
-`create_archive()` returns an `ArchiveWriter` that writes a ZIP, or a TAR plain or with
-gzip, bzip2, xz or zstd; `create_stream()` writes one compressed file. The code is
+`create_archive()` returns an `ArchiveWriter` that writes a ZIP, a 7z, or a TAR plain or
+with gzip, bzip2, xz or zstd; `create_stream()` writes one compressed file. The code is
 archivey's own and lives in `internal/writing/`: `writer.py` keeps the order of calls
-and the failure rules, `tar.py` and `zip.py` turn members into bytes, `encoders.py`
-compresses, and `destination.py` is the path or stream it all ends up in. Bytes only go
-forward, so a pipe gets the same archive as a file. How to use it is on the user page
-[Writing](../../docs/writing.md).
+and the failure rules, `tar.py`, `zip.py` and `sevenzip.py` turn members into bytes,
+`encoders.py` compresses, and `destination.py` is the path or stream it all ends up in.
+Bytes only go forward, so a pipe gets the same archive as a file. The exception is a 7z,
+which ends with its first 32 bytes and needs an output that can seek. How to use it is
+on the user page [Writing](../../docs/writing.md).
 
 ## Guarantees
 
@@ -22,10 +23,11 @@ contract. Everything else on this page describes how it works today and may chan
 | A member whose data is longer or shorter than its declared size fails, before its last piece is written | A TAR stores the size first, so every later member would be misread |
 | The same calls give the same bytes with the same version of the compression library, to a path or a stream. No time, name or process id of the machine gets in. A member with no `modified=` has no time stored; a TAR says 1970-01-01, because p7zip 16.02 and the like, still on many systems, refuse a header with a blank time. Two exceptions, unless `reproducible=True`: a time without a zone is read as this machine's local time, as extraction reads it, and a ZIP's DOS time field holds every time as this machine's local time (maintainer, 2026-12-29) | Reproducible builds compare the bytes. The DOS field has no zone, and old tools show it as it is |
 | `reproducible=True` also gives every member one time, no owner and plain permissions | The same files on two machines differ in these |
-| Names that the caller gives follow one rule in every format: no absolute name, no `..` part, no NUL, and none twice. Only `/` separates; a backslash is stored as a character. This holds for a name that a filter of `add_path()` chooses | An archive nobody can unpack safely should not be made by accident |
+| Names that the caller gives follow one rule in every format: no absolute name, no `..` part, no NUL, and none twice. Only `/` separates; a backslash is stored as a character, and a 7z, where it separates too, refuses it. This holds for a name that a filter of `add_path()` chooses | An archive nobody can unpack safely should not be made by accident |
 | `add_members()` keeps the names of the source, unsafe and repeated ones too, and reports them: `MEMBER_NAME_UNSAFE`, `MEMBER_NAME_DUPLICATE`. One with a NUL is refused | Converting must not lose or rename files, and whoever unpacks the result should have been warned. Readers end a name at its NUL, so that one would come out as another name. For the report a backslash separates too, because an unpacking tool on Windows takes `..\x` for a path |
-| What the format can't hold is reported: `MEMBER_METADATA_DROPPED` for a field, `MEMBER_NOT_WRITTEN` for a member. §3 names three exceptions in a ZIP | A caller who needs everything sets these codes to raise |
+| What the format can't hold is reported: `MEMBER_METADATA_DROPPED` for a field, `MEMBER_NOT_WRITTEN` for a member. §3 names three exceptions in a ZIP, and §3a how a 7z reports owners and `ctime` | A caller who needs everything sets these codes to raise |
 | `add_members()` is held to `ExtractionLimits`, as `extract_all()` is, copies of hard links included. `add_path()` has no limit | An archive from outside can expand without end; the caller's own files don't |
+| A 7z is refused, before anything is written, on a stream that cannot seek or that appends every write to the end of its file. Where that shows only by trying, the same error comes once the first bytes are out: a `GzipFile` says that it can seek, and Windows does not tell that a file was opened for appending | The start header is filled in last. Holding the archive in memory or in a temporary file is not done without being asked (ADR [0010](../decisions/0010-no-silent-buffer-nonseekable.md)) |
 | `add_path()` follows no symlink, and refuses a file that was swapped between listing and opening | It opens files the way [the folder reader](../formats/directory.md) does |
 | An archive never contains itself, under any of its names. Another hard link to the file it replaces is packed, because that name keeps the old contents | Packing a folder into a file inside it would not end |
 | A path given to `add_path()` that is itself the file being replaced is refused, not left out | The caller asked to pack it, and replacing it would lose it |
@@ -83,6 +85,12 @@ back:
   of the archive, so `ZipWriteBackend.poison` also leaves a header that promises 1 byte.
   It does so wherever the output stopped. Inside a member those bytes are taken for its
   data, and its checksum refuses them.
+
+- **7z.** The start header holds `FF` bytes until the archive is finished, so its
+  checksum is wrong and every reader refuses the file. Nothing has to be added. Zeros
+  would not do: 7-Zip and archivey take them for a write that was cut in its last step,
+  and look for an index at the end of the file, where the last stored member can be a
+  whole 7z.
 
 `MemberWriter` always holds one piece of data back. A source that checks itself, such as
 a member of another archive with a checksum, reports damage only at its end. The piece
@@ -146,6 +154,48 @@ never sought.
   `ctime`, which no tool can set on a file. Nearly every member from a TAR or a folder
   has them, so they would hide the losses that matter.
 
+## 3a. 7z
+
+Files are packed in solid blocks (the format's folders), each one LZMA2 stream, in the
+order they were added. The index is one LZMA2 stream too. An empty file, like a folder,
+has no data and is in no block. A new block starts for
+
+- a file that would take the block past its size, `block_size=`. Without it that is four
+  times the dictionary, and at least 16 MiB: 32 MiB at the default level, 256 MiB at the
+  highest. On 64 MiB of Python packages, 32 MiB blocks came out 0.4% larger than one of
+  64 MiB, 16 MiB blocks 1.3% and 4 MiB blocks 5.4%.
+- a file with another method or level than the one before it.
+- a file whose size is not known, which may not fit in the current one.
+- a stored file, always, so that it is read in place.
+
+A file larger than a block starts the dictionary anew every `block_size` bytes, and the
+reader takes those places as [restarts](../formats/7z.md#restart-rules). The dictionary
+is the level's own in liblzma, or the block size when that is smaller: a larger one
+would only cost the reader memory.
+
+- The attribute word holds a Unix mode, as 7-Zip writes it on Linux. A member with
+  Windows attributes and no mode keeps those, as on Windows, and gets no mode. Left out
+  and reported are the five bits by which archivey or 7-Zip takes the word for one: the
+  four of the file type, and `0x8000`. A RAR made on Windows can have them set, and its
+  files would come out with permissions, setuid among them, that the RAR never listed.
+- The format has one field for "Created". It gets the creation time when there is one,
+  and `ctime` when there is not, as 7-Zip on Linux has it. archivey's reader takes the
+  field for `ctime` whenever there is a mode ([Attribute
+  rules](../formats/7z.md#attribute-rules)), so a creation time next to a mode is listed
+  as `ctime`. A ZIP has the same case. A `ctime` that gives way to a creation time is
+  not reported, as a ZIP's is not: a source that has both has them on every file. Any
+  other `ctime` that is lost is reported.
+- Owners have no place. Nearly every member of a TAR or a folder has one, so a report
+  for each would hide the other losses, and no report would hide that a backup has none.
+  So the first member with an owner is reported, and the others are not. A policy that
+  raises on the report refuses every such member.
+- A name that is not text, or that holds a backslash, is refused. Every reader would
+  give another name.
+- Hard links are copies, which cost little when they are in the same block as the file.
+  Special files are left out and reported, as in a ZIP.
+- No filter for programs (BCJ) is used, and no file is moved to sit beside others of its
+  kind, as 7-Zip does for a better ratio.
+
 ## 4. Independent blocks
 
 `block_size=` ends the compressor every so many bytes and starts a new one. Each form is
@@ -162,7 +212,7 @@ it still decompresses everything before the last header.
 Both `add_path()` and `add_members()` go through `transfer.py` in one forward pass. The
 hard link is the case that needs care, because its data belongs to another name:
 
-| | TAR | ZIP |
+| | TAR | ZIP, 7z |
 | --- | --- | --- |
 | The first name was written, source on disk or opened for random access | a hard link | a copy, reported and counted |
 | The first name was written, source with `streaming=True` | a hard link | a problem of that member |
@@ -206,7 +256,9 @@ stream that fails part-way ends the archive. Limits always stop.
 | `add_path()` and `add_members()` stop at the first problem; the commands go on and exit with 1 | Leaving something out silently is for the caller to choose. The commands do what `tar` does | The same default in both |
 | No `tarfile` or `zipfile` | Neither gives the failure rules above, and `zipfile` seeks back in its output. The tests use both to check ours | Wrapping them |
 | A TAR needs a file's size first; ZIP doesn't | It fails on the first call whatever the data, so it can't surprise anyone later | Holding unknown data in memory or in a temporary file |
-| No password, 7z or plugin writers | Nobody has asked for them yet | |
+| A 7z too (maintainer, 2027-01-01) | It is useful for recompressing archives, and with it the main formats are covered | |
+| A 7z is LZMA2 or stored | Every 7z reader has both. The other methods are larger, slower to read, or unknown to 7-Zip | Every method the reader knows |
+| No password or plugin writers | Nobody has asked for them yet | |
 
 ## 7. Where the tests are
 
@@ -214,10 +266,11 @@ stream that fails part-way ends the archive. Limits always stop.
 | --- | --- |
 | `tests/test_writing.py` | TAR and `create_stream()`: names, sizes, failure to a path and to a stream for every compression |
 | `tests/test_writing_zip.py` | ZIP: methods, ZIP64, descriptors, times, what is dropped |
+| `tests/test_writing_sevenzip.py` | 7z: blocks, restarts, attributes, what is dropped, outputs that cannot seek |
 | `tests/test_writing_blocks.py` | `block_size=`: jumps, and other tools reading the output |
 | `tests/test_writing_sources.py` | `add_path()` and `add_members()` |
 | `tests/test_writing_interrupts.py` | Ctrl-C around every call, writing to a path and to a stream |
 | `tests/test_cli_create.py` | `create` and `convert` |
 
-They read the output back with archivey and with `tarfile`, `zipfile`, GNU tar, `unzip`,
-7-Zip and `bgzip` where these are installed.
+They read the output back with archivey and with `tarfile`, `zipfile`, `py7zr`, GNU tar,
+bsdtar, `unzip`, 7-Zip and `bgzip` where these are installed.

@@ -1050,18 +1050,18 @@ def test_junk_after_a_whole_directory_is_damage_not_a_cut() -> None:
         )
 
 
-# --- One walk for the listing, one index pass when member_count comes first ----------
+# --- One walk for the listing, also when member_count comes first --------------------
 
 
 def _counting_walks(monkeypatch: pytest.MonkeyPatch) -> list[int]:
     walks: list[int] = []
-    real_iter = zip_parser.CentralDirectoryWalk.__iter__
+    real = zip_parser.CentralDirectoryWalk._entries
 
-    def counting_iter(self: zip_parser.CentralDirectoryWalk):  # type: ignore[no-untyped-def]
+    def counting(self: zip_parser.CentralDirectoryWalk, **kwargs: bool):  # type: ignore[no-untyped-def]
         walks.append(1)
-        return real_iter(self)
+        return real(self, **kwargs)
 
-    monkeypatch.setattr(zip_parser.CentralDirectoryWalk, "__iter__", counting_iter)
+    monkeypatch.setattr(zip_parser.CentralDirectoryWalk, "_entries", counting)
     return walks
 
 
@@ -1149,14 +1149,16 @@ def test_a_seekable_streaming_pass_reads_the_directory_then_forward_only(
     assert member_reads == sorted(member_reads)
 
 
-def test_member_count_before_any_listing_runs_the_index_pass(
+def test_member_count_before_the_listing_walks_the_directory_once(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     walks = _counting_walks(monkeypatch)
     with open_archive(io.BytesIO(_zip())) as reader:
         assert reader.info.member_count == 3
         assert len(reader.members()) == 3
-    assert walks == [1, 1]
+        assert [reader.read(m) for m in reader.members()][2] == b"c.txtc.txtc.txt"
+    # The listing takes what the index pass read.
+    assert walks == [1]
 
 
 def test_member_count_asked_while_the_index_pass_runs_waits_for_its_count(

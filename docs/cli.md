@@ -138,6 +138,17 @@ before its summary, such as a limit refusal or `--stop-on-error`, prints no line
 memory counts only the allocations archivey checks itself: xz, LZMA Alone and zstd leave that check
 to their library.
 
+`--strip-components N` drops the first `N` folders of each path, as `tar` does. For a source release
+that wraps everything in one folder:
+
+```bash
+archivey extract project-1.2.tar.gz --strip-components 1 -d project
+```
+
+What has no name left is skipped, such as a file at the top of the archive, and the command says how
+many there were. A leading `./`, which `tar` counts as a folder, isn't counted. Patterns and
+`--exclude` match the full path. If nothing at all is left, the command exits with `1`.
+
 `--outer` removes only the compression layer: `archivey extract data.tgz --outer` writes
 `data.tar` and keeps the original, as `gunzip -k` does.
 
@@ -176,6 +187,41 @@ then name the algorithm, as `SHA256 (beach.jpg) = 2a21fe…`, and `--tag` asks f
 missing. To see the checksums the archive itself stores, without reading the data, use
 `archivey list --digests`.
 
+### The hash git gives the files
+
+`archivey hash --git-tree` prints one hash for the whole archive: the tree hash git gives a commit
+with the same files. If the two are equal, the release archive holds exactly what the tag holds:
+
+```bash
+archivey hash --git-tree --strip-components 1 project-1.0.tar.gz
+git rev-parse 'v1.0^{tree}'
+```
+
+`--strip-components 1` leaves out the folder that release archives usually put everything in. Unlike
+in `tar`, a file outside that folder is an error, because leaving it out would hide it. The patterns
+and `--exclude` work as usual, so `archivey hash --git-tree . --exclude .git` hashes a working
+folder.
+
+The hash covers what git records: paths, contents, symlinks, and whether a file is executable.
+Dates, owners and empty folders don't count. When the hashes differ for an archive you expected to
+match, the usual reasons are:
+
+- The repository has submodules. Archives made by GitHub or `git archive` have an empty folder in
+  their place.
+- `.gitattributes` leaves files out of archives (`export-ignore`) or fills in values
+  (`export-subst`).
+- The archive was made on Windows, or by a tool that doesn't store which files are executable.
+- The project adds files to its releases, such as a generated `configure`.
+- The archive is a ZIP from `git archive`, and a file name has a backslash in it. Such a ZIP looks
+  like one made on Windows, where a backslash separates folders, so `back\slash` is read as
+  `back/slash`. The command prints "Member name normalized" for each such name. A TAR has no such
+  problem.
+
+A damaged archive, or one with something git can't hold, such as a device or a path with `..`, gives
+an error and no hash. Git's hash is SHA-1, for which two different files with the same hash can be
+made on purpose, so don't rely on it for an archive someone may have built to deceive you. From
+Python, call [`git_tree_hash()`](api.md#hashing-an-archive).
+
 ## Writing members to stdout
 
 `archivey cat` writes the selected members to stdout, one after another in archive order, as
@@ -208,9 +254,10 @@ archivey convert old.7z new.zip
 ```
 
 `create` (or `c`) packs files and folders, each under the path you typed. The format comes from the
-name: `.zip`, `.tar`, `.tar.gz`, `.tar.bz2`, `.tar.xz` or `.tar.zst`, or `--format`. A `.gz`,
-`.bz2`, `.xz` or `.zst` name without `.tar` compresses one file. `convert` writes the members of an
-archive that archivey can read into a new one, and takes the same patterns as `extract`.
+name: `.zip`, `.7z`, `.tar`, `.tar.gz`, `.tar.bz2`, `.tar.xz` or `.tar.zst`, or `--format`. A
+`.gz`, `.bz2`, `.xz` or `.zst` name without `.tar` compresses one file. `convert`
+writes the members of an archive that archivey can read into a new one, and takes the same patterns
+as `extract`.
 
 - The new file appears only once it's complete. If one is already there, the command stops, unless
   you pass `--overwrite replace`. `create` then refuses to pack that same file, since its contents
@@ -233,7 +280,8 @@ archive that archivey can read into a new one, and takes the same patterns as `e
   compressed file, such as `log.gz`, gets everything up to the end.
 - `convert` stops once the members hold more than 2 GiB together. `--max-size 50G` raises that, and
   `--max-size none` removes it. Archivey's other limits still apply.
-- `--level` is `fast`, `default`, `max` or a number, and `--compression` picks a ZIP's method.
+- `--level` is `fast`, `default`, `max` or a number, and `--compression` picks the method of a
+  ZIP or a 7z.
 - A TAR stores who owns each file, your login name included. `create --no-owners` leaves that out.
 - `--reproducible` gives the same bytes for the same files on another machine. A different version
   of the compression library can still change them.
@@ -342,8 +390,9 @@ archivey test a.zip --json | jq -e 'select(.summary) | .summary.ok'
   new folder that `extract` made for them, `error` says why and `dest` is the folder that still
   holds what didn't move. An extraction that stopped early, as
   `--stop-on-error` does, prints only the summary, without the members written before the stop, and
-  the counts it doesn't know are `null`. For `test`, `failed` can also count a stop that belongs to
-  no single member, which only `error` describes.
+  the counts it doesn't know are `null`. When `--strip-components` leaves nothing to extract, `ok`
+  is `false`, the counts are `0` and `error` is `null`. For `test`, `failed` can also count a stop
+  that belongs to no single member, which only `error` describes.
 
 If the command couldn't start, for example because the file isn't an archive or no member matched a
 pattern, there's no `summary`: the reason is on stderr.
@@ -376,6 +425,18 @@ fail as if no password had been given.
 
 `--password` passes it on the command line instead. If you use it, other users of the machine can
 see the password in the process list, and your shell may keep it in its history.
+
+In a script, use `--password-file PATH`, which reads the password from a file:
+
+```bash
+archivey extract backup.7z --password-file ~/.backup-password
+```
+
+If you aren't sure which password an archive has, put each one on a line of its own, and archivey
+tries them in order. Put the likeliest one first: an older RAR archive has no quick password check,
+so each wrong guess there costs a decode. Empty lines are ignored, and a space at the start or end
+of a line belongs to the password. The list should be short: archivey limits how much work an
+archive's passwords may cost, and for a 7z archive that is about 60 wrong ones.
 
 ## Reading a damaged archive
 
@@ -499,7 +560,13 @@ starts with `-` goes after `--`: `archivey -- -weird.zip`. An empty name is an e
 current directory; write `.` for that.
 
 Options shared by every command can go before or after the command; a command's own options,
-such as `-d` or `--exclude`, go after it. Besides `--password` and `-v`, the shared ones are:
+such as `-d` or `--exclude`, go after it. Besides `-v` and the [password options](#passwords), the
+shared ones are:
+
+- `--max-ratio N` lets data expand up to `N` times, or without limit with `none`. By default
+  archivey refuses data that expands more than 800 times, because a small archive could otherwise
+  [fill your disk](extracting.md#archives-you-trust). A blank disk image or log expands more than
+  that too, so raise the limit for an archive you trust.
 
 - `--hide-progress` turns off progress bars. Without it, on a terminal with `tqdm` installed,
   every command shows how far it has read the archive's file once that takes more than half a

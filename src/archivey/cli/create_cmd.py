@@ -18,7 +18,7 @@ from archivey.cli.errors import CliError
 from archivey.cli.exit_codes import EXIT_FAIL, EXIT_OK, EXIT_USAGE
 from archivey.cli.filters import MemberSelection, compile_patterns
 from archivey.cli.format import format_error_detail
-from archivey.cli.password import resolve_password
+from archivey.cli.password import CliPassword, resolve_password
 from archivey.cli.progress import make_progress_callback
 from archivey.config import ArchiveyConfig
 from archivey.diagnostics import Diagnostic, DiagnosticCode
@@ -36,7 +36,7 @@ if TYPE_CHECKING:
 
 # A single compressed file rather than an archive, unless the name says ``.tar`` too.
 _STREAM_ENDINGS = ("gz", "bz2", "xz", "zst")
-_ARCHIVE_ENDINGS = ("tar", "tar.gz", "tar.bz2", "tar.xz", "tar.zst", "zip")
+_ARCHIVE_ENDINGS = ("tar", "tar.gz", "tar.bz2", "tar.xz", "tar.zst", "zip", "7z")
 
 
 class OutputOptions(NamedTuple):
@@ -256,7 +256,9 @@ def _compress(
             code=EXIT_USAGE,
         )
     if options.compression is not None:
-        raise CliError("--compression is for a ZIP's members", code=EXIT_USAGE)
+        raise CliError(
+            "--compression is for the members of a ZIP or a 7z", code=EXIT_USAGE
+        )
     dest = _destination(output, options, sink)
     with open(paths[0], "rb") as source, _usage_errors():
         if (
@@ -283,7 +285,7 @@ def run_convert(
     exclude: list[str],
     options: OutputOptions,
     sink: BinaryIO | None,
-    password: str | None,
+    password: CliPassword,
     exact: bool = False,
     max_size: MaxSize | None = None,
     stdin: BinaryIO | None = None,

@@ -63,10 +63,10 @@ from typing import TYPE_CHECKING, NamedTuple
 from archivey.exceptions import CorruptionError, TruncatedError, UnsupportedFeatureError
 from archivey.internal.backends.tar.parser import (
     BLOCKSIZE,
+    BadNumber,
     HeaderBlock,
     TarEndKind,
     ZeroBlock,
-    _BadNumber as BadNumber,
     carries_data,
     parse_header_block,
     parse_number,

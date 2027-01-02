@@ -3704,6 +3704,7 @@ class SevenZipReader(BaseArchiveReader):
         member: ArchiveMember,
         *,
         hold_to_ratio: bool,
+        everything: bool = True,
         stream: SmallMemberStream | None = None,
     ) -> bytes | None:
         """As in the base class, and what a ``read()`` or ``open()`` had a
@@ -3721,12 +3722,17 @@ class SevenZipReader(BaseArchiveReader):
             or self._is_stored_folder(raw.folder_index)
         ):
             return super()._whole_small_member(
-                member, hold_to_ratio=hold_to_ratio, stream=stream
+                member,
+                hold_to_ratio=hold_to_ratio,
+                everything=everything,
+                stream=stream,
             )
         served: list[_KeptOutput] = []
         self._block_served.into = served
         try:
-            data = super()._whole_small_member(member, hold_to_ratio=hold_to_ratio)
+            data = super()._whole_small_member(
+                member, hold_to_ratio=hold_to_ratio, everything=everything
+            )
         finally:
             self._block_served.into = None
         if data is not None and served:

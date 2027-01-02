@@ -87,8 +87,8 @@ compression. [Everything else](install.md) is optional.
 
 ## What it doesn't do
 
-- **Change archives in place.** It can [create ZIP and TAR archives and convert others into
-  them](writing.md), which is new and experimental, but it can't edit an existing one.
+- **Change archives in place.** It can [create ZIP, 7z and TAR archives and convert others
+  into them](writing.md), which is new and experimental, but it can't edit an existing one.
 - **Imitate other libraries.** There is a [migration guide](migrating.md) for `zipfile`, `tarfile`
   and others, but no compatibility layer.
 - **Make backups.** A backup tool could use it to read archives.

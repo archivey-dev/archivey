@@ -132,8 +132,8 @@ class FormatInfo:
     nothing else matched and the name has no known extension. So an answer from the
     name (``detected_by="extension"``) did no search on a file whose first bytes give
     no such cue, and on an executable it comes only after a search that was turned
-    off or found nothing. The ZIP, 7z, RAR, LHA, ARJ and CAB readers then find an
-    archive behind a prefix themselves."""
+    off or found nothing. The ZIP, 7z, RAR, LHA, ARJ, CAB and SquashFS readers then find
+    an archive behind a prefix themselves."""
 
     payload_end: int | None = None
     """Where the archive's region of the source ends, when detection identified what
@@ -142,6 +142,13 @@ class FormatInfo:
     certificate is not reported as data after the archive. ``None``, the common case,
     means the region runs to the end of the source, and is also the answer when the
     total size of the source is not known."""
+
+    # With ``detected_by="extension"`` on a compressed container: the content did show
+    # the compressor, and only the container inside rests on the name (an empty
+    # ``.tar.gz``). The reader words a later failure by it.
+    _compressor_confirmed: bool = field(
+        default=False, compare=False, repr=False, kw_only=True
+    )
 
     @property
     def provider(self) -> str | None:
