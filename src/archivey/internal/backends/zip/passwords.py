@@ -84,7 +84,7 @@ _CANDIDATE_FAILED_MSG = (
 
 class _CandidateFailures:
     """What the candidates of one confirm run failed with, for the error raised when
-    none wins (``ZipReader._finish_password_attempt``).
+    none wins (``ZipReaderBase._finish_password_attempt``).
 
     ``ambiguous`` holds the one failure to report, ``limits`` the first decoder limit a
     ZipCrypto candidate's decrypted codec settings tripped.
@@ -221,7 +221,7 @@ class _ZipCipher:
 def _password_confirm_plans(
     size: int, *, method: int, crc_anchor: int | None, is_aes: bool
 ) -> tuple[PasswordConfirmPlan, bool, PasswordConfirmPlan | None]:
-    """How each password candidate is tested (``ZipReader._open_encrypted_confirmed``).
+    """How each password candidate is tested (``ZipReaderBase._open_encrypted_confirmed``).
 
     Returns ``(per_candidate, reads_to_hmac, full)`` for a member of plaintext
     ``size`` whose plaintext uses ``method``, anchored on ``crc_anchor``
@@ -318,9 +318,9 @@ def _try_candidate(
     """Judge one password candidate on its decrypt stage ``body``; never ``REJECTED``,
     which raises the error that rejects the candidate instead.
 
-    ``ZipReader._open_encrypted_confirmed`` runs it for each candidate. ``decode`` opens
-    the codec over ``body``; ``track`` wraps the result so a trial decode counts and
-    draws like the caller's stream (the measurement counter, the nest's and the
+    ``ZipReaderBase._open_encrypted_confirmed`` runs it for each candidate. ``decode``
+    opens the codec over ``body``; ``track`` wraps the result so a trial decode counts
+    and draws like the caller's stream (the measurement counter, the nest's and the
     listing's decoded caps); ``judge`` reads it and gives the verdict.
 
     A wrong key raises its ``EncryptionError`` from the stage, before ``body`` exists,

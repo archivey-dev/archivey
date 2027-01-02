@@ -137,6 +137,7 @@ HELPERS: Mapping[str, str] = MappingProxyType(
         "_track_decompressed": "Count a stream's decoded bytes and draw them from the nest.",
         "_member_ratio_check": "The ratio guard for data the reader decodes by itself.",
         "_budget_drawn": "Draw a decode stage's bytes from the nest account.",
+        "_codec_stage": "Count and ratio-check one decode of the archive's own codec.",
         "_track_source_seeks": "Count the source's seeks when measurement is on.",
         "_seek_handle_wrapper": "The seek-counting wrapper for a SharedSource.",
         "_buffered_forward_source": "The buffer a streaming walk reads the archive through.",

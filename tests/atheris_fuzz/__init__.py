@@ -10,9 +10,10 @@ from __future__ import annotations
 
 __all__ = ["DEFAULT_BUDGETS", "TARGET_NAMES"]
 
-# Default full / nightly partition (~4–5+ min). Overridable via ARCHIVEY_FUZZ_BUDGET_<NAME>.
-# CI PR jobs set shorter env budgets; local defaults match the nightly depth.
-# Keep header slices well-fed; stream/codec slices are required (not dropped to fit).
+# Default full partition, which the dispatched run uses (~4–5+ min). Overridable via
+# ARCHIVEY_FUZZ_BUDGET_<NAME>. CI PR jobs set shorter env budgets; local defaults match
+# the dispatched run. Keep header slices well-fed; stream/codec slices are required (not
+# dropped to fit).
 DEFAULT_BUDGETS: dict[str, int] = {
     "sevenzip_header": 45,
     "sevenzip_open": 20,

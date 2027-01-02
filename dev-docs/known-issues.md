@@ -194,9 +194,9 @@ of MB with every core decoding.
 **What remains.** Nothing runs rapidgzip in the caller's process.
 `scripts/investigations/accelerator_crash_search.py` runs both decoders in-process on
 damaged input, in a process it watches, and reports each crash by its signature;
-`.github/workflows/accelerator-crash-search.yml` runs it monthly and after a merge that
-changes the lockfile, on Linux, macOS and Windows. A new signature (any bzip2 crash)
-turns the run red.
+`.github/workflows/accelerator-crash-search.yml` runs it before each release and after a
+merge that changes the lockfile, on Linux, macOS and Windows. A new signature (any bzip2
+crash) turns the run red.
 
 **Upstream.** Fixed in 0.17.0: a cut stream raises a catchable exception. Before that,
 wrapping the `Finally` guard's `bitReader.seekTo()` in

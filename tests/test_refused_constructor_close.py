@@ -292,10 +292,10 @@ _CLOSE_STATE_FIRST = {
     "archivey.internal.backends.sevenzip.reader._FolderEndCheck": (
         "no __init__ of its own; close() is DelegatingStream's"
     ),
-    "archivey.internal.backends.rar.reader._SolidPassPipe": (
+    "archivey.internal.backends.rar.passes.SolidPassPipe": (
         "assigns every field close() reads before ReadOnlyIOStream.__init__"
     ),
-    "archivey.internal.backends.rar.reader._CheckedRun": (
+    "archivey.internal.backends.rar.passes.CheckedRun": (
         "assigns every field close() reads before ReadOnlyIOStream.__init__"
     ),
     "archivey.internal.backends.zip.aes.WinZipAesCodecEnd": (

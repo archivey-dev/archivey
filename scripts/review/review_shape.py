@@ -23,7 +23,7 @@ check a past round after the fact: set it to that round's closing comment and th
 rounds are left out.
 
 `scripts/review/review_loop_close.sh` passes the misses to the gate, which lists them in the
-closing comment, and the round marker carries their count for `scripts/review/review_tally.py`.
+closing comment, and the round marker carries their count.
 A miss is a reviewer defect to fix in the skill or the prompt; it never changes the
 verdict.
 """

@@ -149,10 +149,10 @@ queue. Linux 3.11 with every optional package runs on pull requests to `main` bu
 the queue, so a stacked pull request first meets it in the daily run. Linux 3.12–3.14,
 macOS and Windows 3.11–3.14, 3.15 core-only, the 3.16 prerelease, 3.15t core-only and
 the distribution unar packages run only on the daily run and a dispatched run, so the
-release gate's dispatch is their last run before a release; Atheris runs nightly and in
-the release gates. `python-distributions.yml` runs the suite daily on python.org, Ubuntu
-22.04, Fedora and conda-forge Pythons, whose liblzma, zlib and bzip2 differ from the
-ones uv's Pythons bundle. That workflow and `speedups-publish.yml` leave their macOS
+release gate's dispatch is their last run before a release; Atheris runs in the release
+gates. `python-distributions.yml`, a release gate too, runs the suite on python.org,
+Ubuntu 22.04, Fedora and conda-forge Pythons, whose liblzma, zlib and bzip2 differ from
+the ones uv's Pythons bundle. That workflow and `speedups-publish.yml` leave their macOS
 jobs out of a stacked pull request, and run again with them when its base becomes
 `main`; the PR dashboard queues it only once they pass. A queued change that touches no
 path on `FULL` in `scripts/ci/ci_scope.py` (the library, the library tests and the files
@@ -599,10 +599,9 @@ new tests and new message-formatting code for each of these:
 
 ### Fuzzing
 
-Atheris coverage-guided fuzz runs nightly and in the release gates (not on pull requests
-or in the merge queue); the
-workflow, local smoke runs and per-target budgets are in
-[`dev-docs/fuzzing.md`](dev-docs/fuzzing.md). Mutation fuzz
+Atheris coverage-guided fuzz runs in the release gates and on a dispatch (not on pull
+requests or in the merge queue); the workflow, local smoke runs and per-target budgets
+are in [`dev-docs/fuzzing.md`](dev-docs/fuzzing.md). Mutation fuzz
 (`tests/test_mutation_fuzz.py`) and the `ARCHIVEY_FUZZ=1` parser harnesses run in the
 ordinary suite.
 

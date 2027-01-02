@@ -120,8 +120,11 @@ from archivey.internal.backends.zip.parser import (
     read_end_record,
     spanned_parts_missing,
 )
-from archivey.internal.backends.zip.passwords import HeaderEncryption
-from archivey.internal.backends.zip.reader import ZipReader
+from archivey.internal.backends.zip.passwords import (
+    HeaderEncryption,
+    _is_encrypted_entry,
+)
+from archivey.internal.backends.zip.shared_reader import ZipReaderBase
 from archivey.internal.base_reader import (
     DEFAULT_FILE_COPY_PASS,
     _apply_last_entry_wins_is_current,
@@ -147,16 +150,24 @@ from archivey.terminal import quoted
 from archivey.types import (
     EXTRA_SIZE_MOD_2_32,
     ArchiveFormat,
-    ArchiveInfo,
     ArchiveMember,
+    MemberStreams,
     MemberType,
 )
 
 if TYPE_CHECKING:
+    from archivey.config import ArchiveyConfig
     from archivey.diagnostics import ExtractionReport
     from archivey.internal.base_reader import FileCopyPass, MemberStreamParts
+    from archivey.internal.diagnostics_collector import DiagnosticCollector
+    from archivey.internal.open_site import OpenSite
+    from archivey.internal.password import _PasswordCandidates
     from archivey.internal.source import ArchiveSource
-    from archivey.internal.streams.archive_stream import ArchiveStreamImpl
+    from archivey.internal.streams.archive_stream import (
+        ArchiveStreamImpl,
+        ExceptionTranslator,
+        RewindWarning,
+    )
     from archivey.types import MemberSelectorArg
 
 _ZIP_PIPE_COST = CostReceipt(
@@ -784,18 +795,36 @@ def _sizes_agree(entry: CentralEntry, read: _ReadMember, *, zip64: bool) -> bool
 # --- The reader -----------------------------------------------------------------------------
 
 
-class ZipPipeReader(ZipReader):
+class ZipPipeReader(ZipReaderBase):
     """The one pass over a ZIP from a source that cannot seek."""
 
     _MEMBER_LIST_UPFRONT = False
-    # So of several passwords, the first the member's header accepts is used, and the
-    # end of the data judges it.
     _REREADS_DATA = False
 
-    @override
-    def _open_index(
-        self, source: ArchiveSource, start_offset: int, end_offset: int | None
+    def __init__(
+        self,
+        source: ArchiveSource,
+        streaming: bool,
+        passwords: _PasswordCandidates | None,
+        encoding: str | None,
+        archive_name: str | None,
+        config: ArchiveyConfig,
+        collector: DiagnosticCollector | None = None,
+        member_streams: MemberStreams = MemberStreams(0),
+        open_site: OpenSite | None = None,
+        start_offset: int = 0,
     ) -> None:
+        super().__init__(
+            source,
+            streaming,
+            passwords,
+            encoding,
+            archive_name,
+            config,
+            collector=collector,
+            member_streams=member_streams,
+            open_site=open_site,
+        )
         self._walker = LocalHeaderWalk(cast("BinaryIO", source))
         self._current: _EntryData | None = None
         # Each member read, by its header's offset; dropped once the index has been
@@ -902,7 +931,7 @@ class ZipPipeReader(ZipReader):
         try:
             if data.decoder is None:
                 self._check_member_method(member)
-                super()._open_member(member)
+                self._open_data(member)
                 # Nobody else opens this member, so nothing it reads is kept.
                 data.settle_start()
             decoder = data.decoder
@@ -1201,7 +1230,6 @@ class ZipPipeReader(ZipReader):
                     f"{limits.max_metadata_bytes} takes"
                 )
 
-    @override
     def _read_at(self, offset: int, n: int) -> bytes:
         """The bytes after the members, by their offset in the stream. The ones before
         are gone, and read as zeros, which hold no ZIP record."""
@@ -1211,8 +1239,7 @@ class ZipPipeReader(ZipReader):
         gone = min(-at, n)
         return bytes(gone) + bytes(memoryview(self._tail)[: n - gone])
 
-    @override
-    def _directory_walk(self, *, plain: bool = False) -> CentralDirectoryWalk:
+    def _directory_walk(self) -> CentralDirectoryWalk:
         read = self._read
 
         def name_at(offset: int) -> bytes | None:
@@ -1281,7 +1308,6 @@ class ZipPipeReader(ZipReader):
     def _entry_name(self, entry: CentralEntry) -> str:
         return repr(entry.name.decode("utf-8", "backslashreplace"))
 
-    @override
     def _local_crc_for(self, entry: CentralEntry) -> int | None:
         local = self._read[entry.header_offset]
         return (
@@ -1350,7 +1376,7 @@ class ZipPipeReader(ZipReader):
         loc = member._raw
         assert isinstance(loc, _ZipLocator)
         if loc.strong_encryption:
-            super()._ensure_link_target(member)  # reports it, and reads nothing
+            self._report_encrypted_target(member)
             return
         # A link whose data was not seen gets no report, like one under
         # ``read_link_targets=False``: nobody looked. Its being marked as looked at has
@@ -1470,18 +1496,26 @@ class ZipPipeReader(ZipReader):
     def _open_member(self, member: ArchiveMember) -> MemberStreamParts:
         if self._current is not None and self._current.entry.damaged_signature:
             raise CorruptionError("Bad magic number for file header")
-        parts = super()._open_member(member)
+        parts = self._open_data(member)
         if self._current is not None:
             self._current.settle_start()
         return parts
 
-    @override
-    def _with_local_method(
-        self, loc: _ZipLocator, member: ArchiveMember, *, header_only: bool = False
-    ) -> _ZipLocator:
-        # ``loc`` is the local header's. With the sizes still to come, the decrypt
-        # stages read to where the data ends.
-        if not self._is_late(loc):
+    def _open_data(self, member: ArchiveMember) -> MemberStreamParts:
+        loc = member._raw
+        assert isinstance(loc, _ZipLocator), "ZIP member is missing its locator"
+        self._refuse_undecodable(loc, member)
+        loc = self._to_where_it_ends(loc, member)
+        if _is_encrypted_entry(loc.flags, loc.method):
+            return self._open_encrypted_member(loc, member)
+        return self._open_codec_member(loc, member)
+
+    def _to_where_it_ends(self, loc: _ZipLocator, member: ArchiveMember) -> _ZipLocator:
+        """``loc``, from the local header. With the sizes still to come, a copy whose data
+        has no stated end: the decrypt stages read to where the data ends. Refuses a
+        method that needs the size."""
+        data = self._current
+        if data is None or not data.entry.deferred:
             return loc
         method = loc.method if loc.aes is None else loc.aes.actual_method
         if (
@@ -1506,32 +1540,18 @@ class ZipPipeReader(ZipReader):
         data = self._current
         return data.stored_size if data is not None and data.entry.deferred else None
 
-    def _is_late(self, loc: _ZipLocator) -> bool:
-        data = self._current
-        return data is not None and data.entry.deferred
-
-    @override
-    def _speculative_small_member(
-        self, loc: _ZipLocator, member: ArchiveMember
-    ) -> MemberStreamParts | None:
-        return None  # reads the data twice
-
     @override
     def _payload_is_complete(self, loc: _ZipLocator, member: ArchiveMember) -> bool:
         return self._current is not None and not self._current.cut
 
     @override
-    def _decode_body(self, loc: _ZipLocator, *args: Any, **kwargs: Any) -> Any:
-        # Every encrypted member decodes here. The check sits below the reader's own
-        # translation, so a mismatch reads as a password that may be wrong.
-        decoded = super()._decode_body(loc, *args, **kwargs)
-        if self._is_late(loc):
-            assert self._current is not None
-            return _LateCheck(cast("BinaryIO", decoded), self._current)
-        if loc.method != _WINZIP_AES_METHOD:
-            return self._scanned(cast("BinaryIO", decoded))
-        # AES data is checked above this stream: :meth:`_verified_member_parts`.
-        return decoded
+    def _watch_zipcrypto_decoded(self, decoded: BinaryIO) -> BinaryIO:
+        # Below the reader's own translation, so a mismatch reads as a password that may
+        # be wrong. AES data is checked above this: :meth:`_verified_member_parts`.
+        data = self._current
+        if data is not None and data.entry.deferred:
+            return _LateCheck(decoded, data)
+        return self._scanned(decoded)
 
     def _scanned(self, decoded: BinaryIO) -> BinaryIO:
         """``decoded``, looked at for a link's data as the caller reads it, when
@@ -1543,12 +1563,22 @@ class ZipPipeReader(ZipReader):
 
     @override
     def _verified_member_parts(
-        self, decoded: BinaryIO, member: ArchiveMember, **kwargs: Any
+        self,
+        decoded: BinaryIO,
+        member: ArchiveMember,
+        *,
+        translate: ExceptionTranslator | None = None,
+        rewind_warning: RewindWarning | None = None,
+        seekable: bool | None = None,
     ) -> MemberStreamParts:
         data = self._current
         if data is None or not data.entry.deferred:
             return super()._verified_member_parts(
-                self._scanned(decoded), member, **kwargs
+                self._scanned(decoded),
+                member,
+                translate=translate,
+                rewind_warning=rewind_warning,
+                seekable=seekable,
             )
         check = _LateCheck(decoded, data)
         return self._member_parts(
@@ -1556,7 +1586,9 @@ class ZipPipeReader(ZipReader):
             member.name,
             verify_member=member,
             checks_content=True,
-            **kwargs,
+            translate=translate,
+            rewind_warning=rewind_warning,
+            seekable=seekable,
         )
 
     # -- the archive -------------------------------------------------------------------
@@ -1580,5 +1612,5 @@ class ZipPipeReader(ZipReader):
         return _ZIP_PIPE_COST
 
     @override
-    def _get_archive_info(self) -> ArchiveInfo:
-        return replace(super()._get_archive_info(), cost=_ZIP_PIPE_COST)
+    def _close_archive(self) -> None:
+        """Nothing to release: the base closes the source, the only handle."""

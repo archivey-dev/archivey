@@ -31,8 +31,8 @@ from archivey.internal.backends.rar.crypto import (
 )
 from archivey.internal.backends.rar.headers import RarEncryptionInfo, RarMemberInfo
 from archivey.internal.backends.rar.parser import parse_rar_archive
-from archivey.internal.backends.rar.rar5 import _check_rar5_password
-from archivey.internal.backends.rar.reader import _crc_is_tweaked, _member_hashes
+from archivey.internal.backends.rar.rar5 import _check_rar5_password, crc_is_tweaked
+from archivey.internal.backends.rar.reader import _member_hashes
 from archivey.internal.backends.rar.unrar import (
     _password_arg,
     open_unrar_p,
@@ -116,7 +116,7 @@ def _minimal_rar_member(
 def test_f1_member_hashes_drops_tweaked_blake2sp_and_crc32() -> None:
     """Symmetric with the pre-existing crc32 drop: tweaked blake2sp must leave hashes."""
     info = _minimal_rar_member(crc32=0xDEADBEEF, blake2sp_hash=bytes(32))
-    assert _crc_is_tweaked(info)
+    assert crc_is_tweaked(info)
     assert _member_hashes(info) == {}
 
 
@@ -124,7 +124,7 @@ def test_f1_member_hashes_keeps_untweaked_digests() -> None:
     info = _minimal_rar_member(
         crc32=0x11, blake2sp_hash=b"\x22" * 32, flags=0x01
     )  # checkval only
-    assert not _crc_is_tweaked(info)
+    assert not crc_is_tweaked(info)
     assert _member_hashes(info) == {
         HashAlgorithm.CRC32: crc32_digest(0x11),
         HashAlgorithm.BLAKE2SP: b"\x22" * 32,
@@ -200,7 +200,7 @@ def test_f1_convert_hash_to_mac_matches_fixture_stored_digest(
             m for m in parse_rar_archive(handle).members if m.filename == member_name
         )
     assert info.file_encryption is not None
-    assert _crc_is_tweaked(info)
+    assert crc_is_tweaked(info)
     enc = info.file_encryption
     hash_key = rar5_hash_key("password", enc.salt, enc.kdf_count)
 
@@ -221,7 +221,7 @@ def test_f1_encryption_fixture_stashes_tweaked_crc_and_reads() -> None:
     with path.open("rb") as handle:
         archive = parse_rar_archive(handle)
     secret = next(m for m in archive.members if m.filename == "secret.txt")
-    assert _crc_is_tweaked(secret)
+    assert crc_is_tweaked(secret)
     assert secret.crc32 is not None
     assert _member_hashes(secret) == {}
 
@@ -239,7 +239,7 @@ def test_f1_encryption_blake2sp_reads_without_false_corruption() -> None:
     with path.open("rb") as handle:
         info = parse_rar_archive(handle).members[0]
     assert info.blake2sp_hash is not None
-    assert _crc_is_tweaked(info)
+    assert crc_is_tweaked(info)
     # Pre-fix asymmetry would have kept blake2sp; post-fix drops it.
     assert _member_hashes(info) == {}
 
