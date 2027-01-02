@@ -1207,7 +1207,11 @@ def test_inner_tar_probe_over_small_reads_passes_each_byte_through_the_view_once
             passed += len(data)
             return data
 
-        monkeypatch.setattr(ws, "candidate_view", lambda *_args, **_kw: counting_view)
+        def patched_view(offset: int, *, arrived: bool = False) -> object:
+            assert (offset, arrived) == (0, True)
+            return counting_view
+
+        monkeypatch.setattr(ws, "candidate_view", patched_view)
         assert _probe_inner_container(_detection_pass(ws), StreamFormat.BZIP2) == (
             ArchiveFormat.TAR,
             "content_probe",

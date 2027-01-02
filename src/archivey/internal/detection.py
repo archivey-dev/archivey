@@ -2462,6 +2462,8 @@ class _DetectionPass:
     """Whether the config asks for salvage mode."""
 
     notes: _ProbeNotes
+    """What the probes write for a later step to read: the one part of the pass that
+    changes."""
 
     data: bytes
     """The near window (:func:`_read_near_window`)."""
