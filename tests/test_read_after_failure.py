@@ -10,6 +10,7 @@ from __future__ import annotations
 import bz2
 import contextlib
 import functools
+import gc
 import gzip
 import hashlib
 import importlib
@@ -677,6 +678,9 @@ def _tracing(
     the count stays at ``line``, as after an interrupt nothing caught: the caller's
     walk goes on to the next line.
 
+    The garbage collector is off meanwhile. At any line it can close a stream that an
+    earlier test left behind, and the interrupt lands in that close instead of the call.
+
     PyPy's JIT is off meanwhile. It gains nothing from a traced walk, and with it on,
     each walk makes the next ones slower, until one passes the suite's time limit."""
     hook = sys.unraisablehook
@@ -690,8 +694,9 @@ def _tracing(
         else:
             hook(unraisable)
 
-    before = sys.gettrace()
+    before, collects = sys.gettrace(), gc.isenabled()
     sys.unraisablehook = taken_back
+    gc.disable()
     _set_jit("off")
     sys.settrace(each_line)
     try:
@@ -699,6 +704,8 @@ def _tracing(
     finally:
         sys.settrace(before)
         _set_jit("default")
+        if collects:
+            gc.enable()
         sys.unraisablehook = hook
         if owed and ran[0] < line:
             ran[0] = line
