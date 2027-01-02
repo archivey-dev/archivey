@@ -26,6 +26,7 @@ from archivey import ArchiveyConfig, open_archive
 from archivey.config import RarOptions, SpoolLimits
 from archivey.exceptions import (
     ArchiveyError,
+    CorruptionError,
     ReadError,
     ResourceLimitError,
     ResourceUnavailableError,
@@ -332,6 +333,40 @@ def test_a_byte_of_padding_ends_a_split_parts_extra_area(hashed: bool) -> None:
     first = rl.part_header(5, header, data_size=4, before=False, after=True)
     assert first.endswith(time + b"\x00")
     assert rs.parse_stored_header(5, first).split
+
+
+def _overlapping_header(reach: int, *, has_crc: bool) -> bytes:
+    """A RAR5 FILE header named ``\\x01\\x02ab`` whose extra area is its last
+    ``reach`` bytes, which the name and the fields before it hold."""
+    fields = rs._vint(4 if has_crc else 0) + rs._vint(10) + rs._vint(0x20)
+    if has_crc:
+        fields += bytes(4)
+    fields += rs._vint(0) + rs._vint(1) + rs._vint(4) + b"\x01\x02ab"
+    return rs.rar5_file_block(2, 0x3, extra_size=reach, data_size=10, rest=fields)
+
+
+@pytest.mark.parametrize("has_crc", [True, False], ids=["crc32", "no-crc32"])
+# One byte of the name, the whole name, and every field from the file flags on.
+@pytest.mark.parametrize("reach", [1, 4, 10])
+def test_an_extra_area_over_the_fields_is_left_out_of_a_copied_header(
+    reach: int, has_crc: bool
+) -> None:
+    """``unrar`` ignores an extra area that reaches back over the name, and the walk
+    lists the member without it. A renamed header that kept its size would call other
+    bytes extra records, and splitting it could cut bytes out of its name."""
+    header = _overlapping_header(reach, has_crc=has_crc)
+    with pytest.raises(CorruptionError, match="extra area overlaps its fields"):
+        rl.part_header(5, header, data_size=4, before=False, after=True)
+    patched = rs.patch_header(
+        rs.parse_stored_header(5, header), name="m0", data_size=10, join=False
+    )
+    for raw in (
+        patched,
+        rl.part_header(5, patched, data_size=4, before=False, after=True),
+    ):
+        layout = rs.rar5_file_layout(raw)
+        assert layout.extra_size is None
+        assert layout.name == b"m0" and layout.name_end == len(raw)
 
 
 # --- The feeder --------------------------------------------------------------------
@@ -736,9 +771,9 @@ def test_rolling_volumes_need_unrar_7(
     from archivey.internal.backends.rar import unrar as rar_unrar
 
     found = rar_unrar.find_rarlab_unrar()
-    probe = rar_unrar._cached_unrar[found]
+    probe = rar_unrar._unrar_finder._cache[found]
     banner = dataclasses.replace(probe.banner, version=version)
     monkeypatch.setitem(
-        rar_unrar._cached_unrar, found, dataclasses.replace(probe, banner=banner)
+        rar_unrar._unrar_finder._cache, found, dataclasses.replace(probe, banner=banner)
     )
     assert rar_unrar.unrar_reads_rolling_volumes() is (version >= (7, 0))
