@@ -1,0 +1,21 @@
+# Differences between archivey and an official tool that somebody looked at and accepted.
+# `real_archives.py` logs them and does not report them. Each entry has:
+#
+#   kind     the kind in the report, such as "damage:archive_trailing_data"
+#   source   optional: only this source, such as "aminet"
+#   ending   optional: only this file ending, such as ".lha"
+#   detail   optional: a regular expression found in the detail
+#   reason   why archivey is right, or why the difference is accepted
+
+[[known]]
+kind = "tool-refuses"
+ending = ".lha"
+detail = "^7z: .*Data Error"
+reason = """7-Zip cannot decode some LHA members. util/misc/up-omui1.lha (2026-12-30) is one:
+`lha t` from lhasa finds it whole, and archivey reads it with its CRC-16 right."""
+
+[[known]]
+kind = "damage:archive_eof_marker_missing"
+reason = """GNU tar extracts a TAR without its two closing blocks and says nothing. archivey
+reads it too and reports the missing blocks, which is true: npm dsh-agent-graft
+0.0.0-stage (2026-12-30), and three archives of the 2026-12-27 run."""
