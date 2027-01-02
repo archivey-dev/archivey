@@ -14,6 +14,7 @@ passes them in.
 
 from __future__ import annotations
 
+import hashlib
 from collections.abc import Callable
 
 from archivey.exceptions import (
@@ -22,7 +23,7 @@ from archivey.exceptions import (
     raw_message_of,
 )
 from archivey.internal.backends.rar.crypto import RarKdfCache
-from archivey.internal.backends.rar.headers import RarEncryptionInfo
+from archivey.internal.backends.rar.headers import RarEncryptionInfo, archive_index
 from archivey.internal.backends.rar.rar5 import _check_rar5_password
 from archivey.internal.config import KeyDerivationBudget
 from archivey.internal.password import (
@@ -48,6 +49,24 @@ _UNDECODABLE_WITH_ANY_CANDIDATE = (
 
 #: One candidate's check: the candidate and the verdict, or an ``EncryptionError``.
 PasswordCheck = Callable[[bytes], tuple[bytes, PasswordConfirmVerdict]]
+
+
+def psw_check_usable(enc: RarEncryptionInfo) -> bool:
+    """Whether ``enc`` carries a PswCheck that can tell a right password from a wrong one.
+
+    Mirrors the shape test :func:`rar.rar5._check_rar5_password` applies before it
+    derives a key: twelve bytes whose last four are the SHA-256 prefix of the first
+    eight. RAR4 records and a damaged check have none, and a candidate cannot be
+    judged before ``unrar`` runs. It does not mirror that function's ``kdf_count``
+    bound: a usable check with an out-of-range cost still reaches the check, which
+    raises ``CorruptionError`` for the member rather than deriving at that cost.
+    """
+    check = enc.check_value
+    return (
+        check is not None
+        and len(check) == 12
+        and hashlib.sha256(check[:8]).digest()[:4] == check[8:]
+    )
 
 
 def _password_as_str(password: bytes | str | None) -> str | None:
@@ -107,9 +126,9 @@ class RarPasswords:
     def checked(self, enc: RarEncryptionInfo, member: ArchiveMember) -> bytes:
         """The candidate ``enc``'s PswCheck accepts, found by trying them in order.
 
-        ``enc`` must pass ``rar.reader._psw_check_usable``. This is the ordinary
-        per-unit attempt (known-good, then the list, then the provider) and exhaustion
-        raises ``_PasswordCandidatesExhausted``.
+        ``enc`` must pass :func:`psw_check_usable`. This is the ordinary per-unit
+        attempt (known-good, then the list, then the provider) and exhaustion raises
+        ``_PasswordCandidatesExhausted``.
         """
         assert enc.check_value is not None
         check_value = enc.check_value
@@ -182,7 +201,7 @@ class RarPasswords:
         ``EncryptionError``, marked as unverified data when every candidate failed to
         decode, since a wrong password and damage look the same.
         """
-        found = self._judged.get(id(reference))
+        found = self._judged.get(archive_index(reference))
         if found is not None:
             return found
         try:
@@ -212,12 +231,12 @@ class RarPasswords:
             raise error from exc
         finally:
             cleanup()
-        self._judged[id(reference)] = found
+        self._judged[archive_index(reference)] = found
         if verdict is PasswordConfirmVerdict.CONFIRMED:
-            self._confirmed.add(id(reference))
+            self._confirmed.add(archive_index(reference))
         return found
 
     def confirmed(self, member: ArchiveMember) -> bool:
         """Whether :meth:`judged` confirmed its candidate against ``member``'s CRC, so
         a read of it needs no unverified-read report."""
-        return id(member) in self._confirmed
+        return archive_index(member) in self._confirmed

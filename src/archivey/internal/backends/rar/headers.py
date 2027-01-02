@@ -67,6 +67,7 @@ from archivey.terminal import quoted
 
 if TYPE_CHECKING:
     from archivey.internal.salvage import HeaderSearch, SalvageState
+    from archivey.types import ArchiveMember
 
 
 class _Readable(Protocol):
@@ -398,6 +399,10 @@ class RarMemberInfo:
     # is not listed, a volume that ended in damage), named for a message. A member
     # whose solid stream runs across them cannot be decoded.
     after_lost: str | None = None
+    # The member's place in ``RarArchive.members``, and so in the reader's list, set
+    # when that list is complete (:func:`number_members`). Every table of facts about
+    # members is keyed by it. -1 before that.
+    index: int = -1
 
     @property
     def header_damaged(self) -> bool:
@@ -529,6 +534,49 @@ class TrailingData(NamedTuple):
     archive_end: int
     #: How far past ``archive_end`` the byte lies.
     offset: int
+
+
+def data_is_in_one_place(info: RarMemberInfo) -> bool:
+    """Whether the member's packed data is one run starting at ``data_offset``.
+
+    A part of a split member has a split flag set. Once the parser merges the parts,
+    the member keeps the first part's ``data_offset`` and the total packed size, and
+    ``spanned_volumes`` marks it: a read from ``data_offset`` would run past the first
+    volume's part into the next header.
+    """
+    return not (info.split_before or info.split_after or info.spanned_volumes)
+
+
+def data_is_reachable(info: RarMemberInfo) -> bool:
+    """Whether every packed byte of the member can be sliced out of the sources.
+
+    Either one run (:func:`data_is_in_one_place`) or every part of a member merged
+    across volumes: ``data_parts``, with no part expected before the first or after
+    the last.
+    """
+    return data_is_in_one_place(info) or (
+        bool(info.data_parts) and not info.split_before and not info.split_after
+    )
+
+
+def has_stored_digest(raw: RarMemberInfo) -> bool:
+    """Whether the header holds a digest of the member's data. RARLAB writers always
+    store one for a file."""
+    return raw.crc32 is not None or raw.blake2sp_hash is not None
+
+
+def number_members(archive: RarArchive) -> None:
+    """Set each member's ``index``. Runs once the listing is complete: after the last
+    member of a split set is joined."""
+    for index, info in enumerate(archive.members):
+        info.index = index
+
+
+def archive_index(member: ArchiveMember) -> int:
+    """The archive index of a listed RAR ``member`` (:attr:`RarMemberInfo.index`)."""
+    raw = member._raw
+    assert isinstance(raw, RarMemberInfo)
+    return raw.index
 
 
 def walked_members(members: list[RarMemberInfo]) -> Iterator[RarMemberInfo]:

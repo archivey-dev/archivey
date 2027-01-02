@@ -1072,7 +1072,7 @@ def test_an_entry_with_no_data_adds_nothing_to_the_dictionary_count(
     archive.members[0] = dataclasses.replace(
         first, dictionary_size=4 * 2**30, file_size=_3_GIB, **link
     )
-    unrar = rar_reader._unrar_dictionary_costs(archive)
+    unrar = rar_reader.unrar_dictionary_costs(archive)
     assert unrar[0].count == 0
     assert unrar[1].count <= archive.members[1].file_size
     unar = unar_dictionary_costs(archive)
@@ -1109,7 +1109,7 @@ def test_unrar_solid_walk_follows_the_main_solid_flag(
         main_solid,
         member_solid,
     )
-    count = rar_reader._unrar_dictionary_costs(archive)[1].count
+    count = rar_reader.unrar_dictionary_costs(archive)[1].count
     assert count == (min(4 * 2**30, _3_GIB) if main_solid else 0)
 
 
