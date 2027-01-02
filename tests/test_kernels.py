@@ -3061,7 +3061,11 @@ def test_lha_arj_and_zoo_fixtures_read_the_same_through_the_lzh_kernel(
             except ArchiveyError as exc:
                 got = type(exc)
             assert got == expected, (path.name, config)
-    assert "lzh.Decompressor" in child_builds
+    package = deps.archivey_speedups.load()
+    assert package is not None
+    # A released package older than the revision needed is not used.
+    used = package.KERNELS["lzh"] >= _select.MIN_REVISIONS["lzh"]
+    assert ("lzh.Decompressor" in child_builds) is used
 
 
 @needs_speedups
